@@ -57,13 +57,22 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         var viewers: [UUID: CmuxPaneAttach] = [:]
         var sizeOwner: UUID?
         var sizeWasSet = false
+        let input: CmuxPaneInput
+        /// What Terminal views have been given to send to the pane.
+        var localWrites: Int { input.tally.count }
+        /// Whether some of it can still reach the program.
+        var hasPendingInput: Bool { viewers.values.contains { $0.hasPendingInput } }
+        var writes: CmuxWriteOrder { input.writes }
+        /// Takes of the size sent and not yet answered.
+        var takesOut = 0
         var grid: CmuxGrid?
         /// The loop's number for `grid`.
         var gridSequence = 0
 
         init(id: String, generation: Int, connectionID: UUID, transport: any CmuxTransport,
-             reopen: Bool, after prior: Task<Void, Never>?) {
+             input: CmuxPaneInput, reopen: Bool, after prior: Task<Void, Never>?) {
             self.id = id
+            self.input = input
             self.generation = generation
             self.connectionID = connectionID
             self.transport = transport
@@ -105,6 +114,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private var detaching: [String: (UUID, Task<Void, Never>)] = [:]
     var chatTypings: [String: CmuxChatTyping] = [:]
     var chatInputStates: [String: CmuxChatTyping.InputState] = [:]
+    private var paneInputs: [String: CmuxPaneInput] = [:]
 
     init(host: Host, connect: @escaping Connect, chatDeadline: Duration = .seconds(10),
          onChange: @escaping @MainActor @Sendable () -> Void) {
@@ -345,9 +355,11 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     func openSurface(_ id: String, user: UUID, reopen: Bool = false) async throws -> Surface {
         guard let transport, let generation, status == .connected else { throw CmuxFailure.notConnected }
         guard terminalsByPane[id] != nil else { throw TerminalProgramEnd.finished }
+        let input = paneInputs[id] ?? CmuxPaneInput()
+        paneInputs[id] = input
         let surface = surfaces[id] ?? Surface(id: id, generation: generation, connectionID: connectionID,
-                                               transport: transport, reopen: reopen && revoked.contains(id),
-                                               after: detaching[id]?.1)
+                                               transport: transport, input: input,
+                                               reopen: reopen && revoked.contains(id), after: detaching[id]?.1)
         surfaces[id] = surface
         surface.users.insert(user)
         do {
@@ -438,7 +450,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         let surface = try await openSurface(request.target.identifier, user: user,
                                             reopen: request.userAskedAgain)
         handler.transportDidBecomeReady(transportGeneration)
-        let viewer = CmuxPaneAttach(surfaceID: surface.id, write: { [weak self] input in
+        let viewer = CmuxPaneAttach(surfaceID: surface.id, tally: surface.input.tally, write: { [weak self] input in
             guard let self else { throw CmuxFailure.notConnected }
             try self.require(surface, user: user)
             try await self.write(input, from: user, on: surface)
@@ -456,15 +468,33 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         case .clearViewport:
             // While another viewer may hold the size, this one's stays unanswered.
             guard previousOwner == nil || previousOwner == user else { throw TerminalAttachInputError.notSent }
-        case .viewport:
+        case .viewport(_, _, take: true):
             // The owner from the ask on: the Host may apply a size and never answer.
             surface.sizeOwner = user
             surface.sizeWasSet = true
-        case .text, .paste, .key: break
+        case .viewport:
+            // The Host sees one attachment for every view here, so another
+            // view's take is refused by this check alone. A take still out may
+            // yet fail and leave this view the owner, so it asks again later.
+            guard previousOwner == user else {
+                if surface.takesOut > 0 { throw TerminalAttachInputError.notSent }
+                throw CmuxPaneAttach.SizeLost()
+            }
+        case .text, .paste, .key, .scroll: break
         }
         let command = try input.command(attachment(of: surface))
+        let isTake = if case .viewport(_, _, take: true) = input { true } else { false }
+        if isTake { surface.takesOut += 1 }
+        defer { if isTake { surface.takesOut -= 1 } }
         do {
-            try await surface.transport.send(command, generation: surface.generation)
+            switch input {
+            case .viewport, .clearViewport: try await deliver(command, to: surface)
+            case .text, .paste, .key, .scroll:
+                try await surface.writes.inTurn { try await self.deliver(command, to: surface) }
+            }
+        } catch let failure as CmuxFailure where failure.code == .notOwner {
+            if surface.sizeOwner == user { surface.sizeOwner = nil }
+            throw CmuxPaneAttach.SizeLost()
         } catch let failure as CmuxFailure where failure.refusedForNow {
             // Nothing was sent. A size can be asked for again; a keystroke ends
             // the attach, so nothing queued behind it can follow.
@@ -472,7 +502,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             case .viewport:
                 if surface.sizeOwner == user { surface.sizeOwner = previousOwner }
                 throw TerminalAttachInputError.notSent
-            case .clearViewport: throw TerminalAttachInputError.notSent
+            case .clearViewport, .scroll: throw TerminalAttachInputError.notSent
             case .text, .paste, .key: throw Self.inputTooLate
             }
         }
@@ -482,8 +512,12 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             if let previousOwner, previousOwner != user { surface.viewers[previousOwner]?.lostSize() }
         case .clearViewport:
             if surface.sizeOwner == user { surface.sizeOwner = nil }
-        case .text, .paste, .key: break
+        case .text, .paste, .key, .scroll: break
         }
+    }
+
+    private func deliver(_ command: CmuxCommand, to surface: Surface) async throws {
+        _ = try await surface.transport.send(command, generation: surface.generation)
     }
 
     func refreshTerminalInventory() async {}
@@ -512,5 +546,34 @@ extension CmuxViewportLedger {
         let client = defaults.string(forKey: key) ?? UUID().uuidString.lowercased()
         defaults.set(client, forKey: key)
         return CmuxViewportLedger(client: client)
+    }
+}
+
+/// What outlives a pane's attachments: how much Terminal views have typed into
+/// it, and the order its writes leave in.
+@MainActor
+final class CmuxPaneInput {
+    /// Typing, pastes and the wheel, which can move a list's selection.
+    let tally = TerminalInputTally()
+    let writes = CmuxWriteOrder()
+    /// A count no pane reaches, for a read that nothing may rest on.
+    static let unsettled = -1
+}
+
+/// Runs writes to one pane one after another, in the order they asked, each
+/// after the one ahead is answered. Two calls into the Host's session could
+/// otherwise be taken in either order, and a check made before one of them
+/// would not hold by the time it left.
+@MainActor
+final class CmuxWriteOrder {
+    private var tail: Task<Void, Never>?
+
+    func inTurn<Value>(_ write: @MainActor () async throws -> Value) async throws -> Value {
+        let ahead = tail
+        let (finished, finish) = AsyncStream.makeStream(of: Void.self)
+        tail = Task { for await _ in finished {} }
+        defer { finish.finish() }
+        await ahead?.value
+        return try await write()
     }
 }

@@ -37,6 +37,15 @@ struct CmuxGridEncoder: Sendable {
         self.applyTheme = applyTheme
     }
 
+    /// The first grid row a terminal of `localRows` shows: the bottom rows,
+    /// moved up when the cursor sits above them.
+    static func firstRow(gridRows: Int, localRows: Int, cursorRow: Int?) -> Int {
+        guard localRows < gridRows else { return 0 }
+        let bottom = gridRows - localRows
+        guard let cursorRow else { return bottom }
+        return min(bottom, max(0, cursorRow))
+    }
+
     /// The terminal no longer shows what was painted (a new terminal, or a
     /// reconnect): the next grid is a full paint.
     mutating func forget() {
@@ -112,7 +121,8 @@ extension CmuxGridEncoder {
             columns = size.columns
             rows = size.rows
             screen = grid.activeScreen
-            let top = Self.firstRow(gridRows: grid.rows, localRows: size.rows, cursorRow: grid.cursor?.row)
+            let top = CmuxGridEncoder.firstRow(
+                gridRows: grid.rows, localRows: size.rows, cursorRow: grid.cursor?.row)
             let screenLines = Self.lines(grid.rowSpans, count: grid.rows, columns: grid.columns)
             lines = (top..<min(grid.rows, top + size.rows)).map { Self.clip(screenLines[$0], to: size.columns) }
                 + Array(repeating: [], count: max(0, size.rows - grid.rows))
@@ -127,15 +137,6 @@ extension CmuxGridEncoder {
                     blinking: $0.blinking)
             }
             self.theme = theme
-        }
-
-        /// The first grid row a terminal of `localRows` shows: the bottom rows,
-        /// moved up when the cursor sits above them.
-        private static func firstRow(gridRows: Int, localRows: Int, cursorRow: Int?) -> Int {
-            guard localRows < gridRows else { return 0 }
-            let bottom = gridRows - localRows
-            guard let cursorRow else { return bottom }
-            return min(bottom, max(0, cursorRow))
         }
 
         /// A line cut to `columns`: runs past the edge are dropped or cut

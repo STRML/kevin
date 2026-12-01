@@ -6,9 +6,16 @@ final class CmuxPaneAttach {
         case text(String)
         case paste(String)
         case key(String)
-        case viewport(Int, Int)
+        /// `take` claims the size; without it the owner's grid changes.
+        case viewport(Int, Int, take: Bool = false)
         case clearViewport
+        /// The wheel over a 0-based cell of the pane; positive lines are older.
+        /// One not started out by `sendBy` is dropped.
+        case scroll(lines: Int, column: Int, row: Int, sendBy: ContinuousClock.Instant? = nil)
     }
+
+    /// A resize from a view that no longer owns the size. Nothing was sent.
+    struct SizeLost: Error, Equatable {}
 
     static var unpressableKey: TransportError {
         .hostFeatureUnavailable(feature: String(
@@ -22,10 +29,13 @@ final class CmuxPaneAttach {
     private let sizeSettle: Duration
     private let write: @MainActor (Input) async throws -> Void
     private let release: @MainActor () async -> Void
-    private let input = TerminalAttachInputQueue()
+    private let input: TerminalAttachInputQueue
+    private let tally: TerminalInputTally
     private var encoder = CmuxGridEncoder()
     private var pendingGrid: CmuxGrid?
     private var lastGrid: CmuxGrid?
+    /// The screen the renderer last read, and the pane row at its top.
+    private var shown: (grid: CmuxGrid, top: Int)?
     private var reader: CheckedContinuation<Data?, any Error>?
     private var readID: UUID?
     private let reports = AsyncStream<TerminalSizeReport>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -46,12 +56,23 @@ final class CmuxPaneAttach {
     private var sizeMayBeHeld = false
     private var sizesAsked = 0
     private var clearing: Task<Void, Never>?
+    private let now: @MainActor () -> ContinuousClock.Instant
+    private var wheel = CmuxWheel()
+    private var isScrolling = false
 
-    init(surfaceID: String, sizeSettle: Duration = CmuxPaneAttach.defaultSizeSettle,
+    /// Whether input this view accepted can still reach the program.
+    var hasPendingInput: Bool { input.holdsTalliedInput || isScrolling }
+
+    init(surfaceID: String, tally: TerminalInputTally = TerminalInputTally(),
+         sizeSettle: Duration = CmuxPaneAttach.defaultSizeSettle,
+         now: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now },
          write: @escaping @MainActor (Input) async throws -> Void,
          release: @escaping @MainActor () async -> Void) {
         self.surfaceID = surfaceID
+        self.tally = tally
+        input = TerminalAttachInputQueue(tally: tally)
         self.sizeSettle = sizeSettle
+        self.now = now
         self.write = write
         self.release = release
     }
@@ -67,7 +88,8 @@ final class CmuxPaneAttach {
             do {
                 try await input.pump(
                     write: { @Sendable bytes in try await self.type(bytes) },
-                    resize: { @Sendable cols, rows in await self.resize(cols, rows) })
+                    resize: { @Sendable cols, rows in await self.resize(cols, rows) },
+                    scroll: { @Sendable bytes in await self.scrolled(bytes) })
             } catch {
                 finish(throwing: error)
             }
@@ -78,7 +100,7 @@ final class CmuxPaneAttach {
             output: { AsyncThrowingStream(unfolding: { try await self.next() }) },
             input: input, inputBeginsWithOutput: true,
             paster: TerminalAttachPaster(refusal: { _ in nil }, paste: { [input] text in
-                input.perform { try await self.sendPaste(text) }
+                input.perform(isInput: true) { try await self.sendPaste(text) }
             }),
             sizeReports: reports.stream,
             sizeOwnership: TerminalSizeOwnership(
@@ -91,18 +113,63 @@ final class CmuxPaneAttach {
     private func type(_ bytes: Data) async throws {
         for item in TmuxKeyReader.read(bytes) {
             switch item {
-            case .text(let text): try await send(.text(text))
-            case .paste(let text): try await send(.paste(text))
+            case .text(let text): try await typed(.text(text))
+            case .paste(let text): try await typed(.paste(text))
             case .key(let key):
                 // Ends the view, so nothing typed behind the key can run a line without it.
                 guard let input = Input.keystroke(Self.keyName(key.name)) else { throw Self.unpressableKey }
-                try await send(input)
-            case .reports: continue
+                try await typed(input)
+            case .reports(let reports): turnWheel(reports)
             }
         }
     }
 
+    private func typed(_ input: Input) async throws {
+        wheel.clear()
+        try await send(input)
+    }
+
+    /// A scroll gesture's bytes. The terminal view writes arrow keys for one
+    /// on an alternate screen, which must not move a menu's selection, so only
+    /// wheel reports count.
+    private func scrolled(_ bytes: Data) {
+        for case .reports(let reports) in TmuxKeyReader.read(bytes) { turnWheel(reports) }
+    }
+
+    /// Without mouse tracking cmux moves the Mac's view, or turns the wheel
+    /// into arrow keys. Clicks and motion are never sent: a click could choose
+    /// an option.
+    private func turnWheel(_ reports: [TmuxReport]) {
+        guard lastGrid?.takesWheel == true, let shown else { return }
+        for notch in reports.compactMap(\.wheel) {
+            wheel.turn(older: notch.button == .wheelUp,
+                       column: min(max(notch.column - 1, 0), shown.grid.columns - 1),
+                       row: min(max(notch.row - 1 + shown.top, 0), shown.grid.rows - 1), at: now())
+        }
+        sendScroll()
+    }
+
+    /// One scroll is out at a time, beside the input queue so that typing never
+    /// waits for it. What turns meanwhile goes as one.
+    private func sendScroll() {
+        guard lastGrid?.takesWheel == true else { return wheel.clear() }
+        guard !closed, !isScrolling, let scroll = wheel.take(at: now()) else { return }
+        isScrolling = true
+        // Counted again as it leaves: a wheel report may have come as keystrokes.
+        tally.add()
+        let clears = wheel.clears
+        Task { [weak self] in
+            guard let self else { return }
+            // Typing, leaving or the program letting go of the mouse can come
+            // first. A scroll the Host did not take is not repeated.
+            if clears == wheel.clears { try? await send(scroll) }
+            isScrolling = false
+            sendScroll()
+        }
+    }
+
     private func sendPaste(_ text: String) async throws {
+        wheel.clear()
         do { try await send(.paste(text)) }
         catch { finish(throwing: error); throw error }
     }
@@ -151,7 +218,7 @@ final class CmuxPaneAttach {
     private func askSettled(after delay: Duration) async {
         guard !closed, holdsSize, let size, size != asked else { return }
         do {
-            if try await !ask(size) { settle(after: min(delay * 2, .seconds(5))) }
+            if try await !ask(size, take: false), holdsSize { settle(after: min(delay * 2, .seconds(5))) }
         } catch {
             finish(throwing: error)
         }
@@ -159,14 +226,17 @@ final class CmuxPaneAttach {
 
     /// False when the Host refused for now and took nothing. Throws when its
     /// answer was lost.
-    private func ask(_ grid: TerminalSizeReport.Grid) async throws -> Bool {
+    private func ask(_ grid: TerminalSizeReport.Grid, take: Bool) async throws -> Bool {
         let held = sizeMayBeHeld
         let before = asked
         sizeMayBeHeld = true
         sizesAsked += 1
         asked = grid
         do {
-            try await send(.viewport(grid.columns, grid.rows))
+            try await send(.viewport(grid.columns, grid.rows, take: take))
+        } catch is SizeLost {
+            if holdsSize { lostSize() }
+            return false
         } catch TerminalAttachInputError.notSent {
             sizeMayBeHeld = held
             asked = before
@@ -208,7 +278,7 @@ final class CmuxPaneAttach {
         reports.continuation.yield(report)
         var accepted = false
         defer { if !accepted { releaseSizeClaim() } }
-        accepted = try await ask(size)
+        accepted = try await ask(size, take: true)
     }
 
     /// Another viewer took the size.
@@ -227,6 +297,7 @@ final class CmuxPaneAttach {
     }
 
     private func leaveView() async {
+        wheel.clear()
         clearing?.cancel()
         if holdsSize { releaseSizeClaim() }
         guard sizeMayBeHeld else { return }
@@ -266,6 +337,7 @@ final class CmuxPaneAttach {
             reports.continuation.yield(report)
         }
         lastGrid = grid
+        if !grid.takesWheel { wheel.clear() }
         pendingGrid = grid
         guard let reader, let paint = paint() else { return }
         self.reader = nil
@@ -278,8 +350,13 @@ final class CmuxPaneAttach {
     private func paint() -> Data? {
         guard let grid = pendingGrid else { return nil }
         pendingGrid = nil
-        let bytes = encoder.encode(grid, local: size.map { CmuxGrid.Size(columns: $0.columns, rows: $0.rows) }).bytes
-        return bytes.isEmpty ? nil : bytes
+        let painted = encoder.encode(grid, local: size.map { CmuxGrid.Size(columns: $0.columns, rows: $0.rows) })
+        if painted.kind != .skipped {
+            let top = CmuxGridEncoder.firstRow(
+                gridRows: grid.rows, localRows: size?.rows ?? grid.rows, cursorRow: grid.cursor?.row)
+            shown = (grid, top)
+        }
+        return painted.bytes.isEmpty ? nil : painted.bytes
     }
 
     private func next() async throws -> Data? {
@@ -361,11 +438,75 @@ extension CmuxPaneAttach.Input {
         switch self {
         case .text(let text): return .input(attachment, text: text, paste: false)
         case .paste(let text): return .input(attachment, text: text, paste: true)
-        case .viewport(let cols, let rows): return .viewport(attachment, columns: cols, rows: rows)
+        case .viewport(let cols, let rows, let take):
+            return .viewport(attachment, columns: cols, rows: rows, take: take)
         case .clearViewport: return .clearViewport(attachment)
+        case .scroll(let lines, let column, let row, let sendBy):
+            return .scroll(attachment, lines: lines, column: column, row: row, sendBy: sendBy)
         case .key(let name):
             guard let key = CmuxKey(named: name) else { throw TerminalAttachInputError.notSent }
             return .key(attachment, key)
         }
+    }
+}
+
+/// Wheel notches not yet sent. cmux turns each line of scroll into three.
+private struct CmuxWheel {
+    private static let notchesPerLine = 3
+    private static let mostLines = 10
+    /// A finger that stops this long has lifted, and its part of a line goes.
+    private static let rest = Duration.seconds(1)
+    /// How long a whole line may wait to leave.
+    private static let lifetime = Duration.milliseconds(200)
+
+    private var notches = 0
+    private var cell = (column: 0, row: 0)
+    private var last: ContinuousClock.Instant?
+    /// Since when a whole line has waited. Later notches never move it.
+    private var waitingSince: ContinuousClock.Instant?
+    /// How many times what waited was dropped.
+    private(set) var clears = 0
+
+    mutating func turn(older: Bool, column: Int, row: Int, at now: ContinuousClock.Instant) {
+        let rested = last.map { now - $0 > Self.rest } ?? false
+        let expired = waitingSince.map { now - $0 > Self.lifetime } ?? false
+        if rested || expired || cell != (column, row) { forget() }
+        notches += older ? 1 : -1
+        cell = (column, row)
+        last = now
+        if abs(notches) >= Self.notchesPerLine, waitingSince == nil { waitingSince = now }
+    }
+
+    mutating func take(at now: ContinuousClock.Instant) -> CmuxPaneAttach.Input? {
+        let lines = min(max(notches / Self.notchesPerLine, -Self.mostLines), Self.mostLines)
+        guard lines != 0, let since = waitingSince else { return nil }
+        guard now - since <= Self.lifetime else {
+            forget()
+            return nil
+        }
+        // Past the most one scroll carries, the rest is dropped.
+        notches = (notches - lines * Self.notchesPerLine) % Self.notchesPerLine
+        waitingSince = nil
+        return .scroll(lines: lines, column: cell.column, row: cell.row, sendBy: since + Self.lifetime)
+    }
+
+    mutating func clear() {
+        forget()
+        last = nil
+        clears += 1
+    }
+
+    private mutating func forget() {
+        notches = 0
+        waitingSince = nil
+    }
+}
+
+private extension CmuxGrid {
+    /// Only where the wheel reaches the program: elsewhere cmux turns it into
+    /// arrow keys or moves the Mac's own view.
+    var takesWheel: Bool {
+        activeScreen == .alternate
+            && modes.contains { !$0.ansi && [1000, 1002, 1003].contains($0.code) && $0.on }
     }
 }

@@ -115,6 +115,10 @@ extension CmuxConsoleProjection {
             try await AsyncDeadline.run(for: self.chatDeadline) {
                 try await self.writeChat(typing, to: surface, user: user)
             }
+        }, writeUnlessTyped: { typing, mark in
+            try await AsyncDeadline.run(for: self.chatDeadline) {
+                try await self.writeChat(typing, to: surface, user: user, unlessTypedSince: mark)
+            }
         }, settle: {
             try await AsyncDeadline.run(for: self.chatDeadline) {
                 try await self.settleChat(surface, user: user)
@@ -127,6 +131,9 @@ extension CmuxConsoleProjection {
     }
 
     private func readChat(_ surface: Surface, user: UUID) async throws -> CmuxChatSnapshot {
+        // Counted before the read, so typing during it counts as after it. Input
+        // still on its way is counted already and can yet change the screen.
+        let localWrites = surface.hasPendingInput ? CmuxPaneInput.unsettled : surface.localWrites
         try require(surface, user: user)
         try await awaitCurrentGrid(surface, user: user)
         let pane = surface.id
@@ -140,7 +147,7 @@ extension CmuxConsoleProjection {
         let blocked = BlockedDialogParser.parse(screen, program: program).fingerprint != nil
         return CmuxChatSnapshot(holder: holder, screen: screen,
                                 bracketedPaste: grid.modes.contains { !$0.ansi && $0.code == 2004 && $0.on },
-                                blocked: blocked)
+                                blocked: blocked, localWrites: localWrites, showsLiveRows: grid.showsLiveRows)
     }
 
     /// The loop sends a screen only when it changes. A settle has it send the
@@ -173,14 +180,30 @@ extension CmuxConsoleProjection {
     }
 
     private func writeChat(_ typing: BlockedScreenIO.Typing, to surface: Surface,
-                           user: UUID) async throws -> CmuxChatDelivery {
+                           user: UUID, unlessTypedSince mark: Int? = nil) async throws -> CmuxChatDelivery {
         let commands = try Self.chatCommands(typing, to: attachment(of: surface))
+        var typed = mark
         var delivery = CmuxChatDelivery.sent
         for (index, command) in commands.enumerated() {
             do {
-                try Task.checkCancellation()
-                try require(surface, user: user)
-                let reply = try await surface.transport.send(command, generation: surface.generation)
+                let (reply, counted) = try await surface.writes.inTurn { [typed] in
+                    // In turn, so a Terminal view's write is either counted
+                    // here or leaves after this command is answered.
+                    let expected = typed ?? surface.localWrites
+                    guard surface.localWrites == expected, mark == nil || !surface.hasPendingInput else {
+                        if index == 0 { throw CmuxChatTyping.TypedElsewhere() }
+                        throw CmuxFailure.deliveryUnknown
+                    }
+                    try Task.checkCancellation()
+                    try self.require(surface, user: user)
+                    // The newest screen, which may have changed since the read.
+                    guard mark == nil || surface.grid?.showsLiveRows == true else {
+                        if index == 0 { throw HerdrCoreChatTyping.Refusal(message: CmuxChatTyping.notLive) }
+                        throw CmuxFailure.deliveryUnknown
+                    }
+                    return (try await surface.transport.send(command, generation: surface.generation), expected)
+                }
+                typed = counted
                 if reply.queued { delivery = .queued }
             } catch where index == 0 {
                 throw Self.firstWriteError(error)

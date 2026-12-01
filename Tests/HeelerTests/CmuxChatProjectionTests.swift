@@ -26,8 +26,12 @@ struct CmuxChatProjectionTests {
             await link.paint { [pane] sequence in Self.grid(of: pane, showing: text, sequence: sequence) }
         }
 
-        nonisolated static func grid(of pane: String, showing text: String, sequence: Int) -> CmuxEvent? {
-            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":\#(sequence),"grid":{"format":"cmux.render-grid.v1","columns":80,"rows":24,"modes":[{"code":2004,"on":true}],"row_spans":[{"row":0,"column":0,"text":"\#(text)"}]}}"#
+        /// As the loop sends one: `anchor` is "viewport" where cmux did not say
+        /// it read the live screen.
+        nonisolated static func grid(
+            of pane: String, showing text: String, sequence: Int, anchor: String = "screen"
+        ) -> CmuxEvent? {
+            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":\#(sequence),"grid":{"anchor":"\#(anchor)","format":"cmux.render-grid.v1","columns":80,"rows":24,"modes":[{"code":2004,"on":true}],"row_spans":[{"row":0,"column":0,"text":"\#(text)"}]}}"#
             return CmuxEvent(line: Data(line.utf8))
         }
 
@@ -336,5 +340,230 @@ extension CmuxChatProjectionTests {
         #expect(reason.contains("f1"))
         #expect(keys.failure == reason)
         #expect(await f.typed().isEmpty)
+    }
+}
+
+extension CmuxChatProjectionTests {
+    /// A Terminal view and Chat can be on one pane at once.
+    @Test(.timeLimit(.minutes(1))) func chatPressesNoEnterAfterATerminalViewTypedBehindItsPaste() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.answerAttaches()
+        let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
+        let handler = TerminalSessionHandler { session in
+            feed.yield(session)
+            for try await _ in session.output {}
+        }
+        let runner = p.terminalRunner()
+        let request = TerminalAttachRequest(target: .terminal(f.pane), cols: 80, rows: 24)
+        let run = Task { try await runner(request, handler) }
+        var sessions = opened.makeAsyncIterator()
+        let terminal = try #require(await sessions.next())
+        let gate = ScriptedTransportCallGate()
+        await f.link.script { command in
+            guard case .input(_, _, true) = command else { return }
+            await gate.waitUntilOpen()
+        }
+        let send = try #require(p.checkedComposerSend(for: f.pane, keepingTo: TerminalCorePin(joined: p.inventoryCore),
+                                                      live: { p }))
+        let outcome = Task { await send.send("draft", route: .terminal, attach: nil, verifying: nil) }
+        await gate.waitForEntry()
+        // It waits its turn behind the paste, and counts from the moment it is typed.
+        let screen = try await p.openSurface(f.pane, user: UUID())
+        terminal.send(Data(" && more".utf8))
+        while screen.localWrites == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        await gate.open()
+        guard case .refused(.notSubmitted) = await outcome.value else {
+            Issue.record("A draft joined by other typing was not held")
+            return
+        }
+        while await f.typed().count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await f.typed() == [
+            .input(f.held, text: "draft", paste: true), .input(f.held, text: " && more", paste: false),
+        ])
+        await terminal.end()
+        try await run.value
+    }
+}
+
+extension CmuxChatProjectionTests {
+    /// Once Chat has checked and is pressing Enter, nothing may get in front of
+    /// it: the key goes to the Host only after Enter is answered.
+    @Test(.timeLimit(.minutes(1))) func aTerminalKeyTypedBehindAChatEnterStaysBehindIt() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.answerAttaches()
+        let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
+        let handler = TerminalSessionHandler { session in
+            feed.yield(session)
+            for try await _ in session.output {}
+        }
+        let runner = p.terminalRunner()
+        let request = TerminalAttachRequest(target: .terminal(f.pane), cols: 80, rows: 24)
+        let run = Task { try await runner(request, handler) }
+        var sessions = opened.makeAsyncIterator()
+        let terminal = try #require(await sessions.next())
+        let gate = ScriptedTransportCallGate()
+        await f.link.script { command in
+            guard case .key = command else { return }
+            await gate.waitUntilOpen()
+        }
+        let send = try #require(p.checkedComposerSend(for: f.pane, keepingTo: TerminalCorePin(joined: p.inventoryCore),
+                                                      live: { p }))
+        let outcome = Task { await send.send("draft", route: .terminal, attach: nil, verifying: nil) }
+        await gate.waitForEntry()
+        terminal.send(Data("late".utf8))
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await f.typed() == [.input(f.held, text: "draft", paste: true), .key(f.held, .enter)])
+        await gate.open()
+        #expect(await outcome.value == .submitted)
+        while await f.typed().count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await f.typed().last == .input(f.held, text: "late", paste: false))
+        await terminal.end()
+        try await run.value
+    }
+}
+
+extension CmuxChatProjectionTests {
+    /// A Terminal answer still on its way can close the dialog Chat is looking
+    /// at and open the next one.
+    @Test(.timeLimit(.minutes(1))) func chatAnswersNothingReadWhileATerminalWriteWasStillOnItsWay() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.answerAttaches()
+        let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
+        let handler = TerminalSessionHandler { session in
+            feed.yield(session)
+            for try await _ in session.output {}
+        }
+        let runner = p.terminalRunner()
+        let request = TerminalAttachRequest(target: .terminal(f.pane), cols: 80, rows: 24)
+        let run = Task { try await runner(request, handler) }
+        var sessions = opened.makeAsyncIterator()
+        let terminal = try #require(await sessions.next())
+        let gate = ScriptedTransportCallGate()
+        await f.link.script { command in
+            guard case .input = command else { return }
+            await gate.waitUntilOpen()
+        }
+        terminal.send(Data("1".utf8))
+        await gate.waitForEntry()
+        let chat = try #require(p.checkedChatTyping(at: f.pane) as? CmuxChatTyping)
+        _ = try await chat.readScreen()
+        let answer = Task { try await chat.blockedScreen.typeWhileShowing(.keys(["2"]), { _ in true }) }
+        try await Task.sleep(for: .milliseconds(300))
+        await gate.open()
+        await #expect(throws: HerdrCoreChatTyping.Refusal.self) { try await answer.value }
+        #expect(await f.typed() == [.input(f.held, text: "1", paste: false)])
+        await terminal.end()
+        try await run.value
+    }
+}
+
+extension CmuxChatProjectionTests {
+    enum Held: CaseIterable {
+        case key, paste, scroll
+    }
+
+    /// A view's input waits behind whatever it is sending, such as a take of
+    /// the size, and would reach the program after Chat's answer.
+    @Test(.timeLimit(.minutes(1)), arguments: Held.allCases)
+    func chatAnswersNothingWhileATerminalViewStillHoldsInput(held: Held) async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.answerAttaches()
+        let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
+        let handler = TerminalSessionHandler { session in
+            feed.yield(session)
+            for try await _ in session.output {}
+        }
+        let runner = p.terminalRunner()
+        let request = TerminalAttachRequest(target: .terminal(f.pane), cols: 80, rows: 24)
+        let run = Task { try await runner(request, handler) }
+        var sessions = opened.makeAsyncIterator()
+        let terminal = try #require(await sessions.next())
+        let ownership = try #require(terminal.sizeOwnership)
+        let gate = ScriptedTransportCallGate()
+        await f.link.script { command in
+            guard case .viewport = command else { return }
+            await gate.waitUntilOpen()
+        }
+        let take = Task { await ownership.take() }
+        await gate.waitForEntry()
+        switch held {
+        case .key: terminal.send(Data("1".utf8))
+        case .paste: try #require(terminal.paster).paste("1")
+        case .scroll: terminal.scroll(Data("\u{1B}[<64;8;5M".utf8), rows: 3)
+        }
+        let chat = try #require(p.checkedChatTyping(at: f.pane) as? CmuxChatTyping)
+        _ = try await chat.readScreen()
+        await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
+            try await chat.blockedScreen.typeWhileShowing(.keys(["2"]), { _ in true })
+        }
+        #expect(await f.typed().isEmpty)
+        await gate.open()
+        #expect(await take.value == .taken)
+        if held != .scroll {
+            while await f.typed().isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(await f.typed() == [.input(f.held, text: "1", paste: held == .paste)])
+        }
+        await terminal.end()
+        try await run.value
+    }
+}
+
+extension CmuxChatProjectionTests {
+    /// An older cmux answers with the Mac's view, which may be scrolled back
+    /// over a prompt the program has long left.
+    @Test(.timeLimit(.minutes(1))) func aChatSendOverAViewportScreenPastesNothing() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.link.paint { [pane = f.pane] sequence in
+            Fixture.grid(of: pane, showing: "ready", sequence: sequence, anchor: "viewport")
+        }
+        let send = try #require(p.checkedComposerSend(for: f.pane, keepingTo: TerminalCorePin(joined: p.inventoryCore),
+                                                      live: { p }))
+        guard case .refused(.inputNotReady) = await send.send("draft", route: .terminal, attach: nil, verifying: nil)
+        else {
+            Issue.record("A send rested on a screen that may be scrolled back")
+            return
+        }
+        #expect(await f.typed().isEmpty)
+    }
+}
+
+extension CmuxChatProjectionTests {
+    @Test(.timeLimit(.minutes(1))) func aCheckedWriteIsRefusedOnceTheNewestScreenMayBeScrolledBack() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.answerAttaches()
+        let lease = try await p.openChat(f.pane)
+        let read = try await lease.read()
+        #expect(read.showsLiveRows)
+        let surface = try await p.openSurface(f.pane, user: UUID())
+        let sequence = await f.link.nextScreen
+        f.link.eventsPipe.continuation.yield(try #require(
+            Fixture.grid(of: f.pane, showing: "scrolled back", sequence: sequence, anchor: "viewport")))
+        while surface.grid?.showsLiveRows != false { try await Task.sleep(for: .milliseconds(5)) }
+        await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
+            try await lease.writeUnlessTyped(.keys(["1"]), read.localWrites)
+        }
+        #expect(await f.typed().isEmpty)
+        // A key the user presses rests on no screen.
+        #expect(try await lease.write(.keys(["esc"])) == .sent)
+        #expect(await f.typed().count == 1)
+        await lease.close()
     }
 }

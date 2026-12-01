@@ -651,7 +651,7 @@ extension CmuxConsoleProjectionTests {
         let store = AttachTerminalStore(target: .terminal(pane), runTerminal: project.terminalRunner())
         store.viewDidResize(cols: 40, rows: 20)
         let held = RecordingCmuxTransport.held(pane)
-        let asked = CmuxCommand.viewport(held, columns: 40, rows: 20)
+        let asked = CmuxCommand.viewport(held, columns: 40, rows: 20, take: true)
         try await waitsFor(asked, on: link)
         store.setViewed(false)
         try await waitsFor(.clearViewport(held), on: link)
@@ -676,7 +676,173 @@ extension CmuxConsoleProjectionTests {
         try await Task.sleep(for: .milliseconds(500))
         #expect(await sizing(link).isEmpty)
         store.setViewed(true)
-        try await waitsFor(.viewport(RecordingCmuxTransport.held(pane), columns: 50, rows: 20), on: link)
+        let fitted = CmuxCommand.viewport(RecordingCmuxTransport.held(pane), columns: 50, rows: 20, take: true)
+        try await waitsFor(fitted, on: link)
         await store.stop()
+    }
+}
+
+extension CmuxConsoleProjectionTests {
+    private func sizes(_ link: RecordingCmuxTransport) async -> [CmuxCommand] {
+        await link.commands.map(\.1).filter {
+            if case .viewport = $0 { true } else { false }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aResizeTheLoopNoLongerAcceptsGivesUpTheClaim() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let view = try await watch(project, pane)
+        await link.script { command in
+            guard case .viewport(_, _, _, false) = command else { return }
+            throw CmuxFailure.command(.init(code: .notOwner, message: "taken over"))
+        }
+        let ownership = try #require(view.session.sizeOwnership)
+        #expect(await ownership.take() == .taken)
+        view.session.resize(cols: 50, rows: 20)
+        while await sizes(link).count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(600))
+        let held = RecordingCmuxTransport.held(pane)
+        #expect(await sizes(link) == [
+            .viewport(held, columns: 80, rows: 24, take: true), .viewport(held, columns: 50, rows: 20),
+        ])
+        await view.session.end()
+        try await view.run.value
+    }
+
+    /// Two views of one pane share its attachment, so the Host cannot tell a
+    /// late resize from the first apart from the second's own.
+    @Test(.timeLimit(.minutes(1))) func aResizeDueWhileAnotherViewTakesTheSizeIsNeverSent() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let first = try await watch(project, pane)
+        let second = try await watch(project, pane)
+        let firstSize = try #require(first.session.sizeOwnership)
+        let secondSize = try #require(second.session.sizeOwnership)
+        #expect(await firstSize.take() == .taken)
+        let gate = ScriptedTransportCallGate()
+        let held = RecordingCmuxTransport.held(pane)
+        let taking = CmuxCommand.viewport(held, columns: 60, rows: 20, take: true)
+        await link.script { command in
+            if command == taking { await gate.waitUntilOpen() }
+        }
+        second.session.resize(cols: 60, rows: 20)
+        let taken = Task { await secondSize.take() }
+        await gate.waitForEntry()
+        first.session.resize(cols: 50, rows: 20)
+        try await Task.sleep(for: .milliseconds(400))
+        await gate.open()
+        #expect(await taken.value == .taken)
+        #expect(await sizes(link) == [.viewport(held, columns: 80, rows: 24, take: true), taking])
+        await first.session.end()
+        await second.session.end()
+        try await first.run.value
+        try await second.run.value
+    }
+}
+
+extension CmuxConsoleProjectionTests {
+    @Test(.timeLimit(.minutes(1))) func theWheelReachesTheHostAndARefusalOfItEndsNothing() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        await link.paint { sequence in
+            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":\#(sequence),"grid":{"format":"cmux.render-grid.v1","columns":80,"rows":24,"active_screen":"alternate","modes":[{"code":1000,"on":true}],"row_spans":[]}}"#
+            return CmuxEvent(line: Data(line.utf8))
+        }
+        let view = try await watch(project, pane)
+        let screen = try await project.openSurface(pane, user: UUID())
+        while screen.grid == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let failure = refusal(.busy)
+        await link.script { command in
+            if case .scroll = command { throw failure }
+        }
+        let read = screen.localWrites
+        let notches = String(repeating: "\u{1B}[<64;8;5M", count: 3)
+        try await view.session.sendAcknowledged(Data(notches.utf8))
+        let held = RecordingCmuxTransport.held(pane)
+        while await !link.commands.contains(where: {
+            if case .scroll(held, 1, 7, 4, _) = $0.1 { true } else { false }
+        }) { try await Task.sleep(for: .milliseconds(10)) }
+        // A wheel can move a list's selection, so an answer resting on the
+        // screen from before it is held.
+        let lease = try await project.openChat(pane)
+        await #expect(throws: CmuxChatTyping.TypedElsewhere.self) {
+            try await lease.writeUnlessTyped(.keys(["1"]), read)
+        }
+        await lease.close()
+        try await view.session.sendAcknowledged(Data("a".utf8))
+        #expect(await link.commands.last?.1 == .input(held, text: "a", paste: false))
+        await view.session.end()
+    }
+}
+
+extension CmuxConsoleProjectionTests {
+    /// The second view's take never happened, so the first still owns the size.
+    @Test(.timeLimit(.minutes(1))) func aTakeThatFailsLeavesTheFirstViewToGiveItsSizeBack() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let first = try await watch(project, pane)
+        let second = try await watch(project, pane)
+        let firstSize = try #require(first.session.sizeOwnership)
+        let secondSize = try #require(second.session.sizeOwnership)
+        #expect(await firstSize.take() == .taken)
+        let gate = ScriptedTransportCallGate()
+        let held = RecordingCmuxTransport.held(pane)
+        let taking = CmuxCommand.viewport(held, columns: 60, rows: 20, take: true)
+        let failure = refusal(.expired)
+        await link.script { command in
+            guard command == taking else { return }
+            await gate.waitUntilOpen()
+            throw failure
+        }
+        second.session.resize(cols: 60, rows: 20)
+        let taken = Task { await secondSize.take() }
+        await gate.waitForEntry()
+        first.session.resize(cols: 50, rows: 20)
+        try await Task.sleep(for: .milliseconds(400))
+        await gate.open()
+        #expect(await taken.value == .refused)
+        firstSize.viewerLeft()
+        try await waitsFor(.clearViewport(held), on: link)
+        await first.session.end()
+        await second.session.end()
+        try await first.run.value
+        try await second.run.value
+    }
+}
+
+extension CmuxConsoleProjectionTests {
+    /// Chat lets its attach go between reading a card and answering it.
+    @Test(.timeLimit(.minutes(1))) func typingBetweenTwoAttachesStillCountsAgainstAnEarlierRead() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        await link.paint { sequence in
+            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":\#(sequence),"grid":{"anchor":"screen","format":"cmux.render-grid.v1","columns":80,"rows":24,"row_spans":[]}}"#
+            return CmuxEvent(line: Data(line.utf8))
+        }
+        let reader = UUID()
+        let read = try await project.openSurface(pane, user: reader)
+        while read.grid == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let mark = read.localWrites
+        await project.release(read, user: reader)
+        let view = try await watch(project, pane)
+        try await view.session.sendAcknowledged(Data("a".utf8))
+        await view.session.end()
+        try await view.run.value
+        let lease = try await project.openChat(pane)
+        await #expect(throws: CmuxChatTyping.TypedElsewhere.self) {
+            try await lease.writeUnlessTyped(.keys(["1"]), mark)
+        }
+        await lease.close()
     }
 }
