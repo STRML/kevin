@@ -17,6 +17,7 @@ final class AgentNotificationRouter {
     var path: [ConsoleAgent.ID] = [] {
         didSet {
             if let cardLanding, path.last != cardLanding.agentID { self.cardLanding = nil }
+            if path.last != shellReturnAgent { shellReturnAgent = nil }
         }
     }
 
@@ -27,6 +28,7 @@ final class AgentNotificationRouter {
 
     private(set) var cardLanding: CardLanding?
     @ObservationIgnored private var checkedCard: UUID?
+    @ObservationIgnored private var shellReturnAgent: ConsoleAgent.ID?
 
     /// The scene may build multiple details for its tabs. Only the visible recipient takes the read;
     /// a second tap, navigation away, or a surface selected during it cancels the first landing.
@@ -41,8 +43,16 @@ final class AgentNotificationRouter {
         return found && !Task.isCancelled && cardLanding == ticket && path.last == agentID && stillHere()
     }
 
-    func cancelCardLanding(for agentID: ConsoleAgent.ID) {
+    /// A manual surface or cover choice wins even while a tap is waiting for inventory.
+    func userNavigated(in agentID: ConsoleAgent.ID) {
         if cardLanding?.agentID == agentID { cardLanding = nil }
+        if shellReturnAgent == agentID { shellReturnAgent = nil }
+    }
+
+    func takeShellReturn(for agentID: ConsoleAgent.ID, repeatLanding: Int) -> Bool {
+        guard repeatLandings == repeatLanding, shellReturnAgent == agentID else { return false }
+        shellReturnAgent = nil
+        return true
     }
 
     /// A tap still waiting for its pane to appear in the Console.
@@ -90,6 +100,7 @@ final class AgentNotificationRouter {
         }
         cancelPending()
         cardLanding = nil
+        shellReturnAgent = nil
         guard let target else {
             path = []
             return true
@@ -97,6 +108,7 @@ final class AgentNotificationRouter {
         if knownAgentIDs.contains(target.agentID) || awaitsHostReport(target.agentID) {
             if path == [target.agentID] {
                 repeatLandings += 1
+                shellReturnAgent = target.agentID
             } else {
                 path = [target.agentID]
             }
