@@ -87,6 +87,7 @@ function paneRecords({ terminals, notices, watched }, book, requests) {
       ...pane,
       kind: agentKindNamed(terminal.agent_source) ?? pane.kind,
       cwd: terminal.current_directory || null,
+      title: terminal.title,
       notice: notices.get(surface) ?? null,
       watched: surface === watched,
       since: book.since,

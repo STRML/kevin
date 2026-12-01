@@ -226,6 +226,71 @@ suite("cmux push contents", () => {
     assert.ok(!logs.join("\n").includes("Which store"));
   });
 
+  const titled = async (title, extra = {}) => {
+    cmux.addPane("a", { title, ...extra });
+    startHelper();
+    await finishTurn();
+    return sent.map(({ payload }) => payload.title);
+  };
+
+  test("names the pane by the title the app's row shows, glyphs stripped", async () => {
+    assert.deepEqual(await titled("\u280B  kevin"), ["kevin"]);
+  });
+
+  for (const [name, title] of [
+    ["empty", ""],
+    ["only glyphs", "\u280B\u2733 "],
+    ["the agent's own label", "Claude"],
+    ["the folder", "a"],
+  ]) {
+    test(`keeps the agent label for a title that is ${name}`, async () => {
+      assert.deepEqual(await titled(title), ["Claude"]);
+    });
+  }
+
+  test("strips controls and bidi marks, and keeps one line of at most 80 graphemes", async () => {
+    const [name] = await titled(`first\nsecond\u202E ${"x".repeat(200)}`);
+    assert.ok(!/[\n\u202E]/.test(name));
+    assert.ok([...name].length <= 80);
+    assert.ok(name.startsWith("first second"));
+  });
+
+  test("takes the title when the alert is decided, not an earlier one", async () => {
+    cmux.addPane("a", { title: "old name" });
+    startHelper();
+    await settle();
+    cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    cmux.rename("a", "new name");
+    cmux.hook("a", "Stop");
+    await settle();
+    cmux.notify("a", "Completed");
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => payload.title), ["new name"]);
+  });
+
+  test("gives two panes of one workspace their own names", async () => {
+    cmux.addPane("a", { title: "first agent" });
+    cmux.addPane("b", { title: "second agent" });
+    startHelper();
+    await finishTurn();
+    cmux.hook("b", "UserPromptSubmit", 101);
+    await settle();
+    cmux.hook("b", "Stop", 101);
+    await settle();
+    cmux.notify("b", "Completed");
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => [payload.pane, payload.title]), [
+      [surfaceId("a"), "first agent"],
+      [surfaceId("b"), "second agent"],
+    ]);
+  });
+
+  test("keeps the agent label with include_text false", async () => {
+    writeFileSync(join(directory, "cmux-notify.json"), JSON.stringify({ include_text: false }));
+    assert.deepEqual(await titled("kevin"), ["Claude"]);
+  });
+
   test("says nothing beyond the status, and looks nothing up, with include_text false", async () => {
     writeFileSync(join(directory, "cmux-notify.json"), JSON.stringify({ include_text: false }));
     startHelper();
@@ -284,6 +349,7 @@ suite("cmux push contents", () => {
   });
 
   test("logs nothing the alert says", async () => {
+    cmux.addPane("a", { title: "private title" });
     startHelper();
     await finishTurn();
     assert.ok(!logs.join("\n").includes("secret transcript text"));

@@ -1,5 +1,5 @@
 {
-  "version": "0.5.21",
+  "version": "0.5.22",
   "files": [
     {
       "path": "cmux/detail.js",
@@ -7,7 +7,7 @@
     },
     {
       "path": "cmux/follower.js",
-      "sha256": "d982da608a7581d16ffa8e6b9e525b9edb8a8ccbcf28da3c2773653f28735b20"
+      "sha256": "b9b8e61b0249a1dcbeecd52888df66b49b7076a71d38a5649a78619853eb9013"
     },
     {
       "path": "cmux/host.js",
@@ -15,7 +15,7 @@
     },
     {
       "path": "cmux/notifier.js",
-      "sha256": "cce78e59eba1eef94a1a73803c3f7cd4139ee82777495f3456684976b641c8c4"
+      "sha256": "d55a0463de9b8a8faa6f1981aff77f7023f19136c8af466c63ffad202e91aecc"
     },
     {
       "path": "cmux/panes.js",
@@ -32,6 +32,10 @@
     {
       "path": "cmux/summaries.js",
       "sha256": "da86988c95920884ef0e4c21667999d06c02bb67ec0d2c0be55571b25a3df7f9"
+    },
+    {
+      "path": "cmux/title.js",
+      "sha256": "208b7de51ecc2a0f6a7b41776e34a60f1f283f65d617420902c31dd6066db3d4"
     },
     {
       "path": "cmux/transcript.js",
@@ -195,7 +199,7 @@
     },
     {
       "path": "shared/notification-detail.js",
-      "sha256": "0f719b9ba797339645f3e8eaa43b008ebcaf79c6bdc67ca7274673ac4aecc69b"
+      "sha256": "7ca9d9689aec3ca9ad75ad07958420e65e56d7a326ca049b055e04f723767bb0"
     },
     {
       "path": "shared/notification-envelope.js",
@@ -375,7 +379,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "303c776ecfed64e3851a28cf2bf69503d94f2e7f502c6040cc88de38beddddea"
+      "sha256": "ff620f62d24b0f44bf61b491dbcdf7f66ce5447c5157e29224afbe22dcdfe506"
     }
   ]
 }

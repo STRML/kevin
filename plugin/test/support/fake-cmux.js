@@ -39,8 +39,12 @@ export class FakeCmux {
   #clock = Date.now();
   port = null;
 
-  addPane(name, { source = "claude_code", cwd = `/Users/someone/work/${name}` } = {}) {
-    this.panes.set(surfaceId(name), { source, cwd });
+  addPane(name, { source = "claude_code", cwd = `/Users/someone/work/${name}`, title = "" } = {}) {
+    this.panes.set(surfaceId(name), { source, cwd, title });
+  }
+
+  rename(name, title) {
+    this.panes.get(surfaceId(name)).title = title;
   }
 
   async start() {
@@ -279,7 +283,7 @@ export class FakeCmux {
                 agent_source: pane.source,
                 agent_state: null,
                 current_directory: pane.cwd,
-                title: "private title",
+                title: pane.title,
                 is_focused: this.focused === surface,
               })),
             },

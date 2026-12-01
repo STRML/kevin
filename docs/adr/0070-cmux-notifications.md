@@ -111,11 +111,20 @@ carries no subagent marker.
   verdicts and what it sent under `cmux/`, so a restart of either side repeats
   nothing and still sends what arrived in between.
 - **Contents.** The push is the v1 envelope: surface id, agent kind (`claude`,
-  `codex`, `omp`, `agy`), status, the working folder's name, the agent's label
-  and a `detail` (`{k, head?, text?, opts?}`) saying what the agent asks or
-  said. All of it is sealed with the device's Notification Key; the APNs alert
-  text stays generic. Workspace titles are never sent, because cmux writes them
-  from the conversation.
+  `codex`, `omp`, `agy`), status, the working folder's name, a title and a
+  `detail` (`{k, head?, text?, opts?}`) saying what the agent asks or said. All of
+  it is sealed with the device's Notification Key; the APNs alert text stays
+  generic.
+- **The title is the pane's own name.** It is the title cmux lists for the
+  terminal, without the status glyphs an Agent puts in front, which is what the
+  app's Agents list shows for that row, taken from the same snapshot that decides
+  the alert and so not kept across a rename. It is one line of at most 80
+  graphemes, stripped as a detail is. Without a name, with one equal to the
+  agent's label or the folder, or with `include_text` off, the title is the agent's
+  label. cmux writes these titles from the conversation, so a title can say what
+  the work is about, and it goes only inside the sealed envelope, never into the
+  APNs text or a log. Workspace titles are never sent: a workspace holds panes
+  of several Agents.
 - **Where a detail comes from.** A question, permission or plan comes from
   cmux's pending feed requests (`feed.list`; a plan arrives as the tool input's
 JSON text, and its `plan` is what is shown), else from the agent's
