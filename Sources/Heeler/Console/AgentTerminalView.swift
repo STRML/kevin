@@ -1162,17 +1162,7 @@ struct AgentTerminalView: View {
         .overlay(alignment: .top) {
             ZStack(alignment: .top) {
                 if headerControlPlacement == .floating || isBackHeaderExpanded || connectionRecoveryTitle != nil {
-                    LinearGradient(
-                        stops: [
-                            .init(color: themePalette.background.opacity(0.72), location: 0),
-                            .init(color: themePalette.background.opacity(0.42), location: 0.65),
-                            .init(color: themePalette.background.opacity(0), location: 1),
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom)
-                    .frame(height: backHeaderTop + AgentDetailHeader.controlSize + 18)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                    AgentDetailHeaderBackdrop(color: themePalette.background, top: backHeaderTop)
                 }
                 AgentDetailHeader(
                     palette: themePalette,

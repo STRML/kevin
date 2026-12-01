@@ -523,6 +523,9 @@ struct AgentChatSurfaceView: View {
         }
         .padding(.top, topInset)
         .overlay(alignment: .top) {
+            AgentDetailHeaderBackdrop(color: themeColors.background, top: backHeaderTop)
+        }
+        .overlay(alignment: .top) {
             KeyedContent(key: headerChromeKey) {
                 AgentDetailHeader(
                     palette: themePalette,
@@ -701,7 +704,7 @@ struct AgentChatSurfaceView: View {
     /// The back header's band over the conversation's top edge. Level with
     /// the bar, the header can sit wholly above that edge.
     private var headerObstruction: CGFloat {
-        max(0, backHeaderTop + AgentDetailHeader.controlSize + 4 - topInset)
+        max(0, AgentDetailHeader.contentClearance(top: backHeaderTop) - topInset)
     }
 
     @ViewBuilder

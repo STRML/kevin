@@ -43,6 +43,39 @@ struct AgentDetailHeader: View {
         return barRow.top
     }
 
+    /// What a header that shares the bar's row leaves at each end for the bar's
+    /// own controls.
+    struct Slots: Equatable {
+        var leading: CGFloat
+        var trailing: CGFloat
+    }
+
+    /// The gap kept between the title and a bar control.
+    static let barGap: CGFloat = 8
+    /// The spacing of the header's own row, which the slots count in their gap.
+    static let rowSpacing: CGFloat = 8
+
+    /// The room the title leaves at each end: from the header's own edge to the
+    /// bar's control that stands there, and a gap. With no measured control, or
+    /// with the header not measured yet, `fallback`. Never more than two fifths of
+    /// the header at one end, so a stray measure cannot take the title away.
+    static func barSlots(frame: CGRect, band: NavigationBarBand?, fallback: CGFloat) -> Slots {
+        guard frame.width > 0, let band else { return Slots(leading: fallback, trailing: fallback) }
+        let limit = frame.width * 0.4
+        func room(_ measured: CGFloat?) -> CGFloat {
+            measured.map { min(limit, max(0, $0)) } ?? fallback
+        }
+        return Slots(
+            leading: room(band.leadingMaxX.map { $0 - frame.minX + barGap }),
+            trailing: room(band.trailingMinX.map { frame.maxX - $0 + barGap }))
+    }
+
+    /// How far down from the top of the screen content may start, so nothing
+    /// rests under the title capsule: the capsule's bottom edge and a gap.
+    static func contentClearance(top: CGFloat) -> CGFloat {
+        top + controlSize + 4
+    }
+
     /// Whether the header shares the bar's row, which then holds the
     /// header's trailing controls.
     static func levelsWithBar(_ barRow: NavigationBarBand?) -> Bool {
@@ -74,7 +107,9 @@ struct AgentDetailHeader: View {
 
     @State private var trailingWidth: CGFloat = 0
     @State private var trailingSafeInset: CGFloat = 0
+    @State private var frame = CGRect.zero
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.detailBarRow) private var barRow
 
     /// Both side slots are this wide while expanded, so the title sits at the
     /// header's centre rather than between controls of different widths.
@@ -95,12 +130,20 @@ struct AgentDetailHeader: View {
 
     private var trailingSlotWidth: CGFloat? {
         showsTitle && controlPlacement.reservesHorizontalControlWidth
-            ? slotWidth : nil
+            ? barSlot(\.trailing) : nil
+    }
+
+    /// Level with the bar, the title keeps to what the bar's own controls
+    /// leave, not to the middle of the screen; elsewhere the slots are equal.
+    private func barSlot(_ edge: KeyPath<Slots, CGFloat>) -> CGFloat {
+        guard controlPlacement == .horizontalToolbar else { return slotWidth }
+        let slots = Self.barSlots(frame: frame, band: barRow, fallback: slotWidth)
+        return max(0, slots[keyPath: edge] - Self.rowSpacing)
     }
 
     var body: some View {
         let _ = PerfTrace.count("AgentDetailHeader.body")
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: Self.rowSpacing) {
             leadingSlot
             if showsTitle, let title {
                 titlePill(title)
@@ -114,6 +157,9 @@ struct AgentDetailHeader: View {
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.trailing } action: {
             trailingSafeInset = $0
         }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+            frame = $0
+        }
         .padding(.leading, trailingSafeInset)
         .foregroundStyle(palette.foreground)
     }
@@ -124,9 +170,9 @@ struct AgentDetailHeader: View {
             if let onBack {
                 AgentDetailHeaderButton("Back", systemImage: "chevron.left", action: onBack)
                     .headerGlass(in: .circle)
-                    .frame(width: showsTitle ? slotWidth : nil, alignment: .leading)
+                    .frame(width: showsTitle ? barSlot(\.leading) : nil, alignment: .leading)
             } else if showsTitle {
-                Color.clear.frame(width: slotWidth)
+                Color.clear.frame(width: barSlot(\.leading))
             }
         }
     }
@@ -136,7 +182,7 @@ struct AgentDetailHeader: View {
         switch controlPlacement {
         case .horizontalToolbar:
             if showsTitle {
-                Color.clear.frame(width: slotWidth, height: Self.controlSize)
+                Color.clear.frame(width: barSlot(\.trailing), height: Self.controlSize)
             }
         case .floating where holdsControlRoom:
             Color.clear.frame(width: slotWidth, height: Self.controlSize)
@@ -731,3 +777,43 @@ private struct VerticalToolbarReader: ViewModifier {
     }
 }
 #endif
+
+/// The theme's background behind the header's band, solid under the title
+/// capsule and fading out below it, so that nothing scrolling under the capsule
+/// can be read through its glass, in every layout and with Reduce Transparency
+/// on. It reserves no room: content starts below it by `contentClearance`.
+struct AgentDetailHeaderBackdrop: View {
+    let color: Color
+    /// Where the header's top edge sits (`AgentDetailHeader.top`).
+    let top: CGFloat
+
+    /// How far it fades below the capsule's edge.
+    static let tail: CGFloat = 18
+
+    static func height(top: CGFloat) -> CGFloat {
+        AgentDetailHeader.contentClearance(top: top) + tail
+    }
+
+    /// The share of the background that covers a point `y` down from the top.
+    static func opacity(at y: CGFloat, top: CGFloat) -> Double {
+        let solid = AgentDetailHeader.contentClearance(top: top)
+        guard y > solid else { return 1 }
+        return max(0, 1 - Double((y - solid) / tail))
+    }
+
+    var body: some View {
+        let height = Self.height(top: top)
+        let solid = AgentDetailHeader.contentClearance(top: top) / height
+        LinearGradient(
+            stops: [
+                .init(color: color, location: 0),
+                .init(color: color, location: solid),
+                .init(color: color.opacity(0), location: 1),
+            ],
+            startPoint: .top, endPoint: .bottom
+        )
+        .frame(height: height)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}

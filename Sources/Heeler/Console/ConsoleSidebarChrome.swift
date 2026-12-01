@@ -546,6 +546,11 @@ extension EnvironmentValues {
 struct NavigationBarBand: Equatable {
     var top: CGFloat = 0
     var bottom: CGFloat = 0
+    /// Where the bar's controls on its leading side end, and where those on its
+    /// trailing side begin, in window coordinates; nil when none was found. The
+    /// title the detail's header draws between them keeps to what is left.
+    var leadingMaxX: CGFloat?
+    var trailingMinX: CGFloat?
 }
 
 struct NavigationBarTopReader: UIViewRepresentable {
@@ -592,11 +597,40 @@ struct NavigationBarTopReader: UIViewRepresentable {
             }
             let bar = navigation.navigationBar
             let frame = bar.convert(bar.bounds, to: navigation.view)
-            let band = NavigationBarBand(top: frame.minY, bottom: frame.maxY)
+            let edges = Self.controlEdges(in: bar)
+            let band = NavigationBarBand(
+                top: frame.minY, bottom: frame.maxY, leadingMaxX: edges.leadingMaxX, trailingMinX: edges.trailingMinX)
             guard band != reported else { return }
             reported = band
             let onChange = onChange
             Task { @MainActor in onChange(band) }
+        }
+
+        /// The inner edges of the bar's buttons on each side of its middle. A
+        /// control's own subviews are its own, and a control wider than two
+        /// fifths of the bar is not a button.
+        private static func controlEdges(in bar: UINavigationBar) -> (leadingMaxX: CGFloat?, trailingMinX: CGFloat?) {
+            guard bar.window != nil else { return (nil, nil) }
+            let barFrame = bar.convert(bar.bounds, to: nil)
+            var leading: CGFloat?
+            var trailing: CGFloat?
+            func visit(_ view: UIView) {
+                for subview in view.subviews where !subview.isHidden && subview.alpha > 0.01 {
+                    guard subview is UIControl else {
+                        visit(subview)
+                        continue
+                    }
+                    let frame = subview.convert(subview.bounds, to: nil)
+                    guard frame.width >= 20, frame.height > 0, frame.width <= barFrame.width * 0.4 else { continue }
+                    if frame.midX < barFrame.midX {
+                        leading = max(leading ?? frame.maxX, frame.maxX)
+                    } else {
+                        trailing = min(trailing ?? frame.minX, frame.minX)
+                    }
+                }
+            }
+            visit(bar)
+            return (leading, trailing)
         }
 
         private func enclosingNavigationController() -> UINavigationController? {
