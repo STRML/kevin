@@ -42,6 +42,9 @@ struct HeelerApp: App {
             #endif
             await pushDelegate.appModel.refreshUsageInBackground()
         }
+        .onChange(of: scenePhase, initial: true) {
+            MainThreadStallMonitor.shared.setActive(scenePhase == .active)
+        }
         .onChange(of: scenePhase) {
             #if DEBUG && targetEnvironment(simulator)
                 guard !DemoScreenshotMode.isEnabled else { return }
