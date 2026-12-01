@@ -460,7 +460,7 @@ final class HostLiveActivityCoordinator {
             return
         }
         guard controller.areEnabled else {
-            reconcileNotes[hostID] = String(localized: "idle — iOS has Live Activities disabled for Heeler")
+            reconcileNotes[hostID] = String(localized: "idle — iOS has Live Activities disabled for Kevin")
             return
         }
         do {
@@ -482,7 +482,7 @@ final class HostLiveActivityCoordinator {
     /// order the gates run. Settings shows the note under the Host's Live
     /// Activity toggle, so each reads as one phrase in the app's language.
     private func idleNote(for hostID: Host.ID) -> String {
-        if !controller.areEnabled { return String(localized: "idle — iOS has Live Activities disabled for Heeler") }
+        if !controller.areEnabled { return String(localized: "idle — iOS has Live Activities disabled for Kevin") }
         if !preferences.isEnabled(for: hostID) { return String(localized: "idle — the per-Host toggle is off") }
         if registrationGate(hostID) != .open {
             return String(localized: "idle — this device is not registered with the Host Helper")

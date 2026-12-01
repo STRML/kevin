@@ -269,7 +269,24 @@ struct HostLiveActivityCoordinatorTests {
         }
     }
 
-    @Test func anUnconfirmedHostStartsNoActivityUntilConfirmedAsHerdrTUI() async throws {
+    @Test func aHerdrTUIHostStartsNoActivityEvenOnceConfirmed() async throws {
+        try await withFixture { defaults in
+            let catalog = HostStore(volatileHosts: [
+                Host(id: host.id, address: "box.example", username: "dev", serverKind: .herdrTUI)
+            ])
+            try await registerDevice()
+            armWorld()
+            let coordinator = makeCoordinator(
+                defaults: defaults, supportsHost: { catalog.supportsLiveActivities(for: $0) })
+            coordinator.start()
+            coordinator.agentsDidChange([agent(observedPaneID, .working)])
+            try await Task.sleep(for: .milliseconds(150))
+
+            #expect(controller.requestedHandles.isEmpty)
+        }
+    }
+
+    @Test func anUnconfirmedHostStartsNoActivityUntilConfirmedAsATmuxHost() async throws {
         try await withFixture { defaults in
             let catalog = HostStore(volatileHosts: [
                 Host(id: host.id, address: "box.example", username: "dev", serverKind: .unconfirmed)
@@ -284,7 +301,7 @@ struct HostLiveActivityCoordinatorTests {
             try await Task.sleep(for: .milliseconds(150))
             #expect(controller.requestedHandles.isEmpty)
 
-            try catalog.confirmServerKind(.herdrTUI, for: host.id)
+            try catalog.confirmServerKind(.tmux, for: host.id)
             coordinator.layoutsDidChange()
             coordinator.connectionsDidChange()
             coordinator.agentsDidChange([agent(observedPaneID, .working)])

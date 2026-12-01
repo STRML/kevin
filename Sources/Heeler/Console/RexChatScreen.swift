@@ -81,7 +81,7 @@ enum RexChatScreen {
     /// UTF-8 bytes. Rex drops a longer one whole.
     static let hyperlinkBytes = 2046
 
-    private static let log = Logger(subsystem: "dev.bybee.heeler", category: "RexChatScreen")
+    private static let log = Logger(subsystem: AppIdentity.bundleID, category: "RexChatScreen")
 
     /// What a page asks for to reach the end of `remaining` bytes: `max_bytes`
     /// counts the text as JSON escapes it, and one byte takes at most six

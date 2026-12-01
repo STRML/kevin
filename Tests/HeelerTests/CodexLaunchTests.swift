@@ -90,11 +90,9 @@ struct CodexLaunchTests {
         let noticeExplanation = waiting.explanation(launchNotice: .codexSharedServer)
         #expect(noticeExplanation.contains("codex \(ChatLaunchNotice.unbrokenNoDaemon) resume"))
         #expect(!noticeExplanation.contains("daemon stop"))
-        let expectedGuideURL =
-            "https://docs.heeler.bybee.dev/chat-troubleshooting#codex-started-without---no-daemon"
-        #expect(waiting.launchNotice(.codexSharedServer)?.guideURL?.absoluteString == expectedGuideURL)
-        #expect(waiting.guideURL(launchNotice: .codexSharedServer)?.absoluteString == expectedGuideURL)
-        #expect(ChatUnavailableReason.codexSharedDaemon.guideURL(launchNotice: nil)?.absoluteString == expectedGuideURL)
+        #expect(waiting.launchNotice(.codexSharedServer)?.guideURL == nil)
+        #expect(waiting.guideURL(launchNotice: .codexSharedServer) == nil)
+        #expect(ChatUnavailableReason.codexSharedDaemon.guideURL(launchNotice: nil) == nil)
 
         for other in [ChatUnavailableReason.notFound(searchedAll: true), .noSession(.claude)] {
             #expect(other.title(launchNotice: .codexSharedServer) == other.title)
@@ -104,9 +102,7 @@ struct CodexLaunchTests {
         }
     }
 
-    @Test func cannotTellConversationReasonsLinkToTroubleshootingGuide() {
-        let english = "https://docs.heeler.bybee.dev/chat-troubleshooting#cant-tell-the-conversation"
-        let chinese = "https://docs.heeler.bybee.dev/zh/chat-troubleshooting#cant-tell-the-conversation"
+    @Test func noReasonLinksToAGuideWrittenForAnotherApp() {
         let reasons: [ChatUnavailableReason] = [
             .cannotTellSession(.codex),
             .multipleSessions(.codex),
@@ -122,13 +118,11 @@ struct CodexLaunchTests {
             .cannotTellSessionOnRex(.omp, extensionInPlace: true),
         ]
         for reason in reasons {
-            #expect(reason.guideURL(launchNotice: nil, localization: "en")?.absoluteString == english)
-            #expect(reason.guideURL(launchNotice: nil, localization: "zh-Hans")?.absoluteString == chinese)
-            #expect(reason.guideURL(launchNotice: nil, localization: "ja")?.absoluteString == english)
+            for localization in ["en", "zh-Hans", "ja"] {
+                #expect(reason.guideURL(launchNotice: nil, localization: localization) == nil)
+            }
         }
-        #expect(
-            ChatLaunchNotice.codexSharedServer.guideURL(localization: "zh-Hans")?.absoluteString
-                == "https://docs.heeler.bybee.dev/zh/chat-troubleshooting#codex-started-without---no-daemon")
+        #expect(ChatLaunchNotice.codexSharedServer.guideURL(localization: "zh-Hans") == nil)
     }
 
     @MainActor

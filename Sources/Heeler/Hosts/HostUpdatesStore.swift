@@ -1,8 +1,7 @@
 import Foundation
 import Observation
 
-/// Which of the Hosts' Plugins and Helpers this app carries a newer version
-/// of, and the updates that bring them up (ADR 0048).
+/// Which of the Hosts' Helpers this app carries a newer version of, and the updates that bring them up (ADR 0048).
 ///
 /// What a Host holds is read once as each of its Servers connects, over the
 /// Console's connection, and kept until the next read. An update runs over a
@@ -24,13 +23,9 @@ final class HostUpdatesStore {
 
     /// How the store reaches the Hosts.
     struct Work: Sendable {
-        /// One read of a Herdr TUI Server's plugin over the Console's
-        /// connection.
-        var readPlugin: @Sendable (Host.ID) async -> HeelerPluginStatus = { _ in .unavailable }
         /// One read of a Host's Helper through one of its herdr-core or tmux
         /// Servers, nil when it could not be read.
         var readHelper: @Sendable (Host.ID) async -> HostHelperReading? = { _ in nil }
-        var updatePlugin: @Sendable (Host) async -> HeelerPluginActionRunner.Outcome = { _ in .init() }
         var updateHelper: @MainActor @Sendable (Host, _ repairing: Bool) async -> HelperOutcome = { _, _ in
             HelperOutcome()
         }
@@ -49,7 +44,6 @@ final class HostUpdatesStore {
     /// the ones this app carries, which no prompt has been shown for yet.
     private(set) var isPromptDue = false
 
-    private var plugins: [Host.ID: HeelerPluginStatus] = [:]
     private var helpers: [HostMachine.ID: HostHelperReading] = [:]
     /// What an update is doing, or did, to an item since its last reading.
     private var progress: [HostUpdateItem.ID: HostUpdateItem.State] = [:]
@@ -70,7 +64,6 @@ final class HostUpdatesStore {
     @ObservationIgnored private let isReachable: @MainActor (Host.ID) -> Bool
     @ObservationIgnored private let work: Work
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let bundledPlugin: PluginVersion
     @ObservationIgnored private let bundledHelper: PluginVersion
     @ObservationIgnored private let promptTiming: PromptTiming
 
@@ -86,7 +79,6 @@ final class HostUpdatesStore {
         isReachable: @escaping @MainActor (Host.ID) -> Bool = { _ in true },
         work: Work = Work(),
         defaults: UserDefaults = .standard,
-        bundledPlugin: PluginVersion = HeelerPluginCompatibility.bundled,
         bundledHelper: PluginVersion = HostHelperCompatibility.bundled,
         promptTiming: PromptTiming = PromptTiming()
     ) {
@@ -94,7 +86,6 @@ final class HostUpdatesStore {
         self.isReachable = isReachable
         self.work = work
         self.defaults = defaults
-        self.bundledPlugin = bundledPlugin
         self.bundledHelper = bundledHelper
         self.promptTiming = promptTiming
     }
@@ -111,11 +102,7 @@ final class HostUpdatesStore {
 
     /// The Host's items as its last readings alone say them.
     private func baseItems(of machine: HostMachine) -> [HostUpdateItem] {
-        var items = machine.servers.filter { $0.serverKind == .herdrTUI }.compactMap { record in
-            HostUpdateItem.plugin(plugins[record.id], on: record, bundled: bundledPlugin)
-        }
-        if let helper = helperItem(of: machine) { items.append(helper) }
-        return items
+        helperItem(of: machine).map { [$0] } ?? []
     }
 
     private func helperItem(of machine: HostMachine) -> HostUpdateItem? {
@@ -164,66 +151,36 @@ final class HostUpdatesStore {
         Task { await read(hosts().filter { $0.serverKind.usesHostHelper && isReachable($0.id) }) }
     }
 
-    /// A plugin as its Server's page read it, or changed it. A read that
-    /// could not say leaves the last one in place.
-    func notePlugin(_ status: HeelerPluginStatus, for id: Host.ID) {
-        switch status {
-        case .installed, .notInstalled, .unsupportedPlatform:
-            guard hosts().contains(where: { $0.id == id }) else { return }
-            plugins[id] = status
-        case .checking, .unsupportedServerKind, .unavailable:
-            break
-        }
-    }
-
     /// The catalog changed: what was read of a Host that is gone, or reached
     /// another way now, goes with it.
     func catalogDidChange() {
-        let hosts = hosts()
-        let records = Set(hosts.map(\.id))
-        let machines = Set(hosts.map(HostMachine.Connection.init))
-        plugins = plugins.filter { records.contains($0.key) }
+        let machines = Set(hosts().map(HostMachine.Connection.init))
         helpers = helpers.filter { machines.contains($0.key) }
         progress = progress.filter { entry in
             switch entry.key {
-            case .plugin(let id): records.contains(id)
             case .helper(let machine): machines.contains(machine)
             }
         }
     }
 
-    private enum Read: Sendable {
-        case plugin(Host.ID, HeelerPluginStatus)
-        case helper(HostMachine.ID, HostHelperReading?)
-    }
-
     private func read(_ records: [Host]) async {
-        let pluginRecords = records.filter { $0.serverKind == .herdrTUI }
         // One read answers for a Host, whichever of its Servers carries it.
         var helperRecords: [HostMachine.ID: Host] = [:]
         for record in records where record.serverKind.usesHostHelper {
             let machine = HostMachine.Connection(record)
             if helperRecords[machine] == nil { helperRecords[machine] = record }
         }
-        guard !pluginRecords.isEmpty || !helperRecords.isEmpty else { return }
+        guard !helperRecords.isEmpty else { return }
         readsInFlight += 1
         defer { readsInFlight -= 1 }
         let work = work
-        await withTaskGroup(of: Read.self) { group in
-            for record in pluginRecords {
-                group.addTask { .plugin(record.id, await work.readPlugin(record.id)) }
-            }
+        await withTaskGroup(of: (HostMachine.ID, HostHelperReading?).self) { group in
             for (machine, record) in helperRecords {
-                group.addTask { .helper(machine, await work.readHelper(record.id)) }
+                group.addTask { (machine, await work.readHelper(record.id)) }
             }
-            for await read in group {
-                switch read {
-                case .plugin(let id, let status):
-                    notePlugin(status, for: id)
-                case .helper(let machine, let reading):
-                    if let reading, hosts().contains(where: { HostMachine.Connection($0) == machine }) {
-                        helpers[machine] = reading
-                    }
+            for await (machine, reading) in group {
+                if let reading, hosts().contains(where: { HostMachine.Connection($0) == machine }) {
+                    helpers[machine] = reading
                 }
             }
         }
@@ -286,86 +243,59 @@ final class HostUpdatesStore {
             return
         }
         progress[job.id] = .updating
-        switch job.id {
-        case .plugin(let id):
-            let outcome = await work.updatePlugin(record)
-            if let status = outcome.readBack { notePlugin(status, for: id) }
-            var wasRead = true
-            if outcome.isUncertain {
-                progress[job.id] = .readingBack
-                await work.sleep(Self.readBackDelay)
-                let status = await work.readPlugin(id)
-                notePlugin(status, for: id)
-                switch status {
-                case .installed, .notInstalled: break
-                case .checking, .unsupportedPlatform, .unsupportedServerKind, .unavailable: wasRead = false
-                }
+        let outcome = await work.updateHelper(record, job.repairing)
+        if let reading = outcome.readBack { helpers[machine] = reading }
+        var wasRead = true
+        if outcome.isUncertain {
+            progress[job.id] = .readingBack
+            await work.sleep(Self.readBackDelay)
+            if let reading = await work.readHelper(record.id) {
+                helpers[machine] = reading
+            } else {
+                wasRead = false
             }
-            let base = hosts().first { $0.id == id }.flatMap {
-                HostUpdateItem.plugin(plugins[id], on: $0, bundled: bundledPlugin)
-            }
-            progress[job.id] = conclusion(
-                for: item, base: base,
-                failure: outcome.failure.map { HostUpdateFailure(message: $0.message, detail: $0.detail) },
-                isUncertain: outcome.isUncertain, wasRead: wasRead)
-        case .helper:
-            let outcome = await work.updateHelper(record, job.repairing)
-            if let reading = outcome.readBack { helpers[machine] = reading }
-            var wasRead = true
-            if outcome.isUncertain {
-                progress[job.id] = .readingBack
-                await work.sleep(Self.readBackDelay)
-                if let reading = await work.readHelper(record.id) {
-                    helpers[machine] = reading
-                } else {
-                    wasRead = false
-                }
-            }
-            let reading = helpers[machine]
-            if wasRead, let reading, reading.installAction == .repair {
-                // The update put something there that does not stand.
-                let said = reading.presentation
-                progress[job.id] = .damaged(
-                    HostUpdateFailure(
-                        message: String(localized: "\(said.value.asSentence) \(said.detail)"),
-                        detail: outcome.failure))
-                return
-            }
-            let base = HostUpdateItem.helper(reading, on: machine, through: record, scope: item.scope)
-            // An update that ended without an answer is worded here, so what
-            // the connection said goes under it.
-            progress[job.id] = conclusion(
-                for: item, base: base,
-                failure: outcome.failure.map {
-                    HostUpdateFailure(message: $0, detail: outcome.isUncertain ? $0 : nil)
-                },
-                isUncertain: outcome.isUncertain, wasRead: wasRead)
         }
+        let reading = helpers[machine]
+        if wasRead, let reading, reading.installAction == .repair {
+            // The update put something there that does not stand.
+            let said = reading.presentation
+            progress[job.id] = .damaged(
+                HostUpdateFailure(
+                    message: String(localized: "\(said.value.asSentence) \(said.detail)"),
+                    detail: outcome.failure))
+            return
+        }
+        let base = HostUpdateItem.helper(reading, on: machine, through: record, scope: item.scope)
+        // An update that ended without an answer is worded here, so what
+        // the connection said goes under it.
+        progress[job.id] = conclusion(
+            base: base,
+            failure: outcome.failure.map {
+                HostUpdateFailure(message: $0, detail: outcome.isUncertain ? $0 : nil)
+            },
+            isUncertain: outcome.isUncertain, wasRead: wasRead)
     }
 
     /// What an update came to, from what the Host reads now. The reading has
     /// the last word: an update that reported a failure and left the Host
     /// current took.
     private func conclusion(
-        for item: HostUpdateItem, base: HostUpdateItem?, failure: HostUpdateFailure?, isUncertain: Bool,
-        wasRead: Bool
+        base: HostUpdateItem?, failure: HostUpdateFailure?, isUncertain: Bool, wasRead: Bool
     ) -> HostUpdateItem.State? {
         if wasRead, base?.state == .current { return .updated }
-        let name = item.component.name
+        let name = HostUpdateItem.helperName
         if isUncertain {
-            // The step's own failure says to run the Server's checks again,
-            // which this already did.
             guard wasRead, let base else {
                 return .failed(
                     HostUpdateFailure(
-                        message: String(localized: "The connection ended or the Host took too long, and Heeler could not read what is installed there now. Try again once the Host is connected."),
+                        message: String(localized: "The connection ended or the Host took too long, and Kevin could not read what is installed there now. Try again once the Host is connected."),
                         detail: failure?.detail))
             }
             return .failed(
                 HostUpdateFailure(
                     message: String(
                         localized: "The connection ended or the Host took too long, and it still has \(name) \(base.installed). The update may still finish there, so check again in a minute.",
-                        comment: "Arguments: Heeler Plugin or Host Helper, then the version the Host holds."),
+                        comment: "Arguments: Host Helper, then the version the Host holds."),
                     detail: failure?.detail))
         }
         if let failure { return .failed(failure) }
@@ -375,7 +305,7 @@ final class HostUpdatesStore {
             ? .failed(
                 HostUpdateFailure(
                     message: String(
-                        localized: "\(name) was not updated.", comment: "Argument: Heeler Plugin or Host Helper.")))
+                        localized: "\(name) was not updated.", comment: "Argument: Host Helper.")))
             : nil
     }
 
@@ -413,7 +343,7 @@ final class HostUpdatesStore {
 
     // MARK: Prompt
 
-    private var bundledVersions: String { "plugin \(bundledPlugin), helper \(bundledHelper)" }
+    private var bundledVersions: String { "helper \(bundledHelper)" }
 
     /// Decides, once for this launch, whether the prompt is due. It waits for
     /// the first Hosts to connect and be read, then looks for a short while
@@ -456,25 +386,8 @@ extension HostUpdatesStore.Work {
         helperDidChange: @escaping @MainActor @Sendable () -> Void = {}
     ) -> Self {
         Self(
-            readPlugin: { [weak console] id in
-                guard let console else { return .unavailable }
-                do {
-                    let plugin = try await console.withNotificationTransport(for: id) {
-                        try await $0.readHeelerPlugin()
-                    }
-                    return HeelerPluginStatus(.success(plugin))
-                } catch {
-                    return HeelerPluginStatus(.failure(error))
-                }
-            },
             readHelper: { [weak console] id in
                 try? await console?.withNotificationFiles(for: id) { try await $0.readHostHelper() }
-            },
-            updatePlugin: { host in
-                await HeelerPluginActionRunner(
-                    host: host, connector: dialing.connector, knownHosts: dialing.knownHosts,
-                    credentials: dialing.credentials
-                ).update()
             },
             updateHelper: { host, repairing in
                 let store = HostHelperStore.dialing(host, dependencies: dialing)
@@ -511,6 +424,9 @@ extension HostHelperStore {
                     hostKeyPolicy: policy, overlays: overlays)
                 if host.serverKind == .tmux {
                     return try await connector.connectTmux(settings: settings)
+                }
+                if host.serverKind == .cmux {
+                    return try await connector.connectCmux(settings: settings, viewports: CmuxViewportLedger())
                 }
                 return try await connector.connectCore(settings: settings)
             },

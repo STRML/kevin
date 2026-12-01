@@ -145,7 +145,7 @@ struct AgyDialogPlanner {
         for ordinal in ordinals.sorted() {
             guard let option = dialog.option(ordinal) else { throw .noSuchOption(ordinal) }
             guard option.role == .answer else {
-                throw .unsupported(String(localized: "Option \(ordinal) is not an answer Heeler can check."))
+                throw .unsupported(String(localized: "Option \(ordinal) is not an answer Kevin can check."))
             }
         }
         guard !dialog.hasTypedText else { throw .textFieldNotEmpty }

@@ -40,7 +40,7 @@ struct LaunchPreset: Codable, Equatable, Identifiable, Sendable {
                 String(localized: "Name \(kind.displayName)’s folder variable in this Host’s Accounts to launch one of its Accounts.")
             case .arguments(let error): error.message
             case .invalidVariableName(let name): String(localized: "\(name) is not a variable name.")
-            case .homeUnknown: String(localized: "Heeler could not find this Host’s home folder.")
+            case .homeUnknown: String(localized: "Kevin could not find this Host’s home folder.")
             }
         }
     }

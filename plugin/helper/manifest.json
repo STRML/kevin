@@ -1,6 +1,34 @@
 {
-  "version": "0.5.15",
+  "version": "0.5.16",
   "files": [
+    {
+      "path": "cmux/follower.js",
+      "sha256": "e8bafacbfb5a2fd27506dc989b6d8f9f7efd9aa433db1b826fc3a442a5758ec9"
+    },
+    {
+      "path": "cmux/host.js",
+      "sha256": "d4de0de1b47515541585ecf534e6e2eda3bf69a2655eb87effa0ff6ee41cfccf"
+    },
+    {
+      "path": "cmux/notifier.js",
+      "sha256": "9676165eafe0d05ab10115314cefc98921c3a940c4d6c49f351489c4d11f445d"
+    },
+    {
+      "path": "cmux/panes.js",
+      "sha256": "ab5ab82f7fd9db9aae6b239e5b002213ac47ca83daf0a39b712070cbd8f04acc"
+    },
+    {
+      "path": "cmux/signals.js",
+      "sha256": "2154b3b343e44f5c03517d8913251b448a403c816ba46d6d43684ebcaff0777f"
+    },
+    {
+      "path": "cmux/socket.js",
+      "sha256": "39d85af763ff92f1d8116d349836ea9f1b0ca84d7682c5f7e2f513dbf2e11fa6"
+    },
+    {
+      "path": "cmux/turn-state.js",
+      "sha256": "9e19f3d0057346136c24f00ed8321f16be9beb68bc9d0b45dacf74d2517af3bd"
+    },
     {
       "path": "core/agent-rule.js",
       "sha256": "d85512dc096b156f5876167c9a1738310afc3d1b2e6fb28a5f28372c904b8125"
@@ -11,7 +39,7 @@
     },
     {
       "path": "core/follower.js",
-      "sha256": "902aa77e02a9a890ddff3ab6df90e3a53c3e6102fc9d456ac4b502cb40e0c6eb"
+      "sha256": "63a56606dd8d6ab0c920c9ae99c7c72f7588784b3c55a382738508e87594a25a"
     },
     {
       "path": "core/frames.js",
@@ -39,11 +67,11 @@
     },
     {
       "path": "extensions/extension-folders.js",
-      "sha256": "4133fcfa4749a1799e297dd3113dea7c11d703c487770b55e006cb19d756001c"
+      "sha256": "2c77d0cc21470bb4868aa1a790745411a8aaa8757e49175e3f646c6e5cc2624b"
     },
     {
-      "path": "extensions/heeler-session.js",
-      "sha256": "fdc549da3372b1c8aa5db9ddc3a77f9195dc908fd3a42bb0414f51a7974af476"
+      "path": "extensions/kevin-session.js",
+      "sha256": "beb4c36859cb49acd21dab929453031864f738812b24bca88ba848e51d457f67"
     },
     {
       "path": "extensions/opencode/index.js",
@@ -55,19 +83,19 @@
     },
     {
       "path": "extensions/opencode/tui.js",
-      "sha256": "1440f8ccf401e23ee72b631689d0918a2529ccf420bb5a61e3e76f79af7c0e72"
+      "sha256": "2c0508e4a9eff821070939873a1418b5d65a0b74895228167e7de95ad2415b5d"
     },
     {
       "path": "main.js",
-      "sha256": "7b0c9f143900c1ce4c530dcbad4e7be2796b44edcd86c7796573f18ab65b199a"
+      "sha256": "dcc80ff915daaeb6bc17afb5d5af1c24d22dbb7fba37e1c089f9d926b2997397"
     },
     {
       "path": "notifications/activity.js",
-      "sha256": "0a89f18e7b285d39716fdc74a18e47ac499bc68dc36c37e89b07332d56c27e7a"
+      "sha256": "0636c5de1063bab2b7895961349af9e4f864a7c71575d9b5d593f9004722911f"
     },
     {
       "path": "notifications/notifier.js",
-      "sha256": "3667d0e51fdf8dd520fe15590897d1ef0f829836e3c225c0c22c7ac70bc6c36f"
+      "sha256": "291e346b2ea40dedc64fe9a72a820dc655b7bbb6d901c7583558c457299dbf5f"
     },
     {
       "path": "notifications/seen-marks.js",
@@ -110,16 +138,40 @@
       "sha256": "9e6fc10bacccd383edf55ccc2f4c64b39f52c2dad2fa2a462f0910e730944ae0"
     },
     {
-      "path": "shared/delivery/activity-seal.js",
-      "sha256": "07b26ef76df758b34822e6502d3a37636efd3981e286aec2daa72e0c1b4e5bc1"
+      "path": "shared/delivery/activity-fit.js",
+      "sha256": "ad5925799f73a3e040c9fc2af93ee4e036d9e7a7f4ddd2e81f0865943ec5b963"
     },
     {
-      "path": "shared/delivery/push.js",
-      "sha256": "9cbec4370b580eabf3a708264fd862fd2fc82d88c823a33fb00b14900399746b"
+      "path": "shared/delivery/apns-config.js",
+      "sha256": "12c1700f122e6d2892c0e87fb6826df326ca03a46fcfb46c44be512a32f16724"
+    },
+    {
+      "path": "shared/delivery/apns-connections.js",
+      "sha256": "4c0bc17be55f64bb90ab680406a5597f4acbc7815a8501d6e245e5079a52bfe1"
+    },
+    {
+      "path": "shared/delivery/apns-status.js",
+      "sha256": "e0f8543be6101f02fe118aa241f531f9417b5d7a02b30c4e888fa8c7a3433fcd"
+    },
+    {
+      "path": "shared/delivery/apns-token.js",
+      "sha256": "ab92c9f480c9f07a6d9e2924919e290d00bea51ff3093695415ea7392e783ca1"
+    },
+    {
+      "path": "shared/delivery/apns.js",
+      "sha256": "afa43adabd8c76198548bb3b13084271de3ddcbefd85f11e6639c065a40bedd5"
+    },
+    {
+      "path": "shared/delivery/collapse-key.js",
+      "sha256": "7db0b3be2587909a6b7e2a4be55bd12c02c2c1fb932168ea59084c8ec0618fc5"
+    },
+    {
+      "path": "shared/delivery/log-trim.js",
+      "sha256": "ce1f36ea1ef5ee0ad07711f4d879513882cf30af86f3855e4ef76383eeb48c08"
     },
     {
       "path": "shared/delivery/registrations.js",
-      "sha256": "4196325a92b39377ab1db4f6d58f301b712e3bd131b93471cc3fd479f32040fb"
+      "sha256": "411ff51bfea065a8aee4779a94a4444952964c15811bc879ada842d9abd163a0"
     },
     {
       "path": "shared/display-text.js",
@@ -127,7 +179,7 @@
     },
     {
       "path": "shared/notification-config.js",
-      "sha256": "40fc8dfc11a344159c4146c48a33625da88b586e738b9010361e9ab7c68b3e93"
+      "sha256": "c980655ea025a202e05b13dbffa22d01a3a623f83b608985a9c20b8c1f2f4db6"
     },
     {
       "path": "shared/notification-envelope.js",
@@ -291,7 +343,7 @@
     },
     {
       "path": "usage/agy-limits-desktop.js",
-      "sha256": "7f2fd01a371f0e77781feb63d28ca5f4c1f56bb7cb323e4bfd383810b621541f"
+      "sha256": "7a099ecbd16be1ce110c91370f032ee4d7101e8b74ca5a5087a6735944f054c3"
     },
     {
       "path": "usage/layout.js",
@@ -307,7 +359,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "c8a1c0348d8b5485799ed7ee8e5e738e85a23eeb0fad73cc7e6664bf0577d207"
+      "sha256": "d0a1ad57dc76ddddd0f07db143dbf233e9e0deaa52528ec1507186d95610cb64"
     }
   ]
 }

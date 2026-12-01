@@ -168,7 +168,7 @@ struct VoiceInputServiceDraft {
 @MainActor
 @Observable
 final class VoiceInputSettings {
-    static let keychainService = "dev.bybee.heeler.voice"
+    static let keychainService = AppIdentity.qualified("voice")
 
     enum SaveError: Error, Equatable {
         case invalidURL(VoiceInputCustomURL.Problem)

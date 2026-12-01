@@ -31,7 +31,7 @@ enum OMPDialogParser {
         if let progress = htmlFormProgress(from: title), panel.sections.count == 1 {
             return htmlForm(panel, progress: progress, on: screen)
         }
-        return unrecognized(panel, on: screen, String(localized: "Heeler does not know Oh My Pi's \u{201C}\(title)\u{201D} panel."))
+        return unrecognized(panel, on: screen, String(localized: "Kevin does not know Oh My Pi's \u{201C}\(title)\u{201D} panel."))
     }
 
     private static let approvalPrefix = "Allow tool:"
@@ -136,7 +136,7 @@ enum OMPDialogParser {
     /// multi-select question's or an option's description, leaves the
     /// question to the terminal.
     private static func ask(_ panel: OMPPanel, on screen: ANSIScreen) -> DialogParseResult {
-        let layout = String(localized: "Heeler doesn't know this question's layout. Answer it with these keys or in the terminal.")
+        let layout = String(localized: "Kevin doesn't know this question's layout. Answer it with these keys or in the terminal.")
         guard panel.sections.count == 3, let footer = panel.sections[2].first?.text else {
             return unrecognized(panel, on: screen, layout)
         }
@@ -168,7 +168,7 @@ enum OMPDialogParser {
             guard let (label, isFocused) = choice(line.text) else {
                 return unrecognized(
                     panel, on: screen,
-                    String(localized: "Heeler answers only Oh My Pi's single-select questions. Answer this one in the terminal."))
+                    String(localized: "Kevin answers only Oh My Pi's single-select questions. Answer this one in the terminal."))
             }
             options.append(
                 DialogOption(
@@ -257,7 +257,7 @@ enum OMPDialogParser {
         _ panel: OMPPanel, progress: HTMLFormProgress?, on screen: ANSIScreen
     ) -> DialogParseResult {
         let unsupported = String(
-            localized: "Heeler doesn't know this question's layout. Answer it in the terminal.")
+            localized: "Kevin doesn't know this question's layout. Answer it in the terminal.")
         guard let rawSection = panel.rawSections.first, !rawSection.isEmpty else {
             return unrecognized(panel, on: screen, unsupported)
         }

@@ -51,11 +51,11 @@ enum GrokDialogParser {
     }
 
     private static let unknownReason =
-        String(localized: "Heeler doesn't know this Grok Build card. Answer it with these keys or in the terminal.")
+        String(localized: "Kevin doesn't know this Grok Build card. Answer it with these keys or in the terminal.")
     private static let overlayReason =
         String(localized: "Grok Build is showing this card for an agent from its dashboard, which may not be this conversation. Answer it with these keys or in the terminal.")
     private static let questionReason =
-        String(localized: "Heeler answers only a single question Grok Build asks during its turn. Answer this one with these keys or in the terminal.")
+        String(localized: "Kevin answers only a single question Grok Build asks during its turn. Answer this one with these keys or in the terminal.")
     private static let forkReason =
         String(localized: "Grok Build's /fork asks this, and every answer forks. Always worktree and Never worktree also save a lasting choice. Answer in the terminal or with these keys.")
     private static let forkHiddenRowsReason =

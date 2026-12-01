@@ -34,6 +34,8 @@ enum HostProcessReader {
         /// A macOS Rex Devin validates its direct ACP writer between paste and Enter.
         /// Walk from the foreground PID without asking ps to list unrelated processes.
         var prefersDarwinChildPIDs = false
+        /// Limit the walk to this tty's foreground job while its leader still holds it.
+        var darwinForegroundTTY: String?
 
         var readsEnvironment: Bool {
             !valuesOf.isEmpty || !namesOf.isEmpty || !namesWithPrefix.isEmpty
@@ -55,6 +57,7 @@ enum HostProcessReader {
         case tooManyProcesses(Int)
         case variableName(String)
         case procRoot(String)
+        case tty(String)
         case descendantRoot(String)
         case argument(String)
     }
@@ -130,6 +133,11 @@ enum HostProcessReader {
         }
         for argument in request.argumentsAmong where !isArgumentWord(argument) {
             throw Refusal.argument(argument)
+        }
+        if let tty = request.darwinForegroundTTY {
+            guard tty.hasPrefix("tty"), (4...32).contains(tty.utf8.count),
+                  tty.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) })
+            else { throw Refusal.tty(tty) }
         }
         var lines = [
             "LC_ALL=C",
@@ -337,7 +345,13 @@ enum HostProcessReader {
     /// `NAME=x` the entry, so an asked name among those strings makes the read
     /// unavailable, and neither `unset` nor the wrong value can come of it.
     private static func macOSReads(_ request: Request) -> [String] {
-        let parents = request.prefersDarwinChildPIDs ? "child_parents \"$1\"" : "/bin/ps -ax -o pid=,ppid= </dev/null"
+        let parents: String
+        if let tty = request.darwinForegroundTTY {
+            parents = "/bin/ps -ax -o pid=,ppid=,pgid=,tpgid=,tty= </dev/null"
+                + " | awk -v r=\"$1\" -v tty='\(tty)' '$3==r && $4==r && $5==tty {print $1,$2}'"
+        } else {
+            parents = request.prefersDarwinChildPIDs ? "child_parents \"$1\"" : "/bin/ps -ax -o pid=,ppid= </dev/null"
+        }
         let scopedWalk = request.prefersDarwinChildPIDs ? darwinParentList + "\n" : ""
         return [
             // In UTC, as Claude Code writes it, and so that a label compared later

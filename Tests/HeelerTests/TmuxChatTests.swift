@@ -625,7 +625,7 @@ struct TmuxChatTests {
             forProcess: Self.pid, name: "opencode", start: Self.start)
         await rig.tmux.setInstalled(["opencode"], openCodeVersion: "opencode v2.2.5")
         let configPath = "\(Self.home)/.config/opencode/cli.json"
-        let folderPath = "\(Self.home)/.config/opencode/heeler-opencode"
+        let folderPath = "\(Self.home)/.config/opencode/kevin-opencode"
         let original = Data("{\n  \"theme\": \"dark\"\n}\n".utf8)
         await rig.tmux.helper.seedFile(configPath, original)
         try await rig.start()
@@ -651,7 +651,7 @@ struct TmuxChatTests {
         #expect(await rig.tmux.helper.files["\(folderPath)/tui.js"]?.contents == Data("// tui.js\n".utf8))
         #expect(
             await rig.tmux.helper.files[configPath]?.contents
-                == Data("{\n  \"plugins\": [\"./heeler-opencode\"],\n  \"theme\": \"dark\"\n}\n".utf8))
+                == Data("{\n  \"plugins\": [\"./kevin-opencode\"],\n  \"theme\": \"dark\"\n}\n".utf8))
 
         await flow.undo()
         #expect(flow.applied == nil)

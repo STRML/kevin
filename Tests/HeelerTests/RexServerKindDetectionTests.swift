@@ -421,8 +421,8 @@ struct RexHostOnboardingTests {
                 ScriptedRexHost(probe: ["kernel Linux", "socket 0 0 /run/rex/server.sock", "installed"]), nil,
                 .serverRunning, "may not use the socket"
             ),
-            (ScriptedRexHost(probe: ["kernel Darwin", "installed"]), nil, .serverRunning, "Heeler does not start it"),
-            (ScriptedRexHost(socketCheck: "missing", control: [.refused]), Self.socket, .serverRunning, "Heeler does not start it"),
+            (ScriptedRexHost(probe: ["kernel Darwin", "installed"]), nil, .serverRunning, "Kevin does not start it"),
+            (ScriptedRexHost(socketCheck: "missing", control: [.refused]), Self.socket, .serverRunning, "Kevin does not start it"),
             (
                 ScriptedRexHost(socketCheck: "listening", control: [.refused]), Self.socket, .serverRunning,
                 "refuses socket forwarding"

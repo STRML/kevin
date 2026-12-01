@@ -227,7 +227,7 @@ struct AgyDialogPlannerTests {
             try plan(.choose(ordinal: 1), stem)
         }
         #expect(throws: DialogPlanError.emptySelection) { try plan(.submitSelection([]), stem) }
-        #expect(throws: DialogPlanError.unsupported("Option 4 is not an answer Heeler can check.")) {
+        #expect(throws: DialogPlanError.unsupported("Option 4 is not an answer Kevin can check.")) {
             try plan(.submitSelection([1, 4]), stem)
         }
         // Enter in the field submits the checks too, so the text goes with
@@ -298,7 +298,7 @@ struct AgyDialogPlannerTests {
         #expect(throws: DialogPlanError.emptySelection) { try plan(.submitSelection([], text: nil), fruits) }
         #expect(throws: DialogPlanError.emptyText) { try plan(.submitSelection([1], text: "  "), fruits) }
         #expect(throws: DialogPlanError.multilineText) { try plan(.submitSelection([1], text: "mango\nkiwi"), fruits) }
-        #expect(throws: DialogPlanError.unsupported("Option 4 is not an answer Heeler can check.")) {
+        #expect(throws: DialogPlanError.unsupported("Option 4 is not an answer Kevin can check.")) {
             try plan(.submitSelection([4], text: "mango"), fruits)
         }
     }

@@ -1,10 +1,9 @@
 // Agent Notifications from the Helper (ADR 0033): the fake core socket on one side
-// and the fake Push Relay on the other, with the Helper's real listener between.
+// and the fake APNs on the other, with the Helper's real listener between.
 
 import { afterEach, beforeEach, suite, test } from "node:test";
 import assert from "node:assert/strict";
 import { createDecipheriv } from "node:crypto";
-import { createServer } from "node:http";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -13,6 +12,7 @@ import { notificationListener } from "../helper/notifications/notifier.js";
 import { seenMarkFileName } from "../helper/notifications/seen-marks.js";
 import { encryptNotificationEnvelope, notificationKeyId } from "../helper/shared/notification-envelope.js";
 import { FakeCore, exchange, waitFor } from "./support/fake-core.js";
+import { startApnsFor } from "./support/fake-apns.js";
 
 const STATUS = exchange("server-status").result;
 const CORE = STATUS.core.id;
@@ -33,30 +33,19 @@ const SHELL = { pid: 4243, name: "zsh", argv: ["-zsh"], cwd: "/work/app" };
 let root;
 let directory;
 let env;
-let relay;
+let apns;
 let logs;
 const running = [];
 
-async function startRelay(respond = () => ({ status: 200, body: {} })) {
-  const requests = [];
-  const server = createServer((req, res) => {
-    let raw = "";
-    req.on("data", (chunk) => (raw += chunk));
-    req.on("end", async () => {
-      const request = { path: req.url, body: JSON.parse(raw) };
-      const { status, body } = await respond(request, requests.length);
-      requests.push(request);
-      res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify(body));
-    });
-  });
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  running.push(() => new Promise((done) => server.close(done)));
-  return { url: `http://127.0.0.1:${server.address().port}`, requests };
+/** A fake APNs that this test's `apns.json` points at. */
+async function startApns(respond) {
+  const fake = await startApnsFor(directory, respond);
+  running.push(() => fake.close());
+  return fake;
 }
 
-function writeConfig(relayUrl, debounceMs = DEBOUNCE_MS) {
-  writeFileSync(join(directory, "notify.json"), JSON.stringify({ relay_url: relayUrl, debounce_ms: debounceMs, retry_delay_ms: 1 }));
+function writeConfig(debounceMs = DEBOUNCE_MS) {
+  writeFileSync(join(directory, "notify.json"), JSON.stringify({ debounce_ms: debounceMs, retry_delay_ms: 1 }));
 }
 
 function entry(key, token, { session = SESSION, blocked = true, done = true } = {}) {
@@ -146,18 +135,18 @@ let nextSentinel = 0;
 
 /** Everything sent before this has been decided: a new Agent's Blocked comes after them. */
 async function settled(core) {
-  const before = relay.requests.length;
+  const before = apns.requests.length;
   nextSentinel += 1;
   const sentinel = `sentinel${nextSentinel}`;
   send(core, "created", sentinel, agent(sentinel));
   status(core, sentinel, "working");
   status(core, sentinel, "blocked");
-  await waitFor(() => relay.requests.length > before, "the sentinel's notification");
+  await waitFor(() => apns.requests.length > before, "the sentinel's notification");
   await new Promise((done) => setTimeout(done, DEBOUNCE_MS * 3));
 }
 
 const sentTo = (key, terminal) =>
-  relay.requests.map((request) => request.body).filter((body) => {
+  apns.requests.map((request) => request.body).filter((body) => {
     if (JSON.parse(body.envelope).kid !== notificationKeyId(key)) return false;
     return open(body.envelope, key).pane === terminal;
   });
@@ -168,8 +157,8 @@ beforeEach(async () => {
   mkdirSync(directory, { mode: 0o700 });
   env = { HOME: root, XDG_RUNTIME_DIR: join(root, "r") };
   logs = [];
-  relay = await startRelay();
-  writeConfig(relay.url);
+  apns = await startApns();
+  writeConfig();
 });
 
 afterEach(async () => {
@@ -197,10 +186,10 @@ suite("a Terminal that enters Blocked, Error or Done", () => {
 
     status(core, "t1", "working");
     status(core, "t1", "blocked");
-    await waitFor(() => relay.requests.length === 2, "two notifications");
+    await waitFor(() => apns.requests.length === 2, "two notifications");
 
-    const byToken = new Map(relay.requests.map(({ path, body }) => {
-      assert.equal(path, "/push");
+    const byToken = new Map(apns.requests.map(({ path, body }) => {
+      assert.equal(path, `/3/device/${body.token}`);
       assert.equal(body.env, "sandbox");
       return [body.token, body];
     }));
@@ -238,12 +227,12 @@ suite("a Terminal that enters Blocked, Error or Done", () => {
 
     status(core, "t1", "working");
     status(core, "t1", "error");
-    await waitFor(() => relay.requests.length > 0, "a notification");
+    await waitFor(() => apns.requests.length > 0, "a notification");
     await new Promise((done) => setTimeout(done, DEBOUNCE_MS * 3));
 
-    assert.equal(relay.requests.length, 1);
-    assert.equal(relay.requests[0].body.token, TOKEN_A);
-    assert.equal(open(relay.requests[0].body.envelope, KEY_A).status, "error");
+    assert.equal(apns.requests.length, 1);
+    assert.equal(apns.requests[0].body.token, TOKEN_A);
+    assert.equal(open(apns.requests[0].body.envelope, KEY_A).status, "error");
   });
 
   test("Done reaches a device whose settings allow it and no other", async () => {
@@ -267,10 +256,10 @@ suite("a Terminal that enters Blocked, Error or Done", () => {
 
     status(core, "t1", "working", "aider");
     status(core, "t1", "idle", "aider");
-    await waitFor(() => relay.requests.length > 0, "Done");
+    await waitFor(() => apns.requests.length > 0, "Done");
 
-    assert.equal(open(relay.requests[0].body.envelope, KEY_A).status, "done");
-    assert.equal(open(relay.requests[0].body.envelope, KEY_A).kind, "aider");
+    assert.equal(open(apns.requests[0].body.envelope, KEY_A).status, "done");
+    assert.equal(open(apns.requests[0].body.envelope, KEY_A).kind, "aider");
   });
 
   test("only a device of this core session hears it", async () => {
@@ -279,10 +268,10 @@ suite("a Terminal that enters Blocked, Error or Done", () => {
 
     status(core, "t1", "working");
     status(core, "t1", "blocked");
-    await waitFor(() => relay.requests.length > 0, "a notification");
+    await waitFor(() => apns.requests.length > 0, "a notification");
     await new Promise((done) => setTimeout(done, DEBOUNCE_MS * 3));
 
-    assert.deepEqual(relay.requests.map((request) => request.body.token), [TOKEN_A]);
+    assert.deepEqual(apns.requests.map((request) => request.body.token), [TOKEN_A]);
   });
 
   test("a status that does not hold through the debounce sends nothing", async () => {
@@ -298,7 +287,7 @@ suite("a Terminal that enters Blocked, Error or Done", () => {
   });
 
   test("reports that change nothing do not hold back a Blocked", async () => {
-    writeFileSync(join(directory, "notify.json"), JSON.stringify({ relay_url: relay.url, debounce_ms: 80, retry_delay_ms: 1 }));
+    writeFileSync(join(directory, "notify.json"), JSON.stringify({ debounce_ms: 80, retry_delay_ms: 1 }));
     register(entry(KEY_A, TOKEN_A));
     const core = await connected([agent("t1")]);
 
@@ -401,9 +390,9 @@ suite("Done per device", () => {
 
     status(core, "t1", "working");
     finishTurn(core, "t1", 4);
-    await waitFor(() => relay.requests.length > 0, "Done");
+    await waitFor(() => apns.requests.length > 0, "Done");
 
-    assert.equal(open(relay.requests[0].body.envelope, KEY_A).status, "done");
+    assert.equal(open(apns.requests[0].body.envelope, KEY_A).status, "done");
   });
 
   test("a mark made while Blocked withholds nothing of the Done that follows", async () => {
@@ -428,7 +417,7 @@ suite("Done per device", () => {
 
     status(core, "t1", "working");
     finishTurn(core, "t1", 1);
-    await waitFor(() => relay.requests.length > 0, "Done");
+    await waitFor(() => apns.requests.length > 0, "Done");
   });
 
   test("Blocked and Error ignore marks", async () => {
@@ -438,7 +427,7 @@ suite("Done per device", () => {
 
     status(core, "t1", "working");
     status(core, "t1", "blocked");
-    await waitFor(() => relay.requests.length > 0, "Blocked");
+    await waitFor(() => apns.requests.length > 0, "Blocked");
   });
 
   test("a turn the mark withheld is not sent later", async () => {
@@ -480,8 +469,8 @@ suite("across connections", () => {
     await waitFor(() => sentTo(KEY_A, "t1").length === 1, "Blocked");
     await settled(core);
     while (running.length > 0) await running.pop()();
-    relay = await startRelay();
-    writeConfig(relay.url);
+    apns = await startApns();
+    writeConfig();
 
     const again = await connected([
       agent("t1", { turn: 1, status: { state: "blocked", app: "claude-code" } }),
@@ -502,9 +491,9 @@ suite("across connections", () => {
     await first.stop();
 
     const core = await startCore([agent("t1", { turn: 1, status: { state: "done", app: "claude-code" } })]);
-    await waitFor(() => relay.requests.length > 0, "Done");
+    await waitFor(() => apns.requests.length > 0, "Done");
 
-    assert.equal(open(relay.requests[0].body.envelope, KEY_A).status, "done");
+    assert.equal(open(apns.requests[0].body.envelope, KEY_A).status, "done");
     assert.ok(core.last.methods.includes("events.subscribe"));
   });
 
@@ -515,9 +504,9 @@ suite("across connections", () => {
     nextSeq += 1;
     const terminals = [agent("t1", { turn: 1, status: { state: "blocked", app: "claude-code" } })];
     core.last.sendEvents(`${JSON.stringify({ jsonrpc: "2.0", method: "missed", params: { seq: nextSeq, terminals } })}\n`);
-    await waitFor(() => relay.requests.length > 0, "Blocked");
+    await waitFor(() => apns.requests.length > 0, "Blocked");
 
-    assert.equal(open(relay.requests[0].body.envelope, KEY_A).status, "blocked");
+    assert.equal(open(apns.requests[0].body.envelope, KEY_A).status, "blocked");
   });
 
   test("another core id starts over", async () => {
@@ -553,33 +542,33 @@ suite("across connections", () => {
     assert.equal(sentTo(KEY_A, "t1").length, 0);
   });
 
-  test("a relay that cannot be reached leaves the notification to try again", async () => {
+  test("an APNs that cannot be reached leaves the notification to try again", async () => {
     register(entry(KEY_A, TOKEN_A));
-    writeConfig("http://127.0.0.1:9");
+    apns.unreachable();
     const core = await connected([agent("t1")]);
 
     status(core, "t1", "working");
     status(core, "t1", "blocked");
     await waitFor(() => logs.some((line) => line.includes("could not notify")), "the failure", 15_000);
-    writeConfig(relay.url);
+    apns.reachable();
     send(core, "foreground", "t1", CLAUDE);
-    await waitFor(() => relay.requests.length > 0, "the retry");
+    await waitFor(() => apns.requests.length > 0, "the retry");
   });
 });
 
 suite("one device's send that failed", () => {
-  /** A relay that fails `token` while `failing.on`, and answers everyone else. */
-  async function relayFailing(token) {
+  /** An APNs that throttles `token` while `failing.on`, and answers everyone else. */
+  async function apnsFailing(token) {
     const failing = { on: true };
-    relay = await startRelay((request) => (failing.on && request.body.token === token ? { status: 500, body: {} } : { status: 200, body: {} }));
-    writeConfig(relay.url);
+    apns = await startApns((request) => (failing.on && request.body.token === token ? { status: 429, body: {} } : { status: 200, body: {} }));
+    writeConfig();
     return failing;
   }
 
   const failedOnce = () => waitFor(() => logs.some((line) => line.includes("could not notify")), "the failure", 15_000);
 
   test("is tried at the next decision, for that device alone", async () => {
-    const failing = await relayFailing(TOKEN_B);
+    const failing = await apnsFailing(TOKEN_B);
     register(entry(KEY_A, TOKEN_A), entry(KEY_B, TOKEN_B));
     const core = await connected([agent("t1")]);
 
@@ -600,7 +589,7 @@ suite("one device's send that failed", () => {
   });
 
   test("of a Done is dropped once that device has seen the turn", async () => {
-    await relayFailing(TOKEN_B);
+    await apnsFailing(TOKEN_B);
     register(entry(KEY_A, TOKEN_A), entry(KEY_B, TOKEN_B));
     const core = await connected([agent("t1")]);
 
@@ -617,7 +606,7 @@ suite("one device's send that failed", () => {
   });
 
   test("of a Done is tried again at the next decision", async () => {
-    const failing = await relayFailing(TOKEN_B);
+    const failing = await apnsFailing(TOKEN_B);
     register(entry(KEY_A, TOKEN_A), entry(KEY_B, TOKEN_B));
     const core = await connected([agent("t1")]);
 
@@ -636,7 +625,7 @@ suite("one device's send that failed", () => {
   });
 
   test("goes when the Agent has moved on", async () => {
-    const failing = await relayFailing(TOKEN_B);
+    const failing = await apnsFailing(TOKEN_B);
     register(entry(KEY_A, TOKEN_A), entry(KEY_B, TOKEN_B));
     const core = await connected([agent("t1")]);
 
@@ -656,6 +645,9 @@ suite("one device's send that failed", () => {
   });
 
   suite("tries again by itself", () => {
+    /** Outlasts the sender's pause, which with a 1 ms retry delay stays under this here. */
+    const pastPause = () => new Promise((done) => setTimeout(done, 600));
+
     /** The clock of a failed send's next try: a test ends each wait and reads how long it was. */
     function manualRetryTimers() {
       const armed = new Set();
@@ -678,6 +670,7 @@ suite("one device's send that failed", () => {
         async fire() {
           const [timer] = armed;
           armed.delete(timer);
+          await pastPause();
           await timer.run();
         },
       };
@@ -685,7 +678,7 @@ suite("one device's send that failed", () => {
 
     /** A Blocked Agent whose send to `TOKEN_B` failed, with the next try waiting. */
     async function blockedAndWaiting(terminals = [agent("t1")]) {
-      const failing = await relayFailing(TOKEN_B);
+      const failing = await apnsFailing(TOKEN_B);
       register(entry(KEY_A, TOKEN_A), entry(KEY_B, TOKEN_B));
       const retryTimers = manualRetryTimers();
       const core = await connected(terminals, { retryTimers });
@@ -709,8 +702,8 @@ suite("one device's send that failed", () => {
     /** What a failed `deliver` runs next has run: the promise chain is empty at a new turn. */
     const decisionsRun = () => new Promise((done) => setImmediate(done));
 
-    test("with no event, once the relay recovers", async () => {
-      const failing = await relayFailing(TOKEN_A);
+    test("with no event, once APNs recovers", async () => {
+      const failing = await apnsFailing(TOKEN_A);
       register(entry(KEY_A, TOKEN_A));
       const retryTimers = manualRetryTimers();
       const core = await connected([agent("t1")], { retryTimers });
@@ -748,6 +741,7 @@ suite("one device's send that failed", () => {
       assert.equal(sentTo(KEY_B, "t1").length, tries * 6);
 
       // Past the limit a report's decision still tries, and arms nothing more.
+      await pastPause();
       send(core, "foreground", "t1", CLAUDE);
       await waitFor(() => sentTo(KEY_B, "t1").length === tries * 7, "the report's try");
       await decisionsRun();
@@ -755,6 +749,7 @@ suite("one device's send that failed", () => {
       assert.equal(retryTimers.delays.length, 5);
 
       failing.on = false;
+      await pastPause();
       send(core, "foreground", "t1", CLAUDE);
       await waitFor(() => sentTo(KEY_B, "t1").length === tries * 7 + 1, "the recovered try");
       assert.equal(open(sentTo(KEY_B, "t1").at(-1).envelope, KEY_B).status, "blocked");
@@ -782,7 +777,7 @@ suite("one device's send that failed", () => {
     });
 
     test("and sends nothing for a Done that device has since seen", async () => {
-      const failing = await relayFailing(TOKEN_B);
+      const failing = await apnsFailing(TOKEN_B);
       register(entry(KEY_A, TOKEN_A), entry(KEY_B, TOKEN_B));
       const retryTimers = manualRetryTimers();
       const core = await connected([agent("t1")], { retryTimers });
@@ -803,7 +798,8 @@ suite("one device's send that failed", () => {
     test("leaving a change's debounce to run", async () => {
       const { failing, retryTimers, core, tries } = await blockedAndWaiting();
       failing.on = false;
-      writeConfig(relay.url, 500);
+      // Longer than `fire` waits before it runs the retry.
+      writeConfig(1500);
 
       status(core, "t1", "error");
       await folded(core);
@@ -850,12 +846,12 @@ suite("one device's send that failed", () => {
       let answer;
       let isAsked = false;
       const answered = new Promise((done) => (answer = done));
-      relay = await startRelay(async () => {
+      apns = await startApns(async () => {
         isAsked = true;
         await answered;
-        return { status: 500, body: {} };
+        return { status: 429, body: {} };
       });
-      writeConfig(relay.url);
+      writeConfig();
       register(entry(KEY_A, TOKEN_A));
       const retryTimers = manualRetryTimers();
       const core = await connected([agent("t1")], { retryTimers });
@@ -875,7 +871,7 @@ suite("one device's send that failed", () => {
   });
 
   test("goes when the device has left", async () => {
-    const failing = await relayFailing(TOKEN_B);
+    const failing = await apnsFailing(TOKEN_B);
     register(entry(KEY_A, TOKEN_A), entry(KEY_B, TOKEN_B));
     const core = await connected([agent("t1")]);
 
@@ -894,7 +890,7 @@ suite("one device's send that failed", () => {
   });
 
   test("outlives the Helper process", async () => {
-    const failing = await relayFailing(TOKEN_B);
+    const failing = await apnsFailing(TOKEN_B);
     register(entry(KEY_A, TOKEN_A), entry(KEY_B, TOKEN_B));
     const core = await connected([agent("t1")]);
     status(core, "t1", "working");
@@ -905,12 +901,12 @@ suite("one device's send that failed", () => {
       const kept = join(directory, "state", "notify", `${SESSION}.json`);
       return existsSync(kept) && readFileSync(kept, "utf8").includes(TOKEN_B);
     }, "the memory of the failed send");
-    const requests = relay.requests;
+    const requests = apns.requests;
     failing.on = false;
     while (running.length > 0) await running.pop()();
 
-    relay = await startRelay();
-    writeConfig(relay.url);
+    apns = await startApns();
+    writeConfig();
     logs = [];
     const again = await connected([agent("t1", { turn: 1, status: { state: "blocked", app: "claude-code" } })]);
     await waitFor(() => sentTo(KEY_B, "t1").length === 1, "the retry");
@@ -923,14 +919,14 @@ suite("one device's send that failed", () => {
 });
 
 suite("a Helper killed during a send", () => {
-  /** A relay that keeps its first request unanswered until `release`, and answers the rest. */
-  async function relayHoldingTheFirstSend() {
+  /** An APNs that keeps its first request unanswered until `release`, and answers the rest. */
+  async function holdingTheFirstSend() {
     let release;
     const released = new Promise((done) => (release = done));
     let arrive;
     const arrived = new Promise((done) => (arrive = done));
     let isFirst = true;
-    relay = await startRelay(async () => {
+    apns = await startApns(async () => {
       if (isFirst) {
         isFirst = false;
         arrive();
@@ -938,7 +934,7 @@ suite("a Helper killed during a send", () => {
       }
       return { status: 200, body: {} };
     });
-    writeConfig(relay.url);
+    writeConfig();
     running.push(async () => release());
     return { arrived, release };
   }
@@ -966,8 +962,8 @@ suite("a Helper killed during a send", () => {
     const original = directory;
     directory = join(root, "left-behind");
     cpSync(original, directory, { recursive: true });
-    relay = await startRelay();
-    writeConfig(relay.url);
+    apns = await startApns();
+    writeConfig();
     logs = [];
     return original;
   }
@@ -979,7 +975,7 @@ suite("a Helper killed during a send", () => {
   }
 
   test("sends that Blocked after the restart", async () => {
-    const held = await relayHoldingTheFirstSend();
+    const held = await holdingTheFirstSend();
     register(entry(KEY_A, TOKEN_A));
     const core = await connected([agent("t1")]);
     status(core, "t1", "working");
@@ -998,7 +994,7 @@ suite("a Helper killed during a send", () => {
   });
 
   test("sends that Done after the restart", async () => {
-    const held = await relayHoldingTheFirstSend();
+    const held = await holdingTheFirstSend();
     register(entry(KEY_A, TOKEN_A));
     const core = await connected([agent("t1")]);
     status(core, "t1", "working");
@@ -1017,10 +1013,10 @@ suite("a Helper killed during a send", () => {
   });
 });
 
-suite("a device the relay says is gone", () => {
+suite("a device APNs says is gone", () => {
   test("leaves the registrations, with its marks", async () => {
-    relay = await startRelay((request) => (request.body.token === TOKEN_A ? { status: 410, body: {} } : { status: 200, body: {} }));
-    writeConfig(relay.url);
+    apns = await startApns((request) => (request.body.token === TOKEN_A ? { status: 410, body: {} } : { status: 200, body: {} }));
+    writeConfig();
     register(entry(KEY_A, TOKEN_A), entry(KEY_B, TOKEN_B));
     writeMark(KEY_A, []);
     writeMark(KEY_B, []);
@@ -1040,12 +1036,12 @@ suite("a device the relay says is gone", () => {
 
   test("and cannot be removed leaves every other device's send as it stands", async () => {
     const failing = { on: true };
-    relay = await startRelay((request) => {
+    apns = await startApns((request) => {
       if (request.body.token === TOKEN_A) return { status: 410, body: {} };
-      if (failing.on && request.body.token === TOKEN_B) return { status: 500, body: {} };
+      if (failing.on && request.body.token === TOKEN_B) return { status: 429, body: {} };
       return { status: 200, body: {} };
     });
-    writeConfig(relay.url);
+    writeConfig();
     register(entry(KEY_A, TOKEN_A), entry(KEY_B, TOKEN_B), entry(KEY_C, TOKEN_C));
     // The registration file's temporary name, taken: its rewrite throws.
     const inTheWay = join(directory, `notifications.json.tmp-${process.pid}`);
@@ -1077,7 +1073,7 @@ suite("what the Helper keeps", () => {
     const core = await connected([agent("t1")]);
     status(core, "t1", "working");
     status(core, "t1", "blocked");
-    await waitFor(() => relay.requests.length > 0, "Blocked");
+    await waitFor(() => apns.requests.length > 0, "Blocked");
 
     assert.equal(existsSync(join(directory, "sessions")), false);
     const kept = join(directory, "state", "notify", `${SESSION}.json`);

@@ -1,0 +1,509 @@
+import Foundation
+import Testing
+
+@testable import Heeler
+
+@MainActor
+struct CmuxPaneAttachTests {
+    @Test func anAttachPaintsItsSurfaceAndStopsWritingWhenThePaneCloses() async throws {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        var releases = 0
+        let attach = CmuxPaneAttach(surfaceID: pane, write: { writes.append($0) }, release: { releases += 1 })
+        let session = attach.open()
+        var output = session.output.makeAsyncIterator()
+        attach.receive(nil)
+        attach.receive(CmuxGrid(surfaceID: UUID().uuidString, columns: 10, rows: 3,
+                                rowSpans: [.init(row: 0, column: 0, text: "wrong")]))
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 10, rows: 3,
+                                rowSpans: [.init(row: 0, column: 0, text: "right")]))
+        let paint = try #require(try await output.next())
+        #expect(String(decoding: paint, as: UTF8.self).contains("right"))
+        attach.receive(nil)
+        try await session.sendAcknowledged(Data("hello\r".utf8))
+        #expect(writes == [.text("hello"), .key("enter")])
+        attach.finish(throwing: TerminalProgramEnd.finished)
+        do {
+            _ = try await output.next()
+            Issue.record("The closed pane still supplied output")
+        } catch TerminalProgramEnd.finished {}
+        await #expect(throws: (any Error).self) { try await session.sendAcknowledged(Data("late".utf8)) }
+        #expect(writes == [.text("hello"), .key("enter")])
+        await session.end()
+        await session.end()
+        #expect(releases == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aViewNotBeingViewedClipsLocallyAndRepaintsOnRotationWithoutTakingThePane() async throws {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let viewer = CmuxPaneAttach(surfaceID: pane, write: { writes.append($0) }, release: {})
+        let session = viewer.open(columns: 4, rows: 2)
+        var output = session.output.makeAsyncIterator()
+        viewer.receive(CmuxGrid(surfaceID: pane, columns: 10, rows: 2,
+                                rowSpans: [.init(row: 0, column: 0, text: "abc"),
+                                           .init(row: 0, column: 4, text: "hidden")]))
+        let first = try #require(try await output.next())
+        #expect(!String(decoding: first, as: UTF8.self).contains("hid"))
+        let reports = try #require(session.sizeReports)
+        var sizes = reports.makeAsyncIterator()
+        let initial = try #require(await sizes.next())
+        #expect(initial.isSetElsewhere && initial.offersSizeTakeOver)
+        session.resize(cols: 12, rows: 2)
+        let expanded = try #require(try await output.next())
+        #expect(String(decoding: expanded, as: UTF8.self).contains("hid"))
+        await session.end()
+        #expect(writes.isEmpty)
+    }
+
+    /// cmux presses Escape for an escape sequence given as input and types the
+    /// rest as text, so none of these may go as its bytes.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        "\u{1B}OP", "\u{1B}OQ", "\u{1B}OR", "\u{1B}OS", "\u{1B}[15~", "\u{1B}[17~", "\u{1B}[18~", "\u{1B}[19~",
+        "\u{1B}[20~", "\u{1B}[21~", "\u{1B}[23~", "\u{1B}[24~", "\u{1B}[2~",
+        "\u{1B}[1;5H", "\u{1B}[1;2H", "\u{1B}[1;5F", "\u{1B}[1;2F", "\u{1B}[5;5~", "\u{1B}[6;3~",
+        "\u{1B}.", "\u{1B}-", "\u{1B}1", "\u{1B}9", "\u{1B}\u{1F}",
+    ])
+    func aKeyCmuxCannotPressEndsTheViewWithNothingBehindItSent(bytes: String) async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
+        let session = attach.open()
+        var output = session.output.makeAsyncIterator()
+        await #expect(throws: CmuxPaneAttach.unpressableKey) {
+            try await session.sendAcknowledged(Data(bytes.utf8))
+        }
+        do {
+            _ = try await output.next()
+            Issue.record("The ended view still supplied output")
+        } catch let error as TransportError {
+            #expect(error == CmuxPaneAttach.unpressableKey)
+        }
+        await #expect(throws: TerminalAttachInputError.sessionEnded) {
+            try await session.sendAcknowledged(Data([0x0D]))
+        }
+        #expect(writes.isEmpty)
+        await session.end()
+    }
+
+    /// What came before the key went as typed; nothing after it may run it.
+    @Test(.timeLimit(.minutes(1))) func textAheadOfAKeyCmuxCannotPressArrivesAndNothingBehindIt() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
+        let session = attach.open()
+        await #expect(throws: CmuxPaneAttach.unpressableKey) {
+            try await session.sendAcknowledged(Data("ab\u{1B}OPcd\r".utf8))
+        }
+        #expect(writes == [.text("ab")])
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        ("\u{1B}b", "alt-b"), ("\u{1B}E", "alt-shift-e"), ("\u{1B}[1;5D", "ctrl-left"), ("\u{1B}[1;2A", "shift-up"),
+    ])
+    func aModifiedKeyIsPressedByName(sent: String, key: String) async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
+        let session = attach.open()
+        try await session.sendAcknowledged(Data(sent.utf8))
+        #expect(writes == [.key(key)])
+        await session.end()
+    }
+
+    /// cmux presses Ctrl+I and Ctrl+M as kitty sequences even to a legacy
+    /// program, and names no key for Ctrl+/, Ctrl+_ or Ctrl+^. Each goes as its
+    /// control byte.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        ("\u{1B}[105;5u", "\t"), ("\u{1B}[109;5u", "\r"), ("\u{1F}", "\u{1F}"), ("\u{1B}[47;5u", "\u{1F}"),
+        ("\u{1B}[95;5u", "\u{1F}"), ("\u{1E}", "\u{1E}"), ("\u{1B}[94;5u", "\u{1E}"),
+    ])
+    func aControlKeyCmuxCannotPressByNameArrivesAsItsByte(sent: String, typed: String) async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
+        let session = attach.open()
+        try await session.sendAcknowledged(Data(sent.utf8))
+        #expect(writes == [.text(typed)])
+        await session.end()
+    }
+
+    @MainActor private final class Refusing {
+        var isOn: Bool
+        init(_ isOn: Bool) { self.isOn = isOn }
+    }
+
+    /// Waits for what the input queue and its retries write on their own.
+    private func settles(_ condition: () -> Bool) async throws {
+        while !condition() { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aSizeHeldFromBeforeARefusedResizeIsStillGivenBack() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let refusesSizes = Refusing(false)
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { input in
+            writes.append(input)
+            if refusesSizes.isOn, case .viewport = input { throw TerminalAttachInputError.notSent }
+        }, release: {})
+        let session = attach.open(columns: 40, rows: 20)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.take() == .taken)
+        refusesSizes.isOn = true
+        session.resize(cols: 50, rows: 20)
+        try await settles { writes.last == .viewport(50, 20) }
+        ownership.viewerLeft()
+        try await settles { writes.last == .clearViewport }
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aRefusedClearIsAskedAgainUntilItIsAnswered() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        var refusals = 2
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { input in
+            writes.append(input)
+            if input == .clearViewport, refusals > 0 {
+                refusals -= 1
+                throw TerminalAttachInputError.notSent
+            }
+        }, release: {})
+        let session = attach.open(columns: 40, rows: 20)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.take() == .taken)
+        ownership.viewerLeft()
+        try await settles { writes.filter { $0 == .clearViewport }.count == 3 }
+        try await Task.sleep(for: .milliseconds(500))
+        await session.end()
+        #expect(writes.filter { $0 == .clearViewport }.count == 3)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func takingTheSizeAgainStopsAskingForAClear() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let refusesClears = Refusing(true)
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { input in
+            writes.append(input)
+            if refusesClears.isOn, input == .clearViewport { throw TerminalAttachInputError.notSent }
+        }, release: {})
+        let session = attach.open(columns: 40, rows: 20)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.take() == .taken)
+        ownership.viewerLeft()
+        try await settles { writes.contains(.clearViewport) }
+        #expect(await ownership.take() == .taken)
+        let asked = writes.count
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(writes.count == asked)
+        refusesClears.isOn = false
+        await session.end()
+        #expect(writes.last == .clearViewport)
+    }
+
+    @Test func viewportsAndInputStayWithTheirOwnAttach() async throws {
+        let pane = UUID().uuidString
+        var first: [CmuxPaneAttach.Input] = []
+        var second: [CmuxPaneAttach.Input] = []
+        let a = CmuxPaneAttach(surfaceID: pane, write: { first.append($0) }, release: {})
+        let b = CmuxPaneAttach(surfaceID: pane, write: { second.append($0) }, release: {})
+        let one = a.open(columns: 80, rows: 24)
+        let two = b.open(columns: 80, rows: 24)
+        let grid = CmuxGrid(surfaceID: pane, columns: 80, rows: 24, rowSpans: [.init(row: 0, column: 0, text: "shared")])
+        a.receive(grid)
+        b.receive(grid)
+        var screenOne = one.output.makeAsyncIterator()
+        var screenTwo = two.output.makeAsyncIterator()
+        #expect(try await screenOne.next() == screenTwo.next())
+        let firstSize = try #require(one.sizeOwnership)
+        let secondSize = try #require(two.sizeOwnership)
+        one.resize(cols: 40, rows: 20)
+        #expect(await firstSize.take() == .taken)
+        try await one.sendAcknowledged(Data([0x03]))
+        two.resize(cols: 90, rows: 40)
+        #expect(await secondSize.take() == .taken)
+        try await two.sendAcknowledged(Data("界".utf8))
+        await one.end()
+        #expect(first == [.viewport(40, 20), .key("ctrl-c"), .clearViewport])
+        #expect(second == [.viewport(90, 40), .text("界")])
+        await two.end()
+        #expect(second.last == .clearViewport)
+    }
+}
+
+extension CmuxPaneAttachTests {
+    @MainActor private final class Recorder {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        var answer: (CmuxPaneAttach.Input) throws -> Void = { _ in }
+
+        func view(settle: Duration = CmuxPaneAttach.defaultSizeSettle) -> CmuxPaneAttach {
+            CmuxPaneAttach(surfaceID: pane, sizeSettle: settle, write: { input in
+                self.writes.append(input)
+                try self.answer(input)
+            }, release: {})
+        }
+    }
+
+    /// Longer than a settle and its first retries, so what is not sent by now will not be.
+    private func quiet() async throws {
+        try await Task.sleep(for: .milliseconds(400))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aShownViewTakesTheSizeAsItOpensWithNoTap() async throws {
+        let host = Recorder()
+        let session = host.view().open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        #expect(await ownership.fit() == .taken)
+        #expect(host.writes == [.viewport(40, 20)])
+        let reports = try #require(session.sizeReports)
+        var sizes = reports.makeAsyncIterator()
+        let report = try #require(await sizes.next())
+        #expect(report.owner == report.client)
+        await session.end()
+        #expect(host.writes == [.viewport(40, 20), .clearViewport])
+    }
+
+    /// Retained, prewarmed, or behind Chat: the Mac's pane keeps its size.
+    @Test(.timeLimit(.minutes(1))) func aViewNotBeingViewedSizesNothingUntilItIsShown() async throws {
+        let host = Recorder()
+        let session = host.view().open(columns: 40, rows: 20)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == nil)
+        session.resize(cols: 50, rows: 20)
+        try await session.sendAcknowledged(Data("a".utf8))
+        try await quiet()
+        #expect(host.writes == [.text("a")])
+        #expect(await ownership.fit() == .taken)
+        #expect(host.writes == [.text("a"), .viewport(50, 20)])
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func leavingWhileTheOpeningTakeIsStillQueuedGivesTheSizeBack() async throws {
+        let host = Recorder()
+        let session = host.view().open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        ownership.viewerLeft()
+        try await settles { host.writes == [.viewport(40, 20), .clearViewport] }
+        await session.end()
+        #expect(host.writes.count == 2)
+    }
+
+    /// Rotation, the keyboard and the key bar report several grids in a row.
+    @Test(.timeLimit(.minutes(1))) func aBurstOfGridsAsksForOnlyTheOneItSettlesOn() async throws {
+        let host = Recorder()
+        let session = host.view().open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        session.resize(cols: 80, rows: 12)
+        session.resize(cols: 80, rows: 20)
+        session.resize(cols: 40, rows: 30)
+        try await settles { host.writes.count == 2 }
+        try await quiet()
+        #expect(host.writes == [.viewport(40, 20), .viewport(40, 30)])
+        await session.end()
+    }
+
+    /// As the repaint nudge on return to the foreground does.
+    @Test(.timeLimit(.minutes(1))) func aGridBackWhereItWasAsksForNothing() async throws {
+        let host = Recorder()
+        let session = host.view().open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        session.resize(cols: 39, rows: 20)
+        session.resize(cols: 40, rows: 20)
+        try await quiet()
+        #expect(host.writes == [.viewport(40, 20)])
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func leavingBeforeTheGridSettlesSendsNoSizeAfterTheClear() async throws {
+        let host = Recorder()
+        let session = host.view().open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        session.resize(cols: 50, rows: 20)
+        ownership.viewerLeft()
+        try await quiet()
+        #expect(host.writes == [.viewport(40, 20), .clearViewport])
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func afterAnotherViewerTakesTheSizeNothingResizesUntilATake() async throws {
+        let host = Recorder()
+        let attach = host.view()
+        let session = attach.open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        attach.lostSize()
+        session.resize(cols: 42, rows: 21)
+        try await session.sendAcknowledged(Data("a".utf8))
+        try await quiet()
+        #expect(host.writes == [.viewport(40, 20), .text("a")])
+        #expect(await ownership.take() == .taken)
+        #expect(host.writes.last == .viewport(42, 21))
+        await session.end()
+        #expect(host.writes.last == .clearViewport)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aRefusedOpeningTakeIsNotMadeAgain() async throws {
+        let host = Recorder()
+        host.answer = { input in
+            if case .viewport = input { throw TerminalAttachInputError.notSent }
+        }
+        let session = host.view().open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .refused)
+        session.resize(cols: 50, rows: 20)
+        try await quiet()
+        #expect(host.writes == [.viewport(40, 20)])
+        await session.end()
+    }
+
+    /// The Host may have applied it, so it is cleared on leaving, and nothing
+    /// asks for another size on its own.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func aTakeWhoseAnswerIsLostStopsClaimingTheSize(asItOpened: Bool) async throws {
+        let host = Recorder()
+        host.answer = { input in
+            if case .viewport = input { throw TransportError.timedOut }
+        }
+        let session = host.view().open(columns: 40, rows: 20, fitting: asItOpened)
+        let ownership = try #require(session.sizeOwnership)
+        if asItOpened {
+            #expect(await ownership.opened() == .unknown)
+        } else {
+            #expect(await ownership.fit() == .unknown)
+        }
+        session.resize(cols: 50, rows: 20)
+        try await quiet()
+        #expect(host.writes == [.viewport(40, 20)])
+        let reports = try #require(session.sizeReports)
+        var sizes = reports.makeAsyncIterator()
+        let report = try #require(await sizes.next())
+        #expect(report.owner != report.client)
+        ownership.viewerLeft()
+        try await settles { host.writes == [.viewport(40, 20), .clearViewport] }
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aNewGridTheHostRefusesForNowIsAskedAgain() async throws {
+        let host = Recorder()
+        var refusals = 2
+        host.answer = { input in
+            if input == .viewport(50, 20), refusals > 0 {
+                refusals -= 1
+                throw TerminalAttachInputError.notSent
+            }
+        }
+        let session = host.view(settle: .milliseconds(20)).open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        session.resize(cols: 50, rows: 20)
+        try await settles { host.writes.filter { $0 == .viewport(50, 20) }.count == 3 }
+        try await quiet()
+        #expect(host.writes.filter { $0 == .viewport(50, 20) }.count == 3)
+        ownership.viewerLeft()
+        try await settles { host.writes.last == .clearViewport }
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aNewGridWhoseAnswerIsLostEndsTheView() async throws {
+        let host = Recorder()
+        host.answer = { input in
+            if input == .viewport(50, 20) { throw TransportError.timedOut }
+        }
+        let session = host.view().open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        var output = session.output.makeAsyncIterator()
+        session.resize(cols: 50, rows: 20)
+        do {
+            _ = try await output.next()
+            Issue.record("The view stayed open on a size that may or may not have landed")
+        } catch TransportError.timedOut {}
+        await session.end()
+    }
+
+    /// The Mac's pane cannot grow to a larger phone, and the view clips or pads.
+    @Test(.timeLimit(.minutes(1))) func aPaneThatCannotMatchTheViewsGridShowsNoNotice() async throws {
+        let host = Recorder()
+        let attach = host.view()
+        let session = attach.open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        attach.receive(CmuxGrid(surfaceID: host.pane, columns: 30, rows: 10, rowSpans: []))
+        let reports = try #require(session.sizeReports)
+        var sizes = reports.makeAsyncIterator()
+        let report = try #require(await sizes.next())
+        #expect(report.server == .init(columns: 30, rows: 10))
+        #expect(!report.isSetElsewhere)
+        await session.end()
+    }
+}
+
+extension CmuxPaneAttachTests {
+    /// The shapes of bytes the terminal view can write for a key.
+    enum ByteForm: CaseIterable {
+        case single, kitty, kittyAlternates, modifyOtherKeys, numbered, lettered
+
+        private static let codes: [Int] = Array(0...0x24F) + [0x370, 0x410, 0x3042, 0xFF01, 0x1F600]
+        private static let held: ClosedRange<Int> = 1...16
+
+        private static func csi(_ body: String) -> [UInt8] { Array("\u{1B}[\(body)".utf8) }
+
+        private static func singles(_ byte: UInt8) -> [[UInt8]] {
+            [[byte], [0x1B, byte], [0x1B, 0x1B, byte], [0x1B, 0x4F, byte], [0x1B, 0x1B, 0x4F, byte]]
+        }
+
+        private static func alternates(_ code: Int, _ held: Int) -> [[UInt8]] {
+            [csi("\(code):27;\(held)u"), csi("\(code):31;\(held)u"), csi("\(code):65;\(held)u"),
+             csi("\(code);\(held);27u")]
+        }
+
+        private static func numbers(_ number: Int, _ held: Int) -> [[UInt8]] {
+            let modified = csi("\(number);\(held)~")
+            return [modified, csi("\(number)~"), [0x1B] + modified]
+        }
+
+        private static func letters(_ letter: UInt8, _ held: Int) -> [[UInt8]] {
+            [csi("1;\(held)") + [letter], csi("") + [letter]]
+        }
+
+        var chunks: [[UInt8]] {
+            switch self {
+            case .single:
+                return (UInt8.min...UInt8.max).flatMap { Self.singles($0) }
+            case .kitty:
+                return Self.held.flatMap { held in Self.codes.map { Self.csi("\($0);\(held)u") } }
+            case .kittyAlternates:
+                return Self.held.flatMap { held in (0..<128).flatMap { Self.alternates($0, held) } }
+            case .modifyOtherKeys:
+                return Self.held.flatMap { held in Self.codes.map { Self.csi("27;\(held);\($0)~") } }
+            case .numbered:
+                return Self.held.flatMap { held in (0...40).flatMap { Self.numbers($0, held) } }
+            case .lettered:
+                return Self.held.flatMap { held in (UInt8(0x40)...UInt8(0x7E)).flatMap { Self.letters($0, held) } }
+            }
+        }
+    }
+
+    /// cmux presses Escape for input text that holds one and types what follows,
+    /// so no key and no run of text may carry it.
+    @Test(arguments: ByteForm.allCases)
+    func noKeyTheTerminalWritesGoesToCmuxAsTextHoldingEscape(form: ByteForm) {
+        var keysAsText: Set<String> = []
+        var holdingEscape: [String] = []
+        for chunk in form.chunks {
+            for item in TmuxKeyReader.read(Data(chunk)) {
+                switch item {
+                case .text(let text):
+                    if text.unicodeScalars.contains("\u{1B}") { holdingEscape.append("text from \(chunk)") }
+                case .key(let key):
+                    let name = CmuxPaneAttach.keyName(key.name)
+                    guard case .text(let text)? = CmuxPaneAttach.Input.keystroke(name) else { continue }
+                    keysAsText.insert(name)
+                    if text.unicodeScalars.contains("\u{1B}") { holdingEscape.append(name) }
+                case .paste, .reports:
+                    continue
+                }
+            }
+        }
+        #expect(holdingEscape.isEmpty)
+        #expect(keysAsText.isSubset(of: ["ctrl-i", "ctrl-m", "ctrl-_", "ctrl-/", "ctrl-^"]))
+    }
+}

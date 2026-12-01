@@ -5,12 +5,13 @@ enum HostHelperCompatibility {
     /// `plugin/helper/version.json` when this app was built. The shared
     /// `plugin/test-vectors/host-helper-version-v1.json` pins both sides, so a
     /// Helper release must update this constant too.
-    static let bundled = PluginVersion(0, 5, 15)
+    static let bundled = PluginVersion(0, 5, 16)
     /// The first Helper that sends Agent Notifications.
     static let firstWithNotifications = PluginVersion(0, 4, 0)
     /// The first Helper that drives a Live Activity through the Push Relay.
     static let firstWithLiveActivities = PluginVersion(0, 5, 0)
     static let firstWithRex = PluginVersion(0, 5, 14)
+    static let firstWithCmux = PluginVersion(0, 5, 16)
 }
 
 /// `plugin/helper/manifest.json`: the version and every other file's SHA-256,
@@ -90,13 +91,18 @@ struct HostHelperBundle: Sendable, Equatable {
 /// live in `directory`, whose `app` folder alone gets replaced.
 struct HostHelperLayout: Sendable, Equatable {
     static let recordFileName = HostHelperScript.recordFileName
+    /// Where the Helper reports whether it can send to Apple (`HostHelperApnsReport`).
+    static let apnsStatusFileName = "apns-status.json"
 
     let directory: String
     let manager: HostHelperServiceManager
     let unitDirectory: String
     let launchAgentDirectory: String
+    /// The Host's own clock when its locations were read, if it said.
+    let hostNow: Date?
 
     init(locations: HostHelperProbe.Locations, manager: HostHelperServiceManager = .systemd) {
+        hostNow = locations.macEpoch.map { Date(timeIntervalSince1970: TimeInterval($0)) }
         directory = "\(locations.dataHome)/\(HostHelperScript.helperDirectorySuffix)"
         self.manager = manager
         unitDirectory = "\(locations.configHome)/systemd/user"
@@ -399,6 +405,62 @@ struct HostHelperReading: Sendable, Equatable {
     }
 }
 
+/// The Helper's `apns-status.json` as read, with the Mac's own clock from the
+/// same exec, which is what its age is judged against (the phone's clock may differ).
+struct HostHelperApnsReading: Sendable, Equatable {
+    var data: Data?
+    var macNow: Date?
+}
+
+/// What a Helper says of its Mac's Apple push key in `apns-status.json`: one
+/// word and the time it last looked, never the key, its id, team or path. The
+/// Helper looks at start and every 30 seconds.
+struct HostHelperApnsReport: Sendable, Equatable {
+    enum State: String, Sendable, Equatable {
+        case ready
+        case missing
+        case unreadable
+    }
+
+    /// A report older than this means the Helper is not running, or is older
+    /// than the report itself.
+    static let freshFor: TimeInterval = 120
+
+    let state: State
+    let updatedAt: Date
+
+    /// Nil for a file that is absent or does not say.
+    static func decode(_ data: Data?) -> HostHelperApnsReport? {
+        guard let data,
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            object["v"] as? Int == 1,
+            let word = object["apns"] as? String, let state = State(rawValue: word),
+            let seconds = object["updated_at"] as? Double
+        else { return nil }
+        return HostHelperApnsReport(state: state, updatedAt: Date(timeIntervalSince1970: seconds))
+    }
+
+    /// What the Host's notifications row says instead of on, with a line of
+    /// help. Nil when the Mac reported that it can send, a short while ago.
+    /// A missing, old or unreadable report reads as neither on nor a key
+    /// message: the Helper has not said.
+    static func requirement(of reading: HostHelperApnsReading?) -> String? {
+        guard let report = decode(reading?.data), let now = reading?.macNow,
+            now.timeIntervalSince(report.updatedAt) <= freshFor
+        else {
+            return String(localized: "Waiting for the Host Helper to report its Apple push key. If this stays, check that the Host Helper is running and up to date.")
+        }
+        switch report.state {
+        case .ready:
+            return nil
+        case .missing:
+            return String(localized: "Add an Apple push key on this Mac. Kevin sends notifications straight to Apple with a key from your own Apple Developer account, saved beside the Host Helper in apns.json.")
+        case .unreadable:
+            return String(localized: "The Apple push key on this Mac cannot be used. Check the permissions and contents of apns.json and its key file: only your account may read them.")
+        }
+    }
+}
+
 /// What a core Host's Helper means for its Agent Notifications, where the user
 /// turns them on.
 struct HostHelperNotificationStanding: Sendable, Equatable {
@@ -417,10 +479,11 @@ struct HostHelperNotificationStanding: Sendable, Equatable {
         let asRequirement = String(localized: "Host Helper: \(presentation.value). \(presentation.detail) \(action)")
         var installedVersion: PluginVersion?
         if case .intact(let version) = reading.integrity { installedVersion = version }
-        let minimumNotifications =
-            serverKind == .rex
-            ? HostHelperCompatibility.firstWithRex
-            : HostHelperCompatibility.firstWithNotifications
+        let minimumNotifications = switch serverKind {
+        case .rex: HostHelperCompatibility.firstWithRex
+        case .cmux: HostHelperCompatibility.firstWithCmux
+        default: HostHelperCompatibility.firstWithNotifications
+        }
         if let installedVersion, installedVersion < minimumNotifications {
             canRegister = false
             requirement = String(localized: "Host Helper: \(presentation.value). Notifications need a newer Host Helper. \(action)")
@@ -432,19 +495,20 @@ struct HostHelperNotificationStanding: Sendable, Equatable {
             ? HostHelperCompatibility.firstWithRex
             : HostHelperCompatibility.firstWithLiveActivities
         let lacksLiveActivity = installedVersion.map { $0 < minimumLiveActivity } ?? false
+        let supportsLiveActivity = serverKind != .cmux && !lacksLiveActivity
         switch status {
         case .installed, .newer:
             canRegister = true
             requirement =
                 lacksLiveActivity
                 ? String(localized: "Host Helper: \(presentation.value). Live Activity needs a newer Host Helper. \(action)") : nil
-            drivesLiveActivity = !lacksLiveActivity
+            drivesLiveActivity = supportsLiveActivity
         case .lingerOff, .serviceNodeGone:
             // It runs now, so it notifies, only not once the last login has ended
             // or once this process ends.
             canRegister = true
             requirement = asRequirement
-            drivesLiveActivity = !lacksLiveActivity
+            drivesLiveActivity = supportsLiveActivity
         case .notInstalled, .damaged, .nodeMissing, .serviceFailed:
             canRegister = false
             requirement = asRequirement
@@ -484,7 +548,7 @@ struct HostHelperPresentation: Sendable, Equatable {
             needsAttention = updateAvailable
         case .newer(let version):
             value = "\(version)"
-            detail = String(localized: "A newer version of Heeler installed this Host Helper. Update the app to change it.")
+            detail = String(localized: "A newer version of Kevin installed this Host Helper. Update the app to change it.")
             needsAttention = false
         case .damaged:
             value = String(localized: "Damaged")
@@ -494,7 +558,7 @@ struct HostHelperPresentation: Sendable, Equatable {
             value = String(localized: "Node.js Missing")
             let minimum = NodeToolchainProbe.minimumMajorVersion
             detail = tooOld.map { String(localized: "The Host Helper needs Node.js \(minimum) or newer, and this Host has \($0).") }
-                ?? String(localized: "The Host Helper needs Node.js \(minimum) or newer, and Heeler could not find it on this Host.")
+                ?? String(localized: "The Host Helper needs Node.js \(minimum) or newer, and Kevin could not find it on this Host.")
             needsAttention = true
         case .lingerOff:
             value = String(localized: "Linger Off")
@@ -526,9 +590,9 @@ struct HostHelperPresentation: Sendable, Equatable {
     private static func failure(_ health: HostHelperHealth?, canRepair: Bool) -> String {
         let remedy = canRepair
             ? String(localized: "Repair sets it up again with the Node.js this Host has now.")
-            : String(localized: "A newer version of Heeler installed this Host Helper. Update the app to change it.")
+            : String(localized: "A newer version of Kevin installed this Host Helper. Update the app to change it.")
         guard let health else {
-            return String(localized: "Heeler could not reach this Host's systemd user manager to ask about the service. \(remedy)")
+            return String(localized: "Kevin could not reach this Host's systemd user manager to ask about the service. \(remedy)")
         }
         let restarts = health.restarts == 1 ? String(localized: "1 restart") : String(localized: "\(health.restarts) restarts")
         guard health.launchd != nil else {
@@ -561,7 +625,7 @@ enum HostHelperError: Error, Equatable {
     var message: String {
         switch self {
         case .bundleUnavailable:
-            String(localized: "This build of Heeler does not carry the Host Helper.")
+            String(localized: "This build of Kevin does not carry the Host Helper.")
         case .newerInstalled(let version):
             String(localized: "This Host has Host Helper \(String(describing: version)), newer than this app's. Update the app to change it.")
         case .nodeMissing:
@@ -571,17 +635,17 @@ enum HostHelperError: Error, Equatable {
         case .unreadableHost:
             String(localized: "Could not read this Host's answer about the Host Helper.")
         case .extensionFoldersUnreadable:
-            String(localized: "Heeler could not find where this Host's Pi and Oh My Pi load extensions from.")
+            String(localized: "Kevin could not find where this Host's Pi and Oh My Pi load extensions from.")
         case .noHashTool:
-            String(localized: "This Host has neither sha256sum nor shasum, so Heeler cannot check the Host Helper's files.")
+            String(localized: "This Host has neither sha256sum nor shasum, so Kevin cannot check the Host Helper's files.")
         case .verificationFailed:
             String(localized: "The Host Helper's files did not match after the upload, so it was not put in place.")
         case .stepFailed(let step, let detail):
             detail.isEmpty ? String(localized: "\(step) failed.") : String(localized: "\(step) failed: \(detail)")
         case .lingerRefused(let user, let detail):
             detail.isEmpty
-                ? String(localized: "This Host did not let Heeler turn on linger. An administrator can run: sudo loginctl enable-linger \(user)")
-                : String(localized: "This Host did not let Heeler turn on linger: \(detail) An administrator can run: sudo loginctl enable-linger \(user)")
+                ? String(localized: "This Host did not let Kevin turn on linger. An administrator can run: sudo loginctl enable-linger \(user)")
+                : String(localized: "This Host did not let Kevin turn on linger: \(detail) An administrator can run: sudo loginctl enable-linger \(user)")
         }
     }
 }

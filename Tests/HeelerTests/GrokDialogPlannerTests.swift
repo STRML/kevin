@@ -10,7 +10,7 @@ struct GrokDialogPlannerTests {
     private static let unfocused = DialogPlanError.unsupported(
         "Grok Build's card doesn't have focus. Answer it in the terminal.")
     private static let typedAnswer = DialogPlanError.unsupported(
-        "Heeler doesn't type into Grok Build's questions. Write your own answer in the terminal.")
+        "Kevin doesn't type into Grok Build's questions. Write your own answer in the terminal.")
 
     private static let cards = [
         "grok-12-permission-command", "grok-13-permission-compound", "grok-14-permission-edit", "grok-15-question",
@@ -249,7 +249,7 @@ struct GrokDialogPlannerTests {
 
         #expect(
             throws: DialogPlanError.unsupported(
-                "Heeler can't see Grok Build's cursor, which may be on the answer field, where a key would be "
+                "Kevin can't see Grok Build's cursor, which may be on the answer field, where a key would be "
                     + "typed. Answer in the terminal.")
         ) { try plan(.choose(ordinal: 1), on: dialog) }
     }

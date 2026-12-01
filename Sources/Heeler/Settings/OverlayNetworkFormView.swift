@@ -188,7 +188,7 @@ struct OverlayNetworkFormView: View {
                         .foregroundStyle(.errorInk)
                 } else if store.zeroTierNodeID == nil {
                     Text(
-                        String(localized: "Heeler creates this device's node ID when it connects. The network's screen then shows it, ready to authorize."))
+                        String(localized: "Kevin creates this device's node ID when it connects. The network's screen then shows it, ready to authorize."))
                 }
             }
         case .easytier:
@@ -224,7 +224,7 @@ struct OverlayNetworkFormView: View {
                 Text("Paste a new address when the server's key changes. Hosts on this tunnel keep their routes.")
             } else {
                 Text(
-                    "Run \(Text(verbatim: "tailcat serve 22").monospaced()) on the machine and paste the address it prints. Anyone who has it can reach that port, so Heeler keeps it in the Keychain.")
+                    "Run \(Text(verbatim: "tailcat serve 22").monospaced()) on the machine and paste the address it prints. Anyone who has it can reach that port, so Kevin keeps it in the Keychain.")
                 Text(
                     "The address changes every time tailcat serve starts, unless the machine has a saved key: \(Text(verbatim: "tailcat genkey --key=default --fixed-region").monospaced()).")
             }
@@ -469,7 +469,7 @@ enum EasyTierConfigServerCopy {
         String(localized: "The server knows the network secrets and decides which peers this device connects to.")
 
     static let machineIDNote =
-        String(localized: "Assign up to 8 networks to it in the EasyTier console, with different subnets: a Host reaches the one its address or name is on. Heeler only connects out and drops their listeners.")
+        String(localized: "Assign up to 8 networks to it in the EasyTier console, with different subnets: a Host reaches the one its address or name is on. Kevin only connects out and drops their listeners.")
 
     static let encryptionOffWarning =
         String(localized: "Without it, a server that offers no encryption gets the user name and network secret in clear text: anyone on the network path can read them, change the network the server sends, or pose as the server.")
@@ -787,7 +787,7 @@ private struct TailscaleAdvancedForm: View {
             } header: {
                 Text("Auth Key")
             } footer: {
-                Text("Signs this device in without the browser. Heeler keeps it in the Keychain.")
+                Text("Signs this device in without the browser. Kevin keeps it in the Keychain.")
             }
         }
         .navigationTitle("Advanced")

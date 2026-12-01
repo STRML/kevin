@@ -21,6 +21,7 @@ enum ServerKindDetectionScript {
         /// Nil when the Rex part did not read. On native Windows it is the
         /// pipe probe's report.
         var rex: RexProbe.Report?
+        var cmux: ServerKindDetection.CmuxFinding = .absent
     }
 
     static func script(session: String, nonce: String, herdrRead: String) -> Data {
@@ -36,6 +37,7 @@ enum ServerKindDetectionScript {
             )
 
             """.utf8)
+        script.append(Data(cmuxPart(nonce: nonce).utf8))
         script.append(Data(RexProbe.script(nonce: nonce).utf8))
         if let locator = try? HerdrCoreLocator.script(session: session, nonce: nonce) {
             script.append(locator)
@@ -43,6 +45,20 @@ enum ServerKindDetectionScript {
             script.append(Data("exit 0\n".utf8))
         }
         return script
+    }
+
+    /// Asks a Mac that has cmux whether its socket answers.
+    static func cmuxPart(nonce: String) -> String {
+        """
+        if [ "$(uname -s)" = Darwin ] && { [ -S "${CMUX_SOCKET_PATH:-$HOME/.local/state/cmux/cmux.sock}" ] || [ -d /Applications/cmux.app ] || [ -d "$HOME/Applications/cmux.app" ]; }; then
+        printf '\\n%s cmux begin\\n' '\(nonce)'
+        (
+        \(CmuxProbe.script())
+        ) </dev/null | sed -n '/^{"t":"connected",/p; /^{"t":"unavailable",/p'
+        printf '\\n%s cmux end\\n' '\(nonce)'
+        fi
+
+        """
     }
 
     /// The same two parts for a native Windows Host, in one PowerShell, printing the
@@ -89,6 +105,23 @@ enum ServerKindDetectionScript {
             herdrOutput: Data(lines[(begin + 1)..<statusLine].joined(separator: [UInt8(ascii: "\n")])),
             location: location,
             tmux: platform == .nativeWindows ? nil : try? TmuxProbe.parse(stdout: stdout, nonce: nonce),
-            rex: try? RexProbe.parse(stdout: stdout, nonce: nonce))
+            rex: try? RexProbe.parse(stdout: stdout, nonce: nonce),
+            cmux: cmuxFinding(lines: lines, nonce: nonce))
+    }
+
+    private static func cmuxFinding(lines: [Data.SubSequence], nonce: String) -> ServerKindDetection.CmuxFinding {
+        guard let start = lines.lastIndex(where: { $0.elementsEqual("\(nonce) cmux begin".utf8) }),
+              let end = lines.lastIndex(where: { $0.elementsEqual("\(nonce) cmux end".utf8) }), start < end else { return .absent }
+        var output = Data(lines[(start + 1)..<end].joined(separator: [UInt8(ascii: "\n")]))
+        output.append(UInt8(ascii: "\n"))
+        do {
+            _ = try CmuxProbe.parse(stdout: output)
+            return .running
+        } catch CmuxFailure.unavailable(let failure) {
+            if failure.reason == .notRunning { return .notRunning }
+            return .unavailable(failure.message)
+        } catch {
+            return .unavailable(String(localized: "Could not read the cmux socket response."))
+        }
     }
 }

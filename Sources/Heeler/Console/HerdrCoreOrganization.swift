@@ -345,7 +345,7 @@ enum HerdrCoreOrganization {
         return parts.last.map(String.init) ?? String(folder)
     }
 
-    static let agentNameLabel = "heeler.agent-name"
+    static let agentNameLabel = "kevin.agent-name"
 
     static func ownerPID(of record: HerdrCoreTerminalRecord) -> Int? {
         record.foreground?.pid ?? record.pid

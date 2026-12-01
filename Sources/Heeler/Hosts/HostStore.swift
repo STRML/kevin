@@ -35,20 +35,21 @@ final class HostStore {
     private static let catalogVersion = 1
     private static let catalogInitializedKey = "hostsCatalogInitialized"
     private static let sharedCatalogInitializedKey = "hostsSharedCatalogInitialized"
-    private static let log = Logger(subsystem: "dev.bybee.heeler", category: "HostStore")
+    private static let log = Logger(subsystem: AppIdentity.bundleID, category: "HostStore")
 
     /// A Server Kind whose confirmed Hosts live outside the shared catalog. The
     /// order is the one a Host found in several is read in, and the reverse of
     /// the one their saved orders are believed in: the kind added last is
     /// written by the newest builds only, so its order names the most Hosts.
     private enum KindCatalog: CaseIterable {
-        case core, tmux, rex
+        case core, tmux, rex, cmux
 
         var kind: ServerKind {
             switch self {
             case .core: .herdrCore
             case .tmux: .tmux
             case .rex: .rex
+            case .cmux: .cmux
             }
         }
 
@@ -57,6 +58,7 @@ final class HostStore {
             case .core: "herdrCoreHosts"
             case .tmux: "tmuxHosts"
             case .rex: "rexHosts"
+            case .cmux: "cmuxHosts"
             }
         }
 
@@ -65,6 +67,7 @@ final class HostStore {
             case .herdrCore: self = .core
             case .tmux: self = .tmux
             case .rex: self = .rex
+            case .cmux: self = .cmux
             case .herdrTUI, .unconfirmed: return nil
             }
         }
@@ -194,6 +197,7 @@ final class HostStore {
     private var kindCatalogLoadErrors: [KindCatalog: HostStoreError] = [:]
     var coreCatalogLoadError: HostStoreError? { kindCatalogLoadErrors[.core] }
     var tmuxCatalogLoadError: HostStoreError? { kindCatalogLoadErrors[.tmux] }
+    var cmuxCatalogLoadError: HostStoreError? { kindCatalogLoadErrors[.cmux] }
     var rexCatalogLoadError: HostStoreError? { kindCatalogLoadErrors[.rex] }
     // UserDefaults is documented thread-safe; Sendable modulo that promise.
     @ObservationIgnored private nonisolated(unsafe) let defaults: UserDefaults?
@@ -208,7 +212,7 @@ final class HostStore {
 
     init(
         defaults: UserDefaults = .standard,
-        secrets: any SecretStore = KeychainSecretStore(service: "dev.bybee.heeler.ssh"),
+        secrets: any SecretStore = KeychainSecretStore(service: AppIdentity.qualified("ssh")),
         isProtectedDataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable }
     ) {
         self.defaults = defaults
@@ -645,8 +649,8 @@ final class HostStore {
 
     func supportsLiveActivities(for id: Host.ID) -> Bool {
         switch hosts.first(where: { $0.id == id })?.serverKind {
-        case .herdrTUI, .herdrCore, .tmux, .rex: true
-        case .unconfirmed, nil: false
+        case .herdrCore, .tmux, .rex: true
+        case .herdrTUI, .cmux, .unconfirmed, nil: false
         }
     }
 

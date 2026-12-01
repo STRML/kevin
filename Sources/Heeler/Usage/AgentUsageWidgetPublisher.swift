@@ -218,7 +218,7 @@ extension UsageWidgetSnapshot.Limits {
         let message: String? = if shown {
             windows.isEmpty ? String(localized: "No Usage Limits windows reported.") : nil
         } else if limits.state == "unavailable" && limits.reason == "notReadYet" {
-            String(localized: "Open Heeler to read Usage Limits.")
+            String(localized: "Open Kevin to read Usage Limits.")
         } else {
             AgentUsageLimitsView.unavailableMessage(limits, program: program)
         }

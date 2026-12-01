@@ -54,6 +54,7 @@ struct NotificationPreferencesStoreTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         func open() -> NotificationPreferencesStore {
             let preferences = NotificationPreferencesStore(
+            registersHerdrPlugin: true,
                 transports: ScriptedTransportProvider(transports: [:]), deviceToken: { nil }, rexBannerDefaults: defaults)
             preferences.setHosts(catalog, rexKernels: kernels)
             return preferences
@@ -82,6 +83,7 @@ struct NotificationPreferencesStoreTests {
         deviceToken: APNSDeviceToken?
     ) -> NotificationPreferencesStore {
         let store = NotificationPreferencesStore(
+            registersHerdrPlugin: true,
             transports: provider,
             deviceToken: { deviceToken },
             ceremony: NotificationRegistrationCeremony(keys: keys))
@@ -96,19 +98,6 @@ struct NotificationPreferencesStoreTests {
         makeStore(
             provider: ScriptedTransportProvider(transports: [host.id: transport]),
             deviceToken: deviceToken ?? token)
-    }
-
-    private func makeStore(
-        transport: any Transport,
-        relayBaseURL: @escaping @MainActor () -> URL?
-    ) -> NotificationPreferencesStore {
-        let store = NotificationPreferencesStore(
-            transports: ScriptedTransportProvider(transports: [host.id: transport]),
-            deviceToken: { self.token },
-            relayBaseURL: relayBaseURL,
-            ceremony: NotificationRegistrationCeremony(keys: keys))
-        store.setHosts([host])
-        return store
     }
 
     /// A registration file holding this Host's entry (this device token with
@@ -147,6 +136,7 @@ struct NotificationPreferencesStoreTests {
         let unconfirmed = try #require(catalog.hosts.first)
         let transport = ScriptedTransport()
         let store = NotificationPreferencesStore(
+            registersHerdrPlugin: true,
             transports: ScriptedTransportProvider(transports: [unconfirmed.id: transport]),
             deviceToken: { self.token },
             ceremony: NotificationRegistrationCeremony(keys: keys))
@@ -173,6 +163,7 @@ struct NotificationPreferencesStoreTests {
         let transport = ScriptedTransport()
         let provider = CompletionHoldingNotificationProvider(transport: transport)
         let store = NotificationPreferencesStore(
+            registersHerdrPlugin: true,
             transports: provider, deviceToken: { self.token },
             ceremony: NotificationRegistrationCeremony(keys: keys))
         store.setHosts([host])
@@ -373,30 +364,59 @@ struct NotificationPreferencesStoreTests {
         #expect(await transport.replacedNotificationRegistrations.isEmpty)
     }
 
-    @Test func enablingWritesTheCustomRelayURLIntoNotifyConfig() async throws {
-        let transport = ScriptedTransport()
-        let store = makeStore(
-            transport: transport,
-            relayBaseURL: { URL(string: "https://relay.example.com") })
-        await store.refresh()
+    // MARK: A Herdr plugin's files are never Kevin's to write
 
-        await store.setNotificationsEnabled(true, for: host)
+    private static let stockRegistration = Data(
+        #"{"v":1,"devices":[{"token":"ff00","key":"AAAA","env":"production","notify":{"blocked":true,"done":true}}]}"#.utf8)
+    private static let stockConfig = Data(#"{"debounce_ms":2000,"relay_url":"https://relay.example.com"}"#.utf8)
 
-        let written = try #require(await transport.notificationConfig)
-        let config = try NotificationConfigFile.decode(written)
-        #expect(config.relayURL == "https://relay.example.com")
+    private func kevinStore(_ transport: ScriptedTransport) -> NotificationPreferencesStore {
+        let store = NotificationPreferencesStore(
+            transports: ScriptedTransportProvider(transports: [host.id: transport]),
+            deviceToken: { self.token },
+            ceremony: NotificationRegistrationCeremony(keys: keys))
+        store.setHosts([host])
+        return store
     }
 
-    @Test func enablingWithNoCustomRelayWritesTheProductionRelay() async throws {
+    @Test func aHostWithTheStockPluginAndACustomRelayIsUntouchedByEnablingAndDisabling() async throws {
         let transport = ScriptedTransport()
-        let store = makeStore(transport: transport, relayBaseURL: { nil })
+        await transport.setNotificationRegistration(Self.stockRegistration)
+        await transport.setNotificationConfig(Self.stockConfig)
+        let store = kevinStore(transport)
         await store.refresh()
 
         await store.setNotificationsEnabled(true, for: host)
+        await store.setNotificationsEnabled(false, for: host)
+        await store.setDoneEnabled(true, for: host)
 
-        let written = try #require(await transport.notificationConfig)
-        let config = try NotificationConfigFile.decode(written)
-        #expect(config.relayURL == "https://heeler-apns.bybee.dev")
+        #expect(await transport.notificationRegistration == Self.stockRegistration)
+        #expect(await transport.notificationConfig == Self.stockConfig)
+        #expect(await transport.replacedNotificationRegistrations.isEmpty)
+        #expect(await transport.replacedNotificationConfigs.isEmpty)
+        guard case .unavailable = try #require(store.states[host.id]) else {
+            Issue.record("a Herdr TUI Host offers no notifications")
+            return
+        }
+    }
+
+    @Test func anEntryAnEarlierKevinWroteIsRemovedAndNothingElseChanges() async throws {
+        let transport = ScriptedTransport()
+        let mine = try ownEntry(notify: #"{"blocked":true,"done":false}"#)
+        await transport.setNotificationRegistration(
+            Data(#"{"v":1,"devices":[\#(mine),{"token":"ff00","key":"AAAA","env":"production","notify":{"blocked":true,"done":true}}]}"#.utf8))
+        await transport.setNotificationConfig(Self.stockConfig)
+        let store = kevinStore(transport)
+
+        await store.refresh()
+
+        let written = try #require(await transport.replacedNotificationRegistrations.last)
+        let file = try NotificationRegistrationFile.decode(written)
+        #expect(file.devices.count == 1)
+        #expect(file.devices.first?["token"]?.stringValue == "ff00")
+        #expect(await transport.notificationConfig == Self.stockConfig)
+        #expect(await transport.replacedNotificationConfigs.isEmpty)
+        #expect(try keys.record(forHost: host.id) == nil)
     }
 
     // MARK: Done flag
@@ -535,6 +555,7 @@ struct NotificationPreferencesStoreTests {
     @Test func hostsOnDifferentSessionsToggleIndependently() async throws {
         let transport = ScriptedTransport()
         let store = NotificationPreferencesStore(
+            registersHerdrPlugin: true,
             transports: ScriptedTransportProvider(
                 transports: [host.id: transport, workHost.id: transport]),
             deviceToken: { self.token },
@@ -567,6 +588,7 @@ struct NotificationPreferencesStoreTests {
         let transport = ScriptedTransport()
         let tailscale = Host(name: "mac-studio ts", address: "100.64.0.2", username: "z")
         let store = NotificationPreferencesStore(
+            registersHerdrPlugin: true,
             transports: ScriptedTransportProvider(
                 transports: [host.id: transport, tailscale.id: transport]),
             deviceToken: { self.token },
@@ -589,6 +611,7 @@ struct NotificationPreferencesStoreTests {
 
     private func makeWorkStore(transport: ScriptedTransport) -> NotificationPreferencesStore {
         let store = NotificationPreferencesStore(
+            registersHerdrPlugin: true,
             transports: ScriptedTransportProvider(transports: [workHost.id: transport]),
             deviceToken: { self.token },
             ceremony: NotificationRegistrationCeremony(keys: keys))
@@ -663,6 +686,7 @@ struct NotificationPreferencesStoreTests {
     @Test func revokingOneHostLeavesItsSiblingOnAnotherSession() async throws {
         let transport = ScriptedTransport()
         let store = NotificationPreferencesStore(
+            registersHerdrPlugin: true,
             transports: ScriptedTransportProvider(
                 transports: [host.id: transport, workHost.id: transport]),
             deviceToken: { self.token },
@@ -689,6 +713,7 @@ struct NotificationPreferencesStoreTests {
         let transport = ScriptedTransport()
         let duplicate = Host(name: "mac-studio 2", address: "10.0.0.2", username: "z")
         let store = NotificationPreferencesStore(
+            registersHerdrPlugin: true,
             transports: ScriptedTransportProvider(
                 transports: [host.id: transport, duplicate.id: transport]),
             deviceToken: { self.token },
@@ -769,6 +794,7 @@ struct NotificationPreferencesStoreTests {
         _ = try ownEntryFile(notify: #"{"blocked":true,"done":true}"#)
         let provider = StallingTransportProvider()
         let store = NotificationPreferencesStore(
+            registersHerdrPlugin: true,
             transports: provider,
             deviceToken: { self.token },
             ceremony: NotificationRegistrationCeremony(keys: keys))

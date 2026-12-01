@@ -7,7 +7,7 @@ import Foundation
 /// when the task runs, from how often the app and its widgets are used.
 @MainActor
 struct AgentUsageBackgroundRefresh {
-    nonisolated static let identifier = "dev.bybee.heeler.usage-refresh"
+    nonisolated static let identifier = AppIdentity.qualified("usage-refresh")
     /// The earliest next run after one is scheduled.
     nonisolated static let interval: TimeInterval = 30 * 60
     /// Re-reads while the plugin's worker is refreshing, within the about 30
@@ -166,8 +166,7 @@ extension AgentUsageBackgroundRefresh {
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) -> Self {
         Self(readWithLimits: { host, claudeLimits, codexLimits, agyLimits in
-            // Nothing says what a Host of an unconfirmed Server Kind runs.
-            guard host.serverKind.hasHostIntegrations else { return nil }
+            guard host.serverKind.hasHostIntegrations, host.serverKind != .cmux else { return nil }
             var host = host
             host.routes.removeAll { $0.overlayNetworkID != nil }
             guard !host.routes.isEmpty, let resolved = try? credentials.credentials(for: host) else { return nil }

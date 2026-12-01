@@ -226,13 +226,13 @@ enum GitHubWorktreeStartFailure: Error, Equatable {
         case .checkedOut(let branch, let directory):
             String(localized: "\(branch) is already checked out in \(directory).")
         case .diverged(let branch):
-            String(localized: "\(branch) on the Host has commits the pull request does not, so Heeler left it as it is. Name another branch to start one from the pull request.")
+            String(localized: "\(branch) on the Host has commits the pull request does not, so Kevin left it as it is. Name another branch to start one from the pull request.")
         case .remoteBranch(let branch):
-            String(localized: "\(branch) on the Host belongs to a remote, and this pull request comes from a fork, so Heeler left it as it is. Name another branch to start one from the pull request.")
+            String(localized: "\(branch) on the Host belongs to a remote, and this pull request comes from a fork, so Kevin left it as it is. Name another branch to start one from the pull request.")
         case .notMoved(let branch, let reason?):
-            String(localized: "git would not move \(branch) on the Host to the pull request's commits, so Heeler left it as it is: \(reason)")
+            String(localized: "git would not move \(branch) on the Host to the pull request's commits, so Kevin left it as it is: \(reason)")
         case .notMoved(let branch, nil):
-            String(localized: "git would not move \(branch) on the Host to the pull request's commits, so Heeler left it as it is.")
+            String(localized: "git would not move \(branch) on the Host to the pull request's commits, so Kevin left it as it is.")
         case .fetchFailed(let ref, let remote, let reason?):
             String(localized: "git could not fetch \(ref) from \(remote): \(reason)")
         case .fetchFailed(let ref, let remote, nil):

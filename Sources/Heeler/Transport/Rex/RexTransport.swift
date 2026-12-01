@@ -412,13 +412,13 @@ actor RexSSHTransport: RexTransport {
         } catch TransportError.malformedResponse {
             // The probe's exec failed: as unreadable as output it cannot parse.
             throw TransportError.rexLookupFailed(
-                reason: String(localized: "Heeler could not read whether Rex is on this Host."))
+                reason: String(localized: "Kevin could not read whether Rex is on this Host."))
         }
         switch finding {
         case .socketFound(let path):
             guard let socket = RexSocket(path: path) else {
                 throw TransportError.rexLookupFailed(
-                    reason: String(localized: "The Rex socket found has a path Heeler cannot use."))
+                    reason: String(localized: "The Rex socket found has a path Kevin cannot use."))
             }
             return (socket, kernel)
         case .notInstalled:
@@ -431,10 +431,10 @@ actor RexSSHTransport: RexTransport {
             throw TransportError.rexAccountRefused(socketPath: path)
         case .unsupported:
             throw TransportError.rexLookupFailed(
-                reason: String(localized: "Heeler finds Rex on macOS, Linux and Windows Hosts only."))
+                reason: String(localized: "Kevin finds Rex on macOS, Linux and Windows Hosts only."))
         case .unreadable:
             throw TransportError.rexLookupFailed(
-                reason: String(localized: "Heeler could not read whether Rex is on this Host."))
+                reason: String(localized: "Kevin could not read whether Rex is on this Host."))
         }
     }
 
@@ -660,7 +660,7 @@ extension TransportError {
         case .requestTooLarge:
             self = .channelFailed(detail: String(localized: "The request was larger than Rex accepts, so it was not sent."))
         case .requestUnencodable:
-            self = .channelFailed(detail: String(localized: "Heeler could not write the request to Rex."))
+            self = .channelFailed(detail: String(localized: "Kevin could not write the request to Rex."))
         case .unreadableResult:
             self = .rexAnswerUnreadable(String(localized: "Rex's answer could not be read."))
         case .linkEnded(let reason):
@@ -673,13 +673,13 @@ extension TransportError {
     private static func rexLinkEndedDetail(_ reason: RexControlEnding) -> String {
         switch reason {
         case .droppedByServer:
-            String(localized: "Rex dropped the connection because too many events were waiting for Heeler.")
+            String(localized: "Rex dropped the connection because too many events were waiting for Kevin.")
         case .messageTooBig:
             String(localized:
                 "A message was too large for the connection to Rex. If this keeps happening, check the Rex version on the Host.")
         case .protocolFailure:
             String(localized:
-                "Rex and Heeler did not agree on the connection's protocol. If this keeps happening, check the Rex version on the Host.")
+                "Rex and Kevin did not agree on the connection's protocol. If this keeps happening, check the Rex version on the Host.")
         case .closedHere, .serverWentAway, .linkLost:
             String(localized: "The connection to Rex ended.")
         }

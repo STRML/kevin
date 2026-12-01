@@ -341,7 +341,7 @@ resolved() {
 # or nothing when it stored none, or stored another server's.
 stored_tmux() {
   data=$(data_home) || return 1
-  file="$data/heeler/host-helper/tmux/${1##*/}/paths.json"
+  file="$data/kevin/host-helper/tmux/${1##*/}/paths.json"
   [ -r "$file" ] || return 1
   stored_executable= stored_socket=
   while IFS="$(printf '\t')" read -r key value; do

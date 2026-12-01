@@ -190,6 +190,7 @@ final class ConsoleStore {
         @Sendable (Host, [EventSubscription]) -> EventsSession
     @ObservationIgnored private let makeCoreSession: @Sendable (Host) -> HerdrCoreHostSession
     @ObservationIgnored private let makeTmuxSession: @Sendable (Host) -> TmuxHostSession
+    @ObservationIgnored private let connectCmux: @Sendable (Host, CmuxViewportLedger) async throws -> any CmuxTransport
     @ObservationIgnored private let makeRexSession: @Sendable (Host) -> RexHostSession
     /// Hears the paths a tmux Host's connection resolved again, for the catalog.
     @ObservationIgnored var onTmuxPathsResolved: (@MainActor (Host.ID, TmuxPaths) -> Void)?
@@ -355,6 +356,7 @@ final class ConsoleStore {
             ConsoleStore.coreSessionFactory(),
         makeTmuxSession: @escaping @Sendable (Host) -> TmuxHostSession =
             ConsoleStore.tmuxSessionFactory(),
+        connectCmux: @escaping @Sendable (Host, CmuxViewportLedger) async throws -> any CmuxTransport = ConsoleStore.sshCmuxConnector(),
         makeRexSession: @escaping @Sendable (Host) -> RexHostSession = ConsoleStore.rexSessionFactory(),
         makeProjection: (@MainActor (Host) -> any ConsoleHostProjection)? = nil,
         coreStopClock: BlockedCardClock = .live,
@@ -381,6 +383,7 @@ final class ConsoleStore {
         self.coreSendClock = coreSendClock
         self.makeCoreSession = makeCoreSession
         self.makeTmuxSession = makeTmuxSession
+        self.connectCmux = connectCmux
         self.makeRexSession = makeRexSession
         self.makeProjection = makeProjection
         self.coreStopClock = coreStopClock
@@ -1440,8 +1443,10 @@ final class ConsoleStore {
                     guard let self else { throw TransportError.cancelled }
                     try await self.pasteIntoAgent(text, paneID: paneID, on: hostID)
                 }))
-        source.requiresIndependentInputSession = hostProjection is RexConsoleProjection
-        if let typing = hostProjection.checkedChatTyping(at: paneID) {
+        source.requiresIndependentInputSession = hostProjection is RexConsoleProjection || hostProjection is CmuxConsoleProjection
+        if let cmux = hostProjection as? CmuxConsoleProjection {
+            source.screen = cmux.chatScreenIO(paneID)
+        } else if let typing = hostProjection.checkedChatTyping(at: paneID) {
             source.screen = typing.blockedScreen
         }
         if program.pinsComposerToSession {
@@ -2865,6 +2870,14 @@ final class ConsoleStore {
         await checkDesktopApp(on: hostID)
     }
 
+    func swarmRoomsClient(on hostID: Host.ID) async -> SwarmRoomsClient? {
+        guard let projection = projections[hostID], projection.status == .connected else { return nil }
+        if let rex = projection as? RexConsoleProjection {
+            return try? await rex.session.withConnection { $0.transport.hostServices?.swarmRoomsClient() }
+        }
+        return try? await projection.withHostServices { $0.swarmRoomsClient() }
+    }
+
     private func startProjection(for host: Host) {
         let onChange: @MainActor @Sendable () -> Void = { [weak self, id = host.id] in
             self?.scheduleRebuild(hostID: id)
@@ -2904,6 +2917,11 @@ final class ConsoleStore {
                         },
                         onLatencyChange: onLatencyChange,
                         onChange: onChange)
+                case .cmux:
+                    CmuxConsoleProjection(
+                        host: host, connect: { [connectCmux, viewports = CmuxViewportLedger.persisted(for: host.id)] in
+                            try await connectCmux(host, viewports)
+                        }, onChange: onChange)
                 case .rex:
                     RexConsoleProjection(
                         host: host, session: makeRexSession(host), memory: coreHostMemory, pins: pins,
@@ -2994,7 +3012,7 @@ final class ConsoleStore {
         for projection in targetProjections {
             let hostID = projection.host.id
             switch projection.host.serverKind {
-            case .tmux:
+            case .tmux, .cmux:
                 if hostPlatforms[hostID] != .posix {
                     hostPlatforms[hostID] = .posix
                 }
@@ -3255,7 +3273,7 @@ final class ConsoleStore {
             // and a tmux one reuse an address such as `%0`, without bumping
             // `transportGeneration`.
             let kind = projection.host.serverKind
-            let serverInstance = kind == .tmux || kind == .rex ? projection.inventoryCore : nil
+            let serverInstance = kind == .tmux || kind == .rex || kind == .cmux ? projection.inventoryCore : nil
             let tmuxServerInstance = kind == .tmux ? serverInstance : nil
             // A detail stays on a departed Agent, and so does its terminal.
             let agents = Array(projection.agentsByPane.values)
@@ -3286,7 +3304,7 @@ final class ConsoleStore {
             let hostID = projection.host.id
             // A Rex Host is POSIX without a probe (ADR 0056).
             guard projection.host.serverKind != .rex,
-                projection.host.serverKind != .tmux,
+                projection.host.serverKind != .tmux, projection.host.serverKind != .cmux,
                 hostPlatformGenerations[hostID] != projection.transportGeneration,
                 mayOfferChat(on: projection)
                     || (projection.host.serverKind == .herdrCore
@@ -4035,7 +4053,7 @@ final class ConsoleStore {
         }
         return HeelersExtensionFlow(
             readyFooter: String(
-                localized: "Expect this Agent's program to load what is in this folder for every session on this Host. In a Rex terminal the extension keeps which conversation a session is in, in a small file of its own under heeler-session beside this folder, and Chat reads it there."),
+                localized: "Expect this Agent's program to load what is in this folder for every session on this Host. In a Rex terminal the extension keeps which conversation a session is in, in a small file of its own under kevin-session beside this folder, and Chat reads it there."),
             locate: { [weak self] in
                 guard let self else { throw TransportError.cancelled }
                 return [try await rex(of: self).chatExtensionFolder(paneID: agentID.paneID)]
@@ -4398,7 +4416,7 @@ final class ConsoleStore {
         let platform =
             kind == .rex && host?.rexSocket?.isWindowsPipe == true
             ? .nativeWindows
-            : hostPlatforms[agent.hostID] ?? (kind == .tmux || kind == .rex ? .posix : nil)
+            : hostPlatforms[agent.hostID] ?? (kind == .tmux || kind == .rex || kind == .cmux ? .posix : nil)
         if let platform {
             return AgentChatAvailability.program(
                 for: agent.agent, platform: platform,
@@ -4773,6 +4791,20 @@ extension ConsoleStore: NotificationTransportProvider {
         for hostID: Host.ID,
         _ operation: @escaping @Sendable (any HostNotificationFiles) async throws -> Value
     ) async throws -> Value {
+        if let host = catalog.first(where: { $0.id == hostID && $0.serverKind == .cmux }) {
+            if let live = (projections[hostID] as? CmuxConsoleProjection)?.transport, await live.isConnected {
+                return try await operation(HostHelperFiles(host: live.hostHelperHost))
+            }
+            let link = try await connectCmux(host, CmuxViewportLedger())
+            do {
+                let value = try await operation(HostHelperFiles(host: link.hostHelperHost))
+                try? await link.close()
+                return value
+            } catch {
+                try? await link.close()
+                throw error
+            }
+        }
         if let host = coreHost(hostID) {
             return try await withCoreConnection(host) { transport in
                 try await operation(HostHelperFiles(host: transport.hostHelperHost, session: host.sessionName))
@@ -4848,6 +4880,7 @@ extension ConsoleStore: NotificationTransportProvider {
         switch hostStatuses[hostID] {
         case .connected: true
         case .reconnecting(_, _, .herdrCoreNotRunning): coreHost(hostID) != nil
+        case .reconnecting(_, _, .cmuxNotRunning): catalog.contains { $0.id == hostID && $0.serverKind == .cmux }
         case .reconnecting(_, _, .tmuxServerNotRunning): tmuxHost(hostID) != nil
         case .reconnecting(_, _, .rexServerNotRunning): rexHost(hostID) != nil
         default: false
@@ -5106,6 +5139,18 @@ extension ConsoleStore {
     /// The Rex Hosts' equivalent, with the same trust rules. Each connection
     /// starts from the socket the session holds: the catalog's, then the one
     /// a connection found.
+    static func sshCmuxConnector(
+        connector: any TransportConnector = SSHTransportConnector(),
+        knownHosts: any KnownHostsStore = UserDefaultsKnownHostsStore.shared,
+        credentials: HostCredentialsProvider = HostCredentialsProvider(),
+        overlays: OverlayNetworkRuntime = .shared
+    ) -> @Sendable (Host, CmuxViewportLedger) async throws -> any CmuxTransport {
+        { host, viewports in
+            try await connector.connectCmux(settings: consoleSettings(
+                for: host, knownHosts: knownHosts, credentials: credentials, overlays: overlays), viewports: viewports)
+        }
+    }
+
     static func rexSessionFactory(
         connector: any TransportConnector = SSHTransportConnector(),
         knownHosts: any KnownHostsStore = UserDefaultsKnownHostsStore.shared,

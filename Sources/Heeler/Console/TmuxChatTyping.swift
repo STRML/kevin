@@ -404,12 +404,12 @@ final class TmuxChatTyping: CheckedChatTyping {
     // MARK: What Chat says
 
     private static let serverGone = TransportError.tmuxServerGone.presentation.message
-    private static let agentLeft = String(localized: "The Agent no longer holds this terminal, so Heeler pressed nothing.")
+    private static let agentLeft = String(localized: "The Agent no longer holds this terminal, so Kevin pressed nothing.")
     private static let holderChanged =
-        String(localized: "Another process took over the terminal after Heeler read the screen, so Heeler pressed nothing.")
+        String(localized: "Another process took over the terminal after Kevin read the screen, so Kevin pressed nothing.")
     private static let holderChangedWhileOpening =
-        String(localized: "Another process took over the terminal as Heeler reached it, so Heeler pressed nothing.")
-    private static let notSampledYet = String(localized: "The Agent is still starting, so Heeler pressed nothing. Try again in a moment.")
-    private static let noAnswer = String(localized: "The Host did not answer, so Heeler pressed nothing. Check the connection and retry.")
-    private static let unknownKey = String(localized: "Heeler can't press this key in this terminal, so it pressed nothing.")
+        String(localized: "Another process took over the terminal as Kevin reached it, so Kevin pressed nothing.")
+    private static let notSampledYet = String(localized: "The Agent is still starting, so Kevin pressed nothing. Try again in a moment.")
+    private static let noAnswer = String(localized: "The Host did not answer, so Kevin pressed nothing. Check the connection and retry.")
+    private static let unknownKey = String(localized: "Kevin can't press this key in this terminal, so it pressed nothing.")
 }

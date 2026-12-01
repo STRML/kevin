@@ -57,7 +57,7 @@ struct AgentTitleRenameLiveTests {
                     paste: { try await transport.sendPaneInput(PaneSendInputParams(paneID: target.paneID, text: $0)) },
                     refresh: { _ = try? await transport.sessionSnapshot() })
                 let store = AgentTitleRenameStore(agent: agent, program: program, io: io)
-                store.input = "Heeler title QA " + String(UUID().uuidString.prefix(8))
+                store.input = "Kevin title QA " + String(UUID().uuidString.prefix(8))
                 await store.save()
                 print("Native title QA \(program.rawValue) manual: \(store.state)")
                 #expect(store.state == .renamed, "\(program.rawValue) manual rename: \(store.state)")

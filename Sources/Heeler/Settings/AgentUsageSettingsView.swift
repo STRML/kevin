@@ -62,7 +62,7 @@ struct AgentUsageSettingsView: View {
                 } header: {
                     Text("Hosts")
                 } footer: {
-                    Text("Heeler reads usage only from the Hosts that are on. A Host that is off is left out of the Usage tab and the widgets. Saved on this device.")
+                    Text("Kevin reads usage only from the Hosts that are on. A Host that is off is left out of the Usage tab and the widgets. Saved on this device.")
                 }
             }
         }

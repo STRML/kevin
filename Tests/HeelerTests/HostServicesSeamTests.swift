@@ -110,8 +110,6 @@ struct HostNotificationFilesSeamTests {
 
         await #expect(throws: absent) { _ = try await files.readNotificationRegistration() }
         await #expect(throws: absent) { try await files.replaceNotificationRegistration(contents) }
-        await #expect(throws: absent) { _ = try await files.readNotificationConfig() }
-        await #expect(throws: absent) { try await files.replaceNotificationConfig(contents) }
     }
 
     @Test func usageAccountFilesReportThePluginAbsent() async {

@@ -4,10 +4,13 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+import { start as followCmux } from "./cmux/follower.js";
 import { combineListeners, followRegisteredSessions } from "./core/follower.js";
 import { liveActivityListener, rexLiveActivityListener, tmuxLiveActivityListener } from "./notifications/activity.js";
 import { notificationListener, rexNotificationListener, tmuxNotificationListener } from "./notifications/notifier.js";
 import { combineRexListeners, followRexServer } from "./rex/follower.js";
+import { keepApnsStatus } from "./shared/delivery/apns-status.js";
+import { keepLogBounded } from "./shared/delivery/log-trim.js";
 import { combineTmuxListeners, followStoredTmuxServers } from "./tmux/follower.js";
 import { tmuxPipeReaderListener } from "./tmux/pipe-reader.js";
 import { tmuxTranscriptListener } from "./tmux/transcript-watcher.js";
@@ -22,6 +25,9 @@ console.log(`Heeler Host Helper ${version} started`);
 // The registrations sit beside that folder.
 const directory = fileURLToPath(new URL("..", import.meta.url));
 const log = (line) => console.log(line);
+keepLogBounded(directory);
+keepApnsStatus({ directory, log });
+if (process.platform === "darwin") followCmux({ directory, log });
 followRegisteredSessions({
   directory,
   log,

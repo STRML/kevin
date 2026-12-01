@@ -69,7 +69,7 @@ struct MissingAgentPresentation: Equatable {
             cause = .hostSuspended
             title = String(localized: "Connection Paused")
             systemImage = "pause.circle"
-            detail = String(localized: "The connection is paused until Heeler becomes active.")
+            detail = String(localized: "The connection is paused until Kevin becomes active.")
             namesHost = true
         case .connecting:
             if let standingFailure {

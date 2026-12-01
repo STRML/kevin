@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { resolveTestTmux } from "./support/tmux.js";
 
-const EXTENSION = fileURLToPath(new URL("../helper/extensions/heeler-session.js", import.meta.url));
+const EXTENSION = fileURLToPath(new URL("../helper/extensions/kevin-session.js", import.meta.url));
 const vectors = JSON.parse(
   readFileSync(new URL("../test-vectors/tmux-heeler-status-v1.json", import.meta.url), "utf8"),
 );
@@ -91,9 +91,9 @@ suite("the extension in a tmux Pane", { skip }, () => {
   /** A copy of the extension as a folder holds it; Pi's package resolves from it for Pi. */
   function extensionCopy(program) {
     const folder = join(root, `extension-${program}`);
-    if (existsSync(folder)) return join(folder, "heeler-session.js");
+    if (existsSync(folder)) return join(folder, "kevin-session.js");
     mkdirSync(folder);
-    cpSync(EXTENSION, join(folder, "heeler-session.js"));
+    cpSync(EXTENSION, join(folder, "kevin-session.js"));
     writeFileSync(join(folder, "package.json"), '{"type":"module"}\n');
     if (program === "pi") {
       const pi = join(folder, "node_modules", "@earendil-works", "pi-coding-agent");
@@ -101,14 +101,14 @@ suite("the extension in a tmux Pane", { skip }, () => {
       writeFileSync(join(pi, "package.json"), '{"type":"module","main":"index.js"}\n');
       writeFileSync(join(pi, "index.js"), 'export const VERSION = "1.4.0";\n');
     }
-    return join(folder, "heeler-session.js");
+    return join(folder, "kevin-session.js");
   }
 
   /** The paths the app gives the Helper for `name`'s server, as `TmuxPaths` encodes them. */
   function storePaths(name, paths) {
     const data =
       process.platform === "darwin" ? join(home, "Library", "Application Support") : join(home, ".local", "share");
-    const folder = join(data, "heeler", "host-helper", "tmux", name);
+    const folder = join(data, "kevin", "host-helper", "tmux", name);
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, "paths.json"), JSON.stringify(paths));
   }
@@ -301,7 +301,7 @@ suite("the extension in a tmux Pane", { skip }, () => {
       // Exact TmuxClaudeCodeHooks.storedPaths encoding: sorted keys, unescaped slashes, trailing newline.
       const data =
         process.platform === "darwin" ? join(home, "Library", "Application Support") : join(home, ".local", "share");
-      const folder = join(data, "heeler", "host-helper", "tmux", "installed-work");
+      const folder = join(data, "kevin", "host-helper", "tmux", "installed-work");
       mkdirSync(folder, { recursive: true, mode: 0o700 });
       writeFileSync(
         join(folder, "paths.json"),

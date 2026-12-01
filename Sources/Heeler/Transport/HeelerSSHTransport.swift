@@ -415,7 +415,6 @@ actor HeelerSSHTransport: Transport {
     private let requestTimeout: Duration
     private let gitExecTimeout: Duration
     private let chatQueryTimeout: Duration
-    private let pluginInstallTimeout: Duration
     /// One OpenCode query at a time (ADR 0025). A query past its deadline
     /// keeps the lane until its exec drains, so polls never stack execs.
     private let chatQueryLane = GitExecGate()
@@ -762,8 +761,7 @@ actor HeelerSSHTransport: Transport {
         socketPath: String,
         requestTimeout: Duration = SSHTransportSettings.defaultRequestTimeout,
         gitExecTimeout: Duration = SSHTransportSettings.defaultGitExecTimeout,
-        chatQueryTimeout: Duration = SSHTransportSettings.defaultChatQueryTimeout,
-        pluginInstallTimeout: Duration = SSHTransportSettings.defaultPluginInstallTimeout
+        chatQueryTimeout: Duration = SSHTransportSettings.defaultChatQueryTimeout
     ) {
         self.connection = connection
         routeID = nil
@@ -771,7 +769,6 @@ actor HeelerSSHTransport: Transport {
         self.requestTimeout = requestTimeout
         self.gitExecTimeout = gitExecTimeout
         self.chatQueryTimeout = chatQueryTimeout
-        self.pluginInstallTimeout = pluginInstallTimeout
         wakeCommand = SSHTransportSettings.defaultWakeCommand
         sessionListCommand = SSHTransportSettings.defaultSessionListCommand
         agentDiscoveryCommand = SSHTransportSettings.defaultAgentDiscoveryCommand
@@ -796,7 +793,6 @@ actor HeelerSSHTransport: Transport {
         requestTimeout = settings.requestTimeout
         gitExecTimeout = settings.gitExecTimeout
         chatQueryTimeout = settings.chatQueryTimeout
-        pluginInstallTimeout = settings.pluginInstallTimeout
         wakeCommand = settings.wakeCommand
         sessionListCommand = settings.sessionListCommand
         agentDiscoveryCommand = settings.agentDiscoveryCommand
@@ -1724,7 +1720,6 @@ actor HeelerSSHTransport: Transport {
     // MARK: Notification plugin files
 
     static let notificationRegistrationFileName = "notifications.json"
-    static let notificationConfigFileName = "notify.json"
     static let sidebarLayoutFileName = "sidebar.json"
 
     func readNotificationRegistration() async throws -> Data? {
@@ -1734,16 +1729,6 @@ actor HeelerSSHTransport: Transport {
     func replaceNotificationRegistration(_ contents: Data) async throws {
         try await replacePluginConfigFile(
             named: Self.notificationRegistrationFileName,
-            contents: contents)
-    }
-
-    func readNotificationConfig() async throws -> Data? {
-        try await readPluginConfigFile(named: Self.notificationConfigFileName)
-    }
-
-    func replaceNotificationConfig(_ contents: Data) async throws {
-        try await replacePluginConfigFile(
-            named: Self.notificationConfigFileName,
             contents: contents)
     }
 
@@ -2281,121 +2266,6 @@ actor HeelerSSHTransport: Transport {
             script, feature: String(localized: "Usage"), deadline: .seconds(10), remoteSeconds: 8,
             timeoutMarkerPrefix: "__HEELER_USAGE_TIMEOUT_", timedOut: .hostFileTimedOut)
         return try AgentUsageProbe.parse(stdout: result.stdout, nonce: nonce)
-    }
-
-    func runHeelerPluginStep(_ step: HeelerPluginStep) async throws {
-        try await requirePOSIXHost(feature: String(localized: "Changing the Heeler plugin"))
-        guard let arguments = step.herdrArguments else {
-            if case .enable(let pluginID) = step {
-                _ = try await request(
-                    method: "plugin.enable",
-                    params: PluginSetEnabledParams(pluginID: pluginID),
-                    decoding: PluginEnabledResult.self)
-            }
-            return
-        }
-        let session = if case .namedSession(let name) = socketLocation { name } else { "" }
-        let command = Self.heelerPluginCommand(
-            arguments: arguments, session: session, launcher: herdrLauncher,
-            findsNode: step == .install)
-        let result = try await runExec(
-            Self.cLocaleCommand(command), timeout: pluginInstallTimeout)
-        try Self.checkHeelerPluginStep(
-            step, result: result,
-            bareCommand: HerdrCommandLine.render(session: session, arguments: arguments),
-            launcher: herdrLauncher)
-    }
-
-    func readPluginBranchVersion() async throws -> PluginVersion {
-        try await requirePOSIXHost(feature: String(localized: "The Heeler plugin"))
-        let result = try await runExec(
-            Self.cLocaleCommand(Self.pluginBranchManifestCommand), timeout: pluginInstallTimeout)
-        guard result.exitStatus == 0, result.reachedEOF,
-            let version = Self.manifestVersion(String(decoding: result.stdout, as: UTF8.self))
-        else {
-            throw PluginBranchVersionError(
-                exitStatus: result.exitStatus,
-                output: String(decoding: result.stderr, as: UTF8.self)
-                    .trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-        return version
-    }
-
-    /// Prints the plugin branch's `herdr-plugin.toml`, fetched the way
-    /// herdr's install fetches it (a shallow git fetch from GitHub) into a
-    /// scratch repository it removes afterwards. `PATH` also covers Nix
-    /// profiles, where ``NodeToolchainProbe`` can find the git herdr then
-    /// uses. git never prompts, since without a terminal a prompt could only
-    /// hang, and gives up on a transfer stalled below 1 KB/s for 30 s rather
-    /// than spending the install's budget.
-    static var pluginBranchManifestCommand: String {
-        let url = "https://github.com/\(HostSetupGuide.pluginRepository).git"
-        return "/bin/sh -c 'export PATH=\"\(HerdrHostPath.extraPATH):$PATH:$HOME/.nix-profile/bin:"
-            + "/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin\"; "
-            + "export GIT_TERMINAL_PROMPT=0; "
-            + "__h_d=$(mktemp -d) || exit 1; cd \"$__h_d\" || { rm -rf \"$__h_d\"; exit 1; }; "
-            + "git init -q && git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 "
-            + "fetch -q --depth 1 \(url) \(HostSetupGuide.pluginBranch) "
-            + "&& git show FETCH_HEAD:herdr-plugin.toml; __h_s=$?; "
-            + "cd / && rm -rf \"$__h_d\"; exit $__h_s'"
-    }
-
-    /// The top-level `version = "X.Y.Z"` of a plugin manifest, the line
-    /// `scripts/publish-plugin.sh` reads too: tables after the first `[`
-    /// header do not count.
-    static func manifestVersion(_ manifest: String) -> PluginVersion? {
-        for line in manifest.split(whereSeparator: \.isNewline) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("[") { return nil }
-            let parts = trimmed.split(separator: "=", maxSplits: 1)
-            guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces) == "version"
-            else { continue }
-            let quoted = parts[1].split(separator: "\"", omittingEmptySubsequences: false)
-            guard quoted.count >= 3, quoted[0].allSatisfy(\.isWhitespace) else { return nil }
-            return PluginVersion(String(quoted[1]))
-        }
-        return nil
-    }
-
-    /// `herdr <arguments>` as a plugin step runs it: through an endpoint's
-    /// launcher, else the bare `herdr` with the app's PATH prefixes. It names
-    /// the Host's session, so herdr's protocol check before an install asks
-    /// the server Heeler uses; a session without a server falls back to the
-    /// shared registry. With `findsNode`, ``NodeToolchainProbe`` first puts
-    /// the Host's Node.js on `PATH` for the plugin's `npm ci` build, for a
-    /// launcher too, which herdr still runs by its path. `arguments` are
-    /// literal words Heeler chose.
-    static func heelerPluginCommand(
-        arguments: [String], session: String, launcher: HerdrLauncher?, findsNode: Bool
-    ) -> String {
-        if let launcher {
-            return launcher.herdrCommand(
-                arguments: arguments.joined(separator: " "),
-                prelude: findsNode ? NodeToolchainProbe.script : "")
-        }
-        let command = HerdrCommandLine.render(session: session, arguments: arguments)
-        return findsNode
-            ? NodeToolchainProbe.wrappingBareHerdr(command)
-            : HerdrHostPath.wrappingBareHerdr(command)
-    }
-
-    /// Throws unless `result` is a plugin step that herdr finished. Exit 127
-    /// means a missing `herdr` only for the bare command, so the check sees
-    /// `bareCommand`, the command before the PATH wrap.
-    static func checkHeelerPluginStep(
-        _ step: HeelerPluginStep, result: SSHExecResult, bareCommand: String,
-        launcher: HerdrLauncher?
-    ) throws {
-        if let missing = HerdrHostPath.missingBinaryError(
-            exitStatus: result.exitStatus, command: bareCommand, launcher: launcher)
-        {
-            throw missing
-        }
-        guard result.exitStatus == 0, result.reachedEOF else {
-            throw HeelerPluginStepError(
-                step: step, exitStatus: result.exitStatus, stderr: result.stderr,
-                stdout: result.stdout)
-        }
     }
 
     private func runNotificationPluginProbe(command: String) async throws -> Data {
@@ -3671,13 +3541,54 @@ actor HeelerSSHTransport: Transport {
         priority: SSHChannelAdmission.Priority = .normal
     ) async throws -> SSHExecResult {
         try await channelAdmission.withChannel(.ordinarySession, priority: priority) {
-            do {
-                return try await self.connection.execute(
-                    command,
-                    timeout: timeout ?? self.requestTimeout)
-            } catch {
-                throw await self.mapOperationError(error)
+            try await self.runAdmittedExec(command, input: Data(), timeout: timeout)
+        }
+    }
+
+    private func runAdmittedExec(_ command: String, input: Data, timeout: Duration?) async throws -> SSHExecResult {
+        try requireConnected()
+        do {
+            return try await connection.execute(command, input: input, timeout: timeout ?? requestTimeout)
+        } catch {
+            throw await mapOperationError(error)
+        }
+    }
+
+    nonisolated func swarmRoomsClient() -> SwarmRoomsClient? {
+        SwarmRoomsClient(
+            execute: { command, input, waitsForSlot in
+                try await self.runSwarmRoomsExec(command, input: input, waitsForSlot: waitsForSlot)
+            },
+            openWatch: { command in
+                try await self.channelAdmission.admitSessionExec {
+                    try await self.openStdioExec(command: command)
+                }
+            })
+    }
+
+    private func runSwarmRoomsExec(_ command: String, input: Data, waitsForSlot: Bool) async throws -> SSHExecResult {
+        let timeout = max(requestTimeout, .seconds(SwarmRoomsCommand.execSeconds + 8))
+        let lease: SSHChannelAdmissionLease
+        do {
+            lease = try await channelAdmission.acquire(.ordinarySession, waitsForSlot: waitsForSlot)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw SwarmRoomsError.notStarted
+        }
+        do {
+            try Task.checkCancellation()
+            guard connected else { throw SwarmRoomsError.notStarted }
+            // The remote watchdog bounds the exec. Keep its lease while it drains.
+            let execution = Task.detached {
+                try await self.runAdmittedExec(command, input: input, timeout: timeout)
             }
+            let result = try await execution.value
+            await lease.release()
+            return result
+        } catch {
+            await lease.release()
+            throw error
         }
     }
 
@@ -4665,7 +4576,7 @@ extension HeelerSSHTransport: HerdrCoreHostConnection {
             throw TransportError.sshUnreachable(detail: String(localized: "The SSH connection is closed."))
         }
         return try await channelAdmission.admitCoreExec {
-            try await self.openCoreExec(command: command)
+            try await self.openStdioExec(command: command)
         }
     }
 
@@ -4674,11 +4585,12 @@ extension HeelerSSHTransport: HerdrCoreHostConnection {
             throw TransportError.sshUnreachable(detail: String(localized: "The SSH connection is closed."))
         }
         return try await channelAdmission.admitCoreCallExec {
-            try await self.openCoreExec(command: command)
+            try await self.openStdioExec(command: command)
         }
     }
 
-    private func openCoreExec(command: String) async throws -> any WindowsTerminalExecChannel {
+    private func openStdioExec(command: String) async throws -> any WindowsTerminalExecChannel {
+        try requireConnected()
         do {
             return try await connection.openExec(command: command, timeout: requestTimeout)
         } catch {
@@ -4854,7 +4766,7 @@ extension HeelerSSHTransport: RexHostConnection, RexHostProjects {
         await configureWindowsHost()
         return try await channelAdmission.admitCoreLink {
             BootstrappedExecChannel(
-                channel: try await self.openCoreExec(command: command),
+                channel: try await self.openStdioExec(command: command),
                 startupFailure: String(localized: "The command that reaches Rex did not start."))
         }
     }
@@ -4867,7 +4779,7 @@ extension HeelerSSHTransport: RexHostConnection, RexHostProjects {
         await configureWindowsHost()
         return try await channelAdmission.admitAttachLink {
             BootstrappedExecChannel(
-                channel: try await self.openCoreExec(command: command),
+                channel: try await self.openStdioExec(command: command),
                 startupFailure: String(localized: "The command that reaches Rex did not start."))
         }
     }

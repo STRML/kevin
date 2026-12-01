@@ -35,8 +35,8 @@ struct NotificationKeyStore: Sendable {
     /// The app-group id doubling as the Keychain access group (iOS accepts
     /// app groups in `kSecAttrAccessGroup` without the team prefix), granted
     /// to the app and the service extension by their entitlements.
-    static let sharedAccessGroup = "group.dev.bybee.heeler.shared"
-    static let service = "dev.bybee.heeler.notifications"
+    static let sharedAccessGroup = AppIdentity.appGroup
+    static let service = AppIdentity.qualified("notifications")
 
     private static let keyBytes = 32
     private static let mirrorLock = NSLock()

@@ -60,7 +60,7 @@ struct AcknowledgementsView: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(
-                        "Heeler redistributes these components. Each licence is reproduced in full.")
+                        "Kevin redistributes these components. Each licence is reproduced in full.")
                     if let sourceRevision, let sourceURL = sourceRevision.sourceURL {
                         Text(
                             "This build was made from commit \(Text(sourceRevision.shortCommit).monospaced()), whose source pins each component's exact version.")

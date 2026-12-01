@@ -1,85 +1,23 @@
 import Foundation
 
-/// Finds the Host's Node.js for a plugin install, whose `npm ci` build runs
-/// with the exec's `PATH`. SSH exec reads no interactive shell setup, which
-/// is where most Node.js installs put themselves on `PATH`, so the probe
-/// looks where each common install method keeps a default `node` and `npm`,
-/// in the order an interactive shell usually ends up with: version managers
-/// first, then each directory on `PATH`, then system-wide package managers,
-/// and last the login shell itself, bounded by a watchdog.
+/// Finds the Host's Node.js for the Host Helper. SSH exec reads no
+/// interactive shell setup, which is where most Node.js installs put
+/// themselves on `PATH`, so the probe looks where each common install method
+/// keeps a default `node`, in the order an interactive shell usually ends up
+/// with: version managers first, then each directory on `PATH`, then
+/// system-wide package managers, and last the login shell itself, bounded by
+/// a watchdog.
 ///
-/// A directory counts only when its `npm` runs and the `node` it would start
-/// is at least ``minimumMajorVersion``, so a shim with no version selected
-/// (mise, asdf, nodenv) or an old default is passed over. The chosen
-/// directory goes first on `PATH`. Without one the probe exits
-/// ``failureExitStatus`` before herdr fetches anything, printing
-/// ``missingMarker``, ``tooOldMarker`` and the first old version it saw, or
-/// ``npmMissingMarker`` and the version of a new enough node without npm.
+/// A directory counts only when the `node` it would start is at least
+/// ``minimumMajorVersion``, so a shim with no version selected (mise, asdf,
+/// nodenv) or an old default is passed over.
 enum NodeToolchainProbe {
-    /// The plugin's `engines.node`.
+    /// The Node.js major version the Host Helper needs.
     static let minimumMajorVersion = 20
-    static let missingMarker = "__HEELER_NODE_NOT_FOUND__"
-    static let tooOldMarker = "__HEELER_NODE_TOO_OLD__="
-    static let npmMissingMarker = "__HEELER_NPM_NOT_FOUND__="
-    static let failureExitStatus: Int32 = 3
-    /// How long the login shell may take to say where `npm` is.
+    /// How long the login shell may take to say where `node` is.
     static let loginShellSeconds = 10
 
-    /// Where the probe looks, for the failure message.
-    static let searchedPlaces =
-        String(localized: "mise, Volta, fnm, nvm, asdf, nodenv, nvs, nodebrew, n, proto, pnpm, Homebrew, the SSH PATH, Nix, snap, MacPorts and the login shell")
-
-    /// A bare `herdr …` (``HerdrCommandLine/render(session:endpoint:arguments:)``
-    /// without an endpoint) under `/bin/sh` with the app's PATH prefixes, as
-    /// ``HerdrHostPath/wrappingBareHerdr(_:)`` runs it, and the probe's
-    /// directory first. `herdr` is resolved before the probe changes `PATH`,
-    /// so a `herdr` beside Node.js cannot replace the one Heeler runs
-    /// elsewhere; a missing one still exits 127.
-    static func wrappingBareHerdr(_ command: String) -> String {
-        guard HerdrHostPath.isBareHerdrCommand(command), command.hasPrefix("herdr") else {
-            return command
-        }
-        let arguments = command.dropFirst("herdr".count)
-            .replacingOccurrences(of: "'", with: "'\\''")
-        return "/bin/sh -c '\(HerdrHostPath.pathExport); "
-            + "__h_herdr=$(command -v herdr) || exit 127; "
-            + "\(script)exec \"$__h_herdr\"\(arguments)'"
-    }
-
-    /// POSIX sh statements ending in `; `, free of single quotes so they fit
-    /// inside a single-quoted `/bin/sh -c` body. Variables use a `__h_`
-    /// prefix to stay clear of the Host's environment; the function's `$1`
-    /// leaves the body's own positional parameters alone.
-    static let script = ([
-        // Accepts the npm in $1, with $2 when its shims need another
-        // directory, when it runs and the node it would start is new enough.
-        // That node is the one `PATH` finds with $1 first, as npm's
-        // `#!/usr/bin/env node` does, so an npm upgraded into its own prefix
-        // still pairs with the system's node. The first success wins, and
-        // the first old version is kept to report.
-        "__h_npm=",
-        "__h_old=",
-        "__h_try() { [ -z \"$__h_npm\" ] || return 0; [ -n \"$1\" ] && [ -x \"$1/npm\" ] || return 1; "
-            + "__h_p=\"$1${2:+:$2}\"; "
-            + "__h_v=$(PATH=\"$__h_p:$PATH\"; node -p process.versions.node </dev/null 2>/dev/null) "
-            + "|| return 1; "
-            + "if ! [ \"${__h_v%%.*}\" -ge \(minimumMajorVersion) ] 2>/dev/null; then "
-            + "[ -n \"$__h_old\" ] || __h_old=\"$__h_v\"; return 1; fi; "
-            + "PATH=\"$__h_p:$PATH\" \"$1/npm\" --version </dev/null >/dev/null 2>&1 || return 1; "
-            + "__h_npm=\"$__h_p\"; }",
-    ] + searches + [
-        // Without an npm, a node alone still says what to fix.
-        "if [ -z \"$__h_npm\" ]; then if [ -z \"$__h_old\" ]; then "
-            + "__h_v=$(PATH=\"${__h_lp:+$__h_lp:}$PATH\"; node -p process.versions.node </dev/null 2>/dev/null); "
-            + "if [ \"${__h_v%%.*}\" -ge \(minimumMajorVersion) ] 2>/dev/null; then "
-            + "printf \"%s%s\\n\" \(npmMissingMarker) \"$__h_v\" >&2; exit \(failureExitStatus); fi; "
-            + "__h_old=\"$__h_v\"; fi; "
-            + "if [ -n \"$__h_old\" ]; then printf \"%s%s\\n\" \(tooOldMarker) \"$__h_old\" >&2; "
-            + "else printf \"%s\\n\" \(missingMarker) >&2; fi; exit \(failureExitStatus); fi",
-        "PATH=\"$__h_npm:$PATH\"; export PATH",
-    ]).map { $0 + "; " }.joined()
-
-    /// The same search for a program that needs only Node.js, as the Host
+    /// The search for a program that needs only Node.js, as the Host
     /// Helper does (ADR 0033). It prints one line: `node <absolute path>`,
     /// which a service names; `node-old <version>`; or `node-missing`. It always
     /// exits 0 and leaves the caller's `PATH` alone, so run it in a subshell.
@@ -193,33 +131,5 @@ enum NodeToolchainProbe {
             + "__h_d=\"${__h_r%%:*}\"; __h_r=\"${__h_r#*:}\"; case \"$__h_d\" in "
             + "\(stableDirectories.joined(separator: "|"))) __h_try \"$__h_d\" \"\(extra)\" keep ;; "
             + "/*) __h_try \"$__h_d\" \"\(extra)\" ;; esac; done"
-    }
-}
-
-/// Why a plugin install stopped before herdr ran: the probe's marker in
-/// what the step printed.
-enum NodeToolchainProblem: Equatable, Sendable {
-    case missing
-    case tooOld(version: String)
-    case npmMissing(nodeVersion: String)
-
-    init?(exitStatus: Int32, output: String) {
-        guard exitStatus == NodeToolchainProbe.failureExitStatus else { return nil }
-        for line in output.split(whereSeparator: \.isNewline) {
-            if line == NodeToolchainProbe.missingMarker {
-                self = .missing
-                return
-            }
-            if line.hasPrefix(NodeToolchainProbe.tooOldMarker) {
-                self = .tooOld(version: String(line.dropFirst(NodeToolchainProbe.tooOldMarker.count)))
-                return
-            }
-            if line.hasPrefix(NodeToolchainProbe.npmMissingMarker) {
-                self = .npmMissing(
-                    nodeVersion: String(line.dropFirst(NodeToolchainProbe.npmMissingMarker.count)))
-                return
-            }
-        }
-        return nil
     }
 }

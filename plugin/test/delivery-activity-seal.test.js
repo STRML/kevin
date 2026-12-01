@@ -118,7 +118,7 @@ suite("Live Activity delivery", () => {
     await startFakeRelay(() => TOO_LARGE);
     await assert.rejects(
       () => deliverLiveActivity(relay.config, DEVICE, content([agent()]), REQUEST),
-      /push for token cccccccc… failed: payload too large/,
+      /^Error: push failed: payload too large/,
     );
     assert.equal(relay.bodies.length, 4);
   });

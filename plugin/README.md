@@ -80,9 +80,10 @@ Scan the code in Heeler to add this machine as a Host, or press `c` on the
 QR screen to copy the Pairing Code and paste it in the app (macOS uses
 `pbcopy`; elsewhere the code is printed for manual selection). Then open the
 Heeler settings, enable Agent Notifications, grant the iOS notification
-permission, and enable Notifications for this Host. Leave **Custom Push
-Relay** empty to use the production endpoint at
-`https://heeler-apns.bybee.dev`.
+permission, and enable Notifications for this Host. These hooks send through
+the **Custom Push Relay** set there, a relay you build and deploy (see
+`relay/README.md`). With none set they send nothing. A Host running the
+[Host Helper](#host-helper-notifications) needs no relay.
 
 To update an installed GitHub-managed plugin, run the same `plugin install`
 command again. Plugin 0.6.0 scopes notifications to the herdr session they
@@ -1063,8 +1064,7 @@ Anti-noise, in order:
    nothing. A *different* status that survives its own debounce re-arms the
    pane.
 
-Each eligible device gets one `POST https://heeler-apns.bybee.dev/push` by
-default (see `relay/README.md`), carrying the encrypted envelope and an opaque
+Each eligible device gets one `POST <relay_url>/push`, carrying the encrypted envelope and an opaque
 per-pane `collapse` key (derived from the device's Notification Key and the
 pane id, so the relay cannot guess the pane while newer statuses still replace
 older notifications). Transient failures (network errors, 429, 5xx) are
@@ -1078,10 +1078,45 @@ the plugin config dir:
 
 | Field            | Type    | Meaning |
 | ---------------- | ------- | ------- |
-| `relay_url`      | string  | Optional Push Relay base URL override for a self-built app. Defaults to `https://heeler-apns.bybee.dev`; the app writes the resolved value during Notification Registration. |
+| `relay_url`      | string  | Base URL of a self-built Push Relay (`relay/README.md`). There is no default: without it the hooks send nothing and say so on stderr, and the upstream project's relay hosts read as unset. The Host Helper ignores it. |
 | `debounce_ms`    | integer | Debounce sleep override for the alert notify hook. Default 5000. |
 | `activity_debounce_ms` | integer | Latest-wins debounce sleep for the Live Activity hook. Default 1500. |
 | `retry_delay_ms` | integer | Delay between retry attempts. Default 1000. |
+
+### Host Helper notifications
+
+The Host Helper (herdr-core, tmux and Rex Hosts, ADR 0033) sends to APNs
+itself ([ADR 0069](../docs/adr/0069-direct-apns.md)). Put `apns.json` in the
+Helper's directory, beside `notifications.json`. Keep the `.p8` signing key
+Apple issued outside that directory, in `~/.config/kevin/`:
+
+```json
+{"key_path": "~/.config/kevin/AuthKey_XXXXXXXXXX.p8",
+ "key_id": "XXXXXXXXXX",
+ "team_id": "YYYYYYYYYY",
+ "topic": "com.example.app"}
+```
+
+`key_path` is absolute, starts with `~/`, or is relative to the Helper's
+directory. `topic` is the app's bundle ID; the Live Activity topic is derived from it.
+Run `chmod 600` on both files: the Helper sends nothing while either is open to
+another user. With no usable `apns.json` it sends nothing and logs why. Edits
+take effect at the next push, with no restart.
+
+Updating the Helper keeps `apns.json`. Removing the Helper from the app deletes
+`apns.json` with the Helper's directory and never deletes a key file kept
+outside it, so a reinstall needs `apns.json` written again.
+
+APNs answering 410 removes that registration. On 400 `BadDeviceToken` the Helper
+tries the other environment once: if that accepts, it stores that `env`, and if
+both refuse, it removes the registration. Every other refusal keeps it.
+
+429, 5xx and connection failures are tried three times, or once when the answer
+carries `Retry-After`. Then the token (429) or the APNs origin (5xx, connection
+failures) is left alone for a pause that doubles from 8 seconds to 15 minutes.
+Replacing `apns.json` or the key ends every pause. An alert that a closing
+connection may already have delivered is logged and not sent again. An
+unanswered Live Activity push is sent again.
 
 ### Hook event JSON (verified against herdr 0.7.5)
 

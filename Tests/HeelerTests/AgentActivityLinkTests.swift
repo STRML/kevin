@@ -22,16 +22,16 @@ struct AgentActivityLinkTests {
     }
 
     @Test(arguments: [
-        "heeler://agent/not-a-uuid/wV:p1",
-        "heeler://agent",
-        "heeler://other/6D8EC348-4DAF-455C-BA8F-5FCC41799C0E",
+        "kevin://agent/not-a-uuid/wV:p1",
+        "kevin://agent",
+        "kevin://other/6D8EC348-4DAF-455C-BA8F-5FCC41799C0E",
         "https://agent/6D8EC348-4DAF-455C-BA8F-5FCC41799C0E",
-        "heeler://agent/6D8EC348-4DAF-455C-BA8F-5FCC41799C0E/wV:p1/extra",
-        "heeler://agent?session=work&pane=w1%3Ap1",
-        "heeler://agent?host=&pane=w1%3Ap1",
-        "heeler://agent?host=studio.local&host=build.local&pane=w1%3Ap1",
-        "heeler://agent?host=studio.local&session=work&session=default&pane=w1%3Ap1",
-        "heeler://agent?host=studio.local&pane=w1%3Ap1&pane=w1%3Ap2",
+        "kevin://agent/6D8EC348-4DAF-455C-BA8F-5FCC41799C0E/wV:p1/extra",
+        "kevin://agent?session=work&pane=w1%3Ap1",
+        "kevin://agent?host=&pane=w1%3Ap1",
+        "kevin://agent?host=studio.local&host=build.local&pane=w1%3Ap1",
+        "kevin://agent?host=studio.local&session=work&session=default&pane=w1%3Ap1",
+        "kevin://agent?host=studio.local&pane=w1%3Ap1&pane=w1%3Ap2",
     ])
     func rejectsForeignOrMalformedURLs(_ raw: String) throws {
         let url = try #require(URL(string: raw))
@@ -81,18 +81,28 @@ struct AgentLinkHostLookupTests {
                 == AgentNotificationTarget(hostID: Self.studioWork.id, paneID: "w1:p1"))
     }
 
+    @Test func cmuxNotificationLinksRequireTheSavedHostID() throws {
+        let cmux = Host(address: "studio.local", username: "dev", serverKind: .cmux)
+        let pane = "D174EEF9-751E-4E20-8C85-C63F3B1CB897"
+        let link = try #require(AgentActivityLink.agentURL(hostID: cmux.id.uuidString, paneID: pane))
+
+        #expect(try opened(link.absoluteString, in: [cmux])
+            == AgentNotificationTarget(hostID: cmux.id, paneID: pane))
+        #expect(try opened("kevin://agent?host=studio.local&pane=\(pane)", in: [cmux]) == nil)
+    }
+
     @Test func aLookupOpensOnlyAHostWhoseKindHoldsThePane() throws {
         let core = Host(address: "studio.local", username: "dev", serverKind: .herdrCore)
         let tmux = Host(address: "studio.local", username: "dev", serverKind: .tmux)
         let rex = Host(address: "studio.local", username: "dev", serverKind: .rex)
-        let link = "heeler://agent?host=studio.local&pane=t3"
+        let link = "kevin://agent?host=studio.local&pane=t3"
         #expect(try opened(link, in: [core, tmux, rex]) == AgentNotificationTarget(hostID: core.id, paneID: "t3"))
         #expect(try opened(link, in: [core, tmux, rex, Self.studio])
             == AgentNotificationTarget(hostID: Self.studio.id, paneID: "t3"))
         let hosts = [Self.studio, core, tmux, rex]
-        #expect(try opened("heeler://agent?host=studio.local&pane=%253", in: hosts)
+        #expect(try opened("kevin://agent?host=studio.local&pane=%253", in: hosts)
             == AgentNotificationTarget(hostID: tmux.id, paneID: "%3"))
-        #expect(try opened("heeler://agent?host=studio.local&pane=session%3Aa%2Fblock%3Ab", in: hosts)
+        #expect(try opened("kevin://agent?host=studio.local&pane=session%3Aa%2Fblock%3Ab", in: hosts)
             == AgentNotificationTarget(hostID: rex.id, paneID: "session:a/block:b"))
         let ownLink = try #require(AgentActivityLink.agentURL(hostID: core.id.uuidString, paneID: "t3"))
         #expect(try opened(ownLink.absoluteString, in: [core])
@@ -101,17 +111,17 @@ struct AgentLinkHostLookupTests {
 
     @Test func addressMatchesIgnoringCase() throws {
         #expect(
-            try opened("heeler://agent?host=STUDIO.local&pane=w1%3Ap1")
+            try opened("kevin://agent?host=STUDIO.local&pane=w1%3Ap1")
                 == AgentNotificationTarget(hostID: Self.studio.id, paneID: "w1:p1"))
     }
 
     /// No session, an empty one, and herdr's own `default` all mean the
     /// default session.
     @Test(arguments: [
-        ("heeler://agent?host=studio.local&pane=w1%3Ap1", studio.id),
-        ("heeler://agent?host=studio.local&session=&pane=w1%3Ap1", studio.id),
-        ("heeler://agent?host=studio.local&session=default&pane=w1%3Ap1", studio.id),
-        ("heeler://agent?host=studio.local&session=work&pane=w1%3Ap1", studioWork.id),
+        ("kevin://agent?host=studio.local&pane=w1%3Ap1", studio.id),
+        ("kevin://agent?host=studio.local&session=&pane=w1%3Ap1", studio.id),
+        ("kevin://agent?host=studio.local&session=default&pane=w1%3Ap1", studio.id),
+        ("kevin://agent?host=studio.local&session=work&pane=w1%3Ap1", studioWork.id),
     ])
     func sessionChoosesAmongHostsOnOneAddress(link: String, hostID: UUID) throws {
         #expect(try opened(link) == AgentNotificationTarget(hostID: hostID, paneID: "w1:p1"))
@@ -119,22 +129,22 @@ struct AgentLinkHostLookupTests {
 
     @Test func nameMatchesWhenNoAddressDoes() throws {
         #expect(
-            try opened("heeler://agent?host=build%20box&pane=w1%3Ap1")
+            try opened("kevin://agent?host=build%20box&pane=w1%3Ap1")
                 == AgentNotificationTarget(hostID: Self.buildBox.id, paneID: "w1:p1"))
     }
 
     /// `+` is not a space in a query item, so a form-encoded name misses.
     @Test func plusIsNotASpace() throws {
-        #expect(try opened("heeler://agent?host=build+box&pane=w1%3Ap1") == nil)
+        #expect(try opened("kevin://agent?host=build+box&pane=w1%3Ap1") == nil)
     }
 
     @Test func nameIsLookedUpOnTheLinksSession() throws {
         let workMac = Host(name: "Mac", address: "10.0.0.20", username: "dev", sessionName: "work")
         let hosts = [workMac, Self.studio]
 
-        #expect(try opened("heeler://agent?host=mac&pane=w1%3Ap1", in: hosts) == nil)
+        #expect(try opened("kevin://agent?host=mac&pane=w1%3Ap1", in: hosts) == nil)
         #expect(
-            try opened("heeler://agent?host=mac&session=work&pane=w1%3Ap1", in: hosts)
+            try opened("kevin://agent?host=mac&session=work&pane=w1%3Ap1", in: hosts)
                 == AgentNotificationTarget(hostID: workMac.id, paneID: "w1:p1"))
     }
 
@@ -144,7 +154,7 @@ struct AgentLinkHostLookupTests {
             Host(name: "lab", address: "10.0.0.31", username: "dev"),
         ]
 
-        #expect(try opened("heeler://agent?host=Lab&pane=w1%3Ap1", in: hosts) == nil)
+        #expect(try opened("kevin://agent?host=Lab&pane=w1%3Ap1", in: hosts) == nil)
     }
 
     @Test func addressOutranksAnotherHostsName() throws {
@@ -152,23 +162,23 @@ struct AgentLinkHostLookupTests {
 
         #expect(
             try opened(
-                "heeler://agent?host=studio.local&pane=w1%3Ap1",
+                "kevin://agent?host=studio.local&pane=w1%3Ap1",
                 in: [namedAfterStudio, Self.studio])
                 == AgentNotificationTarget(hostID: Self.studio.id, paneID: "w1:p1"))
     }
 
     @Test(arguments: [
-        "heeler://agent?host=elsewhere.local&pane=w1%3Ap1",
-        "heeler://agent?host=studio.local&session=staging&pane=w1%3Ap1",
-        "heeler://agent?host=pi.local&pane=w1%3Ap1",
+        "kevin://agent?host=elsewhere.local&pane=w1%3Ap1",
+        "kevin://agent?host=studio.local&session=staging&pane=w1%3Ap1",
+        "kevin://agent?host=pi.local&pane=w1%3Ap1",
     ])
     func opensConsoleWhenNoSingleHostAnswers(link: String) throws {
         #expect(try opened(link) == nil)
     }
 
     @Test(arguments: [
-        "heeler://agent?host=studio.local",
-        "heeler://agent?host=studio.local&pane=",
+        "kevin://agent?host=studio.local",
+        "kevin://agent?host=studio.local&pane=",
     ])
     func opensConsoleWithoutPane(link: String) throws {
         #expect(try opened(link) == nil)
@@ -176,7 +186,7 @@ struct AgentLinkHostLookupTests {
 
     @Test func ignoresItemsItDoesNotUse() throws {
         #expect(
-            try opened("heeler://agent?host=studio.local&workspace=w1&tab=w1%3At1&pane=w1%3Ap1")
+            try opened("kevin://agent?host=studio.local&workspace=w1&tab=w1%3At1&pane=w1%3Ap1")
                 == AgentNotificationTarget(hostID: Self.studio.id, paneID: "w1:p1"))
     }
 
@@ -184,10 +194,10 @@ struct AgentLinkHostLookupTests {
     /// `session` names, so another app's link never opens it: not by address,
     /// not by name, and not on the session its socket serves.
     @Test(arguments: [
-        "heeler://agent?host=studio.local&pane=w1%3Ap1",
-        "heeler://agent?host=studio.local&session=work&pane=w1%3Ap1",
-        "heeler://agent?host=studio%20app&pane=w1%3Ap1",
-        "heeler://agent?host=studio%20work%20app&session=work&pane=w1%3Ap1",
+        "kevin://agent?host=studio.local&pane=w1%3Ap1",
+        "kevin://agent?host=studio.local&session=work&pane=w1%3Ap1",
+        "kevin://agent?host=studio%20app&pane=w1%3Ap1",
+        "kevin://agent?host=studio%20work%20app&session=work&pane=w1%3Ap1",
     ])
     func endpointHostsDoNotAnswerLookups(link: String) throws {
         #expect(try opened(link, in: Self.endpointHosts()) == nil)
@@ -196,10 +206,10 @@ struct AgentLinkHostLookupTests {
     /// Regular Hosts on the same address answer exactly as without the
     /// endpoint Hosts beside them.
     @Test(arguments: [
-        ("heeler://agent?host=studio.local&pane=w1%3Ap1", studio.id),
-        ("heeler://agent?host=studio.local&session=default&pane=w1%3Ap1", studio.id),
-        ("heeler://agent?host=studio.local&session=work&pane=w1%3Ap1", studioWork.id),
-        ("heeler://agent?host=build%20box&pane=w1%3Ap1", buildBox.id),
+        ("kevin://agent?host=studio.local&pane=w1%3Ap1", studio.id),
+        ("kevin://agent?host=studio.local&session=default&pane=w1%3Ap1", studio.id),
+        ("kevin://agent?host=studio.local&session=work&pane=w1%3Ap1", studioWork.id),
+        ("kevin://agent?host=build%20box&pane=w1%3Ap1", buildBox.id),
     ])
     func regularHostsStillAnswerBesideEndpointHosts(link: String, hostID: UUID) throws {
         let hosts = try Self.endpointHosts() + Self.hosts

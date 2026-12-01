@@ -202,70 +202,6 @@ struct NotificationRegistrationCeremonyTests {
         #expect(await transport.replacedNotificationRegistrations.isEmpty)
     }
 
-    // MARK: Custom relay URL (#76)
-
-    @Test func registerWithoutAnOverrideWritesTheProductionRelay() async throws {
-        let transport = ScriptedTransport()
-
-        try await ceremony.register(
-            host: host, deviceToken: token, over: transport)
-
-        let written = try #require(await transport.notificationConfig)
-        let config = try NotificationConfigFile.decode(written)
-        #expect(config.relayURL == "https://heeler-apns.bybee.dev")
-    }
-
-    @Test func registerWithARelayURLWritesItPreservingOtherFields() async throws {
-        let transport = ScriptedTransport()
-        // The Host's plugin already carries its own knobs; the merge keeps them.
-        await transport.setNotificationConfig(
-            Data(#"{"debounce_ms":2000,"future_knob":"kept"}"#.utf8))
-
-        try await ceremony.register(
-            host: host, deviceToken: token,
-            relayBaseURL: URL(string: "https://relay.example.com")!, over: transport)
-
-        let written = try #require(await transport.replacedNotificationConfigs.last)
-        let object = try #require(
-            try JSONSerialization.jsonObject(with: written) as? [String: Any])
-        #expect(object["relay_url"] as? String == "https://relay.example.com")
-        #expect(object["debounce_ms"] as? Int == 2000)
-        #expect(object["future_knob"] as? String == "kept")
-    }
-
-    @Test func reRegisterWithTheSameRelayURLDoesNotRewriteTheConfig() async throws {
-        let transport = ScriptedTransport()
-        let relay = URL(string: "https://relay.example.com")!
-
-        try await ceremony.register(
-            host: host, deviceToken: token,
-            relayBaseURL: relay, over: transport)
-        try await ceremony.register(
-            host: host, deviceToken: token,
-            relayBaseURL: relay, over: transport)
-
-        // First register writes the config once; the second changes nothing.
-        #expect(await transport.replacedNotificationConfigs.count == 1)
-    }
-
-    // Driven by the endpoint list itself, so retiring another production
-    // endpoint cannot ship without its migration being covered.
-    @Test(arguments: NotificationRelayEndpoint.legacyProductionBaseURLStrings)
-    func registerMigratesAPreviousProductionRelay(_ legacy: String) async throws {
-        let transport = ScriptedTransport()
-        await transport.setNotificationConfig(
-            Data(#"{"relay_url":"\#(legacy)"}"#.utf8))
-
-        try await ceremony.register(
-            host: host, deviceToken: token,
-            relayBaseURL: URL(string: legacy),
-            over: transport)
-
-        let written = try #require(await transport.notificationConfig)
-        let config = try NotificationConfigFile.decode(written)
-        #expect(config.relayURL == NotificationRelayEndpoint.productionBaseURLString)
-    }
-
     @Test func removeSurfacesAFailedRemoteRemovalAndKeepsTheKey() async throws {
         let transport = ScriptedTransport()
         try await ceremony.register(
@@ -397,6 +333,16 @@ struct NotificationRegistrationCeremonyTests {
         let file = try NotificationRegistrationFile.decode(
             await transport.notificationRegistration)
         #expect(file.devices.first?["session"]?.stringValue == "work")
+    }
+
+    @Test func cmuxRegistrationUsesItsOwnSession() async throws {
+        let transport = ScriptedTransport()
+        let cmux = Host(address: "studio.local", username: "dev", serverKind: .cmux)
+
+        try await ceremony.register(host: cmux, deviceToken: token, over: transport)
+
+        let file = try NotificationRegistrationFile.decode(await transport.notificationRegistration)
+        #expect(file.devices.first?["session"]?.stringValue == "cmux")
     }
 
     @Test func hostsOnDifferentSessionsKeepSeparateEntriesThroughEveryWrite() async throws {

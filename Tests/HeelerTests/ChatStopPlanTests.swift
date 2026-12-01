@@ -141,7 +141,7 @@ struct ChatStopPlanTests {
 
         let outcome = await interrupt.perform()
 
-        #expect(outcome == .failed("Heeler couldn't check the Agent's screen, so Stop pressed nothing."))
+        #expect(outcome == .failed("Kevin couldn't check the Agent's screen, so Stop pressed nothing."))
         #expect(recorder.sent.isEmpty)
         #expect(seen.contexts.isEmpty, "a guard decides only on a screen it saw")
     }

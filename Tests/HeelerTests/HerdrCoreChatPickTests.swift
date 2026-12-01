@@ -54,7 +54,7 @@ private final class PickClock: @unchecked Sendable {
 
 /// Picking a conversation for a core Agent, through `ConsoleStore` and the scripted
 /// core transport: a Chat that cannot tell lists candidates on request, the user's
-/// confirmation is a `heeler.chat` label, and the label goes when anything says it
+/// confirmation is a `kevin.chat` label, and the label goes when anything says it
 /// no longer holds (ADR 0034). Processes and Transcripts follow the recordings in
 /// `ChatFixtures/host-evidence`. OpenCode's recording holds no session file open, so
 /// its held file here is an edited process row.
@@ -237,7 +237,7 @@ struct HerdrCoreChatPickTests {
         /// The value of each write of the pick label, oldest first.
         var pickWrites: [String] {
             get async {
-                await transport.labelWrites.compactMap { $0["labels"]?["heeler.chat"]?.stringValue }
+                await transport.labelWrites.compactMap { $0["labels"]?["kevin.chat"]?.stringValue }
             }
         }
 
@@ -586,7 +586,7 @@ struct HerdrCoreChatPickTests {
         #expect(write["terminal"]?.stringValue == "t1")
         #expect(
             write["labels"]
-                == .object(["heeler.chat": .string(#"{"pid":40,"session":"\#(Self.grokHeld)","start":"145585"}"#)]))
+                == .object(["kevin.chat": .string(#"{"pid":40,"session":"\#(Self.grokHeld)","start":"145585"}"#)]))
         try await rig.waitUntil("Chat to follow it") {
             chat.conversation.phase == .following(path: Self.grokFile(Self.grokHeld))
         }
@@ -699,7 +699,7 @@ struct HerdrCoreChatPickTests {
         let label = try #require(await first.pickWrites.first)
         first.store.setHosts([])
 
-        let second = try await grokRig(labels: ["heeler.chat": label])
+        let second = try await grokRig(labels: ["kevin.chat": label])
         let chat = try second.chat()
         chat.show()
 
@@ -719,7 +719,7 @@ struct HerdrCoreChatPickTests {
         try await rig.waitUntilCannotTell(chat)
 
         await rig.transport.deliver(
-            Self.labelsEvent(sequence: 2, labels: ["heeler.chat": Self.pickLabel(session: Self.grokHeld)]))
+            Self.labelsEvent(sequence: 2, labels: ["kevin.chat": Self.pickLabel(session: Self.grokHeld)]))
         try await rig.waitUntil("Chat to follow it") {
             chat.conversation.phase == .following(path: Self.grokFile(Self.grokHeld))
         }
@@ -736,7 +736,7 @@ struct HerdrCoreChatPickTests {
     @Test(arguments: [(pid: 9, start: start), (pid: pid, start: "111")])
     func aSecondDeviceIgnoresAndClearsALabelFromAnEarlierProcess(pid: Int, start: String) async throws {
         let rig = try await grokRig(labels: [
-            "heeler.chat": Self.pickLabel(session: Self.grokHeld, pid: pid, start: start)
+            "kevin.chat": Self.pickLabel(session: Self.grokHeld, pid: pid, start: start)
         ])
         let chat = try rig.chat()
         chat.show()
@@ -752,7 +752,7 @@ struct HerdrCoreChatPickTests {
     // MARK: Dropping
 
     private func following() async throws -> (Rig, AgentChatStore) {
-        let rig = try await grokRig(labels: ["heeler.chat": Self.pickLabel(session: Self.grokHeld)])
+        let rig = try await grokRig(labels: ["kevin.chat": Self.pickLabel(session: Self.grokHeld)])
         let chat = try rig.chat()
         chat.show()
         try await rig.waitUntil("Chat to follow it") {
@@ -793,7 +793,7 @@ struct HerdrCoreChatPickTests {
         let session = #"{"session":"\#(Self.grokRecent)","pid":40,"start":"145585"}"#
 
         await rig.transport.deliver(
-            Self.labelsEvent(sequence: 2, labels: ["heeler.chat": label, "heeler.session": session]))
+            Self.labelsEvent(sequence: 2, labels: ["kevin.chat": label, "kevin.session": session]))
 
         try await rig.waitUntilCannotTell(chat)
         rig.expectLeftConversation(chat)
@@ -808,7 +808,7 @@ struct HerdrCoreChatPickTests {
     /// read started after the turn and that the guard judged it.
     private func steppedFollowing() async throws -> (Rig, AgentChatStore) {
         let rig = try await grokRig(
-            labels: ["heeler.chat": Self.pickLabel(session: Self.grokHeld)], steppedByTheTest: true)
+            labels: ["kevin.chat": Self.pickLabel(session: Self.grokHeld)], steppedByTheTest: true)
         let chat = try rig.chat()
         try await rig.stepUntil(chat, "Chat to follow it") {
             chat.conversation.phase == .following(path: Self.grokFile(Self.grokHeld))
@@ -1146,7 +1146,7 @@ struct HerdrCoreChatPickTests {
 
         await rig.transport.setLabelFailure(nil)
         await rig.transport.deliver(
-            Self.labelsEvent(sequence: 40, labels: ["heeler.chat": Self.pickLabel(session: Self.grokHeld)]))
+            Self.labelsEvent(sequence: 40, labels: ["kevin.chat": Self.pickLabel(session: Self.grokHeld)]))
 
         for _ in 0..<500 where await rig.pickWrites.count == attempts {
             await chat.step()
@@ -1278,7 +1278,7 @@ struct HerdrCoreChatPickTests {
         switch gone {
         case .labelRemoved: labelsEvent(sequence: sequence, labels: [:])
         case .onlyOtherLabels: labelsEvent(sequence: sequence, labels: ["other": "kept"])
-        case .anotherPick: labelsEvent(sequence: sequence, labels: ["heeler.chat": pickLabel(session: grokRecent)])
+        case .anotherPick: labelsEvent(sequence: sequence, labels: ["kevin.chat": pickLabel(session: grokRecent)])
         case .inventoryWithoutIt: inventory(sequence: sequence, labels: [:])
         }
     }
@@ -1297,7 +1297,7 @@ struct HerdrCoreChatPickTests {
 
         await rig.transport.deliver(Self.report(gone, sequence: 40))
         await rig.transport.deliver(
-            Self.labelsEvent(sequence: 41, labels: ["heeler.chat": Self.pickLabel(session: Self.grokHeld)]))
+            Self.labelsEvent(sequence: 41, labels: ["kevin.chat": Self.pickLabel(session: Self.grokHeld)]))
 
         try await rig.stepUntil(chat, "Chat to follow it again") {
             chat.conversation.phase == .following(path: Self.grokFile(Self.grokHeld))
@@ -1321,7 +1321,7 @@ struct HerdrCoreChatPickTests {
 
         await rig.transport.setLabelFailure(nil)
         await rig.transport.deliver(
-            Self.inventory(sequence: 40, labels: ["heeler.chat": Self.pickLabel(session: Self.grokHeld)]))
+            Self.inventory(sequence: 40, labels: ["kevin.chat": Self.pickLabel(session: Self.grokHeld)]))
 
         for _ in 0..<500 where await rig.pickWrites.count == attempts {
             await chat.step()
@@ -1346,7 +1346,7 @@ struct HerdrCoreChatPickTests {
 
         await rig.transport.deliver(Self.labelsEvent(sequence: 40, labels: [:]))
         let label = Self.pickLabel(session: Self.grokHeld)
-        await rig.transport.deliver(Self.labelsEvent(sequence: 41, labels: ["heeler.chat": label, "seen": "41"]))
+        await rig.transport.deliver(Self.labelsEvent(sequence: 41, labels: ["kevin.chat": label, "seen": "41"]))
         // A check before both have landed would wait on the held answer too.
         let core = try #require(rig.store.coreProjection(on: host.id))
         try await rig.waitUntil("both reports") { core.terminalRecord(at: "t1")?.labels["seen"] == "41" }

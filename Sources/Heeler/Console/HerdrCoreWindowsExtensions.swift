@@ -6,7 +6,7 @@ import SwiftUI
 /// Pi load extensions from, through the core's `file.write`, only when the user asks,
 /// and after showing which folders. These folders load for every session on the Host.
 enum HerdrCoreWindowsExtensions {
-    static let fileName = "heeler-session.js"
+    static let fileName = "kevin-session.js"
     static let bundlePath = "extensions/\(fileName)"
 
     /// The folders under `home` and the Oh My Pi profiles found there, in the form the
@@ -84,7 +84,7 @@ final class HeelersExtensionFlow: Identifiable {
     }
 
     private static func message(for error: any Error) -> String {
-        (error as? TransportError)?.presentation.message ?? String(localized: "Heeler couldn't add the extension. Nothing more was written.")
+        (error as? TransportError)?.presentation.message ?? String(localized: "Kevin couldn't add the extension. Nothing more was written.")
     }
 }
 
@@ -101,7 +101,7 @@ struct HeelersExtensionSheet: View {
         NavigationStack {
             List { content }
                 .task { await flow.load() }
-                .navigationTitle("Add Heeler's Extension")
+                .navigationTitle("Add Kevin's Extension")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {

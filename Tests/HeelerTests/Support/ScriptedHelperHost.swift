@@ -17,16 +17,16 @@ actor ScriptedHelperHost: HostHelperHost {
     struct Failure: Error, Equatable {}
 
     static let home = "/home/me"
-    static let helperDirectory = "/home/me/.local/share/heeler/host-helper"
-    static let unit = "/home/me/.config/systemd/user/heeler-host-helper.service"
-    static let unitLink = "/home/me/.config/systemd/user/default.target.wants/heeler-host-helper.service"
+    static let helperDirectory = "/home/me/.local/share/kevin/host-helper"
+    static let unit = "/home/me/.config/systemd/user/kevin-host-helper.service"
+    static let unitLink = "/home/me/.config/systemd/user/default.target.wants/kevin-host-helper.service"
     static let node = "/home/me/.volta/tools/node/22.1.0/bin/node"
 
     static let macHome = "/Users/me"
-    static let macHelperDirectory = "/Users/me/Library/Application Support/heeler/host-helper"
-    static let launchAgent = "/Users/me/Library/LaunchAgents/dev.bybee.heeler.host-helper.plist"
+    static let macHelperDirectory = "/Users/me/Library/Application Support/kevin/host-helper"
+    static let launchAgent = "/Users/me/Library/LaunchAgents/com.samuelreed.kevin.host-helper.plist"
     static let macDomain = "user/501"
-    static let macService = "user/501/dev.bybee.heeler.host-helper"
+    static let macService = "user/501/com.samuelreed.kevin.host-helper"
 
     /// launchd holds the agent.
     var agentLoaded = false
@@ -62,6 +62,11 @@ actor ScriptedHelperHost: HostHelperHost {
     /// Corrupts this file of an upload as it lands, as a bad link might.
     var corruptUploadNamed: String?
     var failUploadsNamed: String?
+    /// A Helper that has looked at its push key and found it ready, as one that is
+    /// running reports it, unless a test seeds `apns-status.json` itself.
+    var reportsApnsReady = true
+    /// How far the Host's clock runs from this process's, in seconds.
+    var macClockOffset = 0
     /// What a failed upload throws.
     var uploadError: any Error = Failure()
     /// The folder `mkdir` refuses, and what it says, as when a file has its name.
@@ -141,14 +146,14 @@ actor ScriptedHelperHost: HostHelperHost {
     private var homeDirectory: String { customHome ?? (isMac ? Self.macHome : Self.home) }
     private var helperDirectory: String {
         isMac
-            ? "\(homeDirectory)/Library/Application Support/heeler/host-helper"
-            : "\(homeDirectory)/.local/share/heeler/host-helper"
+            ? "\(homeDirectory)/Library/Application Support/kevin/host-helper"
+            : "\(homeDirectory)/.local/share/kevin/host-helper"
     }
-    private var unitPath: String { "\(homeDirectory)/.config/systemd/user/heeler-host-helper.service" }
+    private var unitPath: String { "\(homeDirectory)/.config/systemd/user/kevin-host-helper.service" }
     private var unitLinkPath: String {
-        "\(homeDirectory)/.config/systemd/user/default.target.wants/heeler-host-helper.service"
+        "\(homeDirectory)/.config/systemd/user/default.target.wants/kevin-host-helper.service"
     }
-    private var launchAgentPath: String { "\(homeDirectory)/Library/LaunchAgents/dev.bybee.heeler.host-helper.plist" }
+    private var launchAgentPath: String { "\(homeDirectory)/Library/LaunchAgents/com.samuelreed.kevin.host-helper.plist" }
 
     func configure(_ change: @Sendable (isolated ScriptedHelperHost) -> Void) {
         change(self)
@@ -243,6 +248,9 @@ actor ScriptedHelperHost: HostHelperHost {
         journal.append("read \(path)")
         if linkDown { throw Self.droppedLink }
         guard folders[privateDirectory] != nil else { throw Failure() }
+        if files[path] == nil, reportsApnsReady, (path as NSString).lastPathComponent == HostHelperLayout.apnsStatusFileName {
+            return Data(#"{"v":1,"apns":"ready","updated_at":\#(Int(Date().timeIntervalSince1970) + macClockOffset)}"#.utf8)
+        }
         return files[path]?.contents
     }
 
@@ -618,7 +626,10 @@ actor ScriptedHelperHost: HostHelperHost {
 
     private func locationLines() -> [String] {
         let data = isMac ? "Library/Application Support" : ".local/share"
-        return ["home \(homeDirectory)", "data \(homeDirectory)/\(data)", "config \(homeDirectory)/.config"]
+        return [
+            "home \(homeDirectory)", "data \(homeDirectory)/\(data)", "config \(homeDirectory)/.config",
+            "clock \(Int(Date().timeIntervalSince1970) + macClockOffset)",
+        ]
     }
 
     private func hashLines(root: String) -> [String] {

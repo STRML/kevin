@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <ellipse id="chest" cx="512" cy="820" rx="236" ry="132" fill="#C98B52"/>
+  <g id="ears">
+    <ellipse cx="292" cy="500" rx="112" ry="238" transform="rotate(16 292 500)" fill="#6B3F22"/>
+    <ellipse cx="732" cy="500" rx="112" ry="238" transform="rotate(-16 732 500)" fill="#6B3F22"/>
+  </g>
+  <ellipse id="head" cx="512" cy="500" rx="270" ry="262" fill="#C98B52"/>
+  <path id="blaze" d="M512 236 C 560 236 592 330 584 470 C 578 560 548 620 512 620 C 476 620 446 560 440 470 C 432 330 464 236 512 236 Z" fill="#F6E3C4"/>
+  <ellipse id="muzzle" cx="512" cy="652" rx="176" ry="128" fill="#F6E3C4"/>
+  <g id="brows">
+    <ellipse cx="408" cy="392" rx="30" ry="20" fill="#F6E3C4"/>
+    <ellipse cx="616" cy="392" rx="30" ry="20" fill="#F6E3C4"/>
+  </g>
+  <g id="eyes">
+    <circle cx="410" cy="474" r="38" fill="#2B1B14"/>
+    <circle cx="614" cy="474" r="38" fill="#2B1B14"/>
+    <circle cx="398" cy="460" r="12" fill="#FFFFFF"/>
+    <circle cx="602" cy="460" r="12" fill="#FFFFFF"/>
+  </g>
+  <path id="tongue" d="M478 712 Q512 796 546 712 Z" fill="#F2748B"/>
+  <path id="mouth" d="M512 624 V690 M512 690 Q466 738 410 698 M512 690 Q558 738 614 698" fill="none" stroke="#2B1B14" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+  <ellipse id="nose" cx="512" cy="598" rx="64" ry="44" fill="#2B1B14"/>
+  <ellipse cx="490" cy="582" rx="20" ry="10" fill="#FFFFFF" opacity="0.55"/>
+  <g id="collar">
+    <path d="M300 742 Q512 860 724 742 L736 806 Q512 930 288 806 Z" fill="#D7263D"/>
+    <circle cx="512" cy="888" r="52" fill="#FFC93C" stroke="#B8860B" stroke-width="8"/>
+    <path d="M492 862 V916 M492 890 L534 860 M510 886 L536 918" fill="none" stroke="#2B1B14" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

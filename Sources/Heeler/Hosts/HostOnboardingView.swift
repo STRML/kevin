@@ -40,7 +40,6 @@ struct HostOnboardingView: View {
     /// A passing preflight not yet acted on: it may restart the Console's
     /// connection once (see `HostOnboardingConsoleRecovery`).
     @State private var isConsoleRecoveryArmed = false
-    @State private var isShowingPluginNotice = false
     @State private var isShowingHostHelper = false
     /// Asked for by whoever opened this page, until the Helper sheet first shows.
     @State private var opensHostHelperOnArrival: Bool
@@ -85,7 +84,6 @@ struct HostOnboardingView: View {
             hostHelperDidChange: dependencies.hostHelperDidChange,
             harnessEdits: dependencies.harnessEdits,
             noteTmuxPaths: dependencies.noteTmuxPaths,
-            notePlugin: dependencies.notePlugin,
             noteRexSocket: dependencies.noteRexSocket)
     }
 
@@ -119,7 +117,6 @@ struct HostOnboardingView: View {
         isConfirmingHostKeyReplacement = false
         sessionSelectionError = nil
         isConsoleRecoveryArmed = false
-        isShowingPluginNotice = false
         isShowingHostHelper = false
     }
 
@@ -166,11 +163,6 @@ struct HostOnboardingView: View {
         }
         .navigationTitle(store.host.serverKey?.label ?? store.host.displayName)
         .navigationBarTitleDisplayMode(.inline)
-        .pluginNoticeSheet(
-            pluginPresentation.notice, isPresented: $isShowingPluginNotice,
-            actionState: store.pluginAction,
-            runAction: { action in Task { await store.runPluginAction(action) } },
-            runChecks: { Task { await store.runChecks() } })
         .alert(
             "Trust this Host?",
             isPresented: fingerprintAlertPresented,
@@ -272,7 +264,7 @@ struct HostOnboardingView: View {
                 Text("Use the terminal for other programs and unverified prompts. Manage splits and move blocks in Rex on the Host.")
                     .foregroundStyle(.secondary)
                 if RexBannerRecipient.isSupported(on: store.host, kernel: kernel) {
-                    Text("To see Agent banners while Heeler is open, use Settings → Notifications.")
+                    Text("To see Agent banners while Kevin is open, use Settings → Notifications.")
                         .foregroundStyle(.secondary)
                 }
             } else {
@@ -426,7 +418,7 @@ struct HostOnboardingView: View {
                     Button("Run Checks Again") {
                         Task { await store.runChecks() }
                     }
-                    .disabled(store.pluginAction == .running || store.coreStart == .running || store.tmuxStart == .running)
+                    .disabled(store.coreStart == .running || store.tmuxStart == .running)
                 }
             }
             .font(.subheadline)
@@ -448,48 +440,9 @@ struct HostOnboardingView: View {
         }
     }
 
-    private var pluginPresentation: HeelerPluginPresentation {
-        store.pluginPresentation
-    }
-
-    /// The installed version. When the user has something to do on the Host
-    /// (install, update, enable, or replace the plugin) the row carries an
-    /// icon and opens the details.
-    @ViewBuilder
     private var pluginRow: some View {
-        let presentation = pluginPresentation
-        if let notice = presentation.notice {
-            Button {
-                isShowingPluginNotice = true
-            } label: {
-                LabeledContent {
-                    HStack(spacing: 6) {
-                        Text(presentation.value)
-                        if store.pluginAction == .running {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else if HeelerPluginPresentation.unattendedUpdate(
-                            for: store.pluginStatus, on: store.host) != nil
-                        {
-                            // Nothing is wrong with what is installed.
-                            HostUpdateMark()
-                        } else {
-                            PluginNoticeIcon(tone: notice.tone)
-                        }
-                    }
-                } label: {
-                    // Not the button tint: the row reads like its neighbors.
-                    Text("Heeler Plugin")
-                        .foregroundStyle(Color.primary)
-                }
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityHint(notice.message)
+        LabeledContent("Heeler Plugin", value: store.pluginPresentation.value)
             .accessibilityIdentifier("hosts.detail.plugin.version")
-        } else {
-            LabeledContent("Heeler Plugin", value: presentation.value)
-                .accessibilityIdentifier("hosts.detail.plugin.version")
-        }
     }
 
     private func hostHelperRow(_ helper: HostHelperStore) -> some View {
@@ -505,7 +458,7 @@ struct HostOnboardingView: View {
                     } else if helper.installAction == .update {
                         HostUpdateMark()
                     } else if helper.needsAttention {
-                        PluginNoticeIcon(tone: .warning)
+                        PluginWarningIcon()
                     }
                 }
             } label: {
@@ -600,7 +553,7 @@ enum HostOnboardingCoreFollow {
 
     static func reading(_ status: EventsSessionStatus?) -> Reading {
         switch status {
-        case .reconnecting(_, _, .herdrCoreNotRunning), .reconnecting(_, _, .tmuxServerNotRunning): .notRunning
+        case .reconnecting(_, _, .herdrCoreNotRunning), .reconnecting(_, _, .tmuxServerNotRunning), .reconnecting(_, _, .cmuxNotRunning): .notRunning
         case .connected: .connected
         default: .other
         }

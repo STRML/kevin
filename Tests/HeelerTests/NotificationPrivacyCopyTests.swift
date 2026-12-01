@@ -3,7 +3,7 @@ import Testing
 
 @testable import Heeler
 
-/// The disclosure copy is a cross-surface contract (ADR 0008, #76): the
+/// The disclosure copy is a cross-surface contract (ADR 0069, #76): the
 /// explainer and the settings section render the same strings, and the ticket
 /// pins the load-bearing claims. These assertions guard those claims so a
 /// well-meaning copy edit cannot quietly drop one.
@@ -13,32 +13,35 @@ struct NotificationPrivacyCopyTests {
         (
             [
                 NotificationPrivacyCopy.summary,
-                NotificationPrivacyCopy.relaySeesTitle,
-                NotificationPrivacyCopy.relayCannotSeeTitle,
-                NotificationPrivacyCopy.customRelayCaveat,
+                NotificationPrivacyCopy.appleSeesTitle,
+                NotificationPrivacyCopy.appleCannotSeeTitle,
                 NotificationPrivacyCopy.explainerTitle,
-            ] + NotificationPrivacyCopy.relaySees + NotificationPrivacyCopy.relayCannotSee
+            ] + NotificationPrivacyCopy.appleSees + NotificationPrivacyCopy.appleCannotSee
         ).joined(separator: "\n")
     }
 
-    @Test func callsItAPushRelayNeverAServer() {
-        #expect(allProse.localizedCaseInsensitiveContains("push relay"))
-        // "never a server" (ADR 0008): the word server must not appear.
+    @Test func saysTheHostSendsStraightToAppleWithNoRelay() {
+        let summary = NotificationPrivacyCopy.summary
+        #expect(summary.localizedCaseInsensitiveContains("straight to Apple"))
+        #expect(summary.localizedCaseInsensitiveContains("no relay"))
+        #expect(!NotificationPrivacyCopy.appleSees.joined().localizedCaseInsensitiveContains("relay"))
+        #expect(!NotificationPrivacyCopy.appleCannotSee.joined().localizedCaseInsensitiveContains("relay"))
         #expect(!allProse.localizedCaseInsensitiveContains("server"))
     }
 
-    @Test func statesWhatTheRelaySees() {
-        let sees = NotificationPrivacyCopy.relaySees.joined(separator: "\n")
+    @Test func statesWhatAppleSees() {
+        let sees = NotificationPrivacyCopy.appleSees.joined(separator: "\n")
         #expect(sees.localizedCaseInsensitiveContains("push token"))
         #expect(sees.localizedCaseInsensitiveContains("ciphertext"))
         #expect(sees.localizedCaseInsensitiveContains("IP"))
         #expect(sees.localizedCaseInsensitiveContains("how often"))
         #expect(sees.localizedCaseInsensitiveContains("status counts"))
+        #expect(sees.localizedCaseInsensitiveContains("plaintext"))
         #expect(sees.localizedCaseInsensitiveContains("event timing"))
     }
 
-    @Test func statesWhatTheRelayCannotSee() {
-        let cannot = NotificationPrivacyCopy.relayCannotSee.joined(separator: "\n")
+    @Test func statesWhatAppleCannotSee() {
+        let cannot = NotificationPrivacyCopy.appleCannotSee.joined(separator: "\n")
         // The exact plaintext fields, so the claim is concrete, not hand-wavy.
         #expect(cannot.localizedCaseInsensitiveContains("project name"))
         #expect(cannot.localizedCaseInsensitiveContains("task title"))
@@ -49,16 +52,7 @@ struct NotificationPrivacyCopyTests {
         #expect(cannot.localizedCaseInsensitiveContains("Notification Key"))
     }
 
-    @Test func statesTheSelfBuiltAppCaveat() {
-        let caveat = NotificationPrivacyCopy.customRelayCaveat
-        #expect(caveat.localizedCaseInsensitiveContains("build and sign yourself"))
-        #expect(caveat.localizedCaseInsensitiveContains("bundle id"))
-        #expect(caveat.localizedCaseInsensitiveContains("APNs credentials"))
-        #expect(caveat.localizedCaseInsensitiveContains("App Store"))
-    }
-
     @Test func linksToThePrivacyPolicy() throws {
-        let url = try #require(NotificationPrivacyCopy.privacyPolicyURL)
-        #expect(url.absoluteString.hasSuffix("PRIVACY.md"))
+        #expect(NotificationPrivacyCopy.privacyPolicyURL == nil)
     }
 }

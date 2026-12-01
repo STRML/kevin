@@ -58,7 +58,6 @@ struct NotificationRegistrationCeremony: Sendable {
         host: Host,
         deviceToken: APNSDeviceToken,
         notify: NotificationTriggerPreferences = NotificationTriggerPreferences(),
-        relayBaseURL: URL? = nil,
         over files: any HostNotificationFiles
     ) async throws -> NotificationKeyRecord {
         let record = try hostRecord(hostID: host.id, hostName: host.displayName)
@@ -72,25 +71,7 @@ struct NotificationRegistrationCeremony: Sendable {
             try await files.replaceNotificationRegistration(
                 try file.registering(entry).encoded())
         }
-        if let resolvedRelayURL = NotificationRelayEndpoint.resolve(
-            customBaseURL: relayBaseURL)
-        {
-            try await applyRelayURL(resolvedRelayURL, over: files)
-        }
         return record
-    }
-
-    /// Writes the resolved Push Relay base URL into the Host's `notify.json` so
-    /// this Host's notify hook POSTs there (#76). Read-merge-write preserves
-    /// the plugin's own knobs (`debounce_ms`, `retry_delay_ms`, and future
-    /// fields). The production endpoint is written for the empty/default app
-    /// setting; self-builders can still supply an explicit custom URL.
-    private func applyRelayURL(_ relayBaseURL: URL, over files: any HostNotificationFiles) async throws {
-        let config = try NotificationConfigFile.decode(
-            try await files.readNotificationConfig())
-        let updated = config.settingRelayURL(relayBaseURL.absoluteString)
-        guard updated != config else { return }
-        try await files.replaceNotificationConfig(try updated.encoded())
     }
 
     /// Revokes this device on one Host: the Host's entries (this device
@@ -338,7 +319,7 @@ extension Host {
     /// (ADR 0023); any other fixed socket path (test fixtures only) counts as
     /// the default session. A herdr-core Host carries its core session's folder
     /// name, and a tmux Host carries `tmux/<socket name>`, which is what the
-    /// Host Helper follows (ADRs 0033 and 0046).
+    /// Host Helper follows (ADRs 0033 and 0046). A cmux Host carries `cmux`.
     var notificationSession: String {
         if serverKind == .herdrCore {
             return HerdrCoreSessionName.normalized(sessionName)
@@ -348,6 +329,9 @@ extension Host {
         }
         if serverKind == .rex {
             return "rex"
+        }
+        if serverKind == .cmux {
+            return "cmux"
         }
         if let herdrEndpoint {
             return herdrEndpoint.session

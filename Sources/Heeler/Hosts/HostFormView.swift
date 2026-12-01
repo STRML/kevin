@@ -119,10 +119,10 @@ struct HostFormView: View {
         } footer: {
             if draft.routes.isEmpty {
                 Text(
-                    String(localized: "Add the address Heeler connects to: directly, over an overlay network, or through a Jump Host."))
+                    String(localized: "Add the address Kevin connects to: directly, over an overlay network, or through a Jump Host."))
             } else if draft.routes.count > 1 {
                 Text(
-                    String(localized: "Heeler tries every route when it connects, and every server on the Host uses the first that reaches it. Routes over this device's own network start first, and Heeler moves to one of them when it comes into reach."))
+                    String(localized: "Kevin tries every route when it connects, and every server on the Host uses the first that reaches it. Routes over this device's own network start first, and Kevin moves to one of them when it comes into reach."))
             } else {
                 Text(
                     String(localized: "Add another way to reach this Host, such as its LAN address at home and an overlay network or Jump Host elsewhere."))

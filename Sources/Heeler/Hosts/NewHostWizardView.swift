@@ -14,7 +14,6 @@ struct NewHostWizardView: View {
     @State private var wizard: NewHostWizard
     @State private var path: [HostRoutePage] = []
     @State private var isFindingLocalMachine = false
-    @State private var isShowingSetupGuide = false
     @State private var didCopyCommand = false
     /// The Host saved while a Server could not be turned on: the alert that
     /// says so closes the sheet.
@@ -67,6 +66,11 @@ struct NewHostWizardView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { leadingButton }
+                    if wizard.step == .connect,
+                        NewHostSetupGuide.presentation(hostCount: catalog.hosts.count) == .helpButton
+                    {
+                        ToolbarItem(placement: .primaryAction) { NewHostSetupHelpButton() }
+                    }
                 }
                 .navigationDestination(for: HostRoutePage.self) { page in
                     if case .route(let routeID) = page {
@@ -106,11 +110,6 @@ struct NewHostWizardView: View {
         .localMachinePicker(isPresented: $isFindingLocalMachine) { machine in
             if let routeID = wizard.draft.routes.first?.id {
                 wizard.draft.applyDiscoveredMachine(machine, toRoute: routeID)
-            }
-        }
-        .sheet(isPresented: $isShowingSetupGuide) {
-            NavigationStack {
-                HostSetupGuideView(onClose: { isShowingSetupGuide = false })
             }
         }
         .alert("Could Not Finish", isPresented: saveFailurePresented) {
@@ -176,7 +175,14 @@ struct NewHostWizardView: View {
                         Label("Open Sign-In Link", systemImage: "person.badge.key")
                     }
                 }
+                // Through a Jump Host the address typed is not the one that failed.
+                NewHostFailureAdvice(
+                    problem: wizard.draft.primaryRoute.usesJumpHost ? nil : failure.reachProblem,
+                    address: wizard.address)
             }
+        }
+        if NewHostSetupGuide.presentation(hostCount: catalog.hosts.count) == .inline {
+            NewHostSetupGuideSection(collapsible: true)
         }
         Section {
             HStack {
@@ -220,7 +226,7 @@ struct NewHostWizardView: View {
         } header: {
             Text("Address")
         } footer: {
-            Text(moreOptionsHint)
+            NewHostAddressFooter(moreOptions: moreOptionsHint)
         }
         .disabled(wizard.isConnecting)
 
@@ -332,32 +338,15 @@ struct NewHostWizardView: View {
                 Section {
                     ForEach(scan.missing, id: \.kind) { @Sendable missing in
                         MainActorContent {
-                            if missing.kind == .rex {
-                                // The Setup Guide sets up herdr. A Rex named
-                                // missing runs already, under an account this
-                                // one cannot use (ADR 0049).
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(missing.kind.displayName)
-                                    if let note = missing.note {
-                                        Text(note)
-                                            .font(.footnote)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .accessibilityElement(children: .combine)
-                            } else {
-                                Button {
-                                    isShowingSetupGuide = true
-                                } label: {
-                                    LabeledContent {
-                                        Text("Setup Guide")
-                                            .foregroundStyle(.tint)
-                                    } label: {
-                                        Text(missing.kind.displayName)
-                                            .foregroundStyle(Color.primary)
-                                    }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(missing.kind.displayName)
+                                if let note = missing.note {
+                                    Text(note)
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
                                 }
                             }
+                            .accessibilityElement(children: .combine)
                         }
                     }
                 } header: {
@@ -376,12 +365,12 @@ struct NewHostWizardView: View {
                 } footer: {
                     if let existing = wizard.existing, wizard.replacesTrustedKey {
                         Text(
-                            "\(existing.name) is already in Heeler. Checked servers are turned on there. Its host key changed, and the key from the Pairing Code replaces the one trusted before.")
+                            "\(existing.name) is already in Kevin. Checked servers are turned on there. Its host key changed, and the key from the Pairing Code replaces the one trusted before.")
                     } else if let existing = wizard.existing {
-                        Text("\(existing.name) is already in Heeler. Checked servers are turned on there.")
+                        Text("\(existing.name) is already in Kevin. Checked servers are turned on there.")
                     } else {
                         Text(
-                            "Checked servers bring their Agents into Heeler. The rest stay on this Host, switched off.")
+                            "Checked servers bring their Agents into Kevin. The rest stay on this Host, switched off.")
                     }
                 }
             }
@@ -431,7 +420,7 @@ struct NewHostWizardView: View {
     /// `Heeler looked for Herdr TUI, herdr-core and tmux.`
     private func lookedForLine(_ scan: HostServerScan) -> String {
         let kinds = scan.missing.map(\.kind.displayName)
-        return String(localized: "Heeler looked for \(kinds.formatted(.list(type: .and))).")
+        return String(localized: "Kevin looked for \(kinds.formatted(.list(type: .and))).")
     }
 
     // MARK: Actions

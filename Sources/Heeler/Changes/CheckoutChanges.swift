@@ -314,7 +314,7 @@ enum ChangesReadError: Error, Sendable, Equatable {
         case .gitTooOld(let version):
             String(localized: "This Host has git \(version). Changes requires git 2.17 or later.")
         case .notOwnedByAccount:
-            String(localized: "Git's ownership protection refused this Checkout because it belongs to another user account on the Host. Heeler doesn't bypass that protection.")
+            String(localized: "Git's ownership protection refused this Checkout because it belongs to another user account on the Host. Kevin doesn't bypass that protection.")
         case .directoryMissing:
             String(localized: "This directory no longer exists on the Host.")
         }

@@ -13,7 +13,6 @@ struct HostHelperNotificationsTests {
     private static let directory = ScriptedHelperHost.helperDirectory
     private static let registrationPath = "\(directory)/notifications.json"
     private static let configPath = "\(directory)/notify.json"
-    private static let relay = URL(string: "https://relay.example")
 
     private let host = Host(address: "box.example", username: "dev", serverKind: .herdrCore, sessionName: "  work ")
     private let token = APNSDeviceToken(hex: "0a1b2c3d", environment: .sandbox)
@@ -85,7 +84,7 @@ struct HostHelperNotificationsTests {
         try await waitUntil("the first snapshot") { !console.hostsAwaitingSnapshot.contains(host.id) }
         let token = self.token
         let preferences = NotificationPreferencesStore(
-            transports: console, deviceToken: { token }, relayBaseURL: { Self.relay },
+            transports: console, deviceToken: { token }, 
             ceremony: NotificationRegistrationCeremony(keys: keys))
         preferences.followSeenMarks(of: console)
         preferences.setHosts([host])
@@ -105,6 +104,103 @@ struct HostHelperNotificationsTests {
     private func isRegistered(_ rig: Rig) -> Bool {
         if case .idle(let settings) = rig.preferences.states[host.id] { return settings.isRegistered }
         return false
+    }
+
+    // MARK: The Mac's Apple push key
+
+    private func status(_ word: String, ageSeconds: Int = 0) -> String {
+        #"{"v":1,"apns":"\#(word)","updated_at":\#(Int(Date().timeIntervalSince1970) - ageSeconds)}"#
+    }
+
+    /// `nil` leaves the Helper reporting nothing at all.
+    private func rigWithApns(_ report: String?) async throws -> Rig {
+        let helper = try await installedHelper()
+        if let report {
+            await helper.seedFile("\(Self.directory)/apns-status.json", Data(report.utf8))
+        } else {
+            await helper.configure { $0.reportsApnsReady = false }
+        }
+        let rig = try await rig(helper)
+        await rig.preferences.refresh()
+        return rig
+    }
+
+    private func unavailableMessage(_ rig: Rig) -> String? {
+        if case .unavailable(let message) = rig.preferences.states[host.id] { return message }
+        return nil
+    }
+
+    @Test func aMacWithNoPushKeyReadsAddOneNeverOn() async throws {
+        let rig = try await rigWithApns(status("missing"))
+        defer { rig.console.setHosts([]) }
+
+        let message = try #require(unavailableMessage(rig))
+        #expect(message.hasPrefix("Add an Apple push key on this Mac"))
+        #expect(!isRegistered(rig))
+    }
+
+    @Test func anUnusablePushKeyIsNamedAsSuch() async throws {
+        let rig = try await rigWithApns(status("unreadable"))
+        defer { rig.console.setHosts([]) }
+
+        let message = try #require(unavailableMessage(rig))
+        #expect(message.hasPrefix("The Apple push key on this Mac cannot be used"))
+        #expect(message.contains("permissions"))
+    }
+
+    @Test func aFreshReadyReportLeavesTheTogglesAsTheyWere() async throws {
+        let rig = try await rigWithApns(status("ready", ageSeconds: 100))
+        defer { rig.console.setHosts([]) }
+
+        #expect(unavailableMessage(rig) == nil)
+        await rig.preferences.setNotificationsEnabled(true, for: host)
+        #expect(isRegistered(rig))
+    }
+
+    @Test(arguments: [
+        "stale", "garbage", "no time", "unknown word", "wrong version", "absent",
+    ])
+    func aHelperThatHasNotSaidShowsNeitherOnNorTheKeyMessage(kind: String) async throws {
+        let report: String? = switch kind {
+        case "stale": status("ready", ageSeconds: 300)
+        case "garbage": "not json"
+        case "no time": #"{"apns":"ready"}"#
+        case "unknown word": status("maybe")
+        case "wrong version": #"{"v":2,"apns":"ready","updated_at":\#(Int(Date().timeIntervalSince1970))}"#
+        default: nil
+        }
+        let rig = try await rigWithApns(report)
+        defer { rig.console.setHosts([]) }
+
+        let message = try #require(unavailableMessage(rig))
+        #expect(message.hasPrefix("Waiting for the Host Helper to report its Apple push key"))
+        #expect(!message.contains("Add an Apple push key"))
+        #expect(!isRegistered(rig))
+    }
+
+    @Test func ageIsJudgedOnTheMacsClockNotThePhones() async throws {
+        let helper = try await installedHelper()
+        await helper.configure { $0.macClockOffset = -3600 }
+        let macNow = Int(Date().timeIntervalSince1970) - 3600
+        await helper.seedFile(
+            "\(Self.directory)/apns-status.json",
+            Data(#"{"v":1,"apns":"ready","updated_at":\#(macNow - 30)}"#.utf8))
+        let rig = try await rig(helper)
+        defer { rig.console.setHosts([]) }
+        await rig.preferences.refresh()
+
+        #expect(unavailableMessage(rig) == nil)
+    }
+
+    @Test func enablingIsRefusedWhenTheKeyWentAwayAfterTheScreenLoaded() async throws {
+        let rig = try await rigWithApns(status("ready"))
+        defer { rig.console.setHosts([]) }
+        await rig.helper.seedFile("\(Self.directory)/apns-status.json", Data(status("missing").utf8))
+
+        await rig.preferences.setNotificationsEnabled(true, for: host)
+
+        #expect(!isRegistered(rig))
+        #expect(await rig.helper.files[Self.registrationPath] == nil)
     }
 
     private func waitUntil(
@@ -142,11 +238,6 @@ struct HostHelperNotificationsTests {
         rig.preferences.helperRequirement(for: host.id)
     }
 
-    private func unavailableMessage(_ rig: Rig) -> String? {
-        if case .unavailable(let message) = rig.preferences.states[host.id] { return message }
-        return nil
-    }
-
     /// Lets a write the store may have started run to its end.
     private func settleWrites(_ rig: Rig) async throws {
         for _ in 0..<20 {
@@ -173,8 +264,7 @@ struct HostHelperNotificationsTests {
         }
         #expect(entry["session"] == .string("work"))
         #expect(entry["token"] == .string(token.hex))
-        let config = try NotificationConfigFile.decode(await rig.helper.files[Self.configPath]?.contents)
-        #expect(config.relayURL == "https://relay.example")
+        #expect(await rig.helper.files[Self.configPath] == nil)
         // Nothing the plugin reads: everything landed in the Helper's directory.
         #expect(await rig.helper.writes.map(\.path).allSatisfy { $0.hasPrefix(Self.directory + "/") })
         #expect(await rig.helper.reads.allSatisfy { $0.hasPrefix(Self.directory + "/") })
@@ -363,7 +453,7 @@ struct HostHelperNotificationsTests {
         let token = token
         return NotificationPreferencesStore(
             transports: HeldNotificationFiles(provider: provider, hold: hold), deviceToken: { token },
-            relayBaseURL: { Self.relay }, ceremony: NotificationRegistrationCeremony(keys: keys))
+             ceremony: NotificationRegistrationCeremony(keys: keys))
     }
 
     @Test func aReReadKeepsShowingWhatTheHostLastSettledOn() async throws {
@@ -473,29 +563,25 @@ struct HostHelperNotificationsTests {
         await reread.value
     }
 
-    /// Herdr TUI's gate fails closed for its read, as it always has.
-    @Test func aHerdrTUIHostsBannerGateStillFailsClosedDuringAReRead() async throws {
+    /// Kevin writes no Herdr plugin's files, so a Herdr TUI Host never has a banner gate to open.
+    @Test func aHerdrTUIHostNeverOffersABannerOrAToggle() async throws {
         let host = Host.fixture()
         let token = token
         let transport = ScriptedTransport(snapshot: .fixture(agents: []))
-        let ceremony = NotificationRegistrationCeremony(keys: keys)
-        try await ceremony.register(host: host, deviceToken: token, over: transport)
-        let hold = FileAccessHold()
         let preferences = NotificationPreferencesStore(
-            transports: HeldNotificationFiles(
-                provider: ScriptedTransportProvider(transports: [host.id: transport]), hold: hold),
-            deviceToken: { token }, ceremony: ceremony)
+            transports: ScriptedTransportProvider(transports: [host.id: transport]),
+            deviceToken: { token }, ceremony: NotificationRegistrationCeremony(keys: keys))
         preferences.setHosts([host])
         await preferences.refresh()
-        #expect(preferences.confirmedTriggers(for: host.id) != nil)
 
-        await hold.close()
-        let reread = Task { await preferences.refresh() }
-        try await waitUntil("the re-read to begin") { preferences.states[host.id] == .loading }
         #expect(preferences.confirmedTriggers(for: host.id) == nil)
-
-        await hold.open()
-        await reread.value
+        guard case .unavailable = try #require(preferences.states[host.id]) else {
+            Issue.record("a Herdr TUI Host offers no notifications")
+            return
+        }
+        await preferences.setNotificationsEnabled(true, for: host)
+        #expect(preferences.confirmedTriggers(for: host.id) == nil)
+        #expect(await transport.replacedNotificationRegistrations.isEmpty)
     }
 
     // MARK: What can drive an activity
@@ -891,7 +977,7 @@ struct HostHelperNotificationsTests {
         await rig.preferences.refresh()
         await rig.preferences.setNotificationsEnabled(true, for: host)
         let reopened = NotificationPreferencesStore(
-            transports: rig.console, deviceToken: { [token] in token }, relayBaseURL: { Self.relay },
+            transports: rig.console, deviceToken: { [token] in token }, 
             ceremony: NotificationRegistrationCeremony(keys: keys))
         reopened.followSeenMarks(of: rig.console)
         reopened.setHosts([host])
@@ -1093,7 +1179,7 @@ struct HostHelperNotificationsTests {
         defer { console.setHosts([]) }
         let token = token
         let preferences = NotificationPreferencesStore(
-            transports: console, deviceToken: { token }, relayBaseURL: { Self.relay },
+            transports: console, deviceToken: { token }, 
             ceremony: NotificationRegistrationCeremony(keys: keys))
         preferences.setHosts([host])
         await preferences.refresh()

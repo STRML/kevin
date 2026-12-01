@@ -2,12 +2,11 @@ import SwiftUI
 import UIKit
 
 /// Notification settings: push registration, per-Host delivery preferences,
-/// the privacy disclosure, and the self-builder relay override. Pushed from
+/// and the privacy disclosure. Pushed from
 /// the settings root, which owns the NavigationStack.
 struct NotificationSettingsView: View {
     let pushRegistration: PushRegistrationStore
     let notificationPreferences: NotificationPreferencesStore
-    @Bindable var relaySettings: NotificationRelaySettings
     let liveActivities: HostLiveActivityCoordinator
     let pluginStatuses: HeelerPluginStatusStore
     let refreshPluginStatuses: @MainActor ([Host.ID]) async -> Void
@@ -46,7 +45,7 @@ struct NotificationSettingsView: View {
                 } header: {
                     Text("Rex In-App Banners")
                 } footer: {
-                    Text("While Heeler is open, show a banner when an Agent is blocked or reports an error.")
+                    Text("While Kevin is open, show a banner when an Agent is blocked or reports an error.")
                 }
             }
 
@@ -55,10 +54,6 @@ struct NotificationSettingsView: View {
             // PRIVACY.md.
             privacySection
 
-            // Custom Push Relay base URL (#76): only meaningful to a
-            // self-builder; empty leaves every Host's plugin config alone.
-            // Last on purpose — it is the one section most users never touch.
-            customRelaySection
         }
         .readableColumnPage()
         .navigationTitle("Notifications")
@@ -115,8 +110,8 @@ struct NotificationSettingsView: View {
             }
         case .denied:
             VStack(alignment: .leading, spacing: 6) {
-                Text("Notifications are turned off for Heeler.")
-                Button("Open Heeler Settings") {
+                Text("Notifications are turned off for Kevin.")
+                Button("Open Kevin Settings") {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
                         openURL(url)
                     }
@@ -169,32 +164,4 @@ struct NotificationSettingsView: View {
         }
     }
 
-    @ViewBuilder
-    private var customRelaySection: some View {
-        Section {
-            TextField(
-                NotificationRelayEndpoint.productionBaseURLString,
-                text: $relaySettings.rawValue)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-                .textContentType(.URL)
-            if relaySettings.hasInvalidEntry {
-                Text("Enter a valid HTTP or HTTPS URL.")
-                    .font(.caption)
-                    .foregroundStyle(.errorInk)
-            } else if relaySettings.hasInsecureHTTPEntry {
-                Text(
-                    String(localized: "HTTP exposes the device token and notification metadata. Use HTTPS except for local development.")
-                )
-                .font(.caption)
-                .foregroundStyle(.orange)
-            }
-        } header: {
-            Text("Custom Push Relay")
-        } footer: {
-            Text(
-                "Leave blank to use \(NotificationRelayEndpoint.productionBaseURLString). \(NotificationPrivacyCopy.customRelayCaveat)")
-        }
-    }
 }

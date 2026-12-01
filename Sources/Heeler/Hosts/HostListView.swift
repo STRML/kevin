@@ -36,8 +36,8 @@ struct HostRemovalRequest: Equatable {
         let reachesOneHost = machines.count == 1
         let unreachable =
             reachesOneHost
-            ? String(localized: "Heeler can't reach this Host, so it may keep sending notifications to this device. Connect to it first to stop them.")
-            : String(localized: "Heeler can't reach some of these Hosts, so they may keep sending notifications to this device. Connect to them first to stop those notifications.")
+            ? String(localized: "Kevin can't reach this Host, so it may keep sending notifications to this device. Connect to it first to stop them.")
+            : String(localized: "Kevin can't reach some of these Hosts, so they may keep sending notifications to this device. Connect to them first to stop those notifications.")
         if turnsOffServer != nil {
             var sentences = [
                 String(localized: "Its Agents, Terminals and notifications leave this device, and its Notification Key is deleted from the Keychain.")
@@ -322,10 +322,6 @@ struct HostListView: View {
     @State private var collapsedGroups: Set<HostHealthGroup>
     @State private var isScanningToPair = false
     @State private var manualFallbackRequested = false
-    @State private var isShowingSetupGuide: Bool
-    /// What the Setup Guide asked for; started once its sheet is gone, so
-    /// the two sheets never overlap.
-    @State private var pendingSetupGuideAction: HostSetupGuideAction?
     /// Stashed while a Host form / Pairing scan sheet dismisses; navigation
     /// waits for `onDismiss` so the TOFU alert is not suppressed mid-transition
     /// (#359).
@@ -339,7 +335,6 @@ struct HostListView: View {
         opensHostHelper: Bool = false,
         usageStore: ((Host.ID) -> AgentUsageStore?)? = nil,
         openUsage: ((Host.ID) -> Void)? = nil,
-        showsSetupGuide: Bool = false,
         connectionStatuses: [Host.ID: EventsSessionStatus] = [:],
         standingFailures: [Host.ID: TransportError] = [:],
         latencies: [Host.ID: Duration] = [:],
@@ -362,7 +357,6 @@ struct HostListView: View {
         self.opensHostHelper = opensHostHelper
         self.usageStore = usageStore
         self.openUsage = openUsage
-        _isShowingSetupGuide = State(initialValue: showsSetupGuide)
         self.connectionStatuses = connectionStatuses
         self.standingFailures = standingFailures
         self.latencies = latencies
@@ -403,14 +397,10 @@ struct HostListView: View {
                     ContentUnavailableView {
                         Label("No Hosts", systemImage: "server.rack")
                     } description: {
-                        Text("Add a machine that runs Herdr, Tmux or Rex to get started.")
+                        Text("Add a machine that runs cmux, Herdr, Tmux or Rex to get started.")
                     } actions: {
-                        Button("Scan to Pair", systemImage: "qrcode.viewfinder") {
-                            isScanningToPair = true
-                        }
-                        .buttonStyle(.borderedProminent)
-                        Button("Add Manually") { isAddingHost = true }
-                        Button("Setup Guide") { isShowingSetupGuide = true }
+                        Button("Add Host") { isAddingHost = true }
+                            .buttonStyle(.borderedProminent)
                     }
                 } else {
                     List {
@@ -524,26 +514,6 @@ struct HostListView: View {
                     manualFallbackRequested = true
                 }
             }
-            .sheet(
-                isPresented: $isShowingSetupGuide,
-                onDismiss: {
-                    switch pendingSetupGuideAction {
-                    case .scanToPair: isScanningToPair = true
-                    case .addManually: isAddingHost = true
-                    case nil: break
-                    }
-                    pendingSetupGuideAction = nil
-                }
-            ) {
-                NavigationStack {
-                    HostSetupGuideView { action in
-                        pendingSetupGuideAction = action
-                        isShowingSetupGuide = false
-                    } onClose: {
-                        isShowingSetupGuide = false
-                    }
-                }
-            }
             .sheet(item: $editingHost) { host in
                 HostFormView(store: store, editing: host)
             }
@@ -631,6 +601,10 @@ struct HostListView: View {
             manualReconnects: manualReconnectInFlightHostIDs,
             reconnect: reconnectHost,
             retry: retryConnection)
+        if let harnessEdits {
+            link.generations = harnessEdits.hostConnectionGenerations
+            link.roomsClient = { [weak harnessEdits] id in await harnessEdits?.swarmRoomsClient(on: id) }
+        }
         if let stopConnecting {
             link.stopConnecting = { (machine: HostMachine) async in
                 for server in machine.servers {
@@ -809,6 +783,9 @@ struct HostListView: View {
             messages.append(
                 String(localized: "The saved Tmux Hosts could not be read. Their original data was preserved, and no Tmux Host can be added."))
         }
+        if store.cmuxCatalogLoadError != nil {
+            messages.append(String(localized: "The saved cmux Hosts could not be read."))
+        }
         if store.rexCatalogLoadError != nil {
             messages.append(
                 String(localized: "The saved Rex Hosts could not be read. Their original data was preserved, and no Rex Host can be added."))
@@ -979,7 +956,7 @@ struct HostListEntry: Identifiable, Equatable {
     /// Labels of the Servers found on the Host that the user has not been
     /// shown yet.
     var unseen: [String] = []
-    /// What the Host's Plugin and Helper updates are up to, nil with none.
+    /// What the Host's Helper updates are up to, nil with none.
     var updateTag: HostUpdatesSnapshot.Tag?
 
     var id: HostMachine.ID { machine.id }

@@ -700,13 +700,13 @@ final class BlockedCardStore {
         waitingWhenSent = waitingCalls(answering: page)
         for index in form.questions.indices {
             let stopped = String(
-                localized: "Heeler stopped at question \(index + 1): the dialog didn't respond the way it expected. Finish here or in the terminal.")
+                localized: "Kevin stopped at question \(index + 1): the dialog didn't respond the way it expected. Finish here or in the terminal.")
             let answered =
                 index == form.questions.count - 1
                 ? String(
-                    localized: "Heeler answered question \(index + 1) and can't read Claude's review. Finish here or in the terminal.")
+                    localized: "Kevin answered question \(index + 1) and can't read Claude's review. Finish here or in the terminal.")
                 : String(
-                    localized: "Heeler answered question \(index + 1) and can't read question \(index + 2). Finish here or in the terminal.")
+                    localized: "Kevin answered question \(index + 1) and can't read question \(index + 2). Finish here or in the terminal.")
             let plan: DialogActionPlan
             do {
                 plan = try DialogActionPlanner.plan(
@@ -743,7 +743,7 @@ final class BlockedCardStore {
             try? await clock.sleep(timing.grace)
         }
         let reviewProblem =
-            String(localized: "Claude's review lists other answers than the card's, so Heeler didn't submit them. Check them here or in the terminal.")
+            String(localized: "Claude's review lists other answers than the card's, so Kevin didn't submit them. Check them here or in the terminal.")
         guard form.review(page, shows: answers), let submitOption = page.options.first(where: { $0.role == .submit }),
             let plan = try? DialogActionPlanner.plan(
                 .choose(ordinal: submitOption.ordinal), for: page, toolUseID: toolUseID)
@@ -1722,9 +1722,9 @@ final class BlockedCardStore {
     }
 
     static let changedMessage = String(localized: "This prompt changed. Check it before answering.")
-    private static let unreadMessage = String(localized: "Heeler couldn't read the Agent's screen, so nothing was sent.")
+    private static let unreadMessage = String(localized: "Kevin couldn't read the Agent's screen, so nothing was sent.")
     private static let stoppedMessage = String(
-        localized: "The dialog didn't respond the way Heeler expected, so it stopped. Finish here or in the terminal.")
+        localized: "The dialog didn't respond the way Kevin expected, so it stopped. Finish here or in the terminal.")
 
     /// Why the answers stopped part way, then where to finish them.
     private static func finishThere(after reason: String) -> String {
@@ -1734,10 +1734,10 @@ final class BlockedCardStore {
     private static func sendFailure(_ error: any Error) -> String {
         if let refusal = error as? HerdrCoreChatTyping.Refusal { return refusal.message }
         guard let error = error as? TransportError else {
-            return String(localized: "Heeler couldn't reach the Agent, so the answer may not have gone.")
+            return String(localized: "Kevin couldn't reach the Agent, so the answer may not have gone.")
         }
         return String(
-            localized: "Heeler couldn't reach the Agent, so the answer may not have gone. \(error.presentation.explanation)")
+            localized: "Kevin couldn't reach the Agent, so the answer may not have gone. \(error.presentation.explanation)")
     }
 }
 
@@ -1747,9 +1747,9 @@ extension DialogPlanError {
         switch self {
         case .unsupported(let reason): reason
         case .noSuchOption: String(localized: "That option isn't on the screen any more.")
-        case .noFocus: String(localized: "Heeler can't tell which option is selected. Answer in the terminal.")
+        case .noFocus: String(localized: "Kevin can't tell which option is selected. Answer in the terminal.")
         case .textFieldNotEmpty:
-            String(localized: "The dialog holds text typed in the terminal. Finish it there; Heeler never clears it.")
+            String(localized: "The dialog holds text typed in the terminal. Finish it there; Kevin never clears it.")
         case .needsText: String(localized: "Type an answer for this option first.")
         case .emptyText: String(localized: "Type something first.")
         case .multilineText: String(localized: "Use one line. A line break would answer early.")

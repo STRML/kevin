@@ -26,50 +26,15 @@ struct SettingsViewTests {
         #expect(SettingsView.languageName == "English")
     }
 
-    @Test func repositoryLinkTargetsTheProject() throws {
-        let repositoryURL = try #require(SettingsView.repositoryURL)
-
-        #expect(
-            repositoryURL.absoluteString
-                == "https://github.com/ZingerLittleBee/Heeler")
-    }
-
-    @Test func documentationLinkFollowsTheSetupGuideAndLeavesTheApp() throws {
-        let url = try #require(SettingsView.documentationURL)
-        #expect(url.absoluteString == "https://docs.heeler.bybee.dev")
-
+    @Test func noLinkPresentsAnotherRepositoryAsKevins() {
+        #expect(AppIdentity.repositorySlug == nil)
+        #expect(SettingsView.repositoryURL == nil)
+        #expect(SettingsView.documentationURL == nil)
+        #expect(NotificationPrivacyCopy.privacyPolicyURL == nil)
         let rows = SettingsView.aboutRows
-        let setupGuide = try #require(rows.firstIndex(of: .setupGuide))
-        #expect(rows[setupGuide + 1] == .documentation)
-        #expect(SettingsView.aboutDestination(for: .documentation) == nil)
-    }
-
-    @Test func setupGuideAnchorsAnExistingReadmeHeading() throws {
-        // GitHub drops an unknown fragment silently and opens the README top,
-        // so a renamed heading would leave the guide link quietly wrong.
-        let url = try #require(HostSetupGuide.url)
-        let repositoryURL = try #require(SettingsView.repositoryURL)
-        #expect(url.absoluteString.hasPrefix(repositoryURL.absoluteString + "#"))
-        let fragment = try #require(url.fragment)
-
-        let readme = try String(
-            contentsOf: URL(fileURLWithPath: #filePath)
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .appendingPathComponent("README.md"),
-            encoding: .utf8)
-        let headingSlugs = readme.split(separator: "\n")
-            .filter { $0.hasPrefix("## ") }
-            .map { $0.dropFirst(3).lowercased().replacingOccurrences(of: " ", with: "-") }
-        #expect(headingSlugs.contains(fragment))
-    }
-
-    @Test func setupGuideRoutePushesTheGuideForReference() throws {
-        #expect(SettingsView.aboutRows.contains(.setupGuide))
-        let destination = try #require(SettingsView.aboutDestination(for: .setupGuide))
-        #expect(destination.rawValue == SettingsView.AboutRow.setupGuide.id)
-        #expect(destination.destinationTypeName == String(reflecting: HostSetupGuideView.self))
+        #expect(!rows.contains(.documentation))
+        #expect(!rows.contains(.starOnGitHub))
+        #expect(!rows.contains(.privacyPolicy))
     }
 
     @Test func acknowledgementsRouteIsOfferedUnderAboutByIdentity() throws {
@@ -148,7 +113,7 @@ struct AgentListFieldsSettingsTests {
 
     @Test func rowSlotCopyNamesHerdrRowsAndHeelersRow() {
         #expect(AgentListFieldsCopy.rowSlots.contains("Row 1 and Row 2 start from Herdr"))
-        #expect(AgentListFieldsCopy.rowSlots.contains("Any row can use Herdr and Heeler fields"))
+        #expect(AgentListFieldsCopy.rowSlots.contains("Any row can use Herdr and Kevin fields"))
         #expect(AgentListFieldsCopy.rowSlots.contains("ring around each Agent's mark shows its status"))
         #expect(AgentListFieldsCopy.rowSlots.contains("status_badge adds it in a capsule"))
         #expect(AgentListFieldsCopy.rowSlots.contains("right side end its line"))
@@ -179,6 +144,6 @@ struct AgentListFieldsSettingsTests {
                 index: 1, row: [], trailing: [.init(.host, dim: true), .init(.status, dim: true)])
                 == "Row 2, Herdr row, No fields, Right side field 1 of 2: host, "
                 + "Right side field 2 of 2: status, secondary style")
-        #expect(AgentListFieldsRowLabel.accessibilityLabel(index: 2, row: []) == "Row 3, Heeler row, Not configured")
+        #expect(AgentListFieldsRowLabel.accessibilityLabel(index: 2, row: []) == "Row 3, Kevin row, Not configured")
     }
 }

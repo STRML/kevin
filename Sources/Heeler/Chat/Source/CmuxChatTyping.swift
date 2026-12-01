@@ -1,0 +1,193 @@
+import Foundation
+
+struct CmuxChatHolder: Equatable, Sendable {
+    let surfaceID: String
+    let connectionID: UUID
+    let pid: Int
+    let program: ChatProgram
+    let start: String
+}
+
+struct CmuxChatSnapshot: Sendable {
+    let holder: CmuxChatHolder
+    let screen: ANSIScreen
+    let bracketedPaste: Bool
+    let blocked: Bool
+}
+
+enum CmuxChatDelivery: Equatable, Sendable {
+    case sent
+    /// cmux holds the input until the terminal can take it.
+    case queued
+}
+
+/// A size-less lease on one surface and connection. Only a write known never to
+/// have left may throw TerminalAttachInputError or a Refusal. Settle awaits a host-loop FIFO
+/// acknowledgement behind previous writes, even when another viewer kept the attach open.
+struct CmuxChatAttach: Sendable {
+    let read: @MainActor @Sendable () async throws -> CmuxChatSnapshot
+    let write: @MainActor @Sendable (BlockedScreenIO.Typing) async throws -> CmuxChatDelivery
+    let settle: @MainActor @Sendable () async throws -> Void
+    let close: @MainActor @Sendable () async -> Void
+}
+
+@MainActor
+final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
+    private typealias Refusal = HerdrCoreChatTyping.Refusal
+    private let open: @MainActor () async throws -> CmuxChatAttach
+    /// Lives with the pane, including while a reconnect replaces its typing lease.
+    @MainActor final class InputState {
+        fileprivate var writing = false
+        fileprivate var needsSettlement = false
+    }
+
+    private let state: InputState
+    private let clock: BlockedCardClock
+    private var screenHolder: CmuxChatHolder?
+    private var holderChangedAtRead = false
+    private var inputHolder: CmuxChatHolder? { holderChangedAtRead ? nil : screenHolder }
+
+    init(state: InputState = InputState(), clock: BlockedCardClock = .live,
+         open: @escaping @MainActor () async throws -> CmuxChatAttach) {
+        self.state = state
+        self.clock = clock
+        self.open = open
+    }
+
+    var blockedScreen: BlockedScreenIO {
+        var io = BlockedScreenIO.unavailable
+        io.readOpensAttach = true
+        io.holdsDialogsWhileUnknown = true
+        io.checksTrustWithStaleWorkingReport = true
+        io.readScreen = { try await self.readScreen() }
+        io.typeWhileShowing = { input, check in try await self.type(input, whileShowing: check) }
+        return io
+    }
+
+    private func withAttach<T>(_ body: @MainActor (CmuxChatAttach) async throws -> T) async throws -> T {
+        let attach = try await open()
+        do {
+            let result = try await body(attach)
+            await attach.close()
+            return result
+        } catch {
+            await attach.close()
+            throw error
+        }
+    }
+
+    private func withInput<T>(_ body: @MainActor (CmuxChatAttach) async throws -> T) async throws -> T {
+        guard !state.writing else { throw Refusal(message: Self.busy) }
+        state.writing = true
+        defer { state.writing = false }
+        return try await withAttach { lease in
+            if state.needsSettlement {
+                try await lease.settle()
+                _ = try await lease.read()
+                state.needsSettlement = false
+                throw Refusal(message: Self.checkLastInput)
+            }
+            return try await body(lease)
+        }
+    }
+
+    @discardableResult
+    private func write(_ input: BlockedScreenIO.Typing, on lease: CmuxChatAttach) async throws -> CmuxChatDelivery {
+        do {
+            let delivery = try await lease.write(input)
+            // A queued paste shows on no screen yet, so the next input waits until the user has looked.
+            if delivery == .queued, case .paste = input { state.needsSettlement = true }
+            return delivery
+        } catch {
+            if !(error is TerminalAttachInputError || error is Refusal) { state.needsSettlement = true }
+            throw error
+        }
+    }
+
+    func readScreen() async throws -> ANSIScreen {
+        let sample = try await withAttach { try await $0.read() }
+        holderChangedAtRead = screenHolder != nil && sample.holder != screenHolder
+        screenHolder = sample.holder
+        return sample.screen
+    }
+
+    func paste(_ text: String) async throws { try await type(.paste(text)) }
+    func press(_ keys: [String]) async throws { try await type(.keys(keys)) }
+
+    private func type(
+        _ input: BlockedScreenIO.Typing,
+        whileShowing check: (@Sendable (ANSIScreen) async -> Bool)? = nil
+    ) async throws {
+        let expected = inputHolder
+        try await withInput { attach in
+            let sample = try await attach.read()
+            if let check {
+                guard sample.holder == expected, await check(sample.screen), inputHolder == expected else {
+                    throw Refusal(message: BlockedCardStore.changedMessage)
+                }
+            }
+            if case .paste(let text) = input, text.contains(where: \.isNewline), !sample.bracketedPaste {
+                throw Refusal(message: ComposerRefusal.programNotAcceptingPaste.message)
+            }
+            try Task.checkCancellation()
+            try await write(input, on: attach)
+        }
+    }
+
+    func send(
+        _ text: String, route: ComposerRoute, attach: AgentAttachStore?, verifying: ComposerWriteVerification? = nil
+    ) async -> CheckedSendOutcome {
+        let expected = inputHolder
+        do {
+            return try await withInput { lease in
+                if let refusal = await verifying?.refusal() { return .refused(refusal) }
+                let before = try await lease.read()
+                if route == .chat, expected != before.holder || inputHolder != before.holder {
+                    return .refused(.inputNotReady(Self.agentChanged))
+                }
+                guard !before.blocked else { return .refused(.agentBlocked) }
+                guard before.bracketedPaste else { return .refused(.programNotAcceptingPaste) }
+                try Task.checkCancellation()
+                let pasteStarted = clock.now()
+                let pasted: CmuxChatDelivery
+                do {
+                    pasted = try await write(.paste(text), on: lease)
+                } catch is TerminalAttachInputError {
+                    return .failed(Self.disconnected)
+                } catch let refusal as Refusal {
+                    return .refused(.inputNotReady(refusal.message))
+                } catch {
+                    return .outcomeUnknown
+                }
+                guard pasted == .sent else { return .refused(.notSubmitted(Self.queuedPaste)) }
+                // A session recheck rereads the evidence, so its age counts from there.
+                let evidenceStarted = verifying == nil ? pasteStarted : clock.now()
+                if let refusal = await verifying?.refusal(staged: text) { return .refused(refusal) }
+                guard let after = try? await lease.read(), after.holder == before.holder,
+                      !after.blocked, after.bracketedPaste, !Task.isCancelled,
+                      clock.now() - evidenceStarted < .seconds(2) else {
+                    return .refused(.notSubmitted(Self.pastedOnly))
+                }
+                do {
+                    try await write(.keys(["enter"]), on: lease)
+                    return .submitted
+                } catch let error where error is TerminalAttachInputError || error is Refusal {
+                    return .refused(.notSubmitted(Self.pastedOnly))
+                } catch {
+                    return .outcomeUnknown
+                }
+            }
+        } catch let refusal as Refusal {
+            return .refused(.inputNotReady(refusal.message))
+        } catch {
+            return .failed(Self.disconnected)
+        }
+    }
+
+    private static let checkLastInput = String(localized: "The previous input may have reached the Agent. Check the terminal before sending again.")
+    private static let busy = String(localized: "Another input is still being sent to this terminal.")
+    private static let agentChanged = String(localized: "The foreground Agent changed. Reopen Chat before sending.")
+    private static let disconnected = String(localized: "The cmux terminal is unavailable. Check the connection and try again.")
+    private static let queuedPaste = String(localized: "cmux queued the draft. Check the terminal before pressing Enter.")
+    private static let pastedOnly = String(localized: "The draft was pasted. Check the terminal before pressing Enter.")
+}

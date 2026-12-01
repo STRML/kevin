@@ -28,7 +28,7 @@
         }
 
         /// Adds one Host per Heeler plugin state, with notifications already
-        /// on, so Host details and Settings show every plugin notice.
+        /// on, so Host details and Settings show every plugin state.
         static let pluginStatesArgument = "--demo-plugin-states"
 
         static var showsPluginStates: Bool {
@@ -60,7 +60,6 @@
         @State private var detailSurface: AgentDetailSurfaceSettings
         @State private var pushRegistration: PushRegistrationStore
         @State private var notificationPreferences: NotificationPreferencesStore
-        @State private var relaySettings: NotificationRelaySettings
         @State private var notificationRouter: AgentNotificationRouter
         @State private var bannerStore: AgentNotificationBannerStore
         @State private var liveActivities: HostLiveActivityCoordinator
@@ -87,7 +86,6 @@
             _detailSurface = State(initialValue: composition.detailSurface)
             _pushRegistration = State(initialValue: composition.pushRegistration)
             _notificationPreferences = State(initialValue: composition.notificationPreferences)
-            _relaySettings = State(initialValue: composition.relaySettings)
             _notificationRouter = State(initialValue: composition.notificationRouter)
             _bannerStore = State(initialValue: composition.bannerStore)
             _liveActivities = State(initialValue: composition.liveActivities)
@@ -116,7 +114,6 @@
                 appearance: appearance,
                 pushRegistration: pushRegistration,
                 notificationPreferences: notificationPreferences,
-                relaySettings: relaySettings,
                 notificationRouter: notificationRouter,
                 bannerStore: bannerStore,
                 liveActivities: liveActivities,
@@ -157,7 +154,6 @@
         let detailSurface: AgentDetailSurfaceSettings
         let pushRegistration: PushRegistrationStore
         let notificationPreferences: NotificationPreferencesStore
-        let relaySettings: NotificationRelaySettings
         let notificationRouter: AgentNotificationRouter
         let bannerStore: AgentNotificationBannerStore
         let liveActivities: HostLiveActivityCoordinator
@@ -181,12 +177,10 @@
             if showsPluginStates {
                 pushRegistration.deviceTokenDidArrive(Data(repeating: 0x5A, count: 32))
             }
-            let relaySettings = NotificationRelaySettings(defaults: defaults)
             let notificationRouter = AgentNotificationRouter()
             let notificationPreferences = NotificationPreferencesStore(
                 transports: console,
                 deviceToken: { showsPluginStates ? pushRegistration.deviceToken : nil },
-                relayBaseURL: { nil },
                 ceremony: NotificationRegistrationCeremony(
                     keys: NotificationKeyStore(secrets: VolatileSecretStore(), mirror: nil)))
             let liveActivityPreferences = LiveActivityPreferences(defaults: defaults)
@@ -221,7 +215,6 @@
                 detailSurface: detailSurface,
                 pushRegistration: pushRegistration,
                 notificationPreferences: notificationPreferences,
-                relaySettings: relaySettings,
                 notificationRouter: notificationRouter,
                 bannerStore: AgentNotificationBannerStore(
                     presentedAgent: { notificationRouter.path.last },
@@ -300,9 +293,6 @@
             ("Plugin disabled (0.10.1)", .success(HeelerPluginInstallation(version: "0.10.1", isEnabled: false))),
             ("Plugin disabled + outdated (0.5.0)",
              .success(HeelerPluginInstallation(version: "0.5.0", isEnabled: false))),
-            ("Plugin under legacy name + current disabled (0.3.0)",
-             .success(HeelerPluginInstallation(
-                pluginID: "herdr-mobile.pairing", version: "0.3.0", disabledCurrentIDSource: .github))),
             ("Plugin under legacy name (0.3.0)",
              .success(HeelerPluginInstallation(pluginID: "herdr-mobile.pairing", version: "0.3.0"))),
             ("Plugin with legacy leftover (0.10.1)",
@@ -538,7 +528,7 @@
             """
 
         static func makeDefaults() -> UserDefaults {
-            let suiteName = "dev.bybee.heeler.demo-screenshots.\(UUID().uuidString)"
+            let suiteName = AppIdentity.qualified("demo-screenshots.\(UUID().uuidString)")
             return UserDefaults(suiteName: suiteName) ?? UserDefaults()
         }
 
@@ -1720,16 +1710,6 @@
         func replaceNotificationRegistration(_ contents: Data) async throws {
             try requireEnabledPlugin()
             await DemoPluginFiles.shared.write(contents, to: "notifications.json", hostID: hostID)
-        }
-
-        func readNotificationConfig() async throws -> Data? {
-            try requireEnabledPlugin()
-            return await DemoPluginFiles.shared.read("notify.json", hostID: hostID)
-        }
-
-        func replaceNotificationConfig(_ contents: Data) async throws {
-            try requireEnabledPlugin()
-            await DemoPluginFiles.shared.write(contents, to: "notify.json", hostID: hostID)
         }
 
         func sessionSnapshot() async throws -> SessionSnapshot {

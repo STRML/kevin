@@ -238,14 +238,14 @@ final class PairingScanStore {
             PairingFailure(
                 step: .reach,
                 message: isMachine
-                    ? String(localized: "Tailscale SSH answers port \(port) at \(addresses.joined(separator: ", ")), not OpenSSH, so this device cannot be enrolled there. On the computer, run heeler-pair again with --port set to a port OpenSSH listens on, then scan the new Pairing Code.")
+                    ? String(localized: "Tailscale SSH answers port \(port) at \(addresses.joined(separator: ", ")), not OpenSSH, so this device cannot be enrolled there. On the computer, start pairing again with a port OpenSSH listens on, then scan the new Pairing Code.")
                     : String(localized: "Tailscale SSH answers port \(port) at \(addresses.joined(separator: ", ")), not OpenSSH, so this device cannot be enrolled there. On the computer, set ssh_port in the pairing plugin's pair.json to a port OpenSSH listens on, then generate a new Pairing Code."),
                 canRetry: false)
         case .bootstrapRejected:
             PairingFailure(
                 step: .authenticate,
                 message: isMachine
-                    ? String(localized: "The Host rejected this Pairing Code. It may have been used already, expired, or heeler-pair was closed. Run heeler-pair on the computer again and scan the new Pairing Code.")
+                    ? String(localized: "The Host rejected this Pairing Code. It may have been used already, expired, or the pairing command was closed. Start pairing on the computer again and scan the new Pairing Code.")
                     : String(localized: "The Host rejected this Pairing Code. It may have been used already, expired, or its popup was closed. Generate a new Pairing Code on the computer and scan it."),
                 canRetry: false)
         case .enrollmentRefused(.expired):
@@ -259,7 +259,7 @@ final class PairingScanStore {
             PairingFailure(
                 step: .enroll,
                 message: isMachine
-                    ? String(localized: "The Host did not accept this device's key. Try again; if it keeps failing, update the app and run the latest heeler-pair.")
+                    ? String(localized: "The Host did not accept this device's key. Try again; if it keeps failing, update the app and the pairing command so they match.")
                     : String(localized: "The Host did not accept this device's key. Try again; if it keeps failing, update the app and the pairing plugin so they match."),
                 canRetry: true)
         case .enrollmentRefused(.noInput):
@@ -271,14 +271,14 @@ final class PairingScanStore {
             PairingFailure(
                 step: .enroll,
                 message: isMachine
-                    ? String(localized: "The Host refused Enrollment (\(code)). Update the app, then run the latest heeler-pair on the computer and scan the new Pairing Code.")
+                    ? String(localized: "The Host refused Enrollment (\(code)). Update the app and the pairing command on the computer so they match, then scan the new Pairing Code.")
                     : String(localized: "The Host refused Enrollment (\(code)). Update the app and the pairing plugin so they match, then generate a new Pairing Code."),
                 canRetry: false)
         case .enrollmentUnanswered:
             PairingFailure(
                 step: .enroll,
                 message: isMachine
-                    ? String(localized: "The Host accepted this Pairing Code, but its pairing command ended without answering. Check that OpenSSH, not another SSH server, answers this port, then run heeler-pair on the computer again.")
+                    ? String(localized: "The Host accepted this Pairing Code, but its pairing command ended without answering. Check that OpenSSH, not another SSH server, answers this port, then start pairing on the computer again.")
                     : String(localized: "The Host accepted this Pairing Code, but its pairing command ended without answering. Check that the pairing plugin is installed and that OpenSSH, not another SSH server, answers this port, then generate a new Pairing Code."),
                 canRetry: false)
         case .enrollmentFailed:
@@ -290,7 +290,7 @@ final class PairingScanStore {
             PairingFailure(
                 step: .verify,
                 message: isMachine
-                    ? String(localized: "The Host did not accept the Device Key, so it is not authorized there yet. Add this device's authorized_keys line on the Host, or run heeler-pair there again.")
+                    ? String(localized: "The Host did not accept the Device Key, so it is not authorized there yet. Add this device's authorized_keys line on the Host, or start pairing there again.")
                     : String(localized: "The Host did not accept the Device Key, so it is not authorized there yet. Add this device's authorized_keys line on the Host, or generate a Pairing Code in Herdr instead."),
                 canRetry: false)
         case .verificationFailed:
@@ -306,7 +306,7 @@ final class PairingScanStore {
         case .badPrefix:
             String(localized: "That QR code is not a Pairing Code.")
         case .unsupportedVersion(let found):
-            String(localized: "This Pairing Code uses version \(found), which this app does not understand. Update Heeler, then scan it again.")
+            String(localized: "This Pairing Code uses version \(found), which this app does not understand. Update Kevin, then scan it again.")
         case .badEncoding, .badPayload:
             String(localized: "The Pairing Code could not be read. Generate a new one on the computer and scan again.")
         }

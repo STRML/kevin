@@ -1,0 +1,149 @@
+// What cmux's notification list and event stream say about a pane (ADR 0070).
+// cmux words these for display, so anything not listed here means nothing.
+
+const NOTICE_WORDS = [
+  ["permission", "permission"],
+  ["error", "error"],
+  ["completed", "completed"],
+  ["waiting", "waiting"],
+  ["needs input", "waiting"],
+];
+
+const AGENT_KINDS = new Map([
+  ["claude", "claude"],
+  ["claude_code", "claude"],
+  ["codex", "codex"],
+  ["omp", "omp"],
+  ["antigravity", "agy"],
+]);
+
+const SIDEBAR_WORKING = "running";
+// The hooks by which an Agent asks the user something.
+const HOOK_ACTIVITY = new Map([
+  ["UserPromptSubmit", "strong"],
+  ["PermissionRequest", "request"],
+  ["AskUserQuestion", "request"],
+  ["ExitPlanMode", "request"],
+]);
+
+export const agentKindNamed = (name) => AGENT_KINDS.get(name) ?? null;
+
+export function noticeClass(subtitle) {
+  const text = typeof subtitle === "string" ? subtitle.trim().toLowerCase() : "";
+  return NOTICE_WORDS.find(([word]) => text.startsWith(word))?.[1] ?? null;
+}
+
+const instant = (value) => {
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? at : null;
+};
+
+const processId = (value) => {
+  const pid = Number(value);
+  return Number.isSafeInteger(pid) && pid > 1 ? pid : null;
+};
+
+const surfaceNamed = (value) => (typeof value === "string" && value !== "" ? value.toUpperCase() : null);
+
+// Only a submitted prompt proves the Agent moved on. A subagent's tools run
+// beside a prompt that still waits, so no tool hook counts as work.
+function hookSignal(event) {
+  const payload = event.payload;
+  if (payload.phase !== undefined && payload.phase !== "received") return null;
+  return {
+    surface: surfaceNamed(payload.surface_id ?? event.surface_id),
+    kind: agentKindNamed(payload._source),
+    pid: processId(payload._ppid),
+    // Only Claude Code's hooks are seen to name the Agent itself. Another's may
+    // name a shell that is gone at once.
+    lastingProcess: payload._source === "claude",
+    activity: HOOK_ACTIVITY.get(payload.hook_event_name) ?? null,
+  };
+}
+
+function sidebarSignal(event) {
+  if (event.payload.command !== "set_status" || typeof event.payload.args !== "string") return null;
+  const [key, ...rest] = event.payload.args.split(/\s+/);
+  const options = new Map();
+  const words = [];
+  for (const word of rest) {
+    const option = /^--([a-z-]+)=(.*)$/.exec(word);
+    if (option) options.set(option[1], option[2]);
+    else if (options.size === 0) words.push(word);
+  }
+  const isWorking = options.get("work") === SIDEBAR_WORKING || words.join(" ").toLowerCase() === SIDEBAR_WORKING;
+  return {
+    surface: surfaceNamed(options.get("panel")),
+    kind: agentKindNamed(key),
+    pid: processId(options.get("pid")),
+    lastingProcess: true,
+    activity: isWorking ? "weak" : null,
+  };
+}
+
+// A program's own OSC 7501 record. Only the root one, without an id, is the
+// Agent's; a program reports it again only when it changes.
+function programSignal(event) {
+  const { payload } = event;
+  const isRootCleared = payload.event === "clear" && payload.id === "";
+  const root = Array.isArray(payload.records) ? payload.records.find((record) => record?.id === "") : undefined;
+  if (!isRootCleared && typeof root?.state !== "string") return null;
+  return {
+    surface: surfaceNamed(event.surface_id),
+    kind: null,
+    pid: null,
+    lastingProcess: true,
+    activity: null,
+    programState: isRootCleared ? "clear" : root.state,
+  };
+}
+
+const SIGNAL_READERS = [
+  ["agent.hook.", hookSignal],
+  ["sidebar.metadata.updated", sidebarSignal],
+  ["program_status.changed", programSignal],
+];
+
+/** Whether the pane's Agent itself says a dialog waits. Only OMP's word is taken (ADR 0070). */
+export const holdsDialog = (pane) => pane.kind === "omp" && pane.programState === "blocked";
+
+/** `{surface, kind, pid, lastingProcess, activity, at}`, with `programState` for a status report, or null. */
+export function paneSignal(event) {
+  if (typeof event?.name !== "string" || typeof event.payload !== "object" || event.payload === null) return null;
+  const read = SIGNAL_READERS.find(([name]) => event.name.startsWith(name))?.[1];
+  const signal = read?.(event) ?? null;
+  const at = instant(event.occurred_at);
+  if (signal === null || signal.surface === null || at === null) return null;
+  if (signal.kind === null && signal.programState === undefined) return null;
+  return { ...signal, at };
+}
+
+// One that is understood outranks one that is not, and otherwise the newer wins.
+const outranks = (notice, other) => {
+  if (other === undefined) return true;
+  const isClear = notice.class !== null;
+  if (isClear !== (other.class !== null)) return isClear;
+  return notice.createdAt > other.createdAt;
+};
+
+/** The notification that speaks for each surface. */
+export function noticesBySurface(notifications) {
+  const notices = new Map();
+  for (const entry of Array.isArray(notifications) ? notifications : []) {
+    const surface = surfaceNamed(entry?.surface_id);
+    const createdAt = instant(entry?.created_at);
+    if (surface === null || createdAt === null || typeof entry.id !== "string") continue;
+    const notice = {
+      id: entry.id,
+      class: noticeClass(entry.subtitle),
+      createdAt,
+      read: entry.is_read === true,
+      body: typeof entry.body === "string" ? entry.body : null,
+    };
+    if (outranks(notice, notices.get(surface))) notices.set(surface, notice);
+  }
+  return notices;
+}
+
+/** Whether the user has read what the pane's notification says. One not understood says nothing. */
+export const isReadNotice = (notice) => notice !== null && notice.class !== null && notice.read;

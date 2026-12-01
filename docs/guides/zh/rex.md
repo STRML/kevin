@@ -20,7 +20,7 @@ Heeler 只查找正在运行的服务端。只有当你在 **Terminals** 或 **A
 
 ### 1. 连接
 
-1. 在 **Hosts** 中轻点 **+**，列表为空时轻点 **Add Manually**。在 macOS 和 Linux 上也可以改为[扫描配对码](pairing.md#配对没有-herdr-的机器)，这样会跳过本步骤，直接进入[选择 Server](#2-选择-server)；在原生 Windows 上，请手动添加 Host。
+1. 在 **Hosts** 中轻点 **+**，列表为空时轻点 **Add Host**。在 macOS 和 Linux 上也可以改为[扫描配对码](pairing.md#配对没有-herdr-的机器)，这样会跳过本步骤，直接进入[选择 Server](#2-选择-server)；在原生 Windows 上，请手动添加 Host。
 2. 输入 **Address**，并以运行 Rex 的账户作为 SSH **User**。端口、Jump Host 和 Overlay Network 在 **More Options** 中。
 3. 选择 **Device Key**、**RSA Key** 或 **Password**。若选择 **Device Key**，请将公钥行复制到 Host 的 `~/.ssh/authorized_keys` 中。
 4. 轻点 **Connect**，核对 Host 的密钥指纹，然后轻点 **Trust and Continue**。

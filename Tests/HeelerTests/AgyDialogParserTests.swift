@@ -473,7 +473,7 @@ struct AgyDialogParserTests {
         let ruleless = text.replacingOccurrences(of: live + rule, with: live)
         let result = AgyDialogParser.parse(ANSIScreenDecoder.decode(ruleless))
         #expect(result.dialog == nil)
-        #expect(result.excerpt?.reason == "Heeler can't find the top of Antigravity CLI's dialog.")
+        #expect(result.excerpt?.reason == "Kevin can't find the top of Antigravity CLI's dialog.")
     }
 
     /// agy 1.5.3's declined title: bold, blue 4.
@@ -655,7 +655,7 @@ struct AgyDialogParserTests {
         let result = AgyDialogParser.parse(ANSIScreenDecoder.decode(text.replacingOccurrences(of: rule, with: "")))
 
         #expect(result.dialog == nil)
-        #expect(result.excerpt?.reason == "Heeler can't find the top of Antigravity CLI's dialog.")
+        #expect(result.excerpt?.reason == "Kevin can't find the top of Antigravity CLI's dialog.")
     }
 
     /// A title and its rule share one palette, and without colors the
@@ -688,7 +688,7 @@ struct AgyDialogParserTests {
         for (title, rule) in [(plain, short), (yellow, wide), (plain, grey), (tokyo, wide)] {
             let result = command(title, rule)
             #expect(result.dialog == nil)
-            #expect(result.excerpt?.reason == "Heeler can't find the top of Antigravity CLI's dialog.")
+            #expect(result.excerpt?.reason == "Kevin can't find the top of Antigravity CLI's dialog.")
         }
     }
 
@@ -748,7 +748,7 @@ struct AgyDialogParserTests {
         }
         #expect(excerpt.numbered.isEmpty)
         #expect(excerpt.rows.count == 8)
-        #expect(excerpt.reason.contains("Heeler doesn't know this Antigravity CLI dialog"))
+        #expect(excerpt.reason.contains("Kevin doesn't know this Antigravity CLI dialog"))
     }
 
     /// A known dialog with an option agy wasn't seen to draw stays generic

@@ -12,7 +12,8 @@ extension TransportError {
             .herdrCoreNotRunning, .herdrCoreForwardingRefused, .herdrCoreUpdateRequired,
             .herdrCoreSocketPathTooLong, .herdrCoreSessionNameRefused, .herdrCoreInventoryStale,
             .herdrCoreTerminalGone, .tmuxNotInstalled, .tmuxUpdateRequired, .tmuxServerNotRunning,
-            .tmuxStartOnMac, .tmuxPaneGone, .tmuxServerGone, .rexTerminalOutputUnavailable,
+            .tmuxStartOnMac, .tmuxPaneGone, .tmuxServerGone, .cmuxNotRunning, .cmuxAccessRefused,
+            .rexTerminalOutputUnavailable,
             .rexTerminalHistoryTooLong, .rexServerGone, .rexNotInstalled, .rexLookupFailed,
             .rexServerNotRunning, .rexForwardingRefused, .rexSocketUnreachable, .rexAccountRefused,
             .rexUnsupportedRevision, .rexRejected, .rexAnswerUnreadable, .rexScreenUnreadable,
@@ -137,7 +138,7 @@ struct HostRoutesPresentation: Equatable {
             routeCount > 1
             ? String(
                 localized:
-                    "Every server on \(hostName) uses the first route that reaches it. Heeler moves to a direct route when one comes into reach.")
+                    "Every server on \(hostName) uses the first route that reaches it. Kevin moves to a direct route when one comes into reach.")
             : nil
         offersReconnect = !servers.isEmpty
         // A Reconnect press reads as dialing at once, and drops the outcome
@@ -198,7 +199,7 @@ struct HostRoutesPresentation: Equatable {
         if reached.count == routeCount, routeCount > 1 {
             return String(
                 localized:
-                    "Heeler tried all \(routeCount) routes and none reached \(hostName). Check that it is awake and on a network this device can reach.")
+                    "Kevin tried all \(routeCount) routes and none reached \(hostName). Check that it is awake and on a network this device can reach.")
         }
         // The tags name each route's failure; the footer adds what to do.
         return failure.presentation.recoverySuggestion ?? failure.presentation.summary.asSentence

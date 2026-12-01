@@ -15,7 +15,7 @@ const HELPER = fileURLToPath(new URL("../helper", import.meta.url));
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
 const EXTENSIONS = join(HELPER, "extensions");
 /** Runs inside Pi and Oh My Pi, not the Helper's process, and reads its own start on macOS (ADR 0033). */
-const SESSION_EXTENSION = join(EXTENSIONS, "heeler-session.js");
+const SESSION_EXTENSION = join(EXTENSIONS, "kevin-session.js");
 /** Runs inside OpenCode, and reads its own start the same way (ADR 0033). */
 const OPENCODE_PLUGIN = join(EXTENSIONS, "opencode", "tui.js");
 const MANIFEST = "manifest.json";
@@ -90,15 +90,19 @@ suite("Host Helper closure", () => {
     }
   });
 
-  test("the service runs nothing but /bin/ps and the stored tmux with -N, so it can never start a core or a tmux server", () => {
+  test("the service runs nothing but /bin/ps, ioreg and the stored tmux with -N, so it can never start a core or a tmux server", () => {
     // The Usage environment's read on macOS, a Usage lock's owner check there,
     // and a tmux Pane's foreground group on macOS (ADR 0046).
     const mayRunPs = new Set(["shared/usage/process-environment.js", "shared/usage/cache.js", "tmux/foreground.js"]);
+    // A cmux pane's process check, and whether the user is at the Mac (ADR 0070).
+    const mayReadTheMac = new Set(["cmux/host.js"]);
     // The stored tmux, always with `-N` and `-S` (ADR 0046).
     const mayRunStoredTmux = new Set(["usage/tmux-environment.js", "tmux/client.js"]);
     for (const path of serviceModules()) {
       const source = readFileSync(join(HELPER, path), "utf8");
-      if (mayRunPs.has(path)) {
+      if (mayReadTheMac.has(path)) {
+        assert.deepEqual([...new Set(programsStarted(source))].sort(), ["\"/bin/ps\"", "\"/usr/sbin/ioreg\""], path);
+      } else if (mayRunPs.has(path)) {
         assert.deepEqual([...new Set(programsStarted(source))], ["\"/bin/ps\""], path);
       } else if (mayRunStoredTmux.has(path)) {
         assert.deepEqual([...new Set(programsStarted(source))], ["target.tmux"], path);
@@ -121,6 +125,7 @@ suite("Host Helper closure", () => {
     assert.deepEqual([...started].sort(), [
       '"/bin/launchctl"',
       '"/bin/ps"',
+      '"/usr/sbin/ioreg"',
       '"security"',
       "executable",
       "powerShell",
@@ -204,7 +209,7 @@ suite("Host Helper manifest", () => {
 
   test("covers the Pi and Oh My Pi extension and what finds its folders", () => {
     const listed = manifest().files.map((file) => file.path);
-    assert.ok(listed.includes("extensions/heeler-session.js"));
+    assert.ok(listed.includes("extensions/kevin-session.js"));
     assert.ok(listed.includes("extensions/extension-folders.js"));
   });
 

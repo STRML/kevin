@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const EXTENSION = fileURLToPath(new URL("../helper/extensions/heeler-session.js", import.meta.url));
+const EXTENSION = fileURLToPath(new URL("../helper/extensions/kevin-session.js", import.meta.url));
 const OSC_7501 = "\x1b]7501;";
 
 const root = mkdtempSync(join(tmpdir(), "heeler-rex-"));
@@ -27,7 +27,7 @@ async function loadExtension({ piVersion, folderName = "extensions" } = {}) {
   const agent = join(root, `agent-${copies++}`);
   const folder = join(agent, folderName);
   mkdirSync(folder, { recursive: true });
-  cpSync(EXTENSION, join(folder, "heeler-session.js"));
+  cpSync(EXTENSION, join(folder, "kevin-session.js"));
   writeFileSync(join(folder, "package.json"), '{"type":"module"}\n');
   if (piVersion) {
     const home = join(folder, "node_modules", "@earendil-works", "pi-coding-agent");
@@ -35,8 +35,8 @@ async function loadExtension({ piVersion, folderName = "extensions" } = {}) {
     writeFileSync(join(home, "package.json"), '{"type":"module","main":"index.js"}\n');
     writeFileSync(join(home, "index.js"), `export const VERSION = ${JSON.stringify(piVersion)};\n`);
   }
-  const module = await import(pathToFileURL(join(folder, "heeler-session.js")).href);
-  return { agent, sessions: join(agent, "heeler-session"), heelerSession: module.default, settled: module.rexWritesSettled };
+  const module = await import(pathToFileURL(join(folder, "kevin-session.js")).href);
+  return { agent, sessions: join(agent, "kevin-session"), heelerSession: module.default, settled: module.rexWritesSettled };
 }
 
 /** The part of a program's extension API the extension may touch. */
@@ -185,12 +185,12 @@ suite("the extension in a Rex terminal", () => {
     const agent = join(root, `agent-${copies++}`);
     const folder = join(agent, "extensions");
     mkdirSync(folder, { recursive: true });
-    cpSync(EXTENSION, join(folder, "heeler-session.js"));
+    cpSync(EXTENSION, join(folder, "kevin-session.js"));
     writeFileSync(join(folder, "package.json"), '{"type":"module"}\n');
     // A program of its own, which loads the extension, starts a session and ends.
     const script = `
       import { readdirSync } from "node:fs";
-      const extension = await import(${JSON.stringify(pathToFileURL(join(folder, "heeler-session.js")).href)});
+      const extension = await import(${JSON.stringify(pathToFileURL(join(folder, "kevin-session.js")).href)});
       const handlers = [];
       await extension.default({ on: (event, handler) => handlers.push([event, handler]) });
       const context = {
@@ -202,14 +202,14 @@ suite("the extension in a Rex terminal", () => {
         if (event === "session_start") await handler({ type: event }, context);
       }
       await extension.rexWritesSettled();
-      console.log(JSON.stringify({ pid: process.pid, kept: readdirSync(${JSON.stringify(join(agent, "heeler-session"))}) }));
+      console.log(JSON.stringify({ pid: process.pid, kept: readdirSync(${JSON.stringify(join(agent, "kevin-session"))}) }));
     `;
     const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
 
     assert.equal(run.status, 0, run.stderr);
     const { pid, kept } = JSON.parse(run.stdout);
     assert.deepEqual(kept, [`${pid}.json`]);
-    assert.deepEqual(readdirSync(join(agent, "heeler-session")), []);
+    assert.deepEqual(readdirSync(join(agent, "kevin-session")), []);
   });
 
   test("a file a process that has ended left is removed, and a running one's stays", async () => {

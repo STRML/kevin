@@ -72,7 +72,7 @@ struct WeakNetworkProxyControl: Sendable {
     let port: UInt16
 
     private static let queue = DispatchQueue(
-        label: "dev.bybee.heeler.weak-network-control",
+        label: "com.samuelreed.kevin.weak-network-control",
         qos: .userInitiated)
     private static let socketTimeoutSeconds = 15
     private static let maxAttempts = 3

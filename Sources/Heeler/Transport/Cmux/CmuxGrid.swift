@@ -1,0 +1,446 @@
+import Foundation
+
+/// A cmux `render_grid` frame (`format` `cmux.render-grid.v1`), the styled
+/// screen `mobile.terminal.replay` returns for one surface. Decoding keeps what
+/// painting needs: cells, styles, modes, cursor, scrollback and the theme.
+struct CmuxGrid: Sendable, Equatable, Decodable {
+    static let format = "cmux.render-grid.v1"
+
+    var surfaceID: String
+    var renderEpoch: String
+    var columns: Int
+    var rows: Int
+    var isFull: Bool
+    var activeScreen: Screen
+    var cursor: Cursor?
+    var modes: [Mode]
+    var rowSpans: [Span]
+    var scrollbackSpans: [Span]
+    var scrollbackRows: Int
+    var theme: Theme?
+    /// Lines the producer has pushed into history in all, and which numbering
+    /// its rows had when it counted them (it changes when retained rows move).
+    var historyRows: UInt64?
+    var rowSpaceRevision: UInt64?
+
+    /// What one frame may ask of the app. The wire is another program's, so a
+    /// frame past these is malformed and is not painted.
+    enum Limits {
+        static let columns = 2000
+        static let rows = 1000
+        static let history = 100_000
+        static let palette = 256
+    }
+
+    /// A terminal's size in cells.
+    struct Size: Sendable, Equatable {
+        var columns: Int
+        var rows: Int
+
+        var isWithinLimits: Bool {
+            (1...Limits.columns).contains(columns) && (1...Limits.rows).contains(rows)
+        }
+    }
+
+    /// Whether the frame is within `Limits`, whoever built it.
+    var isPaintable: Bool {
+        (1...Limits.columns).contains(columns) && (1...Limits.rows).contains(rows)
+            && (0...Limits.history).contains(scrollbackRows) && (theme?.palette.count ?? 0) <= Limits.palette
+    }
+
+    enum Screen: String, Sendable, Equatable, Decodable {
+        case primary
+        case alternate
+    }
+
+    struct Mode: Sendable, Equatable, Decodable, Hashable {
+        var code: Int
+        var ansi: Bool
+        var on: Bool
+
+        init(code: Int, ansi: Bool = false, on: Bool) {
+            self.code = code
+            self.ansi = ansi
+            self.on = on
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: Keys.self)
+            code = try container.decode(Int.self, forKey: .code)
+            ansi = try container.decodeIfPresent(Bool.self, forKey: .ansi) ?? false
+            on = try container.decode(Bool.self, forKey: .on)
+        }
+
+        private enum Keys: String, CodingKey { case code, ansi, on }
+    }
+
+    struct Cursor: Sendable, Equatable, Decodable {
+        enum Shape: String, Sendable, Equatable, Decodable {
+            case block
+            case bar
+            case underline
+            case blockHollow = "block_hollow"
+        }
+
+        var row: Int
+        var column: Int
+        var visible: Bool
+        var shape: Shape
+        var blinking: Bool
+
+        init(row: Int, column: Int, visible: Bool = true, shape: Shape = .block, blinking: Bool = false) {
+            self.row = row
+            self.column = column
+            self.visible = visible
+            self.shape = shape
+            self.blinking = blinking
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: Keys.self)
+            row = try container.decode(Int.self, forKey: .row)
+            column = try container.decode(Int.self, forKey: .column)
+            visible = try container.decodeIfPresent(Bool.self, forKey: .visible) ?? true
+            shape = try container.decodeIfPresent(Shape.self, forKey: .style) ?? .block
+            blinking = try container.decodeIfPresent(Bool.self, forKey: .blinking) ?? false
+        }
+
+        private enum Keys: String, CodingKey { case row, column, visible, style, blinking }
+    }
+
+    /// One run of text on a row, in one style. `cellWidth` is the columns the
+    /// run covers; wide characters and combining marks make it differ from the
+    /// character count.
+    struct Span: Sendable, Equatable {
+        var row: Int
+        var column: Int
+        var text: String
+        var cellWidth: Int?
+        var style: Style
+
+        init(row: Int, column: Int, text: String, cellWidth: Int? = nil, style: Style = .default) {
+            self.row = row
+            self.column = column
+            self.text = text
+            self.cellWidth = cellWidth
+            self.style = style
+        }
+
+        fileprivate init(_ raw: RawSpan, styles: [Int: Style]) {
+            self.init(
+                row: raw.row, column: raw.column, text: raw.text, cellWidth: raw.cellWidth,
+                style: styles[raw.styleID] ?? .default)
+        }
+    }
+
+    /// A style's resolved attributes. Ids are not part of it: the producer
+    /// numbers styles again on every capture, so two frames compare by value.
+    struct Style: Sendable, Hashable {
+        enum Color: Sendable, Hashable {
+            case `default`
+            case palette(Int)
+            case rgb(RGB)
+        }
+
+        static let `default` = Style()
+
+        var foreground: Color = .default
+        var background: Color = .default
+        var flags: Flags = []
+
+        struct Flags: OptionSet, Sendable, Hashable {
+            let rawValue: UInt16
+            static let bold = Flags(rawValue: 1 << 0)
+            static let faint = Flags(rawValue: 1 << 1)
+            static let italic = Flags(rawValue: 1 << 2)
+            static let underline = Flags(rawValue: 1 << 3)
+            static let blink = Flags(rawValue: 1 << 4)
+            static let inverse = Flags(rawValue: 1 << 5)
+            static let invisible = Flags(rawValue: 1 << 6)
+            static let strikethrough = Flags(rawValue: 1 << 7)
+            static let overline = Flags(rawValue: 1 << 8)
+        }
+
+        init(foreground: Color = .default, background: Color = .default, flags: Flags = []) {
+            self.foreground = foreground
+            self.background = background
+            self.flags = flags
+        }
+
+        fileprivate init(raw: RawStyle) {
+            foreground = Self.color(source: raw.foregroundSource, index: raw.foregroundPaletteIndex, hex: raw.foreground)
+            background = Self.color(source: raw.backgroundSource, index: raw.backgroundPaletteIndex, hex: raw.background)
+            let table: [(Bool?, Flags)] = [
+                (raw.bold, .bold), (raw.faint, .faint), (raw.italic, .italic), (raw.underline, .underline),
+                (raw.blink, .blink), (raw.inverse, .inverse), (raw.invisible, .invisible),
+                (raw.strikethrough, .strikethrough), (raw.overline, .overline),
+            ]
+            for (isSet, flag) in table where isSet == true { flags.insert(flag) }
+        }
+
+        /// A frame without `*_source` fields is a legacy producer's: its colors
+        /// are literal RGB, where a current producer marks defaults and palette
+        /// entries so they follow the terminal's theme.
+        private static func color(source: String?, index: Int?, hex: String?) -> Color {
+            switch source {
+            case "default":
+                return .default
+            case "palette":
+                if let index, (0...255).contains(index) { return .palette(index) }
+            default:
+                break
+            }
+            return RGB(hex: hex).map(Color.rgb) ?? .default
+        }
+    }
+
+    struct RGB: Sendable, Hashable {
+        var red: UInt8
+        var green: UInt8
+        var blue: UInt8
+
+        init(_ red: UInt8, _ green: UInt8, _ blue: UInt8) {
+            self.red = red
+            self.green = green
+            self.blue = blue
+        }
+
+        init?(hex: String?) {
+            guard var hex, !hex.isEmpty else { return nil }
+            if hex.hasPrefix("#") { hex.removeFirst() }
+            guard hex.utf8.count == 6, let value = UInt32(hex, radix: 16) else { return nil }
+            self.init(UInt8(value >> 16 & 0xFF), UInt8(value >> 8 & 0xFF), UInt8(value & 0xFF))
+        }
+    }
+
+    /// The Mac terminal's colors: the default foreground and background, the
+    /// cursor and the palette (16 or 256 entries).
+    struct Theme: Sendable, Equatable {
+        var foreground: RGB?
+        var background: RGB?
+        var cursor: RGB?
+        var palette: [RGB]
+    }
+
+    init(
+        surfaceID: String = "", renderEpoch: String = "", columns: Int, rows: Int, isFull: Bool = true,
+        activeScreen: Screen = .primary, cursor: Cursor? = nil, modes: [Mode] = [], rowSpans: [Span] = [],
+        scrollbackSpans: [Span] = [], scrollbackRows: Int = 0, theme: Theme? = nil,
+        historyRows: UInt64? = nil, rowSpaceRevision: UInt64? = nil
+    ) {
+        self.historyRows = historyRows
+        self.rowSpaceRevision = rowSpaceRevision
+        self.surfaceID = surfaceID
+        self.renderEpoch = renderEpoch
+        self.columns = columns
+        self.rows = rows
+        self.isFull = isFull
+        self.activeScreen = activeScreen
+        self.cursor = cursor
+        self.modes = modes
+        self.rowSpans = rowSpans
+        self.scrollbackSpans = scrollbackSpans
+        self.scrollbackRows = scrollbackRows
+        self.theme = theme
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: Keys.self)
+        let format = try container.decode(String.self, forKey: .format)
+        guard format == Self.format else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .format, in: container, debugDescription: "Unknown render grid format \(format)")
+        }
+        let columns = try container.decode(Int.self, forKey: .columns)
+        let rows = try container.decode(Int.self, forKey: .rows)
+        let scrollbackRows = try container.decodeIfPresent(Int.self, forKey: .scrollbackRows) ?? 0
+        guard Size(columns: columns, rows: rows).isWithinLimits, (0...Limits.history).contains(scrollbackRows) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .columns, in: container,
+                debugDescription: "\(columns)x\(rows) with \(scrollbackRows) history rows is out of range")
+        }
+        let styles = Dictionary(
+            (try container.decodeIfPresent([StyleRecord].self, forKey: .styles) ?? []).map { ($0.id, $0.style) },
+            uniquingKeysWith: { first, _ in first })
+        let theme = try container.decodeIfPresent(ThemeRecord.self, forKey: .terminalTheme)
+        let overrides = try ColorOverrides(container: container)
+        self.init(
+            surfaceID: try container.decodeIfPresent(String.self, forKey: .surfaceID) ?? "",
+            renderEpoch: try container.decodeIfPresent(String.self, forKey: .renderEpoch) ?? "",
+            columns: columns,
+            rows: rows,
+            isFull: try container.decodeIfPresent(Bool.self, forKey: .full) ?? true,
+            activeScreen: try container.decodeIfPresent(Screen.self, forKey: .activeScreen) ?? .primary,
+            cursor: try container.decodeIfPresent(Cursor.self, forKey: .cursor),
+            modes: try container.decodeIfPresent([Mode].self, forKey: .modes) ?? [],
+            rowSpans: (try container.decodeIfPresent([RawSpan].self, forKey: .rowSpans) ?? [])
+                .map { Span($0, styles: styles) },
+            scrollbackSpans: (try container.decodeIfPresent([RawSpan].self, forKey: .scrollbackSpans) ?? [])
+                .map { Span($0, styles: styles) },
+            scrollbackRows: scrollbackRows,
+            theme: overrides.merged(into: theme?.theme),
+            historyRows: (try? container.decodeIfPresent(UInt64.self, forKey: .historyRows)) ?? nil,
+            rowSpaceRevision: (try? container.decodeIfPresent(UInt64.self, forKey: .rowSpaceRevision)) ?? nil)
+        guard isPaintable else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .columns, in: container,
+                debugDescription: "\(columns)x\(rows) with \(scrollbackRows) history rows is out of range")
+        }
+    }
+
+    private enum Keys: String, CodingKey {
+        case format, columns, rows, cursor, full, styles, modes
+        case surfaceID = "surface_id"
+        case renderEpoch = "render_epoch"
+        case activeScreen = "active_screen"
+        case rowSpans = "row_spans"
+        case scrollbackSpans = "scrollback_spans"
+        case scrollbackRows = "scrollback_rows"
+        case terminalTheme = "terminal_theme"
+        case terminalForeground = "terminal_foreground"
+        case terminalBackground = "terminal_background"
+        case terminalCursorColor = "terminal_cursor_color"
+        case historyRows = "history_rows"
+        case rowSpaceRevision = "row_space_revision"
+    }
+
+    /// Dynamic color overrides the program set (OSC 10, 11 and 12) win over the
+    /// theme's own defaults.
+    private struct ColorOverrides {
+        var foreground: RGB?
+        var background: RGB?
+        var cursor: RGB?
+
+        init(container: KeyedDecodingContainer<Keys>) throws {
+            foreground = RGB(hex: try container.decodeIfPresent(String.self, forKey: .terminalForeground))
+            background = RGB(hex: try container.decodeIfPresent(String.self, forKey: .terminalBackground))
+            cursor = RGB(hex: try container.decodeIfPresent(String.self, forKey: .terminalCursorColor))
+        }
+
+        func merged(into theme: Theme?) -> Theme? {
+            guard theme != nil || foreground != nil || background != nil || cursor != nil else { return nil }
+            var merged = theme ?? Theme(foreground: nil, background: nil, cursor: nil, palette: [])
+            merged.foreground = foreground ?? merged.foreground
+            merged.background = background ?? merged.background
+            merged.cursor = cursor ?? merged.cursor
+            return merged
+        }
+    }
+
+    private struct ThemeRecord: Decodable {
+        var theme: Theme
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: Keys.self)
+            theme = Theme(
+                foreground: RGB(hex: try container.decodeIfPresent(String.self, forKey: .foreground)),
+                background: RGB(hex: try container.decodeIfPresent(String.self, forKey: .background)),
+                cursor: RGB(hex: try container.decodeIfPresent(String.self, forKey: .cursor)),
+                palette: (try container.decodeIfPresent([String].self, forKey: .palette) ?? []).map {
+                    RGB(hex: $0) ?? RGB(0, 0, 0)
+                })
+        }
+
+        private enum Keys: String, CodingKey { case foreground, background, cursor, palette }
+    }
+
+    private struct StyleRecord: Decodable {
+        var id: Int
+        var style: Style
+
+        init(from decoder: any Decoder) throws {
+            let raw = try RawStyle(from: decoder)
+            id = raw.id
+            style = Style(raw: raw)
+        }
+    }
+
+    fileprivate struct RawSpan: Decodable {
+        var row: Int
+        var column: Int
+        var text: String
+        var styleID: Int
+        var cellWidth: Int?
+
+        private enum Keys: String, CodingKey {
+            case row, column, text
+            case styleID = "style_id"
+            case cellWidth = "cell_width"
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: Keys.self)
+            row = try container.decode(Int.self, forKey: .row)
+            column = try container.decode(Int.self, forKey: .column)
+            text = try container.decode(String.self, forKey: .text)
+            styleID = try container.decodeIfPresent(Int.self, forKey: .styleID) ?? 0
+            cellWidth = try container.decodeIfPresent(Int.self, forKey: .cellWidth)
+        }
+    }
+
+    fileprivate struct RawStyle: Decodable {
+        var id: Int
+        var foreground: String?
+        var background: String?
+        var foregroundSource: String?
+        var backgroundSource: String?
+        var foregroundPaletteIndex: Int?
+        var backgroundPaletteIndex: Int?
+        var bold: Bool?
+        var faint: Bool?
+        var italic: Bool?
+        var underline: Bool?
+        var blink: Bool?
+        var inverse: Bool?
+        var invisible: Bool?
+        var strikethrough: Bool?
+        var overline: Bool?
+
+        private enum Keys: String, CodingKey {
+            case id, foreground, background, bold, faint, italic, underline, blink, inverse, invisible
+            case strikethrough, overline
+            case foregroundSource = "foreground_source"
+            case backgroundSource = "background_source"
+            case foregroundPaletteIndex = "foreground_palette_index"
+            case backgroundPaletteIndex = "background_palette_index"
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: Keys.self)
+            id = try container.decodeIfPresent(Int.self, forKey: .id) ?? 0
+            foreground = try container.decodeIfPresent(String.self, forKey: .foreground)
+            background = try container.decodeIfPresent(String.self, forKey: .background)
+            foregroundSource = try container.decodeIfPresent(String.self, forKey: .foregroundSource)
+            backgroundSource = try container.decodeIfPresent(String.self, forKey: .backgroundSource)
+            foregroundPaletteIndex = try container.decodeIfPresent(Int.self, forKey: .foregroundPaletteIndex)
+            backgroundPaletteIndex = try container.decodeIfPresent(Int.self, forKey: .backgroundPaletteIndex)
+            bold = try container.decodeIfPresent(Bool.self, forKey: .bold)
+            faint = try container.decodeIfPresent(Bool.self, forKey: .faint)
+            italic = try container.decodeIfPresent(Bool.self, forKey: .italic)
+            underline = try container.decodeIfPresent(Bool.self, forKey: .underline)
+            blink = try container.decodeIfPresent(Bool.self, forKey: .blink)
+            inverse = try container.decodeIfPresent(Bool.self, forKey: .inverse)
+            invisible = try container.decodeIfPresent(Bool.self, forKey: .invisible)
+            strikethrough = try container.decodeIfPresent(Bool.self, forKey: .strikethrough)
+            overline = try container.decodeIfPresent(Bool.self, forKey: .overline)
+        }
+    }
+}
+
+/// The `mobile.terminal.replay` result as far as painting needs it. A pane
+/// just created replies without a grid, and a grid that fails to decode is
+/// the same as none: the caller keeps what it painted.
+struct CmuxReplayResult: Sendable, Equatable, Decodable {
+    var renderGrid: CmuxGrid?
+
+    init(renderGrid: CmuxGrid?) {
+        self.renderGrid = renderGrid
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: Keys.self)
+        renderGrid = try? container.decodeIfPresent(CmuxGrid.self, forKey: .renderGrid)
+    }
+
+    private enum Keys: String, CodingKey { case renderGrid = "render_grid" }
+}

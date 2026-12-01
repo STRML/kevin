@@ -139,6 +139,118 @@ struct HerdrCoreMacOSSessionBinderTests {
 
     // MARK: Claude Code
 
+    private static let surfaceID = "573feab9-38ab-4462-9754-c24200e48314"
+
+    @Test(arguments: ["claude-direct", "codex-after-reply", "omp-breadcrumb", "after-first-prompt"])
+    func cmuxBindsTheForegroundAgentsOwnTranscript(scene: String) async throws {
+        let program: ChatProgram
+        let expected: ChatSessionEvidence
+        let record: HerdrCoreTerminalRecord
+        var binder: HerdrCoreSessionBinder
+        var rows: [HostEvidenceFixture.Row]
+        switch scene {
+        case "after-first-prompt":
+            program = .agy
+            expected = .bound(sessionID: "00000000-0000-4000-8000-000000000103",
+                              transcriptRoot: "/Users/developer/.gemini/antigravity-cli", directory: nil)
+            (binder, record, _) = try await Self.agyBinder(scene)
+            rows = try #require(HostEvidenceFixture.named("agy/presence-lock-1.5.3").scene(scene).processes)
+        default:
+            let rig = try await Rig(scene)
+            if scene == "omp-breadcrumb" {
+                program = .omp
+                expected = .bound(sessionID: Self.ompBreadcrumbFile,
+                                  transcriptRoot: "\(Self.lab)/omp/home/.omp/agent/sessions", directory: nil)
+            } else {
+                let sample = try #require(Self.exact.first { $0.scene == scene })
+                program = sample.program
+                expected = sample.evidence
+            }
+            binder = rig.binder(program)
+            record = try rig.record()
+            rows = try #require(rig.scene.processes)
+        }
+        for index in rows.indices {
+            rows[index].environment["HC_SCOPE"] = nil
+            rows[index].environment["HC_TERMINAL_ID"] = nil
+            rows[index].environment["CMUX_SURFACE_ID"] = Self.surfaceID.uppercased()
+        }
+        let table = MacOSProcessTable(rows)
+        binder.processes = { try await table.read($0) }
+        binder.processScope = .cmux(surfaceID: Self.surfaceID, tty: "ttys023")
+        let foreground = try #require(record.foreground?.pid)
+        let surface = HerdrCoreTerminalRecord(cmuxSurfaceID: Self.surfaceID, foregroundPID: foreground,
+                                              kind: program.rawValue, cwd: record.cwd)
+        #expect(try await binder.check(surface) == expected)
+    }
+
+    @Test func cmuxRefusesInheritedSurfaceIDsAndLeavesCoreOwnershipIntact() async throws {
+        let rig = try await Rig("claude-direct")
+        var foreground = try #require(rig.scene.processes?.first)
+        foreground.environment["CMUX_SURFACE_ID"] = Self.surfaceID
+        await rig.table.add(foreground.process)
+        var binder = rig.binder(.claude)
+        let core = try rig.record()
+        let expected = try #require(Self.exact.first { $0.scene == "claude-direct" }).evidence
+        #expect(try await binder.check(core) == expected)
+        let record = HerdrCoreTerminalRecord(cmuxSurfaceID: Self.surfaceID, foregroundPID: foreground.pid,
+                                             kind: "claude", cwd: core.cwd)
+        binder.processScope = .cmux(surfaceID: Self.surfaceID, tty: "ttys023")
+        #expect(try await binder.check(record) == Self.cannotTell(.claude))
+        let connection = UUID()
+        #expect(try await binder.cmuxChatHolder(of: record, connectionID: connection) == nil)
+
+        foreground.environment["HC_SCOPE"] = nil
+        foreground.environment["HC_TERMINAL_ID"] = "inner"
+        await rig.table.add(foreground.process)
+        #expect(try await binder.cmuxChatHolder(of: record, connectionID: connection) == nil)
+        #expect(try await binder.check(record) == Self.cannotTell(.claude))
+        foreground.environment["HC_TERMINAL_ID"] = nil
+        await rig.table.add(foreground.process)
+        var worker = foreground
+        worker.pid += 1
+        worker.parent = foreground.pid
+        await rig.table.add(worker.process)
+        let entry = "\(Self.lab)/claude/config/sessions"
+        let registry = try #require(rig.scene.files?["\(entry)/\(foreground.pid).json"])
+        await rig.files.write(registry
+            .replacingOccurrences(of: "\"pid\":\(foreground.pid)", with: "\"pid\":\(worker.pid)")
+            .replacingOccurrences(of: "0d8ecfef-5bc7-4f7d-af22-2c185d16d85c", with: Self.surfaceID),
+            at: "\(entry)/\(worker.pid).json")
+        #expect(try await binder.check(record) == expected)
+        #expect(try await binder.cmuxChatHolder(of: record, connectionID: connection) ==
+            CmuxChatHolder(surfaceID: Self.surfaceID, connectionID: connection, pid: foreground.pid,
+                           program: .claude, start: foreground.start))
+        var runtime = foreground
+        runtime.name = "node"
+        await rig.table.add(runtime.process)
+        #expect(try await binder.check(record) == Self.cannotTell(.claude))
+        foreground.environment["CMUX_SURFACE_ID"] = UUID().uuidString
+        await rig.table.add(foreground.process)
+        #expect(try await binder.check(record) == Self.cannotTell(.claude))
+        await rig.table.withholdEnvironment(of: foreground.pid)
+        #expect(try await binder.check(record) == Self.cannotTell(.claude))
+        var unsampled = record
+        unsampled.foreground = nil
+        #expect(try await binder.check(unsampled) == Self.cannotTell(.claude))
+    }
+
+    @Test(arguments: [["/opt/bin/agy"], ["agy", "--conversation", "other"], ["agy", "unrecognized"], []])
+    func freshCmuxAgyRequiresTheKernelsBareArgumentCount(argv: [String]) async throws {
+        var (binder, original, _) = try await Self.agyBinder("at-prompt")
+        var row = try #require(HostEvidenceFixture.named("agy/presence-lock-1.5.3").scene("at-prompt").processes?.first)
+        row.environment = ["CMUX_SURFACE_ID": Self.surfaceID, "HOME": Self.home]
+        row.argv = argv
+        let table = ScriptedProcessTable()
+        await table.add(row.process)
+        binder.processes = { try await table.read($0) }
+        binder.processScope = .cmux(surfaceID: Self.surfaceID, tty: "ttys023")
+        let record = HerdrCoreTerminalRecord(cmuxSurfaceID: Self.surfaceID, foregroundPID: row.pid,
+                                             kind: "agy", cwd: original.cwd)
+        let expected: ChatSessionEvidence = argv.count == 1 ? .unavailable(.noConversationYet(.agy)) : Self.cannotTell(.agy)
+        #expect(try await binder.check(record) == expected)
+    }
+
     @Test func aRegistryEntryFromAnotherStartBindsNothing() async throws {
         let rig = try await Rig("claude-direct")
         let entry = "\(Self.lab)/claude/config/sessions/997.json"
@@ -279,7 +391,7 @@ struct HerdrCoreMacOSSessionBinderTests {
         let rig = try await Rig("opencode")
         let noHint = (pid: 1924, name: "opencode", argv: ["/Users/admin/lab/bin/opencode"])
         func label(pid: Int, start: String) -> [String: String] {
-            ["heeler.session": #"{"session":"\#(Self.openCodeID)","pid":\#(pid),"start":"\#(start)"}"#]
+            ["kevin.session": #"{"session":"\#(Self.openCodeID)","pid":\#(pid),"start":"\#(start)"}"#]
         }
 
         #expect(
@@ -291,7 +403,7 @@ struct HerdrCoreMacOSSessionBinderTests {
                 try await rig.binder(.opencode).check(try rig.record(labels: stale, foreground: noHint))
                     == Self.cannotTell(.opencode))
         }
-        #expect(await rig.log.cleared == ["heeler.session", "heeler.session"])
+        #expect(await rig.log.cleared == ["kevin.session", "kevin.session"])
     }
 
     @Test(arguments: [
@@ -302,16 +414,16 @@ struct HerdrCoreMacOSSessionBinderTests {
         _ scene: String, _ program: ChatProgram, _ pid: Int, _ start: String
     ) async throws {
         let rig = try await Rig(scene)
-        let recorded = try #require(try rig.record().labels["heeler.session"])
+        let recorded = try #require(try rig.record().labels["kevin.session"])
         let later = recorded.replacingOccurrences(of: start, with: "Sun Nov  1 23:00:00 2026")
         let elsewhere = recorded.replacingOccurrences(of: "\"pid\":\(pid)", with: "\"pid\":\(pid + 1)")
 
         for label in [later, elsewhere] {
             #expect(
-                try await rig.binder(program).check(try rig.record(labels: ["heeler.session": label]))
+                try await rig.binder(program).check(try rig.record(labels: ["kevin.session": label]))
                     == Self.cannotTell(program))
         }
-        #expect(await rig.log.cleared == ["heeler.session", "heeler.session"])
+        #expect(await rig.log.cleared == ["kevin.session", "kevin.session"])
     }
 
     /// The id Heeler started it with, while the launch's arguments still carry it,
@@ -322,7 +434,7 @@ struct HerdrCoreMacOSSessionBinderTests {
 
         #expect(
             try await rig.binder(.pi).check(
-                try rig.record(labels: [HerdrCoreLaunch.sessionHintLabel: id, "heeler.session": ""]))
+                try rig.record(labels: [HerdrCoreLaunch.sessionHintLabel: id, "kevin.session": ""]))
                 == .picked(sessionID: id, transcriptRoot: "\(Self.lab)/pi085/agent/sessions"))
     }
 
@@ -362,10 +474,10 @@ struct HerdrCoreMacOSSessionBinderTests {
         let label = Self.pick(session: Self.conversation(program), pid: 1066, start: "Sun Nov  1 22:40:03 2026")
 
         let evidence = try await rig.binder(program).check(
-            try rig.record(labels: ["heeler.chat": label], foreground: Self.zshAtPrompt))
+            try rig.record(labels: ["kevin.chat": label], foreground: Self.zshAtPrompt))
 
         #expect(evidence == Self.cannotTell(program))
-        #expect(await rig.log.cleared == ["heeler.chat"])
+        #expect(await rig.log.cleared == ["kevin.chat"])
     }
 
     /// Apple's own shell on a SIP-on Mac, whose environment macOS withholds: the walk
@@ -378,10 +490,10 @@ struct HerdrCoreMacOSSessionBinderTests {
         let label = Self.pick(session: Self.conversation(program), pid: 1066, start: "Sun Nov  1 22:40:03 2026")
 
         let evidence = try await rig.binder(program).check(
-            try rig.record(labels: ["heeler.chat": label], foreground: Self.zshAtPrompt))
+            try rig.record(labels: ["kevin.chat": label], foreground: Self.zshAtPrompt))
 
         #expect(evidence == Self.cannotTell(program))
-        #expect(await rig.log.cleared == ["heeler.chat"])
+        #expect(await rig.log.cleared == ["kevin.chat"])
     }
 
     @Test(arguments: HostCapabilities.macOSExactCoreChatPrograms)
@@ -391,7 +503,7 @@ struct HerdrCoreMacOSSessionBinderTests {
         let label = Self.pick(session: Self.conversation(program), pid: 1066, start: "Sun Nov  1 22:40:03 2026")
 
         let evidence = try await rig.binder(program).check(
-            try rig.record(labels: ["heeler.chat": label], foreground: Self.zshAtPrompt))
+            try rig.record(labels: ["kevin.chat": label], foreground: Self.zshAtPrompt))
 
         #expect(evidence == .pickUnconfirmed(.cannotTellSession(program)))
         #expect(await rig.log.cleared.isEmpty)
@@ -403,7 +515,7 @@ struct HerdrCoreMacOSSessionBinderTests {
         let session = "0a4a7c8e-7a53-4f0e-8a7e-0d7a4b1f9c11"
         let label = Self.pick(session: session, pid: 1066, start: "Sun Nov  1 22:40:03 2026")
 
-        let evidence = try await rig.binder(.claude).check(try rig.record(labels: ["heeler.chat": label]))
+        let evidence = try await rig.binder(.claude).check(try rig.record(labels: ["kevin.chat": label]))
 
         #expect(evidence == .picked(sessionID: session, transcriptRoot: "\(Self.lab)/claude/config"))
     }
@@ -414,10 +526,10 @@ struct HerdrCoreMacOSSessionBinderTests {
         let label = Self.pick(
             session: "0a4a7c8e-7a53-4f0e-8a7e-0d7a4b1f9c11", pid: 1066, start: "Sun Nov  1 22:40:04 2026")
 
-        let evidence = try await rig.binder(.claude).check(try rig.record(labels: ["heeler.chat": label]))
+        let evidence = try await rig.binder(.claude).check(try rig.record(labels: ["kevin.chat": label]))
 
         #expect(evidence == Self.cannotTell(.claude))
-        #expect(await rig.log.cleared == ["heeler.chat"])
+        #expect(await rig.log.cleared == ["kevin.chat"])
     }
 
     private static func conversation(_ program: ChatProgram) -> String {
@@ -630,7 +742,7 @@ struct HerdrCoreMacOSSessionBinderTests {
             session: "ccfe7187-4ea6-468d-9555-83c3827f9cd0", file: Self.piFile, pid: 2009, start: "Sun Nov  1 22:42:44 2026")
 
         let evidence = try await rig.binder(.pi, exact: []).check(
-            try rig.record(labels: ["heeler.chat": label]))
+            try rig.record(labels: ["kevin.chat": label]))
 
         #expect(evidence == .picked(sessionID: Self.piFile, transcriptRoot: "\(Self.lab)/pi085/agent/sessions"))
         #expect(await rig.log.cleared.isEmpty)

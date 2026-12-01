@@ -21,6 +21,16 @@ struct HostMachineDetailView: View {
     @State private var scanner: HostServerScanner
     /// What this visit's last look found.
     @State private var scan: HostServerScan?
+    private struct RoomsConnection: Hashable {
+        let hostID: Host.ID
+        let generation: UInt64
+    }
+    @State private var rooms: (RoomsConnection, SwarmRoomsClient)?
+    private var roomsConnection: RoomsConnection? {
+        guard let record = machine?.servers.first(where: { console.statuses[$0.id] == .connected }),
+              let generation = console.generations[record.id] else { return nil }
+        return RoomsConnection(hostID: record.id, generation: generation)
+    }
     /// Counts the looks that reached the Host, each of which may bring its
     /// connection back (ADR 0058).
     @State private var looksThatReached = 0
@@ -33,7 +43,6 @@ struct HostMachineDetailView: View {
     @State private var switchFailure: String?
     @State private var isEditing = false
     @State private var isAddingByName = false
-    @State private var isShowingSetupGuide = false
     @State private var isConfirmingHostKeyReplacement = false
     /// Updates, opened on the item whose failed row asked why.
     @State private var updatesRequest: HostUpdatesRequest?
@@ -73,6 +82,12 @@ struct HostMachineDetailView: View {
             } else {
                 ContentUnavailableView("Host removed", systemImage: "server.rack")
             }
+        }
+        .task(id: roomsConnection) {
+            rooms = nil
+            guard let connection = roomsConnection, let client = await console.roomsClient?(connection.hostID),
+                  !Task.isCancelled else { return }
+            rooms = (connection, client)
         }
         .onChange(of: catalog.hosts) { follow() }
         // A Host reached another way is another Host to look at.
@@ -116,6 +131,9 @@ struct HostMachineDetailView: View {
         List {
             serversSection(machine)
             routesSection(machine)
+            if let (key, client) = rooms, key == roomsConnection {
+                SwarmRoomsEntry(client: client).id(key)
+            }
             if let replacement = scanner.pendingHostKeyReplacement {
                 HostKeyReplacementSection(replacement: replacement) {
                     isConfirmingHostKeyReplacement = true
@@ -145,7 +163,7 @@ struct HostMachineDetailView: View {
         .modifier(
             HostMachineDetailSheets(
                 catalog: catalog, machine: machine, scan: scan, isEditing: $isEditing,
-                isAddingByName: $isAddingByName, isShowingSetupGuide: $isShowingSetupGuide,
+                isAddingByName: $isAddingByName,
                 turnOn: { turnOn($0) }))
         .modifier(HostUpdatesSheet(store: updates, request: $updatesRequest))
         .alert("Trust this Host?", isPresented: fingerprintAlertPresented, presenting: scanner.pendingFingerprint) { _ in
@@ -212,7 +230,7 @@ struct HostMachineDetailView: View {
         rows += found.filter { !listed.contains($0.key) }.map {
             ServerRow(id: .server($0.key), key: $0.key, record: nil, found: $0)
         }
-        let kinds: [ServerKind] = [.herdrTUI, .herdrCore, .tmux, .rex]
+        let kinds: [ServerKind] = [.cmux, .herdrTUI, .herdrCore, .tmux, .rex]
         return rows.sorted { lhs, rhs in
             let left = (
                 kinds.firstIndex(of: lhs.key.kind) ?? kinds.count, lhs.key.distinguishingName ?? "",
@@ -253,7 +271,7 @@ struct HostMachineDetailView: View {
             serversHeader
         } footer: {
             Text(
-                "Heeler shows the Agents, Terminals and notifications of every server that is on. Switching one off changes nothing on \(machine.name). Servers it finds later arrive switched off.")
+                "Kevin shows the Agents, Terminals and notifications of every server that is on. Switching one off changes nothing on \(machine.name). Servers it finds later arrive switched off.")
         }
     }
 
@@ -362,40 +380,17 @@ struct HostMachineDetailView: View {
             })
     }
 
-    @ViewBuilder
     private func missingRow(_ missing: HostServerScan.Missing) -> some View {
-        if missing.kind == .rex {
-            // The Setup Guide sets up herdr. A Rex named missing runs already,
-            // under an account this one cannot use (ADR 0049).
-            missingLabel(title: missing.kind.displayName, note: missing.note)
-                .accessibilityElement(children: .combine)
-        } else {
-            Button {
-                isShowingSetupGuide = true
-            } label: {
-                LabeledContent {
-                    Text("Setup Guide")
-                        .foregroundStyle(.tint)
-                } label: {
-                    missingLabel(
-                        title: String(localized: "\(missing.kind.displayName) not found"), note: missing.note)
-                }
-            }
-        }
-    }
-
-    private func missingLabel(title: String, note: String?) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            // A color, not the hierarchical style: inside a button that
-            // one is a shade of the tint.
-            Text(title)
+            Text(missing.kind.displayName)
                 .foregroundStyle(Color.secondary)
-            if let note {
+            if let note = missing.note {
                 Text(note)
                     .font(.footnote)
                     .foregroundStyle(Color.secondary)
             }
         }
+        .accessibilityElement(children: .combine)
     }
 
     private func lookFailureRow(_ failure: HostServerScanner.Failure) -> some View {
@@ -489,7 +484,6 @@ private struct HostMachineDetailSheets: ViewModifier {
     let scan: HostServerScan?
     @Binding var isEditing: Bool
     @Binding var isAddingByName: Bool
-    @Binding var isShowingSetupGuide: Bool
     let turnOn: (HostServerKey) -> Void
 
     func body(content: Content) -> some View {
@@ -498,28 +492,32 @@ private struct HostMachineDetailSheets: ViewModifier {
                 HostFormView(store: catalog, editing: machine.formRecord)
             }
             .sheet(isPresented: $isAddingByName) {
-                HostServerNameSheet(machine: machine, isNativeWindows: scan?.isNativeWindows == true, onTurnOn: turnOn)
-            }
-            .sheet(isPresented: $isShowingSetupGuide) {
-                NavigationStack {
-                    HostSetupGuideView(onClose: { isShowingSetupGuide = false })
-                }
+                HostServerNameSheet(machine: machine, scan: scan, onTurnOn: turnOn)
             }
     }
 }
 
 /// Turns on a Server a look cannot find: a session or socket by a name the
-/// user knows, running or not. Rex is not among the kinds: a Host's one Rex
-/// Server has no name to type, and a look lists it wherever Rex is installed
-/// (ADR 0049).
+/// user knows, running or not.
 private struct HostServerNameSheet: View {
     let machine: HostMachine
     let isNativeWindows: Bool
+    let kinds: [ServerKind]
     let onTurnOn: (HostServerKey) -> Void
 
-    @State private var kind: ServerKind = .herdrTUI
+    @State private var kind: ServerKind
     @State private var name = ""
     @Environment(\.dismiss) private var dismiss
+
+    init(machine: HostMachine, scan: HostServerScan?, onTurnOn: @escaping (HostServerKey) -> Void) {
+        let named = HostServerNameKinds(
+            scan, isCmuxOn: machine.record(of: HostServerKey(kind: .cmux, name: "")) != nil)
+        self.machine = machine
+        isNativeWindows = scan?.isNativeWindows == true
+        kinds = named.offered
+        self.onTurnOn = onTurnOn
+        _kind = State(initialValue: named.initial)
+    }
 
     private var server: HostServerKey { HostServerKey(kind: kind, name: name) }
 
@@ -536,21 +534,25 @@ private struct HostServerNameSheet: View {
             Form {
                 Section {
                     Picker("Kind", selection: $kind) {
-                        Text(ServerKind.herdrTUI.displayName).tag(ServerKind.herdrTUI)
-                        Text(ServerKind.herdrCore.displayName).tag(ServerKind.herdrCore)
-                        Text(ServerKind.tmux.displayName).tag(ServerKind.tmux)
+                        ForEach(kinds, id: \.self) { @Sendable option in
+                            Text(option.displayName).tag(option)
+                        }
                     }
-                    TextField(kind == .tmux ? "Socket (blank for default)" : "Session (blank for default)", text: $name)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .accessibilityIdentifier("hosts.host.addByName.name")
+                    if kind != .cmux {
+                        TextField(kind == .tmux ? "Socket (blank for default)" : "Session (blank for default)", text: $name)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .accessibilityIdentifier("hosts.host.addByName.name")
+                    }
                 } footer: {
                     if let refusal {
                         Text(refusal)
                             .foregroundStyle(.errorInk)
+                    } else if kind == .cmux {
+                        Text("Uses this account’s cmux socket on the Mac.")
                     } else {
                         Text(
-                            "For a session or socket that Scan Again does not list. Heeler connects to it by this name once it runs on \(machine.name).")
+                            "For a session or socket that Scan Again does not list. Kevin connects to it by this name once it runs on \(machine.name).")
                     }
                 }
             }

@@ -2,7 +2,7 @@
 // server reports (ADRs 0033 and 0046, docs/agents/live-activity-contract.md).
 // The app starts an activity and writes its push token into the Helper's
 // registrations, and once the app has suspended this keeps it current through
-// the Push Relay.
+// APNs (ADR 0069).
 //
 // Unlike the hook, each device's token has its own content, since Done is per device:
 // an Agent counts as Done for a device while it has ended a turn that device's seen
@@ -18,7 +18,7 @@ import { AGENT_EVENTS, decisionSignature, foldEvent, foldRecord } from "../core/
 import { TurnState } from "../core/turn-state.js";
 import { strippedSidebarTitle } from "../shared/activity-rows.js";
 import { buildActivityState, eligibleStatusMap, hasNewlyBlocked, sameStatusMap, shortHostName } from "../shared/activity-state.js";
-import { deliverLiveActivity } from "../shared/delivery/activity-seal.js";
+import { apnsSender } from "../shared/delivery/apns.js";
 import { liveActivityPreferences, pruneLiveActivityTokens, readLiveActivityDevices, registeredSessions } from "../shared/delivery/registrations.js";
 import { readNotificationConfig } from "../shared/notification-config.js";
 import { notificationKeyId } from "../shared/notification-envelope.js";
@@ -150,6 +150,7 @@ function hasSteppedBlocked(current, previous) {
 
 function createActivityUpdater({
   directory,
+  log,
   say,
   hostName,
   memoryPath,
@@ -161,6 +162,8 @@ function createActivityUpdater({
   buildSnapshotView,
 }) {
   const sessions = new Map();
+  const apns = apnsSender({ directory, log });
+  apns.ready();
 
   function sessionNamed(key) {
     let memory = sessions.get(key);
@@ -224,7 +227,7 @@ function createActivityUpdater({
   }
 
   /** Sends one device what it should now see. Returns its memory, or null if the token is gone. */
-  async function updateDevice(config, memory, device) {
+  async function updateDevice(memory, device) {
     const { view, statuses, preferences, last, previous, steppedBlocked, empty, unchanged } = evaluateDevice(memory, device);
     if (unchanged) return last;
 
@@ -238,7 +241,7 @@ function createActivityUpdater({
       tabs: view.tabs,
       panes: view.panes,
     });
-    const outcome = await deliverLiveActivity(config, device, plaintextObject, {
+    const outcome = await apns.sendActivity(device, plaintextObject, {
       event: empty ? "end" : "update",
       priority: hasNewlyBlocked(statuses, previous) || steppedBlocked ? 10 : 5,
       timestamp: Math.floor(Date.now() / 1000),
@@ -254,16 +257,16 @@ function createActivityUpdater({
     if (memory.inventory === null) return;
     const devices = readLiveActivityDevices(directory, registrationSession(key));
     if (devices.length === 0 && Object.keys(memory.tokens).length === 0) return;
-    const config = readNotificationConfig(directory);
+    if (devices.length > 0 && !apns.ready()) return;
     const tokens = {};
     const gone = new Set();
     for (const device of devices) {
       try {
-        const sent = await updateDevice(config, memory, device);
+        const sent = await updateDevice(memory, device);
         if (sent === null) gone.add(device.token);
         else tokens[device.token] = sent;
       } catch (error) {
-        say(key, `could not update a Live Activity: ${error.message}`);
+        if (error.code !== "backing_off") say(key, `could not update a Live Activity: ${error.message}`);
         // Left as it was, so the next look tries again.
         if (memory.tokens[device.token] !== undefined) tokens[device.token] = memory.tokens[device.token];
       }
@@ -278,7 +281,7 @@ function createActivityUpdater({
     clearTimeout(memory.timer);
     memory.timer = setTimeout(() => {
       memory.timer = null;
-      // One at a time: the relay can take a while, and a look taken during another's
+      // One at a time: a send can take a while, and a look taken during another's
       // send must see what that send settled.
       memory.updating = memory.updating
         .then(() => update(key, memory))
@@ -325,7 +328,7 @@ function createActivityUpdater({
     }
     if (changed) {
       updateLater(key, memory);
-    } else if (memory.timer === null && needsDeviceSync(key, memory)) {
+    } else if (memory.timer === null && needsDeviceSync(key, memory) && apns.ready()) {
       updateLater(key, memory);
     }
   }
@@ -370,6 +373,7 @@ export function liveActivityListener({ directory, log = () => {}, hostName = sho
   const say = (session, line) => log(`core session ${JSON.stringify(session)}: ${line}`);
   const updater = createActivityUpdater({
     directory,
+    log,
     say,
     hostName,
     memoryPath: (session) => join(directory, "state", "activity", `${session}.json`),
@@ -431,6 +435,7 @@ export function tmuxLiveActivityListener({ directory, log = () => {}, hostName =
   const say = (socket, line) => log(`tmux socket ${JSON.stringify(socket)}: ${line}`);
   const updater = createActivityUpdater({
     directory,
+    log,
     say,
     hostName,
     memoryPath: (socket) => join(directory, "tmux", socket, "activity.json"),
@@ -526,6 +531,7 @@ export function rexLiveActivityListener({ directory, log = () => {}, hostName = 
   const say = (_key, line) => log(`rex: ${line}`);
   const updater = createActivityUpdater({
     directory,
+    log,
     say,
     hostName,
     memoryPath: () => join(directory, "rex", "activity.json"),

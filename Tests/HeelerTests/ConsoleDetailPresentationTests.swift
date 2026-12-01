@@ -464,7 +464,7 @@ struct ConsoleDetailPresentationTests {
         #expect(presentation.renderingMode == .staticUnavailable)
         #expect(
             presentation.message
-                == "\(host.displayName): The connection is paused until Heeler becomes active.")
+                == "\(host.displayName): The connection is paused until Kevin becomes active.")
         #expect(!presentation.message.contains("has exited, or the pane was closed"))
         #expect(!presentation.message.contains("Connecting"))
     }

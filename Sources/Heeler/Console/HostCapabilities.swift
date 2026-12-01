@@ -162,6 +162,13 @@ extension HostCapabilities {
         // Rex lists and opens terminals on every supported kernel. POSIX project
         // reads and launches depend on the SSH account; Chat uses each kernel's
         // confirmed harnesses and its own foreground checks (ADRs 0049–0056).
+        if serverKind == .cmux {
+            self.init(startsAgents: true, startsTerminals: true, renameAgent: false, renamesWorkspaces: false,
+                      worktrees: false, uploads: true, composerSend: true, chat: true, tabNames: false,
+                      closeTab: true, syncLayoutFromPlugin: false, takeOver: false, retainsHiddenTerminals: false,
+                      chatPrograms: [.claude, .codex, .omp, .agy], copiesPaneID: true)
+            return
+        }
         guard serverKind != .rex else {
             let rexChatPrograms: Set<ChatProgram>? =
                 switch coreKernel {
@@ -194,7 +201,7 @@ extension HostCapabilities {
                 if hasKnownKernel && rexAPIRevision != nil {
                     rexAgentLaunchUnavailable = String(localized: "This Rex server has not confirmed support for launching commands. You can start the Agent in Terminal.")
                 } else {
-                    rexAgentLaunchUnavailable = String(localized: "Connect to the Rex server so Heeler can check whether it can start Agents.")
+                    rexAgentLaunchUnavailable = String(localized: "Connect to the Rex server so Kevin can check whether it can start Agents.")
                 }
             }
             offersDroidChatHook = rexChatPrograms?.contains(.droid) == true && coreKernel != HerdrCoreLocator.windowsKernel

@@ -7,15 +7,12 @@ import SwiftUI
 /// `destinationTypeName` so a decoy `LabeledContent` (or any other view) cannot
 /// keep the route green while unlinking `AcknowledgementsView` (#161 / #135).
 enum SettingsAboutDestination: String, Equatable, CaseIterable, Sendable {
-    case setupGuide = "settings.about.setupGuide"
     case acknowledgements = "settings.about.acknowledgements"
 
     /// Metatype of the view this route constructs. The only allowed
     /// destination for `.acknowledgements` is `AcknowledgementsView`.
     var destinationTypeName: String {
         switch self {
-        case .setupGuide:
-            String(reflecting: HostSetupGuideView.self)
         case .acknowledgements:
             String(reflecting: AcknowledgementsView.self)
         }
@@ -24,9 +21,6 @@ enum SettingsAboutDestination: String, Equatable, CaseIterable, Sendable {
     @ViewBuilder
     var destinationView: some View {
         switch self {
-        case .setupGuide:
-            // Reference only: Hosts owns Pairing and the add form.
-            HostSetupGuideView()
         case .acknowledgements:
             AcknowledgementsView()
         }
@@ -70,7 +64,6 @@ struct SettingsView: View {
     let appearance: AppAppearanceSettings
     let pushRegistration: PushRegistrationStore
     let notificationPreferences: NotificationPreferencesStore
-    let relaySettings: NotificationRelaySettings
     let liveActivities: HostLiveActivityCoordinator
     let console: ConsoleStore
     /// The Hosts Agents & Accounts reads (`HostStore.integratedHosts`).
@@ -96,8 +89,8 @@ struct SettingsView: View {
     static let agentListDestination = SettingsAgentListDestination.fields
     static let overlayNetworksDestination = SettingsOverlayNetworksDestination.networks
 
-    static let repositoryURL = URL(string: "https://github.com/ZingerLittleBee/Heeler")
-    static let documentationURL = URL(string: "https://docs.heeler.bybee.dev")
+    static let repositoryURL = AppIdentity.repositoryURL.flatMap { URL(string: $0) }
+    static let documentationURL = AppIdentity.documentationURL.flatMap { URL(string: $0) }
 
     /// Semantic identity of the About → Acknowledgements route.
     ///
@@ -113,7 +106,7 @@ struct SettingsView: View {
         String(localized: "Shows the pull requests and issues that the gh command on your Hosts reads. Turn off to hide the GitHub tab and remove the lists saved on this device.")
 
     static var aboutRows: [AboutRow] {
-        var rows: [AboutRow] = [.version, .setupGuide]
+        var rows: [AboutRow] = [.version]
         if documentationURL != nil {
             rows.append(.documentation)
         }
@@ -131,7 +124,6 @@ struct SettingsView: View {
     /// not `.acknowledgements`.
     enum AboutRow: Equatable, Identifiable {
         case version
-        case setupGuide
         case documentation
         case starOnGitHub
         case acknowledgements
@@ -140,7 +132,6 @@ struct SettingsView: View {
         var id: String {
             switch self {
             case .version: "settings.about.version"
-            case .setupGuide: SettingsAboutDestination.setupGuide.rawValue
             case .acknowledgements: SettingsView.acknowledgementsRouteID
             case .documentation: "settings.about.documentation"
             case .starOnGitHub: "settings.about.starOnGitHub"
@@ -154,8 +145,6 @@ struct SettingsView: View {
     /// `NavigationLink` is built only through this mapping.
     static func aboutDestination(for row: AboutRow) -> SettingsAboutDestination? {
         switch row {
-        case .setupGuide:
-            .setupGuide
         case .acknowledgements:
             .acknowledgements
         case .version, .documentation, .starOnGitHub, .privacyPolicy:
@@ -192,7 +181,6 @@ struct SettingsView: View {
                     NotificationSettingsView(
                         pushRegistration: pushRegistration,
                         notificationPreferences: notificationPreferences,
-                        relaySettings: relaySettings,
                         liveActivities: liveActivities,
                         pluginStatuses: console.pluginStatuses,
                         refreshPluginStatuses: { [console] in
@@ -280,7 +268,7 @@ struct SettingsView: View {
                 Text("About")
             } footer: {
                 if Self.repositoryURL != nil {
-                    Text("Heeler is free and open source. If it helps you, a star on GitHub means a lot.")
+                    Text("Kevin is free and open source. If it helps you, a star on GitHub means a lot.")
                 }
             }
         }
@@ -303,15 +291,6 @@ struct SettingsView: View {
                 Text(Self.versionString)
             } label: {
                 Label("Version", systemImage: "info.circle")
-            }
-        case .setupGuide:
-            if let destination = Self.aboutDestination(for: row) {
-                NavigationLink {
-                    destination.destinationView
-                } label: {
-                    Label("Setup Guide", systemImage: "book")
-                }
-                .accessibilityIdentifier(destination.rawValue)
             }
         case .documentation:
             if let documentationURL = Self.documentationURL {

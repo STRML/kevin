@@ -1,5 +1,7 @@
 # TestFlight builds and App Store publication
 
+> Kevin, this fork, releases with the `asc` CLI. See [kevin-release.md](kevin-release.md). The tag-and-CI flow below is Heeler's, and `make testflight` stops with a pointer to the Kevin guide.
+
 For feature-branch builds installed over HTTPS on registered devices, use
 [Ad Hoc installation](adhoc-install.md). Its dedicated Xcode Cloud workflow
 publishes verified artifacts to Cloudflare without a TestFlight upload or release tag.

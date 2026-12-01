@@ -79,7 +79,7 @@ struct AgentLayoutTokensEditingTests {
         #expect(AgentLayoutTokensEditing.description(for: .statusBadge).contains("capsule"))
         #expect(AgentLayoutTokensEditing.description(for: .workspace) == "Workspace or repo folder name")
         #expect(AgentLayoutTokensEditing.description(for: .host) == "Host name")
-        #expect(AgentLayoutTokensEditing.description(for: .backend) == "Server backend (core, tui, rex, tmux)")
+        #expect(AgentLayoutTokensEditing.description(for: .backend) == "Server backend (cmux, core, tui, rex, tmux)")
         #expect(AgentLayoutTokensEditing.description(for: .status) == "Agent Status as text")
         #expect(AgentLayoutTokensEditing.description(for: .directory) == "Working directory name")
         #expect(AgentLayoutTokensEditing.description(for: .path) == "Working directory path")
@@ -253,11 +253,11 @@ struct AgentLayoutTokensEditingTests {
         #expect(
             AgentLayoutTokensEditing.navigationSubtitle(hostName: "Studio Mac", rowIndex: 0)
                 == "Studio Mac · Herdr row")
-        #expect(AgentLayoutTokensEditing.navigationSubtitle(hostName: "", rowIndex: 2) == "Heeler row")
+        #expect(AgentLayoutTokensEditing.navigationSubtitle(hostName: "", rowIndex: 2) == "Kevin row")
         #expect(AgentLayoutTokensEditing.navigationSubtitle(hostName: "", rowIndex: 3).isEmpty)
         #expect(AgentLayoutTokensEditing.addFieldFooter(rowIndex: 0).contains("Herdr"))
-        #expect(AgentLayoutTokensEditing.addFieldFooter(rowIndex: 0).contains("Heeler fields are welcome"))
-        #expect(AgentLayoutTokensEditing.addFieldFooter(rowIndex: 2).contains("Heeler's row"))
+        #expect(AgentLayoutTokensEditing.addFieldFooter(rowIndex: 0).contains("Kevin fields are welcome"))
+        #expect(AgentLayoutTokensEditing.addFieldFooter(rowIndex: 2).contains("Kevin's row"))
         #expect(AgentLayoutTokensEditing.addFieldFooter(rowIndex: 3).isEmpty)
 
         let (defaults, cleanup) = try makeDefaults()

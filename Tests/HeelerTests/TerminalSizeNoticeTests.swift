@@ -387,6 +387,8 @@ struct TerminalSizeNoticeTests {
         #expect(remote.viewerLefts == 1)
         store.setViewed(true)
         try await waitUntil("the next showing's take") { remote.fits == 2 }
+        // A take that returned to a hidden store would be given back once more.
+        try await settleDown()
         store.didBecomeActive()
         store.sceneDidBecomeActive()
         store.sceneDidEnterBackground()
@@ -419,6 +421,31 @@ struct TerminalSizeNoticeTests {
         try await waitUntil("live") { store.status == .live }
         try await settleDown()
         #expect(remote.fits == 0 && remote.viewerLefts == 1)
+        await store.stop()
+    }
+
+    /// A take can reach the attach behind the leave that ended its showing,
+    /// whether made on its own or at a tap, so it is given back once it returns.
+    @Test(arguments: [false, true])
+    func aTakeThatOutlivesItsShowingIsGivenBack(tapped: Bool) async throws {
+        let remote = Remote(fitsAtOnce: tapped)
+        let settle = Gate()
+        settle.open()
+        let store = store(remote, settle: settle)
+        try await goLive(store, remote)
+        try await waitUntil("the showing's take") { remote.fits == 1 }
+        if tapped {
+            remote.report(server: Self.elsewhere, owner: Self.otherDevice, takenAway: 1)
+            try await waitUntil("the notice") { store.sizeNotice?.phase == .offered }
+            store.takeSize()
+            try await waitUntil("the tap's take") { remote.takes == 1 }
+        }
+
+        store.setViewed(false)
+        #expect(remote.viewerLefts == 1)
+        remote.fitGate.open()
+        remote.takeGate.open()
+        try await waitUntil("the late take given back") { remote.viewerLefts == 2 }
         await store.stop()
     }
 

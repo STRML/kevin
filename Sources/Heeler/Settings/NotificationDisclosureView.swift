@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The shared trust-story body (#76): the summary, what the push relay sees,
-/// what it cannot, and the custom-relay caveat. One layout drives both the
+/// The shared trust-story body (#76): the summary, what Apple sees, and what
+/// it cannot. One layout drives both the
 /// pre-permission explainer and the persistent settings disclosure so the two
 /// can never drift. Copy lives in `NotificationPrivacyCopy`.
 struct NotificationDisclosureContent: View {
@@ -10,18 +10,15 @@ struct NotificationDisclosureContent: View {
             Text(NotificationPrivacyCopy.summary)
 
             disclosureList(
-                title: NotificationPrivacyCopy.relaySeesTitle,
+                title: NotificationPrivacyCopy.appleSeesTitle,
                 systemImage: "eye",
-                items: NotificationPrivacyCopy.relaySees)
+                items: NotificationPrivacyCopy.appleSees)
 
             disclosureList(
-                title: NotificationPrivacyCopy.relayCannotSeeTitle,
+                title: NotificationPrivacyCopy.appleCannotSeeTitle,
                 systemImage: "eye.slash",
-                items: NotificationPrivacyCopy.relayCannotSee)
+                items: NotificationPrivacyCopy.appleCannotSee)
 
-            Text(NotificationPrivacyCopy.customRelayCaveat)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
         }
     }
 

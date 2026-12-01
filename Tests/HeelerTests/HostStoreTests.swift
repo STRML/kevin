@@ -512,7 +512,8 @@ struct HostStoreTests {
         let store = HostStore(volatileHosts: [tui, unconfirmed, core])
 
         #expect(store.consoleHosts == [tui, core])
-        #expect(store.supportsLiveActivities(for: tui.id))
+        // Kevin writes nothing into a Herdr plugin's files, so a Herdr TUI Host has no Live Activity.
+        #expect(!store.supportsLiveActivities(for: tui.id))
         #expect(!store.supportsLiveActivities(for: unconfirmed.id))
         #expect(store.supportsLiveActivities(for: core.id))
         #expect(!store.supportsLiveActivities(for: UUID()))
@@ -520,7 +521,8 @@ struct HostStoreTests {
         let confirmed = try store.confirmServerKind(.herdrTUI, for: unconfirmed.id)
 
         #expect(store.consoleHosts == [tui, confirmed, core])
-        #expect(store.supportsLiveActivities(for: unconfirmed.id))
+        // Confirmed as a Herdr TUI Host, it still has no Live Activity in Kevin.
+        #expect(!store.supportsLiveActivities(for: unconfirmed.id))
     }
 
     @Test func coreHostsNeverEnterTheSharedCatalog() throws {
@@ -1638,7 +1640,7 @@ struct HostStoreTests {
         #expect(message.contains("Notification Key") == state.deletesKey)
         #expect(
             message.contains(
-                "Heeler can't reach this Host, so it may keep sending notifications to this "
+                "Kevin can't reach this Host, so it may keep sending notifications to this "
                     + "device. Connect to it first to stop them.")
                 == state.warns)
     }

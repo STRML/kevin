@@ -16,7 +16,7 @@ struct RSAKeyStore: Sendable {
     private let account: String
 
     init(
-        secrets: any SecretStore = KeychainSecretStore(service: "dev.bybee.heeler.ssh"),
+        secrets: any SecretStore = KeychainSecretStore(service: AppIdentity.qualified("ssh")),
         account: String = "rsa-private-key"
     ) {
         self.secrets = secrets

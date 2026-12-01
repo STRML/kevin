@@ -1,13 +1,13 @@
 {
   "fill" : {
-    "automatic-gradient" : "extended-srgb:0.00000,0.53333,1.00000,1.00000"
+    "automatic-gradient" : "extended-srgb:1.00000,0.78824,0.23529,1.00000"
   },
   "groups" : [
     {
       "layers" : [
         {
-          "image-name" : "heeler-side-profile.png",
-          "name" : "heeler-side-profile"
+          "image-name" : "kevin-dog.png",
+          "name" : "kevin-dog"
         }
       ],
       "shadow" : {

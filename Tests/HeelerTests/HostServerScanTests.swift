@@ -72,6 +72,40 @@ struct HostServerScanTests {
         #expect(found.missing.contains(HostServerScan.Missing(kind: .herdrTUI, note: nil)))
     }
 
+    // MARK: cmux
+
+    /// A Mac with no cmux still says it looked for one, ahead of the rest.
+    @Test func aMacWithoutCmuxNamesItMissingFirst() async throws {
+        let found = try await scan(tmux: ScriptedCoreHost.tmuxLines(kernel: "Darwin"))
+
+        #expect(found.missing.first == HostServerScan.Missing(kind: .cmux, note: nil))
+    }
+
+    @Test func aHostThatIsNotAMacIsNeverMissingCmux() async throws {
+        let found = try await scan()
+
+        #expect(!found.missing.contains { $0.kind == .cmux })
+    }
+
+    @Test func addByNameOffersCmuxFirstAndStartsOnItOnAMac() async throws {
+        let mac = HostServerNameKinds(try await scan(tmux: ScriptedCoreHost.tmuxLines(kernel: "Darwin")))
+        let linux = HostServerNameKinds(try await scan())
+
+        #expect(mac.offered == [.cmux, .herdrTUI, .herdrCore, .tmux])
+        #expect(mac.initial == .cmux)
+        #expect(linux.offered == mac.offered)
+        #expect(linux.initial == .herdrTUI)
+        #expect(HostServerNameKinds(nil).initial == .herdrTUI)
+    }
+
+    /// A Host has one cmux Server, so starting on it would open on a refusal.
+    @Test func addByNameStartsElsewhereOnAMacWhoseCmuxIsOn() async throws {
+        let found = try await scan(tmux: ScriptedCoreHost.tmuxLines(kernel: "Darwin"))
+
+        #expect(HostServerNameKinds(found, isCmuxOn: true).initial == .herdrTUI)
+        #expect(HostServerNameKinds(found, isCmuxOn: true).offered.first == .cmux)
+    }
+
     // MARK: herdr-core
 
     /// The locator finds the core installed whether or not it runs: turned on,

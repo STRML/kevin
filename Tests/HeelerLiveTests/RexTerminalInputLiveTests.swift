@@ -80,7 +80,7 @@ struct RexTerminalInputLiveTests {
             case store.sizeReport?.client: "this client"
             default: "another client"
             }
-        print("Rex lab: the block has \(owner) while Heeler types")
+        print("Rex lab: the block has \(owner) while Kevin types")
 
         // A shell that echoes nothing, so the server's text holds only what
         // `cat -v` prints back.

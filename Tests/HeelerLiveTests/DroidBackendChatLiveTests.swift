@@ -199,7 +199,7 @@ struct DroidBackendChatLiveTests {
         try #require(oldCard.request?.callID != card.request?.callID)
         await oldProjection.resume()
         await oldChat.blocked.perform(.choose(ordinal: 1), shownCard: oldCard)
-        guard case .refused = await composer.send(policy: policy) else { Issue.record("Old draft left Heeler"); return }
+        guard case .refused = await composer.send(policy: policy) else { Issue.record("Old draft left Kevin"); return }
         #expect(composer.draft == marker)
         let after = try await fresh.readAgentScreen(pane)
         #expect(DroidDialog.parse(after).dialog?.fingerprint == card.dialog.fingerprint)

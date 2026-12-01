@@ -85,7 +85,7 @@ struct HostFilePreviewView: View {
             ContentUnavailableView {
                 Label("No Preview", systemImage: preview.kind.symbol)
             } description: {
-                Text("Heeler can't show this kind of file. Share it or save it to open it in another app. Nothing is copied from the Host until you do.")
+                Text("Kevin can't show this kind of file. Share it or save it to open it in another app. Nothing is copied from the Host until you do.")
             } actions: {
                 Button("Share…") { preview.export(.share) }
                     .buttonStyle(.borderedProminent)
@@ -97,7 +97,7 @@ struct HostFilePreviewView: View {
                 Label("Too Large to Open", systemImage: "arrow.up.left.and.arrow.down.right")
             } description: {
                 if let size = preview.size {
-                    Text("Heeler opens files up to \(HostFileFormat.size(HostFilePreview.copyLimit)). This one is \(HostFileFormat.size(size)).")
+                    Text("Kevin opens files up to \(HostFileFormat.size(HostFilePreview.copyLimit)). This one is \(HostFileFormat.size(size)).")
                 }
             } actions: {
                 Button("Copy Path") { copyPath() }

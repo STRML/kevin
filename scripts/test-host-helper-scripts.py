@@ -29,6 +29,7 @@ LAUNCHCTL_FIXTURES = ROOT / "plugin/test/fixtures/launchctl"
 SOURCES = [
     ROOT / "Sources/Heeler/Transport/HostHelperScript.swift",
     ROOT / "Sources/Heeler/Transport/NodeToolchainProbe.swift",
+    ROOT / "Sources/HeelerNotificationCore/AppIdentity.swift",
     ROOT / "scripts/fixtures/string-localized-shim.swift",
 ]
 
@@ -36,6 +37,18 @@ STUB = """
 enum HerdrHostPath {
     static let pathExport = "export PATH=\\"$PATH\\""
     static func isBareHerdrCommand(_ command: String) -> Bool { command.hasPrefix("herdr ") }
+}
+
+enum RemoteShellPath {
+    static func isQuotableAbsolute(_ path: String) -> Bool {
+        path.hasPrefix("/") && path.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value != 0x7F }
+    }
+}
+
+struct RexSocket {
+    let path: String
+    var isWindowsPipe: Bool { Self.isWindowsPipeAddress(path) }
+    static func isWindowsPipeAddress(_ path: String) -> Bool { path.hasPrefix("npipe:////./pipe/rex-") }
 }
 """
 
@@ -293,7 +306,7 @@ class HelperScriptCase(unittest.TestCase):
             "PATH": f"{self.bin}:/usr/bin:/bin",
             "FAKE_LOG": str(self.log),
         }
-        self.helper_dir = self.home / ".local/share/heeler/host-helper"
+        self.helper_dir = self.home / ".local/share/kevin/host-helper"
 
     def tool(self, name: str, body: str) -> None:
         path = self.bin / name
@@ -376,7 +389,7 @@ class ProbeTests(HelperScriptCase):
         self.probe()
         calls = [line for line in self.log.read_text().splitlines() if "args=" in line]
         self.assertEqual(len(calls), 1)
-        self.assertIn(f"XDG_RUNTIME_DIR=/run/user/{os.getuid()} args=--user show heeler-host-helper.service", calls[0])
+        self.assertIn(f"XDG_RUNTIME_DIR=/run/user/{os.getuid()} args=--user show kevin-host-helper.service", calls[0])
         self.env["XDG_RUNTIME_DIR"] = "/run/custom"
         self.log.write_text("")
         self.probe()
@@ -541,7 +554,7 @@ class ProbeTests(HelperScriptCase):
 class ServiceNodeTests(HelperScriptCase):
     """Whether the Node.js the service names can still run, which a live process never shows."""
 
-    LABEL = "dev.bybee.heeler.host-helper"
+    LABEL = "com.samuelreed.kevin.host-helper"
 
     def node_path(self, name: str = "node", exists: bool = True) -> Path:
         node = self.root / "keg 24%" / "bin" / name
@@ -556,7 +569,7 @@ class ServiceNodeTests(HelperScriptCase):
             [str(self.binary), "unit", '{"step":"locate"}', str(node), f"{self.helper_dir}/app/main.js"],
             capture_output=True, text=True, check=True,
         ).stdout
-        path = self.home / ".config/systemd/user/heeler-host-helper.service"
+        path = self.home / ".config/systemd/user/kevin-host-helper.service"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(unit)
 
@@ -679,10 +692,10 @@ class InstallStepTests(HelperScriptCase):
         self.assertEqual((self.helper_dir / "app/main.js").read_text(), "old\n")
 
     def test_systemctl_carries_the_runtime_directory_and_reports_failure(self) -> None:
-        result = self.run_script(step="systemctl", arguments=["enable", "heeler-host-helper.service"])
+        result = self.run_script(step="systemctl", arguments=["enable", "kevin-host-helper.service"])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
-            f"XDG_RUNTIME_DIR=/run/user/{os.getuid()} args=--user enable heeler-host-helper.service",
+            f"XDG_RUNTIME_DIR=/run/user/{os.getuid()} args=--user enable kevin-host-helper.service",
             self.log.read_text())
         self.env["FAKE_SYSTEMCTL_FAILS"] = "1"
         result = self.run_script(step="systemctl", arguments=["daemon-reload"])
@@ -710,13 +723,13 @@ class InstallStepTests(HelperScriptCase):
 class MacOSTests(HelperScriptCase):
     """A Darwin Host: launchd instead of systemd, Application Support for the directory."""
 
-    LABEL = "dev.bybee.heeler.host-helper"
+    LABEL = "com.samuelreed.kevin.host-helper"
 
     def setUp(self) -> None:
         super().setUp()
         self.env["FAKE_KERNEL"] = "Darwin"
         self.support = self.home / "Library/Application Support"
-        self.helper_dir = self.support / "heeler/host-helper"
+        self.helper_dir = self.support / "kevin/host-helper"
         self.agent = self.home / f"Library/LaunchAgents/{self.LABEL}.plist"
 
     def use_fixture(self, name: str) -> None:
@@ -878,7 +891,7 @@ class ExtensionFolderStepTests(HelperScriptCase):
         (self.home / ".omp/profiles/side").mkdir()
         installed = self.home / ".pi/agent/extensions"
         installed.mkdir(parents=True)
-        (installed / "heeler-session.js").write_text("")
+        (installed / "kevin-session.js").write_text("")
         for shell in shells():
             with self.subTest(shell=shell):
                 self.assertEqual(self.list_folders(shell), [
@@ -963,14 +976,14 @@ class TidyStepTests(HelperScriptCase):
         staging = self.helper_dir / "staging-8D99F76C/core"
         staging.mkdir(parents=True)
         (staging / "follower.js.tmp-4c1d").write_text("half")
-        self.unit = self.config / "systemd/user/heeler-host-helper.service"
+        self.unit = self.config / "systemd/user/kevin-host-helper.service"
         self.files = [
-            str(self.unit), str(self.config / "systemd/user/default.target.wants/heeler-host-helper.service"),
-            *(str(folder / "heeler-session.js") for folder in self.extensions),
+            str(self.unit), str(self.config / "systemd/user/default.target.wants/kevin-host-helper.service"),
+            *(str(folder / "kevin-session.js") for folder in self.extensions),
         ]
         created = [
             self.config / "systemd", self.config / "systemd/user", self.config / "systemd/user/default.target.wants",
-            self.home / ".local", self.home / ".local/share", self.home / ".local/share/heeler",
+            self.home / ".local", self.home / ".local/share", self.home / ".local/share/kevin",
             self.home / ".pi", self.home / ".pi/agent", *self.extensions,
             self.home / ".omp", self.home / ".omp/agent",
         ]
@@ -1021,13 +1034,13 @@ class TidyStepTests(HelperScriptCase):
 
     def test_a_fresh_temporary_beside_a_recorded_file_counts_as_writing(self) -> None:
         self.age()
-        (self.extensions[0] / "heeler-session.js.tmp-77").write_text("still coming")
+        (self.extensions[0] / "kevin-session.js.tmp-77").write_text("still coming")
         self.assertIn("busy", self.tidy().stdout)
         self.assertTrue((self.helper_dir / "installed.json").exists())
 
     def test_a_recorded_file_on_the_host_keeps_the_record(self) -> None:
-        (self.extensions[0] / "heeler-session.js").write_text("export default 1;\n")
-        (self.extensions[1] / "heeler-session.js.tmp-77").write_text("half")
+        (self.extensions[0] / "kevin-session.js").write_text("export default 1;\n")
+        (self.extensions[1] / "kevin-session.js.tmp-77").write_text("half")
         self.age()
         result = self.tidy()
         self.assertNotIn("record-removed", result.stdout)
@@ -1210,12 +1223,12 @@ printf '{{}}\\n'
     def test_follows_xdg_data_home_and_ignores_a_relative_one(self) -> None:
         data = self.root / "data"
         self.env["XDG_DATA_HOME"] = str(data)
-        app = data / "heeler/host-helper/app"
+        app = data / "kevin/host-helper/app"
         app.mkdir(parents=True)
         (app / "main.js").write_text("")
         (app / "usage-query.js").write_text("")
         self.assertEqual(self.query(), (self.MISSING, "0"))
-        self.assertTrue((data / "heeler/host-helper/sessions/work").is_dir())
+        self.assertTrue((data / "kevin/host-helper/sessions/work").is_dir())
 
         self.env["XDG_DATA_HOME"] = "relative"
         self.assertEqual(self.query(), ("helper-absent", "0"))
@@ -1233,7 +1246,7 @@ printf '{{}}\\n'
         self.assertEqual(self.query(), (self.MISSING, "0"))
 
     def unit_names(self, node: Path) -> None:
-        unit = self.home / ".config/systemd/user/heeler-host-helper.service"
+        unit = self.home / ".config/systemd/user/kevin-host-helper.service"
         unit.parent.mkdir(parents=True, exist_ok=True)
         unit.write_text(f'[Service]\nExecStart="{node}" "{self.helper_dir}/app/main.js"\n')
 
@@ -1248,7 +1261,7 @@ printf '{{}}\\n'
 
     def test_a_mac_whose_record_and_agent_name_a_node_that_has_gone_asks_for_repair(self) -> None:
         self.env["FAKE_KERNEL"] = "Darwin"
-        self.helper_dir = self.home / "Library/Application Support/heeler/host-helper"
+        self.helper_dir = self.home / "Library/Application Support/kevin/host-helper"
         self.installed()
         node = self.record("#!/bin/sh\n")
         node.unlink()
@@ -1285,7 +1298,7 @@ printf '{{"version":1,"runtime":"service"}}\\n'
 
     def test_a_mac_whose_record_has_gone_runs_the_query_with_the_agents_node(self) -> None:
         self.env["FAKE_KERNEL"] = "Darwin"
-        self.helper_dir = self.home / "Library/Application Support/heeler/host-helper"
+        self.helper_dir = self.home / "Library/Application Support/kevin/host-helper"
         self.installed()
         self.record("#!/bin/sh\n").unlink()
         node = self.service_node("#!/bin/sh\nprintf '{\"version\":1,\"runtime\":\"agent\"}\\n'\n")
@@ -1339,7 +1352,7 @@ printf '{{"version":1,"runtime":"service"}}\\n'
     def test_finds_the_helper_under_application_support_on_a_mac(self) -> None:
         self.env["FAKE_KERNEL"] = "Darwin"
         self.env["XDG_DATA_HOME"] = f"{self.root}/data"
-        self.helper_dir = self.home / "Library/Application Support/heeler/host-helper"
+        self.helper_dir = self.home / "Library/Application Support/kevin/host-helper"
         self.assertEqual(self.query(), ("helper-absent", "0"))
         self.installed()
         self.assertEqual(self.query(), (self.MISSING, "0"))

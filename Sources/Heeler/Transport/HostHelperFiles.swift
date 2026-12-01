@@ -113,16 +113,15 @@ struct HostHelperFiles: HostNotificationFiles {
         }
     }
 
-    func readNotificationConfig() async throws -> Data? {
-        try await read(HeelerSSHTransport.notificationConfigFileName)
-    }
-
-    func replaceNotificationConfig(_ contents: Data) async throws {
-        try await replace(HeelerSSHTransport.notificationConfigFileName, contents)
-    }
-
     func readUsageAccountFile() async throws -> Data? {
         try await read(UsageAccountFile.fileName)
+    }
+
+    func readHelperApnsStatus() async throws -> HostHelperApnsReading? {
+        let layout = try await layout()
+        let data = try await host.readHostHelperFile(
+            at: layout.file(named: HostHelperLayout.apnsStatusFileName), privateDirectory: layout.directory)
+        return HostHelperApnsReading(data: data, macNow: layout.hostNow)
     }
 
     func replaceUsageAccountFile(_ contents: Data) async throws {

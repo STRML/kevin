@@ -64,6 +64,12 @@ struct ServerKindDetection: Equatable, Sendable {
         case socketFound(socketPath: String)
     }
 
+    enum CmuxFinding: Equatable, Sendable {
+        case running, notRunning, absent
+        case unavailable(String)
+    }
+
+    let cmux: CmuxFinding
     let herdrTUI: HerdrTUIFinding
     let herdrCore: CoreFinding
     let tmux: TmuxFinding
@@ -109,6 +115,8 @@ struct ServerKindDetection: Equatable, Sendable {
         }
     }
 
+    var isMac: Bool { !isNativeWindows && tmuxReport?.kernel == HerdrCoreLocator.macOSKernel }
+
     init(_ output: ServerKindDetectionScript.Output, session: String, isNativeWindows: Bool = false) {
         self.isNativeWindows = isNativeWindows
         herdrTUI = Self.herdrTUI(status: output.herdrStatus, output: output.herdrOutput)
@@ -116,6 +124,7 @@ struct ServerKindDetection: Equatable, Sendable {
         tmuxReport = output.tmux
         tmux = Self.tmux(output.tmux, isNativeWindows: isNativeWindows)
         rex = Self.rex(output.rex)
+        cmux = isNativeWindows ? .absent : output.cmux
     }
 
     private struct SessionList: Decodable {

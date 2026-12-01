@@ -60,7 +60,7 @@ struct GrokDialogPlanner {
             }
             return try press(reject)
         case .amend, .respond:
-            throw .unsupported(String(localized: "Heeler doesn't type feedback into Grok Build's permissions. Add it in the terminal."))
+            throw .unsupported(String(localized: "Kevin doesn't type feedback into Grok Build's permissions. Add it in the terminal."))
         case .approvePlan, .submitSelection, .expandQuestions, .skipQuestion, .focus, .openNote:
             throw .unsupported(String(localized: "The permission has no such action."))
         }
@@ -76,7 +76,7 @@ struct GrokDialogPlanner {
             guard option.role == .answer else { throw Self.typedAnswer }
             guard let focused = dialog.focus.focusedOrdinal else {
                 throw .unsupported(
-                    String(localized: "Heeler can't see Grok Build's cursor, which may be on the answer field, where a key would be typed. Answer in the terminal."))
+                    String(localized: "Kevin can't see Grok Build's cursor, which may be on the answer field, where a key would be typed. Answer in the terminal."))
             }
             guard dialog.option(focused)?.role != .otherText else { throw Self.cursorOnField }
             guard let key = option.shortcut, Self.answerKeys.contains(key) else {
@@ -139,7 +139,7 @@ struct GrokDialogPlanner {
     private static let answerKeys: Set<String> = Set("123456789abcdef".map(String.init))
 
     private static let typedAnswer = DialogPlanError.unsupported(
-        String(localized: "Heeler doesn't type into Grok Build's questions. Write your own answer in the terminal."))
+        String(localized: "Kevin doesn't type into Grok Build's questions. Write your own answer in the terminal."))
     private static let cursorOnField = DialogPlanError.unsupported(
         String(localized: "Grok Build's cursor is on its answer field, where a key would be typed. Answer in the terminal."))
 }

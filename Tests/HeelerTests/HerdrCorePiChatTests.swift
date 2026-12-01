@@ -246,7 +246,7 @@ struct HerdrCorePiChatTests {
         let secondFile = Self.sessionFile(root: root, session: Self.second)
         let rig = Rig(
             host: host, program: program,
-            record: Self.record(program, labels: ["heeler.session": Self.label(session: Self.first, file: firstFile)]))
+            record: Self.record(program, labels: ["kevin.session": Self.label(session: Self.first, file: firstFile)]))
         try await rig.start()
         await rig.files.write(try Self.transcript(program, session: Self.first), at: firstFile)
         await rig.files.write(try Self.transcript(program, session: Self.second), at: secondFile)
@@ -258,7 +258,7 @@ struct HerdrCorePiChatTests {
         // `/new`: the extension rewrites its label, and that alone calls for a check.
         await rig.transport.deliver(
             Self.labelsEvent(
-                sequence: 2, labels: ["heeler.session": Self.label(session: Self.second, file: secondFile)]))
+                sequence: 2, labels: ["kevin.session": Self.label(session: Self.second, file: secondFile)]))
         try await rig.waitForChecks(2)
         try await rig.waitUntil("the new conversation") { Self.following(chat) == secondFile }
 
@@ -275,7 +275,7 @@ struct HerdrCorePiChatTests {
     func aLabelWrittenDuringACheckBindsAndIsNotCleared(_ program: ChatProgram) async throws {
         let earlier = #"{"session":"\#(Self.second)","pid":9,"start":"1"}"#
         let file = Self.sessionFile(root: Self.defaultRoot(program), session: Self.first)
-        let rig = Rig(host: host, program: program, record: Self.record(program, labels: ["heeler.session": earlier]))
+        let rig = Rig(host: host, program: program, record: Self.record(program, labels: ["kevin.session": earlier]))
         try await rig.start()
         let core = try #require(rig.store.coreProjection(on: host.id))
         let gate = ScriptedTransportCallGate()
@@ -284,8 +284,8 @@ struct HerdrCorePiChatTests {
         let check = Task { try await core.checkChatSession(paneID: "t1", program: program) }
         await gate.waitForEntry()
         let own = Self.label(session: Self.first, file: file)
-        await rig.transport.deliver(Self.labelsEvent(sequence: 2, labels: ["heeler.session": own]))
-        try await rig.waitUntil("the new label") { core.terminalRecord(at: "t1")?.labels["heeler.session"] == own }
+        await rig.transport.deliver(Self.labelsEvent(sequence: 2, labels: ["kevin.session": own]))
+        try await rig.waitUntil("the new label") { core.terminalRecord(at: "t1")?.labels["kevin.session"] == own }
         await gate.open()
 
         let evidence = try await check.value
@@ -298,7 +298,7 @@ struct HerdrCorePiChatTests {
     @Test(arguments: programs)
     func aLabelStillStaleAfterTheExecIsCleared(_ program: ChatProgram) async throws {
         let earlier = #"{"session":"\#(Self.second)","pid":9,"start":"1"}"#
-        let rig = Rig(host: host, program: program, record: Self.record(program, labels: ["heeler.session": earlier]))
+        let rig = Rig(host: host, program: program, record: Self.record(program, labels: ["kevin.session": earlier]))
         try await rig.start()
         let core = try #require(rig.store.coreProjection(on: host.id))
 
@@ -306,7 +306,7 @@ struct HerdrCorePiChatTests {
 
         #expect(evidence == .unavailable(.cannotTellSession(program)))
         let write = try #require(await rig.transport.labelWrites.first)
-        #expect(write["labels"]?["heeler.session"]?.stringValue == "")
+        #expect(write["labels"]?["kevin.session"]?.stringValue == "")
         rig.store.setHosts([])
     }
 
@@ -316,31 +316,31 @@ struct HerdrCorePiChatTests {
         let own = Self.label(session: Self.first)
         let rig = Rig(
             host: host, program: .pi,
-            record: Self.record(.pi, labels: ["heeler.session": earlier, "heeler.chat": earlier]))
+            record: Self.record(.pi, labels: ["kevin.session": earlier, "kevin.chat": earlier]))
         try await rig.start()
         let core = try #require(rig.store.coreProjection(on: host.id))
         await rig.transport.deliver(
-            Self.labelsEvent(sequence: 2, labels: ["heeler.session": own, "heeler.chat": earlier]))
-        try await rig.waitUntil("the new label") { core.terminalRecord(at: "t1")?.labels["heeler.session"] == own }
+            Self.labelsEvent(sequence: 2, labels: ["kevin.session": own, "kevin.chat": earlier]))
+        try await rig.waitUntil("the new label") { core.terminalRecord(at: "t1")?.labels["kevin.session"] == own }
 
         try await core.clearStaleLabels(
-            ["heeler.session": earlier, "heeler.chat": earlier], at: "t1", on: core.inventoryCore)
+            ["kevin.session": earlier, "kevin.chat": earlier], at: "t1", on: core.inventoryCore)
 
         let writes = await rig.transport.labelWrites
         #expect(writes.count == 1)
-        #expect(writes.first?["labels"]?["heeler.chat"]?.stringValue == "")
-        #expect(writes.first?["labels"]?["heeler.session"] == nil)
+        #expect(writes.first?["labels"]?["kevin.chat"]?.stringValue == "")
+        #expect(writes.first?["labels"]?["kevin.session"] == nil)
         rig.store.setHosts([])
     }
 
     @Test func noLabelStillStaleSendsNothing() async throws {
         let earlier = #"{"session":"\#(Self.second)","pid":9,"start":"1"}"#
         let own = Self.label(session: Self.first)
-        let rig = Rig(host: host, program: .pi, record: Self.record(.pi, labels: ["heeler.session": own]))
+        let rig = Rig(host: host, program: .pi, record: Self.record(.pi, labels: ["kevin.session": own]))
         try await rig.start()
         let core = try #require(rig.store.coreProjection(on: host.id))
 
-        try await core.clearStaleLabels(["heeler.session": earlier], at: "t1", on: core.inventoryCore)
+        try await core.clearStaleLabels(["kevin.session": earlier], at: "t1", on: core.inventoryCore)
 
         #expect(await rig.transport.labelWrites.isEmpty)
         #expect(await rig.transport.mutations.isEmpty)
@@ -359,7 +359,7 @@ struct HerdrCorePiChatTests {
     ) async throws {
         let rig = Rig(
             host: host, program: program,
-            record: Self.record(program, labels: ["heeler.session": Self.label(session: Self.first)]))
+            record: Self.record(program, labels: ["kevin.session": Self.label(session: Self.first)]))
         try await rig.start(environment: environment)
         // The core's own root holds a file under the same name, and it is not this one.
         await rig.files.write(
@@ -420,8 +420,8 @@ struct HerdrCorePiChatTests {
         let generation = chat.conversationGeneration
 
         let own = Self.label(session: Self.first, file: file)
-        await rig.transport.deliver(Self.labelsEvent(sequence: 2, labels: ["heeler.session": own]))
-        try await rig.waitUntil("the label") { core.terminalRecord(at: "t1")?.labels["heeler.session"] == own }
+        await rig.transport.deliver(Self.labelsEvent(sequence: 2, labels: ["kevin.session": own]))
+        try await rig.waitUntil("the label") { core.terminalRecord(at: "t1")?.labels["kevin.session"] == own }
 
         #expect(await chat.confirmSessionBeforeSend() == nil)
         #expect(chat.conversationGeneration == generation)
@@ -431,8 +431,8 @@ struct HerdrCorePiChatTests {
         let otherFile = Self.sessionFile(root: Self.defaultRoot(.pi), session: Self.second)
         await rig.files.write(try Self.transcript(.pi, session: Self.second), at: otherFile)
         let other = Self.label(session: Self.second, file: otherFile)
-        await rig.transport.deliver(Self.labelsEvent(sequence: 3, labels: ["heeler.session": other]))
-        try await rig.waitUntil("the other label") { core.terminalRecord(at: "t1")?.labels["heeler.session"] == other }
+        await rig.transport.deliver(Self.labelsEvent(sequence: 3, labels: ["kevin.session": other]))
+        try await rig.waitUntil("the other label") { core.terminalRecord(at: "t1")?.labels["kevin.session"] == other }
         _ = await chat.confirmSessionBeforeSend()
         try await rig.waitUntil("the other conversation") { Self.following(chat) == otherFile }
         chat.end()
@@ -454,8 +454,8 @@ struct HerdrCorePiChatTests {
 
         let file = Self.sessionFile(root: Self.defaultRoot(.pi), session: Self.first)
         let own = Self.label(session: Self.first, file: file)
-        await rig.transport.deliver(Self.labelsEvent(sequence: 2, labels: ["heeler.session": own]))
-        try await rig.waitUntil("the label") { core.terminalRecord(at: "t1")?.labels["heeler.session"] == own }
+        await rig.transport.deliver(Self.labelsEvent(sequence: 2, labels: ["kevin.session": own]))
+        try await rig.waitUntil("the label") { core.terminalRecord(at: "t1")?.labels["kevin.session"] == own }
 
         #expect(await chat.confirmSessionBeforeSend() == nil)
         chat.end()
@@ -519,7 +519,7 @@ struct HerdrCorePiChatTests {
         let reason = ChatUnavailableReason.cannotTellSession(program)
         #expect(reason.title == "Can't Tell the Conversation")
         #expect(reason.explanation.contains("Host Helper"))
-        #expect(reason.guideURL(launchNotice: nil)?.fragment == "cant-tell-the-conversation")
+        #expect(reason.guideURL(launchNotice: nil) == nil)
         #expect(reason.offersRetry)
         #expect(await rig.checks == 1)
         #expect(await rig.files.listings.isEmpty)
@@ -537,7 +537,7 @@ struct HerdrCorePiChatTests {
         let rig = Rig(host: host, program: program, record: Self.record(program))
         try await rig.start()
         let folder = program == .pi ? ".pi/agent/extensions" : ".omp/agent/extensions"
-        await rig.files.write("export default function () {}\n", at: "\(Self.hostHome)/\(folder)/heeler-session.js")
+        await rig.files.write("export default function () {}\n", at: "\(Self.hostHome)/\(folder)/kevin-session.js")
         let chat = try rig.chat()
 
         chat.show()
@@ -549,7 +549,7 @@ struct HerdrCorePiChatTests {
         #expect(reason.title == "Can't Tell the Conversation")
         #expect(!reason.explanation.contains("Install the Host Helper"))
         #expect(reason.explanation.contains("extensions enabled"))
-        #expect(reason.guideURL(launchNotice: nil)?.fragment == "cant-tell-the-conversation")
+        #expect(reason.guideURL(launchNotice: nil) == nil)
         #expect(reason.offersRetry)
         #expect(chat.offersCandidates)
         let turnedOff = ChatUnavailableReason.extensionNotLoaded(program, turnedOff: true).explanation
@@ -586,7 +586,7 @@ struct HerdrCorePiChatTests {
         // The breadcrumb, then whether Heeler's extension is in place.
         #expect(
             await rig.files.reads.map(\.path)
-                == [crumb, "\(Self.hostHome)/.omp/agent/extensions/heeler-session.js"])
+                == [crumb, "\(Self.hostHome)/.omp/agent/extensions/kevin-session.js"])
 
         // The reply wrote the file, dropped `fresh`, and the process opened it.
         await rig.files.write(try Self.transcript(.omp, session: Self.first), at: file)
