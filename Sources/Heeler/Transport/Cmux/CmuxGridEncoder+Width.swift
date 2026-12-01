@@ -7,14 +7,14 @@ import Foundation
 /// its total agrees with the grid.
 enum CmuxCellWidth {
     static func of(_ cluster: Character) -> Int {
-        var scalars = cluster.unicodeScalars.makeIterator()
-        guard let first = scalars.next() else { return 0 }
-        if isZeroWidth(first) { return cluster.unicodeScalars.allSatisfy(isZeroWidth) ? 0 : 1 }
-        if isWide(first) { return 2 }
+        let scalars = cluster.unicodeScalars
+        guard let first = scalars.first else { return 0 }
+        if isZeroWidth(first) { return scalars.allSatisfy(isZeroWidth) ? 0 : 1 }
         let properties = first.properties
-        if properties.isEmojiPresentation { return 2 }
+        if properties.isEmoji, scalars.contains("\u{FE0E}"), !scalars.contains("\u{200D}") { return 1 }
+        if isWide(first) || properties.isEmojiPresentation { return 2 }
         guard properties.isEmoji else { return 1 }
-        return cluster.unicodeScalars.contains("\u{FE0F}") ? 2 : 1
+        return scalars.contains("\u{FE0F}") || scalars.dropFirst().contains(where: { $0.properties.isEmojiModifier }) ? 2 : 1
     }
 
     static func isZeroWidth(_ scalar: Unicode.Scalar) -> Bool {
