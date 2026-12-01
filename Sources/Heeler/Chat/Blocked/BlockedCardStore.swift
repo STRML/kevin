@@ -268,6 +268,7 @@ final class BlockedCardStore {
     private struct ClaudeDialogSample: Equatable {
         let fingerprint: DialogFingerprint
         let read: CmuxDialogRead?
+        let run: UUID?
     }
     private struct WorkingClaudeWatch {
         let id = UUID()
@@ -284,6 +285,12 @@ final class BlockedCardStore {
         }
     }
     @ObservationIgnored private var workingClaudeWatch: WorkingClaudeWatch?
+    @ObservationIgnored var onWorkingClaudeDialogChange: (@MainActor (UUID?) -> Void)?
+    @ObservationIgnored private var visibleWorkingClaudeRun: UUID? {
+        didSet {
+            if oldValue != visibleWorkingClaudeRun { onWorkingClaudeDialogChange?(visibleWorkingClaudeRun) }
+        }
+    }
     /// Antigravity CLI permission calls a confirmed answer went to, until
     /// the transcript resolves them. agy writes a call's result only once
     /// it has run, and can draw the next dialog before Chat reads that
@@ -545,6 +552,7 @@ final class BlockedCardStore {
 
     private func resetWorkingClaudeWatch() {
         guard workingClaudeWatch != nil else { return }
+        visibleWorkingClaudeRun = nil
         workingClaudeWatch = nil
         if progress != .acting { clear() }
         updateWatching()
@@ -908,6 +916,7 @@ final class BlockedCardStore {
                 if progress != .acting { clear() }
             }
         } else if workingClaudeWatch != nil {
+            visibleWorkingClaudeRun = nil
             workingClaudeWatch = nil
             if progress != .acting { clear() }
         }
@@ -1409,6 +1418,7 @@ final class BlockedCardStore {
     private func holdAnsweredRexCall() {
         guard let card = actingRexCard, let key = Self.rexKey(of: card), let session = actingSessionCheck else { return }
         answeredRexKeys[session.sessionID, default: []].insert(key)
+        visibleWorkingClaudeRun = nil
     }
 
     private func typeDroid(_ typing: BlockedScreenIO.Typing, on card: BlockedCard,
@@ -1602,7 +1612,13 @@ final class BlockedCardStore {
 
     private func observe() async -> DialogObservation? {
         if checksCmuxClaude, !isVisible || isSuspended { return nil }
+        let watchID = workingClaudeWatch?.id
         guard let screen = try? await io.readScreen() else {
+            if progress == .acting, let watchID, workingClaudeWatch?.id == watchID {
+                workingClaudeWatch?.previous = nil
+                workingClaudeWatch?.confirmed = nil
+                visibleWorkingClaudeRun = nil
+            }
             if program == .devin, awaitingSession {
                 droidStartupGuidance = String(localized: "Chat could not read this terminal. Open it to check whether Devin has started.")
             }
@@ -1628,6 +1644,12 @@ final class BlockedCardStore {
         }
         let observation = DialogObservation(
             screen: screen, program: program, activity: activity, resolvedToolUseIDs: resolvedToolUseIDs)
+        if progress == .acting, visibleWorkingClaudeRun != nil, workingClaudeWatch?.id == watchID,
+           workingClaudeSample(observation) != workingClaudeWatch?.confirmed {
+            workingClaudeWatch?.previous = nil
+            workingClaudeWatch?.confirmed = nil
+            visibleWorkingClaudeRun = nil
+        }
         if program.pinsComposerToSession, let dialog = observation.result.dialog {
             guard let target = try? await io.droidTarget?(), target.shows(dialog) else {
                 observedDroidTarget = nil
@@ -1662,7 +1684,8 @@ final class BlockedCardStore {
     private func workingClaudeSample(_ observation: DialogObservation) -> ClaudeDialogSample? {
         guard let dialog = observation.result.dialog, dialog.kind != .claudeWorkspaceTrust,
               observation.screen.cmuxDialogRead?.holder.program == .claude else { return nil }
-        return ClaudeDialogSample(fingerprint: dialog.fingerprint, read: observation.screen.cmuxDialogRead)
+        return ClaudeDialogSample(fingerprint: dialog.fingerprint, read: observation.screen.cmuxDialogRead,
+                                 run: observation.screen.workingClaudeRun)
     }
 
     private func present(_ read: DialogObservation) {
@@ -1731,6 +1754,14 @@ final class BlockedCardStore {
         if note != unreadableNote { unreadableNote = note }
         if next != .none, answerHandedTurnBack { answerHandedTurnBack = false }
         if next != content { content = next }
+        if let key = rexKey, let session = shownSessionCheck, answeredRexKeys[session.sessionID]?.contains(key) == true {
+            visibleWorkingClaudeRun = nil
+        } else if let confirmed = workingClaudeWatch?.confirmed, confirmed.read?.showsLiveRows == true,
+                  let count = confirmed.read?.localWrites, count >= 0 {
+            visibleWorkingClaudeRun = confirmed.run
+        } else {
+            visibleWorkingClaudeRun = nil
+        }
     }
 
     /// Why the Agent is Blocked, said in place of the key pad, for a
@@ -1776,6 +1807,7 @@ final class BlockedCardStore {
     }
 
     private func clear() {
+        visibleWorkingClaudeRun = nil
         if content != .none { content = .none }
         if unreadableNote != nil { unreadableNote = nil }
         if progress != .ready { progress = .ready }

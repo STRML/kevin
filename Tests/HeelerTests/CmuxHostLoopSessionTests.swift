@@ -809,6 +809,51 @@ final class SteppedClock: Sendable {
         #expect(seen == ["grid a 51", "detached c", "inventory new"])
     }
 
+    @Test(arguments: ["foreground", "status", "program", "pane absent", "same agent"])
+    func aSlowReaderKeepsOnlyContinuousAgentReportsWhenInventoriesCoalesce(change: String) async throws {
+        let started = try await start()
+        try await connect(started)
+        let pane = Self.surface
+        let other = "22222222-2222-4222-8222-222222222222"
+        func terminal(_ id: String, pid: Int = 42, program: String = "claude", state: String = "working") -> String {
+            #"{"id":"\#(id)","foreground_pid":\#(pid),"agent_source":"\#(program)","agent_state":"\#(state)"}"#
+        }
+        func inventory(_ first: String?, title: String) -> String {
+            let panes = [first, terminal(other, pid: 74)].compactMap { $0 }.joined(separator: ",")
+            return #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"00000000-0000-4000-8000-000000000001","title":"\#(title)","terminals":[\#(panes)]}]}"#
+        }
+        await started.channel.emit(inventory(terminal(pane), title: "first"))
+        guard case .inventory = try await started.next() else {
+            Issue.record("Expected the initial inventory with PID 42")
+            return
+        }
+        let intermediate: String? = switch change {
+        case "foreground": terminal(pane, pid: 99)
+        case "status": terminal(pane, state: "idle")
+        case "program": terminal(pane, program: "omp")
+        case "pane absent": nil
+        default: terminal(pane)
+        }
+        // Leave the event reader parked outside next() while the session queues
+        // the interruption, the return to PID 42, and a further identical report.
+        await started.channel.emit(inventory(intermediate, title: "away"))
+        let stale = inventory(nil, title: "old connection").replacingOccurrences(of: #""gen":1"#, with: #""gen":0"#)
+        await started.channel.emit(stale)
+        await started.channel.emit(inventory(terminal(pane), title: "back"))
+        await started.channel.emit(inventory(terminal(pane), title: "latest"))
+        try await drained(started.channel)
+        await started.channel.end()
+        guard case .inventory(_, let latest) = try await started.next() else {
+            Issue.record("Expected one coalesced inventory")
+            return
+        }
+        #expect(latest.workspaces.first?.title == "latest")
+        let expected: Set<String> = change == "same agent" ? [pane, other] : [other]
+        #expect(latest.continuousAgentPanes == expected)
+        #expect(try await started.next() == nil)
+        #expect(await started.channel.commands().isEmpty)
+    }
+
     @Test func aSlowReaderHoldsNoScreenOfAnEndedAttachmentOrConnection() async throws {
         let started = try await start()
         try await connect(started)

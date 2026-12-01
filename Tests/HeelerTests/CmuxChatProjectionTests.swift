@@ -8,6 +8,7 @@ struct CmuxChatProjectionTests {
     @MainActor private struct Fixture {
         let host = Host(address: "test-mac", username: "dev", serverKind: .cmux)
         let pane = UUID().uuidString
+        let workspace = UUID().uuidString
         let link = RecordingCmuxTransport()
 
         func inventory(_ generation: Int = 1) throws {
@@ -15,8 +16,9 @@ struct CmuxChatProjectionTests {
             try list(generation)
         }
 
-        func list(_ generation: Int, foreground: Int = 42) throws {
-            try emit(#"{"t":"inventory","gen":\#(generation),"workspaces":[{"id":"\#(UUID().uuidString)","title":"Build","terminals":[{"id":"\#(pane)","agent_source":"omp","agent_state":"blocked","tty":"ttys013","foreground_pid":\#(foreground),"current_directory":"/work"}]}],"groups":[]}"#)
+        func list(_ generation: Int, foreground: Int = 42, program: String = "omp",
+                  state: String = "blocked", title: String = "Build") throws {
+            try emit(#"{"t":"inventory","gen":\#(generation),"workspaces":[{"id":"\#(workspace)","title":"\#(title)","terminals":[{"id":"\#(pane)","agent_source":"\#(program)","agent_state":"\#(state)","tty":"ttys013","foreground_pid":\#(foreground),"current_directory":"/work"}]}],"groups":[]}"#)
         }
 
         func emit(_ json: String) throws {
@@ -115,6 +117,86 @@ struct CmuxChatProjectionTests {
         await lease.close()
         await f.link.script { _ in try await Task.sleep(for: .seconds(3)) }
         await #expect(throws: AsyncDeadlineError.timedOut) { try await p.openChat(f.pane) }
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["foreground", "coalesced foreground", "connection", "host idle", "same process", "hidden"])
+    func theListAndChatSwitcherUseTheDialogOnlyForTheSameWorkingProcess(change: String) async throws {
+        let f = Fixture()
+        let console = ConsoleStore(prefetchesProcessBoundChats: false, connectCmux: { _, _ in f.link })
+        console.setHosts([f.host])
+        try f.emit(#"{"t":"connected","gen":1,"socket":"fixture.sock"}"#)
+        try f.list(1, program: "claude", state: "working")
+        await console.reactivate()
+        defer { console.setHosts([]) }
+        while console.agents.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let agent = try #require(console.agents.first)
+        let chat = try #require(console.chatStore(for: agent, program: .claude))
+        let publish = try #require(chat.blocked.onWorkingClaudeDialogChange)
+        await f.link.files.setProcessEnvironment(["CMUX_SURFACE_ID": f.pane], forProcess: 42, name: "claude", start: "one")
+        await f.answerAttaches()
+        let screen = try await console.readAgentScreen(f.pane, on: f.host.id)
+        let run = try #require(screen.workingClaudeRun)
+        let commands = await f.link.commands.count
+        publish(run)
+        #expect(console.chatDisplayAgents.first?.agent.status == .blocked)
+        let chips = TerminalAgentSwitcherItem.items(for: console.chatDisplayAgents, pins: console.pins) { _ in .heelerDefault }
+        #expect(chips.first?.status == .blocked)
+        #expect(console.agents.first?.agent.status == .working)
+        #expect(chat.agent.status == .working)
+        switch change {
+        case "foreground":
+            try f.list(1, foreground: 99, program: "claude", state: "working")
+            try f.list(1, foreground: 42, program: "claude", state: "working", title: "Updated")
+        case "coalesced foreground":
+            // The session delivered only the newest inventory; the PID was 99
+            // in the one it replaced. The list must drop the old run at once.
+            let json = #"{"t":"inventory","gen":1,"workspaces":[{"id":"\#(f.workspace)","title":"Updated","terminals":[{"id":"\#(f.pane)","agent_source":"claude","agent_state":"working","foreground_pid":42}]}],"groups":[]}"#
+            let previous = json.replacingOccurrences(of: #""foreground_pid":42"#, with: #""foreground_pid":99"#)
+            let channel = ScriptedCmuxChannel()
+            let session = CmuxHostLoopSession(exec: ScriptedCmuxExec([channel]))
+            let events = try await session.events()
+            var pending = events.makeAsyncIterator()
+            await channel.emit(#"{"t":"connected","gen":1,"socket":"fixture.sock"}"#)
+            _ = try await pending.next()
+            await channel.emit(previous)
+            await channel.emit(json)
+            while !(await channel.isDrained) { try await Task.sleep(for: .milliseconds(5)) }
+            await channel.end()
+            guard let delivered = try await pending.next() else {
+                Issue.record("Expected the latest inventory from the host session")
+                return
+            }
+            f.link.eventsPipe.continuation.yield(delivered)
+            #expect(try await pending.next() == nil)
+        case "connection":
+            try f.emit(#"{"t":"connected","gen":2,"socket":"fixture.sock"}"#)
+            try f.list(2, program: "claude", state: "working", title: "Updated")
+        case "host idle":
+            try f.list(1, program: "claude", state: "idle", title: "Updated")
+        case "same process":
+            try f.list(1, program: "claude", state: "working", title: "Updated")
+        default:
+            publish(nil)
+        }
+        let expected: AgentStatus = switch change {
+        case "host idle": .idle
+        case "same process": .blocked
+        default: .working
+        }
+        if change != "hidden" {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while console.agents.first?.workspaceLabel != "Updated", ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(console.agents.first?.workspaceLabel == "Updated")
+        }
+        #expect(console.chatDisplayAgents.first?.agent.status == expected)
+        if change != "hidden" {
+            publish(nil)
+            publish(run)
+            #expect(console.chatDisplayAgents.first?.agent.status == expected)
+        }
+        #expect(await f.link.commands.count == commands)
     }
 
     @Test(.timeLimit(.minutes(1))) func consoleChecksTheBoundSessionBeforeChatCanWrite() async throws {
