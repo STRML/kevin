@@ -461,3 +461,57 @@ extension CmuxChatProjectionTests {
         try await run.value
     }
 }
+
+extension CmuxChatProjectionTests {
+    enum Held: CaseIterable {
+        case key, paste, scroll
+    }
+
+    /// A view's input waits behind whatever it is sending, such as a take of
+    /// the size, and would reach the program after Chat's answer.
+    @Test(.timeLimit(.minutes(1)), arguments: Held.allCases)
+    func chatAnswersNothingWhileATerminalViewStillHoldsInput(held: Held) async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.answerAttaches()
+        let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
+        let handler = TerminalSessionHandler { session in
+            feed.yield(session)
+            for try await _ in session.output {}
+        }
+        let runner = p.terminalRunner()
+        let request = TerminalAttachRequest(target: .terminal(f.pane), cols: 80, rows: 24)
+        let run = Task { try await runner(request, handler) }
+        var sessions = opened.makeAsyncIterator()
+        let terminal = try #require(await sessions.next())
+        let ownership = try #require(terminal.sizeOwnership)
+        let gate = ScriptedTransportCallGate()
+        await f.link.script { command in
+            guard case .viewport = command else { return }
+            await gate.waitUntilOpen()
+        }
+        let take = Task { await ownership.take() }
+        await gate.waitForEntry()
+        switch held {
+        case .key: terminal.send(Data("1".utf8))
+        case .paste: try #require(terminal.paster).paste("1")
+        case .scroll: terminal.scroll(Data("\u{1B}[<64;8;5M".utf8), rows: 3)
+        }
+        let chat = try #require(p.checkedChatTyping(at: f.pane) as? CmuxChatTyping)
+        _ = try await chat.readScreen()
+        await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
+            try await chat.blockedScreen.typeWhileShowing(.keys(["2"]), { _ in true })
+        }
+        #expect(await f.typed().isEmpty)
+        await gate.open()
+        #expect(await take.value == .taken)
+        if held != .scroll {
+            while await f.typed().isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(await f.typed() == [.input(f.held, text: "1", paste: held == .paste)])
+        }
+        await terminal.end()
+        try await run.value
+    }
+}
