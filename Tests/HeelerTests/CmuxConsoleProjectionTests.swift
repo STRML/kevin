@@ -1,10 +1,79 @@
 import Foundation
+import Observation
+import Synchronization
 import Testing
 
 @testable import Heeler
 
 @MainActor
 struct CmuxConsoleProjectionTests {
+    @Test(.timeLimit(.minutes(1))) func listSummariesUpdateTheirOwnCellsAndClearOnWithdrawal() async throws {
+        let link = RecordingCmuxTransport()
+        var refreshes = 0
+        let projection = CmuxConsoleProjection(host: Host(address: "test", username: "dev", serverKind: .cmux),
+                                               connect: { link }, onChange: { refreshes += 1 })
+        let workspace = UUID().uuidString
+        let pane = UUID().uuidString
+        let neighbor = UUID().uuidString
+        func send(_ text: String?, kind: String = "said", state: String = "working", includesPane: Bool = true) throws {
+            var first: [String: Any] = ["id": pane, "agent_source": "claude", "agent_state": state, "foreground_pid": 42]
+            if let text { first["summary"] = ["k": kind, "text": text, "at": 1_796_155_000_123] as [String: Any] }
+            let other: [String: Any] = ["id": neighbor, "agent_source": "codex", "agent_state": "working",
+                                        "summary": ["k": "prompt", "text": "Trace the crash", "at": 1_796_155_000_100] as [String: Any]]
+            let space: [String: Any] = ["id": workspace, "preview": "wrong owner", "preview_at": 999,
+                                        "terminals": includesPane ? [first, other] : [other]]
+            let data = try JSONSerialization.data(withJSONObject: ["workspaces": [space], "groups": []])
+            let inventory = try JSONDecoder().decode(CmuxInventory.self, from: data)
+            link.eventsPipe.continuation.yield(.inventory(generation: 1, inventory))
+        }
+        func waitFor(_ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(condition())
+        }
+        projection.start(isActive: true)
+        defer { projection.end() }
+        link.eventsPipe.continuation.yield(.connected(generation: 1, socket: "fixture"))
+        try send("First reply")
+        try await waitFor { projection.summaryCells[pane]?.value?.text == "First reply" }
+        let cell = try #require(projection.summaryCells[pane])
+        let other = try #require(projection.summaryCells[neighbor])
+        let before = projection.sidebarRevision
+        let initialRefreshes = refreshes
+        let changed = Mutex<[String]>([])
+        withObservationTracking {
+            _ = cell.value
+        } onChange: {
+            changed.withLock { $0.append("pane") }
+        }
+        withObservationTracking {
+            _ = other.value
+        } onChange: {
+            changed.withLock { $0.append("neighbor") }
+        }
+        try send("First reply")
+        try send("Latest reply")
+        try await waitFor { cell.value?.text == "Latest reply" }
+        #expect(projection.sidebarRevision == before)
+        #expect(refreshes == initialRefreshes)
+        #expect(changed.withLock { $0 } == ["pane"])
+        #expect(projection.summaryCells[neighbor] === other)
+        let members = [AgentListMessageMember(cell: other, status: .working), AgentListMessageMember(cell: cell, status: .working)]
+        #expect(AgentListMessageMember.latest(in: members)?.text == "Latest reply")
+        try send("Pick one", kind: "ask")
+        try await waitFor { cell.value?.kind == .ask }
+        #expect(AgentListMessageMember.latest(in: members)?.displayText == "You: Trace the crash")
+        #expect(AgentListMessageMember(cell: cell, status: .blocked).message?.text == "Pick one")
+        try send(nil)
+        try await waitFor { cell.value == nil }
+        #expect(projection.summaryCells[pane] === cell)
+        try send(nil, includesPane: false)
+        try await waitFor { projection.summaryCells[pane] == nil }
+        #expect(cell.value == nil)
+        projection.end()
+        #expect(other.value == nil)
+    }
+
     @Test func onlyListedTerminalSurfacesBecomeRowsAndKeepTheirIDWhenMoved() throws {
         let work = UUID().uuidString
         let other = UUID().uuidString

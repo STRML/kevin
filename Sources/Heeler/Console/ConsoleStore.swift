@@ -817,6 +817,13 @@ final class ConsoleStore {
         return cmux.displayedDialogFrame(agent.id, program: program)
     }
 
+    func listMessageMember(for agent: ConsoleAgent) -> AgentListMessageMember? {
+        guard savedChatEntries[agent.id] == nil,
+              let cmux = projections[agent.hostID] as? CmuxConsoleProjection,
+              let cell = cmux.summaryCells[agent.id.paneID] else { return nil }
+        return AgentListMessageMember(cell: cell, status: agent.agent.status)
+    }
+
     func tmuxProjection(on hostID: Host.ID) -> TmuxConsoleProjection? {
         projections[hostID] as? TmuxConsoleProjection
     }

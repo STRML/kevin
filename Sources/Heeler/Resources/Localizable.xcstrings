@@ -59100,6 +59100,28 @@
         }
       }
     },
+    "Show last message" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最後のメッセージを表示"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示最后一条消息"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "顯示最後一則訊息"
+          }
+        }
+      }
+    },
     "Show shortcut row" : {
       "localizations" : {
         "ja" : {
