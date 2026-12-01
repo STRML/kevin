@@ -173,8 +173,8 @@ struct BlockedCardStoreTests {
         #expect(await chat.pane.keys == (change == "same live dialog" ? [["1"]] : []))
     }
 
-    @Test(arguments: [false, true])
-    func workingChatFindsAnUnrecordedQuestion(transcriptAdvances: Bool) async throws {
+    @Test(arguments: [false, true], ["long", "huge"])
+    func workingChatFindsAnUnrecordedQuestion(transcriptAdvances: Bool, fixture: String) async throws {
         let chat = try ScriptChat("claude-01-ready")
         let store = chat.store
         defer { store.end() }
@@ -191,7 +191,7 @@ struct BlockedCardStoreTests {
             #expect(await chat.pane.reads == count)
         }
 
-        let grid = try ScreenFixture.cmuxQuestion("long")
+        let grid = try ScreenFixture.cmuxQuestion(fixture)
         var question = grid.chatScreen
         question.cmuxDialogRead = chat.stamp
         question.workingClaudeRun = chat.stamp.holder.connectionID

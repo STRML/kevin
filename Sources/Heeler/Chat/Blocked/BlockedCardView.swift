@@ -242,6 +242,11 @@ private struct BlockedDialogCard: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
+                if subject.clippedQuestionIndicator != nil {
+                    Text("Only part of this question fits on the terminal screen.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
                 Text(verbatim: subject.question ?? dialog.title)
                     .font(.body.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)

@@ -83,7 +83,8 @@ struct ClaudeDialogParserTests {
         #expect(question.focus == DialogFocusState(focusedOrdinal: 1))
 
         var next = grid
-        let marker = try #require(next.rowSpans.firstIndex { $0.row == 35 })
+        let markerIndex = next.rowSpans.firstIndex { $0.row == 35 }
+        let marker = try #require(markerIndex)
         next.rowSpans[marker].text = " ↑ 18 more lines "
         let changed = ClaudeDialogParser.parse(next.chatScreen)
         let other = try #require(changed.dialog)
@@ -94,6 +95,26 @@ struct ClaudeDialogParserTests {
     func clippedPhoneQuestionRequiresItsVisibleControls(removedRow: Int) throws {
         var grid = try ScreenFixture.cmuxQuestion("huge")
         grid.rowSpans.removeAll { $0.row == removedRow }
+        #expect(ClaudeDialogParser.parse(grid.chatScreen).dialog == nil)
+    }
+
+    @Test(arguments: ["caption", "footer", "question style", "clipping marker"])
+    func clippedPhoneQuestionRejectsLookalikes(changed: String) throws {
+        var grid = try ScreenFixture.cmuxQuestion("huge")
+        let row = switch changed {
+        case "caption": 34
+        case "footer": 36
+        case "question style": 0
+        default: 35
+        }
+        let position = grid.rowSpans.lastIndex { $0.row == row }
+        let index = try #require(position)
+        switch changed {
+        case "caption": grid.rowSpans[index].text = "that"
+        case "footer": grid.rowSpans[index].text = "Space to select · ↑/↓ to navigate · Esc to cancel"
+        case "question style": grid.rowSpans[index].style = .default
+        default: grid.rowSpans[index].text = " ↑ no more lines "
+        }
         #expect(ClaudeDialogParser.parse(grid.chatScreen).dialog == nil)
     }
 

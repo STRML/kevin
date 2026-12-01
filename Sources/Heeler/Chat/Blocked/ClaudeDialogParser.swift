@@ -280,6 +280,7 @@ private struct ClaudeDialogReader {
             return unrecognized(from: nil, String(localized: "The options do not start at 1, so the list may be scrolled."))
         }
         guard let top = topRule(above: firstRow) else {
+            if let clipped = clippedQuestion(firstOption: firstRow) { return clipped }
             return unrecognized(from: nil, String(localized: "The top of the dialog is off screen."))
         }
         guard let headerRow = (top + 1..<firstRow).first(where: { !rows[$0].isBlank }) else {
@@ -287,7 +288,7 @@ private struct ClaudeDialogReader {
         }
         let header = rows[headerRow]
         if let tabs = QuestionTabs(row: header) {
-            let result = readQuestion(top: top, tabsRow: headerRow, tabs: tabs, firstOption: firstRow)
+            let result = readQuestion(top: top, titleStart: headerRow + 1, tabs: tabs, firstOption: firstRow)
             guard case .dialog(var dialog) = result else { return result }
             if tabs.headers.count > 1 || header.text.contains("✔") {
                 dialog.terminalChoices += (tabs.headers + ["Submit"]).compactMap {
@@ -437,15 +438,40 @@ private struct ClaudeDialogReader {
 
     private static let previewsReason = String(localized: "Kevin could not read this question's previews.")
 
-    private func readQuestion(top: Int, tabsRow: Int, tabs: QuestionTabs, firstOption: Int) -> DialogParseResult {
-        let titleRows = (tabsRow + 1..<firstOption).drop { rows[$0].isBlank }.prefix { !rows[$0].isBlank }
+    /// Claude 2.1.333 clips an oversized question above the options. Its tab and top
+    /// rule are gone. Require the quoted fragment, the complete single-select controls
+    /// and Claude's overflow indicator immediately before its default key hints.
+    private func clippedQuestion(firstOption: Int) -> DialogParseResult? {
+        guard firstOption >= 3, rows[firstOption - 1].isBlank else { return nil }
+        let quoted = rows[..<(firstOption - 1)]
+        guard quoted.allSatisfy({ row in
+            let text = withoutQuoteBar(row)
+            return row.indent == 0 && text.text != row.text && isBoldRow(text)
+        }), quoted.last?.trimmedText.hasSuffix("…") == true else { return nil }
+        guard let marker = rows[(firstOption + 1)...].first(where: {
+            $0.trimmedText.wholeMatch(of: /↑ [1-9][0-9]* more lines?/) != nil
+        }) else { return nil }
+
+        let result = readQuestion(top: 0, titleStart: 0, tabs: nil, firstOption: firstOption, clippedAt: marker.index)
+        guard let question = result.dialog, question.kind == .claudeQuestion,
+              question.focus.focusedOrdinal != nil, question.options.count >= 3,
+              question.options.dropLast(2).allSatisfy({ $0.role == .answer && $0.isChecked == nil }),
+              question.options.suffix(2).map(\.role) == [.otherText, .chat],
+              question.options.suffix(2).map(\.label) == ["Type something.", "Chat about this"] else { return nil }
+        return result
+    }
+
+    private func readQuestion(
+        top: Int, titleStart: Int, tabs: QuestionTabs?, firstOption: Int, clippedAt: Int? = nil
+    ) -> DialogParseResult {
+        let titleRows = (titleStart..<firstOption).drop { rows[$0].isBlank }.prefix { !rows[$0].isBlank }
         // Claude Code 2.1.330 draws a question that wraps with a quote bar.
         let title = joinRows(titleRows.map { withoutQuoteBar(rows[$0]) })
-        let isReview = title == ClaudeDialogParser.reviewPage || tabs.active == "Submit"
-        if !isReview, let column = previewBoxColumn(in: rows[firstOption]) {
+        let isReview = title == ClaudeDialogParser.reviewPage || tabs?.active == "Submit"
+        if !isReview, let tabs, let column = previewBoxColumn(in: rows[firstOption]) {
             return readPreviewQuestion(top: top, tabs: tabs, title: title, firstOption: firstOption, boxColumn: column)
         }
-        guard let scan = scanOptions(from: firstOption, isQuestionPage: !isReview) else {
+        guard let scan = scanOptions(from: firstOption, isQuestionPage: !isReview, clippedAt: clippedAt) else {
             // The notes hint names the preview layout, whose box this read
             // did not find.
             if rows[firstOption...].contains(where: { $0.text.contains("to add notes") }) {
@@ -459,7 +485,8 @@ private struct ClaudeDialogReader {
             return unrecognized(from: top, Self.previewsReason, scan: scan, offersDigits: false)
         }
         var subject = DialogSubject()
-        subject.questionHeaders = tabs.headers
+        subject.questionHeaders = tabs?.headers ?? []
+        subject.clippedQuestionIndicator = clippedAt.map { rows[$0].trimmedText }
 
         if isReview {
             var options: [DialogOption] = []
@@ -532,7 +559,7 @@ private struct ClaudeDialogReader {
         subject.question = title
         return dialog(
             kind: .claudeQuestion, title: title, sourceSuffix: nil, positionLabel: nil, body: [],
-            progress: tabs.active, options: options, top: top, scan: scan, subject: subject)
+            progress: tabs?.active, options: options, top: top, scan: scan, subject: subject)
     }
 
     // MARK: Previews
@@ -765,12 +792,12 @@ private struct ClaudeDialogReader {
     /// Reads the options from the first numbered row down, then the footer.
     /// Nil when rows after the options do not look like a footer, which
     /// means the block is not a live dialog.
-    private func scanOptions(from first: Int, isQuestionPage: Bool) -> OptionScan? {
+    private func scanOptions(from first: Int, isQuestionPage: Bool, clippedAt: Int? = nil) -> OptionScan? {
         var drafts: [OptionDraft] = []
         var numbered = block.rows[...]
         var sawInnerRule = false
         var row = first
-        while row < rows.count {
+        while row < rows.count, row != clippedAt {
             let current = rows[row]
             if let next = numbered.first, next.rowIndex == row {
                 drafts.append(readNumbered(next, isQuestionPage: isQuestionPage, isChat: false))
@@ -802,7 +829,12 @@ private struct ClaudeDialogReader {
             scan.problem = String(localized: "Option \(numbered.first?.number ?? 0) is not where the list continues.")
         }
 
-        guard let footerRows = footerRows(from: row) else { return nil }
+        if let clippedAt, row != clippedAt { return nil }
+        guard let footerRows = footerRows(from: clippedAt.map { $0 + 1 } ?? row) else { return nil }
+        if clippedAt != nil {
+            let hints = footerRows.map(\.trimmedText).joined(separator: " ")
+            guard sawInnerRule, hints == "Enter to select · ↑/↓ to navigate · Esc to cancel" else { return nil }
+        }
         if !footerRows.isEmpty {
             let footer = ClaudeFooter(rows: footerRows)
             scan.footer = footer
@@ -1279,8 +1311,8 @@ private struct ClaudeDialogReader {
             }
         }
         let fingerprint = DialogFingerprint(
-            program: .claude, kind: kind, title: title, sourceSuffix: sourceSuffix, body: body, progress: progress,
-            options: options)
+            program: .claude, kind: kind, title: title, sourceSuffix: sourceSuffix,
+            body: subject.clippedQuestionIndicator.map { body + [$0] } ?? body, progress: progress, options: options)
         return .dialog(
             BlockedDialog(
                 kind: kind, title: title, sourceSuffix: sourceSuffix, positionLabel: positionLabel, body: body,
