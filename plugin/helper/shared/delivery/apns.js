@@ -166,6 +166,8 @@ export function createApnsSender({
       try {
         const answer = await connections.post(origin, request, body, requestTimeoutMs);
         if (answer.unconfirmed) {
+          // A repeated alert shows again; ActivityKit drops a repeated update by its timestamp.
+          if (headers["apns-push-type"] !== "alert") throw new Error("no answer on a closing connection");
           log(`APNs: ${who} got no answer on a closing connection; not sending it again`);
           return "unconfirmed";
         }
