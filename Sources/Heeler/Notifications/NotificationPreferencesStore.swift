@@ -385,7 +385,7 @@ final class NotificationPreferencesStore {
             guard isCurrent(operation, for: host) else { return }
             var file = try NotificationRegistrationFile.decode(read.registration)
             helperRequirements[host.id] = read.standing?.requirement
-            helperDrivesLiveActivity[host.id] = host.serverKind == .cmux ? false : read.standing?.drivesLiveActivity
+            helperDrivesLiveActivity[host.id] = read.standing?.drivesLiveActivity
             helperPresentations[host.id] = read.helper
             // Only an entry carrying this Host's Notification Key is its own;
             // another Host of the same remote user shares this file (#412).

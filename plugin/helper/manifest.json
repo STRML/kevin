@@ -1,6 +1,34 @@
 {
-  "version": "0.5.15",
+  "version": "0.5.16",
   "files": [
+    {
+      "path": "cmux/follower.js",
+      "sha256": "68a416f870e6ba00e1d41c8d79fdd35e8bdcda7a21adfa84bf5961fbb2b866b9"
+    },
+    {
+      "path": "cmux/host.js",
+      "sha256": "6cdc76b2b2be4c5ff8e7163682c59c681d1292e1ea54edb6428aa8dc90a0b1e3"
+    },
+    {
+      "path": "cmux/notifier.js",
+      "sha256": "9b26f153cd58c06b72356f87e5f9ccffde6a14eefe1886d25aafe1a6fbaaa4a6"
+    },
+    {
+      "path": "cmux/panes.js",
+      "sha256": "2caff312bd05a7bdeabd322f5b818a1a281825c6c06bac0f991c949196f48f1a"
+    },
+    {
+      "path": "cmux/signals.js",
+      "sha256": "23c6fca6d979461fe404bacf920d4196f3acf31f88fa5e534be61a92c246dac8"
+    },
+    {
+      "path": "cmux/socket.js",
+      "sha256": "01ebbf0e1c73793fcc175bc0abbe2d7ceded7e5e86b265e3a91bf2a36de3c6c6"
+    },
+    {
+      "path": "cmux/turn-state.js",
+      "sha256": "3db85facd57cec5020211db81b0217b9ccf0773c5ceb8e21eb4394abc06aa7ba"
+    },
     {
       "path": "core/agent-rule.js",
       "sha256": "d85512dc096b156f5876167c9a1738310afc3d1b2e6fb28a5f28372c904b8125"
@@ -11,7 +39,7 @@
     },
     {
       "path": "core/follower.js",
-      "sha256": "902aa77e02a9a890ddff3ab6df90e3a53c3e6102fc9d456ac4b502cb40e0c6eb"
+      "sha256": "63a56606dd8d6ab0c920c9ae99c7c72f7588784b3c55a382738508e87594a25a"
     },
     {
       "path": "core/frames.js",
@@ -59,7 +87,7 @@
     },
     {
       "path": "main.js",
-      "sha256": "7b0c9f143900c1ce4c530dcbad4e7be2796b44edcd86c7796573f18ab65b199a"
+      "sha256": "1f836e90355e20510df26a52214e706164fba10ea9beee60fa984026f25d0ca5"
     },
     {
       "path": "notifications/activity.js",
@@ -67,7 +95,7 @@
     },
     {
       "path": "notifications/notifier.js",
-      "sha256": "251bd3adaea9ab4345adb6bf409f1534e5b0b99423f6a78c74fc751a708db293"
+      "sha256": "f38da081346ea8ddb63d1f0ee24e7a287976ec9bf637c92173993ba43893dae1"
     },
     {
       "path": "notifications/seen-marks.js",
@@ -132,6 +160,10 @@
     {
       "path": "shared/delivery/collapse-key.js",
       "sha256": "7db0b3be2587909a6b7e2a4be55bd12c02c2c1fb932168ea59084c8ec0618fc5"
+    },
+    {
+      "path": "shared/delivery/log-trim.js",
+      "sha256": "52b07dd4163068a4d14ca9e62ae4ad5c5282a1844917b59e055364f09f55263e"
     },
     {
       "path": "shared/delivery/registrations.js",
@@ -323,7 +355,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "c8a1c0348d8b5485799ed7ee8e5e738e85a23eeb0fad73cc7e6664bf0577d207"
+      "sha256": "d0a1ad57dc76ddddd0f07db143dbf233e9e0deaa52528ec1507186d95610cb64"
     }
   ]
 }
