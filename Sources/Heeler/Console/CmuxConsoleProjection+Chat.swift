@@ -231,6 +231,7 @@ extension CmuxConsoleProjection {
                                 foreground: self.chatForeground(surface.id)))
                         }
                     }
+                    surface.willType(from: user)
                     return (try await surface.transport.send(command, generation: surface.generation), expected)
                 }
                 typed = counted

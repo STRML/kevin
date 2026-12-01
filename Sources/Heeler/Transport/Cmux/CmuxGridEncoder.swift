@@ -47,6 +47,24 @@ struct CmuxGridEncoder: Sendable {
         return min(bottom, max(0, cursorRow))
     }
 
+    /// What the phone should be displaying, including horizontal clipping and blank padding.
+    /// Ghostty can trim or pad trailing spaces when it reads a row back.
+    func matchesViewport(_ viewport: [String]) -> Bool {
+        guard let painted, viewport.count == painted.lines.count else { return false }
+        for (line, visible) in zip(painted.lines, viewport) {
+            var expected = ""
+            var edge = 0
+            for run in line {
+                guard run.column >= edge else { return false }
+                expected += String(repeating: " ", count: run.column - edge) + run.text
+                edge = run.column + run.width
+            }
+            guard expected.dropLast(expected.reversed().prefix(while: { $0 == " " }).count)
+                    == visible.dropLast(visible.reversed().prefix(while: { $0 == " " }).count) else { return false }
+        }
+        return true
+    }
+
     /// The terminal no longer shows what was painted (a new terminal, or a
     /// reconnect): the next grid is a full paint.
     mutating func forget() {

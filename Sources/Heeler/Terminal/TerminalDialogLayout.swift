@@ -25,6 +25,42 @@ struct TerminalDialogSpan: Hashable, Sendable {
         let start = TerminalCellWidth.width(of: row.text[..<range.lowerBound])
         return Self(choice: choice, row: row.index, columns: start..<(start + TerminalCellWidth.width(of: label)))
     }
+
+    func mouseLabelColumn(on row: ScreenRow, in dialog: BlockedDialog, visible: Range<Int>) -> Int? {
+        func match(_ label: String) -> Int? {
+            guard let range = Self.label(label, on: row, choice: choice)?.columns,
+                  visible.lowerBound <= range.lowerBound, range.upperBound <= visible.upperBound else { return nil }
+            return range.lowerBound
+        }
+        switch choice {
+        case .tab(let title): return match(title)
+        case .notes: return match("Notes:")
+        case .option(let ordinal):
+            guard let option = dialog.option(ordinal) else { return nil }
+            let complete = match(option.label)
+            let pointer = dialog.program == .codex ? DialogRowScanner.codexPointer : DialogRowScanner.claudePointer
+            if let numbered = DialogRowScanner.numberedOption(in: row, pointer: pointer) {
+                guard numbered.number == option.number else { return nil }
+                var start = numbered.labelColumn
+                let afterNumber = DialogRowScanner.runs(of: row, from: start).map(\.text).joined()
+                if option.isChecked != nil, afterNumber.first == "[", afterNumber.dropFirst(2).hasPrefix("] ") { start += 4 }
+                if complete == start { return start }
+
+                // A wrapped label can share only its first word with this row. That word
+                // must occur once, immediately after this option's number or checkbox.
+                guard let word = option.label.split(whereSeparator: \.isWhitespace).first,
+                      match(String(word)) == start,
+                      DialogRowScanner.runs(of: row, from: start).map(\.text).joined()
+                        .split(whereSeparator: \.isWhitespace).first == word else { return nil }
+                return start
+            }
+            guard let complete else { return nil }
+            if columns != nil || complete == row.indent || row.trimmedText == "\(pointer) \(option.label)" {
+                return complete
+            }
+            return nil
+        }
+    }
 }
 
 struct TerminalDialogLayout: Equatable {
@@ -32,11 +68,16 @@ struct TerminalDialogLayout: Equatable {
         var choice: TerminalDialogChoice
         var row: Int
         var columns: Range<Int>
+        var activationColumn: Int?
     }
+    let tracksMouse: Bool
     private(set) var targets: [Target] = []
+    var keyTargets: [Target] { tracksMouse ? [] : targets }
+    var accessibilityTargets: [Target] { tracksMouse ? targets.filter { $0.activationColumn != nil } : targets }
 
     init(dialog: BlockedDialog, screen: ANSIScreen, viewport: [String],
-         columns: Int, firstRow: Int, live: Bool) {
+         columns: Int, firstRow: Int, live: Bool, tracksMouse: Bool = false) {
+        self.tracksMouse = tracksMouse
         guard live, columns > 0, firstRow >= 0, !dialog.terminalChoices.isEmpty else { return }
         // The host-loop grid and Ghostty paint arrive independently. A matching option alone
         // cannot distinguish two questions with the same Yes/No rows.
@@ -58,10 +99,13 @@ struct TerminalDialogLayout: Equatable {
             let visible = viewport.indices.contains(local) && cells.lowerBound >= 0 && !cells.isEmpty
                 && cells.upperBound <= min(columns, width)
             // A description on its own cannot identify a choice whose label the phone clipped.
-            if encountered.insert(span.choice).inserted, !visible { hiddenChoices.insert(span.choice) }
+            let isLabelRow = encountered.insert(span.choice).inserted
+            if isLabelRow, !visible { hiddenChoices.insert(span.choice) }
             guard visible, !hiddenChoices.contains(span.choice),
                   (try? TerminalDialogAnswer.plan(span.choice, on: dialog)) != nil else { continue }
-            targets.append(Target(choice: span.choice, row: local, columns: cells))
+            let activationColumn = tracksMouse && isLabelRow
+                ? span.mouseLabelColumn(on: screen.rows[span.row], in: dialog, visible: cells) : nil
+            targets.append(Target(choice: span.choice, row: local, columns: cells, activationColumn: activationColumn))
         }
     }
 

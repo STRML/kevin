@@ -926,6 +926,57 @@ extension CmuxConsoleProjectionTests {
         return view
     }
 
+    @Test(.timeLimit(.minutes(1))) func anotherViewsKeyNeverPrecedesTheDeletesOfAnOldCorrection() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let a = try await watch(project, pane)
+        let b = try await watch(project, pane)
+        let editor = try #require(a.session.cmuxPane)
+        let held = RecordingCmuxTransport.held(pane)
+        #expect(editor.replaceText(from: "old", to: "ok", starting: true))
+        try await b.session.sendAcknowledged(Data("X".utf8))
+        try await a.session.sendAcknowledged(Data("!".utf8))
+        let text = await link.commands.map(\.1).compactMap { command -> String? in
+            guard case .input(held, let text, false) = command else { return nil }
+            return text
+        }
+        #expect(text == ["\u{7f}\u{7f}k", "X", "!"] || text == ["X", "!"])
+        await a.session.end()
+        await b.session.end()
+        try await a.run.value
+        try await b.run.value
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aClickWaitingForThePaneDropsIfAnotherViewAcceptsAKey() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let a = try await wheelView(project, pane, on: link)
+        let b = try await watch(project, pane)
+        let editor = try #require(a.session.cmuxPane)
+        let surface = try await project.openSurface(pane, user: UUID())
+        let gate = ScriptedTransportCallGate()
+        let holding = Task { try await surface.writes.inTurn { await gate.waitUntilOpen() } }
+        await gate.waitForEntry()
+        let cell = try #require(editor.mouseTarget(column: 7, row: 4, size: .init(columns: 80, rows: 24),
+                                                   viewport: Array(repeating: "", count: 24)))
+        editor.click(cell)
+        b.session.send(Data("X".utf8))
+        await gate.open()
+        try await holding.value
+        // Drain the first queue with a motion report, which does not itself invalidate a click.
+        try await a.session.sendAcknowledged(Data("\u{1b}[<32;8;5M".utf8))
+        let clicked = await link.commands.contains { if case .click = $0.1 { true } else { false } }
+        #expect(!clicked)
+        await a.session.end()
+        await b.session.end()
+        try await a.run.value
+        try await b.run.value
+    }
+
     private var threeNotches: Data { Data(String(repeating: "\u{1B}[<64;8;5M", count: 3).utf8) }
 
     private func scrolls(_ link: RecordingCmuxTransport) async -> Int {

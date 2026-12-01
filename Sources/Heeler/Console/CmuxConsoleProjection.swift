@@ -104,6 +104,11 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         /// Whether some of it can still reach the program.
         var hasPendingInput: Bool { viewers.values.contains { $0.hasPendingInput } }
         var writes: CmuxWriteOrder { input.writes }
+
+        /// Other views' positions and pending corrections were measured before this input.
+        func willType(from user: UUID) {
+            for (id, viewer) in viewers where id != user { viewer.invalidateScreenInput() }
+        }
         var grid: CmuxGrid?
         /// The loop's number for `grid`.
         var gridSequence = 0
@@ -560,7 +565,17 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             throw TerminalProgramEnd.finished
         }
         handler.transportDidBecomeReady(transportGeneration)
-        let viewer = CmuxPaneAttach(surfaceID: surface.id, tally: surface.input.tally, write: { [weak self] input in
+        let viewer = CmuxPaneAttach(surfaceID: surface.id, tally: surface.input.tally,
+                                    paneHasPendingInput: { surface.hasPendingInput }, writeEdit: { [weak self] read in
+            guard let self else { throw CmuxFailure.notConnected }
+            try await surface.writes.inTurn {
+                try self.require(surface, user: user)
+                guard let text = try await read() else { return }
+                try self.require(surface, user: user)
+                surface.willType(from: user)
+                try await self.deliver(.input(self.attachment(of: surface), text: text, paste: false), to: surface)
+            }
+        }, write: { [weak self] input in
             guard let self else { throw CmuxFailure.notConnected }
             try self.require(surface, user: user)
             try await self.write(input, from: user, on: surface)
@@ -603,7 +618,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
                 if surface.sizeClaims.hasTakeOut { throw TerminalAttachInputError.notSent }
                 throw CmuxPaneAttach.SizeLost()
             }
-        case .text, .paste, .key, .scroll: break
+        case .text, .paste, .key, .scroll, .click: break
         }
         let command = try input.command(attachment(of: surface))
         let isTake = if case .viewport(_, _, take: true) = input { true } else { false }
@@ -612,10 +627,24 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             switch input {
             case .viewport, .clearViewport: try await deliver(command, to: surface)
             case .text, .paste, .key:
-                try await surface.writes.inTurn { try await self.deliver(command, to: surface) }
+                try await surface.writes.inTurn {
+                    try self.require(surface, user: user)
+                    surface.willType(from: user)
+                    try await self.deliver(command, to: surface)
+                }
+            case .click(let target, let sendBy):
+                try await surface.writes.inTurn(holdingUntil: sendBy) {
+                    try self.require(surface, user: user)
+                    guard ContinuousClock.now < sendBy, surface.grid == target.grid, let view = surface.viewers[user],
+                          view.acceptsQueuedClick(target) else { throw TerminalAttachInputError.notSent }
+                    surface.willType(from: user)
+                    try await self.deliver(command, to: surface)
+                }
             case .scroll(_, _, _, let sendBy):
                 try await surface.writes.inTurn(holdingUntil: sendBy) {
                     if let sendBy, ContinuousClock.now >= sendBy { throw TerminalAttachInputError.notSent }
+                    try self.require(surface, user: user)
+                    surface.willType(from: user)
                     try await self.deliver(command, to: surface)
                 }
             }
@@ -632,7 +661,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
                     await clearUnclaimedSize(of: surface)
                 }
                 throw TerminalAttachInputError.notSent
-            case .clearViewport, .scroll: throw TerminalAttachInputError.notSent
+            case .clearViewport, .scroll, .click: throw TerminalAttachInputError.notSent
             case .text, .paste, .key: throw Self.inputTooLate
             }
         } catch {

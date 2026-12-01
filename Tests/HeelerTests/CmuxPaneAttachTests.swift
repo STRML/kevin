@@ -5,6 +5,126 @@ import Testing
 
 @MainActor
 struct CmuxPaneAttachTests {
+    @Test func aTouchTargetsOnlyTheDisplayedLiveCell() async throws {
+        let wheel = Wheel()
+        let session = try await wheel.open(columns: 20, rows: 6, paneColumns: 10, paneRows: 9)
+        let attach = try #require(wheel.attach)
+        let rows = Array(repeating: "", count: 6)
+        let size = CmuxGrid.Size(columns: 20, rows: 6)
+        let cell = try #require(attach.mouseTarget(column: 7, row: 1, size: size, viewport: rows))
+        #expect(cell.column == 7 && cell.row == 4)
+        #expect(attach.mouseTarget(column: 10, row: 1, size: size, viewport: rows) == nil)
+        #expect(attach.mouseTarget(column: 0, row: 6, size: size, viewport: rows) == nil)
+        #expect(attach.mouseTarget(column: 7, row: 1, size: size, viewport: ["old"] + rows.dropFirst()) == nil)
+        attach.click(cell)
+        try await settles { wheel.writes.count == 1 }
+        if case .click(let sent, _)? = wheel.writes.first {
+            #expect(sent.column == 7 && sent.row == 4)
+        } else { Issue.record("Expected one cmux click") }
+        wheel.paint(mouse: false)
+        attach.click(cell)
+        try await session.sendAcknowledged(Data("x".utf8))
+        #expect(wheel.writes.count == 2)
+        #expect(wheel.writes.last == .text("x"))
+        await session.end()
+    }
+
+    @Test func aPrimaryScreenMustEchoItsLiveAnchorForAClick() async throws {
+        let wheel = Wheel()
+        let session = try await wheel.open(columns: 8, rows: 2, paneColumns: 8, paneRows: 2, screen: .primary)
+        let attach = try #require(wheel.attach)
+        let size = CmuxGrid.Size(columns: 8, rows: 2)
+        #expect(attach.mouseTarget(column: 1, row: 0, size: size, viewport: ["", ""]) == nil)
+        await session.end()
+    }
+
+    @Test func successiveDictationHypothesesSendOneGraphemeEditAndPreserveThePrefix() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let pane = CmuxPaneAttach(surfaceID: "P", write: { writes.append($0) }, release: {})
+        let session = pane.open()
+        let before = "run this: cafe\u{301} 👩‍💻 now"
+        #expect(pane.replaceText(from: before, to: "run this: ", starting: true))
+        #expect(pane.replaceText(from: "run this: ", to: "run this: café 👩‍💻 later", starting: false))
+        #expect(pane.replaceText(from: "run this: café 👩‍💻 later", to: "run this: café 👩‍💻 soon", starting: true))
+        #expect(pane.hasPendingInput)
+        try await session.sendAcknowledged(Data("\r".utf8))
+        #expect(writes == [.text("\u{7f}\u{7f}\u{7f}soon"), .key("enter")])
+        await session.end()
+    }
+
+    @Test func UIKitSelectionDeleteAndInsertionProduceOneTerminalWrite() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let pane = CmuxPaneAttach(surfaceID: "P", write: { writes.append($0) }, release: {})
+        let session = pane.open()
+        let controller = TerminalInputController()
+        let generation = controller.beginSession(writer: { session.send($0) }, cmuxPane: pane)
+        controller.sessionDidBecomeLive(generation)
+        let view = TerminalScreenView.makeConfiguredTerminal()
+        view.inputController = controller
+        view.insertText("run: café 👩‍💻")
+        let start = try #require(view.position(from: view.beginningOfDocument, offset: 5))
+        view.selectedTextRange = view.textRange(from: start, to: view.endOfDocument)
+        view.deleteBackward()
+        view.insertText("café done")
+        try await session.sendAcknowledged(Data("\r".utf8))
+        #expect(writes == [.text("\u{7f}done"), .key("enter")])
+        await session.end()
+    }
+
+    @Test func anOldUIKitReplacementCannotEraseTextOnTheNextAttach() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let first = CmuxPaneAttach(surfaceID: "P", write: { _ in }, release: {})
+        let second = CmuxPaneAttach(surfaceID: "P", write: { writes.append($0) }, release: {})
+        let session = second.open()
+        let controller = TerminalInputController()
+        let old = controller.beginSession(writer: { _ in }, cmuxPane: first)
+        controller.sessionDidBecomeLive(old)
+        let view = TerminalScreenView.makeConfiguredTerminal()
+        view.inputController = controller
+        view.insertText("old line")
+        let range = try #require(view.textRange(from: view.beginningOfDocument, to: view.endOfDocument))
+        controller.endSession(old)
+        let new = controller.beginSession(writer: { session.send($0) }, cmuxPane: second)
+        controller.sessionDidBecomeLive(new)
+        view.replace(range, withText: "old correction")
+        try await session.sendAcknowledged(Data("n".utf8))
+        #expect(writes == [.text("n")])
+        #expect(view.offset(from: view.beginningOfDocument, to: view.endOfDocument) == 0)
+        await session.end()
+    }
+
+    @Test func disablingAndReenablingTheSameViewExpiresAnUnsentHypothesis() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let pane = CmuxPaneAttach(surfaceID: "P", write: { writes.append($0) }, release: {})
+        let session = pane.open()
+        let controller = TerminalInputController()
+        let gen = controller.beginSession(writer: { session.send($0) }, cmuxPane: pane)
+        controller.sessionDidBecomeLive(gen)
+        let view = TerminalScreenView.makeConfiguredTerminal()
+        view.inputController = controller
+        view.insertText("prefix old")
+        let original = try #require(view.textRange(from: view.beginningOfDocument, to: view.endOfDocument))
+        view.replace(original, withText: "prefix longer")
+        let pending = try #require(view.textRange(from: view.beginningOfDocument, to: view.endOfDocument))
+        controller.isEnabled = false
+        controller.isEnabled = true
+        view.replace(pending, withText: "guess")
+        try await session.sendAcknowledged(Data("x".utf8))
+        #expect(writes == [.text("x")])
+        #expect(view.offset(from: view.beginningOfDocument, to: view.endOfDocument) == 0)
+        await session.end()
+    }
+
+    @Test func closingAnAttachDiscardsItsDictationHypothesis() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let pane = CmuxPaneAttach(surfaceID: "P", write: { writes.append($0) }, release: {})
+        let session = pane.open()
+        #expect(pane.replaceText(from: "read 👩‍💻", to: "read done", starting: true))
+        pane.finish()
+        await session.end()
+        #expect(writes.isEmpty)
+    }
+
     @Test func anAttachPaintsItsSurfaceAndStopsWritingWhenThePaneCloses() async throws {
         let pane = UUID().uuidString
         var writes: [CmuxPaneAttach.Input] = []
@@ -608,7 +728,7 @@ extension CmuxPaneAttachTests {
         await session.end()
     }
 
-    /// A click could choose an option, so only the wheel leaves the phone.
+    /// Only an actual local tap can click. Raw mouse reports from the emulator cannot.
     @Test(.timeLimit(.minutes(1))) func clicksAndMotionSendNothing() async throws {
         let wheel = Wheel()
         let session = try await wheel.open()

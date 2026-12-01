@@ -40,6 +40,50 @@ struct TerminalDialogTapTests {
         #expect(descriptionOnly.targets.isEmpty)
     }
 
+    @Test func trackedClaudeOptionsLeaveTheTapToThePaneAndKeepAnAccessibleLabelCell() throws {
+        let screen = try question()
+        let dialog = try #require(BlockedDialogParser.parse(screen, program: .claude).dialog)
+        let viewport = screen.rows.map(\.text)
+        func layout(tracksMouse: Bool) -> TerminalDialogLayout {
+            TerminalDialogLayout(dialog: dialog, screen: screen, viewport: viewport, columns: 80,
+                                 firstRow: 0, live: true, tracksMouse: tracksMouse)
+        }
+        let tracked = layout(tracksMouse: true)
+        #expect(tracked.keyTargets.isEmpty)
+        let large = try #require(tracked.targets.first { $0.choice == .option(2) })
+        #expect(large.row == 33)
+        #expect(large.activationColumn == 5)
+
+        let untracked = layout(tracksMouse: false)
+        #expect(untracked.keyTargets.contains { $0.choice == .option(2) && $0.row == 33 })
+    }
+
+    @Test func aWrappedMouseOptionClicksTheStartOfItsLabelAndNeverItsContinuation() throws {
+        let ansi = try ScreenFixture.text("claude-39-c8-phone-question-titled-rule")
+            .replacingOccurrences(of: "Large", with: "Review changes")
+            .replacingOccurrences(of: "Choose the large size", with: "\u{1B}[0mbefore release")
+        let screen = ANSIScreenDecoder.decode(ansi)
+        let dialog = try #require(BlockedDialogParser.parse(screen, program: .claude).dialog)
+        #expect(dialog.option(2)?.label == "Review changes before release")
+        let layout = TerminalDialogLayout(dialog: dialog, screen: screen, viewport: screen.rows.map(\.text),
+                                          columns: 80, firstRow: 0, live: true, tracksMouse: true)
+        let cells = layout.accessibilityTargets.filter { $0.choice == .option(2) }
+        #expect(cells.map(\.row) == [33])
+        #expect(cells.first?.activationColumn == 5)
+    }
+
+    @Test func aRepeatedLabelBesideOtherContentCannotCreateAnAccessibleMouseAction() throws {
+        let ansi = try ScreenFixture.text("claude-39-c8-phone-question-titled-rule")
+            .replacingOccurrences(of: "Large", with: "Review changes\u{1B}[38;2;153;153;153m · Review changes")
+        let screen = ANSIScreenDecoder.decode(ansi)
+        let dialog = try #require(BlockedDialogParser.parse(screen, program: .claude).dialog)
+        #expect(dialog.option(2)?.label == "Review changes")
+        let layout = TerminalDialogLayout(dialog: dialog, screen: screen, viewport: screen.rows.map(\.text),
+                                          columns: 80, firstRow: 0, live: true, tracksMouse: true)
+        #expect(!layout.accessibilityTargets.contains { $0.choice == .option(2) })
+        #expect(layout.keyTargets.isEmpty)
+    }
+
     @Test func wideCellsAndHorizontalClippingUseTheDisplayedColumns() throws {
         let ansi = try ScreenFixture.text("claude-39-c8-phone-question-titled-rule")
         let screen = ANSIScreenDecoder.decode(ansi.replacingOccurrences(of: "Large", with: "青色"))

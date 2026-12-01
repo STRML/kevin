@@ -1012,7 +1012,7 @@ final class AttachTerminalStore {
                 scrollDragBegan: { session.beginScrollDrag() },
                 acknowledgedWriter: { data in try await session.sendAcknowledged(data) },
                 tmuxSend: session.tmuxSend,
-                paster: session.paster)
+                paster: session.paster, cmuxPane: session.cmuxPane)
             self.inputGeneration = generation
             return generation
         }
