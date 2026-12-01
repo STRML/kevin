@@ -235,7 +235,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         surface.attachment = attachment
         if let reason = surface.earlyEnds[attachment] {
             end(surface, reason)
-            throw reason == .revoked ? Self.disconnectedOnTheMac : TerminalProgramEnd.finished
+            if reason == .revoked { throw Self.disconnectedOnTheMac }
+            throw TerminalProgramEnd.finished
         }
         revoked.remove(surface.id)
         if let grid = surface.earlyGrids[attachment] { show(grid, on: surface) }
