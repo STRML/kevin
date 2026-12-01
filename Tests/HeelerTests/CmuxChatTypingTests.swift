@@ -124,7 +124,8 @@ struct CmuxChatTypingTests {
     @Test(arguments: ["paste", "enter", "card"])
     func uncertainInputHoldsAllInputUntilTheHostAnswersAndWarnsOnce(lost: String) async throws {
         let pane = Pane()
-        let typing = CmuxChatTyping(open: { try pane.open() })
+        let state = CmuxChatTyping.InputState()
+        let typing = CmuxChatTyping(state: state, open: { try pane.open() })
         let card = typing.blockedScreen
         _ = try await card.readScreen()
         pane.afterWrite = { pane.loseAnswer = lost != "enter" || pane.writes.last == "enter" }
@@ -138,17 +139,25 @@ struct CmuxChatTypingTests {
         pane.afterWrite = nil
         pane.loseAnswer = false
         pane.canSettle = false
-        _ = try await typing.readScreen()
-        await #expect(throws: (any Error).self) { try await card.type(.keys(["1"])) { _ in true } }
+        pane.connectionID = UUID()
+        let resumed = CmuxChatTyping(state: state, open: { try pane.open() })
+        _ = try await resumed.readScreen()
+        await #expect(throws: (any Error).self) { try await resumed.press(["1"]) }
         #expect(pane.writes == first)
         pane.canSettle = true
-        guard case .refused(.inputNotReady) = await typing.send("retry", route: .chat, attach: nil) else {
-            Issue.record("The first settled retry should only warn")
-            return
+        if lost == "card" {
+            await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
+                try await resumed.blockedScreen.type(.keys(["1"])) { _ in true }
+            }
+        } else {
+            guard case .refused(.inputNotReady) = await resumed.send("retry", route: .chat, attach: nil) else {
+                Issue.record("The first settled retry should only warn")
+                return
+            }
         }
         #expect(pane.writes == first)
         #expect(pane.settles == 2)
-        #expect(await typing.send("new", route: .chat, attach: nil) == .submitted)
+        #expect(await resumed.send("new", route: .chat, attach: nil) == .submitted)
         #expect(pane.writes == first + ["new", "enter"])
     }
 
