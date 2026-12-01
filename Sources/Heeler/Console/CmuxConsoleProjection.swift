@@ -211,7 +211,13 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     }
 
     func resume() async { start(isActive: true) }
-    func revalidate() async { if status != .connected { await retry() } }
+    /// A dial on its way is left to finish; foregrounding asks right after resuming.
+    func revalidate() async {
+        switch status {
+        case .failed, .reconnecting: await retry()
+        default: break
+        }
+    }
     func suspend() async { await stop(.suspended) }
     func cancelConnecting() async { await stop(.suspended) }
     func retry() async { await stop(.suspended); start(isActive: true) }
