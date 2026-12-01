@@ -13,6 +13,7 @@ import importlib.util
 import io
 import json
 import socket
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -38,6 +39,7 @@ class FakePane:
         self.title = None
         self.rows = ["READY"] if ready else []
         self.count = 0
+        self.revision = 0
 
     def serve(self, connection):
         threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
@@ -71,15 +73,20 @@ class FakePane:
         if method == "mobile.workspace.list":
             return {"ok": True, "result": {"groups": [], "workspaces": [
                 {"id": MINE_WORKSPACE, "title": self.title, "terminals": [{"id": MINE}]}]}}
+        if method == "system.tree":
+            surfaces = [{"id": MINE, "tty": "ttys009"}]
+            return {"ok": True, "result": {"windows": [{"workspaces": [{"panes": [{"surfaces": surfaces}]}]}]}}
         if method == "mobile.terminal.replay":
-            grid = {"columns": 80, "rows": 24, "row_spans": [
+            self.revision += 1
+            grid = {"columns": 80, "rows": 24, "render_revision": self.revision,
+                    "row_space_revision": self.revision, "row_spans": [
                 {"row": n, "column": 0, "text": text} for n, text in enumerate(self.rows)]}
             return {"ok": True, "result": {"render_grid": grid}}
         if method in ("mobile.terminal.input", "mobile.terminal.paste"):
             if "text" not in params:
                 return {"ok": False, "error": {"code": "invalid_params", "message": "Missing text"}}
-            if params["text"] == "~kitty~":
-                self.rows.append("KITTY")
+            if params["text"] in ("~kitty~", "~seq~", "~alt~", "~wide~"):
+                self.rows.append(params["text"].strip("~").upper())
             else:
                 self.received(params["text"].replace("\n", "\r").encode())
         if method == "surface.send_key":
@@ -88,14 +95,16 @@ class FakePane:
 
 
 class ProbeKeysTests(unittest.TestCase):
-    def run_probe(self, pane):
+    def run_probe(self, pane, argv=()):
         ours, theirs = socket.socketpair()
         self.addCleanup(ours.close)
         pane.serve(ours)
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             status = load().main(
-                [], connect=lambda: (theirs, "/fake"), timing={"settle": 0.05, "ready": 0.5, "expiry": 0.05})
+                list(argv), connect=lambda: (theirs, "/fake"),
+                processes=lambda: "9 9 9 ttys009 /usr/bin/python3\n",
+                timing={"settle": 0.05, "ready": 0.5, "expiry": 0.05})
         return status, output.getvalue()
 
     def targets(self, pane):
@@ -117,6 +126,29 @@ class ProbeKeysTests(unittest.TestCase):
         self.assertIn("| input `x\\r` ", output)
         self.assertIn("| send_key `shift+enter` |", output)
         self.assertIn("780d", output)
+
+    def test_names_what_differs_between_replays_of_an_idle_pane(self):
+        status, output = self.run_probe(FakePane())
+        self.assertEqual(status, 0, output)
+        self.assertIn("Fields that differ: render_revision, row_space_revision\n", output)
+        self.assertIn("not ignored by the loop: row_space_revision\n", output)
+
+    def test_names_the_foreground_process_of_its_pane(self):
+        status, output = self.run_probe(FakePane())
+        self.assertEqual(status, 0, output)
+        self.assertIn("tty ttys009, foreground pid 9 /usr/bin/python3", output)
+
+    def test_saves_replays_of_its_own_pane_when_asked(self):
+        pane = FakePane()
+        with tempfile.TemporaryDirectory() as directory:
+            status, output = self.run_probe(pane, ["--fixtures", directory])
+            self.assertEqual(status, 0, output)
+            saved = {path.name: json.loads(path.read_text()) for path in Path(directory).iterdir()}
+        self.assertEqual(
+            set(saved),
+            {"cmux-replay-%s.json" % n for n in ("scrollback", "scrollback-screen", "alternate", "wide")})
+        self.assertTrue(all("render_grid" in reply for reply in saved.values()))
+        self.assertLessEqual(self.targets(pane), {MINE, MINE_WORKSPACE})
 
     def test_closes_the_workspace_when_the_reader_never_starts(self):
         pane = FakePane(ready=False)

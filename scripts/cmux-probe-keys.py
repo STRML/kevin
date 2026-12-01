@@ -7,8 +7,12 @@ Run it on the Mac, from a process cmux admits:
 
 It creates one unfocused workspace named heeler-spike-keys-*, runs a raw-mode
 byte reader in it, types into that pane only, closes the workspace, and prints
-Markdown for docs/research/cmux-socket-observations.md. `--program` prints the
-host loop's program instead, for the sshd check:
+Markdown for docs/research/cmux-socket-observations.md. It reports the bytes each
+way of typing delivers, which grid fields change on an idle pane, the pane's tty
+and foreground process, and how a phone-sized viewport lapses. `--fixtures DIR`
+also saves replays of that pane: scrollback, alternate screen and wide text.
+
+`--program` prints the host loop's program instead, for the sshd check:
 
     scripts/cmux-probe-keys.py --program | ssh <host> /usr/bin/python3 -I - probe kevin
 
@@ -47,6 +51,16 @@ try:
             break
         if data == b"~kitty~":
             os.write(1, b"\x1b[>1uKITTY\r\n")
+            continue
+        if data == b"~seq~":
+            os.write(1, b"".join(b"%d\r\n" % n for n in range(1, 301)) + b"SEQ\r\n")
+            continue
+        if data == b"~alt~":
+            os.write(1, b"\x1b[?1049h\x1b[2J\x1b[HALT\r\n~\r\n~\r\n")
+            continue
+        if data == b"~wide~":
+            text = "\u6f22\u5b57 \U0001f469\u200d\U0001f4bb e\u0301 WIDE"
+            os.write(1, b"\x1b[?1049l\r\n" + text.encode() + b"\r\n")
             continue
         for start in range(0, len(data), 16):
             count += 1
@@ -151,6 +165,45 @@ def sizing(result) -> str:
         grid.get("columns"), grid.get("rows"), "present" if state else "absent", mode, participants)
 
 
+def measure_idle(pane):
+    grids = []
+    for _ in range(10):
+        grids.append(pane.replay().get("render_grid") or {})
+        time.sleep(0.1)
+    keys = sorted({key for grid in grids for key in grid})
+    differ = [key for key in keys if any(grid.get(key) != grids[0].get(key) for grid in grids)]
+    extra = [key for key in differ if key not in pane.host["CAPTURE_COUNTERS"]]
+    print("\nIdle pane, 10 replays. Fields that differ: %s" % (", ".join(differ) or "none"))
+    print("Of those, not ignored by the loop: %s" % (", ".join(extra) or "none"))
+
+
+def measure_foreground(pane, processes):
+    tty = pane.host["ttys_of"](pane.cmux.call("system.tree", {"all_windows": True})).get(pane.surface)
+    try:
+        pid, command = pane.host["foreground_by_tty"](processes()).get(tty, (None, None))
+    except OSError as error:
+        pid, command = None, str(error)
+    print("\nsystem.tree tty %s, foreground pid %s %s" % (tty, pid, command))
+
+
+def save_fixtures(pane, directory) -> bool:
+    cases = [
+        ("~seq~", "SEQ", {"scrollback": {}, "scrollback-screen": {"anchor": "screen"}}),
+        ("~alt~", "ALT", {"alternate": {}}),
+        ("~wide~", "WIDE", {"wide": {}}),
+    ]
+    for command, word, saved in cases:
+        pane.cmux.call("mobile.terminal.input", {"surface_id": pane.surface, "text": command})
+        if not pane.wait_for(word):
+            print("The reader never printed %s." % word, file=sys.stderr)
+            return False
+        for name, params in saved.items():
+            path = Path(directory) / ("cmux-replay-%s.json" % name)
+            path.write_text(json.dumps(pane.replay(**params), ensure_ascii=False, indent=1), encoding="utf-8")
+            print("Saved %s" % path)
+    return True
+
+
 def measure_viewport(pane):
     rows = [("before", sizing(pane.replay()))]
     lease = dict(client_id=CLIENT, viewport_columns=50, viewport_rows=20)
@@ -191,11 +244,12 @@ def owned(cmux, workspace, surface) -> bool:
     return False
 
 
-def main(argv, connect=None, timing=None) -> int:
+def main(argv, connect=None, timing=None, processes=None) -> int:
     if argv == ["--program"]:
         sys.stdout.write(program())
         return 0
-    if argv:
+    fixtures = argv[1] if len(argv) == 2 and argv[0] == "--fixtures" else None
+    if argv and fixtures is None:
         print(__doc__, file=sys.stderr)
         return 2
     timing = dict(TIMING, **(timing or {}))
@@ -225,6 +279,10 @@ def main(argv, connect=None, timing=None) -> int:
                 print("The reader never said READY in the new pane.", file=sys.stderr)
                 return 1
             print("Measured through %s." % path)
+            measure_idle(pane)
+            measure_foreground(pane, processes or host["list_processes"])
+            if fixtures and not save_fixtures(pane, fixtures):
+                return 1
             complete = measure_keys(pane)
             measure_viewport(pane)
             measure_replay(pane)

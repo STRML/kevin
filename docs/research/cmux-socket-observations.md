@@ -11,7 +11,7 @@ Each fact says how it is known:
 
 No key class and no sshd path has been measured live, because the sandbox of the agent that wrote this file refused
 access to the socket. Run `scripts/cmux-probe-keys.py` and paste its output under
-[Key measurements](#key-measurements).
+[Key measurements](#key-measurements). `--fixtures <directory>` also saves replays for the grid encoder's tests.
 
 ## Socket and access
 
@@ -33,7 +33,8 @@ scripts/cmux-probe-keys.py --program | ssh <host> /usr/bin/python3 -I - probe ke
 ```
 
 A `connected` line means that cmux admits sshd. `unavailable` with `refused` means that the mode is still `cmuxOnly`.
-The loop names the mode to set and never changes it.
+The loop names the mode to set and never changes it. cmux's Settings call it **Socket Control Mode**, and the value
+**Automation mode** (source).
 
 ## Typing
 
@@ -92,6 +93,8 @@ The key names live in one table, `KEYS` in `CmuxHostLoop+Script.swift`.
 | Replay during a resize can answer `viewport_transition` | source |
 | A closed or unknown surface answers `not_found`, `Terminal surface not found` | captured for an unknown id |
 | `render_revision` advances on every capture | source |
+| Resolving a terminal that was never shown on the Mac starts it | source |
+| Which other grid fields change while a pane is idle | unverified. The probe reports them |
 | Replaying a hibernated agent's terminal resumes the agent | source |
 
 The loop emits a grid when it differs from the last one in anything but `render_revision`,
@@ -126,6 +129,14 @@ the size back. This depends on `size_state` listing the 5 s form on a plain repl
 agent_state) apart from `surfaces` of every kind (captured). The loop keeps terminals only, so browser surfaces never
 appear. cmux derives `agent_source` and `agent_state` from the agent processes it tracks (source), and both were null
 for a plain shell (captured).
+
+## Foreground process
+
+`system.tree` with `all_windows: true` names each surface's `tty`, which cmux knows only after the pane's shell
+integration reports it (source). The loop then runs `ps -axo pid=,pgid=,tpgid=,tty=,comm=` once a second and gives
+each terminal the leader of its tty's foreground process group, or the lowest surviving member. `comm` is the name
+`ps` shows, so an agent that runs under Node reads as `node`. Both the tty and the `ps` output are **unverified**
+live. A terminal without them lists with null fields.
 
 ## Python on the Host
 
