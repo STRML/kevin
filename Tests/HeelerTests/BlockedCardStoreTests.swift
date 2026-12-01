@@ -173,7 +173,8 @@ struct BlockedCardStoreTests {
         #expect(await chat.pane.keys == (change == "same live dialog" ? [["1"]] : []))
     }
 
-    @Test func workingChatFindsAnUnrecordedQuestionAndRereadsWhenItsTranscriptAdvances() async throws {
+    @Test(arguments: [false, true])
+    func workingChatFindsAnUnrecordedQuestion(transcriptAdvances: Bool) async throws {
         let chat = try ScriptChat("claude-01-ready")
         let store = chat.store
         defer { store.end() }
@@ -192,8 +193,17 @@ struct BlockedCardStoreTests {
 
         let question = try ScriptChat.screen("claude-39-c8-phone-question-titled-rule", stamp: chat.stamp)
         await chat.pane.show(question)
-        store.update(transcript: Self.transcript(), recordEnd: 42)
-        for _ in 0..<300 where await chat.pane.reads == 3 { await Task.yield() }
+        let end: UInt64 = transcriptAdvances ? 42 : 41
+        if transcriptAdvances {
+            // Wakes the parked watcher without advancing its manual clock.
+            store.update(transcript: Self.transcript(), recordEnd: end)
+            try #require(await chat.clock.parks(for: .seconds(1)))
+        } else {
+            try await chat.tick()
+            try await chat.tick()
+            #expect(await chat.pane.reads == 3)
+            try await chat.tick()
+        }
         #expect(await chat.pane.reads == 4)
         #expect(store.content == .none)
         try await chat.tick()
@@ -202,8 +212,8 @@ struct BlockedCardStoreTests {
             return
         }
         #expect(card.request == nil)
-        #expect(card.rexRecordEnd == 42)
-        store.readRexRecordEnd = { 42 }
+        #expect(card.rexRecordEnd == end)
+        store.readRexRecordEnd = { end }
         await chat.pane.react(to: ["1"], with: try ScreenFixture.screen("claude-01-ready"))
         await store.perform(.choose(ordinal: 1), shownCard: card)
         #expect(await chat.pane.keys == [["1"]])
