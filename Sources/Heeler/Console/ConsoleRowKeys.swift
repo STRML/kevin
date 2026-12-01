@@ -311,6 +311,7 @@ struct ConsoleAgentRowKey: Equatable, Sendable {
     let isShownInWindow: Bool
     let renamesTitle: Bool
     let offers: ConsoleAgentRowOffers
+    var messageMember: AgentListMessageMember?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.pass == rhs.pass
@@ -323,6 +324,7 @@ struct ConsoleAgentRowKey: Equatable, Sendable {
             && lhs.isShownInWindow == rhs.isShownInWindow
             && lhs.renamesTitle == rhs.renamesTitle
             && lhs.offers == rhs.offers
+            && lhs.messageMember == rhs.messageMember
     }
 
     static func makeForTesting(
@@ -453,12 +455,14 @@ struct ConsoleWorkspaceRowKey: Equatable, Sendable {
     var renamesTitle = false
     var offers: ConsoleAgentRowOffers?
     var newAgentOrigin: StartAgentStore.LaunchOrigin?
+    var messageMembers: [AgentListMessageMember] = []
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.pass == rhs.pass
             && lhs.geometry == rhs.geometry
             && lhs.foldState == rhs.foldState
             && lhs.slice == rhs.slice
+            && lhs.messageMembers == rhs.messageMembers
     }
 
     static func makeAgentKeysForTesting(

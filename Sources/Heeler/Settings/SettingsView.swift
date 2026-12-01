@@ -85,6 +85,7 @@ struct SettingsView: View {
     @Environment(VoiceInputSession.self) private var voiceInput: VoiceInputSession?
     /// Counts Clear Chat Cache taps, which empty Downloaded Files too.
     @State private var chatCacheClears = 0
+    @AppStorage(AgentListMessagePreference.key) private var showsLastMessage = AgentListMessagePreference.defaultValue
 
     static let agentListDestination = SettingsAgentListDestination.fields
     static let overlayNetworksDestination = SettingsOverlayNetworksDestination.networks
@@ -171,6 +172,7 @@ struct SettingsView: View {
                     Label("Agent List Fields", systemImage: "list.bullet.rectangle")
                 }
                 .accessibilityIdentifier(Self.agentListDestination.rawValue)
+                Toggle("Show last message", isOn: $showsLastMessage)
                 NavigationLink {
                     AgentsAndAccountsSettingsView(console: console, hosts: hosts)
                 } label: {

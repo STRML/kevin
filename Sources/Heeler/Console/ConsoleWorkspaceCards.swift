@@ -235,16 +235,26 @@ struct ConsoleCheckoutSummary: Identifiable, Sendable {
 /// A card's header: what it holds, where, how many Agents, and the chevron
 /// that collapses it. Collapsed, it says who needs the user and, for a
 /// repository, in which checkout.
+extension ConsoleWorkspaceCard {
+    var statusCountsLine: String? {
+        let items = ConsoleHostAgentStatusCounts(agents: agents).items
+        guard !items.isEmpty else { return nil }
+        return items.map(\.text).joined(separator: " · ")
+    }
+}
+
 struct ConsoleWorkspaceCardHeader: View {
     let card: ConsoleWorkspaceCard
     let title: String
     let subtitle: String
     let checkouts: [ConsoleCheckoutSummary]
+    var messageMembers: [AgentListMessageMember] = []
     let onToggle: () -> Void
     var iconColumn = CardIconWidth()
 
     var body: some View {
         let compactSubtitle = Self.abbreviatedSubtitle(subtitle)
+        let newest = AgentListMessageMember.latest(in: messageMembers)
         Button(action: onToggle) {
             HStack(alignment: .firstTextBaseline, spacing: iconColumn.spacing) {
                 ConsoleWorkspaceCardIcon(systemName: ConsoleWorkspaceCardIcon.folder)
@@ -267,6 +277,10 @@ struct ConsoleWorkspaceCardHeader: View {
                             .foregroundStyle(Color.secondary)
                             .truncationMode(.middle)
                     }
+                    if !card.isCollapsed, let counts = card.statusCountsLine {
+                        Text(verbatim: counts).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let newest { AgentListMessageLine(message: newest) }
                 }
                 Spacer(minLength: 0)
                 ConsoleCardFoldButton(count: card.agents.count, isCollapsed: card.isCollapsed)
@@ -279,7 +293,7 @@ struct ConsoleWorkspaceCardHeader: View {
         .hoverEffect(.highlight)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: "\(title), \(subtitle)"))
-        .accessibilityValue(accessibilityValue)
+        .accessibilityValue(Text(verbatim: [accessibilityValue, newest?.displayText].compactMap { $0 }.joined(separator: ", ")))
         .accessibilityHint(card.isCollapsed ? String(localized: "Expands this Workspace.") : String(localized: "Collapses this Workspace."))
         .accessibilityAddTraits(.isHeader)
         .textCase(nil)

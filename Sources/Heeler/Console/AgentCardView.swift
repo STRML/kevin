@@ -37,6 +37,7 @@ struct AgentCardView: View {
     /// Precomputed presentation from the list row's memoization key so the row
     /// avoids running `AgentRowRenderer` twice per pass.
     var precomputedPresentation: AgentCardPresentation? = nil
+    var messageMember: AgentListMessageMember?
 
     var cardColumn = CardIconWidth()
 
@@ -77,14 +78,19 @@ struct AgentCardView: View {
                     // title, which lifts the symbol above the title.
                     HStack(alignment: .center, spacing: cardColumn.spacing) {
                         ConsoleWorkspaceCardIcon(systemName: heading.systemImage)
-                        titleLine(presentation, trailing: lines.title)
+                        VStack(alignment: .leading, spacing: 3) {
+                            titleLine(presentation, trailing: lines.title)
+                            if let counts = heading.statusCounts {
+                                Text(verbatim: counts).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                     HStack(alignment: .center, spacing: cardColumn.spacing) {
                         markView(side: cardColumn.value, speaksStatus: speaksStatus)
                         VStack(alignment: .leading, spacing: 6) {
-                            detailLineViews(
-                                lines.details,
-                                titleLine: lines.details.firstIndex { !$0.leading.isEmpty })
+                            let first = lines.details.firstIndex { !$0.leading.isEmpty }
+                            detailLineViews(lines.details, titleLine: first)
+                            if first == nil { lastMessage }
                         }
                     }
                 }
@@ -93,6 +99,7 @@ struct AgentCardView: View {
                     markView(side: leadSide, speaksStatus: speaksStatus)
                     VStack(alignment: .leading, spacing: 6) {
                         titleLine(presentation, trailing: lines.title)
+                        lastMessage
                         detailLineViews(lines.details)
                     }
                 }
@@ -101,6 +108,10 @@ struct AgentCardView: View {
         .padding(.vertical, 4)
         // Terminal blank rows become bounded extra card spacing on a phone.
         .padding(.bottom, CGFloat(min(layout.rowGap, 3)) * 8)
+    }
+
+    @ViewBuilder private var lastMessage: some View {
+        if let messageMember { AgentListMessageRow(member: messageMember) }
     }
 
     private var leadSide: CGFloat {
@@ -228,6 +239,7 @@ struct AgentCardView: View {
                         trailingView(line.trailing, isOwnLine: line.leading.isEmpty)
                     }
                 }
+                if isTitle { lastMessage }
             }
         }
     }
@@ -380,6 +392,8 @@ struct AgentCardHeading {
     var isProminent = false
     /// The checkout's symbol, in the card's icon column beside the title.
     let systemImage: String
+
+    var statusCounts: String?
 
     var font: Font { isProminent ? .headline : .subheadline.weight(.semibold) }
 }
@@ -664,5 +678,43 @@ struct AgentStatusBadge: View {
                     cwd: "/tmp", revision: 1),
                 workspaceLabel: nil,
                 repositoryCheckout: nil))
+    }
+}
+
+enum AgentListMessagePreference {
+    static let key = "console.show-last-message"
+    static let defaultValue = true
+}
+
+private struct AgentListMessageRow: View {
+    let member: AgentListMessageMember
+
+    var body: some View {
+        if let message = member.message { AgentListMessageLine(message: message) }
+    }
+}
+
+struct AgentListMessageLine: View {
+    let message: CmuxAgentSummary
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
+        layout {
+            Text(verbatim: message.displayText)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(.currentDate, format: .offset(to: message.date, allowedFields: [.year, .month, .day, .hour, .minute],
+                                               maxFieldCount: 1, sign: .never))
+                .monospacedDigit()
+                .fixedSize()
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
+        .accessibilitySortPriority(-1)
     }
 }
