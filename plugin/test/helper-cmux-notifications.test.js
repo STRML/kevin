@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, suite, test } from "node:test";
 import assert from "node:assert/strict";
 import { createDecipheriv, randomBytes } from "node:crypto";
+import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -104,8 +105,9 @@ const STEPS = {
     helper = null;
   },
   startHelper: () => startHelper(),
+  list: (step) => cmux.addPane(step.list),
 };
-const ORDER = ["gap", "prompt", "hook", "running", "notify", "remove", "watch", "frontmost", "present", "restartCmux", "stopHelper", "startHelper"];
+const ORDER = ["gap", "prompt", "hook", "running", "notify", "remove", "watch", "frontmost", "present", "restartCmux", "stopHelper", "startHelper", "list"];
 
 async function apply(step) {
   const kind = ORDER.find((name) => name in step);
@@ -210,6 +212,83 @@ suite("cmux push contents", () => {
     assert.ok(!logs.join("\n").includes("private title"));
   });
 
+  test("pushes for an Antigravity pane whose hook process is already gone", async () => {
+    cmux.addPane("a", { source: "antigravity" });
+    processes = { 700: "gone" };
+    startHelper();
+    await settle();
+    cmux.hook("a", "UserPromptSubmit", 700, "antigravity");
+    await settle();
+    cmux.notify("a", "Completed");
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => payload.kind), ["agy"]);
+  });
+
+  test("names the surface exactly as cmux's list does", async () => {
+    cmux.panes.set("ab12cd34-0000-4000-8000-000000000000", { source: "codex", cwd: "/w/api" });
+    startHelper();
+    await settle();
+    const surface = "ab12cd34-0000-4000-8000-000000000000";
+    cmux.notifications.unshift({
+      id: "n1",
+      surface_id: surface,
+      subtitle: "Permission",
+      body: "",
+      created_at: cmux.now(),
+      is_read: false,
+    });
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => payload.pane), [surface]);
+  });
+
+  test("sends through the Helper's configured delivery when none is injected", async () => {
+    const posted = [];
+    const relay = createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => (body += chunk));
+      request.on("end", () => {
+        posted.push(JSON.parse(body));
+        response.writeHead(200).end("{}");
+      });
+    });
+    await new Promise((done) => relay.listen(0, "127.0.0.1", done));
+    writeFileSync(
+      join(directory, "notify.json"),
+      JSON.stringify({ debounce_ms: DEBOUNCE_MS, relay_url: `http://127.0.0.1:${relay.address().port}` }),
+    );
+    helper = start({
+      directory,
+      connect: cmux.connect,
+      inspectProcess: async (pid) => processVerdict(pid),
+      userActive: async () => true,
+      timings: TIMINGS,
+    });
+    await finishTurn();
+    await new Promise((done) => relay.close(done));
+    assert.deepEqual(posted.map(({ token, envelope }) => [token, open(envelope).status]), [[TOKEN, "done"]]);
+  });
+
+  test("asks whether the user is away only while an unread notice is in view", async () => {
+    let asked = 0;
+    helper = start({
+      directory,
+      connect: cmux.connect,
+      inspectProcess: async (pid) => processVerdict(pid),
+      userActive: async () => {
+        asked += 1;
+        return true;
+      },
+      sendAlert: async () => "ok",
+      timings: TIMINGS,
+    });
+    cmux.focused = surfaceId("a");
+    await settle();
+    assert.equal(asked, 0);
+    cmux.notify("a", "Permission");
+    await settle();
+    assert.ok(asked > 0);
+  });
+
   test("honours a device that turned Done off", async () => {
     register({ notify: { blocked: true, done: false } });
     startHelper();
@@ -217,11 +296,14 @@ suite("cmux push contents", () => {
     assert.deepEqual(sent, []);
   });
 
-  test("drops the registration APNs says is gone", async () => {
+  test("drops the registration APNs says is gone, then leaves the socket", async () => {
     sendResult = () => "pruned";
     startHelper();
-    await finishTurn();
-    assert.equal(sent.length, 1);
+    await settle();
+    cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    cmux.notify("a", "Completed");
+    await waitFor(() => !cmux.streaming && sent.length === 1, "the pruned device's stream to close");
     assert.deepEqual(JSON.parse(readFileSync(join(directory, "notifications.json"), "utf8")).devices, []);
   });
 

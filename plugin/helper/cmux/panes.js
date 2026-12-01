@@ -1,0 +1,118 @@
+// What the watcher knows of each pane between snapshots, kept on disk so a
+// restarted Helper resumes the same cmux: its Agent, its last signs of work, and
+// whether its process is one whose turns reach the user.
+
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+
+const VERSION = 1;
+
+const emptyPane = () => ({ kind: null, pid: null, excluded: false, strongAt: 0, weakAt: 0 });
+const emptyBook = () => ({ boot: null, since: 0, seq: null, panes: {} });
+
+export class PaneBook {
+  #path;
+  #inspect;
+  #isCoveredElsewhere;
+  #book = emptyBook();
+  #verdicts = new Map();
+  #saved = null;
+
+  constructor({ path, inspectProcess, isCoveredElsewhere }) {
+    this.#path = path;
+    this.#inspect = inspectProcess;
+    this.#isCoveredElsewhere = isCoveredElsewhere;
+    try {
+      const file = JSON.parse(readFileSync(path, "utf8"));
+      if (file?.v === VERSION && typeof file.panes === "object") this.#book = { ...emptyBook(), ...file };
+    } catch {
+      // Absent or unreadable: this cmux reads as seen for the first time.
+    }
+  }
+
+  get boot() {
+    return this.#book.boot;
+  }
+
+  /** When this cmux process was first watched. */
+  get since() {
+    return this.#book.since;
+  }
+
+  get seq() {
+    return this.#book.seq;
+  }
+
+  /** Surfaces, processes and sequence numbers all belong to one cmux process. */
+  enter(boot) {
+    if (this.#book.boot === boot) return;
+    this.#book = { ...emptyBook(), boot, since: Date.now() };
+    this.#verdicts.clear();
+  }
+
+  noteSequence(seq) {
+    this.#book.seq = seq;
+  }
+
+  paneFor(surface) {
+    return this.#book.panes[surface] ?? emptyPane();
+  }
+
+  async note({ surface, kind, pid, lastingProcess, activity, at }) {
+    const pane = { ...this.paneFor(surface) };
+    if (pid !== null) {
+      const eligible = await this.#isEligible(pid, lastingProcess);
+      if (eligible === false && (await this.#isNestedBeside(pane, pid))) return;
+      if (eligible !== null) {
+        pane.excluded = !eligible;
+        if (eligible) pane.pid = pid;
+      }
+    }
+    pane.kind = kind;
+    if (activity === "strong") pane.strongAt = Math.max(pane.strongAt, at);
+    if (activity === "weak") pane.weakAt = Math.max(pane.weakAt, at);
+    this.#book.panes[surface] = pane;
+  }
+
+  /** True or false for a process that could be judged, null when the read failed. */
+  async #isEligible(pid, lastingProcess) {
+    if (this.#verdicts.has(pid)) return this.#verdicts.get(pid);
+    let verdict;
+    try {
+      verdict = await this.#inspect(pid);
+    } catch {
+      return null;
+    }
+    if (verdict === null && !lastingProcess) return null;
+    // A process gone before anyone looked was a one-shot run.
+    const eligible =
+      verdict !== null && verdict.interactive && !verdict.core && !this.#isCoveredElsewhere(verdict);
+    this.#verdicts.set(pid, eligible);
+    return eligible;
+  }
+
+  async #isNestedBeside(pane, pid) {
+    if (pane.pid === null || pane.pid === pid || pane.excluded) return false;
+    try {
+      return (await this.#inspect(pane.pid)) !== null;
+    } catch {
+      return true;
+    }
+  }
+
+  keepOnly(surfaces) {
+    for (const surface of Object.keys(this.#book.panes)) {
+      if (!surfaces.has(surface)) delete this.#book.panes[surface];
+    }
+  }
+
+  save() {
+    const text = JSON.stringify({ v: VERSION, ...this.#book });
+    if (text === this.#saved) return;
+    const temporary = `${this.#path}.tmp-${process.pid}`;
+    mkdirSync(dirname(this.#path), { recursive: true, mode: 0o700 });
+    writeFileSync(temporary, text, { mode: 0o600 });
+    renameSync(temporary, this.#path);
+    this.#saved = text;
+  }
+}
