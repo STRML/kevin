@@ -142,11 +142,14 @@ extension CmuxChatProjectionTests {
         let control = try ["c", "e", "q", "r", "u"].map { letter in
             ("ctrl+\(letter)", try #require(CmuxKey.control(Character(letter))))
         }
+        let modified = try [("shift+left", "shift-left"), ("alt+e", "alt-e"), ("ctrl+]", "ctrl-]")].map { name, wire in
+            (name, try #require(CmuxKey(named: wire)))
+        }
         let named: [(String, CmuxKey)] = [
             ("esc", .escape), ("escape", .escape), ("enter", .enter), ("tab", .tab), ("shift+tab", .shiftTab),
             ("shift+enter", .shiftEnter), ("alt+enter", .altEnter), ("backspace", .backspace),
             ("up", .up), ("down", .down), ("left", .left), ("right", .right),
-        ] + control
+        ] + control + modified
         for (name, key) in named {
             #expect(try await lease.write(.keys([name])) == .sent, "\(name)")
             #expect(await f.typed().last == .key(f.held, key), "\(name)")
@@ -154,7 +157,7 @@ extension CmuxChatProjectionTests {
         await lease.close()
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["shift+left", "ctrl+]", "alt+e", "f1", "\r", "\t", "\u{1B}", "", "nope"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["f1", "f12", "shift+home", "hyper+a", "\r", "\t", "\u{1B}", "", "nope"])
     func aKeyCmuxCannotPressIsRefusedBeforeAnythingIsWritten(name: String) async throws {
         let f = Fixture()
         let p = try await f.connect()
@@ -173,7 +176,7 @@ extension CmuxChatProjectionTests {
         await f.seed(start: "one")
         try await f.answerAttaches()
         await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
-            try await p.sendAgentKeys(["shift+left"], to: f.pane)
+            try await p.sendAgentKeys(["f1"], to: f.pane)
         }
         try await p.sendAgentKeys(["1"], to: f.pane)
         #expect(await f.typed() == [.input(f.held, text: "1", paste: false)])

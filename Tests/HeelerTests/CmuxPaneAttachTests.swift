@@ -74,7 +74,7 @@ struct CmuxPaneAttachTests {
         #expect(writes.last == .clearViewport)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["\u{1B}b", "\u{1B}[1;5D", "\u{1B}OP"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["\u{1B}OP", "\u{1B}[15~", "\u{1B}[1;5H"])
     func aKeyCmuxCannotPressIsSkippedAndTheTerminalStaysOpen(bytes: String) async throws {
         var writes: [CmuxPaneAttach.Input] = []
         let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
@@ -91,8 +91,20 @@ struct CmuxPaneAttachTests {
         var writes: [CmuxPaneAttach.Input] = []
         let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
         let session = attach.open()
-        try await session.sendAcknowledged(Data("ab\u{1B}[1;5Dcd".utf8))
+        try await session.sendAcknowledged(Data("ab\u{1B}OPcd".utf8))
         #expect(writes == [.text("ab"), .text("cd")])
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        ("\u{1B}b", "alt-b"), ("\u{1B}E", "alt-shift-e"), ("\u{1B}[1;5D", "ctrl-left"), ("\u{1B}[1;2A", "shift-up"),
+    ])
+    func aModifiedKeyIsPressedByName(sent: String, key: String) async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
+        let session = attach.open()
+        try await session.sendAcknowledged(Data(sent.utf8))
+        #expect(writes == [.key(key)])
         await session.end()
     }
 
