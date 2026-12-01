@@ -191,7 +191,11 @@ struct BlockedCardStoreTests {
             #expect(await chat.pane.reads == count)
         }
 
-        let question = try ScriptChat.screen("claude-39-c8-phone-question-titled-rule", stamp: chat.stamp)
+        let data = try ChatFixture.data("screens/claude/cmux-phone-question-long.json")
+        let grid = try JSONDecoder().decode(CmuxGrid.self, from: data)
+        var question = grid.chatScreen
+        question.cmuxDialogRead = chat.stamp
+        question.workingClaudeRun = chat.stamp.holder.connectionID
         await chat.pane.show(question)
         let end: UInt64 = transcriptAdvances ? 42 : 41
         if transcriptAdvances {
