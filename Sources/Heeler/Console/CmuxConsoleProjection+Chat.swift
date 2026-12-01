@@ -12,16 +12,19 @@ extension CmuxConsoleProjection {
     }
 
     private func binder(_ id: String, program: ChatProgram) throws -> HerdrCoreSessionBinder {
-        guard let services = transport?.hostServices else { throw CmuxFailure.notConnected }
+        guard let services = transport?.hostServices,
+              let tty = inventory?.workspaces.lazy.flatMap(\.terminals).first(where: { $0.id == id })?.tty,
+              !tty.isEmpty else { throw CmuxFailure.notConnected }
         return HerdrCoreSessionBinder(program: program, processes: { try await services.readProcesses($0) },
                                       files: chatHostFiles(), clearLabels: { _ in }, hostSystem: .macOS,
-                                      processScope: .cmux(surfaceID: id))
+                                      processScope: .cmux(surfaceID: id, tty: tty))
     }
 
     func checkChatSession(paneID: String, program: ChatProgram) async throws -> ChatSessionEvidence {
         let epoch = connectionID
         guard let record = try? chatRecord(paneID, program: program) else { return .unavailable(chatCannotTell(program)) }
-        let result = try await binder(paneID, program: program).check(record)
+        let reader = try binder(paneID, program: program)
+        let result = try await AsyncDeadline.run(for: chatDeadline) { try await reader.check(record) }
         guard epoch == connectionID, record == (try? chatRecord(paneID, program: program)) else { throw CmuxFailure.notConnected }
         return result
     }
@@ -29,7 +32,10 @@ extension CmuxConsoleProjection {
     func chatInputTarget(paneID: String, program: ChatProgram) async throws -> DroidDialogTarget? {
         guard program.pinsComposerToSession, let scope = chatCacheScope, let record = try? chatRecord(paneID, program: program) else { return nil }
         let epoch = connectionID
-        let answer = try await binder(paneID, program: program).droidDialogTarget(record, scope: scope + "/" + paneID)
+        let reader = try binder(paneID, program: program)
+        let answer = try await AsyncDeadline.run(for: chatDeadline) {
+            try await reader.droidDialogTarget(record, scope: scope + "/" + paneID)
+        }
         return epoch == connectionID && record == (try? chatRecord(paneID, program: program)) ? answer : nil
     }
 
@@ -47,9 +53,8 @@ extension CmuxConsoleProjection {
 
     private func typing(_ paneID: String) -> CmuxChatTyping {
         if let cached = chatTypings[paneID] { return cached }
-        let epoch = connectionID
         let typing = CmuxChatTyping { [weak self] in
-            guard let self, self.connectionID == epoch else { throw CmuxFailure.notConnected }
+            guard let self else { throw CmuxFailure.notConnected }
             return try await self.openChat(paneID)
         }
         chatTypings[paneID] = typing
@@ -60,48 +65,112 @@ extension CmuxConsoleProjection {
 
     func checkedComposerSend(for paneID: String, keepingTo corePin: TerminalCorePin,
                              live: @escaping @MainActor () -> (any ConsoleHostProjection)?) -> (any CheckedComposerSend)? {
-        guard let inventoryCore, corePin.admits(inventoryCore) else {
-            return CmuxChatTyping { throw CmuxFailure.notConnected }
+        CmuxComposerSend(typing: typing(paneID)) { [weak self] in
+            guard let self, live() === self, let current = self.inventoryCore else { return false }
+            return corePin.admits(current)
         }
-        return typing(paneID)
     }
 
     func readAgentScreen(_ paneID: String) async throws -> ANSIScreen { try await typing(paneID).readScreen() }
     func sendAgentKeys(_ keys: [String], to paneID: String) async throws { try await typing(paneID).press(keys) }
     func pasteIntoAgent(_ text: String, paneID: String) async throws { try await typing(paneID).paste(text) }
 
-    private func openChat(_ paneID: String) async throws -> CmuxChatAttach {
+    func openChat(_ paneID: String) async throws -> CmuxChatAttach {
         let user = UUID()
-        let surface = try await openSurface(paneID, user: user)
-        return CmuxChatAttach(read: { [weak self] in
-            guard let self else { throw CmuxFailure.notConnected }
-            try self.require(surface, user: user)
-            let deadline = ContinuousClock.now.advanced(by: .seconds(4))
-            while surface.grid == nil && ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(25))
-                try self.require(surface, user: user)
+        let surface = try await AsyncDeadline.run(for: chatDeadline) {
+            try await self.openSurface(paneID, user: user)
+        }
+        return CmuxChatAttach(read: {
+            try await AsyncDeadline.run(for: self.chatDeadline) {
+                try await self.readChat(surface, user: user)
             }
-            guard let agent = self.agentsByPane[paneID]?.agent, let program = ChatProgram(rawValue: agent.kind) else { throw self.unavailable }
-            let record = try self.chatRecord(paneID, program: program)
-            guard let holder = try await self.binder(paneID, program: program).cmuxChatHolder(of: record, connectionID: surface.connectionID),
-                  record == (try? self.chatRecord(paneID, program: program)),
-                  let grid = surface.grid else { throw self.unavailable }
-            try self.require(surface, user: user)
-            return CmuxChatSnapshot(holder: holder, screen: grid.chatScreen, bracketedPaste: grid.modes.contains { !$0.ansi && $0.code == 2004 && $0.on },
-                                    blocked: agent.status == .blocked)
-        }, write: { [weak self] typing in
-            guard let self else { throw CmuxFailure.notConnected }
-            let inputs: [CmuxPaneAttach.Input]
-            switch typing {
-            case .paste(let text): inputs = [.paste(text)]
-            case .keys(let keys): inputs = keys.map { .key($0.lowercased()) }
+        }, write: { typing in
+            try await AsyncDeadline.run(for: self.chatDeadline) {
+                try await self.writeChat(typing, to: surface, user: user)
             }
-            let commands = try inputs.map { try $0.command(paneID) }
-            for command in commands {
-                try self.require(surface, user: user)
-                try await surface.transport.send(command, generation: surface.generation)
+        }, settle: {
+            try await AsyncDeadline.run(for: self.chatDeadline) {
+                try await self.settleChat(surface, user: user)
             }
-        }, close: { [weak self] in await self?.release(surface, user: user) })
+        }, close: {
+            _ = try? await AsyncDeadline.run(for: self.chatDeadline) {
+                await self.release(surface, user: user)
+            }
+        })
+    }
+
+    private func readChat(_ surface: Surface, user: UUID) async throws -> CmuxChatSnapshot {
+        try require(surface, user: user)
+        while surface.grid == nil {
+            try await Task.sleep(for: .milliseconds(25))
+            try require(surface, user: user)
+        }
+        let pane = surface.id
+        guard let agent = agentsByPane[pane]?.agent, let program = ChatProgram(rawValue: agent.kind) else { throw unavailable }
+        let record = try chatRecord(pane, program: program)
+        guard let holder = try await binder(pane, program: program).cmuxChatHolder(of: record, connectionID: surface.connectionID),
+              record == (try? chatRecord(pane, program: program)), let grid = surface.grid else { throw unavailable }
+        try Task.checkCancellation()
+        try require(surface, user: user)
+        let screen = grid.chatScreen
+        let blocked = BlockedDialogParser.parse(screen, program: program).fingerprint != nil
+        return CmuxChatSnapshot(holder: holder, screen: screen,
+                                bracketedPaste: grid.modes.contains { !$0.ansi && $0.code == 2004 && $0.on },
+                                blocked: blocked)
+    }
+
+    private func settleChat(_ surface: Surface, user: UUID) async throws {
+        try require(surface, user: user)
+        try Task.checkCancellation()
+        let answer = try await surface.transport.send(.attach(surfaceID: surface.id), generation: surface.generation)
+        guard !answer.queued else { throw CmuxFailure.deliveryUnknown }
+        try require(surface, user: user)
+    }
+
+    private func writeChat(_ typing: BlockedScreenIO.Typing, to surface: Surface, user: UUID) async throws {
+        let commands: [CmuxCommand]
+        switch typing {
+        case .paste(let text):
+            commands = [.input(surfaceID: surface.id, text: text, paste: true)]
+        case .keys(let keys):
+            commands = try keys.map { try CmuxPaneAttach.Input.key($0.lowercased()).command(surface.id) }
+        }
+        for (index, command) in commands.enumerated() {
+            try Task.checkCancellation()
+            do {
+                try require(surface, user: user)
+                let reply = try await surface.transport.send(command, generation: surface.generation)
+                guard !reply.queued else { throw CmuxFailure.deliveryUnknown }
+            } catch let error as CmuxFailure {
+                if index == 0, error == .notConnected || error.code == .stale || error.code == .notAttached || error.code == .disconnected {
+                    throw TerminalAttachInputError.sessionEnded
+                }
+                throw error
+            }
+        }
+    }
+}
+
+@MainActor
+final class CmuxComposerSend: CheckedComposerSend {
+    let typing: CmuxChatTyping
+    private let isCurrent: @MainActor @Sendable () -> Bool
+
+    init(typing: CmuxChatTyping, isCurrent: @escaping @MainActor @Sendable () -> Bool) {
+        self.typing = typing
+        self.isCurrent = isCurrent
+    }
+
+    func send(_ text: String, route: ComposerRoute, attach: AgentAttachStore?,
+              verifying: ComposerWriteVerification?) async -> CheckedSendOutcome {
+        guard isCurrent() else { return .failed(CmuxFailure.notConnected.localizedDescription) }
+        var combined = verifying ?? ComposerWriteVerification()
+        let checkSession = combined.session
+        combined.session = { [isCurrent] target in
+            guard isCurrent() else { return false }
+            return await checkSession?(target) ?? true
+        }
+        return await typing.send(text, route: route, attach: attach, verifying: combined)
     }
 }
 
