@@ -561,12 +561,48 @@ extension CmuxChatProjectionTests {
             Fixture.grid(of: f.pane, showing: "scrolled back", sequence: sequence, anchor: "viewport")))
         while surface.grid?.showsLiveRows != false { try await Task.sleep(for: .milliseconds(5)) }
         await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
-            try await lease.writeUnlessTyped(.keys(["1"]), read.localWrites)
+            try await lease.writeUnlessTyped(.keys(["1"]), read.localWrites, { _ in true })
         }
         #expect(await f.typed().isEmpty)
         // A key the user presses rests on no screen.
         #expect(try await lease.write(.keys(["esc"])) == .sent)
         #expect(await f.typed().count == 1)
         await lease.close()
+    }
+}
+
+extension CmuxChatProjectionTests {
+    /// Checking an answer reads the transcript, and the program can ask its next
+    /// question meanwhile. The same screen sent again is still that question.
+    @Test(.timeLimit(.minutes(1)), arguments: ["first question", "second question"])
+    func aCardAnswerGoesOnlyOverTheScreenItWasCheckedOn(newest: String) async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.answerAttaches("first question")
+        let chat = try #require(p.checkedChatTyping(at: f.pane) as? CmuxChatTyping)
+        _ = try await chat.readScreen()
+        let gate = ScriptedTransportCallGate()
+        let answer = Task {
+            try await chat.blockedScreen.type(.keys(["1"]), whileShowing: { _ in
+                await gate.waitUntilOpen()
+                return true
+            })
+        }
+        await gate.waitForEntry()
+        let surface = try await p.openSurface(f.pane, user: UUID())
+        let sequence = await f.link.nextScreen
+        f.link.eventsPipe.continuation.yield(try #require(
+            Fixture.grid(of: f.pane, showing: newest, sequence: sequence)))
+        while surface.gridSequence < sequence { try await Task.sleep(for: .milliseconds(5)) }
+        await gate.open()
+        if newest == "first question" {
+            try await answer.value
+            #expect(await f.typed().count == 1)
+        } else {
+            await #expect(throws: HerdrCoreChatTyping.Refusal.self) { try await answer.value }
+            #expect(await f.typed().isEmpty)
+        }
     }
 }
