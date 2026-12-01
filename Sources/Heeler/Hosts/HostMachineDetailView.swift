@@ -43,7 +43,6 @@ struct HostMachineDetailView: View {
     @State private var switchFailure: String?
     @State private var isEditing = false
     @State private var isAddingByName = false
-    @State private var isShowingSetupGuide = false
     @State private var isConfirmingHostKeyReplacement = false
     /// Updates, opened on the item whose failed row asked why.
     @State private var updatesRequest: HostUpdatesRequest?
@@ -164,7 +163,7 @@ struct HostMachineDetailView: View {
         .modifier(
             HostMachineDetailSheets(
                 catalog: catalog, machine: machine, scan: scan, isEditing: $isEditing,
-                isAddingByName: $isAddingByName, isShowingSetupGuide: $isShowingSetupGuide,
+                isAddingByName: $isAddingByName,
                 turnOn: { turnOn($0) }))
         .modifier(HostUpdatesSheet(store: updates, request: $updatesRequest))
         .alert("Trust this Host?", isPresented: fingerprintAlertPresented, presenting: scanner.pendingFingerprint) { _ in
@@ -381,40 +380,17 @@ struct HostMachineDetailView: View {
             })
     }
 
-    @ViewBuilder
     private func missingRow(_ missing: HostServerScan.Missing) -> some View {
-        if missing.kind == .rex || missing.kind == .cmux || !AppIdentity.offersHerdrPlugin {
-            // The Setup Guide sets up herdr. A Rex named missing runs already,
-            // under an account this one cannot use (ADR 0049).
-            missingLabel(title: missing.kind.displayName, note: missing.note)
-                .accessibilityElement(children: .combine)
-        } else {
-            Button {
-                isShowingSetupGuide = true
-            } label: {
-                LabeledContent {
-                    Text("Setup Guide")
-                        .foregroundStyle(.tint)
-                } label: {
-                    missingLabel(
-                        title: String(localized: "\(missing.kind.displayName) not found"), note: missing.note)
-                }
-            }
-        }
-    }
-
-    private func missingLabel(title: String, note: String?) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            // A color, not the hierarchical style: inside a button that
-            // one is a shade of the tint.
-            Text(title)
+            Text(missing.kind.displayName)
                 .foregroundStyle(Color.secondary)
-            if let note {
+            if let note = missing.note {
                 Text(note)
                     .font(.footnote)
                     .foregroundStyle(Color.secondary)
             }
         }
+        .accessibilityElement(children: .combine)
     }
 
     private func lookFailureRow(_ failure: HostServerScanner.Failure) -> some View {
@@ -508,7 +484,6 @@ private struct HostMachineDetailSheets: ViewModifier {
     let scan: HostServerScan?
     @Binding var isEditing: Bool
     @Binding var isAddingByName: Bool
-    @Binding var isShowingSetupGuide: Bool
     let turnOn: (HostServerKey) -> Void
 
     func body(content: Content) -> some View {
@@ -518,11 +493,6 @@ private struct HostMachineDetailSheets: ViewModifier {
             }
             .sheet(isPresented: $isAddingByName) {
                 HostServerNameSheet(machine: machine, isNativeWindows: scan?.isNativeWindows == true, onTurnOn: turnOn)
-            }
-            .sheet(isPresented: $isShowingSetupGuide) {
-                NavigationStack {
-                    HostSetupGuideView(onClose: { isShowingSetupGuide = false })
-                }
             }
     }
 }

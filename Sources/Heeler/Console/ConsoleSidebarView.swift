@@ -11,7 +11,6 @@ extension ConsoleView {
             opensHostHelper: hostsTabRequest?.opensHostHelper ?? false,
             usageStore: { console.agentUsageStoreIfRead(for: $0) },
             openUsage: { openUsage(for: $0) },
-            showsSetupGuide: hostsTabRequest?.showsSetupGuide ?? false,
             connectionStatuses: console.hostStatuses,
             standingFailures: console.hostStandingFailures,
             latencies: console.hostLatencies,

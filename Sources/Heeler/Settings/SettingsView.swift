@@ -7,15 +7,12 @@ import SwiftUI
 /// `destinationTypeName` so a decoy `LabeledContent` (or any other view) cannot
 /// keep the route green while unlinking `AcknowledgementsView` (#161 / #135).
 enum SettingsAboutDestination: String, Equatable, CaseIterable, Sendable {
-    case setupGuide = "settings.about.setupGuide"
     case acknowledgements = "settings.about.acknowledgements"
 
     /// Metatype of the view this route constructs. The only allowed
     /// destination for `.acknowledgements` is `AcknowledgementsView`.
     var destinationTypeName: String {
         switch self {
-        case .setupGuide:
-            String(reflecting: HostSetupGuideView.self)
         case .acknowledgements:
             String(reflecting: AcknowledgementsView.self)
         }
@@ -24,9 +21,6 @@ enum SettingsAboutDestination: String, Equatable, CaseIterable, Sendable {
     @ViewBuilder
     var destinationView: some View {
         switch self {
-        case .setupGuide:
-            // Reference only: Hosts owns Pairing and the add form.
-            HostSetupGuideView()
         case .acknowledgements:
             AcknowledgementsView()
         }
@@ -113,9 +107,6 @@ struct SettingsView: View {
 
     static var aboutRows: [AboutRow] {
         var rows: [AboutRow] = [.version]
-        if AppIdentity.offersHerdrPlugin {
-            rows.append(.setupGuide)
-        }
         if documentationURL != nil {
             rows.append(.documentation)
         }
@@ -133,7 +124,6 @@ struct SettingsView: View {
     /// not `.acknowledgements`.
     enum AboutRow: Equatable, Identifiable {
         case version
-        case setupGuide
         case documentation
         case starOnGitHub
         case acknowledgements
@@ -142,7 +132,6 @@ struct SettingsView: View {
         var id: String {
             switch self {
             case .version: "settings.about.version"
-            case .setupGuide: SettingsAboutDestination.setupGuide.rawValue
             case .acknowledgements: SettingsView.acknowledgementsRouteID
             case .documentation: "settings.about.documentation"
             case .starOnGitHub: "settings.about.starOnGitHub"
@@ -156,8 +145,6 @@ struct SettingsView: View {
     /// `NavigationLink` is built only through this mapping.
     static func aboutDestination(for row: AboutRow) -> SettingsAboutDestination? {
         switch row {
-        case .setupGuide:
-            .setupGuide
         case .acknowledgements:
             .acknowledgements
         case .version, .documentation, .starOnGitHub, .privacyPolicy:
@@ -304,15 +291,6 @@ struct SettingsView: View {
                 Text(Self.versionString)
             } label: {
                 Label("Version", systemImage: "info.circle")
-            }
-        case .setupGuide:
-            if let destination = Self.aboutDestination(for: row) {
-                NavigationLink {
-                    destination.destinationView
-                } label: {
-                    Label("Setup Guide", systemImage: "book")
-                }
-                .accessibilityIdentifier(destination.rawValue)
             }
         case .documentation:
             if let documentationURL = Self.documentationURL {

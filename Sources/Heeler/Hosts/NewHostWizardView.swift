@@ -14,7 +14,6 @@ struct NewHostWizardView: View {
     @State private var wizard: NewHostWizard
     @State private var path: [HostRoutePage] = []
     @State private var isFindingLocalMachine = false
-    @State private var isShowingSetupGuide = false
     @State private var didCopyCommand = false
     /// The Host saved while a Server could not be turned on: the alert that
     /// says so closes the sheet.
@@ -106,11 +105,6 @@ struct NewHostWizardView: View {
         .localMachinePicker(isPresented: $isFindingLocalMachine) { machine in
             if let routeID = wizard.draft.routes.first?.id {
                 wizard.draft.applyDiscoveredMachine(machine, toRoute: routeID)
-            }
-        }
-        .sheet(isPresented: $isShowingSetupGuide) {
-            NavigationStack {
-                HostSetupGuideView(onClose: { isShowingSetupGuide = false })
             }
         }
         .alert("Could Not Finish", isPresented: saveFailurePresented) {
@@ -332,32 +326,15 @@ struct NewHostWizardView: View {
                 Section {
                     ForEach(scan.missing, id: \.kind) { @Sendable missing in
                         MainActorContent {
-                            if missing.kind == .rex || missing.kind == .cmux || !AppIdentity.offersHerdrPlugin {
-                                // The Setup Guide sets up herdr. A Rex named
-                                // missing runs already, under an account this
-                                // one cannot use (ADR 0049).
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(missing.kind.displayName)
-                                    if let note = missing.note {
-                                        Text(note)
-                                            .font(.footnote)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .accessibilityElement(children: .combine)
-                            } else {
-                                Button {
-                                    isShowingSetupGuide = true
-                                } label: {
-                                    LabeledContent {
-                                        Text("Setup Guide")
-                                            .foregroundStyle(.tint)
-                                    } label: {
-                                        Text(missing.kind.displayName)
-                                            .foregroundStyle(Color.primary)
-                                    }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(missing.kind.displayName)
+                                if let note = missing.note {
+                                    Text(note)
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
                                 }
                             }
+                            .accessibilityElement(children: .combine)
                         }
                     }
                 } header: {
