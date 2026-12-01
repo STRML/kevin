@@ -142,6 +142,11 @@ protocol ConsoleHostProjection: AnyObject, Sendable {
     func sendAgentKeys(_ keys: [String], to paneID: String) async throws
     func pasteIntoAgent(_ text: String, paneID: String) async throws
 
+    /// Pastes a staged image's path into the Agent's input box, alone and
+    /// with no Enter, where the box is ready for it. Only a Host that takes
+    /// images from the terminal page offers it.
+    func pasteImagePathIntoInput(_ path: String, paneID: String) async throws
+
     // MARK: The live connection
 
     func terminalRunner() -> TerminalSessionRunner
@@ -371,6 +376,10 @@ extension ConsoleHostProjection {
     ) -> TerminalStopOffer? { nil }
 
     func checkedChatTyping(at _: String) -> (any CheckedChatTyping)? { nil }
+
+    func pasteImagePathIntoInput(_: String, paneID _: String) async throws {
+        throw HerdrCoreChatTyping.Refusal(message: String(localized: "This Host does not take an image into the terminal's input."))
+    }
 
     func checkedChatStop(
         for _: String,

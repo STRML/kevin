@@ -1269,6 +1269,12 @@ final class ConsoleStore {
         try await projection(for: hostID).pasteIntoAgent(text, paneID: paneID)
     }
 
+    func pasteImagePathIntoInput(_ path: String, paneID: String, on hostID: Host.ID) async throws {
+        try requireNoTitleRename(.init(hostID: hostID, paneID: paneID))
+        try requireReadyForInput(hostID)
+        try await projection(for: hostID).pasteImagePathIntoInput(path, paneID: paneID)
+    }
+
     /// Recovery rejects new input rather than holding it for the replacement.
     /// Nothing left Heeler, which a core Host's Chat tells from a key that may have gone.
     private func requireReadyForInput(_ hostID: Host.ID) throws {

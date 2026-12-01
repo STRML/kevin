@@ -115,6 +115,10 @@ extension CmuxConsoleProjection {
     }
     func pasteIntoAgent(_ text: String, paneID: String) async throws { try await typing(paneID).paste(text) }
 
+    func pasteImagePathIntoInput(_ path: String, paneID: String) async throws {
+        try await typing(paneID).pasteIntoInput(path)
+    }
+
     func openChat(_ paneID: String) async throws -> CmuxChatAttach {
         let user = UUID()
         let surface = try await AsyncDeadline.run(for: chatDeadline) {

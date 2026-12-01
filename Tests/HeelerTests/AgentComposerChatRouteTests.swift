@@ -740,6 +740,36 @@ struct AgentComposerChatRouteTests {
         #expect(store.messages.map(\.state) == [.outcomeUnknown])
     }
 
+    // MARK: An image staged from the terminal page
+
+    @Test func anImageStagedFromTheTerminalPageIsPastedAsItsPathAloneAndLeavesNoPill() async throws {
+        let store = Self.store(ScriptedTransport())
+        var pasted: [String] = []
+        store.pastesImagesIntoInput = { pasted.append($0) }
+        store.imageStagingDidComplete(operationID: 1, path: "/tmp/heeler/a.png", preview: nil)
+        try await waitUntil("the path was pasted") { pasted == ["/tmp/heeler/a.png"] }
+        #expect(store.imageAttachments.isEmpty)
+        #expect(store.notice == nil)
+        #expect(store.draft.isEmpty)
+    }
+
+    @Test func aPathTheInputBoxWouldNotTakeShowsWhyAndLeavesNoPill() async throws {
+        struct NotReady: Error {}
+        let store = Self.store(ScriptedTransport())
+        store.pastesImagesIntoInput = { _ in throw HerdrCoreChatTyping.Refusal(message: "A dialog is open.") }
+        store.imageStagingDidComplete(operationID: 1, path: "/tmp/heeler/a.png", preview: nil)
+        try await waitUntil("the refusal was noted") {
+            store.notice == ComposerNotice(refusal: .inputNotReady("A dialog is open."), route: .terminal)
+        }
+        #expect(store.imageAttachments.isEmpty)
+    }
+
+    @Test func withNothingToPasteIntoAnImageStaysAPillForChat() {
+        let store = Self.store(ScriptedTransport())
+        store.imageStagingDidComplete(operationID: 1, path: "/tmp/heeler/a.png", preview: nil)
+        #expect(store.readyImagePaths == ["/tmp/heeler/a.png"])
+    }
+
     private func waitUntil(
         _ comment: Comment,
         timeout: Duration = .seconds(2),

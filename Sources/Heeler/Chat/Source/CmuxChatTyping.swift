@@ -163,6 +163,21 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     }
 
     func paste(_ text: String) async throws { try await type(.paste(text)) }
+
+    /// Pastes `text`, a staged image's path, into the program's input box and
+    /// presses nothing: only where the box is on the live screen, empty or
+    /// holding a draft, and no dialog is open. Claude Code makes a chip of a
+    /// path pasted alone.
+    func pasteIntoInput(_ text: String) async throws {
+        _ = try await readScreen()
+        guard let program = screenHolder?.program else { throw Refusal(message: Self.notLive) }
+        try await type(.paste(text), whileShowing: { screen in
+            switch InputBoxStateDetector.detect(screen, program: program) {
+            case .empty, .text: true
+            default: false
+            }
+        })
+    }
     func press(_ keys: [String]) async throws { try await type(.keys(keys)) }
 
     private func type(

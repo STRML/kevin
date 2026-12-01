@@ -1260,6 +1260,10 @@ final class AgentComposerStore: ComposerDraftOperations {
         path: String,
         preview: ComposerImageAttachment.Preview?
     ) {
+        if let paste = pastesImagesIntoInput {
+            pasteStagedImage(path, operationID: operationID, preview: preview, using: paste)
+            return
+        }
         retainLocalPreview(preview)
         if let attachmentID = activeImageOperations.removeValue(forKey: operationID),
             let index = imageAttachments.firstIndex(where: { $0.id == attachmentID })
@@ -1275,6 +1279,32 @@ final class AgentComposerStore: ComposerDraftOperations {
             releaseLocalPreviewIfUnreferenced(preview)
         }
         notice = nil
+    }
+
+    /// While a terminal page shows this Composer on a Host that takes it, an
+    /// image that finishes staging goes into the Agent's input as its path,
+    /// alone and with no Enter, in place of a pill. Chat leaves it nil.
+    var pastesImagesIntoInput: (@MainActor (String) async throws -> Void)?
+
+    private func pasteStagedImage(
+        _ path: String, operationID: UInt64, preview: ComposerImageAttachment.Preview?,
+        using paste: @escaping @MainActor (String) async throws -> Void
+    ) {
+        if let attachmentID = activeImageOperations.removeValue(forKey: operationID),
+            let index = imageAttachments.firstIndex(where: { $0.id == attachmentID })
+        {
+            imageAttachments.remove(at: index)
+        }
+        releaseLocalPreviewIfUnreferenced(preview)
+        notice = nil
+        Task { [weak self] in
+            do {
+                try await paste(path)
+            } catch {
+                let reason = (error as? HerdrCoreChatTyping.Refusal)?.message ?? error.localizedDescription
+                self?.notice = ComposerNotice(refusal: .inputNotReady(reason), route: .terminal)
+            }
+        }
     }
 
     func imageStagingDidFail(

@@ -740,4 +740,30 @@ struct CmuxChatTypingTests {
         #expect(await send.submitWithheld(verifying: nil) == .submitted)
         #expect(pane.writes == ["draft", "enter"])
     }
+
+    // MARK: A path pasted into the input from terminal mode
+
+    @Test(arguments: ["empty box", "draft in box"])
+    func aStagedPathIsPastedIntoTheInputBoxWithNoEnter(box: String) async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox(box == "empty box" ? "" : "look at")
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        try await typing.pasteIntoInput(Self.imagePath)
+        #expect(pane.writes == [Self.imagePath])
+    }
+
+    @Test(arguments: ["dialog", "not live", "no box", "typed since read"])
+    func aStagedPathIsNotPastedWhereNoInputBoxIsReadyForIt(state: String) async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        switch state {
+        case "dialog": pane.paint = try ScreenFixture.text("claude-02-c1-bash-blocked")
+        case "not live": pane.live = false
+        case "no box": pane.paint = "plain output"
+        default: pane.beforeCheckedWrite = { pane.localWrites = 1 }
+        }
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        await #expect(throws: (any Error).self) { try await typing.pasteIntoInput(Self.imagePath) }
+        #expect(pane.writes.isEmpty, "\(state)")
+    }
 }
