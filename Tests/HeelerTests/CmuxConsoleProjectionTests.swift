@@ -136,8 +136,6 @@ extension CmuxConsoleProjectionTests {
         project.start(isActive: true)
         try await list(generation: 1)
         #expect(await link.commands.isEmpty)
-        let firstInstance = try #require(project.inventoryCore)
-        let pin = TerminalCorePin(joined: firstInstance)
         let reader = UUID()
         let old = try await project.openSurface(pane, user: reader)
         #expect(await link.commands.map(\.1) == [.attach(surfaceID: pane)])
@@ -146,9 +144,6 @@ extension CmuxConsoleProjectionTests {
         await #expect(throws: CmuxFailure.notConnected) { try await project.closePane(pane) }
         #expect(throws: CmuxFailure.notConnected) { try project.require(old, user: reader) }
         try await list(generation: 2)
-        let handler = TerminalSessionHandler { _ in Issue.record("A retired terminal detail reopened") }.keeping(to: pin)
-        let request = TerminalAttachRequest(target: .terminal(pane), cols: 80, rows: 24)
-        await #expect(throws: TerminalProgramEnd.finished) { try await project.terminalRunner()(request, handler) }
         #expect(throws: CmuxFailure.notConnected) { try project.require(old, user: reader) }
         await project.release(old, user: reader)
         #expect(await link.commands.map(\.1) == [.attach(surfaceID: pane)])
@@ -1200,11 +1195,11 @@ extension CmuxConsoleProjectionTests {
         case sameAgent, anotherAgent, shellOnly, gone
     }
 
-    /// A reconnect is not the end of a terminal. A view held to the core it
-    /// opened on attaches again by itself once the Host lists the same agent,
-    /// and ends only when the Host lists none or another.
-    @Test(.timeLimit(.minutes(1)), arguments: Return.allCases)
-    func aTerminalAttachesAgainAfterAReconnectWhileItsAgentIsListed(returning: Return) async throws {
+    /// A reconnect is not the end of a terminal, nor is cmux restarting. A view
+    /// held to the core it opened on attaches again by itself once the Host
+    /// lists the same agent, and ends only when the Host lists none or another.
+    @Test(.timeLimit(.minutes(1)), arguments: Return.allCases, [false, true])
+    func aTerminalAttachesAgainAfterAReconnectWhileItsAgentIsListed(returning: Return, cmuxRestarted: Bool) async throws {
         let link = RecordingCmuxTransport()
         let pane = UUID().uuidString
         let project = try await started(link, pane: pane)
@@ -1225,6 +1220,10 @@ extension CmuxConsoleProjectionTests {
         }
         var sessions = opened.makeAsyncIterator()
         _ = await sessions.next()
+        if cmuxRestarted {
+            link.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(#"{"t":"unavailable","reason":"not_running"}"#.utf8))))
+            while !project.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+        }
         try await reconnect(link, project, generation: 2, inventory: nil)
         // What a view that lost its connection says, so that it tries again.
         #expect(await first.value)
