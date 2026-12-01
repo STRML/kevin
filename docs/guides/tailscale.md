@@ -1,10 +1,41 @@
-# Connect Heeler through Tailscale
+# Connect Kevin through Tailscale
 
-Heeler runs a built-in Tailscale node inside the app and joins your tailnet by itself, so your iPhone or iPad needs no Tailscale app and does not use the iOS VPN slot.
+There are two ways to reach a Mac over Tailscale. Use the first unless you don't want the Tailscale app on your iPhone or iPad.
+
+| Way | Needs | Notes |
+| --- | --- | --- |
+| [The Tailscale app on both devices](#with-the-tailscale-app-recommended) (recommended) | The Tailscale app on the Mac and on the iPhone or iPad, signed in to the same account | Works away from home and opens no port. Kevin treats it like any other network. |
+| [Kevin's own Tailscale](#with-kevins-own-tailscale) | A Tailscale account and the Tailscale app on the Mac only | The iPhone or iPad needs no Tailscale app and does not use the iOS VPN slot. |
+
+## With the Tailscale app (recommended)
+
+Add Host walks through these steps on its first screen, until the first Host is added, and behind its help button afterwards.
+
+1. Install Tailscale on the Mac ([download](https://tailscale.com/download)) and on the iPhone or iPad ([App Store](https://apps.apple.com/app/tailscale/id1470499037)). Sign in to the same account on both.
+2. On the Mac, open **System Settings > General > Sharing** and turn on **Remote Login**. Make sure **Allow access for** includes your user.
+3. Find the Mac's machine name in the Tailscale app on the Mac, or on the admin console's [Machines](https://login.tailscale.com/admin/machines) page. A tailnet created since October 2022 has MagicDNS on by default, so the name works as an address. The Mac's `100.x` address works too.
+4. In Kevin, go to **Hosts**, tap **+**, and enter that name or address as **Address**. Enter the Mac's account name as **User**; running `whoami` in Terminal on the Mac prints it.
+5. Under **Authentication**, tap **Copy authorized_keys Line** and add the line to `~/.ssh/authorized_keys` on the Mac. Create the folder first with `mkdir -p ~/.ssh` if it is missing. Or choose **Password**, if the Mac allows password login.
+6. Tap **Connect**, trust the fingerprint only if it matches the Mac's, and add the Host with the Servers you want checked.
+
+A local address, such as one on the same Wi-Fi, works only at home. The Tailscale name and `100.x` address work anywhere both devices are signed in.
+
+If cmux is one of the Servers, open **Settings > Automation** in cmux and set **Socket Control Mode** to **Automation mode**. Until then, cmux accepts only processes started inside its own terminals.
+
+When the connection fails, Kevin suggests the likely cause:
+
+- For a `100.x` address or a name ending in `.ts.net` that did not answer, check that Tailscale is on, on both devices.
+- For a connection that could not be made, check that **Remote Login** is on.
+
+After the Servers step, open the Host's details and install the Host Helper, then turn on notifications in **Settings > Notifications**.
+
+## With Kevin's own Tailscale
+
+Kevin runs a built-in Tailscale node inside the app and joins your tailnet by itself, so your iPhone or iPad needs no Tailscale app and does not use the iOS VPN slot. The rest of this page uses that node.
 
 ## Before you start
 
-- [Heeler](https://apps.apple.com/app/id6797263135) installed on your iPhone or iPad (any version with **Settings > Overlay Networks**).
+- Kevin installed on your iPhone or iPad, with **Settings > Overlay Networks**.
 - A Tailscale account that can add devices.
 - To keep the Mac free of a VPN, follow [Run Tailscale without a VPN on the Mac (advanced)](#run-tailscale-without-a-vpn-on-the-mac-advanced) instead of step 2.
 

@@ -1,6 +1,6 @@
 # Release Kevin to internal TestFlight testers
 
-This is the command list for one internal TestFlight build, using the `asc` CLI and `xcodebuild`. Nothing in it has been run. Steps 2 to 4 create resources in the Apple account, so run them yourself.
+This is the command list for one internal TestFlight build, using the `asc` CLI and `xcodebuild`. One-time setup steps 3 to 7 have been run, except adding a tester. Build 0.1.18 (43) was archived and exported with `xcodebuild` and uploaded with `asc builds upload`, each by hand. `make kevin-testflight` has not been run end to end. Setup steps 2 to 4 create resources in the Apple account, so run them yourself.
 
 Heeler's tag-and-CI flow in [releasing.md](releasing.md) is not used here. `make testflight` and its siblings now stop and point to this page.
 
@@ -9,7 +9,7 @@ Heeler's tag-and-CI flow in [releasing.md](releasing.md) is not used here. `make
 ┌─────────────────────────┐          ┌───────────────────────────────┐
 │ 1 asc auth               │          │ 5 next build number            │
 │ 2 bundle IDs + capabs    │   ───▶   │ 6 make archive → export        │
-│ 3 app record (name Kevin)│          │ 7 make kevin-upload (asc)      │
+│ 3 app record             │          │ 7 make kevin-upload (asc)      │
 │ 4 internal group+testers │          │ 8 check processing and testers │
 └─────────────────────────┘          └───────────────────────────────┘
 ```
@@ -23,15 +23,16 @@ Heeler's tag-and-CI flow in [releasing.md](releasing.md) is not used here. `make
 | Extension bundle IDs | `com.samuelreed.kevin.NotificationService`, `com.samuelreed.kevin.Widgets` |
 | App group | `group.com.samuelreed.kevin.shared` |
 | Home-screen name | Kevin |
-| Record name | Kevin. If App Store Connect says the name is taken, use a longer one such as "Kevin Console". The home-screen name stays Kevin. |
+| Record name | Kevin Console (app ID <APP_ID>). Plain "Kevin" was not used; the home-screen name stays Kevin. |
 | Exported file | `build/export/Heeler.ipa` (the target and product keep Heeler's internal name) |
 
 ## Before you start
 
 - Install `asc` (`brew install asc`) and Xcode 27.
 - Create an App Store Connect API key with the **Admin** role in Users and Access, Integrations. A lower role cannot create distribution profiles through cloud signing. Save the `.p8` file outside the repository and run `chmod 600` on it.
+- Add your Apple account in Xcode, Settings, Accounts. Without it, `xcodebuild` signing stops with "No Accounts".
 - Optional: `asc telemetry disable`.
-- Before you cut a build, set `AppIdentity.repositorySlug` to the fork's own GitHub repository and publish its plugin branch with `make plugin`. Until then the setup guide and the plugin install actions point at Heeler's repository, whose plugin branch carries Heeler's defaults.
+- Nothing else needs publishing first. `AppIdentity.repositorySlug` is nil and `AppIdentity.offersHerdrPlugin` is false, so no screen links to Heeler's repository and the app never installs the Herdr plugin. The Host Helper ships inside the app.
 
 ## One-time setup
 
@@ -69,7 +70,7 @@ Heeler's tag-and-CI flow in [releasing.md](releasing.md) is not used here. `make
 5. Create the app record. The API cannot do this, so use the web session command or App Store Connect. The SKU is free text.
 
    ```sh
-   asc web apps create --name "Kevin" --bundle-id com.samuelreed.kevin --sku KEVIN
+   asc web apps create --name "Kevin Console" --bundle-id com.samuelreed.kevin --sku KEVIN
    ```
 
 6. Look up the numeric app ID and keep it as `ASC_APP_ID`.
@@ -108,7 +109,7 @@ Heeler's tag-and-CI flow in [releasing.md](releasing.md) is not used here. `make
    make kevin-upload ASC_APP_ID=ASC_APP_ID
    ```
 
-   `make kevin-upload` runs `asc publish testflight --app ASC_APP_ID --ipa build/export/Heeler.ipa --group "Internal Testers" --wait`. Internal groups need no Beta App Review.
+   `make kevin-upload` runs `asc publish testflight --app ASC_APP_ID --ipa build/export/Heeler.ipa --group "Internal Testers" --wait`. Internal groups need no Beta App Review. To upload without adding a group, run `asc builds upload --app ASC_APP_ID --ipa build/export/Heeler.ipa` instead.
 
 3. Confirm Apple finished processing. A build can take 20 to 30 minutes to appear.
 
@@ -125,6 +126,8 @@ Heeler's tag-and-CI flow in [releasing.md](releasing.md) is not used here. `make
 | Build is valid but testers see nothing | The group has no access to all builds, or the tester is not a team user |
 | `MISSING_EXPORT_COMPLIANCE` | `INFOPLIST_KEY_ITSAppUsesNonExemptEncryption` in `project.yml` must be `NO` |
 | Upload hangs on `context deadline exceeded` | `asc system-status --service "App Store Connect"`, then retry once |
+| `exportArchive Copy failed`; `IDEDistributionPipeline.log` says `rsync: on remote machine: --extended-attributes: unknown option` | Homebrew's rsync 3.5.2 is first on `PATH`. `make kevin-export` puts `/usr/bin` first. If you run `xcodebuild -exportArchive` yourself, prefix it with `PATH=/usr/bin:$PATH` |
+| `No Accounts` while signing | Add your Apple account in Xcode, Settings, Accounts |
 | Too many certificates | Revoke old "Created via API" development certificates with `asc certificates revoke --id ID --confirm` |
 
 ## Push notifications in a TestFlight build

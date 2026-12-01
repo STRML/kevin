@@ -160,6 +160,26 @@ struct NewHostWizardTests {
         #expect(rig.wizard.canConnect)
     }
 
+    @Test func aConnectionThatCouldNotBeMadeCarriesTheProblemForTheHints() async throws {
+        let rig = makeRig(outcome: .connectFails(.sshUnreachable(detail: "refused")))
+        fill(rig.wizard)
+
+        await rig.wizard.connect()
+
+        #expect(rig.wizard.failure?.reachProblem == .couldNotConnect)
+    }
+
+    @Test func aDetectionThatTimedOutAfterLoginGetsNoReachHint() async throws {
+        let core = ScriptedCoreHost(detectionFailure: .timedOut, channel: .refused)
+        let rig = makeRig(core: core)
+        fill(rig.wizard, address: "100.64.0.9")
+
+        await rig.wizard.connect()
+
+        #expect(rig.wizard.failure != nil)
+        #expect(rig.wizard.failure?.reachProblem == nil)
+    }
+
     // MARK: Trusting the key
 
     @Test func aKeySeenForTheFirstTimeIsShownOnTheSecondStepUntilTheLookEnds() async throws {

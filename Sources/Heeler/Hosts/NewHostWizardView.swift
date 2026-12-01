@@ -66,6 +66,11 @@ struct NewHostWizardView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { leadingButton }
+                    if wizard.step == .connect,
+                        NewHostSetupGuide.presentation(hostCount: catalog.hosts.count) == .helpButton
+                    {
+                        ToolbarItem(placement: .primaryAction) { NewHostSetupHelpButton() }
+                    }
                 }
                 .navigationDestination(for: HostRoutePage.self) { page in
                     if case .route(let routeID) = page {
@@ -170,7 +175,14 @@ struct NewHostWizardView: View {
                         Label("Open Sign-In Link", systemImage: "person.badge.key")
                     }
                 }
+                // Through a Jump Host the address typed is not the one that failed.
+                NewHostFailureAdvice(
+                    problem: wizard.draft.primaryRoute.usesJumpHost ? nil : failure.reachProblem,
+                    address: wizard.address)
             }
+        }
+        if NewHostSetupGuide.presentation(hostCount: catalog.hosts.count) == .inline {
+            NewHostSetupGuideSection()
         }
         Section {
             HStack {
@@ -214,7 +226,7 @@ struct NewHostWizardView: View {
         } header: {
             Text("Address")
         } footer: {
-            Text(moreOptionsHint)
+            NewHostAddressFooter(moreOptions: moreOptionsHint)
         }
         .disabled(wizard.isConnecting)
 

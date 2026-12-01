@@ -231,7 +231,7 @@ archive: generate ## Archive Release (VERSION=X.Y.Z BUILD=N; ASC_KEY_ID, ASC_ISS
 .PHONY: kevin-export kevin-upload kevin-testflight
 kevin-export: ## Export the archive to build/export/Heeler.ipa for App Store Connect
 	rm -rf '$(EXPORT_DIR)'
-	xcodebuild -exportArchive -archivePath $(ARCHIVE) -exportPath '$(EXPORT_DIR)' \
+	PATH="/usr/bin:$$PATH" xcodebuild -exportArchive -archivePath $(ARCHIVE) -exportPath '$(EXPORT_DIR)' \
 		-exportOptionsPlist $(EXPORT_OPTIONS) -allowProvisioningUpdates $(ASC_XCODE_AUTH)
 
 kevin-upload: ## Upload the IPA with asc and add it to the internal group ASC_GROUP (ASC_APP_ID=<numeric id>)
