@@ -18,7 +18,7 @@ struct BlockedCardStoreTests {
         let poll = ChatPendingRequest(entryID: ChatEntryID("poll"), callID: "poll", kind: .command,
                                       toolName: "Poll", summary: "Waiting for the script")
         let stamp = CmuxDialogRead(holder: .init(surfaceID: "pane", connectionID: UUID(), pid: 42,
-                                                program: .claude, start: "birth"), showsLiveRows: true, localWrites: 0, workingClaudeRun: UUID())
+                                                program: .claude, start: "birth"), showsLiveRows: true, localWrites: 0)
 
         init(_ fixture: String, live: Bool = true, terminalTypesBeforeWrite: Bool = false) throws {
             let pane = FakePane(try Self.screen(fixture, stamp: stamp, live: live))
@@ -31,7 +31,7 @@ struct BlockedCardStoreTests {
                 var screen = try await pane.read()
                 if terminalTypesBeforeWrite, let read = screen.cmuxDialogRead {
                     screen.cmuxDialogRead = CmuxDialogRead(holder: read.holder, showsLiveRows: read.showsLiveRows,
-                                                          localWrites: read.localWrites + 1, workingClaudeRun: read.workingClaudeRun)
+                                                          localWrites: read.localWrites + 1)
                 }
                 guard await check(screen) else {
                     throw TransportError.cancelled
@@ -55,7 +55,8 @@ struct BlockedCardStoreTests {
 
         static func screen(_ fixture: String, stamp: CmuxDialogRead, live: Bool = true, writes: Int = 0) throws -> ANSIScreen {
             var screen = try ScreenFixture.screen(fixture)
-            screen.cmuxDialogRead = CmuxDialogRead(holder: stamp.holder, showsLiveRows: live, localWrites: writes, workingClaudeRun: stamp.workingClaudeRun)
+            screen.cmuxDialogRead = CmuxDialogRead(holder: stamp.holder, showsLiveRows: live, localWrites: writes)
+            screen.workingClaudeRun = stamp.holder.connectionID
             return screen
         }
 
@@ -192,7 +193,7 @@ struct BlockedCardStoreTests {
             #expect(reports.isEmpty)
             return
         }
-        let run = try #require(chat.stamp.workingClaudeRun)
+        let run = chat.stamp.holder.connectionID
         #expect(reports == [run])
         switch change {
         case "hide":
@@ -213,7 +214,7 @@ struct BlockedCardStoreTests {
             // its answer leaves, even before Claude repaints it.
             await store.perform(.dismiss, shownCard: card)
             #expect(await chat.pane.keys == [["esc"]])
-            try await chat.tick()
+            await store.refresh()
         case "failed read":
             await chat.pane.failNextReads(1)
             try await chat.tick()

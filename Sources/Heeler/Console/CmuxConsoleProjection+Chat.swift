@@ -154,6 +154,7 @@ extension CmuxConsoleProjection {
         let pane = surface.id
         guard let agent = agentsByPane[pane]?.agent, let program = ChatProgram(rawValue: agent.kind) else { throw unavailable }
         let record = try chatRecord(pane, program: program)
+        let run = workingClaudeRuns[pane]?.id
         guard let holder = try await binder(pane, program: program).cmuxChatHolder(of: record, connectionID: surface.connectionID),
               record == (try? chatRecord(pane, program: program)), let foreground = chatForeground(pane),
               let grid = surface.grid else { throw unavailable }
@@ -161,6 +162,7 @@ extension CmuxConsoleProjection {
         try require(surface, user: user)
         var screen = grid.chatScreen
         screen.cmuxDialogRead = CmuxDialogRead(holder: holder, showsLiveRows: grid.showsLiveRows, localWrites: localWrites)
+        if run == workingClaudeRuns[pane]?.id { screen.workingClaudeRun = run }
         let blocked = BlockedDialogParser.parse(screen, program: program).fingerprint != nil
         return CmuxChatSnapshot(holder: holder, screen: screen,
                                 bracketedPaste: Self.takesBracketedPaste(grid), blocked: blocked,

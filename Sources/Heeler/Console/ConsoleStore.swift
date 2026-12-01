@@ -285,6 +285,7 @@ final class ConsoleStore {
     /// its Host's platform.
     @ObservationIgnored private let chatAdapter: @Sendable (ChatProgram) -> ChatTranscriptAdapter?
     @ObservationIgnored private var chatStores: [ConsoleAgent.ID: AgentChatStore] = [:]
+    @ObservationIgnored private var visibleClaudeDialogs: [ConsoleAgent.ID: UUID] = [:]
     @ObservationIgnored private var chatStoreRecency: [ConsoleAgent.ID: UInt64] = [:]
     @ObservationIgnored private var chatStoreAccessSequence: UInt64 = 0
     private static let maximumHiddenChatStores = 8
@@ -1583,6 +1584,15 @@ final class ConsoleStore {
         let store = AgentChatStore(
             agentID: agent.id, agent: rawAgent, program: program, source: source,
             dismissedLaunchNotices: dismissedLaunchNotices, timing: chatTiming, now: chatNow)
+        if hostProjection is CmuxConsoleProjection, program == .claude {
+            let id = agent.id
+            store.blocked.onWorkingClaudeDialogChange = { [weak self, weak store] run in
+                guard let self, let store, self.chatStores[id] === store,
+                      self.visibleClaudeDialogs[id] != run else { return }
+                self.visibleClaudeDialogs[id] = run
+                if !self.isRebuilding { self.rebuildChatDisplayAgents() }
+            }
+        }
         store.hostConnectionChanged(hostStatuses[hostID] == .connected)
         if !isActive { store.suspend() }
         chatStores[agent.id] = store
@@ -3814,6 +3824,21 @@ final class ConsoleStore {
         return capabilities(for: host.id).chat || !cachedChats.agents(on: host).isEmpty
     }
 
+    private func agentsWithVisibleClaudeDialogs() -> [ConsoleAgent] {
+        guard !visibleClaudeDialogs.isEmpty else { return agents }
+        let liveDialogs = visibleClaudeDialogs.filter { id, run in
+            (projections[id.hostID] as? CmuxConsoleProjection)?.workingClaudeRuns[id.paneID]?.id == run
+        }
+        guard !liveDialogs.isEmpty else { return agents }
+        return agents.map { agent in
+            var row = agent
+            if liveDialogs[row.id] != nil { row.agent.status = .blocked }
+            return row
+        }.consoleSorted(serverOrder: catalogServerOrder()) { [pins] in
+            pins.pinRank(hostID: $0.hostID, paneID: $0.agent.paneID)
+        }
+    }
+
     private func rebuildChatDisplayAgents() {
         let span = PerfTrace.begin("console.chat-display-agents")
         defer { PerfTrace.end(span) }
@@ -3830,13 +3855,14 @@ final class ConsoleStore {
         }
         let nextDisplay: [ConsoleAgent]
         let nextSavedEntries: [ConsoleAgent.ID: HostReadiness]
+        let displayedLive = agentsWithVisibleClaudeDialogs()
         if savedPairs.isEmpty {
-            nextDisplay = agents
+            nextDisplay = displayedLive
             nextSavedEntries = [:]
         } else {
             let serverOrder = catalogServerOrder()
             nextDisplay =
-                agents
+                displayedLive
                 + savedPairs.map(\.agent).consoleSorted(serverOrder: serverOrder) { [pins] in
                     pins.pinRank(hostID: $0.id.hostID, paneID: $0.id.paneID)
                 }

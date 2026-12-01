@@ -16,8 +16,9 @@ struct CmuxChatProjectionTests {
             try list(generation)
         }
 
-        func list(_ generation: Int, foreground: Int = 42, program: String = "omp", state: String = "blocked") throws {
-            try emit(#"{"t":"inventory","gen":\#(generation),"workspaces":[{"id":"\#(workspace)","title":"Build","terminals":[{"id":"\#(pane)","agent_source":"\#(program)","agent_state":"\#(state)","tty":"ttys013","foreground_pid":\#(foreground),"current_directory":"/work"}]}],"groups":[]}"#)
+        func list(_ generation: Int, foreground: Int = 42, program: String = "omp",
+                  state: String = "blocked", title: String = "Build") throws {
+            try emit(#"{"t":"inventory","gen":\#(generation),"workspaces":[{"id":"\#(workspace)","title":"\#(title)","terminals":[{"id":"\#(pane)","agent_source":"\#(program)","agent_state":"\#(state)","tty":"ttys013","foreground_pid":\#(foreground),"current_directory":"/work"}]}],"groups":[]}"#)
         }
 
         func emit(_ json: String) throws {
@@ -118,7 +119,7 @@ struct CmuxChatProjectionTests {
         await #expect(throws: AsyncDeadlineError.timedOut) { try await p.openChat(f.pane) }
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["foreground", "connection", "host idle", "hidden"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["foreground", "connection", "host idle", "same process", "hidden"])
     func theListAndChatSwitcherUseTheDialogOnlyForTheSameWorkingProcess(change: String) async throws {
         let f = Fixture()
         let console = ConsoleStore(prefetchesProcessBoundChats: false, connectCmux: { _, _ in f.link })
@@ -134,7 +135,7 @@ struct CmuxChatProjectionTests {
         await f.link.files.setProcessEnvironment(["CMUX_SURFACE_ID": f.pane], forProcess: 42, name: "claude", start: "one")
         await f.answerAttaches()
         let screen = try await console.readAgentScreen(f.pane, on: f.host.id)
-        let run = try #require(screen.cmuxDialogRead?.workingClaudeRun)
+        let run = try #require(screen.workingClaudeRun)
         let commands = await f.link.commands.count
         publish(run)
         #expect(console.chatDisplayAgents.first?.agent.status == .blocked)
@@ -145,22 +146,32 @@ struct CmuxChatProjectionTests {
         switch change {
         case "foreground":
             try f.list(1, foreground: 99, program: "claude", state: "working")
-            try f.list(1, foreground: 42, program: "claude", state: "working")
+            try f.list(1, foreground: 42, program: "claude", state: "working", title: "Updated")
         case "connection":
             try f.emit(#"{"t":"connected","gen":2,"socket":"fixture.sock"}"#)
-            try f.list(2, program: "claude", state: "working")
+            try f.list(2, program: "claude", state: "working", title: "Updated")
         case "host idle":
-            try f.list(1, program: "claude", state: "idle")
+            try f.list(1, program: "claude", state: "idle", title: "Updated")
+        case "same process":
+            try f.list(1, program: "claude", state: "working", title: "Updated")
         default:
             publish(nil)
         }
-        let expected: AgentStatus = change == "host idle" ? .idle : .working
-        let deadline = ContinuousClock.now + .seconds(3)
-        while console.chatDisplayAgents.first?.agent.status != expected, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
+        let expected: AgentStatus = switch change {
+        case "host idle": .idle
+        case "same process": .blocked
+        default: .working
+        }
+        if change != "hidden" {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while console.agents.first?.workspaceLabel != "Updated", ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(console.agents.first?.workspaceLabel == "Updated")
         }
         #expect(console.chatDisplayAgents.first?.agent.status == expected)
         if change != "hidden" {
+            publish(nil)
             publish(run)
             #expect(console.chatDisplayAgents.first?.agent.status == expected)
         }
