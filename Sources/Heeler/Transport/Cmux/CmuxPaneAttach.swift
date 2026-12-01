@@ -149,8 +149,8 @@ final class CmuxPaneAttach {
         sendScroll()
     }
 
-    /// One scroll is out at a time, beside the input queue so that typing never
-    /// waits for it. What turns meanwhile goes as one.
+    /// One scroll is out at a time, beside the input queue: typing waits for it
+    /// only until it can no longer leave. What turns meanwhile goes as one.
     private func sendScroll() {
         guard lastGrid?.takesWheel == true else { return wheel.clear() }
         guard !closed, !isScrolling, let scroll = wheel.take(at: now()) else { return }

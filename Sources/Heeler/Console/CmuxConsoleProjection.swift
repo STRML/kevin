@@ -501,8 +501,13 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         do {
             switch input {
             case .viewport, .clearViewport: try await deliver(command, to: surface)
-            case .text, .paste, .key, .scroll:
+            case .text, .paste, .key:
                 try await surface.writes.inTurn { try await self.deliver(command, to: surface) }
+            case .scroll(_, _, _, let sendBy):
+                try await surface.writes.inTurn(holdingUntil: sendBy) {
+                    if let sendBy, ContinuousClock.now >= sendBy { throw TerminalAttachInputError.notSent }
+                    try await self.deliver(command, to: surface)
+                }
             }
         } catch let failure as CmuxFailure where failure.code == .notOwner {
             if surface.sizeOwner == user { surface.sizeOwner = nil }
@@ -573,19 +578,30 @@ final class CmuxPaneInput {
 }
 
 /// Runs writes to one pane one after another, in the order they asked, each
-/// after the one ahead is answered. Two calls into the Host's session could
-/// otherwise be taken in either order, and a check made before one of them
-/// would not hold by the time it left.
+/// after the one ahead is answered or past its hold. Two calls into the Host's
+/// session could otherwise be taken in either order, and a check made before one
+/// of them would not hold by the time it left.
 @MainActor
 final class CmuxWriteOrder {
     private var tail: Task<Void, Never>?
 
-    func inTurn<Value>(_ write: @MainActor () async throws -> Value) async throws -> Value {
+    /// `holdingUntil` is for a write the Host's session drops unless it has
+    /// left by then, so nothing sent from that instant on can go ahead of it.
+    func inTurn<Value>(
+        holdingUntil expiry: ContinuousClock.Instant? = nil, _ write: @MainActor () async throws -> Value
+    ) async throws -> Value {
         let ahead = tail
         let (finished, finish) = AsyncStream.makeStream(of: Void.self)
         tail = Task { for await _ in finished {} }
         defer { finish.finish() }
         await ahead?.value
+        let lapse = expiry.map { expiry in
+            Task {
+                try? await Task.sleep(until: expiry, clock: .continuous)
+                finish.finish()
+            }
+        }
+        defer { lapse?.cancel() }
         return try await write()
     }
 }
