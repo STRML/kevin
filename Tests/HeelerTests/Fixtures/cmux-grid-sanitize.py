@@ -2,6 +2,7 @@
 """Turns a raw cmux capture into cmux-grid-shell.json.
 
 Usage: cmux-grid-sanitize.py CAPTURE.json OUTPUT.json
+       cmux-grid-sanitize.py --replays DIR OUTPUT.json
 
 CAPTURE.json is a list of {"request": ..., "response": ...} pairs recorded from
 the cmux socket. The output keeps every `mobile.terminal.replay` result that has
@@ -30,7 +31,7 @@ def scrub_spans(spans):
         span["text"] = scrub_text(span["text"])
 
 
-def scrub_result(result):
+def scrub_result(result, keep_text=False):
     result = json.loads(UUID.sub(SURFACE, json.dumps(result)))
     result["surface_id"] = SURFACE
     result["workspace_id"] = WORKSPACE
@@ -40,12 +41,37 @@ def scrub_result(result):
     if grid:
         grid["surface_id"] = SURFACE
         grid["render_epoch"] = EPOCH
-        scrub_spans(grid["row_spans"])
-        scrub_spans(grid.get("scrollback_spans", []))
+        if not keep_text:
+            scrub_spans(grid["row_spans"])
+            scrub_spans(grid.get("scrollback_spans", []))
     return result
 
 
+def scrub_replays(directory, output):
+    """The four replay files of the cmux 0.65.2 DEV capture (scrollback,
+    scrollback-screen, alternate, wide). Their text is counters and markers the
+    probe printed, so it is kept, which lets history continuity be checked on
+    real lines; only a shell's login line is blanked."""
+    import os
+
+    names = ["scrollback", "scrollback-screen", "alternate", "wide"]
+    results = []
+    for name in names:
+        result = scrub_result(
+            json.load(open(os.path.join(directory, "cmux-replay-%s.json" % name))), keep_text=True)
+        grid = result["render_grid"]
+        for span in grid["row_spans"] + grid["scrollback_spans"]:
+            if span["text"].startswith("Last login"):
+                span["text"] = scrub_text(span["text"])
+        result["name"] = name
+        results.append(result)
+    json.dump(results, open(output, "w"), separators=(",", ":"), sort_keys=True)
+    print(len(results), "replays")
+
+
 def main():
+    if sys.argv[1] == "--replays":
+        return scrub_replays(sys.argv[2], sys.argv[3])
     capture = json.load(open(sys.argv[1]))
     results = []
     gridless_kept = False

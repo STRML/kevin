@@ -34,23 +34,37 @@ struct CmuxKey: Equatable, Sendable {
     }
 }
 
+/// One viewer's hold on one terminal, minted by the loop for each attach. No
+/// other viewer, exec or later attach of the same terminal has the same `id`.
+struct CmuxAttachment: Hashable, Sendable {
+    let surfaceID: String
+    let id: String
+}
+
 /// What the app asks of the host loop. Surfaces and workspaces are named by
-/// UUID, which survives a move.
+/// UUID, which survives a move. Whatever acts on a terminal names the
+/// attachment it acts for, and is refused once that has ended.
 enum CmuxCommand: Equatable, Sendable {
-    case attach(surfaceID: String)
-    case detach(surfaceID: String)
+    /// Refused `revoked` after the Mac disconnected this device from the
+    /// terminal, until `reopen` says the user asked for it again.
+    case attach(surfaceID: String, reopen: Bool = false)
+    case detach(CmuxAttachment)
     /// `paste` has cmux bracket the text when the program asked for that, and
     /// submits nothing.
-    case input(surfaceID: String, text: String, paste: Bool)
-    case key(surfaceID: String, CmuxKey)
-    case viewport(surfaceID: String, columns: Int, rows: Int)
-    case clearViewport(surfaceID: String)
+    case input(CmuxAttachment, text: String, paste: Bool)
+    case key(CmuxAttachment, CmuxKey)
+    case viewport(CmuxAttachment, columns: Int, rows: Int)
+    /// Releases this attachment's size, even after it has ended.
+    case clearViewport(CmuxAttachment)
+    /// A receipt: answered after every command sent before it, and only while
+    /// the attachment stands.
+    case settle(CmuxAttachment)
     /// Nil opens it in the workspace selected on the Mac. cmux starts `argv`
     /// as the terminal's own program under the login shell, so nothing is ever
     /// typed into a shell to launch it. No `argv` opens a shell.
     case createTerminal(
         workspaceID: String?, cwd: String? = nil, argv: [String] = [], environment: [String: String] = [:])
-    case closeSurface(surfaceID: String, force: Bool)
+    case closeSurface(CmuxAttachment, force: Bool)
     case closeWorkspace(workspaceID: String, force: Bool)
 
     static let ping = Data("{\"cmd\":\"ping\"}\n".utf8)
@@ -59,7 +73,9 @@ enum CmuxCommand: Equatable, Sendable {
         let id: Int
         let gen: Int
         let cmd: String
+        let deadline: Double
         var surfaceID: String?
+        var attachment: String?
         var workspaceID: String?
         var text: String?
         var paste: Bool?
@@ -67,33 +83,49 @@ enum CmuxCommand: Equatable, Sendable {
         var columns: Int?
         var rows: Int?
         var force: Bool?
+        var reopen: Bool?
         var cwd: String?
         var argv: [String]?
         var env: [String: String]?
 
         enum CodingKeys: String, CodingKey {
-            case id, gen, cmd, text, paste, key, columns, rows, force, cwd, argv, env
+            case id, gen, cmd, deadline, attachment, text, paste, key, columns, rows, force, reopen, cwd, argv, env
             case surfaceID = "surface_id"
             case workspaceID = "workspace_id"
         }
     }
 
-    /// One line of the loop's input. `generation` is the cmux connection the
-    /// command was meant for; the loop refuses it on any other.
-    func line(id: Int, generation: Int) throws -> Data {
-        var line = Line(id: id, gen: generation, cmd: name)
+    /// The attachment this command is for, if it is for one.
+    var attachment: CmuxAttachment? {
         switch self {
-        case .attach(let surface), .detach(let surface), .clearViewport(let surface):
+        case .detach(let attachment), .input(let attachment, _, _), .key(let attachment, _),
+            .viewport(let attachment, _, _), .clearViewport(let attachment), .settle(let attachment),
+            .closeSurface(let attachment, _):
+            attachment
+        case .attach, .createTerminal, .closeWorkspace:
+            nil
+        }
+    }
+
+    /// One line of the loop's input. `generation` is the cmux connection the
+    /// command was meant for; the loop refuses it on any other, and once the
+    /// Host's clock has passed `deadline`.
+    func line(id: Int, generation: Int, deadline: Double) throws -> Data {
+        var line = Line(id: id, gen: generation, cmd: name, deadline: deadline)
+        line.surfaceID = attachment?.surfaceID
+        line.attachment = attachment?.id
+        switch self {
+        case .attach(let surface, let reopen):
             line.surfaceID = surface
-        case .input(let surface, let text, let paste):
-            line.surfaceID = surface
+            line.reopen = reopen ? true : nil
+        case .detach, .clearViewport, .settle:
+            break
+        case .input(_, let text, let paste):
             line.text = text
             line.paste = paste ? true : nil
-        case .key(let surface, let key):
-            line.surfaceID = surface
+        case .key(_, let key):
             line.key = key.name
-        case .viewport(let surface, let columns, let rows):
-            line.surfaceID = surface
+        case .viewport(_, let columns, let rows):
             line.columns = columns
             line.rows = rows
         case .createTerminal(let workspace, let cwd, let argv, let environment):
@@ -101,8 +133,7 @@ enum CmuxCommand: Equatable, Sendable {
             line.cwd = cwd
             line.argv = argv.isEmpty ? nil : argv
             line.env = environment.isEmpty ? nil : environment
-        case .closeSurface(let surface, let force):
-            line.surfaceID = surface
+        case .closeSurface(_, let force):
             line.force = force
         case .closeWorkspace(let workspace, let force):
             line.workspaceID = workspace
@@ -121,6 +152,7 @@ enum CmuxCommand: Equatable, Sendable {
         case .key: "key"
         case .viewport: "viewport"
         case .clearViewport: "clear_viewport"
+        case .settle: "settle"
         case .createTerminal: "create_terminal"
         case .closeSurface, .closeWorkspace: "close"
         }
@@ -292,6 +324,10 @@ struct CmuxUnavailable: Equatable, Sendable {
 struct CmuxReply: Equatable, Sendable {
     var surfaceID: String?
     var workspaceID: String?
+    /// The attachment an attach made.
+    var attachment: CmuxAttachment?
+    /// Whether a detach gave the pane's size back.
+    var sizeReleased = false
     /// cmux holds the input until the terminal has started.
     var queued = false
 }
@@ -307,6 +343,14 @@ struct CmuxCommandError: Error, Equatable, Sendable {
         static let invalid = Code(rawValue: "invalid")
         static let unknownDelivery = Code(rawValue: "unknown_delivery")
         static let notFound = Code(rawValue: "not_found")
+        /// The Mac disconnected this viewer. Nothing was sent.
+        static let revoked = Code(rawValue: "revoked")
+        /// It arrived after the caller had stopped waiting. Nothing was sent.
+        static let expired = Code(rawValue: "expired")
+        /// A newer connection replaced this one. Nothing was sent.
+        static let superseded = Code(rawValue: "superseded")
+        /// Too much is already waiting. Nothing was sent.
+        static let busy = Code(rawValue: "busy")
     }
 
     let code: Code
@@ -337,8 +381,12 @@ extension CmuxFailure: LocalizedError {
             String(localized: "Not sent: cmux is not connected.")
         case .command(let error) where error.code == .notAttached:
             String(localized: "Not sent: this terminal is no longer attached.")
-        case .command(let error) where error.code == .stale || error.code == .disconnected:
+        case .command(let error) where [.stale, .disconnected, .expired, .superseded].contains(error.code):
             String(localized: "Not sent: cmux is not connected.")
+        case .command(let error) where error.code == .revoked:
+            String(localized: "Not sent: this device was disconnected from the terminal on the Mac.")
+        case .command(let error) where error.code == .busy:
+            String(localized: "Not sent: too much input is still waiting.")
         case .command(let error):
             String(localized: "cmux: \(error.message)")
         case .deliveryUnknown:
@@ -352,8 +400,10 @@ extension CmuxFailure: LocalizedError {
 /// One terminal's screen, still in the line that carried it.
 struct CmuxGridFrame: Equatable, Sendable {
     let generation: Int
-    let surfaceID: String
+    let attachment: CmuxAttachment
     let line: Data
+
+    var surfaceID: String { attachment.surfaceID }
 
     /// cmux's `render_grid` object, as the caller models it.
     func decodeGrid<Grid: Decodable>(_ type: Grid.Type) throws -> Grid {
@@ -370,12 +420,13 @@ enum CmuxDetachReason: String, Equatable, Sendable {
     case closed
     /// cmux went away; surfaces must be attached again.
     case disconnected
+    /// The Mac disconnected this viewer. Attach again only when the user asks.
+    case revoked
 }
 
 /// Why this phone's size no longer applies to a pane.
 enum CmuxViewportLoss: String, Equatable, Sendable {
     case takenOver = "taken_over"
-    case disconnectedOnMac = "disconnected_on_mac"
 }
 
 enum CmuxEvent: Equatable, Sendable {
@@ -384,8 +435,8 @@ enum CmuxEvent: Equatable, Sendable {
     case unavailable(CmuxUnavailable)
     case inventory(generation: Int, CmuxInventory)
     case grid(CmuxGridFrame)
-    case detached(generation: Int, surfaceID: String, reason: CmuxDetachReason)
-    case viewportLost(generation: Int, surfaceID: String, reason: CmuxViewportLoss)
+    case detached(generation: Int, attachment: CmuxAttachment, reason: CmuxDetachReason)
+    case viewportLost(generation: Int, attachment: CmuxAttachment, reason: CmuxViewportLoss)
     case result(id: Int, Result<CmuxReply, CmuxCommandError>)
     /// The loop is running and nothing changed.
     case alive
@@ -404,6 +455,8 @@ enum CmuxEvent: Equatable, Sendable {
         let detail: String?
         let surfaceID: String?
         let workspaceID: String?
+        let attachment: String?
+        let released: Bool?
         let active: Bool?
         let id: Int?
         let ok: Bool?
@@ -412,7 +465,7 @@ enum CmuxEvent: Equatable, Sendable {
         let grid: Presence?
 
         enum CodingKeys: String, CodingKey {
-            case t, gen, socket, reason, detail, active, id, ok, queued, error, grid
+            case t, gen, socket, reason, detail, attachment, released, active, id, ok, queued, error, grid
             case surfaceID = "surface_id"
             case workspaceID = "workspace_id"
         }
@@ -456,28 +509,34 @@ enum CmuxEvent: Equatable, Sendable {
     }
 
     private static func grid(_ header: Header, line: Data) -> CmuxEvent? {
-        guard let generation = header.gen, let surface = header.surfaceID, header.grid != nil else { return nil }
-        return .grid(CmuxGridFrame(generation: generation, surfaceID: surface, line: line))
+        guard let generation = header.gen, let attachment = attachment(header), header.grid != nil else { return nil }
+        return .grid(CmuxGridFrame(generation: generation, attachment: attachment, line: line))
     }
 
     private static func detached(_ header: Header) -> CmuxEvent? {
-        guard let generation = header.gen, let surface = header.surfaceID else { return nil }
+        guard let generation = header.gen, let attachment = attachment(header) else { return nil }
         let reason = header.reason.flatMap(CmuxDetachReason.init) ?? .closed
-        return .detached(generation: generation, surfaceID: surface, reason: reason)
+        return .detached(generation: generation, attachment: attachment, reason: reason)
     }
 
     private static func viewportLost(_ header: Header) -> CmuxEvent? {
-        guard let generation = header.gen, let surface = header.surfaceID, header.active == false,
+        guard let generation = header.gen, let attachment = attachment(header), header.active == false,
             let reason = header.reason.flatMap(CmuxViewportLoss.init)
         else { return nil }
-        return .viewportLost(generation: generation, surfaceID: surface, reason: reason)
+        return .viewportLost(generation: generation, attachment: attachment, reason: reason)
+    }
+
+    private static func attachment(_ header: Header) -> CmuxAttachment? {
+        guard let surface = header.surfaceID, let id = header.attachment else { return nil }
+        return CmuxAttachment(surfaceID: surface, id: id)
     }
 
     private static func result(_ header: Header) -> CmuxEvent? {
         guard let id = header.id, let ok = header.ok else { return nil }
         if ok {
             let reply = CmuxReply(
-                surfaceID: header.surfaceID, workspaceID: header.workspaceID, queued: header.queued ?? false)
+                surfaceID: header.surfaceID, workspaceID: header.workspaceID, attachment: attachment(header),
+                sizeReleased: header.released ?? false, queued: header.queued ?? false)
             return .result(id: id, .success(reply))
         }
         guard let error = header.error else { return nil }
