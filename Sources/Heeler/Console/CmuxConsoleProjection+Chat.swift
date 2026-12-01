@@ -133,15 +133,15 @@ extension CmuxConsoleProjection {
                                 blocked: blocked)
     }
 
-    /// The loop sends a grid only when the screen changes, and attaching again
-    /// has it send the next one regardless. A grid already on its way can answer
-    /// the first of two attaches, so only one after the second request counts.
+    /// The loop sends a grid only when the screen changes, and after a settle
+    /// it sends the next one regardless. A grid already on its way can answer
+    /// the first of two settles, so only one after the second request counts.
     private func awaitCurrentGrid(_ surface: Surface, user: UUID) async throws {
         var stale = 0
         if surface.grid != nil {
-            try await repaint(surface)
+            try await settleChat(surface, user: user)
             stale = surface.gridsReceived
-            try await repaint(surface)
+            try await settleChat(surface, user: user)
         }
         while surface.gridsReceived <= stale {
             try await Task.sleep(for: .milliseconds(25))
@@ -149,21 +149,16 @@ extension CmuxConsoleProjection {
         }
     }
 
-    private func repaint(_ surface: Surface) async throws {
-        _ = try await surface.transport.send(.attach(surfaceID: surface.id), generation: surface.generation)
-    }
-
     private func settleChat(_ surface: Surface, user: UUID) async throws {
         try require(surface, user: user)
         try Task.checkCancellation()
-        let answer = try await surface.transport.send(.attach(surfaceID: surface.id), generation: surface.generation)
-        guard !answer.queued else { throw CmuxFailure.deliveryUnknown }
+        try await surface.transport.send(.settle(attachment(of: surface)), generation: surface.generation)
         try require(surface, user: user)
     }
 
     private func writeChat(_ typing: BlockedScreenIO.Typing, to surface: Surface,
                            user: UUID) async throws -> CmuxChatDelivery {
-        let commands = try Self.chatCommands(typing, to: surface.id)
+        let commands = try Self.chatCommands(typing, to: attachment(of: surface))
         var delivery = CmuxChatDelivery.sent
         for (index, command) in commands.enumerated() {
             do {
@@ -180,17 +175,18 @@ extension CmuxConsoleProjection {
 
     /// Every command is built before the first is sent, so a key cmux cannot
     /// press stops the whole write.
-    private static func chatCommands(_ typing: BlockedScreenIO.Typing, to id: String) throws -> [CmuxCommand] {
+    private static func chatCommands(_ typing: BlockedScreenIO.Typing,
+                                     to attachment: CmuxAttachment) throws -> [CmuxCommand] {
         switch typing {
         case .paste(let text):
-            return [.input(surfaceID: id, text: text, paste: true)]
+            return [.input(attachment, text: text, paste: true)]
         case .keys(let names):
             return try names.map { name -> CmuxCommand in
                 guard let input = CmuxPaneAttach.Input.keystroke(name) else {
                     throw HerdrCoreChatTyping.Refusal(message: String(
                         localized: "cmux can't press \(name), so Kevin pressed nothing. Use the Mac for this key."))
                 }
-                return try input.command(id)
+                return try input.command(attachment)
             }
         }
     }
@@ -202,9 +198,11 @@ extension CmuxConsoleProjection {
         switch error as? CmuxFailure {
         case .notConnected?:
             return TerminalAttachInputError.sessionEnded
-        case .command(let refusal)? where [CmuxCommandError.Code.stale, .notAttached, .disconnected].contains(refusal.code):
+        case .command(let refusal)? where
+            [CmuxCommandError.Code.stale, .notAttached, .disconnected, .expired, .superseded].contains(refusal.code):
             return TerminalAttachInputError.sessionEnded
-        case .command(let refusal)? where [CmuxCommandError.Code.notFound, .invalid].contains(refusal.code):
+        case .command(let refusal)? where
+            [CmuxCommandError.Code.notFound, .invalid, .revoked, .busy].contains(refusal.code):
             return HerdrCoreChatTyping.Refusal(message: CmuxFailure.command(refusal).localizedDescription)
         default:
             return error
