@@ -24,7 +24,13 @@ TIMING = {
     "silence": 30.0,
     "backoff": [0.5, 1.0, 2.0, 4.0, 8.0, 10.0],
     "call": 5.0,
+    # A size renewed this recently is one cmux still knows, and a bare clear gives it back.
+    "fresh": 4.0,
+    "guard": [0.5, 1.0, 3.0, 10.0, 30.0],
+    "environments": 5.0,
 }
+# What cmux answers when there is no longer a size to give back.
+GONE = ("not_found", "detached")
 DEFAULT_SOCKET = "~/.local/state/cmux/cmux.sock"
 DEFAULT_STATE = "~/.cache/kevin-cmux"
 COMMAND_LIMIT = 4 * 1024 * 1024
@@ -33,8 +39,11 @@ OUTPUT_LIMIT = 64 * 1024
 LAUNCH_LIFETIME = 24 * 60 * 60
 NAME = re.compile(r"[A-Za-z0-9-]{1,64}\Z")
 IDENTIFIER = re.compile(r"[0-9a-f]{32}\Z")
+SURFACE_VARIABLE = re.compile(
+    r"(?<!\S)CMUX_SURFACE_ID=([0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})(?!\S)")
 EXIT_FLUSH_SECONDS = 1.0
 PS = ("/bin/ps", "-axo", "pid=,pgid=,tpgid=,tty=,comm=")
+PS_ENVIRONMENTS = ("/bin/ps", "-axEww", "-o", "pid=,ppid=,tty=,command=")
 VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 # One line that POSIX shells and fish read alike, so the login shell's PATH reaches the program.
 # The variable holds a file's path; the environment's values stay in the file.
@@ -67,8 +76,9 @@ MODIFIABLE = (
     "enter", "escape", "tab", "space", "backspace", "delete", "up", "down", "left", "right", "\\",
 ) + tuple("abcdefghijklmnopqrstuvwxyz")
 MODIFIERS = {"ctrl", "shift", "alt"}
-# cmux has no name for these, and writes the byte to the program as it is.
-TYPED_KEYS = {"ctrl-]": "\x1d"}
+# Typed as their bytes: cmux names no Ctrl-], and sends Ctrl-I and Ctrl-M as kitty sequences even
+# to a program that reads a legacy keyboard.
+TYPED_KEYS = {"ctrl-]": "\x1d", "ctrl-i": "\t", "ctrl-m": "\r"}
 
 # cmux advances these for every capture, whether or not the screen changed.
 CAPTURE_COUNTERS = (
@@ -195,6 +205,88 @@ def list_processes():
     completed = subprocess.run(
         PS, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMING["call"], check=True)
     return completed.stdout.decode("utf-8", "replace")
+
+
+def list_environments():
+    completed = subprocess.run(
+        PS_ENVIRONMENTS, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMING["call"], check=True)
+    return completed.stdout.decode("utf-8", "replace")
+
+
+def ttys_by_environment(table):
+    """The tty each surface's own processes are on: those whose parent is outside the surface.
+
+    A multiplexer, `script` or a worker with a pty of its own hands the surface's id on to
+    processes on other ttys. Where two ttys still qualify, the surface gets neither.
+    """
+    processes = {}
+    for line in table.splitlines():
+        fields = line.split(None, 3)
+        if len(fields) == 4 and fields[0].isdigit() and fields[1].isdigit():
+            surfaces = frozenset(SURFACE_VARIABLE.findall(fields[3]))
+            processes[int(fields[0])] = (int(fields[1]), fields[2], surfaces)
+    found = {}
+    for parent, tty, surfaces in processes.values():
+        if tty == "??":
+            continue
+        for surface in surfaces - processes.get(parent, (0, "", frozenset()))[2]:
+            found.setdefault(surface, set()).add(tty)
+    return {surface: ttys.pop() for surface, ttys in found.items() if len(ttys) == 1}
+
+
+def restore(call, surface, participant, fresh=False):
+    """Gives a pane back the size cmux holds for `participant`, or held and let lapse.
+
+    Clearing a name cmux has forgotten changes nothing, so one not renewed lately is named
+    again first, at the size the pane has now: nothing moves if cmux already gave it back.
+    """
+    if not fresh:
+        reply = call("mobile.terminal.replay", {"surface_id": surface})
+        grid = reply.get("render_grid") or reply
+        try:
+            call("mobile.terminal.replay", {
+                "surface_id": surface, "client_id": participant,
+                "viewport_columns": grid.get("columns") or 80, "viewport_rows": grid.get("rows") or 24})
+        except Failure as error:
+            # Refused while the pane resizes, with the size taken all the same.
+            if error.code != "viewport_transition":
+                raise
+    call("mobile.terminal.viewport", {"surface_id": surface, "client_id": participant, "clear": True})
+
+
+def watch(lines, connect, timing):
+    """Gives back the sizes a loop still held when its end of the pipe closed.
+
+    Something has to outlive a loop that is killed or cannot reach cmux as it leaves, rather
+    than leave the pane to cmux's own expiry.
+    """
+    held = set()
+    for line in lines:
+        entry = json.loads(line)
+        if "hold" in entry:
+            held.add(tuple(entry["hold"]))
+        else:
+            held.discard(tuple(entry["drop"]))
+    for delay in timing["guard"]:
+        if not held:
+            return
+        # Long enough for cmux to finish whatever the loop last asked of it.
+        time.sleep(delay)
+        try:
+            connection, _ = connect()
+        except (OSError, Unavailable):
+            continue
+        cmux = Cmux(connection, timing["call"])
+        for key in list(held):
+            try:
+                restore(cmux.call, *key)
+            except Failure as error:
+                if error.code not in GONE:
+                    continue
+            except (Lost, Unavailable):
+                break
+            held.discard(key)
+        cmux.close()
 
 
 def foreground_by_tty(table):
@@ -337,10 +429,9 @@ class Attachment:
         self.painted = None
         # How many screens this attachment has been sent.
         self.screens = 0
-        # The size this viewer wants, whether it is renewing it, and whether cmux may hold it.
+        # The size this viewer wants, and whether it is renewing it.
         self.size = None
         self.asserting = False
-        self.reported = False
         self.renew_at = 0.0
 
 
@@ -428,9 +519,16 @@ def surfaces_of(inventory):
 
 
 class Loop:
-    def __init__(self, connect, processes, client, timing, output, state, first_generation):
+    def __init__(self, connect, processes, environments, client, timing, output, state, first_generation):
         self.connector = connect
         self.processes = processes
+        self.environments = environments
+        self.environment_ttys = {}
+        self.environments_at = 0.0
+        # The sizes cmux may still apply, as (surface, participant): when last renewed, and the
+        # pipe to the process that gives them back should this one not.
+        self.held = {}
+        self.guard = None
         self.client = client
         self.timing = timing
         self.output = output
@@ -497,6 +595,8 @@ class Loop:
             self.inventory = None
             self.event("connected", socket=path, now=host_now())
             self.publish(listing)
+            # What an earlier link left sized.
+            self.give_back_all(except_attached=True)
 
     def unavailable(self, reason, detail, cmux):
         if cmux:
@@ -535,13 +635,39 @@ class Loop:
     def drop(self, surface, reason):
         attachment = self.attached.pop(surface, None)
         if attachment:
+            # cmux dropped the size with the pane, or with the disconnect.
+            if reason != "disconnected":
+                self.unhold((surface, attachment.participant))
             self.event("detached", surface_id=surface, attachment=attachment.identifier, reason=reason)
 
-    def foregrounds(self):
+    def environment_ttys_for(self, missing, claimed):
+        """cmux learns a tty from a shell's prompt; the pane's processes show it sooner.
+
+        This is an inference from their environments, and `claimed` ttys are another surface's.
+        """
+        unresolved = [surface for surface in missing if surface not in self.environment_ttys]
+        if unresolved and time.monotonic() >= self.environments_at:
+            self.environments_at = time.monotonic() + self.timing["environments"]
+            try:
+                found = ttys_by_environment(self.environments())
+            except (OSError, subprocess.SubprocessError):
+                found = {}
+            self.environment_ttys.update((surface, found[surface]) for surface in unresolved if surface in found)
+        guesses = {s: self.environment_ttys[s] for s in missing if s in self.environment_ttys}
+        return {
+            surface: tty for surface, tty in guesses.items()
+            if tty not in claimed and list(guesses.values()).count(tty) == 1}
+
+    def foregrounds(self, surfaces, started):
         try:
             ttys = ttys_of(self.call("system.tree", {"all_windows": True}))
         except Failure:
-            return {}
+            if self.cmux is None:
+                return {}
+            ttys = {}
+        self.environment_ttys = {s: tty for s, tty in self.environment_ttys.items() if s in surfaces}
+        missing = [s for s in started if s not in ttys]
+        ttys.update(self.environment_ttys_for(missing, set(ttys.values())))
         front = {}
         if ttys:
             try:
@@ -552,7 +678,8 @@ class Loop:
 
     def publish(self, listing):
         inventory = inventory_of(listing)
-        found = self.foregrounds()
+        started = [t["id"] for w in inventory["workspaces"] for t in w["terminals"] if t["is_ready"]]
+        found = self.foregrounds(surfaces_of(inventory), started)
         if self.cmux is None:
             return
         for workspace in inventory["workspaces"]:
@@ -587,7 +714,6 @@ class Loop:
                 "mobile.terminal.viewport", {"surface_id": surface, "client_id": attachment.participant})
         except Failure as error:
             if error.code == "detached":
-                attachment.reported = False
                 self.state.write(self.revocation(surface), "revoked")
                 self.drop(surface, "revoked")
                 raise Failure("revoked", error.message)
@@ -630,7 +756,7 @@ class Loop:
         if attachment.asserting and now >= attachment.renew_at:
             # Also after a refusal: cmux can refuse while it resizes, and plain replays must keep painting.
             attachment.renew_at = now + self.timing["renew"]
-            attachment.reported = True
+            self.hold(attachment)
             columns, rows = attachment.size
             params.update(client_id=attachment.participant, viewport_columns=columns, viewport_rows=rows)
         try:
@@ -652,28 +778,86 @@ class Loop:
             self.event(
                 "grid", surface_id=surface, attachment=attachment.identifier, seq=attachment.screens, grid=grid)
 
-    def clear(self, surface, participant):
+    def hold(self, attachment):
+        """Notes a size before cmux is told of it, here and with the watcher."""
+        key = (attachment.surface, attachment.participant)
+        self.held[key] = time.monotonic()
+        self.tell_guard({"hold": list(key)})
+
+    def unhold(self, key):
+        if self.held.pop(key, None) is not None and self.guard is not None:
+            self.tell_guard({"drop": list(key)})
+
+    def tell_guard(self, entry):
+        entries = [entry]
+        if self.guard is None:
+            self.guard = self.start_guard()
+            entries = [{"hold": list(key)} for key in self.held]
+        if self.guard is None:
+            return
         try:
-            self.call(
-                "mobile.terminal.viewport", {"surface_id": surface, "client_id": participant, "clear": True})
+            for each in entries:
+                os.write(self.guard, json.dumps(each).encode() + b"\n")
+        except OSError:
+            os.close(self.guard)
+            self.guard = None
+
+    def start_guard(self):
+        """A process in a session of its own, with none of this exec's pipes, that waits for
+        this one to go. Without it only the next connection could restore a pane."""
+        try:
+            readable, writable = os.pipe()
+            child = os.fork()
+        except OSError:
+            return None
+        if child:
+            os.close(readable)
+            return writable
+        try:
+            os.close(writable)
+            os.setsid()
+            for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+                signal.signal(number, signal.SIG_DFL)
+            nothing = os.open(os.devnull, os.O_RDWR)
+            for descriptor in (0, 1, 2):
+                os.dup2(nothing, descriptor)
+            if self.cmux:
+                self.cmux.close()
+            with os.fdopen(readable, encoding="utf-8") as lines:
+                watch(lines, self.connector, self.timing)
+        finally:
+            os._exit(0)
+
+    def fresh(self, key):
+        """Whether cmux still knows the name, so that a bare clear restores the pane."""
+        return key in self.held and time.monotonic() - self.held[key] < self.timing["fresh"]
+
+    def give_back(self, key):
+        try:
+            restore(self.call, key[0], key[1], self.fresh(key))
         except Failure as error:
-            # The Mac disconnected the viewer, which dropped its size.
-            if error.code != "detached":
-                raise
+            if error.code not in GONE:
+                return
+        self.unhold(key)
+
+    def give_back_all(self, except_attached=False):
+        current = {(a.surface, a.participant) for a in self.attached.values()} if except_attached else set()
+        for key in list(self.held):
+            if key in self.held and key not in current and self.cmux is not None:
+                self.give_back(key)
 
     def release(self, attachment):
-        """Gives back the size this viewer may hold. cmux forgets it anyway once it lapses."""
-        if not attachment.reported or self.cmux is None:
-            return
-        try:
-            self.clear(attachment.surface, attachment.participant)
-        except Failure:
-            return
-        attachment.reported = False
+        """Gives back the size this viewer may hold."""
+        key = (attachment.surface, attachment.participant)
+        if key in self.held and self.cmux is not None:
+            self.give_back(key)
 
-    def release_all(self):
-        for attachment in list(self.attached.values()):
-            self.release(attachment)
+    def leave(self):
+        self.give_back_all()
+        if self.guard is not None:
+            # The watcher takes what is left from here.
+            os.close(self.guard)
+            self.guard = None
 
     def attachment(self, command):
         surface = uuid_of(command, "surface_id")
@@ -705,7 +889,8 @@ class Loop:
         self.release(attachment)
         self.attached.pop(attachment.surface, None)
         # False leaves the app to clear the size again later.
-        return {"surface_id": attachment.surface, "released": not attachment.reported}
+        released = (attachment.surface, attachment.participant) not in self.held
+        return {"surface_id": attachment.surface, "released": released}
 
     def send(self, attachment, method, params):
         self.authorize(attachment)
@@ -722,7 +907,8 @@ class Loop:
             pass  # What was typed arrived; only the size stays as it was.
         attachment.poll_at = 0.0
         reply = {"surface_id": attachment.surface}
-        if result.get("queued"):
+        # Input answers `queued`; a paste says so in `delivery`.
+        if result.get("queued") or result.get("delivery") == "queued":
             reply["queued"] = True
         return reply
 
@@ -777,7 +963,16 @@ class Loop:
         if attachment and attachment.identifier == identifier:
             attachment.size = None
             attachment.asserting = False
-        self.clear(surface, participant_of(self.client, identifier))
+        key = (surface, participant_of(self.client, identifier))
+        try:
+            restore(self.call, key[0], key[1], self.fresh(key))
+        except Failure as error:
+            if error.code in GONE:
+                self.unhold(key)
+            # The Mac disconnected the viewer, which dropped its size.
+            if error.code != "detached":
+                raise
+        self.unhold(key)
         return {"surface_id": surface}
 
     def create_terminal(self, command):
@@ -928,7 +1123,7 @@ class Loop:
                 if readable and not self.stopping:
                     self.read(descriptor)
         finally:
-            self.release_all()
+            self.leave()
             self.output.drain(EXIT_FLUSH_SECONDS)
 
 
@@ -937,14 +1132,16 @@ def probe(loop):
     loop.output.drain(EXIT_FLUSH_SECONDS)
 
 
-def main(argv, connect=None, timing=None, processes=None, state_dir=None, first_generation=None):
+def main(
+        argv, connect=None, timing=None, processes=None, environments=None, state_dir=None, first_generation=None):
     mode, client = argv[0], argv[1]
     if not NAME.match(client):
         return 2
     output = Output(sys.stdout.fileno())
     loop = Loop(
-        connect or connect_socket, processes or list_processes, client, dict(TIMING, **(timing or {})), output,
-        State(state_dir or os.path.expanduser(DEFAULT_STATE)), first_generation)
+        connect or connect_socket, processes or list_processes, environments or list_environments, client,
+        dict(TIMING, **(timing or {})), output, State(state_dir or os.path.expanduser(DEFAULT_STATE)),
+        first_generation)
     if mode == "probe":
         probe(loop)
         return 0

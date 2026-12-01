@@ -52,6 +52,9 @@ TIMING = {
     "silence": 20.0,
     "backoff": [0.05, 0.1, 0.2],
     "call": 0.5,
+    "fresh": 0.15,
+    "guard": [0.2, 0.2, 0.3, 0.5],
+    "environments": 0.2,
 }
 
 BOOTSTRAP = r"""
@@ -71,6 +74,15 @@ def connect():
         raise FileNotFoundError(2, "No such file or directory")
     return socket.socket(fileno=step), "/fake/cmux.sock"
 
+def environments():
+    sys.stderr.write("environments\n")
+    sys.stderr.flush()
+    with open(source_path + ".env", encoding="utf-8") as handle:
+        text = handle.read()
+    if text == "refused":
+        raise OSError(1, "Operation not permitted")
+    return text
+
 def processes():
     with open(table_path, encoding="utf-8") as handle:
         text = handle.read()
@@ -78,7 +90,8 @@ def processes():
         raise OSError(1, "Operation not permitted")
     return text
 
-sys.exit(namespace["main"](argv, connect=connect, timing=timing, processes=processes, **options))
+sys.exit(namespace["main"](argv, connect=connect, timing=timing, processes=processes, environments=environments,
+                           **options))
 """
 
 
@@ -134,6 +147,16 @@ class FakeCmux:
         self.screens = {ONE: "first", TWO: "second", NEW: ""}
         self.without_grid: set = set()
         self.viewports: dict = {}
+        # As the DEV app behaves: a size lapses after `lease`, the pane keeps it, and only
+        # clearing a size cmux still knows gives the pane back.
+        self.lease = 5.0
+        self.renewed: dict = {}
+        self.panes: dict = {}
+        self.refuse_first_lease = False
+        self.cold: set = set()
+        # cmux 0.65.2's source gives the pane back some seconds after the last name lapses.
+        self.lapse_restores = False
+        self.sized: list = []
         self.calls: list = []
         self.refusal = None
         self.auth_required = False
@@ -205,12 +228,27 @@ class FakeCmux:
             if method in self.hang:
                 return None
             time.sleep(self.slow.get(method, 0))
+            self._lapse()
             if method in self.errors:
                 return error(*self.errors[method])
             handler = getattr(self, "_" + method.replace(".", "_"), None)
             if handler is None:
                 return error("method_not_found", "Unknown method")
             return handler(params)
+
+    def _lapse(self):
+        for key, renewed in list(self.renewed.items()):
+            if time.monotonic() - renewed > self.lease:
+                surface, client = key
+                self.viewports.get(surface, {}).pop(client, None)
+                del self.renewed[key]
+                if self.lapse_restores and not self.viewports.get(surface):
+                    self.panes[surface] = None
+
+    def pane_size(self, surface=ONE):
+        """The size the Mac pane is held to; None once it is the Mac's own again."""
+        with self.lock:
+            return self.panes.get(surface)
 
     def _surface(self, params):
         surface = params.get("surface_id")
@@ -235,8 +273,15 @@ class FakeCmux:
             # The control socket gates no replay; it only refuses to apply the size.
             if (surface, params["client_id"]) in self.revoked:
                 return error("viewport_transition", "Terminal viewport is still resizing")
-            self.viewports.setdefault(surface, {})[params["client_id"]] = (
-                params["viewport_columns"], params["viewport_rows"])
+            reports = self.viewports.setdefault(surface, {})
+            new = params["client_id"] not in reports
+            reports[params["client_id"]] = (params["viewport_columns"], params["viewport_rows"])
+            self.renewed[(surface, params["client_id"])] = time.monotonic()
+            self.panes[surface] = (
+                min(size[0] for size in reports.values()), min(size[1] for size in reports.values()))
+            self.sized.append((surface, self.panes[surface]))
+            if new and self.refuse_first_lease:
+                return error("viewport_transition", "Terminal viewport is still resizing")
         if self.resizing and "viewport_columns" in params:
             return error("viewport_transition", "Terminal viewport is still resizing")
         result = {"surface_id": surface, "workspace_id": WORKSPACE, "seq": 0}
@@ -244,8 +289,9 @@ class FakeCmux:
             return ok(result)
         self.revision += 1
         text = self.screens[surface]
+        columns, rows = self.panes.get(surface) or (80, 24)
         result["render_grid"] = {
-            "format": "cmux.render-grid.v1", "surface_id": surface, "columns": 80, "rows": 24,
+            "format": "cmux.render-grid.v1", "surface_id": surface, "columns": columns, "rows": rows,
             "render_revision": self.revision, "terminal_theme_revision": 1000 + self.revision,
             "state_seq": self.revision, "render_epoch": "epoch",
             "row_spans": [{"row": 0, "column": 0, "style_id": 0, "text": text}],
@@ -264,7 +310,11 @@ class FakeCmux:
         if (surface, params["client_id"]) in self.revoked:
             return error("detached", "This device was disconnected from the terminal.")
         if params.get("clear"):
-            self.viewports.get(surface, {}).pop(params["client_id"], None)
+            reports = self.viewports.get(surface, {})
+            if reports.pop(params["client_id"], None) is not None:
+                self.renewed.pop((surface, params["client_id"]), None)
+                self.panes[surface] = (
+                    (min(s[0] for s in reports.values()), min(s[1] for s in reports.values())) if reports else None)
         elif "viewport_columns" in params:
             raise AssertionError("a sticky viewport report outlives a dead loop")
         return ok({"surface_id": surface})
@@ -272,9 +322,14 @@ class FakeCmux:
     def _mobile_terminal_input(self, params):
         if self._surface(params) is None:
             return error("not_found", "Terminal surface not found")
-        return ok({"surface_id": params["surface_id"], "queued": False})
+        return ok({"surface_id": params["surface_id"], "queued": params["surface_id"] in self.cold})
 
-    _mobile_terminal_paste = _mobile_terminal_input
+    def _mobile_terminal_paste(self, params):
+        if self._surface(params) is None:
+            return error("not_found", "Terminal surface not found")
+        delivery = "queued" if params["surface_id"] in self.cold else "delivered"
+        return ok({"surface_id": params["surface_id"], "delivery": delivery, "submitted": False})
+
     _surface_send_key = _mobile_terminal_input
 
     def _surface_create(self, params):
@@ -304,7 +359,8 @@ def error(code, message):
 class Loop:
     """One running host loop and the fake sockets it may connect to, in order."""
 
-    def __init__(self, test, fake=None, plan=("up",), timing=None, mode="loop", client=None, options=None):
+    def __init__(
+            self, test, fake=None, plan=("up",), timing=None, mode="loop", client=None, options=None, environment=""):
         self.fake = fake or FakeCmux()
         self.client = client or uuid.uuid4().hex
         self.attachments: dict = {}
@@ -323,6 +379,8 @@ class Loop:
         source.write_text(program(), encoding="utf-8")
         self.table = Path(self.directory.name) / "program.py.ps"
         self.table.write_text(PROCESSES, encoding="utf-8")
+        self.environment = Path(self.directory.name) / "program.py.env"
+        self.environment.write_text(environment, encoding="utf-8")
         merged = dict(TIMING, **(timing or {}))
         self.process = subprocess.Popen(
             [SYSTEM_PYTHON, "-I", "-u", "-c", BOOTSTRAP, str(source), json.dumps(steps),
@@ -778,6 +836,15 @@ class InputTests(unittest.TestCase):
         self.loop.send(id=2, gen=1, cmd="key", surface_id=ONE, key="ctrl-é")
         self.assertEqual(self.loop.result(2)["error"]["code"], "invalid")
         self.assertEqual(self.fake.called("surface.send_key"), [])
+
+    def test_input_and_paste_cmux_holds_for_a_starting_terminal_say_so(self):
+        self.fake.cold.add(ONE)
+        for number, paste in ((2, False), (3, True)):
+            self.loop.send(id=number, gen=1, cmd="input", surface_id=ONE, text="a", paste=paste)
+            self.assertIs(self.loop.result(number).get("queued"), True, paste)
+        self.fake.cold.clear()
+        self.loop.send(id=4, gen=1, cmd="input", surface_id=ONE, text="a", paste=True)
+        self.assertNotIn("queued", self.loop.result(4))
 
     def test_cmux_errors_are_passed_on(self):
         self.fake.errors["mobile.terminal.input"] = ("process_exited", "The process exited")
@@ -1347,6 +1414,187 @@ class ViewportTests(unittest.TestCase):
         first.process.stdin.close()
         self.assertEqual(first.wait_exit(), 0)
         self.assertEqual(first.fake.viewports[ONE], {second.participant(): (90, 40)})
+
+
+class RestoreTests(unittest.TestCase):
+    """A pane a phone sized gets its own size back, whatever became of the loop."""
+
+    def start(self, plan=("up", "up"), lease=5.0, fake=None, **options):
+        fake = fake or FakeCmux()
+        fake.lease = lease
+        loop = Loop(self, fake=fake, plan=plan, **options)
+        loop.expect("inventory")
+        loop.attach()
+        loop.send(id=2, gen=1, cmd="viewport", surface_id=ONE, columns=50, rows=30)
+        loop.assert_ok(loop.result(2))
+        until(lambda: fake.pane_size() == (50, 30), what="sized pane")
+        return loop
+
+    def restored(self, loop, surface=ONE, timeout=4.0):
+        until(lambda: loop.fake.pane_size(surface) is None, timeout=timeout, what="restored pane")
+
+    def killed(self, loop):
+        loop.process.kill()
+        loop.process.wait()
+
+    def test_a_killed_loop_leaves_no_pane_small(self):
+        loop = self.start()
+        self.killed(loop)
+        self.restored(loop)
+
+    def test_a_killed_loop_whose_size_has_lapsed_still_gets_the_pane_back(self):
+        loop = self.start(lease=0.05, timing={"renew": 0.02, "guard": [0.4]})
+        self.killed(loop)
+        self.restored(loop)
+
+    def test_the_watcher_holds_none_of_the_loops_pipes(self):
+        loop = self.start(timing={"guard": [3.0]})
+        self.killed(loop)
+        for thread in loop.threads:
+            thread.join(timeout=1.0)
+            self.assertFalse(thread.is_alive(), "the app would never learn that the exec ended")
+
+    def test_the_watcher_waits_for_a_cmux_that_does_not_answer_at_once(self):
+        loop = self.start(plan=("up", "missing", "up"))
+        self.killed(loop)
+        self.restored(loop)
+
+    def test_the_watcher_restores_every_pane_the_loop_still_held_and_no_other(self):
+        loop = self.start()
+        loop.attach(TWO, identifier=3)
+        loop.send(id=4, gen=1, cmd="viewport", surface_id=TWO, columns=60, rows=20)
+        until(lambda: loop.fake.pane_size(TWO) == (60, 20), what="second pane")
+        loop.fake.viewports.setdefault(TWO, {})["kevin-other"] = (90, 40)
+        loop.fake.renewed[(TWO, "kevin-other")] = time.monotonic() + 60
+        self.killed(loop)
+        self.restored(loop)
+        until(lambda: loop.fake.pane_size(TWO) == (90, 40), what="the other phone's size")
+        self.assertEqual(set(loop.fake.viewports[TWO]), {"kevin-other"})
+
+    def test_a_size_that_lapsed_under_a_running_loop_is_given_back_on_detach(self):
+        loop = self.start(lease=0.05, timing={"renew": 30})
+        time.sleep(0.3)
+        loop.send(id=3, gen=1, cmd="detach", surface_id=ONE)
+        self.assertIs(loop.result(3)["released"], True)
+        self.restored(loop)
+
+    def test_a_size_from_an_earlier_exec_is_given_back_even_after_it_lapsed(self):
+        fake = FakeCmux()
+        left = "a" * 32
+        loop = Loop(self, fake=fake)
+        loop.expect("inventory")
+        fake.panes[ONE] = (50, 30)
+        loop.send(id=1, gen=1, cmd="clear_viewport", surface_id=ONE, attachment=left)
+        loop.assert_ok(loop.result(1))
+        self.restored(loop)
+
+    def test_a_pane_cmux_has_already_given_back_is_not_resized_to_an_old_size(self):
+        fake = FakeCmux()
+        fake.lapse_restores = True
+        loop = self.start(plan=("up", "up", "up"), lease=0.05, fake=fake, timing={"renew": 30})
+        time.sleep(0.3)
+        fake.sized.clear()
+        loop.fake.connections[0].shutdown(socket.SHUT_RDWR)
+        loop.expect("connected", gen=2)
+        until(lambda: fake.sized, what="restore")
+        time.sleep(0.2)
+        self.assertEqual({size for _, size in fake.sized}, {(80, 24)})
+        self.assertIsNone(fake.pane_size())
+
+    def test_a_lost_cmux_link_gives_the_pane_back_on_the_next(self):
+        loop = self.start(plan=("up", "up", "up"), lease=0.05, timing={"renew": 30, "poll": 0.02})
+        time.sleep(0.2)
+        loop.fake.connections[0].shutdown(socket.SHUT_RDWR)
+        loop.expect("connected", gen=2)
+        self.restored(loop)
+
+    def test_a_closing_loop_leaves_nothing_for_the_watcher(self):
+        loop = self.start()
+        loop.process.stdin.close()
+        self.assertEqual(loop.wait_exit(), 0)
+        self.assertIsNone(loop.fake.pane_size())
+        clears = len(loop.fake.called("mobile.terminal.viewport"))
+        time.sleep(0.6)
+        self.assertEqual(len(loop.fake.called("mobile.terminal.viewport")), clears)
+
+    def test_a_first_size_cmux_refuses_while_resizing_does_not_fail_anything(self):
+        fake = FakeCmux()
+        fake.refuse_first_lease = True
+        loop = self.start(fake=fake)
+        fake.screens[ONE] = "after the refusal"
+        until(lambda: any(
+            e["t"] == "grid" and e["grid"]["row_spans"][0]["text"] == "after the refusal" for e in loop.seen),
+            what="painting")
+        loop.none("detached", duration=0.2)
+
+
+class EnvironmentTtyTests(unittest.TestCase):
+    """cmux's own tty first; else the tty of the processes whose parent is outside the pane."""
+
+    def table(self, *rows):
+        return "".join(
+            "%5d %5d %-8s %s%s\n" % (pid, parent, tty, command, " CMUX_SURFACE_ID=%s X=1" % owner if owner else "")
+            for pid, parent, tty, command, owner in rows)
+
+    def foreground(self, event):
+        found = next(t for w in event["workspaces"] for t in w["terminals"] if t["id"] == TWO)
+        return found["tty"], found["foreground_pid"], found["foreground_executable"]
+
+    def tty_for(self, *rows, fake=None):
+        loop = Loop(self, fake=fake, environment=self.table(*rows))
+        inventory = loop.expect("inventory")
+        return self.foreground(inventory)[0]
+
+    def test_a_pane_cmux_knows_no_tty_for_is_found_by_its_processes_environment(self):
+        loop = Loop(self, environment=self.table((205, 1, "ttys007", "claude", TWO)))
+        loop.table.write_text("205 205 205 ttys007 /opt/homebrew/bin/claude\n", encoding="utf-8")
+        until(lambda: any(
+            e["t"] == "inventory" and self.foreground(e) == ("ttys007", 205, "/opt/homebrew/bin/claude")
+            for e in loop.seen), what="environment tty")
+
+    def test_a_worker_on_a_tty_of_its_own_does_not_stand_for_the_pane(self):
+        self.assertEqual(self.tty_for(
+            (900, 40, "ttys007", "zsh", TWO),
+            (950, 900, "ttys007", "claude", TWO),
+            (100, 950, "ttys009", "node worker.js", TWO)), "ttys007")
+
+    def test_a_multiplexer_in_the_pane_does_not_stand_for_it(self):
+        self.assertEqual(self.tty_for(
+            (505, 40, "ttys007", "login", None),
+            (510, 505, "ttys007", "tmux attach", TWO),
+            (200, 1, "??", "tmux new", TWO),
+            (210, 200, "ttys010", "zsh", TWO)), "ttys007")
+
+    def test_a_pane_two_ttys_could_belong_to_gets_neither(self):
+        self.assertIsNone(self.tty_for(
+            (900, 40, "ttys007", "zsh", TWO), (100, 1, "ttys009", "node orphan.js", TWO)))
+
+    def test_a_tty_cmux_gives_another_pane_is_not_taken(self):
+        self.assertIsNone(self.tty_for((900, 40, "ttys001", "zsh", TWO)))
+
+    def test_environments_are_read_only_while_a_pane_lacks_a_tty_and_not_every_second(self):
+        loop = Loop(self, timing={"environments": 30})
+        loop.expect("inventory")
+        time.sleep(0.4)
+        self.assertEqual(sum(line == "environments\n" for line in loop.stderr), 1)
+        fake = FakeCmux()
+        fake.ttys = {ONE: "ttys001", TWO: "ttys002"}
+        known = Loop(self, fake=fake)
+        known.expect("inventory")
+        time.sleep(0.3)
+        self.assertEqual(sum(line == "environments\n" for line in known.stderr), 0)
+
+    def test_a_terminal_that_has_not_started_is_not_looked_for(self):
+        fake = FakeCmux()
+        fake.workspaces[0]["terminals"][1]["is_ready"] = False
+        loop = Loop(self, fake=fake, timing={"environments": 0.05})
+        loop.expect("inventory")
+        time.sleep(0.3)
+        self.assertEqual(sum(line == "environments\n" for line in loop.stderr), 0)
+
+    def test_a_host_that_hides_environments_still_lists_terminals(self):
+        loop = Loop(self, environment="refused")
+        self.assertEqual(self.foreground(loop.expect("inventory")), (None, None, None))
 
 
 class BackpressureTests(unittest.TestCase):
