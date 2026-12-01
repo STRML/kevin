@@ -109,6 +109,7 @@ class ProbeKeysTests(unittest.TestCase):
     def run_probe(self, pane, argv=()):
         ours, theirs = socket.socketpair()
         self.addCleanup(ours.close)
+        self.addCleanup(theirs.close)
         pane.serve(ours)
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
@@ -138,6 +139,14 @@ class ProbeKeysTests(unittest.TestCase):
         self.assertIn("| input `x\\r` ", output)
         self.assertIn("| send_key `shift+enter` |", output)
         self.assertIn("780d", output)
+
+    def test_types_escape_sequences_where_an_escape_key_would_show(self):
+        # A legacy keyboard reader gets the same bytes from a sequence and from Escape plus its text.
+        status, output = self.run_probe(FakePane())
+        self.assertEqual(status, 0, output)
+        kitty = output.split("### Kitty keyboard flags 1")[1].split("###")[0]
+        for sent in ("\\x1b[A", "\\x1b[Z", "\\x1b[15~", "\\x1bOP", "\\x1b.", "\\x1f"):
+            self.assertIn("| input `%s` |" % sent, kitty)
 
     def test_names_what_differs_between_replays_of_an_idle_pane(self):
         status, output = self.run_probe(FakePane())

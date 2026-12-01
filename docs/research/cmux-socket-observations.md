@@ -54,7 +54,7 @@ What a program with bracketed paste on and a legacy keyboard received (measured)
 | input `a`, `é漢👩‍💻é` | the same UTF-8 |
 | input `\r`, `\n`, `\r\n` | `0d` |
 | input tab, `\x1b`, `\x7f`, `\x03`, `\x12` | `09`, `1b`, `7f`, `03`, `12` |
-| input `\x1b[A`, `\x1b[Z` | unchanged |
+| input `\x1b[A`, `\x1b[Z` | the same bytes, which this reader cannot tell from other input: see below |
 | input `one\ntwo` | `one`, `0d`, `two` |
 | paste `one\ntwo`, `submit_key: "none"` | bracketed, with `0a` kept and nothing submitted |
 | `send_key` enter, escape, tab, shift+tab | `0d`, `1b`, `09`, `1b5b5a` |
@@ -66,6 +66,21 @@ What a program with bracketed paste on and a legacy keyboard received (measured)
 With kitty keyboard flags 1 the same program received `CSI 13;2u`, `13;3u` and `13;5u` for the modified Enters,
 `CSI 27u` for Escape, `CSI 9;2u` for Shift-Tab and `CSI 99;5u` for Ctrl-C. Enter, Tab and a typed `\r` stayed single
 bytes (measured).
+
+**Do not send an escape sequence as input text.** cmux reads the text and turns most of them into an Escape key press
+followed by literal characters. A legacy keyboard receives the same bytes either way, so the table above did not show
+it.
+
+| Input text holding ESC | cmux does | Known by |
+|---|---|---|
+| `ESC [` or `ESC O`, then `A`, `B`, `C`, `D`, `H` or `F` | presses that arrow, Home or End | source |
+| `ESC [ 1~`, `3~`, `4~`, `5~`, `6~` | presses Home, Delete, End, Page Up or Page Down | source |
+| `ESC`, then Backspace | presses Alt-Backspace | source |
+| A terminal report such as a cursor position, or a complete OSC, DCS, SOS, PM or APC string | passes the bytes | source |
+| F1, F5, F12, Shift-F5, Insert, Ctrl-Home, Shift-End, Ctrl-Page Up, Alt-period | presses Escape, then types the rest | measured with the kitty keyboard, reported by the coordinator |
+| Any other sequence | presses Escape, then types the rest | source |
+
+`0x1F` and `0x1E` (Ctrl-_ and Ctrl-^) arrive intact (measured, the same report).
 
 The method `mobile.terminal.paste` submits by default and turns Return into Ctrl-Return for a multi-line paste into
 Claude Code (source). Its reply says `delivery`, `delivered` or `queued`, where `input` says `queued` (source).
