@@ -66,6 +66,37 @@ struct ClaudeDialogParserTests {
         #expect(question.focus == DialogFocusState(focusedOrdinal: 1))
     }
 
+    @Test("A question taller than the phone shows its visible text and all four numbered choices")
+    func cmuxClippedQuestion() throws {
+        let grid = try ScreenFixture.cmuxQuestion("huge")
+        let result = ClaudeDialogParser.parse(grid.chatScreen)
+        let question = try #require(result.dialog)
+        #expect(question.kind == .claudeQuestion)
+        #expect(question.title.hasPrefix("One-way door: it uploads an IPA"))
+        #expect(question.title.hasSuffix("live six of s…"))
+        #expect(!question.title.contains("│"))
+        #expect(question.subject.question == question.title)
+        #expect(question.subject.clippedQuestionIndicator == "↑ 17 more lines")
+        #expect(question.subject.questionHeaders.isEmpty)
+        #expect(question.options.map(\.label) == ["Upload build 45", "Hold", "Type something.", "Chat about this"])
+        #expect(question.options.map(\.role) == [.answer, .answer, .otherText, .chat])
+        #expect(question.focus == DialogFocusState(focusedOrdinal: 1))
+
+        var next = grid
+        let marker = try #require(next.rowSpans.firstIndex { $0.row == 35 })
+        next.rowSpans[marker].text = " ↑ 18 more lines "
+        let changed = ClaudeDialogParser.parse(next.chatScreen)
+        let other = try #require(changed.dialog)
+        #expect(!question.fingerprint.matches(other.fingerprint))
+    }
+
+    @Test(arguments: [0, 28, 32, 33, 34, 35, 36])
+    func clippedPhoneQuestionRequiresItsVisibleControls(removedRow: Int) throws {
+        var grid = try ScreenFixture.cmuxQuestion("huge")
+        grid.rowSpans.removeAll { $0.row == removedRow }
+        #expect(ClaudeDialogParser.parse(grid.chatScreen).dialog == nil)
+    }
+
     @Test("A Bash permission dialog")
     func bash() throws {
         let dialog = try dialog("claude-02-c1-bash-blocked")
