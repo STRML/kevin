@@ -102,3 +102,76 @@ struct TerminalMouseReportingTests {
         }
     }
 }
+
+/// How the phone reads a grid pair: which whole-row shift, if any, the rows
+/// prove. Declining is the safe answer; a wrong shift moves the picture.
+@Suite("Row shift matcher")
+struct RowShiftMatcherTests {
+    private static func screen(_ range: Range<Int>) -> [String] {
+        range.map { "line \($0): the quick brown fox \($0)" }
+    }
+
+    private let matcher = RowShiftMatcher(maximumShift: 12)
+
+    @Test func anUnchangedScreenIsShiftZero() {
+        let rows = Self.screen(0..<30)
+        #expect(matcher.match(old: rows, new: rows) == .shift(0))
+    }
+
+    @Test func olderRowsArrivingAtTheTopIsAPositiveShift() {
+        let old = Self.screen(10..<40)
+        let new = Self.screen(7..<37)
+        #expect(matcher.match(old: old, new: new) == .shift(3))
+    }
+
+    @Test func newerRowsArrivingAtTheBottomIsANegativeShift() {
+        let old = Self.screen(10..<40)
+        let new = Self.screen(12..<42)
+        #expect(matcher.match(old: old, new: new) == .shift(-2))
+    }
+
+    @Test func repeatedRowsNeverVoteButTheUniqueOnesStillAlign() {
+        let rule = String(repeating: "-", count: 40)
+        var old = Self.screen(0..<8) + Array(repeating: rule, count: 12) + Self.screen(8..<18)
+        var new = Self.screen(0..<9) + Array(repeating: rule, count: 12) + Self.screen(9..<18)
+        old = Array(old.prefix(30))
+        new = Array(new.prefix(30))
+        #expect(matcher.match(old: old, new: new) == .shift(0))
+        let moved = Array(Self.screen(100..<101) + old.dropLast())
+        #expect(matcher.match(old: old, new: moved) == .shift(1))
+    }
+
+    @Test func aScreenOfIdenticalRowsProvesNothing() {
+        let rows = Array(repeating: "same", count: 30)
+        #expect(matcher.match(old: rows, new: rows) == .unmatched)
+    }
+
+    @Test func aFullRedrawProvesNothing() {
+        #expect(matcher.match(old: Self.screen(0..<30), new: Self.screen(500..<530)) == .unmatched)
+    }
+
+    @Test func oneSharedRowIsNotEnough() {
+        let old = Self.screen(0..<30)
+        var new = Self.screen(100..<130)
+        new[9] = old[7]
+        #expect(matcher.match(old: old, new: new) == .unmatched)
+    }
+
+    @Test func twoShiftsWithTheSameVoteAreAmbiguous() {
+        let old = ["a1", "b2", "c3", "d4", "e5", "f6", "g7", "h8"]
+        let new = ["x", "a1", "b2", "e5", "f6", "y", "z", "w"]
+        #expect(matcher.match(old: old, new: new) == .ambiguous)
+    }
+
+    @Test func aShiftBeyondTheSearchRangeIsNotProposed() {
+        let old = Self.screen(20..<50)
+        let new = Self.screen(0..<30)
+        #expect(matcher.match(old: old, new: new) == .unmatched)
+    }
+
+    @Test func blankRowsNeverVote() {
+        let old = [""] + Self.screen(0..<5) + ["", ""]
+        let new = ["", ""] + Self.screen(0..<5) + [""]
+        #expect(matcher.match(old: old, new: new) == .shift(1))
+    }
+}
