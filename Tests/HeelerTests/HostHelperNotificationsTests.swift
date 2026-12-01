@@ -108,10 +108,17 @@ struct HostHelperNotificationsTests {
 
     // MARK: The Mac's Apple push key
 
-    private func rigWithApns(_ state: String?) async throws -> Rig {
+    private func status(_ word: String, ageSeconds: Int = 0) -> String {
+        #"{"apns":"\#(word)","updated_at":\#(Int(Date().timeIntervalSince1970) - ageSeconds)}"#
+    }
+
+    /// `nil` leaves the Helper reporting nothing at all.
+    private func rigWithApns(_ report: String?) async throws -> Rig {
         let helper = try await installedHelper()
-        if let state {
-            await helper.seedFile("\(Self.directory)/apns-state.json", Data(state.utf8))
+        if let report {
+            await helper.seedFile("\(Self.directory)/apns-status.json", Data(report.utf8))
+        } else {
+            await helper.configure { $0.reportsApnsReady = false }
         }
         let rig = try await rig(helper)
         await rig.preferences.refresh()
@@ -124,7 +131,7 @@ struct HostHelperNotificationsTests {
     }
 
     @Test func aMacWithNoPushKeyReadsAddOneNeverOn() async throws {
-        let rig = try await rigWithApns(#"{"v":1,"apns":"missing"}"#)
+        let rig = try await rigWithApns(status("missing"))
         defer { rig.console.setHosts([]) }
 
         let message = try #require(unavailableMessage(rig))
@@ -132,16 +139,17 @@ struct HostHelperNotificationsTests {
         #expect(!isRegistered(rig))
     }
 
-    @Test func anUnreadablePushKeyIsNamedAsSuch() async throws {
-        let rig = try await rigWithApns(#"{"v":1,"apns":"unreadable"}"#)
+    @Test func anUnusablePushKeyIsNamedAsSuch() async throws {
+        let rig = try await rigWithApns(status("unreadable"))
         defer { rig.console.setHosts([]) }
 
         let message = try #require(unavailableMessage(rig))
-        #expect(message.hasPrefix("The Apple push key on this Mac cannot be read"))
+        #expect(message.hasPrefix("The Apple push key on this Mac cannot be used"))
+        #expect(message.contains("permissions"))
     }
 
-    @Test func aReadyPushKeyLeavesTheTogglesAsTheyWere() async throws {
-        let rig = try await rigWithApns(#"{"v":1,"apns":"ready"}"#)
+    @Test func aFreshReadyReportLeavesTheTogglesAsTheyWere() async throws {
+        let rig = try await rigWithApns(status("ready", ageSeconds: 100))
         defer { rig.console.setHosts([]) }
 
         #expect(unavailableMessage(rig) == nil)
@@ -149,18 +157,30 @@ struct HostHelperNotificationsTests {
         #expect(isRegistered(rig))
     }
 
-    @Test(arguments: [nil, "not json", #"{"v":2,"apns":"missing"}"#, #"{"v":1,"apns":"maybe"}"#, #"{"v":1}"#])
-    func aStateThatIsAbsentOrDoesNotSayBlocksNothing(state: String?) async throws {
-        let rig = try await rigWithApns(state)
+    @Test(arguments: [
+        "stale", "garbage", "no time", "unknown word", "absent",
+    ])
+    func aHelperThatHasNotSaidShowsNeitherOnNorTheKeyMessage(kind: String) async throws {
+        let report: String? = switch kind {
+        case "stale": status("ready", ageSeconds: 300)
+        case "garbage": "not json"
+        case "no time": #"{"apns":"ready"}"#
+        case "unknown word": status("maybe")
+        default: nil
+        }
+        let rig = try await rigWithApns(report)
         defer { rig.console.setHosts([]) }
 
-        #expect(unavailableMessage(rig) == nil)
+        let message = try #require(unavailableMessage(rig))
+        #expect(message.hasPrefix("Waiting for the Host Helper to report its Apple push key"))
+        #expect(!message.contains("Add an Apple push key"))
+        #expect(!isRegistered(rig))
     }
 
     @Test func enablingIsRefusedWhenTheKeyWentAwayAfterTheScreenLoaded() async throws {
-        let rig = try await rigWithApns(#"{"v":1,"apns":"ready"}"#)
+        let rig = try await rigWithApns(status("ready"))
         defer { rig.console.setHosts([]) }
-        await rig.helper.seedFile("\(Self.directory)/apns-state.json", Data(#"{"v":1,"apns":"missing"}"#.utf8))
+        await rig.helper.seedFile("\(Self.directory)/apns-status.json", Data(status("missing").utf8))
 
         await rig.preferences.setNotificationsEnabled(true, for: host)
 

@@ -62,6 +62,9 @@ actor ScriptedHelperHost: HostHelperHost {
     /// Corrupts this file of an upload as it lands, as a bad link might.
     var corruptUploadNamed: String?
     var failUploadsNamed: String?
+    /// A Helper that has looked at its push key and found it ready, as one that is
+    /// running reports it, unless a test seeds `apns-status.json` itself.
+    var reportsApnsReady = true
     /// What a failed upload throws.
     var uploadError: any Error = Failure()
     /// The folder `mkdir` refuses, and what it says, as when a file has its name.
@@ -243,6 +246,9 @@ actor ScriptedHelperHost: HostHelperHost {
         journal.append("read \(path)")
         if linkDown { throw Self.droppedLink }
         guard folders[privateDirectory] != nil else { throw Failure() }
+        if files[path] == nil, reportsApnsReady, (path as NSString).lastPathComponent == HostHelperLayout.apnsStatusFileName {
+            return Data(#"{"apns":"ready","updated_at":\#(Int(Date().timeIntervalSince1970))}"#.utf8)
+        }
         return files[path]?.contents
     }
 
