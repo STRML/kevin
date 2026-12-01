@@ -5,7 +5,7 @@ import { suite, test } from "node:test";
 import assert from "node:assert/strict";
 import { createDecipheriv, randomBytes } from "node:crypto";
 
-import { fitDetail } from "../src/notification-detail.js";
+import { fitDetail, fitLine } from "../src/notification-detail.js";
 import { forDisplay } from "../src/display-text.js";
 import { encryptNotificationEnvelope } from "../src/notification-envelope.js";
 
@@ -170,5 +170,25 @@ suite("a notification envelope with a detail", () => {
       envelope,
     });
     assert.ok(Buffer.byteLength(push) < 4096, `${Buffer.byteLength(push)} bytes`);
+  });
+});
+
+suite("a one-line summary", () => {
+  test("is one line with controls and bidi marks stripped", () => {
+    assert.equal(fitLine("first\n\nsecond\u202E \u0007third\u200B"), "first second third");
+  });
+
+  test("holds 240 graphemes and 700 bytes, marking a cut", () => {
+    const long = fitLine("a".repeat(1000));
+    assert.equal(graphemes(long), 240);
+    assert.ok(long.endsWith("…"));
+    const wide = fitLine("界".repeat(1000));
+    assert.ok(bytes(wide) <= 700);
+    assert.ok(wide.endsWith("…"));
+  });
+
+  test("is empty for what is not text", () => {
+    assert.equal(fitLine(undefined), "");
+    assert.equal(fitLine({}), "");
   });
 });

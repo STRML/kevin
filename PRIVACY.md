@@ -211,6 +211,15 @@ iOS Settings > Notifications > Kevin > Show Previews. To stop the Host from
 including it, put `{"include_text": false}` in the file `cmux-notify.json` in
 the Host Helper's folder on your Mac.
 
+The same text appears as one line under each agent in the app's Agents list
+while the app is connected. For that the Host Helper keeps a file, `cmux/summaries.json`,
+in its folder on your Mac. It holds at most one line per pane (the question being
+asked, the agent's latest words, or your prompt) and is readable only by you. The Helper
+rewrites it as panes change and removes it when you turn `include_text` off, when
+no device is registered for cmux, and when the Helper stops. The app shows the
+line in its own row and does not put it in Spotlight, widgets, Live Activities or
+logs. The app's "Show last message" setting hides it.
+
 ### Data sent to APNs
 
 For every notification, the Host sends Apple:

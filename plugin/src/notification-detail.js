@@ -59,6 +59,11 @@ const assembled = (k, head, text, options) => ({
   ...(options.length > 0 ? { opts: options } : {}),
 });
 
+const LINE = { graphemes: 240, bytes: 700 };
+
+/** `value` as one line of at most 240 graphemes and 700 bytes, stripped as a detail is, or "". */
+export const fitLine = (value) => within(value, LINE);
+
 function usableOptions(values) {
   const options = [];
   const end = Array.isArray(values) ? Math.min(values.length, OPTIONS_SCANNED) : 0;

@@ -142,6 +142,20 @@ JSON text, and its `plan` is what is shown), else from the agent's
 - **Turning it off.** `{"include_text": false}` in `cmux-notify.json` in the
   Helper directory sends no detail and reads neither the feed nor a transcript.
   A file there that is not JSON counts as off.
+- **One line per pane.** For the app's Agents list the Helper also keeps
+  `cmux/summaries.json` (mode 0600, replaced by rename, under 256 KB), read by the
+  loop: `{v: 1, boot, panes: {<SURFACE>: {session, k, text, at}}}`. `k` is `ask`
+  (a blocked pane's question, or the tool and command awaiting approval), `said`
+  (the newest thing a working Agent said this turn, or an idle one's last message),
+  `prompt` (a working Agent that has said nothing yet) or `error`. `text` is one line
+  of at most 240 graphemes and 700 bytes, stripped as a detail is. It is read by the same
+  transcript readers and under the same session and turn rules as a detail, never
+  from the notification's generic words, and a pane the Helper excludes has none.
+  A working pane is read again after five seconds, and only if its transcript's size
+  or time changed. A pane that is idle, blocked or in error is read when a hook or
+  notification moves it on. The file is only written when its content changes, drops
+  the oldest lines past 256 KB, and is removed when `include_text` is off, when no
+  device is registered, and when the Helper stops.
 - **Cost.** One process table answers for every event sent before it was taken. A
   snapshot is taken every two seconds, and at once for a new notification, a
   submitted prompt or a `blocked` program status. A change of focus waits for the
