@@ -124,6 +124,11 @@ extension CmuxGridEncoder {
         var held: [Line] = []
         /// The terminal changed rows and the pane may yet follow.
         var awaitsPane = false
+        /// The newest scrollback lines the terminal took back onto its screen
+        /// and the pane has not.
+        var pulled = 0
+        /// How many of those this paint pushes into scrollback again.
+        var restored = 0
 
         /// Rows nothing is known about, so each is erased and painted.
         private static let unknown: Line = [Run(column: -1, width: 0, text: "", style: .default)]
@@ -219,9 +224,11 @@ extension CmuxGridEncoder {
         var autowrap: Bool { modes[ModeKey(code: 7, ansi: false)] ?? true }
         var originMode: Bool { modes[ModeKey(code: 6, ansi: false)] ?? false }
 
+        /// A terminal that shrinks while still owed lines would put them out of
+        /// order, so it is painted again.
         func takesRowChange(to next: Painted) -> Bool {
             surfaceID == next.surfaceID && epoch == next.epoch && columns == next.columns && rows != next.rows
-                && screen == .primary && next.screen == .primary
+                && screen == .primary && next.screen == .primary && (next.rows > rows || pulled == 0)
         }
 
         /// As the terminal resizes itself: blank rows under the cursor go first
@@ -233,7 +240,9 @@ extension CmuxGridEncoder {
                 let blank = lines.indices.reversed().prefix { $0 > cursorRow && lines[$0].isEmpty }.count
                 held += lines.prefix(max(0, rows - target - blank))
             } else if cursor?.row == rows - 1 {
-                held.removeLast(min(target - rows, held.count))
+                let moved = min(target - rows, held.count)
+                held.removeLast(moved)
+                pulled = min(history.count, pulled + target - rows - moved)
             }
             rows = target
             lines = Array(repeating: Self.unknown, count: target)
@@ -243,11 +252,28 @@ extension CmuxGridEncoder {
 
         /// What of `previous` still holds once this is painted over it.
         mutating func carry(from previous: Painted) {
+            let pushed = screen == .alternate ? 0 : previous.linesPushed(to: self) ?? 0
+            restore(from: previous, after: pushed)
             // A pane that has followed holds everything the terminal moved.
             guard !(previous.awaitsPane && paneRows != previous.paneRows) else { return }
-            let pushed = screen == .alternate ? 0 : previous.linesPushed(to: self) ?? 0
             held = Array(previous.held.dropFirst(previous.alreadyHeld(pushed, of: self)))
             awaitsPane = previous.awaitsPane
+        }
+
+        /// Lines the terminal pulled up go back where the pane will not take them:
+        /// at once where it is as tall as the terminal, and ahead of any new
+        /// line. Until then a shorter pane may still grow and keep them.
+        private mutating func restore(from previous: Painted, after pushed: Int) {
+            var owed = previous.pulled
+            if previous.awaitsPane, paneRows > previous.paneRows,
+               let before = previous.historyTotal, let after = historyTotal, after < before {
+                owed = max(0, owed - Int(clamping: before - after))
+            }
+            guard rows <= paneRows || pushed > 0 else {
+                pulled = owed
+                return
+            }
+            restored = max(0, min(owed, history.count - pushed))
         }
 
         /// How many of the `pushed` lines at the end of `next`'s scrollback the
@@ -358,7 +384,9 @@ extension CmuxGridEncoder {
 
         private mutating func pushHistory() {
             let pushed = new.screen == .alternate ? 0 : (old.linesPushed(to: new) ?? 0)
-            var lines = Array(new.history.suffix(pushed).dropFirst(old.alreadyHeld(pushed, of: new)))
+            // Nothing is held while lines are owed: a grow takes held ones first.
+            let owed = new.history.suffix(pushed + new.restored)
+            var lines = Array(owed.dropFirst(old.alreadyHeld(pushed, of: new)))
             if fresh, new.screen == .alternate { lines = new.history }
             var start = 0
             while start < lines.count {
