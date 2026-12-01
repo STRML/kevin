@@ -722,4 +722,22 @@ struct CmuxChatTypingTests {
         }
         #expect(pane.writes == ["draft"])
     }
+
+    @Test func theProjectionsComposerSendPassesTheWithheldDraftThroughAndStopsWhenNoLongerCurrent() async throws {
+        let pane = Pane()
+        let typing = try await withheldPaste(pane)
+        final class Current: @unchecked Sendable { var now = true }
+        let current = Current()
+        let send = CmuxComposerSend(typing: typing, isCurrent: { current.now })
+        #expect(send.hasWithheldDraft)
+        current.now = false
+        guard case .failed = await send.submitWithheld(verifying: nil) else {
+            Issue.record("A superseded projection pressed Enter")
+            return
+        }
+        #expect(pane.writes == ["draft"])
+        current.now = true
+        #expect(await send.submitWithheld(verifying: nil) == .submitted)
+        #expect(pane.writes == ["draft", "enter"])
+    }
 }

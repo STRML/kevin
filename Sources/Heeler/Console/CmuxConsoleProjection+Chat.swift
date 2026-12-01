@@ -291,13 +291,25 @@ final class CmuxComposerSend: CheckedComposerSend {
     func send(_ text: String, route: ComposerRoute, attach: AgentAttachStore?,
               verifying: ComposerWriteVerification?) async -> CheckedSendOutcome {
         guard isCurrent() else { return .failed(CmuxFailure.notConnected.localizedDescription) }
+        return await typing.send(text, route: route, attach: attach, verifying: provenCurrent(verifying))
+    }
+
+    var hasWithheldDraft: Bool { typing.hasWithheldDraft }
+
+    func submitWithheld(verifying: ComposerWriteVerification?) async -> CheckedSendOutcome {
+        guard isCurrent() else { return .failed(CmuxFailure.notConnected.localizedDescription) }
+        return await typing.submitWithheld(verifying: provenCurrent(verifying))
+    }
+
+    /// `verifying` with the projection's own check of being current in front of it.
+    private func provenCurrent(_ verifying: ComposerWriteVerification?) -> ComposerWriteVerification {
         var combined = verifying ?? ComposerWriteVerification()
         let checkSession = combined.session
         combined.session = { [isCurrent] target in
             guard isCurrent() else { return false }
             return await checkSession?(target) ?? true
         }
-        return await typing.send(text, route: route, attach: attach, verifying: combined)
+        return combined
     }
 }
 
