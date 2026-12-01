@@ -3,6 +3,7 @@ extension CmuxHostLoop {
     static let program = #"""
 import errno
 import json
+import math
 import os
 import pwd
 import random
@@ -11,10 +12,12 @@ import select
 import shlex
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import uuid
 
 TIMING = {
@@ -31,6 +34,12 @@ TIMING = {
     "environments": 5.0,
     # How long a launch file, which holds a terminal's environment, waits for that terminal's shell.
     "launch": 120.0,
+    # How often the Helper's summaries are looked at, and how often a change to them alone is sent.
+    "summaries": 1.0,
+    "summary_gap": 2.0,
+    # How long to wait before asking cmux for its boot again, and how long it has to answer.
+    "boot_retry": 30.0,
+    "boot_call": 1.0,
 }
 # What cmux answers when there is no longer a size to give back.
 GONE = ("not_found", "detached")
@@ -51,6 +60,11 @@ MOUSE_MODES = (1000, 1002, 1003)
 # Every replay reads the rows a program is writing to, wherever the Mac has scrolled to, with as
 # much history above them as a plain replay gives.
 LIVE_SCREEN = {"anchor": "screen", "max_scrollback_rows": 240}
+# What the Helper writes about each pane for the app to show beside its name.
+SUMMARY_LIMIT = 256 * 1024
+SUMMARY_KINDS = ("ask", "said", "prompt", "error")
+SUMMARY_BYTES = 700
+SUMMARY_FORBIDDEN = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200e\u200f\u061c")
 NAME = re.compile(r"[A-Za-z0-9-]{1,64}\Z")
 IDENTIFIER = re.compile(r"[0-9a-f]{32}\Z")
 SURFACE_VARIABLE = re.compile(
@@ -310,6 +324,118 @@ def ttys_by_environment(table):
         for surface in surfaces:
             found.setdefault(surface, set()).add(tty)
     return {surface: ttys.pop() for surface, ttys in found.items() if len(ttys) == 1}
+
+
+def helper_directory(environ, platform):
+    """Where the Host Helper keeps its files: Application Support on a Mac, whatever
+    `XDG_DATA_HOME` a login has."""
+    home = environ.get("HOME") or os.path.expanduser("~")
+    if platform == "darwin":
+        data = home + "/Library/Application Support"
+    else:
+        data = environ.get("XDG_DATA_HOME", "")
+        if not data.startswith("/"):
+            data = home + "/.local/share"
+    return data + "/kevin/host-helper"
+
+
+def sound_summary(entry):
+    """One pane's summary as the app takes it, or None. The text is another program's, so a
+    line of it is kept only when it is plain: one line, no control or direction characters."""
+    if not isinstance(entry, dict):
+        return None
+    kind, text, at = entry.get("k"), entry.get("text"), entry.get("at")
+    if kind not in SUMMARY_KINDS or not isinstance(text, str) or not text:
+        return None
+    try:
+        if len(text.encode("utf-8")) > SUMMARY_BYTES:
+            return None
+    except UnicodeEncodeError:
+        return None
+    if any(
+            unicodedata.category(each) in ("Cc", "Cs", "Zl", "Zp") or each in SUMMARY_FORBIDDEN
+            for each in text):
+        return None
+    if type(at) not in (int, float) or not math.isfinite(at) or not 0 <= at < 1e14:
+        return None
+    return {"k": kind, "text": text, "at": at}
+
+
+def read_summaries(path, boot):
+    """What the Helper wrote about each pane of this cmux boot. It must be a file of this user
+    that is no link, under its cap and of version 1, or nothing is taken from it."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return {}
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > SUMMARY_LIMIT:
+            return {}
+        data = b""
+        while len(data) <= SUMMARY_LIMIT:
+            chunk = os.read(descriptor, SUMMARY_LIMIT + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+    except OSError:
+        return {}
+    finally:
+        os.close(descriptor)
+    try:
+        document = json.loads(data)
+    except ValueError:
+        return {}
+    if not isinstance(document, dict) or type(document.get("v")) is not int or document["v"] != 1:
+        return {}
+    panes = document.get("panes")
+    if boot is None or document.get("boot") != boot or not isinstance(panes, dict):
+        return {}
+    found = {}
+    for surface, entry in panes.items():
+        summary = sound_summary(entry)
+        if summary is not None and isinstance(surface, str) and UUID.match(surface):
+            found[surface.upper()] = summary
+    return found
+
+
+def peek_boot(connect, timeout):
+    """The boot cmux reports to an event stream, or None. A stream with no `after_seq` replays
+    nothing, so its first line is the acknowledgement."""
+    try:
+        connection, _ = connect()
+    except (OSError, Unavailable):
+        return None
+    try:
+        request = {"id": "k-boot", "method": "events.stream",
+                   "params": {"names": ["kevin.boot"], "include_heartbeats": False}}
+        connection.settimeout(timeout)
+        connection.sendall(json.dumps(request).encode() + b"\n")
+        deadline = time.monotonic() + timeout
+        buffer = b""
+        while b"\n" not in buffer and len(buffer) < 65536:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            connection.settimeout(remaining)
+            data = connection.recv(65536)
+            if not data:
+                return None
+            buffer += data
+        frame = json.loads(buffer.split(b"\n", 1)[0])
+    except (OSError, ValueError):
+        return None
+    finally:
+        connection.close()
+    boot = frame.get("boot_id") if isinstance(frame, dict) and frame.get("type") == "ack" else None
+    return boot if isinstance(boot, str) and 0 < len(boot) <= 128 else None
+
+
+def without_summaries(inventory):
+    return dict(inventory, workspaces=[
+        dict(workspace, terminals=[{k: v for k, v in terminal.items() if k != "summary"}
+                                   for terminal in workspace["terminals"]])
+        for workspace in inventory["workspaces"]])
 
 
 def replay_of(surface, **sizing):
@@ -621,8 +747,17 @@ def surfaces_of(inventory):
 
 
 class Loop:
-    def __init__(self, connect, processes, environments, client, timing, output, state, first_generation):
+    def __init__(
+            self, connect, processes, environments, client, timing, output, state, first_generation,
+            helper_dir=None):
         self.connector = connect
+        self.helper_dir = helper_dir
+        self.boot = None
+        self.boot_retry_at = -math.inf
+        self.summaries = {}
+        self.summaries_stamp = None
+        self.summaries_checked_at = -math.inf
+        self.summary_sent_at = -math.inf
         self.processes = processes
         self.environments = environments
         self.environment_ttys = {}
@@ -699,6 +834,8 @@ class Loop:
             self.failures = 0
             self.reported = None
             self.inventory = None
+            self.boot, self.boot_retry_at = None, -math.inf
+            self.summaries, self.summaries_stamp, self.summaries_checked_at = {}, None, -math.inf
             self.event("connected", socket=path, now=host_now())
             self.publish(listing)
             # What an earlier link left sized.
@@ -811,6 +948,32 @@ class Loop:
                 pass
         return {surface: (tty,) + front.get(tty, (None, None)) for surface, tty in ttys.items()}
 
+    def current_boot(self):
+        """cmux's boot, asked once a connection, and again only now and then after a refusal."""
+        if self.boot is None and time.monotonic() >= self.boot_retry_at:
+            self.boot = peek_boot(self.connector, self.timing["boot_call"])
+            if self.boot is None:
+                self.boot_retry_at = time.monotonic() + self.timing["boot_retry"]
+        return self.boot
+
+    def refresh_summaries(self):
+        """Reads the Helper's summaries when the file has changed, at most once a second."""
+        if self.helper_dir is None or time.monotonic() < self.summaries_checked_at + self.timing["summaries"]:
+            return
+        self.summaries_checked_at = time.monotonic()
+        path = os.path.join(self.helper_dir, "cmux", "summaries.json")
+        try:
+            info = os.lstat(path)
+        except OSError:
+            self.summaries, self.summaries_stamp = {}, None
+            return
+        boot = self.current_boot()
+        stamp = (info.st_ino, info.st_mtime_ns, info.st_size, boot)
+        if boot is None:
+            self.summaries, self.summaries_stamp = {}, None
+        elif stamp != self.summaries_stamp:
+            self.summaries, self.summaries_stamp = read_summaries(path, boot), stamp
+
     def publish(self, listing):
         inventory = inventory_of(listing)
         started = [t["id"] for w in inventory["workspaces"] for t in w["terminals"] if t["is_ready"]]
@@ -821,11 +984,23 @@ class Loop:
             for terminal in workspace["terminals"]:
                 tty, pid, command = found.get(terminal["id"], (None, None, None))
                 terminal.update(tty=tty, foreground_pid=pid, foreground_executable=command)
+        self.refresh_summaries()
+        for workspace in inventory["workspaces"]:
+            for terminal in workspace["terminals"]:
+                summary = self.summaries.get(terminal["id"].upper())
+                if summary is not None:
+                    terminal["summary"] = summary
         self.list_at = time.monotonic() + self.timing["list"]
         self.listed = surfaces_of(inventory)
         if inventory != self.inventory:
-            self.inventory = inventory
-            self.event("inventory", **inventory)
+            # A summary changing alone is not worth a screenful of rows more than once in a while.
+            only_summaries = self.inventory is not None and without_summaries(inventory) == without_summaries(
+                self.inventory)
+            if not only_summaries or time.monotonic() >= self.summary_sent_at + self.timing["summary_gap"]:
+                if only_summaries:
+                    self.summary_sent_at = time.monotonic()
+                self.inventory = inventory
+                self.event("inventory", **inventory)
         for surface in [s for s in self.attached if s not in self.listed]:
             self.drop(surface, "closed")
 
@@ -1389,7 +1564,8 @@ def probe(loop):
 
 
 def main(
-        argv, connect=None, timing=None, processes=None, environments=None, state_dir=None, first_generation=None):
+        argv, connect=None, timing=None, processes=None, environments=None, state_dir=None, first_generation=None,
+        helper_dir=None):
     mode, client = argv[0], argv[1]
     if not NAME.match(client):
         return 2
@@ -1397,7 +1573,7 @@ def main(
     loop = Loop(
         connect or connect_socket, processes or list_processes, environments or list_environments, client,
         dict(TIMING, **(timing or {})), output, State(state_dir or os.path.expanduser(DEFAULT_STATE)),
-        first_generation)
+        first_generation, helper_dir or helper_directory(os.environ, sys.platform))
     if mode == "probe":
         probe(loop)
         return 0

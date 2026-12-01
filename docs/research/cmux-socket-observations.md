@@ -244,6 +244,25 @@ every 5 s. Until the loop leaves, it renews the size every second, so cmux's own
 The pane would then return about 7 to 12 s after the link goes silent. A false release would cost two resizes of the
 Mac pane and no key, attachment or session. A phone in the background would get the same early return.
 
+## Summaries
+
+The Host Helper writes one line about each pane for the app to show under its name, in `cmux/summaries.json` in its own
+directory: `~/Library/Application Support/kevin/host-helper` on a Mac, else `$XDG_DATA_HOME` or `~/.local/share` under
+the same `kevin/host-helper`. The loop does not read transcripts. It passes the line on as `summary` (`k`, `text`, `at`)
+on that pane's row of the inventory.
+
+| Rule in the loop | Why |
+|---|---|
+| The file is opened without following a link, must be a regular file of this user, 256 KB at most, and version 1 | the Helper's folder is writable by its user only, but a link or a pipe there must not be followed |
+| Its `boot` must be the boot cmux reports now, or no pane has a summary | a file from before a restart describes panes that may be gone |
+| An entry is left out alone unless `k` is `ask`, `said`, `prompt` or `error`, its text is one plain line of 700 bytes at most, and `at` is a number | the text is another program's |
+| The file is looked at once a second, and read only when it has changed | a Mac with many panes |
+| A summary changing alone is sent at most once in 2 s | each inventory is a screenful of rows |
+
+cmux reports its boot only in the acknowledgement of `events.stream`. Without `after_seq` that stream replays nothing, so
+the loop opens one, reads that line and closes it, once a connection and again after 30 s if cmux refused (source,
+`CmuxEventBus.subscribe`, not yet measured). The loop never asks without a file to read.
+
 ## Inventory
 
 `mobile.workspace.list` lists `terminals` (id, title, current_directory, is_focused, is_ready, agent_source,

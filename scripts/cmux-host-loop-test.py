@@ -56,6 +56,9 @@ TIMING = {
     "guard": [0.2, 0.2, 0.3, 0.5],
     "environments": 0.2,
     "launch": 30.0,
+    "summaries": 0.1,
+    "summary_gap": 0.5,
+    "boot_retry": 0.3,
 }
 
 BOOTSTRAP = r"""
@@ -189,6 +192,9 @@ class FakeCmux:
         self.revoked: set = set()
         self.slow: dict = {}
         self.state = tempfile.TemporaryDirectory()
+        # Where the Helper keeps what it writes, and the boot cmux reports to a stream.
+        self.helper = tempfile.TemporaryDirectory()
+        self.boot = "boot-1"
         self.discarded = False
         self.launched: list = []
         # The terminal modes every pane reports; its program reads the mouse unless a test says not.
@@ -204,6 +210,7 @@ class FakeCmux:
 
     def discard(self):
         self.state.cleanup()
+        self.helper.cleanup()
         for connection in self.connections:
             connection.close()
 
@@ -388,6 +395,9 @@ class FakeCmux:
         self.workspaces[0]["terminals"].append(terminal(NEW, "new"))
         return ok({"workspace_id": params.get("workspace_id", WORKSPACE), "surface_id": NEW})
 
+    def _events_stream(self, params):
+        return {"type": "ack", "protocol": "cmux.events", "boot_id": self.boot, "replay_count": 0}
+
     def _surface_close(self, params):
         surface = self._surface(params)
         if surface is None:
@@ -419,7 +429,9 @@ class Loop:
         self.fake = fake or FakeCmux()
         self.client = client or uuid.uuid4().hex
         self.attachments: dict = {}
-        options = dict({"state_dir": self.fake.state.name, "first_generation": 0}, **(options or {}))
+        options = dict(
+            {"state_dir": self.fake.state.name, "helper_dir": self.fake.helper.name, "first_generation": 0},
+            **(options or {}))
         steps, inherited = [], []
         for step in plan:
             if step != "up":
@@ -2423,6 +2435,176 @@ class BackpressureTests(unittest.TestCase):
         self.assertEqual(
             [e["id"] for e in loop.seen if e["t"] == "result" and e["id"] >= 1000],
             list(range(1000, 1000 + total)))
+
+
+SAID = {"k": "said", "text": "Screened 2% slower on build-host-1, reverting", "at": 1796100000500}
+
+
+def write_summaries(fake, panes, boot="boot-1", v=1, raw=None):
+    directory = Path(fake.helper.name, "cmux")
+    directory.mkdir(exist_ok=True)
+    path = directory / "summaries.json"
+    new = directory / "new.json"
+    new.write_text(raw if raw is not None else json.dumps({"v": v, "boot": boot, "panes": panes}))
+    new.chmod(0o600)
+    os.replace(new, path)
+    return path
+
+
+class SummaryTests(unittest.TestCase):
+    """What the Helper writes about each pane, as the loop passes it on."""
+
+    def start(self, fake, **options):
+        options.setdefault("plan", ("up", "up", "up", "up"))
+        return Loop(self, fake=fake, **options)
+
+    def summaries(self, event):
+        return {
+            t["id"]: t.get("summary") for w in event["workspaces"] for t in w["terminals"]}
+
+    def test_a_terminal_carries_what_the_helper_wrote_about_it(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s1")})
+        event = self.start(fake).expect("inventory")
+        self.assertEqual(self.summaries(event), {ONE: SAID, TWO: None})
+        self.assertNotIn("summary", event["workspaces"][0]["terminals"][1])
+
+    def test_the_shape_is_the_shared_vector(self):
+        expected = next(e["line"] for e in VECTORS["events"] if e["name"] == "inventoryWithSummaries")
+        fake = FakeCmux()
+        summaries = {
+            t["id"]: {"session": "s", **t["summary"]}
+            for w in expected["workspaces"] for t in w["terminals"] if "summary" in t}
+        write_summaries(fake, summaries)
+        fake.workspaces = [loop_workspace(expected)]
+        event = self.start(fake).expect("inventory")
+        found = {t["id"]: t for w in event["workspaces"] for t in w["terminals"]}
+        for workspace in expected["workspaces"]:
+            for terminal in workspace["terminals"]:
+                self.assertEqual(found[terminal["id"]].get("summary"), terminal.get("summary"), terminal["id"])
+
+    def test_nothing_is_read_or_asked_without_a_file(self):
+        fake = FakeCmux()
+        loop = self.start(fake)
+        loop.expect("inventory")
+        time.sleep(0.4)
+        self.assertEqual(fake.called("events.stream"), [])
+
+    def test_a_file_that_cannot_be_trusted_gives_every_terminal_none(self):
+        big = json.dumps({"v": 1, "boot": "boot-1", "panes": {ONE: dict(SAID, session="s")}, "pad": "x" * 262144})
+        cases = {
+            "another version": lambda f: write_summaries(f, {ONE: dict(SAID, session="s")}, v=2),
+            "another boot": lambda f: write_summaries(f, {ONE: dict(SAID, session="s")}, boot="boot-0"),
+            "not json": lambda f: write_summaries(f, {}, raw="{nope"),
+            "not an object": lambda f: write_summaries(f, {}, raw="[]"),
+            "over its cap": lambda f: write_summaries(f, {}, raw=big),
+            "a directory": lambda f: Path(f.helper.name, "cmux", "summaries.json").mkdir(parents=True),
+            "a link": lambda f: (
+                write_summaries(f, {ONE: dict(SAID, session="s")}, boot="boot-1"),
+                Path(f.helper.name, "cmux", "real.json").write_text(
+                    Path(f.helper.name, "cmux", "summaries.json").read_text()),
+                Path(f.helper.name, "cmux", "summaries.json").unlink(),
+                Path(f.helper.name, "cmux", "summaries.json").symlink_to(Path(f.helper.name, "cmux", "real.json"))),
+        }
+        for name, make in cases.items():
+            fake = FakeCmux()
+            make(fake)
+            loop = self.start(fake)
+            event = loop.expect("inventory")
+            time.sleep(0.4)
+            self.assertEqual(self.summaries(event), {ONE: None, TWO: None}, name)
+            self.assertFalse(any("summary" in e.get("workspaces", [{}])[0]["terminals"][0]
+                                 for e in loop.seen if e["t"] == "inventory"), name)
+
+    def test_an_entry_that_cannot_be_trusted_is_left_out_alone(self):
+        bad = {
+            "kind": dict(SAID, k="thought"), "newline": dict(SAID, text="a\nb"), "control": dict(SAID, text="a\u0007b"),
+            "bidi": dict(SAID, text="a\u202eb"), "long": dict(SAID, text="x" * 701), "empty": dict(SAID, text=""),
+            "time": dict(SAID, at="soon"), "negative": dict(SAID, at=-1), "none": None, "text": dict(SAID, text=5),
+        }
+        for name, entry in bad.items():
+            fake = FakeCmux()
+            write_summaries(fake, {ONE: dict(SAID, session="s"), TWO: entry})
+            event = self.start(fake).expect("inventory")
+            self.assertEqual(self.summaries(event), {ONE: SAID, TWO: None}, name)
+
+    def test_a_pane_that_is_not_listed_is_not_sent(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s"), NEW: dict(SAID, session="s")})
+        self.assertNotIn(NEW, json.dumps(self.start(fake).expect("inventory")))
+
+    def test_a_boot_cmux_will_not_give_means_no_summaries_until_it_does(self):
+        fake = FakeCmux()
+        fake.errors["events.stream"] = ("method_not_found", "Unknown method")
+        write_summaries(fake, {ONE: dict(SAID, session="s")})
+        loop = self.start(fake)
+        self.assertEqual(self.summaries(loop.expect("inventory")), {ONE: None, TWO: None})
+        del fake.errors["events.stream"]
+        until(lambda: any(
+            e["t"] == "inventory" and self.summaries(e)[ONE] == SAID for e in loop.seen), what="summary")
+
+    def test_a_new_boot_drops_what_the_old_one_wrote(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s")})
+        loop = self.start(fake, plan=("up", "up", "up", "up", "up", "up"))
+        loop.expect("inventory")
+        fake.boot = "boot-2"
+        fake.connections[0].shutdown(socket.SHUT_RDWR)
+        loop.expect("connected", gen=2)
+        later = loop.expect("inventory")
+        time.sleep(0.4)
+        self.assertEqual(self.summaries(later), {ONE: None, TWO: None})
+
+    def test_a_change_alone_is_sent_once_in_a_while(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s")})
+        loop = self.start(fake)
+        loop.expect("inventory")
+        started = time.monotonic()
+        for number in range(12):
+            write_summaries(fake, {ONE: dict(SAID, text="edit %d" % number, session="s")})
+            time.sleep(0.1)
+        time.sleep(0.8)
+        sent = [e for e in loop.seen if e["t"] == "inventory"][1:]
+        self.assertGreaterEqual(len(sent), 2)
+        self.assertLessEqual(len(sent), 4, [self.summaries(e)[ONE] for e in sent])
+        self.assertEqual(self.summaries(sent[-1])[ONE]["text"], "edit 11")
+        self.assertLess(time.monotonic() - started, 4)
+
+    def test_any_other_change_is_not_held_back_by_a_summary(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s")})
+        loop = self.start(fake, timing={"summary_gap": 5.0})
+        loop.expect("inventory")
+        write_summaries(fake, {ONE: dict(SAID, text="again", session="s")})
+        until(lambda: any(
+            e["t"] == "inventory" and self.summaries(e)[ONE]["text"] == "again" for e in loop.seen), what="first change")
+        write_summaries(fake, {ONE: dict(SAID, text="and again", session="s")})
+        with fake.lock:
+            fake.workspaces[0]["terminals"][0]["agent_state"] = "Running"
+        until(lambda: any(
+            e["t"] == "inventory" and e["workspaces"][0]["terminals"][0]["agent_state"] == "Running"
+            for e in loop.seen), timeout=1.5, what="the other change")
+
+    def test_the_helper_keeps_its_files_where_the_app_installs_it(self):
+        namespace = {"__name__": "cmux_host_loop"}
+        exec(compile(program(), "cmux_host_loop", "exec"), namespace)
+        directory = namespace["helper_directory"]
+        self.assertEqual(
+            directory({"HOME": "/Users/a"}, "darwin"), "/Users/a/Library/Application Support/kevin/host-helper")
+        self.assertEqual(directory({"HOME": "/home/a"}, "linux"), "/home/a/.local/share/kevin/host-helper")
+        self.assertEqual(
+            directory({"HOME": "/home/a", "XDG_DATA_HOME": "/data"}, "linux"), "/data/kevin/host-helper")
+        self.assertEqual(
+            directory({"HOME": "/home/a", "XDG_DATA_HOME": "relative"}, "linux"), "/home/a/.local/share/kevin/host-helper")
+
+
+def loop_workspace(expected):
+    """The fake's own listing of the terminals a vector names."""
+    terminals = [
+        terminal(t["id"], t["title"], **{k: t[k] for k in ("agent_source", "agent_state") if k in t})
+        for w in expected["workspaces"] for t in w["terminals"]]
+    return workspace(expected["workspaces"][0]["id"], terminals)
 
 
 class ProbeTests(unittest.TestCase):
