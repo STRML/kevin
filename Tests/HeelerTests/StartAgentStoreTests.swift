@@ -87,6 +87,22 @@ struct StartAgentStoreTests {
             generateWorktreeBranch: generateWorktreeBranch)
     }
 
+    @Test func switchingToCmuxDiscardsANewWorkspaceDraft() {
+        let mac = Host(address: "studio", username: "dev", serverKind: .herdrCore)
+        let cmux = Host(address: "studio", username: "dev", serverKind: .cmux)
+        let workspace = ConsoleWorkspace(id: "live", label: "Build", order: 0)
+        let store = makeStore(hosts: [mac, cmux], workspaces: { _ in [workspace] }, recorder: StartRecorder())
+        store.selectedHostID = mac.id
+        store.applyBrowsedDirectory("/previously/browsed")
+        #expect(store.launchTarget == .newWorkspace)
+        store.selectedHostID = cmux.id
+        store.selectNewWorkspace()
+        store.applyBrowsedDirectory("/previously/browsed")
+        #expect(!store.offersNewWorkspace)
+        #expect(store.launchTarget == .existingWorkspace)
+        #expect(store.selectedWorkspaceID == workspace.id)
+    }
+
     /// The `.started` state a default-recorder submit lands in: the recorder's
     /// fixture pane on the submitting Host.
     private func started(on host: Host, paneID: String = "w1:pnew") -> StartAgentStore.State {
