@@ -67,6 +67,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private var surfaces: [String: Surface] = [:]
     private var detaching: [String: (UUID, Task<Void, Never>)] = [:]
     var chatTypings: [String: CmuxChatTyping] = [:]
+    var chatInputStates: [String: CmuxChatTyping.InputState] = [:]
 
     init(host: Host, connect: @escaping Connect, chatDeadline: Duration = .seconds(10),
          onChange: @escaping @MainActor @Sendable () -> Void) {
@@ -192,6 +193,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         inventory = nil
         for id in Array(surfaces.keys) { drop(id, reason: reason) }
         detaching.removeAll()
+        chatTypings.removeAll()
         agentsByPane.removeAll()
         terminalsByPane.removeAll()
         workspaces.removeAll()
