@@ -430,7 +430,7 @@ struct PairingScanStoreTests {
         .enrollmentRefused(.unrecognized(code: "quota_exceeded")),
         .enrollmentUnanswered,
     ])
-    func aMachineCodeFailureNamesHeelerPair(error: PairingCeremonyError) async throws {
+    func aMachineCodeFailureNamesNoPairingTool(error: PairingCeremonyError) async throws {
         let env = try makeEnv(outcomes: [.fails(error)])
         defer { env.cleanup() }
         env.store.submit(scannedCode: Self.machineVector.code)
@@ -438,7 +438,9 @@ struct PairingScanStoreTests {
         await env.store.pair()
 
         let message = try #require(env.store.failure).message
-        #expect(message.contains("heeler-pair"), "copy was: \(message)")
+        #expect(message.localizedCaseInsensitiveContains("pairing"), "copy was: \(message)")
+        #expect(!message.localizedCaseInsensitiveContains("heeler"), "copy was: \(message)")
+        #expect(!message.contains("npx"), "copy was: \(message)")
         #expect(!message.contains("plugin"), "copy was: \(message)")
         #expect(!message.contains("pair.json"), "copy was: \(message)")
     }
