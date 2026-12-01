@@ -59,6 +59,28 @@ struct AgentNotificationRouterTests {
         #expect(router.cardLanding == nil)
     }
 
+    @Test func openingACoverOnTheSamePaneWhileReadingKeepsTheCover() async throws {
+        let router = AgentNotificationRouter()
+        let row = consoleAgent(hostID: UUID(), paneID: "%1")
+        router.agentsDidChange([row])
+        router.open(AgentNotificationTarget(hostID: row.hostID, paneID: "%1", checksForCard: true))
+        let ticket = try #require(router.cardLanding)
+        let gate = ScriptedTransportCallGate()
+        var cover: UUID?
+        let before = cover
+        let reading = Task {
+            await router.checkCard(ticket, for: row.id, stillHere: { before == cover }) {
+                await gate.waitUntilOpen()
+                return true
+            }
+        }
+        await gate.waitForEntry()
+        cover = UUID()
+        await gate.open()
+        #expect(await !reading.value)
+        #expect(router.path == [row.id])
+    }
+
     @Test func tapOnAKnownAgentOpensItsDetail() {
         let router = AgentNotificationRouter()
         let hostID = UUID()

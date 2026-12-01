@@ -624,7 +624,7 @@ extension CmuxChatProjectionTests {
 }
 
 extension CmuxChatProjectionTests {
-    @Test(.timeLimit(.minutes(1)), arguments: ["live", "viewport", "answered"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["live", "viewport", "answered", "reconnect"])
     func notificationTapReadsOnlyItsPaneAndNeverSendsInput(_ scenario: String) async throws {
         let f = Fixture()
         let console = ConsoleStore(prefetchesProcessBoundChats: false, connectCmux: { _, _ in f.link })
@@ -634,6 +634,21 @@ extension CmuxChatProjectionTests {
         await console.reactivate()
         while console.agents.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         let row = try #require(console.agents.first)
+        let router = AgentNotificationRouter()
+        router.agentsDidChange([row])
+        router.open(AgentNotificationTarget(hostID: row.hostID, paneID: f.pane, checksForCard: true))
+        let pin = TerminalCorePin()
+        let ticket = try #require(router.cardLanding)
+        if scenario == "reconnect" {
+            try f.emit(#"{"t":"connected","gen":1,"socket":"fixture.sock"}"#)
+            while console.hostStatuses[row.hostID] != .connecting { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(console.detailAgent(for: row.id) != nil)
+            #expect(!console.notificationCardReady(for: row, keepingTo: pin))
+            #expect(router.cardLanding == ticket)
+            #expect(await f.link.commands.isEmpty)
+            try f.list(1)
+            while console.hostStatuses[row.hostID] != .connected { try await Task.sleep(for: .milliseconds(5)) }
+        }
         await f.seed(start: "one")
 
         let capture = try ScreenFixture.screen("omp-24-approval-a-dialog").rows.map(\.text)
@@ -649,8 +664,11 @@ extension CmuxChatProjectionTests {
             .grid(CmuxGridFrame(generation: 1, attachment: attachment, sequence: sequence, line: line))
         }
 
-        let found = await console.hasNotificationCard(for: row, program: .omp, keepingTo: console.corePin(on: row.hostID))
-        #expect(found == (scenario == "live"))
+        #expect(console.notificationCardReady(for: row, keepingTo: pin))
+        let found = await router.checkCard(ticket, for: row.id) {
+            await console.hasNotificationCard(for: row, program: .omp, keepingTo: pin)
+        }
+        #expect(found == (scenario == "live" || scenario == "reconnect"))
         let commands = await f.link.commands.map(\.1)
         let attached = commands.compactMap { command -> String? in
             if case .attach(let pane, _) = command { return pane }
