@@ -540,10 +540,19 @@ extension CmuxPaneAttachTests {
         var refusesScrolls = false
         private(set) var attach: CmuxPaneAttach?
 
+        /// The writes, each scroll without the instant it must leave by.
+        var moves: [CmuxPaneAttach.Input] {
+            writes.map { input in
+                guard case .scroll(let lines, let column, let row, _) = input else { return input }
+                return .scroll(lines: lines, column: column, row: row)
+            }
+        }
+
+        /// A view that has read the pane's first screen, unless `reading` is false.
         func open(
             columns: Int = 80, rows: Int = 24, paneColumns: Int = 80, paneRows: Int = 24,
-            screen: CmuxGrid.Screen = .alternate, mouse: Bool = true
-        ) -> TerminalAttachSession {
+            screen: CmuxGrid.Screen = .alternate, mouse: Bool = true, reading: Bool = true
+        ) async throws -> TerminalAttachSession {
             let attach = CmuxPaneAttach(surfaceID: pane, now: { self.now }, write: { input in
                 self.writes.append(input)
                 if case .scroll = input, self.refusesScrolls { throw TerminalAttachInputError.notSent }
@@ -555,12 +564,20 @@ extension CmuxPaneAttachTests {
             self.attach = attach
             let session = attach.open(columns: columns, rows: rows)
             paint(columns: paneColumns, rows: paneRows, screen: screen, mouse: mouse)
+            if reading {
+                var output = session.output.makeAsyncIterator()
+                _ = try await output.next()
+            }
             return session
         }
 
-        func paint(columns: Int = 80, rows: Int = 24, screen: CmuxGrid.Screen = .alternate, mouse: Bool) {
+        func paint(
+            columns: Int = 80, rows: Int = 24, screen: CmuxGrid.Screen = .alternate, mouse: Bool,
+            cursorRow: Int? = nil
+        ) {
             attach?.receive(CmuxGrid(
                 surfaceID: pane, columns: columns, rows: rows, activeScreen: screen,
+                cursor: cursorRow.map { .init(row: $0, column: 0) },
                 modes: mouse ? [.init(code: 1000, on: true)] : [], rowSpans: []))
         }
     }
@@ -573,28 +590,28 @@ extension CmuxPaneAttachTests {
     @Test(.timeLimit(.minutes(1)), arguments: [(64, 1), (65, -1)])
     func threeWheelNotchesScrollThePaneOneLineAtTheirCell(button: Int, lines: Int) async throws {
         let wheel = Wheel()
-        let session = wheel.open()
+        let session = try await wheel.open()
         try await session.sendAcknowledged(reports(button, 2))
         try await quiet()
         #expect(wheel.writes.isEmpty)
         try await session.sendAcknowledged(reports(button, 1))
-        try await settles { wheel.writes == [.scroll(lines: lines, column: 7, row: 4)] }
+        try await settles { wheel.moves == [.scroll(lines: lines, column: 7, row: 4)] }
         await session.end()
     }
 
     @Test(.timeLimit(.minutes(1))) func theOlderMouseReportScrollsToo() async throws {
         let wheel = Wheel()
-        let session = wheel.open()
+        let session = try await wheel.open()
         let notch: [UInt8] = [0x1B, 0x5B, 0x4D, 64 + 32, 8 + 32, 5 + 32]
         try await session.sendAcknowledged(Data(notch + notch + notch))
-        try await settles { wheel.writes == [.scroll(lines: 1, column: 7, row: 4)] }
+        try await settles { wheel.moves == [.scroll(lines: 1, column: 7, row: 4)] }
         await session.end()
     }
 
     /// A click could choose an option, so only the wheel leaves the phone.
     @Test(.timeLimit(.minutes(1))) func clicksAndMotionSendNothing() async throws {
         let wheel = Wheel()
-        let session = wheel.open()
+        let session = try await wheel.open()
         try await session.sendAcknowledged(reports(0, 3))
         try await session.sendAcknowledged(reports(0, 3, final: "m"))
         try await session.sendAcknowledged(reports(32, 3))
@@ -603,12 +620,14 @@ extension CmuxPaneAttachTests {
         await session.end()
     }
 
-    /// Without mouse tracking cmux moves the Mac's view, or turns the wheel
-    /// into arrow keys, which could move a menu's selection.
-    @Test(.timeLimit(.minutes(1)), arguments: [CmuxGrid.Screen.primary, .alternate])
-    func aPaneWithoutMouseTrackingIsNotScrolled(screen: CmuxGrid.Screen) async throws {
+    /// Without mouse tracking cmux turns the wheel into arrow keys, and on a
+    /// primary screen it may move the Mac's view.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        (CmuxGrid.Screen.primary, false), (.primary, true), (.alternate, false),
+    ])
+    func onlyAnAlternateScreenThatTracksTheMouseIsScrolled(screen: CmuxGrid.Screen, mouse: Bool) async throws {
         let wheel = Wheel()
-        let session = wheel.open(screen: screen, mouse: false)
+        let session = try await wheel.open(screen: screen, mouse: mouse)
         try await session.sendAcknowledged(reports(64, 6))
         try await quiet()
         #expect(wheel.writes.isEmpty)
@@ -618,7 +637,7 @@ extension CmuxPaneAttachTests {
     /// The terminal view turns a scroll on an alternate screen into arrow keys.
     @Test(.timeLimit(.minutes(1))) func aScrollGestureTypesNoArrowKey() async throws {
         let wheel = Wheel()
-        let session = wheel.open(mouse: false)
+        let session = try await wheel.open(mouse: false)
         session.scroll(Data("\u{1B}[A".utf8), rows: 3)
         try await quiet()
         #expect(wheel.writes.isEmpty)
@@ -629,9 +648,9 @@ extension CmuxPaneAttachTests {
 
     @Test(.timeLimit(.minutes(1))) func aScrollGestureOverMouseTrackingScrollsThePane() async throws {
         let wheel = Wheel()
-        let session = wheel.open()
+        let session = try await wheel.open()
         session.scroll(reports(64, 1), rows: 3)
-        try await settles { wheel.writes == [.scroll(lines: 1, column: 7, row: 4)] }
+        try await settles { wheel.moves == [.scroll(lines: 1, column: 7, row: 4)] }
         await session.end()
     }
 
@@ -639,31 +658,31 @@ extension CmuxPaneAttachTests {
         let wheel = Wheel()
         let gate = ScriptedTransportCallGate()
         wheel.hold = gate
-        let session = wheel.open()
+        let session = try await wheel.open()
         try await session.sendAcknowledged(reports(64, 3))
         await gate.waitForEntry()
         try await session.sendAcknowledged(reports(64, 3))
         wheel.paint(mouse: false)
         await gate.open()
         try await quiet()
-        #expect(wheel.writes == [.scroll(lines: 1, column: 7, row: 4)])
+        #expect(wheel.moves == [.scroll(lines: 1, column: 7, row: 4)])
         await session.end()
     }
 
     @Test(.timeLimit(.minutes(1))) func aClippedViewScrollsAtThePanesOwnCell() async throws {
         let wheel = Wheel()
         // The view keeps the pane's bottom 20 rows of 40.
-        let session = wheel.open(columns: 40, rows: 20, paneColumns: 80, paneRows: 40)
+        let session = try await wheel.open(columns: 40, rows: 20, paneColumns: 80, paneRows: 40)
         try await session.sendAcknowledged(reports(64, 3))
-        try await settles { wheel.writes == [.scroll(lines: 1, column: 7, row: 24)] }
+        try await settles { wheel.moves == [.scroll(lines: 1, column: 7, row: 24)] }
         await session.end()
     }
 
     @Test(.timeLimit(.minutes(1))) func aCellBesideASmallerPaneScrollsAtItsEdge() async throws {
         let wheel = Wheel()
-        let session = wheel.open(columns: 40, rows: 20, paneColumns: 30, paneRows: 10)
+        let session = try await wheel.open(columns: 40, rows: 20, paneColumns: 30, paneRows: 10)
         try await session.sendAcknowledged(reports(64, 3, column: 35, row: 15))
-        try await settles { wheel.writes == [.scroll(lines: 1, column: 29, row: 9)] }
+        try await settles { wheel.moves == [.scroll(lines: 1, column: 29, row: 9)] }
         await session.end()
     }
 
@@ -671,7 +690,7 @@ extension CmuxPaneAttachTests {
         let wheel = Wheel()
         let gate = ScriptedTransportCallGate()
         wheel.hold = gate
-        let session = wheel.open()
+        let session = try await wheel.open()
         try await session.sendAcknowledged(reports(64, 3))
         await gate.waitForEntry()
         try await session.sendAcknowledged(reports(64, 4))
@@ -679,7 +698,7 @@ extension CmuxPaneAttachTests {
         await gate.open()
         try await settles { wheel.writes.count == 2 }
         try await quiet()
-        #expect(wheel.writes == [.scroll(lines: 1, column: 7, row: 4), .scroll(lines: 3, column: 7, row: 4)])
+        #expect(wheel.moves == [.scroll(lines: 1, column: 7, row: 4), .scroll(lines: 3, column: 7, row: 4)])
         await session.end()
     }
 
@@ -687,20 +706,20 @@ extension CmuxPaneAttachTests {
         let wheel = Wheel()
         let gate = ScriptedTransportCallGate()
         wheel.hold = gate
-        let session = wheel.open()
+        let session = try await wheel.open()
         try await session.sendAcknowledged(reports(64, 3))
         await gate.waitForEntry()
         try await session.sendAcknowledged(reports(64, 3))
         wheel.now += .milliseconds(300)
         await gate.open()
         try await quiet()
-        #expect(wheel.writes == [.scroll(lines: 1, column: 7, row: 4)])
+        #expect(wheel.moves == [.scroll(lines: 1, column: 7, row: 4)])
         await session.end()
     }
 
     @Test(.timeLimit(.minutes(1))) func aSlowDragAddsUpAndAFingerLiftedStartsOver() async throws {
         let wheel = Wheel()
-        let session = wheel.open()
+        let session = try await wheel.open()
         for _ in 0..<3 {
             wheel.now += .milliseconds(500)
             try await session.sendAcknowledged(reports(64, 1))
@@ -716,7 +735,7 @@ extension CmuxPaneAttachTests {
 
     @Test(.timeLimit(.minutes(1))) func typingAndLeavingDropWhatTheWheelLeft() async throws {
         let wheel = Wheel()
-        let session = wheel.open()
+        let session = try await wheel.open()
         try await session.sendAcknowledged(reports(64, 2))
         try await session.sendAcknowledged(Data("a".utf8))
         try await session.sendAcknowledged(reports(64, 2))
@@ -731,11 +750,80 @@ extension CmuxPaneAttachTests {
     @Test(.timeLimit(.minutes(1))) func aRefusedScrollLeavesTheViewOpen() async throws {
         let wheel = Wheel()
         wheel.refusesScrolls = true
-        let session = wheel.open()
+        let session = try await wheel.open()
         try await session.sendAcknowledged(reports(64, 3))
         try await settles { wheel.writes.count == 1 }
         try await session.sendAcknowledged(Data("a".utf8))
         #expect(wheel.writes.last == .text("a"))
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aLaterNotchNeitherRevivesNorMovesAnExpiredScroll() async throws {
+        let wheel = Wheel()
+        let gate = ScriptedTransportCallGate()
+        wheel.hold = gate
+        let session = try await wheel.open()
+        try await session.sendAcknowledged(reports(64, 3))
+        await gate.waitForEntry()
+        try await session.sendAcknowledged(reports(64, 6))
+        wheel.now += .milliseconds(300)
+        try await session.sendAcknowledged(reports(64, 1, column: 9))
+        await gate.open()
+        try await quiet()
+        #expect(wheel.moves == [.scroll(lines: 1, column: 7, row: 4)])
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func notchesAtAnotherCellDoNotJoin() async throws {
+        let wheel = Wheel()
+        let session = try await wheel.open()
+        try await session.sendAcknowledged(reports(64, 2))
+        try await session.sendAcknowledged(reports(64, 1, column: 9))
+        try await quiet()
+        #expect(wheel.writes.isEmpty)
+        try await session.sendAcknowledged(reports(64, 2, column: 9))
+        try await settles { wheel.moves == [.scroll(lines: 1, column: 8, row: 4)] }
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aScrollMustLeaveSoonAfterItsFirstWaitingLine() async throws {
+        let wheel = Wheel()
+        let gate = ScriptedTransportCallGate()
+        wheel.hold = gate
+        let session = try await wheel.open()
+        let start = wheel.now
+        try await session.sendAcknowledged(reports(64, 3))
+        await gate.waitForEntry()
+        try await session.sendAcknowledged(reports(64, 3))
+        wheel.now += .milliseconds(150)
+        try await session.sendAcknowledged(reports(64, 3))
+        await gate.open()
+        try await settles { wheel.writes.count == 2 }
+        let leaveBy = start + .milliseconds(200)
+        #expect(wheel.writes == [
+            .scroll(lines: 1, column: 7, row: 4, sendBy: leaveBy),
+            .scroll(lines: 2, column: 7, row: 4, sendBy: leaveBy),
+        ])
+        await session.end()
+    }
+
+    /// A newer screen may be waiting for the renderer; the finger is on this one.
+    @Test(.timeLimit(.minutes(1))) func aWheelLandsOnTheRowTheViewIsShowing() async throws {
+        let wheel = Wheel()
+        // The view keeps the pane's bottom 20 rows of 40.
+        let session = try await wheel.open(columns: 40, rows: 20, paneColumns: 80, paneRows: 40)
+        wheel.paint(columns: 80, rows: 40, mouse: true, cursorRow: 0)
+        try await session.sendAcknowledged(reports(64, 3))
+        try await settles { wheel.moves == [.scroll(lines: 1, column: 7, row: 24)] }
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func nothingScrollsBeforeTheViewShowsAScreen() async throws {
+        let wheel = Wheel()
+        let session = try await wheel.open(reading: false)
+        try await session.sendAcknowledged(reports(64, 3))
+        try await quiet()
+        #expect(wheel.writes.isEmpty)
         await session.end()
     }
 }

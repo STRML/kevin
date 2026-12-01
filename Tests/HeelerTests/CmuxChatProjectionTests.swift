@@ -366,15 +366,59 @@ extension CmuxChatProjectionTests {
                                                       live: { p }))
         let outcome = Task { await send.send("draft", route: .terminal, attach: nil, verifying: nil) }
         await gate.waitForEntry()
-        try await terminal.sendAcknowledged(Data(" && more".utf8))
+        // It waits its turn behind the paste, and counts from the moment it is typed.
+        let screen = try await p.openSurface(f.pane, user: UUID())
+        terminal.send(Data(" && more".utf8))
+        while screen.localWrites == 0 { try await Task.sleep(for: .milliseconds(5)) }
         await gate.open()
         guard case .refused(.notSubmitted) = await outcome.value else {
             Issue.record("A draft joined by other typing was not held")
             return
         }
+        while await f.typed().count < 2 { try await Task.sleep(for: .milliseconds(5)) }
         #expect(await f.typed() == [
             .input(f.held, text: "draft", paste: true), .input(f.held, text: " && more", paste: false),
         ])
+        await terminal.end()
+        try await run.value
+    }
+}
+
+extension CmuxChatProjectionTests {
+    /// Once Chat has checked and is pressing Enter, nothing may get in front of
+    /// it: the key goes to the Host only after Enter is answered.
+    @Test(.timeLimit(.minutes(1))) func aTerminalKeyTypedBehindAChatEnterStaysBehindIt() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.answerAttaches()
+        let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
+        let handler = TerminalSessionHandler { session in
+            feed.yield(session)
+            for try await _ in session.output {}
+        }
+        let runner = p.terminalRunner()
+        let request = TerminalAttachRequest(target: .terminal(f.pane), cols: 80, rows: 24)
+        let run = Task { try await runner(request, handler) }
+        var sessions = opened.makeAsyncIterator()
+        let terminal = try #require(await sessions.next())
+        let gate = ScriptedTransportCallGate()
+        await f.link.script { command in
+            guard case .key = command else { return }
+            await gate.waitUntilOpen()
+        }
+        let send = try #require(p.checkedComposerSend(for: f.pane, keepingTo: TerminalCorePin(joined: p.inventoryCore),
+                                                      live: { p }))
+        let outcome = Task { await send.send("draft", route: .terminal, attach: nil, verifying: nil) }
+        await gate.waitForEntry()
+        terminal.send(Data("late".utf8))
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await f.typed() == [.input(f.held, text: "draft", paste: true), .key(f.held, .enter)])
+        await gate.open()
+        #expect(await outcome.value == .submitted)
+        while await f.typed().count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await f.typed().last == .input(f.held, text: "late", paste: false))
         await terminal.end()
         try await run.value
     }

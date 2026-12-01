@@ -766,7 +766,9 @@ extension CmuxConsoleProjectionTests {
         let notches = String(repeating: "\u{1B}[<64;8;5M", count: 3)
         try await view.session.sendAcknowledged(Data(notches.utf8))
         let held = RecordingCmuxTransport.held(pane)
-        try await waitsFor(.scroll(held, lines: 1, column: 7, row: 4), on: link)
+        while await !link.commands.contains(where: {
+            if case .scroll(held, 1, 7, 4, _) = $0.1 { true } else { false }
+        }) { try await Task.sleep(for: .milliseconds(10)) }
         // A wheel can move a list's selection, so an answer resting on the
         // screen from before it is held.
         let lease = try await project.openChat(pane)
@@ -777,5 +779,42 @@ extension CmuxConsoleProjectionTests {
         try await view.session.sendAcknowledged(Data("a".utf8))
         #expect(await link.commands.last?.1 == .input(held, text: "a", paste: false))
         await view.session.end()
+    }
+}
+
+extension CmuxConsoleProjectionTests {
+    /// The second view's take never happened, so the first still owns the size.
+    @Test(.timeLimit(.minutes(1))) func aTakeThatFailsLeavesTheFirstViewToGiveItsSizeBack() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let first = try await watch(project, pane)
+        let second = try await watch(project, pane)
+        let firstSize = try #require(first.session.sizeOwnership)
+        let secondSize = try #require(second.session.sizeOwnership)
+        #expect(await firstSize.take() == .taken)
+        let gate = ScriptedTransportCallGate()
+        let held = RecordingCmuxTransport.held(pane)
+        let taking = CmuxCommand.viewport(held, columns: 60, rows: 20, take: true)
+        let failure = refusal(.expired)
+        await link.script { command in
+            guard command == taking else { return }
+            await gate.waitUntilOpen()
+            throw failure
+        }
+        second.session.resize(cols: 60, rows: 20)
+        let taken = Task { await secondSize.take() }
+        await gate.waitForEntry()
+        first.session.resize(cols: 50, rows: 20)
+        try await Task.sleep(for: .milliseconds(400))
+        await gate.open()
+        #expect(await taken.value == .refused)
+        firstSize.viewerLeft()
+        try await waitsFor(.clearViewport(held), on: link)
+        await first.session.end()
+        await second.session.end()
+        try await first.run.value
+        try await second.run.value
     }
 }
