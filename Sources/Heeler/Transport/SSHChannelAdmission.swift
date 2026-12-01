@@ -85,9 +85,10 @@ actor SSHChannelAdmission {
     func withChannel<Value: Sendable>(
         _ channelClass: ChannelClass,
         priority: Priority = .normal,
+        waitsForSlot: Bool = true,
         operation: @escaping @Sendable () async throws -> Value
     ) async throws -> Value {
-        let lease = try await acquire(channelClass, priority: priority)
+        let lease = try await acquire(channelClass, priority: priority, waitsForSlot: waitsForSlot)
         do {
             let value = try await operation()
             await lease.release()
@@ -100,9 +101,17 @@ actor SSHChannelAdmission {
 
     func acquire(
         _ channelClass: ChannelClass,
-        priority: Priority = .normal
+        priority: Priority = .normal,
+        waitsForSlot: Bool = true
     ) async throws -> SSHChannelAdmissionLease {
         try Task.checkCancellation()
+        if !waitsForSlot {
+            guard canAcquire(channelClass) else {
+                throw TransportError.channelFailed(detail: String(localized: "The Host's SSH channels are busy."))
+            }
+            increment(channelClass)
+            return SSHChannelAdmissionLease(admission: self, channelClass: channelClass)
+        }
         nextRequestID &+= 1
         let requestID = nextRequestID
         pendingRequests.insert(requestID)
