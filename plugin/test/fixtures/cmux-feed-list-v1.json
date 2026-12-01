@@ -1,0 +1,79 @@
+{
+  "items": [
+    {
+      "cwd": "/tmp",
+      "source": "claude",
+      "request_id": "heeler-spike-feef81e3-p",
+      "tool_name": "Bash",
+      "updated_at": "2026-12-01T19:30:28Z",
+      "tool_input": "{\"command\":\"rm -rf build && make\",\"description\":\"Clean build\"}",
+      "created_at": "2026-12-01T19:30:28Z",
+      "kind": "permissionRequest",
+      "status": "pending",
+      "title": "Bash",
+      "workstream_id": "cmux-feed-v1:spike:heeler-spike-feef81e3",
+      "id": "81082801-FE1A-4E93-BFAA-FC16FB424315"
+    },
+    {
+      "id": "B690CA3B-3E9C-4D00-A01E-8BA0D572482A",
+      "questions": [
+        {
+          "options": [
+            {
+              "description": "the default",
+              "label": "Postgres",
+              "id": "opt0"
+            },
+            {
+              "label": "SQLite",
+              "id": "opt1",
+              "description": "small"
+            }
+          ],
+          "multi_select": false,
+          "prompt": "Which database?",
+          "id": "q0",
+          "header": "DB"
+        }
+      ],
+      "question_multi_select": false,
+      "kind": "question",
+      "question_options": [
+        {
+          "label": "Postgres",
+          "id": "opt0",
+          "description": "the default"
+        },
+        {
+          "id": "opt1",
+          "label": "SQLite",
+          "description": "small"
+        }
+      ],
+      "updated_at": "2026-12-01T19:30:29Z",
+      "title": "AskUserQuestion",
+      "status": "pending",
+      "workstream_id": "cmux-feed-v1:spike:heeler-spike-feef81e3",
+      "created_at": "2026-12-01T19:30:29Z",
+      "request_id": "heeler-spike-feef81e3-q",
+      "question_prompt": "Which database?",
+      "source": "claude",
+      "cwd": "/tmp"
+    },
+    {
+      "request_id": "heeler-spike-feef81e3-e",
+      "kind": "exitPlan",
+      "workstream_id": "cmux-feed-v1:spike:heeler-spike-feef81e3",
+      "updated_at": "2026-12-01T19:30:29Z",
+      "id": "E3EC10D2-263B-4B1D-8A8D-79C73DD5423B",
+      "title": "ExitPlanMode",
+      "plan_summary": "{\"plan\":\"# Plan\\n1. Do it\"}",
+      "default_mode": "manual",
+      "created_at": "2026-12-01T19:30:29Z",
+      "cwd": "/tmp",
+      "source": "claude",
+      "plan": "{\"plan\":\"# Plan\\n1. Do it\"}",
+      "status": "pending"
+    }
+  ]
+}

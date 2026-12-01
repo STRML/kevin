@@ -117,7 +117,8 @@ carries no subagent marker.
   text stays generic. Workspace titles are never sent, because cmux writes them
   from the conversation.
 - **Where a detail comes from.** A question, permission or plan comes from
-  cmux's pending feed requests (`feed.list`), else from the agent's
+  cmux's pending feed requests (`feed.list`; a plan arrives as the tool input's
+JSON text, and its `plan` is what is shown), else from the agent's
   transcript: an open question or plan, or the one open tool the notification
   names, never a `Task` or `Agent`. A finished turn or an error comes from the end of the
   transcript: Claude Code's `<config>/projects/*/<session>.jsonl` or Codex's

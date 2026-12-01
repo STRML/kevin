@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, suite, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -147,6 +147,55 @@ suite("a blocked pane's detail", () => {
     const plan = item("exitPlan", 30, { plan_summary: "## Move the **importer** to `Postgres`", plan: "x" });
     assert.deepEqual(await blocked([plan]), { k: "plan", text: "Move the importer to Postgres" });
   });
+
+  suite("from a feed list cmux 0.65.2 returned", () => {
+    const { items } = JSON.parse(readFileSync(new URL("./fixtures/cmux-feed-list-v1.json", import.meta.url), "utf8"));
+    const captured = (kind) => items.find((entry) => entry.kind === kind);
+    const fromCapture = (entry) =>
+      cmuxDetail({
+        status: "blocked",
+        pane: pane({ session: { id: "captured", workstream: entry.workstream_id, cwd: entry.cwd } }),
+        notice: { id: "n", class: "waiting", createdAt: Date.parse(entry.created_at), read: false, body: "NOTICE" },
+        // The capture holds all three at once, which a pane never does.
+        feed: async () => ({ items: [entry] }),
+        home,
+      });
+
+    test("reads a question with its header and options", async () => {
+      assert.deepEqual(await fromCapture(captured("question")), {
+        k: "question",
+        head: "DB",
+        text: "Which database?",
+        opts: ["Postgres", "SQLite"],
+      });
+    });
+
+    test("reads a permission's command and description", async () => {
+      assert.deepEqual(await fromCapture(captured("permissionRequest")), {
+        k: "permission",
+        head: "Bash",
+        text: "rm -rf build && make\nClean build",
+      });
+    });
+
+    test("reads a plan out of the tool input cmux wraps it in", async () => {
+      assert.deepEqual(await fromCapture(captured("exitPlan")), { k: "plan", text: "Plan\n1. Do it" });
+    });
+
+    test("takes a wrapped plan whose summary alone is wrapped", async () => {
+      const wrapped = { ...captured("exitPlan"), plan: "x", plan_summary: JSON.stringify({ plan: "Ship it" }) };
+      assert.deepEqual(await fromCapture(wrapped), { k: "plan", text: "Ship it" });
+    });
+  });
+
+  for (const [name, summary] of [
+    ["an object with no plan", '{"allowedPrompts":[]}'],
+    ["a plan that is not text", '{"plan":7}'],
+  ]) {
+    test(`shows ${name} as the summary's own text`, async () => {
+      assert.deepEqual(await blocked([item("exitPlan", 30, { plan_summary: summary })]), { k: "plan", text: summary });
+    });
+  }
 
   for (const [name, change] of [
     ["another session's", { workstream_id: workstream("other-session") }],
