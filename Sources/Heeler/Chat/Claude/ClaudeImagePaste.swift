@@ -95,3 +95,25 @@ enum ClaudeImagePaste {
         text.allSatisfy { $0.isWhitespace }
     }
 }
+
+/// The `[Image #N]` chips in Claude Code's input box, which is where a pasted
+/// image path ends up (2.1.333 on a 52-column pane, measured 2026-12-01:
+/// a path pasted alone becomes a chip within two seconds, appended to what
+/// the box held; a path inside words stays text, hard-wrapped mid-word).
+enum ClaudePasteChips {
+    /// How many chips the box shows; nil when the screen has no box. The
+    /// box wraps anywhere, so rows are joined with their spaces removed
+    /// and a chip split across rows still counts.
+    static func images(in screen: ANSIScreen) -> Int? {
+        guard let box = ClaudeInputBox.locate(in: screen) else { return nil }
+        let squeezed = box.inputRows
+            .map { screen.rows[$0].trimmedText.filter { !$0.isWhitespace } }
+            .joined()
+        return squeezed.matches(of: #/\[Image#\d+\]/#).count
+    }
+
+    /// The chips Claude makes of a paste of `text`.
+    static func imagesMade(by text: String) -> Int {
+        ClaudeImagePaste.parse(text)?.imagePaths.count ?? 0
+    }
+}

@@ -467,4 +467,131 @@ struct CmuxChatTypingTests {
         #expect(pane.writes == ["1"])
         pane.afterWrite = nil
     }
+
+    // MARK: Claude rewrites a pasted image path as a chip
+
+    private static let imagePath = "/Users/me/.heeler/staged/image.png"
+
+    /// Claude's box (52 columns, measured on 2.1.333 as `[Image #1]` within
+    /// two seconds of a paste of a path alone) around `typed`.
+    private static func claudeBox(_ typed: String...) -> String {
+        let rule = String(repeating: "─", count: 52)
+        let rows = typed.enumerated().map { $0.offset == 0 ? "❯ \($0.element)" : "  \($0.element)" }
+        return ([rule] + rows + [rule]).joined(separator: "\n") + "\n"
+    }
+
+    /// Shows `chipped` once `rereads` reads have followed the paste.
+    private static func rewrites(_ pane: Pane, into chipped: String, afterReads rereads: Int) {
+        var reads = 0
+        pane.readDelay = {
+            guard pane.writes.contains(where: { $0 != "enter" }) else { return }
+            reads += 1
+            if reads >= rereads { pane.paint = chipped }
+        }
+    }
+
+    @Test func anImagePathPastedAloneIsSubmittedOnlyOnceClaudeHasMadeItAChip() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        Self.rewrites(pane, into: Self.claudeBox("[Image #1]"), afterReads: 4)
+        pane.afterWrite = {
+            if pane.writes.last == "enter" { #expect(pane.paint == Self.claudeBox("[Image #1]")) }
+        }
+        #expect(await typing.send(Self.imagePath + " ", route: .chat, attach: nil) == .submitted)
+        #expect(pane.writes == [Self.imagePath + " ", "enter"])
+    }
+
+    @Test func aChipThatNeverComesLeavesTheDraftPastedWithNoEnter() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        guard case .refused(.notSubmitted) = await typing.send(Self.imagePath, route: .chat, attach: nil) else {
+            Issue.record("Enter went in without the chip")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath])
+    }
+
+    @Test func aChipThatWasThereBeforeThePasteIsNotTheChipForIt() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("[Image #1]")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        guard case .refused(.notSubmitted) = await typing.send(Self.imagePath, route: .chat, attach: nil) else {
+            Issue.record("Enter went in on the old chip")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath])
+    }
+
+    @Test func aSecondChipAppendedToAnOldOneIsTheChipForThePaste() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("[Image #1]")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        Self.rewrites(pane, into: Self.claudeBox("[Image #1] [Image #2]"), afterReads: 2)
+        #expect(await typing.send(Self.imagePath, route: .chat, attach: nil) == .submitted)
+        #expect(pane.writes == [Self.imagePath, "enter"])
+    }
+
+    @Test func eachImagePathOfAPasteNeedsItsOwnChip() async throws {
+        let two = Self.imagePath + " /Users/me/.heeler/staged/second.jpg"
+        for (chipped, submitted) in [("[Image #1]", false), ("[Image #1] [Image #2]", true)] {
+            let pane = Pane()
+            pane.paint = Self.claudeBox("")
+            let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+            _ = try await typing.readScreen()
+            Self.rewrites(pane, into: Self.claudeBox(chipped), afterReads: 2)
+            let outcome = await typing.send(two, route: .chat, attach: nil)
+            #expect((outcome == .submitted) == submitted, "\(chipped)")
+            #expect(pane.writes == (submitted ? [two, "enter"] : [two]), "\(chipped)")
+        }
+    }
+
+    @Test func aChipTheBoxWrapsAcrossRowsStillCounts() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        Self.rewrites(pane, into: Self.claudeBox("look at this [Image", "#1]"), afterReads: 2)
+        #expect(await typing.send(Self.imagePath, route: .chat, attach: nil) == .submitted)
+    }
+
+    @Test func aPathInsideWordsStaysTextSoNothingWaitsForAChip() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        let text = "look at \(Self.imagePath) please"
+        #expect(await typing.send(text, route: .chat, attach: nil) == .submitted)
+        #expect(pane.writes == [text, "enter"])
+        #expect(clock.sleeps.isEmpty)
+    }
+
+    @Test func aPastedTextChipIsNotWaitedFor() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        let long = String(repeating: "word ", count: 400)
+        Self.rewrites(pane, into: Self.claudeBox("[Pasted text #1 +1 lines]"), afterReads: 1)
+        #expect(await typing.send(long, route: .chat, attach: nil) == .submitted)
+        #expect(clock.sleeps.isEmpty)
+    }
+
+    @Test func otherProgramsKeepTheirPathsAsText() async throws {
+        let pane = Pane()
+        pane.program = .codex
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        #expect(await typing.send(Self.imagePath, route: .chat, attach: nil) == .submitted)
+        #expect(clock.sleeps.isEmpty)
+    }
 }

@@ -224,7 +224,9 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 // A session recheck rereads the evidence, so its age counts from there.
                 let evidenceStarted = verifying == nil ? pasteStarted : clock.now()
                 if let refusal = await verifying?.refusal(staged: text) { return .refused(refusal) }
-                guard let after = try? await lease.read(), after.holder == before.holder,
+                let chips = Self.chipsToMake(from: text, before: before)
+                guard let after = await readOnceChipped(lease, chips, since: evidenceStarted),
+                      after.holder == before.holder,
                       after.foreground == before.foreground, after.showsLiveRows, !after.blocked, after.bracketedPaste, !Task.isCancelled,
                       clock.now() - evidenceStarted < .seconds(2) else {
                     return .refused(.notSubmitted(Self.pastedOnly))
@@ -248,6 +250,33 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         } catch {
             return .failed(Self.disconnected)
         }
+    }
+
+    /// The chip count Claude's box shows once it has rewritten `text`, when
+    /// `text` holds image paths for it to rewrite. Chips that were there
+    /// before the paste are not the paste's.
+    private static func chipsToMake(from text: String, before: CmuxChatSnapshot) -> Int? {
+        guard before.holder.program == .claude else { return nil }
+        let made = ClaudePasteChips.imagesMade(by: text)
+        guard made > 0 else { return nil }
+        return (ClaudePasteChips.images(in: before.screen) ?? 0) + made
+    }
+
+    /// The pane as it reads once the box shows `chips` chips, when it will
+    /// within the two seconds the pasted draft may wait for Enter; else the
+    /// last read, which the caller refuses on.
+    private func readOnceChipped(
+        _ lease: CmuxChatAttach, _ chips: Int?, since started: ContinuousClock.Instant
+    ) async -> CmuxChatSnapshot? {
+        var read = try? await lease.read()
+        guard let chips else { return read }
+        while let current = read, ClaudePasteChips.images(in: current.screen) != chips,
+              clock.now() - started < .seconds(2) {
+            do { try await clock.sleep(.milliseconds(100)) } catch { return nil }
+            read = try? await lease.read()
+        }
+        guard let read, ClaudePasteChips.images(in: read.screen) == chips else { return nil }
+        return read
     }
 
     private static func unmoved(
