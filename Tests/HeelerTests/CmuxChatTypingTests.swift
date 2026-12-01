@@ -1043,4 +1043,25 @@ struct CmuxChatTypingTests {
         #expect(await typing.send("more", route: .terminal, attach: nil) == .submitted)
         #expect(pane.writes == ["more", "enter"])
     }
+
+    @Test func aDraftThatAppearsBetweenTheReadAndThePasteStopsAChatSendNotATerminalOne() async throws {
+        for route in [ComposerRoute.chat, .terminal] {
+            let pane = Pane()
+            pane.paint = Self.claudeBox("")
+            let typing = CmuxChatTyping(open: { try pane.open() })
+            _ = try await typing.readScreen()
+            pane.beforeCheckedWrite = { pane.paint = Self.claudeBox("typed on the Mac") }
+            let outcome = await typing.send("new", route: route, attach: nil)
+            if route == .chat {
+                guard case .refused(.inputNotReady) = outcome else {
+                    Issue.record("A Chat paste went on top of a draft that appeared after the read: \(outcome)")
+                    return
+                }
+                #expect(pane.writes.isEmpty)
+            } else {
+                #expect(outcome == .submitted)
+                #expect(pane.writes == ["new", "enter"])
+            }
+        }
+    }
 }
