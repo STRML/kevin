@@ -20,7 +20,7 @@ const TIMINGS = {
   retryCeilingMs: 60_000,
   refreshGapMs: 250,
 };
-const EVENT_CATEGORIES = ["agent", "sidebar", "notification", "surface"];
+const EVENT_CATEGORIES = ["agent", "sidebar", "notification", "surface", "terminal"];
 const NO_SERVER_CODES = new Set(["ENOENT", "ENOTDIR", "ECONNREFUSED", "ENOTSOCK"]);
 
 const coveredByTmux = (directory) => (verdict) =>
@@ -30,9 +30,12 @@ const coveredByTmux = (directory) => (verdict) =>
   );
 
 const wakesALook = (event, signal) =>
-  event.name?.startsWith("notification.") || event.name?.startsWith("surface.") || signal?.activity === "strong";
+  event.name?.startsWith("notification.") ||
+  event.name?.startsWith("surface.") ||
+  signal?.activity === "strong" ||
+  signal?.programState === "blocked";
 
-async function snapshot(requests, userActive, complain) {
+async function snapshot(requests, { userActive, complain, book }) {
   // Focus only holds a push back, so a cmux that will not say counts nothing as seen.
   const focusRead = (method) =>
     requests.request(method).catch((error) => {
@@ -52,9 +55,10 @@ async function snapshot(requests, userActive, complain) {
     .flatMap((workspace) => workspace.terminals ?? [])
     .filter((terminal) => typeof terminal.id === "string");
   const notices = noticesBySurface(list?.notifications);
-  // Presence only matters to a notice nobody has read.
+  // Presence only matters to a notice nobody has read, or an open dialog.
   const isInView = terminals.some((terminal) => terminal.id.toUpperCase() === focused);
-  const watched = isInView && notices.get(focused)?.read === false && (await userActive()) ? focused : null;
+  const isWaiting = notices.get(focused)?.read === false || book.paneFor(focused).programState === "blocked";
+  const watched = isInView && isWaiting && (await userActive()) ? focused : null;
   return { terminals, notices, watched };
 }
 
@@ -98,6 +102,7 @@ async function watch({ directory, connect, book, notifier, userActive, timings, 
   try {
     const ack = await stream.acknowledged;
     book.enter(ack.boot_id);
+    if (ack.resume?.gap === true) book.forgetProgramStates();
     say(`connected to cmux ${ack.boot_id}`);
     take = (event) => {
       if (event.boot_id !== ack.boot_id) return;
@@ -120,7 +125,7 @@ async function watch({ directory, connect, book, notifier, userActive, timings, 
     let isFirst = true;
     while (!signal.aborted && ended === null && wantsCmuxFollower(directory)) {
       await queue;
-      const state = await snapshot(requests, userActive, complain);
+      const state = await snapshot(requests, { userActive, complain, book });
       await queue;
       if (signal.aborted) break;
       book.keepOnly(new Set(state.terminals.map((terminal) => terminal.id.toUpperCase())));
@@ -181,7 +186,11 @@ export function start({
   };
   const book = new PaneBook({
     path: join(directory, "cmux", "panes.json"),
-    inspectProcess,
+    inspectProcess: async (pid) => {
+      const verdict = await inspectProcess(pid);
+      if (verdict?.unreadable) complain("cannot read a pane process's environment, so its pane is left to herdr-core");
+      return verdict;
+    },
     isCoveredElsewhere: coveredByTmux(directory),
   });
   const notifier = cmuxNotifier({ directory, log, retryTimers, sendAlert });

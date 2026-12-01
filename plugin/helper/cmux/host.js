@@ -98,7 +98,8 @@ const tmuxSocketIn = (value) => (value ? basename(value.split(",")[0]) : null);
 
 /**
  * `inspect(pid)` resolves to null for a process that is gone, otherwise
- * `{interactive, core, tmux}`. A failed read rejects, which judges nothing.
+ * `{interactive, core, unreadable, tmux}`. A failed `ps` rejects, which judges
+ * nothing. A process whose environment cannot be read may be herdr-core's.
  */
 export function processInspector({ ps = runPs, readEnvironment = readProcessEnvironment } = {}) {
   return async (pid) => {
@@ -106,14 +107,16 @@ export function processInspector({ ps = runPs, readEnvironment = readProcessEnvi
     const started = table.get(pid);
     if (started === undefined) return null;
     const row = agentBehind(table, started);
-    const environment = (await readEnvironment(pid, ENVIRONMENT, Date.now() + TIMEOUT_MS)) ?? {};
+    const read = await readEnvironment(pid, ENVIRONMENT, Date.now() + TIMEOUT_MS);
+    const environment = read ?? {};
     return {
       interactive:
         !row.tty.startsWith("?") &&
         !runsOneShot(row.command) &&
         !runsUnderAnAgent(table, row) &&
         environment.CMUX_AGENT_MANAGED_SUBAGENT !== "1",
-      core: Boolean(environment.HC_TERMINAL_ID || environment.HC_SCOPE),
+      core: read === null || Boolean(environment.HC_TERMINAL_ID || environment.HC_SCOPE),
+      unreadable: read === null,
       tmux: tmuxSocketIn(environment.TMUX),
     };
   };

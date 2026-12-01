@@ -21,7 +21,7 @@ export class FakeCmux {
   refusal = null;
   failing = new Set();
   #sockets = new Set();
-  #streams = new Set();
+  #streams = new Map();
   #server = null;
   #clock = Date.now();
   port = null;
@@ -95,6 +95,22 @@ export class FakeCmux {
     });
   }
 
+  program(pane, state, id = "") {
+    const record = state === "clear" ? null : { id, kind: "none", progress: null, state, updated_seq: this.seq };
+    const root = { id: "", kind: "none", progress: null, state: "working", updated_seq: this.seq };
+    // A child is listed first, so only its missing id can pick out the root.
+    const records = [...(record === null ? [] : [record]), ...(id === "" ? [] : [root])];
+    this.event("program_status.changed", "terminal", surfaceId(pane), {
+      event: state === "clear" ? "clear" : "report",
+      id,
+      record,
+      records,
+      records_total: records.length,
+      snapshot_count: 1,
+      snapshot_index: 0,
+    });
+  }
+
   event(name, category, surface, payload) {
     this.seq += 1;
     const frame = {
@@ -114,7 +130,9 @@ export class FakeCmux {
       window_id: null,
       payload,
     };
-    for (const stream of this.#streams) stream.write(`${JSON.stringify(frame)}\n`);
+    for (const [stream, categories] of this.#streams) {
+      if (categories.includes(category)) stream.write(`${JSON.stringify(frame)}\n`);
+    }
   }
 
   async restart() {
@@ -126,12 +144,12 @@ export class FakeCmux {
 
   dropStreams() {
     this.gapNext = true;
-    for (const stream of this.#streams) stream.destroy();
+    for (const stream of this.#streams.keys()) stream.destroy();
     this.#streams.clear();
   }
 
   sendRaw(line) {
-    for (const stream of this.#streams) stream.write(line);
+    for (const stream of this.#streams.keys()) stream.write(line);
   }
 
   get streaming() {
@@ -180,7 +198,7 @@ export class FakeCmux {
           resume: { after_seq: params.after_seq ?? null, gap, latest_seq: this.seq, oldest_seq: 1, next_seq: this.seq + 1 },
         })}\n`,
       );
-      this.#streams.add(socket);
+      this.#streams.set(socket, params.categories ?? []);
       return;
     }
     const results = {

@@ -2,6 +2,8 @@
 // cmux notification and its latest signs of work. A Blocked or Error episode
 // lasts until the Agent is seen to move on, however often cmux notifies in it.
 
+import { holdsDialog } from "./signals.js";
+
 const ATTENTION = new Set(["blocked", "error"]);
 const PHASES = new Set(["working", "blocked", "error", "done"]);
 const WHOLE_SECOND_SLACK_MS = 999;
@@ -37,30 +39,51 @@ export class CmuxTurnState {
   passedOver = 0;
   /** The latest question the episode accounts for. */
   asked = 0;
+  /** The episode a dialog the Agent reported belongs to. */
+  dialog = 0;
 
   noteSample(sample) {
     const { notice = null, strongAt = 0, weakAt = 0, requestAt = 0 } = sample;
     const { watched = false, excluded = false, since = 0 } = sample;
+    const held = holdsDialog(sample);
     if (excluded) {
       this.phase = null;
-      this.noticeId = notice?.id ?? null;
+      // A pane still to be judged keeps its notice for when it can be.
+      if (!sample.unsure) this.noticeId = notice?.id ?? null;
       return;
     }
     const isNew = notice !== null && notice.id !== this.noticeId;
     const noticeFirst = isNew && precedes(notice.createdAt, Math.max(strongAt, weakAt));
     if (noticeFirst) this.#take(notice, since, requestAt);
-    this.#noteWork(strongAt, weakAt, notice);
+    this.#noteWork(strongAt, weakAt, held || (notice !== null && !notice.read));
     if (isNew && !noticeFirst) this.#take(notice, since, requestAt);
-    if (notice === null) this.#noteCleared();
+    if (sample.kind === "omp") this.#noteProgram(sample.programState, sample.programAt ?? 0, since);
+    if (notice === null && !held) this.#noteCleared();
     if (this.phase === "done" && (watched || notice?.read)) this.seen = this.turn;
   }
 
-  #noteWork(strongAt, weakAt, notice) {
+  #noteWork(strongAt, weakAt, isWaiting) {
     if (strongAt > this.since) this.#move("working", strongAt);
     if (weakAt <= Math.max(this.since, this.passedOver)) return;
-    // A tool can run beside a prompt nobody has read yet.
-    if (ATTENTION.has(this.phase) && notice !== null && !notice.read) this.passedOver = weakAt;
+    // A tool can run beside a prompt nobody has read yet, or an open dialog.
+    if (ATTENTION.has(this.phase) && isWaiting) this.passedOver = weakAt;
     else this.#move("working", weakAt);
+  }
+
+  #noteProgram(state, at, since) {
+    if (at <= this.since) return;
+    if (state === "blocked") {
+      // A report comes only on a change, so a later one is another dialog.
+      if (this.phase === "blocked" && this.dialog === this.episode) this.episode += 1;
+      else this.enterAttention("blocked");
+      this.dialog = this.episode;
+      if (at <= since) this.predating = this.#attentionKey;
+    } else if (this.phase === "blocked") {
+      this.phase = state === "working" ? "working" : null;
+    } else {
+      return;
+    }
+    this.since = at;
   }
 
   #take(notice, since, requestAt) {
@@ -151,14 +174,14 @@ export class CmuxTurnState {
   }
 
   toJSON() {
-    const { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver, asked } = this;
-    return { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver, asked };
+    const { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver, asked, dialog } = this;
+    return { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver, asked, dialog };
   }
 
   static restore(value) {
     const state = new CmuxTurnState();
     state.phase = PHASES.has(value?.phase) ? value.phase : null;
-    for (const field of ["since", "turn", "seen", "episode", "passedOver", "asked"]) {
+    for (const field of ["since", "turn", "seen", "episode", "passedOver", "asked", "dialog"]) {
       state[field] = wholeNumber(value?.[field]);
     }
     for (const field of ["announced", "predating", "noticeId"]) state[field] = textOrNull(value?.[field]);
@@ -172,6 +195,8 @@ export function cmuxDecisionSignature(pane, turns) {
     pane.excluded,
     pane.watched,
     pane.notice?.read ?? null,
+    pane.programState,
+    pane.programAt,
     turns.noticeId,
     turns.phase,
     turns.episode,

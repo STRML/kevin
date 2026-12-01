@@ -106,8 +106,11 @@ const STEPS = {
   },
   startHelper: () => startHelper(),
   list: (step) => cmux.addPane(step.list),
+  program: (step, pane) => {
+    for (const state of [step.program].flat()) cmux.program(pane, state, step.record);
+  },
 };
-const ORDER = ["gap", "prompt", "hook", "running", "notify", "remove", "watch", "frontmost", "present", "restartCmux", "stopHelper", "startHelper", "list"];
+const ORDER = ["gap", "prompt", "hook", "running", "notify", "remove", "watch", "frontmost", "present", "restartCmux", "stopHelper", "startHelper", "list", "program"];
 
 async function apply(step) {
   const kind = ORDER.find((name) => name in step);
@@ -142,7 +145,7 @@ suite("cmux notification vectors", () => {
   for (const scenario of vectors.scenarios) {
     test(scenario.name, async () => {
       processes = scenario.processes ?? {};
-      if (scenario.agent === null) cmux.addPane("a", { source: null });
+      if ("agent" in scenario) cmux.addPane("a", { source: scenario.agent });
       for (const step of scenario.before ?? []) STEPS.notify(step, step.pane ?? "a");
       // "Before" means an earlier millisecond than the watcher's first look.
       await sleep(5);
@@ -412,6 +415,21 @@ suite("cmux connection", () => {
     assert.equal(cmux.snapshots, 1);
     cmux.notify("a", "Completed");
     await waitFor(() => cmux.snapshots === 2, "a snapshot for the notification");
+  });
+
+  test("says once that an unreadable process is left to herdr-core", async () => {
+    helper = start({
+      directory,
+      log: (line) => logs.push(line),
+      connect: cmux.connect,
+      inspectProcess: async () => ({ interactive: true, core: true, unreadable: true, tmux: null }),
+      timings: TIMINGS,
+    });
+    await settle();
+    cmux.hook("a", "UserPromptSubmit", 100);
+    cmux.hook("b", "UserPromptSubmit", 101);
+    await settle();
+    assert.equal(logs.filter((line) => line.includes("environment")).length, 1);
   });
 
   test("asks cmux for nothing but reads", async () => {
