@@ -31,6 +31,22 @@ struct CmuxPaneAttachTests {
         #expect(releases == 1)
     }
 
+    @Test func anotherViewerCanKeepTheSizeUntilTheUserTakesItBack() async throws {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: pane, write: { writes.append($0) }, release: {})
+        let session = attach.open(columns: 40, rows: 20)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        attach.lostSize()
+        session.resize(cols: 42, rows: 21)
+        try await session.sendAcknowledged(Data("a".utf8))
+        #expect(writes == [.viewport(40, 20), .text("a")])
+        #expect(await ownership.take() == .taken)
+        await session.end()
+        #expect(writes.suffix(2) == [.viewport(42, 21), .clearViewport])
+    }
+
     @Test func viewportsAndInputStayWithTheirOwnAttach() async throws {
         let pane = UUID().uuidString
         var first: [CmuxPaneAttach.Input] = []

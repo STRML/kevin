@@ -169,7 +169,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         case .detached(let gen, let id, _) where gen == generation:
             drop(id, reason: TerminalProgramEnd.finished)
         case .viewportLost(let gen, let id, _) where gen == generation:
-            surfaces[id]?.sizeOwner = nil
+            if let surface = surfaces[id], let owner = surface.sizeOwner {
+                surface.viewers[owner]?.lostSize()
+                surface.sizeOwner = nil
+            }
             return
         default: return
         }
@@ -281,6 +284,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             try self.require(surface, user: user)
             switch input {
             case .viewport:
+                if let previous = surface.sizeOwner, previous != user {
+                    surface.viewers[previous]?.lostSize()
+                }
                 surface.sizeOwner = user
             case .clearViewport:
                 guard surface.sizeOwner == user else { return }

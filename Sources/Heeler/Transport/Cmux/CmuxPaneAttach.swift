@@ -17,6 +17,10 @@ final class CmuxPaneAttach {
     private var encoder = CmuxGridEncoder()
     private var pendingGrid: CmuxGrid?
     private var reader: CheckedContinuation<Data?, any Error>?
+    private var readID: UUID?
+    private let reports = AsyncStream<TerminalSizeReport>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    private var report = TerminalSizeReport(client: "local")
+    private var lostSizeOwnership = false
     private var inputTask: Task<Void, Never>?
     private var closed = false
     private var failure: (any Error)?
@@ -34,6 +38,7 @@ final class CmuxPaneAttach {
 
     func open(columns: Int? = nil, rows: Int? = nil, visible: Bool = true) -> TerminalAttachSession {
         self.visible = visible
+        let takesOpeningSize = visible && columns != nil && rows != nil
         if let columns, let rows {
             size = (columns, rows)
             if visible { input.resize(cols: columns, rows: rows) }
@@ -53,8 +58,10 @@ final class CmuxPaneAttach {
             paster: TerminalAttachPaster(refusal: { _ in nil }, paste: { [input] text in
                 input.perform { try await self.sendPaste(text) }
             }),
+            sizeReports: reports.stream,
             sizeOwnership: TerminalSizeOwnership(
-                take: { await self.takeSize() }, fit: { await self.takeSize() }, opened: { nil },
+                take: { await self.takeSize() }, fit: { await self.takeSize() },
+                opened: { takesOpeningSize ? await self.openingSize() : nil },
                 viewerLeft: { [input] in input.perform { try await self.leaveView() } }),
             ender: { await self.end() })
     }
@@ -96,32 +103,64 @@ final class CmuxPaneAttach {
     private func resize(_ columns: Int, _ rows: Int) async throws {
         guard columns > 0, rows > 0 else { return }
         size = (columns, rows)
-        guard visible else { return }
+        report.local = .init(columns: columns, rows: rows)
+        reports.continuation.yield(report)
+        guard visible, !lostSizeOwnership else { return }
         claimedSize = true
+        report.owner = report.client
+        reports.continuation.yield(report)
         try await send(.viewport(columns, rows))
     }
 
     private func takeSize() async -> TerminalSizeTake {
         guard !closed, let size else { return .notSent }
-        visible = true
         do {
-            try await resize(size.0, size.1)
+            try await input.performAcknowledged { try await self.claim(size) }
             return .taken
         } catch { return .unknown }
+    }
+
+    private func claim(_ size: (Int, Int)) async throws {
+        visible = true
+        lostSizeOwnership = false
+        try await resize(size.0, size.1)
+    }
+
+    private func openingSize() async -> TerminalSizeTake {
+        do {
+            try await input.performAcknowledged {}
+            return claimedSize ? .taken : .refused
+        } catch { return .unknown }
+    }
+
+    func lostSize() {
+        lostSizeOwnership = true
+        claimedSize = false
+        report.owner = "other"
+        report.takenAway += 1
+        reports.continuation.yield(report)
     }
 
     private func leaveView() async throws {
         visible = false
         guard claimedSize else { return }
         claimedSize = false
+        report.owner = nil
+        reports.continuation.yield(report)
         try await write(.clearViewport)
     }
 
     func receive(_ grid: CmuxGrid?) {
         guard !closed, let grid, grid.surfaceID.caseInsensitiveCompare(surfaceID) == .orderedSame else { return }
+        let dimensions = TerminalSizeReport.Grid(columns: grid.columns, rows: grid.rows)
+        if dimensions != report.server {
+            report.server = dimensions
+            reports.continuation.yield(report)
+        }
         pendingGrid = grid
         guard let reader, let paint = paint() else { return }
         self.reader = nil
+        readID = nil
         reader.resume(returning: paint)
     }
 
@@ -140,10 +179,14 @@ final class CmuxPaneAttach {
         if closed { return nil }
         if let bytes = paint() { return bytes }
         guard reader == nil else { throw CancellationError() }
+        let id = UUID()
+        readID = id
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { reader = $0 }
         } onCancel: {
             Task { @MainActor in
+                guard self.readID == id else { return }
+                self.readID = nil
                 self.reader?.resume(throwing: CancellationError())
                 self.reader = nil
             }
@@ -154,6 +197,8 @@ final class CmuxPaneAttach {
         guard !closed else { return }
         closed = true
         failure = error
+        readID = nil
+        reports.continuation.finish()
         input.abandon()
         inputTask?.cancel()
         inputTask = nil
