@@ -495,6 +495,11 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         if request.userAskedAgain { reattaches[request.target.identifier] = nil }
         let surface = try await openSurface(request.target.identifier, user: user,
                                             reopen: request.userAskedAgain)
+        // The Host may have listed another agent while the attach was out.
+        guard handler.admitsAgent(agentsByPane[pane]?.agent.kind, at: pane, askedAgain: false) else {
+            await release(surface, user: user)
+            throw TerminalProgramEnd.finished
+        }
         handler.transportDidBecomeReady(transportGeneration)
         let viewer = CmuxPaneAttach(surfaceID: surface.id, tally: surface.input.tally, write: { [weak self] input in
             guard let self else { throw CmuxFailure.notConnected }

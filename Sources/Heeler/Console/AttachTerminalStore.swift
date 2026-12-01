@@ -52,8 +52,16 @@ final class TerminalCorePin {
         return held == kind
     }
 
+    /// Whether `kind` is still what this detail found at `pane`, with no look taken.
+    func keepsToAgent(_ kind: String?, at pane: String) -> Bool {
+        guard let held = agents[pane] else { return true }
+        return held == kind
+    }
+
+    /// The same core, and no pane where the two found different agents.
     func keepsToSameCore(as other: TerminalCorePin) -> Bool {
         joined == other.joined
+            && agents.allSatisfy { other.agents[$0.key] == nil || other.agents[$0.key] == $0.value }
     }
 }
 

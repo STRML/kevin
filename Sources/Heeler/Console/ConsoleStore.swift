@@ -838,6 +838,16 @@ final class ConsoleStore {
         return !pin.admits(core)
     }
 
+    /// Whether another agent holds the pane `pin` opened on, which only a Host whose
+    /// panes change hands under one core answers. The detail is then left behind
+    /// as it is when the core goes.
+    func hasLeftAgent(_ pin: TerminalCorePin?, of id: ConsoleAgent.ID) -> Bool {
+        guard let pin, let cmux = projections[id.hostID] as? CmuxConsoleProjection, cmux.inventoryCore != nil else {
+            return false
+        }
+        return !pin.keepsToAgent(cmux.agentsByPane[id.paneID]?.agent.kind, at: id.paneID)
+    }
+
     /// What an ended terminal says in a detail that keeps to `corePin`, or nil for
     /// its own words.
     func terminalEndedMessage(keepingTo corePin: TerminalCorePin?, on hostID: Host.ID) -> String? {
@@ -1244,7 +1254,7 @@ final class ConsoleStore {
         _ keys: [String], to paneID: String, on hostID: Host.ID, keepingTo corePin: TerminalCorePin? = nil
     ) async throws {
         try requireNoTitleRename(.init(hostID: hostID, paneID: paneID))
-        guard !hasLeftCore(corePin, on: hostID) else {
+        guard !hasLeftCore(corePin, on: hostID), !hasLeftAgent(corePin, of: .init(hostID: hostID, paneID: paneID)) else {
             throw HerdrCoreChatTyping.Refusal(message: leftCoreError(on: hostID).presentation.message)
         }
         try requireReadyForInput(hostID)
@@ -1288,7 +1298,7 @@ final class ConsoleStore {
         // Another core's Agent is another Agent. A detail still open on the old
         // one keeps its own session, which keeps to the old core (`ConsoleDetailCores`).
         if let existing = composerSessions[agent.id] {
-            if !hasLeftCore(existing.corePin, on: hostID) { return existing }
+            if !hasLeftCore(existing.corePin, on: hostID), !hasLeftAgent(existing.corePin, of: agent.id) { return existing }
             existing.end()
         }
         let corePin = self.corePin(on: hostID)

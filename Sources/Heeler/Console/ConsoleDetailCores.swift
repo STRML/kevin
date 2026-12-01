@@ -60,7 +60,8 @@ final class ConsoleDetailCores {
 
     private func hasLeftCore(_ selection: ConsoleSelection, console: ConsoleStore) -> Bool {
         switch selection {
-        case .agent(let id): console.hasLeftCore(sessions[id]?.corePin, on: id.hostID)
+        case .agent(let id):
+            console.hasLeftCore(sessions[id]?.corePin, on: id.hostID) || console.hasLeftAgent(sessions[id]?.corePin, of: id)
         case .terminal(let id): console.hasLeftCore(pins[id], on: id.hostID)
         case .leftBehind: false
         }
