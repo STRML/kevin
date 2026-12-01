@@ -15,12 +15,18 @@ struct CmuxChatSnapshot: Sendable {
     let blocked: Bool
 }
 
+enum CmuxChatDelivery: Equatable, Sendable {
+    case sent
+    /// cmux holds the input until the terminal can take it.
+    case queued
+}
+
 /// A size-less lease on one surface and connection. Only a write known never to
-/// have left may throw TerminalAttachInputError. Settle awaits a host-loop FIFO
+/// have left may throw TerminalAttachInputError or a Refusal. Settle awaits a host-loop FIFO
 /// acknowledgement behind previous writes, even when another viewer kept the attach open.
 struct CmuxChatAttach: Sendable {
     let read: @MainActor @Sendable () async throws -> CmuxChatSnapshot
-    let write: @MainActor @Sendable (BlockedScreenIO.Typing) async throws -> Void
+    let write: @MainActor @Sendable (BlockedScreenIO.Typing) async throws -> CmuxChatDelivery
     let settle: @MainActor @Sendable () async throws -> Void
     let close: @MainActor @Sendable () async -> Void
 }
@@ -85,11 +91,12 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         }
     }
 
-    private func write(_ input: BlockedScreenIO.Typing, on lease: CmuxChatAttach) async throws {
+    @discardableResult
+    private func write(_ input: BlockedScreenIO.Typing, on lease: CmuxChatAttach) async throws -> CmuxChatDelivery {
         do {
-            try await lease.write(input)
+            return try await lease.write(input)
         } catch {
-            if !(error is TerminalAttachInputError) { state.needsSettlement = true }
+            if !(error is TerminalAttachInputError || error is Refusal) { state.needsSettlement = true }
             throw error
         }
     }
@@ -139,23 +146,29 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 guard before.bracketedPaste else { return .refused(.programNotAcceptingPaste) }
                 try Task.checkCancellation()
                 let pasteStarted = clock.now()
+                let pasted: CmuxChatDelivery
                 do {
-                    try await write(.paste(text), on: lease)
+                    pasted = try await write(.paste(text), on: lease)
                 } catch is TerminalAttachInputError {
                     return .failed(Self.disconnected)
+                } catch let refusal as Refusal {
+                    return .refused(.inputNotReady(refusal.message))
                 } catch {
                     return .outcomeUnknown
                 }
+                guard pasted == .sent else { return .refused(.notSubmitted(Self.queuedPaste)) }
+                // A session recheck rereads the evidence, so its age counts from there.
+                let evidenceStarted = verifying == nil ? pasteStarted : clock.now()
                 if let refusal = await verifying?.refusal(staged: text) { return .refused(refusal) }
                 guard let after = try? await lease.read(), after.holder == before.holder,
                       !after.blocked, after.bracketedPaste, !Task.isCancelled,
-                      clock.now() - pasteStarted < .seconds(2) else {
+                      clock.now() - evidenceStarted < .seconds(2) else {
                     return .refused(.notSubmitted(Self.pastedOnly))
                 }
                 do {
                     try await write(.keys(["enter"]), on: lease)
                     return .submitted
-                } catch is TerminalAttachInputError {
+                } catch let error where error is TerminalAttachInputError || error is Refusal {
                     return .refused(.notSubmitted(Self.pastedOnly))
                 } catch {
                     return .outcomeUnknown
@@ -172,5 +185,6 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     private static let busy = String(localized: "Another input is still being sent to this terminal.")
     private static let agentChanged = String(localized: "The foreground Agent changed. Reopen Chat before sending.")
     private static let disconnected = String(localized: "The cmux terminal is unavailable. Check the connection and try again.")
+    private static let queuedPaste = String(localized: "cmux queued the draft. Check the terminal before pressing Enter.")
     private static let pastedOnly = String(localized: "The draft was pasted. Check the terminal before pressing Enter.")
 }
