@@ -1,0 +1,519 @@
+// Direct APNs delivery (ADR 0069), against a fake HTTP/2 APNs on loopback.
+
+import { afterEach, beforeEach, suite, test } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { decryptActivityEnvelope } from "../src/activity-envelope.js";
+import { createApnsSender } from "../src/delivery/apns.js";
+import { APNS_ORIGINS, readApnsConfig } from "../src/delivery/apns-config.js";
+import { KEY_ID, TEAM_ID, TOPIC, providerClaims, startFakeApns, writeApnsConfig } from "./support/fake-apns.js";
+
+const KEY = Buffer.from(Array.from({ length: 32 }, (_, i) => i));
+const TOKEN = "a1".repeat(32);
+const OTHER = "b2".repeat(32);
+const DEVICE = { token: TOKEN, env: "sandbox", key: KEY };
+const OTHER_DEVICE = { token: OTHER, env: "sandbox", key: KEY };
+const MINUTE = 60_000;
+
+let directory;
+let fake;
+let logs;
+let senders;
+
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "apns-"));
+  logs = [];
+  senders = [];
+  writeFileSync(join(directory, "notify.json"), JSON.stringify({ retry_delay_ms: 1 }));
+});
+
+afterEach(async () => {
+  for (const sender of senders) sender.close();
+  await fake?.close();
+  fake = undefined;
+  rmSync(directory, { recursive: true, force: true });
+});
+
+function sender(options = {}) {
+  const made = createApnsSender({ directory, log: (line) => logs.push(line), ...options });
+  senders.push(made);
+  return made;
+}
+
+function clock(start = 1_800_000_000_000) {
+  const time = { now: start };
+  time.read = () => time.now;
+  return time;
+}
+
+async function configured(respond, options) {
+  fake = await startFakeApns(respond);
+  const key = writeApnsConfig(directory, fake);
+  return { key, apns: sender(options) };
+}
+
+const answering = (status, reason, headers) => () => ({ status, body: reason ? { reason } : undefined, headers });
+const failsWith = (code) => (error) => error.name === "ApnsError" && error.code === code;
+
+suite("apns.json", () => {
+  test("absent: sends nothing, says so once, and never reaches a relay", async () => {
+    fake = await startFakeApns();
+    writeFileSync(join(directory, "notify.json"), JSON.stringify({ relay_url: fake.origins.sandbox }));
+    const apns = sender();
+
+    assert.equal(apns.ready(), false);
+    assert.equal(apns.ready(), false);
+    await assert.rejects(apns.sendAlert(DEVICE, "ENVELOPE", "COLLAPSE"), failsWith("unconfigured"));
+
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /no apns\.json/);
+    assert.equal(fake.requests.length, 0);
+  });
+
+  for (const [name, options] of [
+    ["a group-readable apns.json", { mode: 0o640 }],
+    ["a world-readable apns.json", { mode: 0o604 }],
+    ["a group-readable key file", { keyMode: 0o640 }],
+    ["a world-readable key file", { keyMode: 0o644 }],
+  ]) {
+    test(`${name} is refused`, async () => {
+      fake = await startFakeApns();
+      writeApnsConfig(directory, fake, options);
+      const apns = sender();
+
+      await assert.rejects(apns.sendAlert(DEVICE, "ENVELOPE", "COLLAPSE"), failsWith("unconfigured"));
+
+      assert.match(logs.join("\n"), /chmod 600/);
+      assert.equal(fake.requests.length, 0);
+    });
+  }
+
+  test("a repaired file is picked up without a restart", async () => {
+    fake = await startFakeApns();
+    const { configPath } = writeApnsConfig(directory, fake, { mode: 0o644 });
+    const apns = sender();
+    assert.equal(apns.ready(), false);
+
+    chmodSync(configPath, 0o600);
+
+    assert.equal(await apns.sendAlert(DEVICE, "ENVELOPE", "COLLAPSE"), "ok");
+  });
+
+  for (const field of ["key_path", "key_id", "team_id", "topic"]) {
+    test(`without ${field} it is refused`, () => {
+      writeApnsConfig(directory, undefined, { fields: { [field]: "" } });
+      assert.match(readApnsConfig(directory).problem, new RegExp(field));
+    });
+  }
+
+  test("a key that is no P-256 private key is refused", () => {
+    const { keyPath } = writeApnsConfig(directory, undefined);
+    writeFileSync(keyPath, "not a key");
+    assert.match(readApnsConfig(directory).problem, /P-256/);
+  });
+
+  test("a key path may be relative to the folder of apns.json", () => {
+    writeApnsConfig(directory, undefined, { fields: { key_path: "AuthKey_TEST.p8" } });
+    assert.equal(readApnsConfig(directory).problem, undefined);
+  });
+
+  test("goes to Apple when no origin is named", () => {
+    writeApnsConfig(directory, undefined);
+    assert.deepEqual(readApnsConfig(directory).config.origins, APNS_ORIGINS);
+    assert.deepEqual(APNS_ORIGINS, {
+      production: "https://api.push.apple.com",
+      sandbox: "https://api.sandbox.push.apple.com",
+    });
+  });
+
+  for (const origin of ["https://heeler-apns.bybee.dev", "http://10.0.0.5:80", "https://api.push.apple.com.evil.test"]) {
+    test(`an origin off this machine is refused: ${origin}`, () => {
+      writeApnsConfig(directory, undefined, { fields: { origins: { production: origin, sandbox: origin } } });
+      assert.match(readApnsConfig(directory).problem, /origins/);
+    });
+  }
+});
+
+suite("an alert", () => {
+  test("goes to the token's environment with the alert headers and body", async () => {
+    const { key, apns } = await configured(undefined, { now: clock().read });
+
+    assert.equal(await apns.sendAlert(DEVICE, "ENVELOPE", "COLLAPSE"), "ok");
+    assert.equal(await apns.sendAlert({ ...OTHER_DEVICE, env: "production" }, "ENVELOPE", "COLLAPSE"), "ok");
+
+    const [sandbox, production] = fake.requests;
+    assert.deepEqual([sandbox.env, production.env], ["sandbox", "production"]);
+    assert.equal(sandbox.path, `/3/device/${TOKEN}`);
+    assert.equal(sandbox.headers[":method"], "POST");
+    assert.equal(sandbox.headers["apns-topic"], TOPIC);
+    assert.equal(sandbox.headers["apns-push-type"], "alert");
+    assert.equal(sandbox.headers["apns-priority"], "10");
+    assert.equal(sandbox.headers["apns-collapse-id"], "COLLAPSE");
+    assert.deepEqual(sandbox.payload, {
+      aps: { alert: { title: "Kevin", body: "Agent update" }, sound: "default", "mutable-content": 1 },
+      envelope: "ENVELOPE",
+    });
+    const claims = providerClaims(sandbox, key.publicKey);
+    assert.deepEqual(
+      { alg: claims.alg, kid: claims.kid, iss: claims.iss, iat: claims.iat },
+      { alg: "ES256", kid: KEY_ID, iss: TEAM_ID, iat: 1_800_000_000 },
+    );
+  });
+
+  test("reuses one connection", async () => {
+    const { apns } = await configured();
+    await apns.sendAlert(DEVICE, "ENVELOPE", "COLLAPSE");
+    await apns.sendAlert(OTHER_DEVICE, "ENVELOPE", "COLLAPSE");
+    assert.equal(fake.sessionCount(), 1);
+  });
+
+  test("a token that is not hex is never put in a request", async () => {
+    const { apns } = await configured();
+    await assert.rejects(apns.sendAlert({ ...DEVICE, token: "../3/device/x" }, "E", "C"), failsWith("bad_token"));
+    assert.equal(fake.requests.length, 0);
+  });
+
+  test("a payload over APNs's 4096 bytes is not sent", async () => {
+    const { apns } = await configured();
+    await assert.rejects(apns.sendAlert(DEVICE, "E".repeat(4096), "C"), failsWith("too_large"));
+    assert.equal(fake.requests.length, 0);
+  });
+});
+
+suite("the provider token", () => {
+  test("is reused for 50 minutes and signed again after", async () => {
+    const time = clock();
+    const { key, apns } = await configured(undefined, { now: time.read });
+    const jwtOf = (index) => providerClaims(fake.requests[index], key.publicKey).jwt;
+
+    await apns.sendAlert(DEVICE, "E", "C");
+    time.now += 49 * MINUTE;
+    await apns.sendAlert(OTHER_DEVICE, "E", "C");
+    time.now += 2 * MINUTE;
+    await apns.sendAlert(DEVICE, "E", "C");
+
+    assert.equal(jwtOf(1), jwtOf(0));
+    assert.notEqual(jwtOf(2), jwtOf(0));
+  });
+
+  test("a replaced key signs again at once", async () => {
+    const { apns } = await configured();
+    await apns.sendAlert(DEVICE, "E", "C");
+
+    const replaced = writeApnsConfig(directory, fake);
+    await apns.sendAlert(DEVICE, "E", "C");
+
+    assert.ok(providerClaims(fake.requests[1], replaced.publicKey));
+  });
+
+  test("an expired one older than 20 minutes is signed again, once", async () => {
+    const time = clock();
+    let expired = false;
+    const { key, apns } = await configured(
+      () => (expired ? ((expired = false), { status: 403, body: { reason: "ExpiredProviderToken" } }) : { status: 200 }),
+      { now: time.read },
+    );
+    await apns.sendAlert(DEVICE, "E", "C");
+    time.now += 30 * MINUTE;
+    expired = true;
+
+    assert.equal(await apns.sendAlert(DEVICE, "E", "C"), "ok");
+
+    const [first, refused, resent] = fake.requests.map((request) => providerClaims(request, key.publicKey).jwt);
+    assert.equal(refused, first);
+    assert.notEqual(resent, first);
+  });
+
+  test("an expired one younger than 20 minutes is not signed again", async () => {
+    const { apns } = await configured(answering(403, "ExpiredProviderToken"));
+    await assert.rejects(apns.sendAlert(DEVICE, "E", "C"), failsWith("rejected"));
+    assert.equal(fake.requests.length, 1);
+  });
+});
+
+// Failure matrix row 13: APNs rejects a token; drop the registration; never retry in a storm.
+suite("a token APNs rejects", () => {
+  for (const [status, reason] of [
+    [410, "Unregistered"],
+    [410, "ExpiredToken"],
+    [400, "BadDeviceToken"],
+  ]) {
+    test(`${status} ${reason} reads as pruned after one request`, async () => {
+      const { apns } = await configured(answering(status, reason));
+      assert.equal(await apns.sendAlert(DEVICE, "E", "C"), "pruned");
+      assert.equal(fake.requests.length, 1);
+    });
+  }
+
+  test("sends already waiting for that token make no request of their own", async () => {
+    const { apns } = await configured(answering(410, "Unregistered"));
+
+    const outcomes = await Promise.all(Array.from({ length: 20 }, () => apns.sendAlert(DEVICE, "E", "C")));
+
+    assert.deepEqual([...new Set(outcomes)], ["pruned"]);
+    assert.equal(fake.requests.length, 1);
+  });
+
+  test("a token registered again afterwards is tried again", async () => {
+    let gone = true;
+    const { apns } = await configured(() => ({ status: gone ? 410 : 200 }));
+    await apns.sendAlert(DEVICE, "E", "C");
+    gone = false;
+    assert.equal(await apns.sendAlert(DEVICE, "E", "C"), "ok");
+  });
+
+  for (const [status, reason] of [
+    [400, "DeviceTokenNotForTopic"],
+    [400, "TopicDisallowed"],
+    [403, "InvalidProviderToken"],
+    [405, "MethodNotAllowed"],
+  ]) {
+    test(`${status} ${reason} is a fault to fix, so it throws once and prunes nothing`, async () => {
+      const { apns } = await configured(answering(status, reason));
+      await assert.rejects(apns.sendAlert(DEVICE, "E", "C"), new RegExp(`${status} ${reason}`));
+      await assert.rejects(apns.sendAlert(DEVICE, "E", "C"), failsWith("backing_off"));
+      assert.equal(fake.requests.length, 1);
+    });
+  }
+
+  test("a refused provider token holds back every device", async () => {
+    const { apns } = await configured(answering(403, "InvalidProviderToken"));
+    await assert.rejects(apns.sendAlert(DEVICE, "E", "C"));
+    await assert.rejects(apns.sendAlert(OTHER_DEVICE, "E", "C"), failsWith("backing_off"));
+    assert.equal(fake.requests.length, 1);
+  });
+
+  test("a fixed key or topic is tried at once", async () => {
+    let status = 403;
+    const { apns } = await configured(() => ({ status }));
+    await assert.rejects(apns.sendAlert(DEVICE, "E", "C"));
+    status = 200;
+
+    writeApnsConfig(directory, fake);
+
+    assert.equal(await apns.sendAlert(DEVICE, "E", "C"), "ok");
+  });
+});
+
+suite("429 and 5xx", () => {
+  for (const status of [429, 500, 503]) {
+    test(`${status} is tried three times and no more, however many sends wait`, async () => {
+      const { apns } = await configured(answering(status, "Busy"), { now: clock().read });
+
+      const results = await Promise.allSettled(Array.from({ length: 22 }, () => apns.sendAlert(DEVICE, "E", "C")));
+
+      assert.ok(results.every((result) => result.status === "rejected"));
+      assert.equal(fake.requests.length, 3);
+    });
+  }
+
+  test("succeeds when a later try does", async () => {
+    const { apns } = await configured((_request, index) => ({ status: index === 0 ? 503 : 200 }));
+    assert.equal(await apns.sendAlert(DEVICE, "E", "C"), "ok");
+    assert.equal(fake.requests.length, 2);
+  });
+
+  test("waits longer between tries each time", async () => {
+    const waits = [];
+    writeFileSync(join(directory, "notify.json"), JSON.stringify({ retry_delay_ms: 1000 }));
+    const { apns } = await configured(answering(500), { sleep: async (ms) => waits.push(ms) });
+    await assert.rejects(apns.sendAlert(DEVICE, "E", "C"));
+    assert.deepEqual(waits, [1000, 2000]);
+  });
+
+  test("the pause after each failed send grows to a 15 minute ceiling", async () => {
+    const time = clock();
+    writeFileSync(join(directory, "notify.json"), JSON.stringify({ retry_delay_ms: 1000 }));
+    const { apns } = await configured(answering(500), { now: time.read, sleep: async () => {} });
+
+    await assert.rejects(apns.sendAlert(DEVICE, "E", "C"), failsWith("rejected"));
+    for (const seconds of [8, 16, 32, 64, 128, 256, 512, 900, 900]) {
+      time.now += seconds * 1000 - 1;
+      await assert.rejects(apns.sendAlert(DEVICE, "E", "C"), failsWith("backing_off"), `${seconds} s`);
+      time.now += 1;
+      await assert.rejects(apns.sendAlert(DEVICE, "E", "C"), failsWith("rejected"), `${seconds} s`);
+    }
+    assert.equal(fake.requests.length, 30);
+  });
+
+  test("a success ends the pause", async () => {
+    const time = clock();
+    let status = 500;
+    const { apns } = await configured(() => ({ status }), { now: time.read });
+    await assert.rejects(apns.sendAlert(DEVICE, "E", "C"));
+    time.now += MINUTE;
+    status = 200;
+    await apns.sendAlert(DEVICE, "E", "C");
+    assert.equal(await apns.sendAlert(DEVICE, "E", "C"), "ok");
+  });
+
+  test("honors Retry-After", async () => {
+    const time = clock();
+    const { apns } = await configured(answering(429, "TooManyRequests", { "retry-after": "120" }), { now: time.read });
+    await assert.rejects(apns.sendAlert(DEVICE, "E", "C"));
+    const sent = fake.requests.length;
+
+    time.now += 119_000;
+    await assert.rejects(apns.sendAlert(DEVICE, "E", "C"), failsWith("backing_off"));
+
+    assert.equal(sent, 1);
+    assert.equal(fake.requests.length, 1);
+  });
+
+  test("one device's failure holds back no other", async () => {
+    const { apns } = await configured((request) => ({ status: request.body.token === TOKEN ? 500 : 200 }), {
+      now: clock().read,
+    });
+    await assert.rejects(apns.sendAlert(DEVICE, "E", "C"));
+    assert.equal(await apns.sendAlert(OTHER_DEVICE, "E", "C"), "ok");
+  });
+
+  test("an unavailable APNs holds back every device of that environment", async () => {
+    const { apns } = await configured((request) => ({ status: request.env === "sandbox" ? 503 : 200 }), {
+      now: clock().read,
+    });
+    await assert.rejects(apns.sendAlert(DEVICE, "E", "C"));
+    await assert.rejects(apns.sendAlert(OTHER_DEVICE, "E", "C"), failsWith("backing_off"));
+    assert.equal(await apns.sendAlert({ ...OTHER_DEVICE, env: "production" }, "E", "C"), "ok");
+  });
+});
+
+suite("an APNs that cannot be reached", () => {
+  async function closedOrigin() {
+    const server = createServer();
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address();
+    await new Promise((done) => server.close(done));
+    return `http://127.0.0.1:${port}`;
+  }
+
+  test("fails, pauses the environment, and crashes nothing", async () => {
+    const origin = await closedOrigin();
+    writeApnsConfig(directory, { origins: { production: origin, sandbox: origin } });
+    const apns = sender({ now: clock().read });
+
+    await assert.rejects(apns.sendAlert(DEVICE, "E", "C"), failsWith("unreachable"));
+    await assert.rejects(apns.sendAlert(OTHER_DEVICE, "E", "C"), failsWith("backing_off"));
+  });
+
+  test("a request that is never answered times out", async () => {
+    const { apns } = await configured(() => ({ hang: true }), { requestTimeoutMs: 50, now: clock().read });
+    await assert.rejects(apns.sendAlert(DEVICE, "E", "C"), failsWith("unreachable"));
+    assert.equal(fake.requests.length, 3);
+  });
+
+  test("a dropped connection is replaced", async () => {
+    const { apns } = await configured();
+    await apns.sendAlert(DEVICE, "E", "C");
+    fake.dropConnections();
+    await new Promise((done) => setTimeout(done, 20));
+
+    assert.equal(await apns.sendAlert(DEVICE, "E", "C"), "ok");
+    assert.equal(fake.sessionCount(), 1);
+  });
+});
+
+suite("what a failure says", () => {
+  test("names the device by key id, never by any part of its token", async () => {
+    const { apns } = await configured(answering(500, "InternalServerError"));
+    const error = await apns.sendAlert(DEVICE, "E", "C").catch((caught) => caught);
+    assert.match(error.message, /device [A-Za-z0-9_-]{11}/);
+    assert.equal(`${error.message}\n${logs.join("\n")}`.includes(TOKEN.slice(0, 8)), false);
+  });
+});
+
+const content = (agents) => ({ agents, host: "mbp", v: 1 });
+const agent = (fields = {}) => ({ kind: "claude", pane: "p1", status: "blocked", title: "Fix", workspace: "app", ...fields });
+const REQUEST = { event: "update", priority: 10, timestamp: 1_800_000_000, counts: { working: 0, blocked: 1, done: 0 } };
+
+suite("a Live Activity", () => {
+  const opened = (index) => decryptActivityEnvelope(fake.requests[index].body.envelope, KEY);
+
+  test("goes to the live activity topic with sealed details and plaintext counts", async () => {
+    const { apns } = await configured();
+
+    assert.equal(await apns.sendActivity(DEVICE, content([agent()]), REQUEST), "ok");
+
+    const [request] = fake.requests;
+    assert.equal(request.headers["apns-topic"], `${TOPIC}.push-type.liveactivity`);
+    assert.equal(request.headers["apns-push-type"], "liveactivity");
+    assert.equal(request.headers["apns-priority"], "10");
+    assert.equal(request.headers["apns-collapse-id"], undefined);
+    const { "content-state": state, ...aps } = request.payload.aps;
+    assert.deepEqual(aps, {
+      timestamp: 1_800_000_000,
+      event: "update",
+      "relevance-score": 3,
+      "stale-date": 1_800_000_900,
+    });
+    assert.deepEqual(Object.keys(state), ["counts", "envelope"]);
+    assert.deepEqual(state.counts, REQUEST.counts);
+    assert.deepEqual(opened(0), content([agent()]));
+    for (const secret of ["Fix", "claude", "mbp"]) assert.equal(request.raw.includes(secret), false, secret);
+  });
+
+  for (const [counts, score] of [
+    [{ working: 1, blocked: 0, done: 1 }, 2],
+    [{ working: 0, blocked: 0, done: 1 }, 1],
+    [{ working: 0, blocked: 0, done: 0 }, 0],
+  ]) {
+    test(`scores ${JSON.stringify(counts)} as ${score}`, async () => {
+      const { apns } = await configured();
+      await apns.sendActivity(DEVICE, content([]), { ...REQUEST, priority: 5, counts });
+      assert.equal(fake.requests[0].payload.aps["relevance-score"], score);
+    });
+  }
+
+  test("an end dismisses at once and carries no score", async () => {
+    const { apns } = await configured();
+    await apns.sendActivity(DEVICE, content([]), { ...REQUEST, event: "end", priority: 5 });
+    const { aps } = fake.requests[0].payload;
+    assert.equal(aps["dismissal-date"], REQUEST.timestamp);
+    assert.equal("stale-date" in aps, false);
+    assert.equal("relevance-score" in aps, false);
+  });
+
+  test("content over the budget sheds titles before it is sent", async () => {
+    const { apns } = await configured();
+    const agents = Array.from({ length: 5 }, (_, i) => agent({ pane: `p${i}`, title: "t".repeat(600) }));
+
+    await apns.sendActivity(DEVICE, content(agents), REQUEST);
+
+    assert.equal(fake.requests.length, 1);
+    assert.ok(Buffer.byteLength(fake.requests[0].raw) <= 4096);
+    assert.equal(opened(0).agents.length, 5);
+    assert.equal("title" in opened(0).agents[0], false);
+  });
+
+  test("each 413 sheds more, then fails with nothing left", async () => {
+    const { apns } = await configured(answering(413, "PayloadTooLarge"));
+    const agents = [agent({ rows: [[{ text: "app" }]] })];
+
+    await assert.rejects(apns.sendActivity(DEVICE, content(agents), REQUEST), failsWith("too_large"));
+
+    assert.equal(fake.requests.length, 4);
+    assert.deepEqual([0, 1, 2, 3].map((i) => opened(i).agents.map((entry) => ["title" in entry, "rows" in entry])), [
+      [[true, true]],
+      [[false, true]],
+      [[false, false]],
+      [],
+    ]);
+  });
+
+  test("410 reads as pruned", async () => {
+    const { apns } = await configured(answering(410, "Unregistered"));
+    assert.equal(await apns.sendActivity(DEVICE, content([agent()]), REQUEST), "pruned");
+  });
+
+  test("shares the provider token with alerts", async () => {
+    const { key, apns } = await configured();
+    await apns.sendAlert(DEVICE, "E", "C");
+    await apns.sendActivity(OTHER_DEVICE, content([]), REQUEST);
+    const [first, second] = fake.requests.map((request) => providerClaims(request, key.publicKey).jwt);
+    assert.equal(second, first);
+  });
+});
