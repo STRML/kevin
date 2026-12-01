@@ -181,19 +181,23 @@ extension CmuxConsoleProjection {
     private func writeChat(_ typing: BlockedScreenIO.Typing, to surface: Surface,
                            user: UUID, unlessTypedSince mark: Int? = nil) async throws -> CmuxChatDelivery {
         let commands = try Self.chatCommands(typing, to: attachment(of: surface))
-        let typed = mark ?? surface.localWrites
+        var typed = mark
         var delivery = CmuxChatDelivery.sent
         for (index, command) in commands.enumerated() {
-            // No wait lies between this and the send, so a Terminal view's write
-            // is either seen here or goes behind this command.
-            guard surface.localWrites == typed else {
-                if index == 0 { throw CmuxChatTyping.TypedElsewhere() }
-                throw CmuxFailure.deliveryUnknown
-            }
             do {
-                try Task.checkCancellation()
-                try require(surface, user: user)
-                let reply = try await surface.transport.send(command, generation: surface.generation)
+                let reply = try await surface.writes.inTurn {
+                    // In turn, so a Terminal view's write is either counted
+                    // here or leaves after this command is answered.
+                    let expected = typed ?? surface.localWrites
+                    typed = expected
+                    guard surface.localWrites == expected else {
+                        if index == 0 { throw CmuxChatTyping.TypedElsewhere() }
+                        throw CmuxFailure.deliveryUnknown
+                    }
+                    try Task.checkCancellation()
+                    try self.require(surface, user: user)
+                    return try await surface.transport.send(command, generation: surface.generation)
+                }
                 if reply.queued { delivery = .queued }
             } catch where index == 0 {
                 throw Self.firstWriteError(error)
