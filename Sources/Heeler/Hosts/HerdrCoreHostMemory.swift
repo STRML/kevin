@@ -19,7 +19,7 @@ import Foundation
 /// so: the instance, files and sessions it last listed (ADR 0050).
 @MainActor
 final class HerdrCoreHostMemory {
-    /// A Rex terminal's pick (ADR 0034): the `heeler.chat` value, with the
+    /// A Rex terminal's pick (ADR 0034): the `kevin.chat` value, with the
     /// foreground and the Agent kind it was made on, so another program in
     /// the terminal voids it as the inventory says so.
     struct RexChatPick: Codable, Equatable, Sendable {

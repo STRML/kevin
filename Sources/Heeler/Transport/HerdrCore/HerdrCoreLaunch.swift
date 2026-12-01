@@ -41,7 +41,7 @@ enum HerdrCoreLaunch {
     /// The label holding the session id Heeler generated. The hint is apart from
     /// the extensions' `kevin.session`, whose value says which process wrote it:
     /// the core has no pid for a program it has not started yet.
-    static let sessionHintLabel = "heeler.launch-session"
+    static let sessionHintLabel = "kevin.launch-session"
 
     // MARK: Requests
 

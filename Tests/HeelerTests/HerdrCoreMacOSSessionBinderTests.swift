@@ -362,10 +362,10 @@ struct HerdrCoreMacOSSessionBinderTests {
         let label = Self.pick(session: Self.conversation(program), pid: 1066, start: "Sun Nov  1 22:40:03 2026")
 
         let evidence = try await rig.binder(program).check(
-            try rig.record(labels: ["heeler.chat": label], foreground: Self.zshAtPrompt))
+            try rig.record(labels: ["kevin.chat": label], foreground: Self.zshAtPrompt))
 
         #expect(evidence == Self.cannotTell(program))
-        #expect(await rig.log.cleared == ["heeler.chat"])
+        #expect(await rig.log.cleared == ["kevin.chat"])
     }
 
     /// Apple's own shell on a SIP-on Mac, whose environment macOS withholds: the walk
@@ -378,10 +378,10 @@ struct HerdrCoreMacOSSessionBinderTests {
         let label = Self.pick(session: Self.conversation(program), pid: 1066, start: "Sun Nov  1 22:40:03 2026")
 
         let evidence = try await rig.binder(program).check(
-            try rig.record(labels: ["heeler.chat": label], foreground: Self.zshAtPrompt))
+            try rig.record(labels: ["kevin.chat": label], foreground: Self.zshAtPrompt))
 
         #expect(evidence == Self.cannotTell(program))
-        #expect(await rig.log.cleared == ["heeler.chat"])
+        #expect(await rig.log.cleared == ["kevin.chat"])
     }
 
     @Test(arguments: HostCapabilities.macOSExactCoreChatPrograms)
@@ -391,7 +391,7 @@ struct HerdrCoreMacOSSessionBinderTests {
         let label = Self.pick(session: Self.conversation(program), pid: 1066, start: "Sun Nov  1 22:40:03 2026")
 
         let evidence = try await rig.binder(program).check(
-            try rig.record(labels: ["heeler.chat": label], foreground: Self.zshAtPrompt))
+            try rig.record(labels: ["kevin.chat": label], foreground: Self.zshAtPrompt))
 
         #expect(evidence == .pickUnconfirmed(.cannotTellSession(program)))
         #expect(await rig.log.cleared.isEmpty)
@@ -403,7 +403,7 @@ struct HerdrCoreMacOSSessionBinderTests {
         let session = "0a4a7c8e-7a53-4f0e-8a7e-0d7a4b1f9c11"
         let label = Self.pick(session: session, pid: 1066, start: "Sun Nov  1 22:40:03 2026")
 
-        let evidence = try await rig.binder(.claude).check(try rig.record(labels: ["heeler.chat": label]))
+        let evidence = try await rig.binder(.claude).check(try rig.record(labels: ["kevin.chat": label]))
 
         #expect(evidence == .picked(sessionID: session, transcriptRoot: "\(Self.lab)/claude/config"))
     }
@@ -414,10 +414,10 @@ struct HerdrCoreMacOSSessionBinderTests {
         let label = Self.pick(
             session: "0a4a7c8e-7a53-4f0e-8a7e-0d7a4b1f9c11", pid: 1066, start: "Sun Nov  1 22:40:04 2026")
 
-        let evidence = try await rig.binder(.claude).check(try rig.record(labels: ["heeler.chat": label]))
+        let evidence = try await rig.binder(.claude).check(try rig.record(labels: ["kevin.chat": label]))
 
         #expect(evidence == Self.cannotTell(.claude))
-        #expect(await rig.log.cleared == ["heeler.chat"])
+        #expect(await rig.log.cleared == ["kevin.chat"])
     }
 
     private static func conversation(_ program: ChatProgram) -> String {
@@ -630,7 +630,7 @@ struct HerdrCoreMacOSSessionBinderTests {
             session: "ccfe7187-4ea6-468d-9555-83c3827f9cd0", file: Self.piFile, pid: 2009, start: "Sun Nov  1 22:42:44 2026")
 
         let evidence = try await rig.binder(.pi, exact: []).check(
-            try rig.record(labels: ["heeler.chat": label]))
+            try rig.record(labels: ["kevin.chat": label]))
 
         #expect(evidence == .picked(sessionID: Self.piFile, transcriptRoot: "\(Self.lab)/pi085/agent/sessions"))
         #expect(await rig.log.cleared.isEmpty)

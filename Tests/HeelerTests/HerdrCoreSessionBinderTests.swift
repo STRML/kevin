@@ -540,7 +540,7 @@ struct HerdrCoreSessionBinderTests {
         return #"{"session":"\#(session)","pid":\#(pid)\#(startField)}"#
     }
 
-    @Test(arguments: ["kevin.session", "heeler.chat"])
+    @Test(arguments: ["kevin.session", "kevin.chat"])
     func aHintIsAdoptedWhenItsPidAndStartMatchTheResolvedProcess(_ label: String) async throws {
         let rig = Rig()
         await rig.add(Self.claude())
@@ -549,7 +549,7 @@ struct HerdrCoreSessionBinderTests {
 
         let root = "\(Self.home)/.claude"
         #expect(
-            evidence == (label == "heeler.chat"
+            evidence == (label == "kevin.chat"
                 ? .picked(sessionID: Self.first, transcriptRoot: root)
                 : .bound(sessionID: Self.first, transcriptRoot: root, directory: nil)))
         #expect(await rig.labels.cleared.isEmpty)
@@ -561,7 +561,7 @@ struct HerdrCoreSessionBinderTests {
         await rig.files.write(Self.registryEntry(session: Self.second), at: Self.registryPath())
 
         let evidence = try await rig.binder.check(
-            try Self.record(labels: ["heeler.chat": Self.hint(session: Self.first)]))
+            try Self.record(labels: ["kevin.chat": Self.hint(session: Self.first)]))
 
         #expect(evidence == .bound(sessionID: Self.second, transcriptRoot: "\(Self.home)/.claude", directory: "/work/app"))
     }
@@ -610,7 +610,7 @@ struct HerdrCoreSessionBinderTests {
         await rig.labels.setFailure(.cancelled)
         await rig.files.write(Self.registryEntry(), at: Self.registryPath())
 
-        let evidence = try await rig.binder.check(try Self.record(labels: ["heeler.chat": Self.hint(pid: 9)]))
+        let evidence = try await rig.binder.check(try Self.record(labels: ["kevin.chat": Self.hint(pid: 9)]))
 
         #expect(evidence == .bound(sessionID: Self.first, transcriptRoot: "\(Self.home)/.claude", directory: "/work/app"))
     }
@@ -619,7 +619,7 @@ struct HerdrCoreSessionBinderTests {
         let rig = Rig()
         await rig.add(Self.claude(environment: ["HC_SCOPE": ""]))
 
-        let evidence = try await rig.binder.check(try Self.record(labels: ["heeler.chat": Self.hint(pid: 9)]))
+        let evidence = try await rig.binder.check(try Self.record(labels: ["kevin.chat": Self.hint(pid: 9)]))
 
         #expect(evidence == .pickUnconfirmed(.cannotTellSession(.claude)))
         #expect(await rig.labels.cleared.isEmpty)

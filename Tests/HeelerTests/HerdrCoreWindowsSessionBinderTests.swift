@@ -230,9 +230,9 @@ struct HerdrCoreWindowsSessionBinderTests {
     func labelWithoutStart() async throws {
         let rig = Rig()
         let label = "{\"session\":\"\(Self.session)\",\"pid\":\(Self.agentPid)}"
-        let evidence = try await rig.binder(.claude).check(try Self.record(labels: ["heeler.chat": label]))
+        let evidence = try await rig.binder(.claude).check(try Self.record(labels: ["kevin.chat": label]))
         #expect(evidence == .unavailable(.cannotTellSessionOnWindows(.claude)))
-        #expect(await rig.labels.cleared == [["heeler.chat"]])
+        #expect(await rig.labels.cleared == [["kevin.chat"]])
     }
 
     // MARK: Grok Build

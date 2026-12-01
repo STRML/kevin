@@ -3,7 +3,7 @@ import Testing
 
 @testable import Heeler
 
-/// A `heeler.chat` label against what a check of the Agent's process finds
+/// A `kevin.chat` label against what a check of the Agent's process finds
 /// (ADR 0034), for each program whose exact evidence can be missing.
 @Suite("herdr-core Chat pick, binder")
 struct HerdrCoreChatPickBinderTests {
@@ -89,7 +89,7 @@ struct HerdrCoreChatPickBinderTests {
     @Test(arguments: programs)
     func aLabelForThisProcessBindsAsAPick(_ program: ChatProgram) async throws {
         let rig = await Rig(program)
-        let labels = ["heeler.chat": Self.label(session: Self.conversation(program))]
+        let labels = ["kevin.chat": Self.label(session: Self.conversation(program))]
 
         let evidence = try await rig.binder.check(try Self.record(program, labels: labels))
 
@@ -108,7 +108,7 @@ struct HerdrCoreChatPickBinderTests {
         #expect(
             try await rig.binder.check(try Self.record(program, labels: [:]))
                 == .unavailable(.extensionNotLoaded(program, turnedOff: false)))
-        let evidence = try await rig.binder.check(try Self.record(program, labels: ["heeler.chat": Self.label()]))
+        let evidence = try await rig.binder.check(try Self.record(program, labels: ["kevin.chat": Self.label()]))
 
         #expect(evidence == .picked(sessionID: Self.uuid, transcriptRoot: Self.root(program)))
         #expect(await rig.log.cleared.isEmpty)
@@ -119,7 +119,7 @@ struct HerdrCoreChatPickBinderTests {
         let file = "\(Self.home)/.pi/agent/sessions/--work-app--/2026-11-01T07-19-26-219Z_\(Self.uuid).jsonl"
 
         let evidence = try await rig.binder.check(
-            try Self.record(.pi, labels: ["heeler.chat": Self.label(file: file)]))
+            try Self.record(.pi, labels: ["kevin.chat": Self.label(file: file)]))
 
         #expect(evidence == .picked(sessionID: file, transcriptRoot: Self.root(.pi)))
     }
@@ -134,13 +134,13 @@ struct HerdrCoreChatPickBinderTests {
         ] {
             let rig = await Rig(program)
 
-            let evidence = try await rig.binder.check(try Self.record(program, labels: ["heeler.chat": label]))
+            let evidence = try await rig.binder.check(try Self.record(program, labels: ["kevin.chat": label]))
 
             // A bare agy holding nothing has no conversation yet.
             #expect(
                 evidence
                     == .unavailable(program == .agy ? .noConversationYet(.agy) : .cannotTellSession(program)))
-            #expect(await rig.log.cleared == ["heeler.chat"])
+            #expect(await rig.log.cleared == ["kevin.chat"])
         }
     }
 
@@ -156,10 +156,10 @@ struct HerdrCoreChatPickBinderTests {
             program: .pi, processes: { try await table.read($0) }, files: VirtualHostFiles(home: Self.home).hostFiles(),
             clearLabels: { await log.clear($0.keys.sorted()) })
 
-        let evidence = try await binder.check(try Self.record(.pi, labels: ["heeler.chat": Self.label()]))
+        let evidence = try await binder.check(try Self.record(.pi, labels: ["kevin.chat": Self.label()]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.pi)))
-        #expect(await log.cleared == ["heeler.chat"])
+        #expect(await log.cleared == ["kevin.chat"])
     }
 
     /// The projection says which values these are, for as long as the core may hold them.
@@ -167,10 +167,10 @@ struct HerdrCoreChatPickBinderTests {
         var rig = await Rig(.grok)
         rig.droppedPicks = [Self.label()]
 
-        let evidence = try await rig.binder.check(try Self.record(.grok, labels: ["heeler.chat": Self.label()]))
+        let evidence = try await rig.binder.check(try Self.record(.grok, labels: ["kevin.chat": Self.label()]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.grok)))
-        #expect(await rig.log.cleared == ["heeler.chat"])
+        #expect(await rig.log.cleared == ["kevin.chat"])
     }
 
     @Test func aSessionLabelFromThisProcessDropsThePickAndBinds() async throws {
@@ -179,10 +179,10 @@ struct HerdrCoreChatPickBinderTests {
 
         let evidence = try await rig.binder.check(
             try Self.record(
-                .opencode, labels: ["heeler.chat": Self.label(session: Self.openCodeID), "kevin.session": session]))
+                .opencode, labels: ["kevin.chat": Self.label(session: Self.openCodeID), "kevin.session": session]))
 
         #expect(evidence == .bound(sessionID: "ses_e6a000000002Abcdefghijklmn", transcriptRoot: nil, directory: nil))
-        #expect(await rig.log.cleared == ["heeler.chat"])
+        #expect(await rig.log.cleared == ["kevin.chat"])
     }
 
     /// Grok Build reads no session label as evidence, and the signal still counts.
@@ -191,10 +191,10 @@ struct HerdrCoreChatPickBinderTests {
         let session = #"{"session":"\#(Self.other)","pid":40,"start":"145585"}"#
 
         let evidence = try await rig.binder.check(
-            try Self.record(.grok, labels: ["heeler.chat": Self.label(), "kevin.session": session]))
+            try Self.record(.grok, labels: ["kevin.chat": Self.label(), "kevin.session": session]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.grok)))
-        #expect(await rig.log.cleared == ["heeler.chat"])
+        #expect(await rig.log.cleared == ["kevin.chat"])
     }
 
     /// A label for an earlier process says nothing about this one.
@@ -204,7 +204,7 @@ struct HerdrCoreChatPickBinderTests {
 
         let evidence = try await rig.binder.check(
             try Self.record(
-                .opencode, labels: ["heeler.chat": Self.label(session: Self.openCodeID), "kevin.session": session]))
+                .opencode, labels: ["kevin.chat": Self.label(session: Self.openCodeID), "kevin.session": session]))
 
         #expect(evidence == .picked(sessionID: Self.openCodeID, transcriptRoot: nil))
         #expect(await rig.log.cleared == ["kevin.session"])
@@ -216,10 +216,10 @@ struct HerdrCoreChatPickBinderTests {
             #"[{"session_id":"\#(Self.other)","pid":40,"pid_start":145585,"cwd":"/work/app"}]"#,
             at: "\(Self.home)/.grok/active_sessions.json")
 
-        let evidence = try await rig.binder.check(try Self.record(.grok, labels: ["heeler.chat": Self.label()]))
+        let evidence = try await rig.binder.check(try Self.record(.grok, labels: ["kevin.chat": Self.label()]))
 
         #expect(evidence == .bound(sessionID: Self.other, transcriptRoot: "\(Self.home)/.grok", directory: "/work/app"))
-        #expect(await rig.log.cleared == ["heeler.chat"])
+        #expect(await rig.log.cleared == ["kevin.chat"])
     }
 
     /// Codex on its shared daemon gets no binding of its own, pick included.
@@ -230,20 +230,20 @@ struct HerdrCoreChatPickBinderTests {
                 pid: 41, parent: Self.pid, name: "codex", start: "2",
                 environment: ["HC_SCOPE": "scope", "HOME": Self.home], argv: ["app-server", "--managed-daemon"]))
 
-        let evidence = try await rig.binder.check(try Self.record(.codex, labels: ["heeler.chat": Self.label()]))
+        let evidence = try await rig.binder.check(try Self.record(.codex, labels: ["kevin.chat": Self.label()]))
 
         #expect(evidence == .unavailable(.codexSharedDaemon))
-        #expect(await rig.log.cleared == ["heeler.chat"])
+        #expect(await rig.log.cleared == ["kevin.chat"])
     }
 
     @Test(arguments: ["not json", #"{"session":"\#(uuid)","pid":40}"#])
     func aLabelThatIsNoPickIsCleared(_ value: String) async throws {
         let rig = await Rig(.grok)
 
-        let evidence = try await rig.binder.check(try Self.record(.grok, labels: ["heeler.chat": value]))
+        let evidence = try await rig.binder.check(try Self.record(.grok, labels: ["kevin.chat": value]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.grok)))
-        #expect(await rig.log.cleared == ["heeler.chat"])
+        #expect(await rig.log.cleared == ["kevin.chat"])
     }
 
     @Test(arguments: [ChatProgram.grok, .opencode, .claude, .pi])
@@ -251,10 +251,10 @@ struct HerdrCoreChatPickBinderTests {
         let rig = await Rig(program)
 
         let evidence = try await rig.binder.check(
-            try Self.record(program, labels: ["heeler.chat": Self.label(session: "../../etc/passwd")]))
+            try Self.record(program, labels: ["kevin.chat": Self.label(session: "../../etc/passwd")]))
 
         #expect(evidence == .unavailable(.cannotTellSession(program)))
-        #expect(await rig.log.cleared == ["heeler.chat"])
+        #expect(await rig.log.cleared == ["kevin.chat"])
     }
 
     // MARK: A check that cannot say
@@ -265,7 +265,7 @@ struct HerdrCoreChatPickBinderTests {
         let rig = await Rig(.grok)
         await rig.table.remove(Self.pid)
 
-        let evidence = try await rig.binder.check(try Self.record(.grok, labels: ["heeler.chat": Self.label()]))
+        let evidence = try await rig.binder.check(try Self.record(.grok, labels: ["kevin.chat": Self.label()]))
 
         #expect(evidence == .pickUnconfirmed(.cannotTellSession(.grok)))
         #expect(await rig.log.cleared.isEmpty)
@@ -286,7 +286,7 @@ struct HerdrCoreChatPickBinderTests {
         rig.droppedPicks = [Self.label()]
         await rig.table.remove(Self.pid)
 
-        let evidence = try await rig.binder.check(try Self.record(.grok, labels: ["heeler.chat": Self.label()]))
+        let evidence = try await rig.binder.check(try Self.record(.grok, labels: ["kevin.chat": Self.label()]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.grok)))
     }
@@ -304,7 +304,7 @@ struct HerdrCoreChatPickBinderTests {
             program: .grok, processes: { try await table.read($0) },
             files: VirtualHostFiles(home: Self.home).hostFiles(), clearLabels: { await log.clear($0.keys.sorted()) })
 
-        let evidence = try await binder.check(try Self.record(.grok, labels: ["heeler.chat": Self.label()]))
+        let evidence = try await binder.check(try Self.record(.grok, labels: ["kevin.chat": Self.label()]))
 
         #expect(evidence == .pickUnconfirmed(.cannotTellSession(.grok)))
         #expect(await log.cleared.isEmpty)
@@ -319,7 +319,7 @@ struct HerdrCoreChatPickBinderTests {
             program: .grok, processes: { try await table.read($0) },
             files: VirtualHostFiles(home: Self.home).hostFiles(), clearLabels: { await log.clear($0.keys.sorted()) })
 
-        let evidence = try await binder.check(try Self.record(.grok, labels: ["heeler.chat": Self.label()]))
+        let evidence = try await binder.check(try Self.record(.grok, labels: ["kevin.chat": Self.label()]))
 
         #expect(evidence == .pickUnconfirmed(.cannotTellSession(.grok)))
         #expect(await log.cleared.isEmpty)
@@ -352,7 +352,7 @@ struct HerdrCoreChatPickBinderTests {
         binder.processes = { try Self.readPastTheWalkCap($0) }
         let label = Self.label(session: Self.conversation(program), pid: 41, start: "2")
 
-        let evidence = try await binder.check(try Self.record(program, labels: ["heeler.chat": label]))
+        let evidence = try await binder.check(try Self.record(program, labels: ["kevin.chat": label]))
 
         #expect(evidence == .pickUnconfirmed(.cannotTellSession(program)))
         #expect(await rig.log.cleared.isEmpty)
@@ -364,10 +364,10 @@ struct HerdrCoreChatPickBinderTests {
         var binder = rig.binder
         binder.processes = { try Self.readPastTheWalkCap($0, start: "999") }
 
-        let evidence = try await binder.check(try Self.record(.grok, labels: ["heeler.chat": Self.label()]))
+        let evidence = try await binder.check(try Self.record(.grok, labels: ["kevin.chat": Self.label()]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.grok)))
-        #expect(await rig.log.cleared == ["heeler.chat"])
+        #expect(await rig.log.cleared == ["kevin.chat"])
     }
 
     @Test func aPickOnTheForegroundBindsWhenTheWalkIsPastItsCap() async throws {
@@ -375,7 +375,7 @@ struct HerdrCoreChatPickBinderTests {
         var binder = rig.binder
         binder.processes = { try Self.readPastTheWalkCap($0) }
 
-        let evidence = try await binder.check(try Self.record(.grok, labels: ["heeler.chat": Self.label()]))
+        let evidence = try await binder.check(try Self.record(.grok, labels: ["kevin.chat": Self.label()]))
 
         #expect(evidence == .picked(sessionID: Self.uuid, transcriptRoot: "\(Self.home)/.grok"))
         #expect(await rig.log.cleared.isEmpty)
@@ -392,7 +392,7 @@ struct HerdrCoreChatPickBinderTests {
             return facts
         }
 
-        let evidence = try await binder.check(try Self.record(.grok, labels: ["heeler.chat": Self.label()]))
+        let evidence = try await binder.check(try Self.record(.grok, labels: ["kevin.chat": Self.label()]))
 
         #expect(evidence == .pickUnconfirmed(.cannotTellSession(.grok)))
         #expect(await rig.log.cleared.isEmpty)
@@ -403,7 +403,7 @@ struct HerdrCoreChatPickBinderTests {
         let rig = await Rig(.grok)
         var binder = rig.binder
         let label = Self.label()
-        binder.currentLabels = { ["heeler.chat": label] }
+        binder.currentLabels = { ["kevin.chat": label] }
 
         let evidence = try await binder.check(try Self.record(.grok, labels: [:]))
 
@@ -414,7 +414,7 @@ struct HerdrCoreChatPickBinderTests {
         let rig = await Rig(.opencode)
 
         _ = try await rig.binder.check(
-            try Self.record(.opencode, labels: ["heeler.chat": Self.label(session: Self.openCodeID)]))
+            try Self.record(.opencode, labels: ["kevin.chat": Self.label(session: Self.openCodeID)]))
 
         #expect(await rig.table.requests.count == 1)
     }
@@ -509,7 +509,7 @@ struct HerdrCoreChatPickBinderTests {
         let label = HerdrCoreSessionHint.pickLabelValue(
             session: candidate.sessionID, file: candidate.file, pid: list.pid, start: list.start)
         let evidence = try await rig.binder.check(
-            try Self.record(.pi, labels: ["heeler.chat": try #require(label)]))
+            try Self.record(.pi, labels: ["kevin.chat": try #require(label)]))
 
         #expect(evidence == .picked(sessionID: file, transcriptRoot: Self.root(.pi)))
     }
@@ -576,10 +576,10 @@ struct HerdrCoreChatPickBinderTests {
         let root = try #require(Self.root(.agy))
         await Self.holding(rig, ["\(root)/presence/\(Self.other).lock"])
 
-        let evidence = try await rig.binder.check(try Self.record(.agy, labels: ["heeler.chat": Self.label()]))
+        let evidence = try await rig.binder.check(try Self.record(.agy, labels: ["kevin.chat": Self.label()]))
 
         #expect(evidence == .bound(sessionID: Self.other, transcriptRoot: root, directory: nil))
-        #expect(await rig.log.cleared == ["heeler.chat"])
+        #expect(await rig.log.cleared == ["kevin.chat"])
     }
 
     /// An agy typed in a Terminal: the Terminal's shell, with the agy the core reports
@@ -635,7 +635,7 @@ struct HerdrCoreChatPickBinderTests {
         let label = try #require(
             HerdrCoreSessionHint.pickLabelValue(session: Self.uuid, file: nil, pid: list.pid, start: list.start))
         var picked = record
-        picked.labels = ["heeler.chat": label]
+        picked.labels = ["kevin.chat": label]
         #expect(try await rig.binder.check(picked) == .picked(sessionID: Self.uuid, transcriptRoot: root))
     }
 
@@ -927,7 +927,7 @@ struct HerdrCoreChatPickBinderTests {
         let root = try #require(Self.root(.agy))
         await Self.agyTyped(rig, holding: Self.agyAtItsPrompt)
         var record = try Self.agyTypedRecord(argv: ["agy"])
-        record.labels = ["heeler.chat": Self.label()]
+        record.labels = ["kevin.chat": Self.label()]
 
         #expect(try await rig.binder.check(record) == .picked(sessionID: Self.uuid, transcriptRoot: root))
         #expect(await rig.log.cleared.isEmpty)
@@ -944,7 +944,7 @@ struct HerdrCoreChatPickBinderTests {
                 pid: Self.pid, parent: 39, name: "agy", start: Self.start, environment: ["HC_SCOPE": "scope"]))
         var record = try Self.agyTypedRecord(argv: ["agy"])
         #expect(try await rig.binder.check(record) == .unavailable(.noConversationYet(.agy)))
-        record.labels = ["heeler.chat": Self.label()]
+        record.labels = ["kevin.chat": Self.label()]
 
         #expect(try await rig.binder.check(record) == .pickUnconfirmed(.cannotTellSession(.agy)))
         #expect(await rig.log.cleared.isEmpty)
