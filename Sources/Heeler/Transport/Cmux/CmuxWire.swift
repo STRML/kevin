@@ -540,11 +540,9 @@ enum CmuxEvent: Equatable, Sendable {
     }
 
     private static func grid(_ header: Header, line: Data) -> CmuxEvent? {
-        guard let generation = header.gen, let attachment = attachment(header), let sequence = header.seq,
-            header.grid != nil
-        else { return nil }
+        guard let generation = header.gen, let attachment = attachment(header), header.grid != nil else { return nil }
         return .grid(
-            CmuxGridFrame(generation: generation, attachment: attachment, sequence: sequence, line: line))
+            CmuxGridFrame(generation: generation, attachment: attachment, sequence: header.seq ?? 0, line: line))
     }
 
     private static func detached(_ header: Header) -> CmuxEvent? {

@@ -190,6 +190,15 @@ enum CmuxWireVectors {
                     id: 3, .failure(CmuxCommandError(code: .disconnected, message: "cmux is not connected"))))
     }
 
+    @Test func aScreenWithoutANumberCountsAsOlderThanAnySettle() throws {
+        let line = Data(#"{"t":"grid","gen":1,"surface_id":"s","attachment":"a","grid":{}}"#.utf8)
+        guard case .grid(let frame) = CmuxEvent(line: line) else {
+            Issue.record("not a grid")
+            return
+        }
+        #expect(frame.sequence == 0)
+    }
+
     @Test func aSettleNamesTheScreenToWaitFor() throws {
         let reply = CmuxReply(surfaceID: Self.surface, gridSequence: 4)
         #expect(try CmuxWireVectors.event("resultSettled") == .result(id: 12, .success(reply)))
