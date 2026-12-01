@@ -665,6 +665,10 @@ struct CmuxGridRowChangeTests {
         #expect(phone.paint(written, rows: 4) == .diff)
         #expect(phone.screen == ["d", "e", "", ""])
         #expect(phone.history == ["h1", "h2", "a", "b", "c"])
+        // The pane takes lines back that the phone has again, so no patch can.
+        #expect(phone.paint(grid(["b", "c", "d", "e"], history: ["h1", "h2", "a"], total: 3), rows: 4) == .full)
+        #expect(phone.screen == ["b", "c", "d", "e"])
+        #expect(phone.history == ["h1", "h2", "a"])
     }
 
     enum Rewrite: CaseIterable {
