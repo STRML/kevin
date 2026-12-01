@@ -618,6 +618,11 @@ actor ScriptedHelperHost: HostHelperHost {
         let names = folders.keys
             .filter { ($0 as NSString).deletingLastPathComponent == profiles }
             .map { ($0 as NSString).lastPathComponent }
+            // The script's own filter: `default` is the folder outside profiles.
+            .filter { name in
+                name.wholeMatch(of: #/[a-z0-9][a-z0-9._-]{0,63}/#) != nil && !name.hasSuffix(".")
+                    && name != "default"
+            }
             .sorted()
         let paths = ["\(home)/.pi/agent/extensions", "\(home)/.omp/agent/extensions"]
             + names.map { "\(profiles)/\($0)/agent/extensions" }
