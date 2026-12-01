@@ -148,6 +148,8 @@ final class NewTerminalStore {
         offersWorkspaceAndTabNames || selectedHostID.map(offersDesktopAppNames) == true
     }
 
+    var offersNewWorkspace: Bool { hosts.first(where: { $0.id == selectedHostID })?.serverKind != .cmux }
+
     var canSubmit: Bool {
         guard selectedHostID != nil, state != .creating else { return false }
         return target == .newWorkspace || selectedWorkspaceID != nil
@@ -163,6 +165,7 @@ final class NewTerminalStore {
 
     /// A name-only New Workspace opens in the Host's home directory.
     func selectNewWorkspace() {
+        guard offersNewWorkspace else { return }
         target = .newWorkspace
     }
 
@@ -175,7 +178,7 @@ final class NewTerminalStore {
     }
 
     func applyBrowsedDirectory(_ path: String) {
-        guard RemoteHostPath.isAbsolute(path) else { return }
+        guard offersNewWorkspace, RemoteHostPath.isAbsolute(path) else { return }
         newWorkspaceDirectory = path
         if let connection = selectedHostConnection {
             recents.rememberDirectory(path, for: connection)

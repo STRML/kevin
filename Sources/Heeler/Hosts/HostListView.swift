@@ -631,6 +631,10 @@ struct HostListView: View {
             manualReconnects: manualReconnectInFlightHostIDs,
             reconnect: reconnectHost,
             retry: retryConnection)
+        if let harnessEdits {
+            link.generations = harnessEdits.hostConnectionGenerations
+            link.roomsClient = { [weak harnessEdits] id in await harnessEdits?.swarmRoomsClient(on: id) }
+        }
         if let stopConnecting {
             link.stopConnecting = { (machine: HostMachine) async in
                 for server in machine.servers {
@@ -808,6 +812,9 @@ struct HostListView: View {
         if store.tmuxCatalogLoadError != nil {
             messages.append(
                 String(localized: "The saved Tmux Hosts could not be read. Their original data was preserved, and no Tmux Host can be added."))
+        }
+        if store.cmuxCatalogLoadError != nil {
+            messages.append(String(localized: "The saved cmux Hosts could not be read."))
         }
         if store.rexCatalogLoadError != nil {
             messages.append(

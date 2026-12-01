@@ -512,6 +512,9 @@ extension HostHelperStore {
                 if host.serverKind == .tmux {
                     return try await connector.connectTmux(settings: settings)
                 }
+                if host.serverKind == .cmux {
+                    return try await connector.connectCmux(settings: settings, viewports: CmuxViewportLedger())
+                }
                 return try await connector.connectCore(settings: settings)
             },
             tmuxPaths: { host.storedTmuxPaths },

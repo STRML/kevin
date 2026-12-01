@@ -25,7 +25,7 @@ struct HostServerKey: Hashable, Codable, Sendable {
         case .herdrCore: name == HerdrCoreSessionName.normalized("") ? nil : name
         case .tmux: name == TmuxSocketName.defaultName ? nil : name
         // A Host has one Rex Server, which names no session (ADR 0049).
-        case .rex, .unconfirmed: nil
+        case .rex, .cmux, .unconfirmed: nil
         }
     }
 

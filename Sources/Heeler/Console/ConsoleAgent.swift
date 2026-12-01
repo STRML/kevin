@@ -6,6 +6,7 @@ enum AgentBackend: String, Codable, Hashable, Sendable, CaseIterable {
     case tui
     case rex
     case tmux
+    case cmux
 }
 
 /// One row of the Console (#8): an Agent joined with its Host identity and

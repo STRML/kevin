@@ -729,7 +729,7 @@ final class StartAgentStore {
     /// A herdr-core Host, and a tmux Host, find Agents through the user's
     /// interactive shell (ADR 0032), not the Host's PATH.
     var discoversThroughUserShell: Bool {
-        selectedHost?.serverKind == .herdrCore || selectedHost?.serverKind == .tmux || selectedHost?.serverKind == .rex
+        [.herdrCore, .tmux, .rex, .cmux].contains(selectedHost?.serverKind)
     }
 
     private var selectedHost: Host? {
@@ -739,7 +739,7 @@ final class StartAgentStore {
     /// Whether the form offers Existing vs New Workspace. Origin launches
     /// inherit the origin agent's Workspace and directory, so the choice
     /// would contradict that inheritance.
-    var offersNewWorkspace: Bool { origin == nil }
+    var offersNewWorkspace: Bool { origin == nil && selectedHost?.serverKind != .cmux }
 
     /// The workspaces the selected Host knows; empty when no Host is picked.
     var workspaces: [ConsoleWorkspace] {

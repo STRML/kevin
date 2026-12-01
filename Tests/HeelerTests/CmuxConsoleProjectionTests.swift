@@ -1,0 +1,161 @@
+import Foundation
+import Testing
+
+@testable import Heeler
+
+@MainActor
+struct CmuxConsoleProjectionTests {
+    @Test func onlyListedTerminalSurfacesBecomeRowsAndKeepTheirIDWhenMoved() throws {
+        let work = UUID().uuidString
+        let other = UUID().uuidString
+        let ids = (0..<22).map { _ in UUID().uuidString }
+        let terminals: [[String: Any]] = ids.enumerated().map { index, id in
+            var terminal: [String: Any] = ["id": id, "title": "Terminal \(index)", "current_directory": "/work/\(index)",
+                                           "is_focused": false, "is_ready": true]
+            if index == 2 { terminal["agent_source"] = "claude_code"; terminal["agent_state"] = "Running" }
+            if index == 3 { terminal["foreground_executable"] = "/Users/dev/bin/omp" }
+            if index == 4 { terminal["foreground_executable"] = "/opt/bin/agy" }
+            if index == 5 { terminal["foreground_executable"] = "/usr/local/bin/swarm" }
+            if index == 6 { terminal["foreground_executable"] = "/bin/zsh" }
+            return terminal
+        }
+        func rows(_ workID: String, name: String) throws -> ConsolePaneRowBuilder {
+            let json: [String: Any] = [
+                "groups": [],
+                "workspaces": [["id": workID, "window_id": UUID().uuidString, "title": name,
+                                "current_directory": "/work", "is_selected": false, "is_pinned": false,
+                                "unread_count": 0, "has_unread": false, "terminals": terminals,
+                                "surfaces": [["kind": "browser", "surface_id": UUID().uuidString]]]],
+                "workers": [["id": UUID().uuidString, "title": "headless worker", "agent_source": "codex"]]
+            ]
+            let data = try JSONSerialization.data(withJSONObject: json)
+            let inventory = try JSONDecoder().decode(CmuxInventory.self, from: data)
+            return ConsolePaneRowBuilder(host: Host(address: "mac", username: "dev", serverKind: .cmux),
+                                         inventory: CmuxOrganization.snapshot(inventory))
+        }
+        for (workspace, name) in [(work, "Build"), (other, "Review")] {
+            let builder = try rows(workspace, name: name)
+            let agents = builder.agentRows(liveChange: { _ in nil })
+            let panes = builder.terminalRows(agents: agents, liveChange: { _ in nil })
+            #expect(Set(panes.keys) == Set(ids))
+            #expect(Set(agents.keys) == [ids[2], ids[3], ids[4]])
+            #expect(agents[ids[2]]?.workspaceLabel == name)
+            #expect(panes[ids[2]]?.pane.cwd == "/work/2")
+            #expect(panes[ids[2]]?.displayTitle == "Terminal 2")
+            #expect(panes[ids[2]]?.workspaceID == workspace)
+        }
+    }
+}
+
+private actor RecordingCmuxTransport: CmuxTransport {
+    nonisolated let routeID: UUID? = nil
+    nonisolated let files = ScriptedTmuxHost()
+    nonisolated var hostHelperHost: any HostHelperHost { files }
+    nonisolated var hostServices: any HostServices { files }
+    let isConnected = true
+    nonisolated let eventsPipe = AsyncThrowingStream<CmuxEvent, any Error>.makeStream()
+    var reply = CmuxReply()
+    func setReply(_ reply: CmuxReply) { self.reply = reply }
+    private(set) var commands: [(Int?, CmuxCommand)] = []
+    func status() throws -> CmuxStatus { throw CmuxFailure.notConnected }
+    func events() -> AsyncThrowingStream<CmuxEvent, any Error> { eventsPipe.stream }
+    func send(_ command: CmuxCommand, generation: Int?) -> CmuxReply {
+        commands.append((generation, command))
+        return reply
+    }
+    func close() { eventsPipe.continuation.finish() }
+    func abandon() { close() }
+}
+
+extension CmuxConsoleProjectionTests {
+    @Test(.timeLimit(.minutes(1))) func aSocketModeRefusalStopsTheHostLoopUntilRetry() async throws {
+        let link = RecordingCmuxTransport()
+        let project = CmuxConsoleProjection(host: Host(address: "mac", username: "dev", serverKind: .cmux),
+                                            connect: { link }, onChange: {})
+        defer { project.end() }
+        project.start(isActive: true)
+        link.eventsPipe.continuation.yield(.unavailable(.init(reason: .refused, detail: "")))
+        while project.status != .failed(.cmuxAccessRefused) || project.transport != nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await link.commands.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aRestartInvalidatesEveryOldWriterEvenWhenTheUUIDShowsUpAgain() async throws {
+        let link = RecordingCmuxTransport()
+        let host = Host(address: "mac", username: "dev", serverKind: .cmux)
+        let project = CmuxConsoleProjection(host: host, connect: { link }, onChange: {})
+        defer { project.end() }
+        func emit(_ json: String) throws {
+            link.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(json.utf8))))
+        }
+        let pane = UUID().uuidString
+        let workspace = UUID().uuidString
+        func list(generation: Int) async throws {
+            try emit(#"{"t":"connected","gen":\#(generation),"socket":"test.sock"}"#)
+            try emit(#"{"t":"inventory","gen":\#(generation),"groups":[],"workspaces":[{"id":"\#(workspace)","title":"work","terminals":[{"id":"\#(pane)","title":"shell","is_ready":true}]}]}"#)
+            while project.generation != generation || project.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        project.start(isActive: true)
+        try await list(generation: 1)
+        #expect(await link.commands.isEmpty)
+        let firstInstance = try #require(project.inventoryCore)
+        let pin = TerminalCorePin(joined: firstInstance)
+        let reader = UUID()
+        let old = try await project.openSurface(pane, user: reader)
+        #expect(await link.commands.map(\.1) == [.attach(surfaceID: pane)])
+        try emit(#"{"t":"unavailable","reason":"not_running"}"#)
+        while !project.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+        await #expect(throws: CmuxFailure.notConnected) { try await project.closePane(pane) }
+        #expect(throws: CmuxFailure.notConnected) { try project.require(old, user: reader) }
+        try await list(generation: 2)
+        let handler = TerminalSessionHandler { _ in Issue.record("A retired terminal detail reopened") }.keeping(to: pin)
+        let request = TerminalAttachRequest(target: .terminal(pane), cols: 80, rows: 24)
+        await #expect(throws: TerminalProgramEnd.finished) { try await project.terminalRunner()(request, handler) }
+        #expect(throws: CmuxFailure.notConnected) { try project.require(old, user: reader) }
+        await project.release(old, user: reader)
+        #expect(await link.commands.map(\.1) == [.attach(surfaceID: pane)])
+        try await project.closePane(pane)
+        #expect(await link.commands.last?.0 == 2)
+        #expect(await link.commands.last?.1 == .closeSurface(surfaceID: pane, force: true))
+    }
+}
+
+
+extension CmuxConsoleProjectionTests {
+    @Test(.timeLimit(.minutes(1))) func launchingUsesOneCreateWithTheRequestedDirectoryAndProgram() async throws {
+        let link = RecordingCmuxTransport()
+        let host = Host(address: "mac", username: "dev", serverKind: .cmux)
+        let project = CmuxConsoleProjection(host: host, connect: { link }, onChange: {})
+        defer { project.end() }
+        let workspace = UUID().uuidString
+        let pane = UUID().uuidString
+        let events = [
+            #"{"t":"connected","gen":8,"socket":"test.sock"}"#,
+            #"{"t":"inventory","gen":8,"groups":[],"workspaces":[{"id":"\#(workspace)","title":"work","terminals":[]}]}"#
+        ]
+        for event in events {
+            link.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(event.utf8))))
+        }
+        project.start(isActive: true)
+        while project.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+        await link.setReply(CmuxReply(surfaceID: pane, workspaceID: workspace))
+        let cwd = "/work/with spaces"
+        let shell = try await project.createShellTerminal(.init(workspaceID: workspace, cwd: cwd))
+        #expect(shell.paneID == pane)
+        let request = AgentLaunchRequest(kind: "omp", name: "build", arguments: ["--profile", "two words"],
+                                         workspaceID: workspace, cwd: cwd, environment: ["TEAM": "dev"])
+        let agent = try await project.startAgent(request)
+        #expect(agent.paneID == pane)
+        let sent = await link.commands
+        #expect(sent.map(\.0) == [8, 8])
+        #expect(sent.first?.1 == .createTerminal(workspaceID: workspace, cwd: cwd, argv: [], environment: [:]))
+        guard case .createTerminal(let target, let directory, let argv, let environment) = sent.last?.1 else {
+            Issue.record("Expected one atomic create for the agent")
+            return
+        }
+        #expect(target == workspace && directory == cwd)
+        #expect(argv == ["omp", "--profile", "two words"])
+        #expect(environment["TEAM"] == "dev")
+    }
+}

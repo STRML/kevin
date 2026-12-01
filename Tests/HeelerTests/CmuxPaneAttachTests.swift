@@ -1,0 +1,76 @@
+import Foundation
+import Testing
+
+@testable import Heeler
+
+@MainActor
+struct CmuxPaneAttachTests {
+    @Test func anAttachPaintsItsSurfaceAndStopsWritingWhenThePaneCloses() async throws {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        var releases = 0
+        let attach = CmuxPaneAttach(surfaceID: pane, write: { writes.append($0) }, release: { releases += 1 })
+        let session = attach.open()
+        var output = session.output.makeAsyncIterator()
+        attach.receive(nil)
+        attach.receive(CmuxGrid(surfaceID: UUID().uuidString, columns: 10, rows: 3,
+                                rowSpans: [.init(row: 0, column: 0, text: "wrong")]))
+        attach.receive(CmuxGrid(surfaceID: pane, columns: 10, rows: 3,
+                                rowSpans: [.init(row: 0, column: 0, text: "right")]))
+        let paint = try #require(try await output.next())
+        #expect(String(decoding: paint, as: UTF8.self).contains("right"))
+        attach.receive(nil)
+        try await session.sendAcknowledged(Data("hello\r".utf8))
+        #expect(writes == [.text("hello"), .key("enter")])
+        attach.finish(throwing: TerminalProgramEnd.finished)
+        do {
+            _ = try await output.next()
+            Issue.record("The closed pane still supplied output")
+        } catch TerminalProgramEnd.finished {}
+        await #expect(throws: (any Error).self) { try await session.sendAcknowledged(Data("late".utf8)) }
+        #expect(writes == [.text("hello"), .key("enter")])
+        await session.end()
+        await session.end()
+        #expect(releases == 1)
+    }
+
+    @Test func typingAfterAnotherViewerTakesTheSizeReclaimsTheLocalGrid() async throws {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: pane, write: { writes.append($0) }, release: {})
+        let session = attach.open(columns: 40, rows: 20)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        attach.lostSize()
+        session.resize(cols: 42, rows: 21)
+        try await session.sendAcknowledged(Data("a".utf8))
+        #expect(writes == [.viewport(40, 20), .viewport(42, 21), .text("a")])
+        await session.end()
+        #expect(writes.last == .clearViewport)
+    }
+
+    @Test func viewportsAndInputStayWithTheirOwnAttach() async throws {
+        let pane = UUID().uuidString
+        var first: [CmuxPaneAttach.Input] = []
+        var second: [CmuxPaneAttach.Input] = []
+        let a = CmuxPaneAttach(surfaceID: pane, write: { first.append($0) }, release: {})
+        let b = CmuxPaneAttach(surfaceID: pane, write: { second.append($0) }, release: {})
+        let one = a.open()
+        let two = b.open()
+        let grid = CmuxGrid(surfaceID: pane, columns: 80, rows: 24, rowSpans: [.init(row: 0, column: 0, text: "shared")])
+        a.receive(grid)
+        b.receive(grid)
+        var screenOne = one.output.makeAsyncIterator()
+        var screenTwo = two.output.makeAsyncIterator()
+        #expect(try await screenOne.next() == screenTwo.next())
+        one.resize(cols: 40, rows: 20)
+        try await one.sendAcknowledged(Data([0x03]))
+        two.resize(cols: 90, rows: 40)
+        try await two.sendAcknowledged(Data("界".utf8))
+        await one.end()
+        #expect(first == [.viewport(40, 20), .key("ctrl-c"), .clearViewport])
+        #expect(second == [.viewport(90, 40), .text("界")])
+        await two.end()
+        #expect(second.last == .clearViewport)
+    }
+}
