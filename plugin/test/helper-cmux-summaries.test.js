@@ -535,12 +535,32 @@ suite("a summary that must not outlive what it was read for", () => {
     assert.equal(written().panes.ABC.text, "second");
   });
 
-  test("shows a pane that first appears after the gap", async () => {
+  test("shows a pane that was not there before the gap", async () => {
     const writer = summaries();
+    await writer.refresh(BOOT, []);
     writer.forget();
     transcript([prompt(0, "go"), said(10, "fresh")]);
     await writer.refresh(BOOT, [item("idle")]);
     assert.equal(written().panes.ABC.text, "fresh");
+  });
+
+  test("holds every pane the first snapshot lists when events were lost before it", async () => {
+    transcript([prompt(0, "go"), said(10, "saved before the gap")]);
+    const writer = summaries();
+    writer.forget();
+    await writer.refresh(BOOT, [item("idle")]);
+    assert.deepEqual(written().panes, {});
+    await writer.refresh(BOOT, [item("idle", { requestAt: START + 5000 })]);
+    assert.equal(written().panes.ABC.text, "saved before the gap");
+  });
+
+  test("does not take a change of status alone for news of a session", async () => {
+    transcript([prompt(0, "go"), said(10, "old")]);
+    const writer = summaries();
+    await writer.refresh(BOOT, [item("idle")]);
+    writer.forget();
+    await writer.refresh(BOOT, [item("working")]);
+    assert.deepEqual(written().panes, {});
   });
 });
 
@@ -617,6 +637,12 @@ suite("a Codex pane's second turn", () => {
     rollout([answer(1, "Earlier."), answer(3, "This turn.")]);
     await summaries().refresh(BOOT, [codex({ strongAt: START + 2000 })]);
     assert.equal(written().panes.ABC.text, "This turn.");
+  });
+
+  test("shows no earlier prompt when a hook names a newer one the rollout does not hold yet", async () => {
+    rollout([event(0.5, "task_started"), event(0.7, "user_message", { message: "earlier prompt" })]);
+    await summaries().refresh(BOOT, [codex({ strongAt: START + 2000 })]);
+    assert.deepEqual(written().panes, {});
   });
 
   test("shows nothing when a hook reports a prompt the rollout does not hold yet", async () => {

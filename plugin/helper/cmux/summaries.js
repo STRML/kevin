@@ -135,7 +135,10 @@ function codexWords({ status, entries, pane }) {
   if (last !== undefined) return wordsOf("said", plain(assistantText(last)), last.at);
   // Only a prompt that belongs to the turn that began last.
   const opened = stamped.findLastIndex(opensCodexTurn);
-  const typed = stamped.slice(Math.max(opened, 0)).findLast(isEvent(["user_message"]));
+  const typed = stamped
+    .slice(Math.max(opened, 0))
+    .filter((entry) => start === 0 || entry.at + SECOND_MS > start)
+    .findLast(isEvent(["user_message"]));
   return status === "working" && typed !== undefined ? wordsOf("prompt", typed.payload.message, typed.at) : null;
 }
 
@@ -164,6 +167,8 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
   // After lost events the book still holds what the pane was before them: a pane
   // shows no line until news of it comes, which changes what is recorded here.
   let quarantined = new Map();
+  // Events lost before any snapshot: the first one lists panes the book restored from before them.
+  let isFirstHeld = false;
 
   function remove() {
     rmSync(path, { force: true });
@@ -223,8 +228,8 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     (now() - state.readAt >= WORKING_EVERY_MS &&
       (state.isWorking || (state.words === null && state.tries < TRIES_WHEN_EMPTY)));
 
-  const newsOf = ({ status, pane }) =>
-    JSON.stringify([status, pane.session?.id, pane.sessionPid, pane.strongAt, pane.weakAt, pane.requestAt, pane.programAt]);
+  const newsOf = ({ pane }) =>
+    JSON.stringify([pane.session?.id, pane.sessionPid, pane.strongAt, pane.weakAt, pane.requestAt, pane.programAt]);
 
   const keyOf = ({ status, counters, pane }) =>
     [pane.session.id, pane.session.workstream, pane.sessionPid, status, pane.notice?.id, pane.strongAt, pane.requestAt, ...counters].join("\u0000");
@@ -269,7 +274,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     }
     if (next.boot !== boot) {
       memory.clear();
-      quarantined = new Map();
+      if (boot !== null) quarantined = new Map();
       boot = next.boot;
     }
     const panes = {};
@@ -316,6 +321,10 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
         keys: new Map(items.filter((entry) => entry.pane.session?.id).map((entry) => [entry.surface, keyOf(entry)])),
         panes: new Map(items.map((entry) => [entry.surface, newsOf(entry)])),
       };
+      if (isFirstHeld) {
+        quarantined = new Map(latest.panes);
+        isFirstHeld = false;
+      }
       if (running !== null) {
         queued = next;
         return running;
@@ -330,6 +339,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
       epoch += 1;
       memory.clear();
       quarantined = new Map(latest.panes);
+      isFirstHeld = latest.boot === null;
       remove();
     },
     clear() {
@@ -337,6 +347,8 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
       queued = null;
       memory.clear();
       quarantined = new Map();
+      isFirstHeld = false;
+      latest = { boot: null, keys: new Map(), panes: new Map() };
       boot = null;
       remove();
     },
