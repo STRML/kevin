@@ -455,9 +455,7 @@ private struct ClaudeDialogReader {
         let result = readQuestion(top: 0, titleStart: 0, tabs: nil, firstOption: firstOption, clippedAt: marker.index)
         guard let question = result.dialog, question.kind == .claudeQuestion,
               question.focus.focusedOrdinal != nil, question.options.count >= 3,
-              question.options.dropLast(2).allSatisfy({ $0.role == .answer && $0.isChecked == nil }),
-              question.options.suffix(2).map(\.role) == [.otherText, .chat],
-              question.options.suffix(2).map(\.label) == ["Type something.", "Chat about this"] else { return nil }
+              question.options.dropLast(2).allSatisfy({ $0.role == .answer && $0.isChecked == nil }) else { return nil }
         return result
     }
 
@@ -833,7 +831,9 @@ private struct ClaudeDialogReader {
         guard let footerRows = footerRows(from: clippedAt.map { $0 + 1 } ?? row) else { return nil }
         if clippedAt != nil {
             let hints = footerRows.map(\.trimmedText).joined(separator: " ")
-            guard sawInnerRule, hints == "Enter to select · ↑/↓ to navigate · Esc to cancel" else { return nil }
+            guard sawInnerRule, let chat = drafts.last, chat.isChat, chat.label == "Chat about this",
+                  let other = drafts.dropLast().last, other.labelIsInactive, other.label == "Type something.",
+                  hints == "Enter to select · ↑/↓ to navigate · Esc to cancel" else { return nil }
         }
         if !footerRows.isEmpty {
             let footer = ClaudeFooter(rows: footerRows)

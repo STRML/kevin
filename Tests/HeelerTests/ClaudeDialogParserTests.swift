@@ -113,8 +113,9 @@ struct ClaudeDialogParserTests {
         switch changed {
         case "caption": grid.rowSpans[index].text = "that"
         case "other choice":
-            grid.rowSpans[index].text = "3. Run everything."
-            grid.rowSpans[index].style = .default
+            grid.rowSpans[index].text = "3."
+            grid.rowSpans[index].cellWidth = 2
+            grid.rowSpans.append(.init(row: row, column: 5, text: "Run everything."))
         case "footer": grid.rowSpans[index].text = "Space to select · ↑/↓ to navigate · Esc to cancel"
         case "question style": grid.rowSpans[index].style = .default
         default: grid.rowSpans[index].text = " ↑ no more lines "
