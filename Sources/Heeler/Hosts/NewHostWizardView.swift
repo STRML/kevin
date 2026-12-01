@@ -182,7 +182,7 @@ struct NewHostWizardView: View {
             }
         }
         if NewHostSetupGuide.presentation(hostCount: catalog.hosts.count) == .inline {
-            NewHostSetupGuideSection()
+            NewHostSetupGuideSection(collapsible: true)
         }
         Section {
             HStack {

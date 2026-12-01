@@ -66,6 +66,11 @@ enum NewHostSetupGuide {
         case helpButton
     }
 
+    /// When the steps are collapsed, only the first is open.
+    static func opensFirst(_ step: Step) -> Bool {
+        step == Step.allCases.first
+    }
+
     static func presentation(hostCount: Int) -> Presentation {
         hostCount == 0 ? .inline : .helpButton
     }
@@ -146,13 +151,20 @@ extension TransportError {
     }
 }
 
-/// The steps as rows of a form, for the first step of Add Host and for its
-/// help sheet.
+/// The steps as rows of a form. On the first step of Add Host they are
+/// `collapsible`: each shows its title, and only the first is open. The help
+/// sheet keeps every step open.
 struct NewHostSetupGuideSection: View {
+    var collapsible = false
+
     var body: some View {
         Section {
             ForEach(Array(NewHostSetupGuide.Step.allCases.enumerated()), id: \.element) { index, step in
-                NewHostSetupStepRow(number: index + 1, step: step)
+                if collapsible {
+                    NewHostSetupDisclosureRow(number: index + 1, step: step)
+                } else {
+                    NewHostSetupStepRow(number: index + 1, step: step)
+                }
             }
         } header: {
             Text("Set up your Mac")
@@ -162,16 +174,14 @@ struct NewHostSetupGuideSection: View {
     }
 }
 
+/// A step with its title and detail always shown.
 private struct NewHostSetupStepRow: View {
     let number: Int
     let step: NewHostSetupGuide.Step
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(verbatim: "\(number)")
-                .font(.subheadline.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.tint)
-                .accessibilityHidden(true)
+            NewHostSetupStepNumber(number: number)
             VStack(alignment: .leading, spacing: 6) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(step.title)
@@ -185,26 +195,83 @@ private struct NewHostSetupStepRow: View {
                     String(localized: "Step \(number) of \(NewHostSetupGuide.Step.allCases.count). \(step.title). \(step.detail)"))
                 .accessibilityIdentifier("hosts.wizard.setup.\(step.rawValue)")
                 if step == .tailscale {
-                    tailscaleLinks
+                    NewHostTailscaleLinks()
                 }
             }
         }
     }
+}
 
-    /// Each link is a borderless button of its own, so a tap on the row opens
-    /// nothing and VoiceOver reaches both.
-    @ViewBuilder
-    private var tailscaleLinks: some View {
+/// A step that opens on a tap: the title is the label, and the detail and any
+/// links are what opens. The disclosure says expanded or collapsed to VoiceOver.
+private struct NewHostSetupDisclosureRow: View {
+    let number: Int
+    let step: NewHostSetupGuide.Step
+    @State private var isExpanded: Bool
+
+    init(number: Int, step: NewHostSetupGuide.Step) {
+        self.number = number
+        self.step = step
+        _isExpanded = State(initialValue: NewHostSetupGuide.opensFirst(step))
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $isExpanded) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(step.detail)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                if step == .tailscale {
+                    NewHostTailscaleLinks()
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                NewHostSetupStepNumber(number: number)
+                Text(step.title)
+                    .font(.subheadline.weight(.semibold))
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(
+                String(localized: "Step \(number) of \(NewHostSetupGuide.Step.allCases.count). \(step.title)"))
+        }
+        .accessibilityIdentifier("hosts.wizard.setup.\(step.rawValue)")
+    }
+}
+
+private struct NewHostSetupStepNumber: View {
+    let number: Int
+
+    var body: some View {
+        Text(verbatim: "\(number)")
+            .font(.subheadline.weight(.semibold).monospacedDigit())
+            .foregroundStyle(.tint)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Each link is a borderless button of its own, so a tap on the row opens
+/// nothing and VoiceOver reaches both. Their text lines up with the step's at
+/// every text size.
+private struct NewHostTailscaleLinks: View {
+    var body: some View {
         if let url = NewHostSetupGuide.tailscaleAppStoreURL {
-            Link("Tailscale on the App Store", destination: url)
-                .font(.footnote)
-                .buttonStyle(.borderless)
+            link("Tailscale on the App Store", url)
         }
         if let url = NewHostSetupGuide.tailscaleDownloadURL {
-            Link("Tailscale for Mac", destination: url)
-                .font(.footnote)
-                .buttonStyle(.borderless)
+            link("Tailscale for Mac", url)
         }
+    }
+
+    private func link(_ title: LocalizedStringKey, _ url: URL) -> some View {
+        Link(destination: url) {
+            Text(title)
+                .font(.footnote)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.borderless)
     }
 }
 

@@ -114,6 +114,11 @@ struct NewHostSetupGuideTests {
         #expect(NewHostSetupGuide.presentation(hostCount: 12) == .helpButton)
     }
 
+    @Test func collapsedStepsOpenOnlyTheFirst() {
+        let open = NewHostSetupGuide.Step.allCases.filter(NewHostSetupGuide.opensFirst)
+        #expect(open == [.tailscale])
+    }
+
     @Test func theStepsRunInTheOrderOfTheSetup() {
         #expect(
             NewHostSetupGuide.Step.allCases.map(\.rawValue) == [
