@@ -471,6 +471,9 @@ class Loop:
             self.stderr.append(line.decode(errors="replace"))
 
     def send(self, **command):
+        # A viewport here is the user's take unless a test says it is a resize.
+        if command.get("cmd") == "viewport":
+            command.setdefault("take", True)
         if command.get("cmd") != "ping":
             command.setdefault("deadline", host_now() + 30)
         surface = command.get("surface_id")
@@ -1353,6 +1356,19 @@ class AttachmentTests(unittest.TestCase):
         later.assert_ok(self.reattach(later, 4, reopen=True))
         later.assert_ok(self.reattach(later, 5))
 
+    def test_an_exec_replaced_while_cmux_answers_carries_nothing_out(self):
+        for fields in ({"cmd": "input", "text": "a"}, {"cmd": "key", "key": "enter"}, {"cmd": "close"},
+                       {"cmd": "viewport", "columns": 50, "rows": 30}, {"cmd": "settle"}):
+            loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
+            loop.fake.slow = {"mobile.terminal.viewport": 0.3}
+            loop.send(id=2, gen=1, surface_id=ONE, **fields)
+            time.sleep(0.1)
+            Path(loop.fake.state.name, "exec-" + loop.client).write_text("a newer exec")
+            self.assertEqual(loop.result(2)["error"]["code"], "superseded", fields)
+            self.assertEqual(self.inputs(loop), [])
+            self.assertEqual(loop.wait_exit(), 0)
+            self.assertIsNone(loop.fake.pane_size())
+
     def test_a_size_or_an_attach_that_expires_while_cmux_answers_is_not_carried_out(self):
         loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
         loop.fake.slow = {"mobile.terminal.viewport": 0.3}
@@ -1641,7 +1657,7 @@ class ReplacedExecTests(unittest.TestCase):
     def sized(self):
         loop = self.start()
         identifier = loop.attach({"surface_id": ONE})["attachment"]
-        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 50, "rows": 30})
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 50, "rows": 30, "take": True})
         loop.poll(ONE)
         return loop, loop.attached[ONE]
 
@@ -1847,9 +1863,65 @@ class ViewportTests(unittest.TestCase):
             until(lambda: any(
                 e["t"] == "grid" and e["grid"]["row_spans"][0]["text"] == "both see this" for e in loop.seen),
                 what="shared output")
-        first.send(id=3, gen=1, cmd="input", surface_id=ONE, text="a")
+        first.send(id=3, gen=1, cmd="viewport", surface_id=ONE, columns=50, rows=30)
+        first.assert_ok(first.result(3))
         second.expect("viewport", surface_id=ONE, active=False, reason="taken_over")
         until(lambda: first.fake.viewports[ONE] == {first.participant(): (50, 30)}, what="first's size alone")
+
+    def test_typing_never_takes_the_size_back(self):
+        first = self.start()
+        second = self.second_phone(first, (90, 40))
+        first.expect("viewport", surface_id=ONE, active=False, reason="taken_over")
+        until(lambda: first.fake.viewports[ONE] == {second.participant(): (90, 40)}, what="second's size alone")
+        for number, fields in enumerate(
+                [{"cmd": "input", "text": "a"}, {"cmd": "input", "text": "a", "paste": True},
+                 {"cmd": "key", "key": "enter"}, {"cmd": "settle"}], start=3):
+            first.send(id=number, gen=1, surface_id=ONE, **fields)
+            first.assert_ok(first.result(number))
+        second.none("viewport", duration=0.5)
+        self.assertEqual(first.fake.viewports[ONE], {second.participant(): (90, 40)})
+
+    def resize(self, loop, identifier, columns=60, rows=25):
+        loop.send(id=identifier, gen=1, cmd="viewport", surface_id=ONE, columns=columns, rows=rows, take=False)
+        return loop.result(identifier)
+
+    def test_the_owner_resizes_its_size(self):
+        loop = self.start()
+        loop.assert_ok(self.resize(loop, 3))
+        until(lambda: loop.size_held() == (60, 25), what="resized")
+
+    def test_a_resize_that_arrives_after_a_takeover_changes_nothing(self):
+        first = self.start(timing={"poll": 30, "list": 30, "renew": 30})
+        second = self.second_phone(first, (90, 40))
+        until(lambda: second.size_held() == (90, 40), what="newer size")
+        # The first has not looked, so it does not know yet.
+        self.assertEqual(self.resize(first, 3)["error"]["code"], "not_owner")
+        self.assertEqual(
+            [e["t"] for e in first.seen if e["t"] == "viewport" or (e["t"] == "result" and e["id"] == 3)],
+            ["viewport", "result"])
+        time.sleep(0.3)
+        self.assertEqual(first.fake.viewports[ONE], {second.participant(): (90, 40)})
+        self.assertEqual(self.resize(first, 4)["error"]["code"], "not_owner")
+        second.none("viewport")
+
+    def test_a_resize_never_takes_a_size_nobody_asked_for(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.attach()
+        self.assertEqual(self.resize(loop, 2)["error"]["code"], "not_owner")
+        time.sleep(0.3)
+        self.assertIsNone(loop.size_held())
+
+    def test_a_resize_after_the_size_was_given_back_waits_for_a_take(self):
+        loop = self.start()
+        loop.send(id=3, gen=1, cmd="clear_viewport", surface_id=ONE)
+        loop.assert_ok(loop.result(3))
+        self.assertEqual(self.resize(loop, 4)["error"]["code"], "not_owner")
+        time.sleep(0.3)
+        self.assertIsNone(loop.size_held())
+        loop.send(id=5, gen=1, cmd="viewport", surface_id=ONE, columns=60, rows=25)
+        loop.assert_ok(loop.result(5))
+        until(lambda: loop.size_held() == (60, 25), what="taken again")
 
     def test_two_phones_of_one_size_are_told_apart(self):
         first = self.start()

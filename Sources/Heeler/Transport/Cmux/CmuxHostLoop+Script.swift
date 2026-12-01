@@ -849,15 +849,6 @@ class Loop:
                 self.drop(surface, "closed")
             raise
 
-    def activate(self, attachment):
-        """Makes this the viewer used last, whose size the pane takes."""
-        if attachment.size is None:
-            return
-        self.state.write("claim-" + attachment.surface, attachment.participant)
-        attachment.asserting = True
-        attachment.renew_at = 0.0
-        attachment.poll_at = 0.0
-
     def yield_if_claimed(self, attachment):
         if attachment.asserting and self.state.read("claim-" + attachment.surface) != attachment.participant:
             attachment.asserting = False
@@ -1066,10 +1057,6 @@ class Loop:
             if error.code == "not_found":
                 self.drop(attachment.surface, "closed")
             raise
-        try:
-            self.activate(attachment)
-        except Failure:
-            pass  # What was typed arrived; only the size stays as it was.
         attachment.poll_at = 0.0
         reply = {"surface_id": attachment.surface}
         # Input answers `queued`; a paste says so in `delivery`.
@@ -1117,9 +1104,17 @@ class Loop:
             raise Failure("invalid", "columns and rows must be positive integers")
         self.authorize(attachment)
         self.still_wanted()
+        if command.get("take") is True:
+            # The viewer who took last holds the pane's size, on this loop and every other.
+            self.state.write("claim-" + attachment.surface, attachment.participant)
+            attachment.asserting = True
+        else:
+            self.yield_if_claimed(attachment)
+            if not attachment.asserting:
+                raise Failure("not_owner", "This viewer does not hold the terminal's size")
         # cmux's own limits.
         attachment.size = (min(max(columns, 20), 300), min(max(rows, 5), 120))
-        self.activate(attachment)
+        attachment.renew_at = attachment.poll_at = 0.0
         return {"surface_id": attachment.surface}
 
     def clear_viewport(self, command):
@@ -1198,9 +1193,7 @@ class Loop:
         self.require_cmux()
         if command.get("gen") != self.generation:
             raise Failure("stale", "The command was for an earlier cmux connection")
-        if self.superseded():
-            self.stopping = True
-            raise Failure("superseded", "A newer connection replaced this one")
+        self.require_current()
         deadline = command.get("deadline")
         if type(deadline) not in (int, float):
             raise Failure("invalid", "deadline must be a time on the Host's clock")
@@ -1208,8 +1201,15 @@ class Loop:
         if command.get("cmd") not in RELEASES:
             self.still_wanted()
 
+    def require_current(self):
+        if self.superseded():
+            self.stopping = True
+            raise Failure("superseded", "A newer connection replaced this one")
+
     def still_wanted(self):
-        """Asked again after any wait: past the deadline the app may have told the user it failed."""
+        """Asked again after any wait: a newer loop may have started, and past the deadline the
+        app may have told the user the command failed."""
+        self.require_current()
         if host_now() > self.deadline:
             raise Failure("expired", "The command came too late and was not carried out")
 

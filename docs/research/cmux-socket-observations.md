@@ -147,8 +147,9 @@ for sshd ending a session (measured, one run).
 
 Each attachment sizes the pane under its own client id, `kevin-<install>-<attachment>`, so one viewer can neither
 renew nor clear another's size. Under `smallest`, two live sizes would give the minimum. The loops on one Mac
-therefore name the viewer used last in `~/.cache/kevin-cmux/claim-<surface>`, and every other one stops renewing and
-clears its own size. Under `smallest`, a phone larger than the Mac window does not enlarge the pane.
+therefore name the viewer that took the size last in `~/.cache/kevin-cmux/claim-<surface>`, and every other one stops
+renewing and clears its own size. Only a viewport command with `take` takes it. A viewport command without `take`
+resizes the owner's size and is refused with `not_owner` from anybody else, and typing never takes it. Under `smallest`, a phone larger than the Mac window does not enlarge the pane.
 
 Because the socket does not gate input, the loop asks `mobile.terminal.viewport` with no size before every input,
 paste, key, close, settle and resize, and once a second. A `detached` answer ends the attachment, and the terminal
