@@ -60,7 +60,10 @@ extension CmuxConsoleProjection {
 
     func checkedComposerSend(for paneID: String, keepingTo corePin: TerminalCorePin,
                              live: @escaping @MainActor () -> (any ConsoleHostProjection)?) -> (any CheckedComposerSend)? {
-        typing(paneID)
+        guard let inventoryCore, corePin.admits(inventoryCore) else {
+            return CmuxChatTyping { throw CmuxFailure.notConnected }
+        }
+        return typing(paneID)
     }
 
     func readAgentScreen(_ paneID: String) async throws -> ANSIScreen { try await typing(paneID).readScreen() }

@@ -3271,7 +3271,7 @@ final class ConsoleStore {
             // and a tmux one reuse an address such as `%0`, without bumping
             // `transportGeneration`.
             let kind = projection.host.serverKind
-            let serverInstance = kind == .tmux || kind == .rex ? projection.inventoryCore : nil
+            let serverInstance = kind == .tmux || kind == .rex || kind == .cmux ? projection.inventoryCore : nil
             let tmuxServerInstance = kind == .tmux ? serverInstance : nil
             // A detail stays on a departed Agent, and so does its terminal.
             let agents = Array(projection.agentsByPane.values)
