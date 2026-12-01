@@ -238,6 +238,7 @@ struct CmuxChatProjectionTests {
             while store.agents.first?.agent.terminalTitle != "tick \(frame)" { try await Task.sleep(for: .milliseconds(1)) }
             if store.chatDisplayAgents != previous {
                 publications.append(clock.clock.now())
+                #expect(store.switcherAgents.map(\.id.paneID) == panes)
                 previous = store.chatDisplayAgents
             }
             let current = try #require(store.detailAgent(for: first.id))
