@@ -31,8 +31,13 @@ SOURCES = [
     ROOT / "Sources/Heeler/Transport/Tmux/TmuxVersion.swift",
     ROOT / "Sources/Heeler/Transport/Tmux/TmuxSocketName.swift",
     ROOT / "Sources/Heeler/Transport/Rex/RexProbe.swift",
+    ROOT / "Sources/Heeler/Transport/Cmux/CmuxProbe.swift",
+    ROOT / "Sources/Heeler/Transport/Cmux/CmuxWire.swift",
+    ROOT / "Sources/Heeler/Transport/Cmux/CmuxHostLoop.swift",
+    ROOT / "Sources/Heeler/Transport/Cmux/CmuxHostLoop+Script.swift",
     ROOT / "scripts/fixtures/herdr-core-tool-stubs.swift",
     ROOT / "scripts/fixtures/string-localized-shim.swift",
+    ROOT / "scripts/fixtures/server-kind-detection-shim.swift",
 ]
 NONCE = "0123456789abcdef"
 # The shape of ServerKindDetection's read, with one directory the exec's PATH lacks.
