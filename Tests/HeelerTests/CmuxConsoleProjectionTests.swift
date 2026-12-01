@@ -744,3 +744,31 @@ extension CmuxConsoleProjectionTests {
         try await second.run.value
     }
 }
+
+extension CmuxConsoleProjectionTests {
+    @Test(.timeLimit(.minutes(1))) func theWheelReachesTheHostAndARefusalOfItEndsNothing() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        await link.paint { sequence in
+            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":\#(sequence),"grid":{"format":"cmux.render-grid.v1","columns":80,"rows":24,"active_screen":"alternate","modes":[{"code":1000,"on":true}],"row_spans":[]}}"#
+            return CmuxEvent(line: Data(line.utf8))
+        }
+        let view = try await watch(project, pane)
+        let screen = try await project.openSurface(pane, user: UUID())
+        while screen.grid == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let failure = refusal(.busy)
+        await link.script { command in
+            if case .scroll = command { throw failure }
+        }
+        let notches = String(repeating: "\u{1B}[<64;8;5M", count: 3)
+        try await view.session.sendAcknowledged(Data(notches.utf8))
+        let held = RecordingCmuxTransport.held(pane)
+        try await waitsFor(.scroll(held, lines: 1, column: 7, row: 4), on: link)
+        try await view.session.sendAcknowledged(Data("a".utf8))
+        #expect(await link.commands.last?.1 == .input(held, text: "a", paste: false))
+        #expect(screen.localWrites == 1)
+        await view.session.end()
+    }
+}
