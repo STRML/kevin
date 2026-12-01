@@ -69,7 +69,6 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             self.transport = transport
             opening = Task {
                 await prior?.value
-                try Task.checkCancellation()
                 let reply = try await transport.send(.attach(surfaceID: id, reopen: reopen), generation: generation)
                 guard let attachment = reply.attachment else { throw CmuxFailure.malformedResponse }
                 return attachment
@@ -225,21 +224,29 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         for viewer in surface.viewers.values { viewer.receive(grid) }
     }
 
-    private func end(_ surface: Surface, _ reason: CmuxDetachReason) {
-        guard reason == .revoked else { return drop(surface.id, reason: TerminalProgramEnd.finished) }
-        revoked.insert(surface.id)
-        drop(surface.id, reason: Self.disconnectedOnTheMac)
+    /// Drops a surface the loop detached and says why. The loop also closes an
+    /// attachment that a late attach replaced, so a pane still listed that has
+    /// painted comes back.
+    @discardableResult
+    private func end(_ surface: Surface, _ reason: CmuxDetachReason) -> any Error {
+        let error: any Error
+        if reason == .revoked {
+            revoked.insert(surface.id)
+            error = Self.disconnectedOnTheMac
+        } else if terminalsByPane[surface.id] != nil, surface.grid != nil {
+            error = TerminalProgramEnd.restarted
+        } else {
+            error = TerminalProgramEnd.finished
+        }
+        drop(surface.id, reason: error)
+        return error
     }
 
     /// Takes up the loop's answer, with whatever arrived ahead of it.
     private func claim(_ attachment: CmuxAttachment, for surface: Surface) throws {
         guard surface.attachment == nil else { return }
         surface.attachment = attachment
-        if let reason = surface.earlyEnds[attachment] {
-            end(surface, reason)
-            if reason == .revoked { throw Self.disconnectedOnTheMac }
-            throw TerminalProgramEnd.finished
-        }
+        if let reason = surface.earlyEnds[attachment] { throw end(surface, reason) }
         revoked.remove(surface.id)
         if let early = surface.earlyGrids[attachment] { show(early.grid, early.sequence, on: surface) }
         surface.earlyGrids = [:]
@@ -260,7 +267,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
 
     private func drop(_ id: String, reason: any Error) {
         guard let surface = surfaces.removeValue(forKey: id) else { return }
-        surface.opening.cancel()
+        // `opening` is left to finish: cancelling a command mid-line ends the
+        // whole exec, and the loop or the new connection has dropped the pane.
         for viewer in surface.viewers.values { viewer.finish(throwing: reason) }
         surface.viewers.removeAll()
         surface.users.removeAll()
@@ -322,9 +330,25 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             return surface
         } catch {
             await release(surface, user: user)
-            guard (error as? CmuxFailure)?.code == .revoked else { throw error }
+            throw attachFailure(error, of: id)
+        }
+    }
+
+    /// A refused attach, in the words and cases the terminal views act on.
+    private func attachFailure(_ error: any Error, of id: String) -> any Error {
+        guard let failure = error as? CmuxFailure else { return error }
+        let away = TransportError.sshUnreachable(detail: failure.localizedDescription)
+        if failure == .notConnected { return away }
+        guard let code = failure.code else { return failure }
+        switch code {
+        case CmuxCommandError.Code.revoked:
             revoked.insert(id)
-            throw Self.disconnectedOnTheMac
+            return Self.disconnectedOnTheMac
+        case CmuxCommandError.Code.notFound: return TerminalProgramEnd.finished
+        case CmuxCommandError.Code.expired: return TransportError.timedOut
+        case CmuxCommandError.Code.disconnected, CmuxCommandError.Code.stale, CmuxCommandError.Code.superseded:
+            return away
+        default: return TransportError.hostFeatureUnavailable(feature: failure.localizedDescription)
         }
     }
 
@@ -384,7 +408,12 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             default: break
             }
             let command = try input.command(self.attachment(of: surface))
-            try await surface.transport.send(command, generation: surface.generation)
+            do {
+                try await surface.transport.send(command, generation: surface.generation)
+            } catch let failure as CmuxFailure where failure.code == .expired || failure.code == .busy {
+                // Nothing was sent, and the attachment stands.
+                throw TerminalAttachInputError.notSent
+            }
         }, release: { [weak self] in await self?.release(surface, user: user) })
         surface.viewers[user] = viewer
         viewer.receive(surface.grid)
