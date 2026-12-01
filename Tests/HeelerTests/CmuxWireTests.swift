@@ -85,6 +85,27 @@ enum CmuxWireVectors {
         #expect(try object(CmuxCommand.ping) == CmuxWireVectors.line("commands", "ping") as NSDictionary)
     }
 
+    @Test func namesTheKeysTheHostCanPressAndNoOthers() throws {
+        let keys = try #require(try CmuxWireVectors.root()["keys"] as? [String: Any])
+        let pressed = try #require(keys["pressed"] as? [String: String])
+        let typed = try #require(keys["typed"] as? [String: String])
+        let refused = try #require(keys["refused"] as? [String])
+        #expect(pressed.count > 20)
+        for name in Array(pressed.keys) + Array(typed.keys) {
+            #expect(CmuxKey(named: name)?.name == name, "\(name)")
+        }
+        for name in refused {
+            #expect(CmuxKey(named: name) == nil, "\(name)")
+        }
+        let spelled: [CmuxKey] = [
+            .enter, .escape, .tab, .shiftTab, .shiftEnter, .altEnter, .backspace, .delete, .up, .down, .left,
+            .right, .home, .end, .pageUp, .pageDown,
+        ]
+        for key in spelled + [CmuxKey.control("z")].compactMap({ $0 }) {
+            #expect(CmuxKey(named: key.name) == key, "\(key.name)")
+        }
+    }
+
     @Test func onlyLettersMakeControlKeys() {
         #expect(CmuxKey.control("C") == CmuxKey.control("c"))
         #expect(CmuxKey.control("é") == nil)
