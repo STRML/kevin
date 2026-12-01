@@ -17,6 +17,10 @@ PY = sys.executable
 # Ordered approximately slowest-first so long shell/tmux suites start at t=0.
 COMMANDS: list[tuple[str, list[str]]] = [
     ("test-tmux-inventory-loop", [PY, "scripts/test-tmux-inventory-loop.py"]),
+    ("test-cmux-swift", [PY, "scripts/cmux-swift-test.py"]),
+    ("test-cmux-host-loop", [PY, "scripts/cmux-host-loop-test.py"]),
+    ("test-cmux-probe-keys", [PY, "scripts/cmux-probe-keys-test.py"]),
+    ("test-swarm-rooms-shell", [PY, "scripts/test-swarm-rooms-shell.py"]),
     ("test-testflight", [PY, "scripts/test-testflight.py"]),
     ("test-host-helper-scripts", [PY, "scripts/test-host-helper-scripts.py"]),
     ("test-devin-session", [PY, "scripts/test-devin-session.py"]),
