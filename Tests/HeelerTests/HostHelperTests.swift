@@ -2029,9 +2029,11 @@ struct HostHelperResumeTests {
             .stageFiles(staging: "/h/staging-x", app: "/h/app", files: [inline, copy]), nonce: "n"
         ).text
         #expect(stage.contains("head -c 2"))
-        // A copy refuses a link at the file, below it or at the folder itself.
+        // A copy refuses a link at the file, below it or at the folder itself,
+        // and a file that is not the user's own.
         for link in ["/h/app", "/h/app/sub", "/h/app/sub/two.js"] {
             #expect(stage.contains("[ ! -h '\(link)' ]"), "\(link)")
         }
+        #expect(stage.contains("[ -O '/h/app/sub/two.js' ]"))
     }
 }

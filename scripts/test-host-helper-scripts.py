@@ -288,6 +288,14 @@ def shells() -> list[str]:
     return found
 
 
+# Logs each file a hash is asked of, then hashes it with whichever tool the Host has.
+HASH_SPY = '''#!/bin/sh
+for file in "$@"; do printf '%s\\n' "$file" >> "$FAKE_LOG"; done
+if [ -x /usr/bin/sha256sum ]; then exec /usr/bin/sha256sum "$@"; fi
+exec /usr/bin/shasum -a 256 "$@"
+'''
+
+
 class HelperScriptCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -732,8 +740,14 @@ class InstallStepTests(HelperScriptCase):
         staging.mkdir(parents=True)
         with open(staging / "big.bin", "wb") as big:
             big.truncate(5 * 1024 * 1024)
+        (staging / "main.js").write_text("one\n")
+        self.tool("sha256sum", HASH_SPY)
         result = self.run_script(step="hashTree", path=str(staging), forInstall=True)
         self.assertIn("foreign big.bin", result.stdout)
+        self.assertIn(f"hash {hashlib.sha256(b'one\n').hexdigest()} main.js", result.stdout)
+        opened = self.log.read_text()
+        self.assertIn("main.js", opened)
+        self.assertNotIn("big.bin", opened)
 
     def test_hash_tree_for_an_install_fails_closed_on_a_file_it_cannot_read(self) -> None:
         if os.geteuid() == 0:
@@ -766,6 +780,12 @@ class InstallStepTests(HelperScriptCase):
         result = self.run_script(step="hashTree", path=str(staging), forInstall=True)
         self.assertIn("foreign", result.stdout)
         self.assertNotIn("main.js", result.stdout)
+
+    def test_stage_files_copies_only_a_file_that_is_the_users_own(self) -> None:
+        text = self.script(
+            step="stageFiles", staging=str(self.helper_dir / "staging-1"), app=str(self.helper_dir / "app"),
+            staged=[{"path": "main.js", "sha256": self.sha("one\n")}])
+        self.assertIn(f"[ -O '{self.helper_dir / 'app/main.js'}' ]", text)
 
     def stage(self, staging: Path, files: list[dict]) -> subprocess.CompletedProcess:
         return self.run_script(
