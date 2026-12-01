@@ -32,6 +32,9 @@ struct ClaudeToolSummary: Sendable, Equatable {
             let description = input.description.flatMap { $0.isEmpty ? nil : $0 }
             let command = input.command.flatMap { $0.isEmpty ? nil : $0 }
             self.init(kind: .other, title: description ?? use.name, subtitle: command)
+        case "REPL":
+            // Its input is a script; the row names it by its description.
+            self.init(kind: .other, title: input.description.flatMap { $0.isEmpty ? nil : $0 } ?? use.name)
         case "Edit", "MultiEdit", "NotebookEdit":
             self.init(kind: .fileEdit, title: file)
         case "Write":
@@ -167,12 +170,43 @@ struct ClaudeToolSummary: Sendable, Equatable {
             return structured?.agentReport ?? content
         case "AskUserQuestion", "ToolSearch", "ExitPlanMode", "EnterPlanMode":
             return nil
+        case "REPL":
+            // A started script answers "(dispatched #n)"; its output comes
+            // with the events a Poll delivers.
+            return result.isError ? content : nil
+        case "Poll":
+            return eventOutput(of: result.content) ?? (result.isError ? content : nil)
         case "TodoWrite":
             guard let todos = structured?.todos ?? use.input.todos, !todos.isEmpty else { return content }
             return ChatToolPreview(capping: todos.map(Self.todoLine).joined(separator: "\n"))
         default:
             return content
         }
+    }
+
+    /// Whether a Poll has anything to show: it failed, or it delivered an
+    /// event. A Poll that delivered none, or has no result yet, is the
+    /// harness checking.
+    static func showsPoll(_ result: ClaudeToolResult?) -> Bool {
+        guard let result else { return false }
+        return result.isError || result.content.text.contains("<event ")
+    }
+
+    /// The log and result of each event a Poll delivered, without the
+    /// envelopes and the nonce list around them. An event the preview cap
+    /// cut short gives what it kept.
+    private static func eventOutput(of content: ChatToolPreview) -> ChatToolPreview? {
+        let bodies = content.text.components(separatedBy: "<event ").dropFirst().compactMap { segment -> String? in
+            guard let open = segment.firstIndex(of: ">") else { return nil }
+            let body = segment[segment.index(after: open)...]
+            let inside = body.range(of: "</event>").map { String(body[..<$0.lowerBound]) } ?? String(body)
+            let text = ClaudeText.joinedContent(ofTags: ["log", "result"], in: inside)
+            return text.isEmpty ? nil : text
+        }
+        guard !bodies.isEmpty else { return nil }
+        var preview = ChatToolPreview(capping: bodies.joined(separator: "\n"))
+        preview.isTruncated = preview.isTruncated || content.isTruncated
+        return preview
     }
 
     /// The files a call changed, as its row lists them. The program records

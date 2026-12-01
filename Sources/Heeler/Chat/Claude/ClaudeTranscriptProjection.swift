@@ -99,7 +99,7 @@ enum ClaudeTranscriptProjection {
             }
             // A scheduled fire settles its enqueue, but nobody sent it.
             if record.kind == .system("scheduled_task_fire") {
-                if let prompt = record.system?.scheduledPrompt.flatMap(promptText) {
+                if let prompt = record.system?.scheduledPrompt.flatMap { promptText($0) } {
                     fires.append((record.byteOffset, ClaudeTranscriptReducer.echoKey(prompt)))
                 }
                 continue
@@ -291,20 +291,20 @@ enum ClaudeTranscriptProjection {
                 record.sourceToolUseID == nil, isHuman(record.originKind),
                 record.promptSource.map(typedPromptSources.contains) ?? true
             else { return nil }
-            return promptText(record.texts.joined(separator: "\n"))
+            return promptText(record.texts.joined(separator: "\n"), isTypedByHuman: isTyped(record))
         case .attachment("queued_command"):
             guard let queued = record.attachment?.queuedCommand, !queued.isMeta,
                 queued.commandMode == nil || queued.commandMode == "prompt", isHuman(queued.originKind)
             else { return nil }
             // The user record written for it is recorded instead.
             if let source = queued.sourceUUID, indexed[source] != nil { return nil }
-            return promptText(queued.text)
+            return promptText(queued.text, isTypedByHuman: queued.originKind == "human")
         case .system("local_command"):
             guard case .command(let typed) = ClaudeUserText.classify(record.system?.content ?? "") else { return nil }
             return (record.system?.commandRun ?? typed).displayText
         case .system("scheduled_task_fire"):
             // Delivers the enqueue Claude Code wrote for the task's prompt.
-            return record.system?.scheduledPrompt.flatMap(promptText)
+            return record.system?.scheduledPrompt.flatMap { promptText($0) }
         default:
             return nil
         }
@@ -312,9 +312,9 @@ enum ClaudeTranscriptProjection {
 
     /// A prompt's text as typed, a command as `/name args`, or a shell-mode
     /// command as `!command`, the way it was typed.
-    static func promptText(_ text: String) -> String? {
+    static func promptText(_ text: String, isTypedByHuman: Bool = false) -> String? {
         guard !ClaudeUserText.isMarker(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
-        switch ClaudeUserText.classify(text) {
+        switch ClaudeUserText.classify(text, isTypedByHuman: isTypedByHuman) {
         case .prompt(let prompt): return prompt.isEmpty ? nil : prompt
         case .command(let invocation): return invocation.displayText
         case .bashInput(let command): return command.isEmpty ? nil : "!\(command)"
@@ -324,6 +324,11 @@ enum ClaudeTranscriptProjection {
 
     static func isHuman(_ originKind: String?) -> Bool {
         originKind == nil || originKind == "human"
+    }
+
+    /// A record that says in its own fields that a person typed it.
+    static func isTyped(_ record: ClaudeRecord) -> Bool {
+        record.promptSource == "typed" && isHuman(record.originKind)
     }
 
     private enum CachedDate: Sendable {
@@ -1032,6 +1037,15 @@ private struct Builder {
         let callID = use.id.isEmpty ? nil : use.id
         let entryID = "tool:\(callID ?? record.uuid)"
         let answer = callID.flatMap { answers[$0] }
+        // A Poll with no event to report is the harness checking, not work.
+        // Open, it still counts as an open call for the screen reads that
+        // follow a working Agent, though it has no row for its entry id.
+        if use.name == "Poll", !ClaudeToolSummary.showsPoll(answer?.result) {
+            if answer == nil, !turnEnded(after: record.byteOffset) {
+                appendPendingRequest(for: use, entryID: entryID, callID: callID)
+            }
+            return
+        }
         let outcome = answer?.outcome
         let structured = answer?.record.toolResult?.result
         var status = outcome?.status ?? unansweredStatus(of: use, after: record.byteOffset)
@@ -1079,6 +1093,10 @@ private struct Builder {
             backgroundWork.append(item)
         }
         guard placed, answer == nil, !turnEnded(after: record.byteOffset) else { return }
+        appendPendingRequest(for: use, entryID: entryID, callID: callID)
+    }
+
+    private mutating func appendPendingRequest(for use: ClaudeToolUse, entryID: String, callID: String?) {
         let summary = ClaudeToolSummary(use)
         pendingRequests.append(
             ChatPendingRequest(
@@ -1375,7 +1393,7 @@ private struct Builder {
         // A prompt queued during a turn and delivered as a user record
         // (`promptSource` `queued`) opens the next turn, as every user record
         // does, so it reads as sent directly.
-        switch ClaudeUserText.classify(text) {
+        switch ClaudeUserText.classify(text, isTypedByHuman: ClaudeTranscriptProjection.isTyped(record)) {
         case .prompt(let prompt):
             guard ClaudeTranscriptProjection.isHuman(record.originKind), record.promptSource != "system" else {
                 addSystemNotice(prompt, at: record)
@@ -1568,7 +1586,7 @@ private struct Builder {
         if let source = queued.sourceUUID, indexed[source] != nil { return }
         let entryID = "user:\(queued.sourceUUID ?? record.uuid)"
         let imagePaths = ClaudeTranscriptProjection.resolvedImagePaths(for: record, imageSources: imageSources)
-        switch ClaudeUserText.classify(queued.text) {
+        switch ClaudeUserText.classify(queued.text, isTypedByHuman: queued.originKind == "human") {
         case .prompt(let prompt):
             guard ClaudeTranscriptProjection.isHuman(queued.originKind) else {
                 addSystemNotice(prompt, at: record)
@@ -1734,7 +1752,9 @@ private struct Builder {
                 record.sourceToolUseID == nil
             else { return false }
             if isInterruptMarker(record) { return true }
-            switch ClaudeUserText.classify(record.texts.joined(separator: "\n")) {
+            let text = ClaudeUserText.classify(
+                record.texts.joined(separator: "\n"), isTypedByHuman: ClaudeTranscriptProjection.isTyped(record))
+            switch text {
             case .hidden, .skillLoaded: return false
             default: return true
             }
@@ -1763,7 +1783,8 @@ private struct Builder {
         guard record.toolResults.isEmpty, !record.isCompactSummary, record.sourceToolUseID == nil,
             !isInterruptMarker(record)
         else { return false }
-        let text = ClaudeUserText.classify(record.texts.joined(separator: "\n"))
+        let text = ClaudeUserText.classify(
+            record.texts.joined(separator: "\n"), isTypedByHuman: ClaudeTranscriptProjection.isTyped(record))
         if record.isMeta {
             guard !whileOpen, let origin = record.originKind,
                 ClaudeTranscriptProjection.visibleMetaOrigins.contains(origin)
