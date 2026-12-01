@@ -23,6 +23,9 @@ struct CmuxVTExpectation {
         rows = grid.rows
         cursor = grid.cursor
         modes = grid.modes.filter { $0.ansi || !Self.screenModes.contains($0.code) }
+        for known in CmuxGridGenerator.modeCodes where !modes.contains(where: { $0.code == known.code && $0.ansi == known.ansi }) {
+            modes.append(.init(code: known.code, ansi: known.ansi, on: CmuxVTModel.defaultMode(code: known.code, ansi: known.ansi)))
+        }
         isAlternate = grid.activeScreen == .alternate
         theme = grid.theme
         screen = Self.rows(grid.rowSpans, count: grid.rows, columns: grid.columns, issues: &issues)
@@ -222,6 +225,9 @@ struct CmuxGridGenerator {
     var alternateKeepsScrollback = false
     /// Rows come from a pool of two, one of them blank, so history repeats.
     var repeatedLines = false
+    /// Modes at their reset value are left out of the frame, as a producer
+    /// that lists only what differs would.
+    var omitsDefaultModes = false
     private(set) var pushedInAll: UInt64 = 0
 
     private(set) var primaryRows: [[CmuxGrid.Span]] = []
@@ -236,7 +242,7 @@ struct CmuxGridGenerator {
         ("hello", 6), ("world ", 6), ("x", 4), ("  ", 2), ("0123456789", 2),
         ("中文字", 2), ("ｗｉｄｅ", 1), ("한글", 1),
         ("e\u{301}", 2), ("a\u{308}\u{323}", 1),
-        ("😀", 2), ("👨‍👩‍👧", 1), ("❤️", 1), ("🇺🇸", 1), ("👍🏽", 1),
+        ("😀", 2), ("👨‍👩‍👧", 1), ("❤️", 1), ("🇺🇸", 1), ("👍🏽", 1), ("✌🏻", 1), ("⚡\u{FE0E}", 1),
         ("\u{E0B0}", 2), ("\u{F0035}", 1),
         ("─┼─", 1), ("‹›", 1),
     ]
@@ -270,7 +276,7 @@ struct CmuxGridGenerator {
     private static let emptyRow: [CmuxGrid.Span] = []
 
     private static func defaultOn(_ mode: (code: Int, ansi: Bool)) -> Bool {
-        (!mode.ansi && [7, 1007, 2027].contains(mode.code)) || (mode.ansi && mode.code == 12)
+        CmuxVTModel.defaultMode(code: mode.code, ansi: mode.ansi)
     }
 
     var grid: CmuxGrid {
@@ -279,7 +285,8 @@ struct CmuxGridGenerator {
         return CmuxGrid(
             surfaceID: "11111111-2222-3333-4444-555555555555", renderEpoch: "epoch-1",
             columns: columns, rows: rows, isFull: true,
-            activeScreen: isAlternate ? .alternate : .primary, cursor: cursor, modes: modes,
+            activeScreen: isAlternate ? .alternate : .primary, cursor: cursor,
+            modes: modes.filter { !(omitsDefaultModes && $0.on == CmuxVTModel.defaultMode(code: $0.code, ansi: $0.ansi)) },
             rowSpans: flatten(visible), scrollbackSpans: flatten(history), scrollbackRows: history.count, theme: theme,
             historyRows: pushedInAll, rowSpaceRevision: 1)
     }

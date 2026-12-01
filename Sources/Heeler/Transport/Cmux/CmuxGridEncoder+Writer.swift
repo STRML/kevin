@@ -101,6 +101,12 @@ struct CmuxVTWriter {
         trustedColumn = nil
     }
 
+    /// A zero-width character, which joins the cell before the cursor and so
+    /// needs no position of its own.
+    mutating func attach(_ text: String) {
+        bytes.append(contentsOf: text.utf8)
+    }
+
     /// Text the cursor must not be trusted after.
     mutating func untrusted(_ text: String, at column: Int) {
         ensureColumn(column)
