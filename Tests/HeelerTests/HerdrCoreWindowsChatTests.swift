@@ -356,7 +356,7 @@ struct HerdrCoreWindowsChatTests {
         timing.pickGuardSettle = 0
         let fixture = try await Fixture(
             terminal: Self.record(
-                program: "pi", app: "pi", labels: ["heeler.chat": try Self.piLabel(start: Self.agentStart)]),
+                program: "pi", app: "pi", labels: ["kevin.chat": try Self.piLabel(start: Self.agentStart)]),
             image: "pi.exe", timing: timing)
         let path = "\(Self.home)/.pi/agent/sessions/--C--Users-me-proj--/2026-11-01_\(Self.session).jsonl"
         await fixture.files.write(try Self.piTranscript(), at: path)

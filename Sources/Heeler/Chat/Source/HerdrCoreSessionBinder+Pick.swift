@@ -16,7 +16,7 @@ extension HerdrCoreSessionHint {
 }
 
 /// A pick is the user's word on which conversation an Agent is in, stored as the
-/// Terminal's `heeler.chat` label (ADR 0034). It stands only while the Host shows
+/// Terminal's `kevin.chat` label (ADR 0034). It stands only while the Host shows
 /// nothing better for that very process: the label counts when its pid and process
 /// start match the resolved agent and the check found no exact evidence, and it is
 /// removed when anything says it no longer holds.

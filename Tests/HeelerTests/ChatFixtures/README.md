@@ -51,7 +51,7 @@ No test reads `reply-held.json`, `omp/session-lock-by-id.json`, since no check r
 lock, or the Codex, Grok Build and OpenCode core event streams, whose captures start
 after a Terminal's `created` or scrub the argv a record needs, so those tests build
 their records from the scene's rows and write OpenCode's title events by hand. An
-extension's label is also written by hand there, not by `heeler-session.js`, whose
+extension's label is also written by hand there, not by `kevin-session.js`, whose
 output `plugin/test/helper-extensions.test.js` holds on its side. It came from a throwaway Linux VM on
 2026-11-01 with herdr-core 0.1.13 and a local fake model behind a dummy key.
 Nothing was signed in and it is not from hc-lab, so an account could change

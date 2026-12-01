@@ -28,16 +28,16 @@ enum ChatSessionEvidence: Equatable, Sendable {
     }
 }
 
-/// A `heeler.*` label naming a session (ADR 0034). It is a hint: anything may
+/// A `kevin.*` label naming a session (ADR 0034). It is a hint: anything may
 /// write a label, and one outlives the process that wrote it, so it counts only
 /// for the process it names, by pid and process start.
 struct HerdrCoreSessionHint: Equatable, Sendable {
     /// What a program's own extension or plugin writes. The labels hold this JSON.
-    /// `heeler.launch-session` is none of them: it holds the id alone, written
+    /// `kevin.launch-session` is none of them: it holds the id alone, written
     /// before any process exists (ADR 0034).
     static let sessionLabel = "kevin.session"
     /// A conversation the user confirmed from candidates.
-    static let pickLabel = "heeler.chat"
+    static let pickLabel = "kevin.chat"
 
     let session: String
     /// The session's file, in the label the Pi and Oh My Pi extension writes.

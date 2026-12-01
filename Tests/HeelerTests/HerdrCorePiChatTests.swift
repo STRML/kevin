@@ -316,19 +316,19 @@ struct HerdrCorePiChatTests {
         let own = Self.label(session: Self.first)
         let rig = Rig(
             host: host, program: .pi,
-            record: Self.record(.pi, labels: ["kevin.session": earlier, "heeler.chat": earlier]))
+            record: Self.record(.pi, labels: ["kevin.session": earlier, "kevin.chat": earlier]))
         try await rig.start()
         let core = try #require(rig.store.coreProjection(on: host.id))
         await rig.transport.deliver(
-            Self.labelsEvent(sequence: 2, labels: ["kevin.session": own, "heeler.chat": earlier]))
+            Self.labelsEvent(sequence: 2, labels: ["kevin.session": own, "kevin.chat": earlier]))
         try await rig.waitUntil("the new label") { core.terminalRecord(at: "t1")?.labels["kevin.session"] == own }
 
         try await core.clearStaleLabels(
-            ["kevin.session": earlier, "heeler.chat": earlier], at: "t1", on: core.inventoryCore)
+            ["kevin.session": earlier, "kevin.chat": earlier], at: "t1", on: core.inventoryCore)
 
         let writes = await rig.transport.labelWrites
         #expect(writes.count == 1)
-        #expect(writes.first?["labels"]?["heeler.chat"]?.stringValue == "")
+        #expect(writes.first?["labels"]?["kevin.chat"]?.stringValue == "")
         #expect(writes.first?["labels"]?["kevin.session"] == nil)
         rig.store.setHosts([])
     }

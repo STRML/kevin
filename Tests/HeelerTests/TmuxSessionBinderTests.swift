@@ -6,7 +6,7 @@ import Testing
 /// Session binding for tmux Panes (ADRs 0034 and 0045): processes match by
 /// `TMUX_PANE` together with the socket path and server pid in `TMUX`, while
 /// `@heeler-session` and `@heeler-chat` follow the same verification rules as
-/// `kevin.session` and `heeler.chat`.
+/// `kevin.session` and `kevin.chat`.
 @Suite("tmux session binder", .timeLimit(.minutes(1)))
 struct TmuxSessionBinderTests {
     private static let first = "e951205e-24af-4a5e-baa7-3ccbebd2de2c"

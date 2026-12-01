@@ -36,6 +36,16 @@ struct AppIdentityTests {
         #expect(HostHelperScript.unitName == "kevin-host-helper.service")
     }
 
+    @MainActor @Test func hostSideFilesAndLabelsDoNotCollideWithStockHeeler() {
+        #expect(HostHelperScript.extensionFileName == "kevin-session.js")
+        #expect(HostHelperScript.rexSessionFolderName == "kevin-session")
+        #expect(HerdrCoreWindowsExtensions.fileName == "kevin-session.js")
+        #expect(HerdrCoreSessionHint.sessionLabel == "kevin.session")
+        #expect(HerdrCoreSessionHint.pickLabel == "kevin.chat")
+        #expect(OpenCodePluginEdit.folderName == "kevin-opencode")
+        #expect(DroidChatHook.fileName == "kevin-droid.py")
+    }
+
     @Test func derivedNamesCarryNoStockPrefix() {
         let names = [
             AppIdentity.bundleID, AppIdentity.appGroup, AppIdentity.qualified("ssh"),
