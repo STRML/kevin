@@ -101,6 +101,10 @@ final class CmuxPaneAttach {
             modifiers.append(modifier)
             key = key[key.index(after: dash)...]
         }
+        // tmux spells a shifted letter under Ctrl or Alt as its capital alone.
+        if !modifiers.isEmpty, !modifiers.contains("shift"), key.count == 1, key.first?.isUppercase == true {
+            modifiers.append("shift")
+        }
         let names = ["BTab": "shift-tab", "BSpace": "backspace", "DC": "delete", "IC": "insert",
                      "PPage": "page-up", "NPage": "page-down"]
         return (modifiers + [names[String(key)] ?? key.lowercased()]).joined(separator: "-")
@@ -246,11 +250,12 @@ extension CmuxPaneAttach.Input {
         default: break
         }
         if name.count == 1 { return name.unicodeScalars.allSatisfy(isTypable) ? .text(name) : nil }
+        switch name.lowercased().replacingOccurrences(of: "+", with: "-") {
         // cmux presses these two as kitty sequences even to a program on a legacy keyboard.
-        switch wireName(name) {
         case "ctrl-i": return .text("\t")
         case "ctrl-m": return .text("\r")
-        default: return cmuxKey(name).map { .key($0.name) }
+        case "esc": return .key(CmuxKey.escape.name)
+        case let wire: return CmuxKey(named: wire).map { .key($0.name) }
         }
     }
 
@@ -268,25 +273,8 @@ extension CmuxPaneAttach.Input {
         case .viewport(let cols, let rows): return .viewport(attachment, columns: cols, rows: rows)
         case .clearViewport: return .clearViewport(attachment)
         case .key(let name):
-            guard let key = Self.cmuxKey(name) else { throw TerminalAttachInputError.notSent }
+            guard let key = CmuxKey(named: name) else { throw TerminalAttachInputError.notSent }
             return .key(attachment, key)
         }
     }
-
-    private static func wireName(_ name: String) -> String {
-        name.lowercased().replacingOccurrences(of: "+", with: "-")
-    }
-
-    private static func cmuxKey(_ name: String) -> CmuxKey? {
-        cmuxKeys[wireName(name)]
-    }
-
-    private static let cmuxKeys: [String: CmuxKey] = {
-        let named: [CmuxKey] = [.enter, .escape, .tab, .shiftTab, .shiftEnter, .altEnter, .backspace, .delete,
-                                .up, .down, .left, .right, .home, .end, .pageUp, .pageDown]
-        let control = "abcdefghijklmnopqrstuvwxyz".compactMap(CmuxKey.control)
-        var keys = Dictionary((named + control).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-        keys["esc"] = .escape
-        return keys
-    }()
 }
