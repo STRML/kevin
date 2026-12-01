@@ -181,8 +181,8 @@ whether the wrappers take effect and whether the tty report arrives.
 `system.tree` with `all_windows: true` names a surface's `tty` once cmux has learned it. A pane started with an initial
 command had none (measured), and only some shell surfaces in one reading did (measured: 6 of 31). For a started
 terminal without one, the loop reads `ps -axEww -o pid=,ppid=,tty=,command=` at most every 5 s. It takes the tty of the
-processes that carry the surface's `CMUX_SURFACE_ID` while their parent does not, which leaves out a multiplexer,
-`script` or a worker with a pty of its own. A surface that two ttys qualify for, or whose tty cmux gives another
+processes that carry the surface's `CMUX_SURFACE_ID` while none of their ancestors does, which leaves out a
+multiplexer, `script` or a worker with a pty of its own. A surface that two ttys qualify for, or whose tty cmux gives another
 surface, gets none. The answer is **an inference** that a reader should not treat as proof of which terminal a process
 is on. The loop keeps it while the surface is listed. The environments stay on the Mac, and only the tty leaves it.
 

@@ -271,7 +271,7 @@ def list_environments():
 
 
 def ttys_by_environment(table):
-    """The tty each surface's own processes are on: those whose parent is outside the surface.
+    """The tty each surface's own processes are on: those with no ancestor inside the surface.
 
     A multiplexer, `script` or a worker with a pty of its own hands the surface's id on to
     processes on other ttys. Where two ttys still qualify, the surface gets neither.
@@ -286,7 +286,13 @@ def ttys_by_environment(table):
     for parent, tty, surfaces in processes.values():
         if tty == "??":
             continue
-        for surface in surfaces - processes.get(parent, (0, "", frozenset()))[2]:
+        # The whole line of parents: macOS withholds some programs' environments.
+        above, seen = parent, set()
+        while above in processes and above not in seen:
+            seen.add(above)
+            above, _, inherited = processes[above]
+            surfaces -= inherited
+        for surface in surfaces:
             found.setdefault(surface, set()).add(tty)
     return {surface: ttys.pop() for surface, ttys in found.items() if len(ttys) == 1}
 

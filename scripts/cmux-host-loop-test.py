@@ -1865,6 +1865,13 @@ class EnvironmentTtyTests(unittest.TestCase):
             (200, 1, "??", "tmux new", TWO),
             (210, 200, "ttys010", "zsh", TWO)), "ttys007")
 
+    def test_a_process_under_one_of_the_panes_is_inside_it_however_far_down(self):
+        # macOS shows no environment for some programs, such as a shell in between.
+        self.assertIsNone(self.tty_for(
+            (200, 1, "??", "tmux new", TWO),
+            (210, 200, "ttys010", "zsh", None),
+            (220, 210, "ttys010", "claude", TWO)))
+
     def test_a_pane_two_ttys_could_belong_to_gets_neither(self):
         self.assertIsNone(self.tty_for(
             (900, 40, "ttys007", "zsh", TWO), (100, 1, "ttys009", "node orphan.js", TWO)))
