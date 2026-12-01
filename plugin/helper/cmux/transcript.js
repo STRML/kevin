@@ -55,7 +55,8 @@ const folderNames = async (path) => {
 export async function claudeEntries({ configDir, sessionId, cwd }) {
   if (!isSessionId(sessionId)) return null;
   const projects = join(configDir, "projects");
-  const guess = typeof cwd === "string" ? cwd.replace(/[^A-Za-z0-9]/g, "-") : null;
+  // The CLI's key (ClaudeProjectKey.swift). One too long to be exact is found by the listing.
+  const guess = typeof cwd === "string" ? cwd.normalize("NFC").replace(/[^A-Za-z0-9]/g, "-") : null;
   const others = await folderNames(projects);
   const folders = [...new Set([...(guess === null ? [] : [guess]), ...others.slice(0, PROJECT_LIMIT)])];
   for (const folder of folders) {

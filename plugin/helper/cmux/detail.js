@@ -14,6 +14,10 @@ const NOTICE_LAG_MS = 5000;
 const SECOND_MS = 1000;
 // With no turn start known, only what was said just before the notification counts.
 const RECENT_MS = 120_000;
+// A hook and the transcript time one prompt this closely.
+const SAME_PROMPT_MS = 5000;
+// A tool that runs another Agent, whose own request is then the one waiting.
+const AGENT_TOOLS = new Set(["Task", "Agent"]);
 
 const NOTICE_CLASSES = { blocked: ["permission", "waiting"], error: ["error"], done: ["completed"] };
 
@@ -116,7 +120,14 @@ function ofThisTurn(conversation, turn) {
   return promptAt < 0 ? [] : after.filter((entry) => turn.end - entry.at <= RECENT_MS);
 }
 
-function openToolDetail(entries) {
+// The notification names the tool it asks about, as in "Bash needs approval".
+function isNamedBy(notice, tool) {
+  if (typeof tool !== "string" || tool === "" || AGENT_TOOLS.has(tool)) return false;
+  const escaped = tool.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^A-Za-z0-9_])${escaped}([^A-Za-z0-9_]|$)`).test(textIn(notice.body));
+}
+
+function openToolDetail(entries, notice) {
   const results = new Set(entries.flatMap(blocksOf).filter((block) => block.type === "tool_result").map((block) => block.tool_use_id));
   const open = entries
     .filter((entry) => entry.type === "assistant")
@@ -125,8 +136,10 @@ function openToolDetail(entries) {
   const asked = open.findLast((block) => block.name === "AskUserQuestion" || block.name === "ExitPlanMode");
   if (asked?.name === "AskUserQuestion") return questionDetail(asked.input?.questions, "question");
   if (asked !== undefined) return planDetail(asked.input?.plan);
-  // Of two tools still open, either may be the one that waits.
-  return open.length === 1 ? permissionDetail(open[0].name, open[0].input) : null;
+  // An open tool may only be running, so it is the one that waits when the
+  // notification says so and no other of its name is open.
+  const named = open.filter((block) => isNamedBy(notice, block.name));
+  return named.length === 1 ? permissionDetail(named[0].name, named[0].input) : null;
 }
 
 const textOf = (entry) =>
@@ -139,7 +152,7 @@ const lastWords = (entries, wants) =>
   entries.filter((entry) => entry.type === "assistant" && wants(entry) && textOf(entry) !== "").at(-1);
 
 const CLAUDE_READERS = {
-  blocked: (entries) => openToolDetail(entries),
+  blocked: openToolDetail,
   done(entries) {
     const last = lastWords(entries, (entry) => !entry.isApiErrorMessage);
     return last === undefined ? null : { k: "done", text: plain(textOf(last)) };
@@ -177,14 +190,17 @@ const CODEX_READERS = {
   },
 };
 
-async function fromTranscript({ status, pane, turn, home }) {
+/** The transcript's words for the turn. Notes on `turn` when its prompt says the turn began. */
+async function fromTranscript({ status, pane, notice, turn, home }) {
   const sessionId = pane.session?.id;
   if (!sessionId) return null;
   if (pane.kind === "claude") {
     const configDir = pane.homes?.claude || join(home, ".claude");
     const entries = await claudeEntries({ configDir, sessionId, cwd: pane.session.cwd });
     if (entries === null) return null;
-    return CLAUDE_READERS[status](ofThisTurn(claudeConversation(entries, sessionId, turn), turn));
+    const conversation = claudeConversation(entries, sessionId, turn);
+    turn.promptAt = conversation.findLast(isPrompt)?.at;
+    return CLAUDE_READERS[status](ofThisTurn(conversation, turn), notice);
   }
   if (pane.kind !== "codex") return null;
   const codexHome = pane.homes?.codex || join(home, ".codex");
@@ -211,9 +227,17 @@ function duration(ms) {
   return parts.filter(Boolean).join(" ");
 }
 
+// When the turn began, or 0 where the two accounts of it differ: the one that is
+// older then belongs to an earlier turn.
+function startOf({ start, promptAt }) {
+  if (promptAt === undefined) return start;
+  return start === 0 || Math.abs(promptAt - start) <= SAME_PROMPT_MS ? promptAt : 0;
+}
+
 const withDuration = (detail, turn) => {
   if (detail?.k !== "done") return detail;
-  const { tookMs = turn.start > 0 ? turn.end - turn.start : null, ...rest } = detail;
+  const start = startOf(turn);
+  const { tookMs = start > 0 ? turn.end - start : null, ...rest } = detail;
   return tookMs > 0 ? { ...rest, head: `Finished in ${duration(tookMs)}` } : rest;
 };
 
@@ -237,7 +261,7 @@ export async function cmuxDetail({ status, pane, notice, feed, current = () => p
   const turn = { start, end: notice.createdAt };
   const sources = [
     ...(status === "blocked" ? [() => fromFeed({ feed, pane, turn })] : []),
-    () => fromTranscript({ status, pane, turn, home }),
+    () => fromTranscript({ status, pane, notice, turn, home }),
     () => fromNotice({ status, notice }),
   ];
   let found = null;

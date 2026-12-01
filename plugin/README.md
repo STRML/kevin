@@ -525,6 +525,17 @@ plaintext is compact JSON:
 | `ts`     | integer | Unix-seconds of the status transition. Positive. |
 | `project`| string  | Optional, display only: the workspace label the Agent runs in — the project name the app's alert leads with. Omitted when the Host cannot resolve it. At most 256 characters (the hook trims to 80 before encrypting). |
 | `title`  | string  | Optional, display only: the Agent's terminal title with status glyphs stripped — what it is working on. Same absence and length rules as `project`. |
+| `detail` | object  | Optional: what the Agent asks or said, as below. Sent by the Host Helper for cmux panes. |
+
+`detail` is `{"k", "head"?, "text"?, "opts"?}`. `k` is `question`, `permission`,
+`plan` (each with status `blocked`), `done` or `error` (with the status of its
+name). The sender strips controls (a newline in `text` excepted), bidi marks and
+invisible characters, keeping the joiners U+200C and U+200D, and holds `head` to
+100 graphemes and 400 bytes, `text` to 700 bytes, `opts` to four strings of 60
+graphemes and 240 bytes, and the whole object to 1500 bytes of JSON, cutting
+between graphemes with `…`. A reader ignores unknown members, may trim but never
+rejects for length, and shows its plain wording, without failing the payload,
+for an unknown `k`, a status that does not match, or a member of the wrong type.
 
 A plaintext that is not JSON or violates these rules is rejected
 (`bad_payload`). Every rejection is a typed error on the app side; the

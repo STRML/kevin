@@ -153,15 +153,81 @@
       "name": "a detail of its kind alone",
       "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
       "keyId": "Yw3NKWbEM2Y",
-      "envelope": "{\"v\":1,\"kid\":\"Yw3NKWbEM2Y\",\"n\":\"EBESExQVFhcYGRob\",\"ct\":\"BtzodyesGInoAl4nf0ghcftyJWd1pnWLxZqOBiswMfl8yyR3lNIbnFwMsDT46nxpMZBlB5CpY8OLJwwAxqeUWzbUHUcsympdAaIPhfqqyoQf3ODfCe9wR_1gfHmvJvXS_ans_F6vlbA_\"}",
+      "envelope": "{\"v\":1,\"kid\":\"Yw3NKWbEM2Y\",\"n\":\"EBESExQVFhcYGRob\",\"ct\":\"BtzodyesGInoAl4nf0ghcftyJWd1pnWLxZqOBiswMfl8yyR3lNIbnFwMsDPm93BwdthlX8H_KtCGLw0IxaaRWzXIDA9r2m5ADOlZ3OK6ytUfg7DdCvw8GP2N1BpOKT_mRanILT9LF-Il4g\"}",
       "payload": {
         "paneId": "wV:p1H",
         "agentKind": "claude",
-        "status": "error",
+        "status": "blocked",
         "timestamp": 1796150003,
         "detail": {
-          "k": "error"
+          "k": "plan"
         }
+      }
+    },
+    {
+      "name": "a detail keeps joiners, quotes and backslashes",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "keyId": "Yw3NKWbEM2Y",
+      "envelope": "{\"v\":1,\"kid\":\"Yw3NKWbEM2Y\",\"n\":\"ICEiIyQlJicoKSor\",\"ct\":\"qRjWEQL9ODQ4CxT0sSnW1fIihfLjolnMD5oNZy3vfCVX_ZFl-lBG-C7fDP43anSthgjArO5PD1v_VUYrfYc67OgW4Sny8pH34gbLHcB_UkPvtUJx0ojyd6Ah4AY4dPu9ZnYUdBHBRX8rHCjfFy9Fy9-zo2Dlu9d5csglWobionQep0fCZ4BmxjnT1gtsU3n69epER_N6WhJAZNxG5DFRVObXEA2zgwP_w42SnvoIat7Ex9ngFeHtEUmij8eNZo_Zj8IFflaq5q_KjBxcb15bU1-e1cdDBJ99gTPR7Z7ckogeSRP28DEBGCyWxVlwWQEvDbs4zA\"}",
+      "payload": {
+        "paneId": "wV:p1",
+        "agentKind": "claude",
+        "status": "blocked",
+        "timestamp": 1796150100,
+        "detail": {
+          "k": "question",
+          "head": "می‌شود",
+          "text": "Use \"C:\\new\\table\" or ‘plain’?",
+          "opts": [
+            "\"quoted\"",
+            "back\\slash",
+            "👩‍💻 می‌روم"
+          ]
+        }
+      }
+    },
+    {
+      "name": "a reader strips bidi controls and invisible characters a sender left",
+      "decodeOnly": true,
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "keyId": "Yw3NKWbEM2Y",
+      "envelope": "{\"v\":1,\"kid\":\"Yw3NKWbEM2Y\",\"n\":\"MDEyMzQ1Njc4OTo7\",\"ct\":\"yBdBoYcKaDkIRNjWYqgcRL5MJjmnHH4nRNIwOYzWXBJhE3gFWLXohZQGcCUVpbhIym5xa1_C5x2cd1hicX1hxWBWkq3wzENemXe7bB1NF-IG-0Bm8ah7rHaPVNxBfD2ArtYyO2paRWy8KbUjbNXFM0sBNi1yfEGaX7I8PX9-BYoR03s1wTZPY9BR8MbVoaj1jH2bw-E3lnV1VmuJRDLr\"}",
+      "payload": {
+        "paneId": "wV:p1",
+        "agentKind": "claude",
+        "status": "blocked",
+        "timestamp": 1796150100,
+        "detail": {
+          "k": "permission",
+          "head": "Bash",
+          "text": "rm -rf build"
+        }
+      }
+    },
+    {
+      "name": "a detail with an option that is no string is dropped",
+      "decodeOnly": true,
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "keyId": "Yw3NKWbEM2Y",
+      "envelope": "{\"v\":1,\"kid\":\"Yw3NKWbEM2Y\",\"n\":\"QEFCQ0RFRkdISUpL\",\"ct\":\"mZveQkhZpTnvs0EM61Uxd1utOzLTFzUBFCsvkPN2z_e6e4fNqsysdhvWaQP-brS_r1OGE0e0wDOwLe0yFt8Y8dQj-Yhgu1_LPq1Bv-1al0p0WiO-Thlg5hi4BxM5dEEtw9FAyN9oDqMgLbeXlaSCePudZ7Was1Af9ePImbOkrG5HyIKkU9vo4yBk9KE\"}",
+      "payload": {
+        "paneId": "wV:p1",
+        "agentKind": "claude",
+        "status": "blocked",
+        "timestamp": 1796150100
+      }
+    },
+    {
+      "name": "a detail of a kind that does not match the status is dropped",
+      "decodeOnly": true,
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "keyId": "Yw3NKWbEM2Y",
+      "envelope": "{\"v\":1,\"kid\":\"Yw3NKWbEM2Y\",\"n\":\"UFFSU1RVVldYWVpb\",\"ct\":\"6QVGFYo1m9x-wWtfvdCh-cFElIVGU6AAR-WBrpQlt1hznP68H1PgllP4gfG759v7818FOxAsZVSp99E0nvk0vhIOue7omntTGIzGZLx8aDLymOxznZloTtxZOaRmZK48hfMyqzmUzgdqU9Pb0Mr59FiykIaIcDmYuWU\"}",
+      "payload": {
+        "paneId": "wV:p1",
+        "agentKind": "claude",
+        "status": "done",
+        "timestamp": 1796150100
       }
     }
   ],

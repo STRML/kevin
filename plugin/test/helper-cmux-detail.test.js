@@ -169,10 +169,28 @@ suite("a blocked pane's detail", () => {
     assert.deepEqual(await blocked([]), { k: "question", head: "Store", text: "Which store?", opts: ["Postgres"] });
   });
 
-  test("reads the one open tool as a permission", async () => {
+  const asking = (body) => ({ notice: notice("permission", 30, body) });
+
+  test("reads the one open tool as the permission the notice names", async () => {
     claudeTranscript([prompt(0, "go"), used(29, "t1", "WebFetch", { url: "https://example.com/a" })]);
-    assert.deepEqual(await blocked([]), { k: "permission", head: "WebFetch", text: "https://example.com/a" });
+    assert.deepEqual(await blocked([], asking("WebFetch needs approval")), {
+      k: "permission",
+      head: "WebFetch",
+      text: "https://example.com/a",
+    });
   });
+
+  for (const [name, tool, body] of [
+    ["a tool the notice does not name", "Bash", "Claude needs your permission"],
+    ["a tool whose name only begins another's", "Web", "WebFetch needs approval"],
+    ["a Task, whose subagent may be the one asking", "Task", "Task needs approval"],
+    ["an Agent, whose subagent may be the one asking", "Agent", "Agent needs approval"],
+  ]) {
+    test(`takes the notice's words rather than ${name}`, async () => {
+      claudeTranscript([prompt(0, "go"), used(29, "t1", tool, { command: "sleep 9" })]);
+      assert.deepEqual(await blocked([], asking(body)), { k: "permission", text: body });
+    });
+  }
 
   test("does not guess between two open tools", async () => {
     claudeTranscript([prompt(0, "go"), used(28, "t1", "Bash", { command: "a" }), used(29, "t2", "Bash", { command: "b" })]);
@@ -181,7 +199,8 @@ suite("a blocked pane's detail", () => {
 
   test("ignores a subagent's open tool", async () => {
     claudeTranscript([prompt(0, "go"), used(29, "t1", "Bash", { command: "a" }, { isSidechain: true })]);
-    assert.deepEqual(await blocked([]), { k: "permission", text: "Claude needs your attention" });
+    const body = "Bash needs approval";
+    assert.deepEqual(await blocked([], asking(body)), { k: "permission", text: body });
   });
 
   test("calls a waiting notice a question", async () => {
@@ -209,6 +228,16 @@ suite("a finished turn's detail", () => {
       head: "Finished in 4m 12s",
       text: "Done\nShipped the importer. make test passes.",
     });
+  });
+
+  test("says no duration when the transcript shows a later start than the last prompt heard of", async () => {
+    claudeTranscript([prompt(0, "a"), said(20, "First."), prompt(200, "woken"), said(250, "Second.")]);
+    assert.deepEqual(await detail({}), { k: "done", text: "Second." });
+  });
+
+  test("times the turn from the transcript's prompt when none was heard of", async () => {
+    claudeTranscript([prompt(240, "a"), said(250, "Quick.")]);
+    assert.deepEqual(await detail({ pane: pane({ strongAt: 0 }) }), { k: "done", head: "Finished in 12s", text: "Quick." });
   });
 
   test("keeps to its own turn when the next has begun", async () => {

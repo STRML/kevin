@@ -11,7 +11,8 @@ import { followRegisteredSessions } from "../helper/core/follower.js";
 import { processInspector, userActivityReader } from "../helper/cmux/host.js";
 import { PaneBook } from "../helper/cmux/panes.js";
 import { CmuxTurnState } from "../helper/cmux/turn-state.js";
-import { resolveCmuxSocket } from "../helper/cmux/socket.js";
+import { openRequests, resolveCmuxSocket } from "../helper/cmux/socket.js";
+import { FakeCmux } from "./support/fake-cmux.js";
 import { noticeClass, noticesBySurface, paneSignal } from "../helper/cmux/signals.js";
 
 const SHELL = "  300     1 ttys004 -fish";
@@ -502,6 +503,20 @@ suite("cmux process verdict memory", () => {
     await book.note(signal);
     assert.equal(book.paneFor("ABC").excluded, false);
     rmSync(directory, { recursive: true, force: true });
+  });
+});
+
+suite("a request cmux may be slow to answer", () => {
+  test("gives up alone, leaving the connection to the others", async () => {
+    const cmux = new FakeCmux();
+    await cmux.start();
+    cmux.slow.set("feed.list", 150);
+    const requests = openRequests(cmux.connect);
+    await assert.rejects(requests.request("feed.list", {}, { giveUpMs: 30 }), /did not answer feed.list/);
+    assert.equal(requests.isClosed, false);
+    assert.ok(await requests.request("window.list"));
+    requests.close();
+    await cmux.stop();
   });
 });
 
