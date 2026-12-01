@@ -771,7 +771,7 @@ suite("a connection that breaks under a push", () => {
     assert.equal(fake.requests.length, 2);
   });
 
-  // ActivityKit drops a repeat by its timestamp, so a lost end costs more than one.
+  // A repeat carries the same bytes, so a lost end costs more than a second one.
   test("an unanswered Live Activity push is tried again even inside a GOAWAY's range", async () => {
     const { apns } = await configured((request, index) => {
       if (index > 0) return { status: 200 };
