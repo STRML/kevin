@@ -212,6 +212,38 @@ actor ScriptedCmuxExec: CmuxHostExec {
         #expect(await failure { try await started.session.send(input) }?.code == .notAttached)
     }
 
+    @Test func aWriteTheHostCannotConfirmReadsAsUnknownNotAsRefused() async throws {
+        let started = try await start()
+        try await connect(started)
+        let session = started.session
+        async let outcome = failure { try await session.send(.createTerminal(workspaceID: nil)) }
+        _ = try await written(1, to: started.channel)
+        await started.channel.emit(
+            #"{"t":"result","id":1,"ok":false,"error":{"code":"unknown_delivery","message":"no answer"}}"#)
+        #expect(await outcome == .deliveryUnknown)
+    }
+
+    @Test func aSizeIsForgottenOnlyOnceItsClearIsKnownToHaveLanded() async throws {
+        let ledger = CmuxViewportLedger()
+        ledger.insert(Self.surface)
+        let channel = ScriptedCmuxChannel()
+        let session = CmuxHostLoopSession(exec: ScriptedCmuxExec([channel]), viewports: ledger)
+        let started = Started(session: session, channel: channel, events: try await session.events())
+        try await connect(started)
+        _ = try await written(1, to: channel)
+        await channel.emit(
+            #"{"t":"result","id":1,"ok":false,"error":{"code":"unknown_delivery","message":"no answer"}}"#)
+        await channel.emit(#"{"t":"alive"}"#)
+        await channel.emit(#"{"t":"connected","gen":2,"socket":"/s"}"#)
+        _ = try await started.next()
+        _ = try await written(2, to: channel)
+        #expect(ledger.surfaces == [Self.surface])
+        await channel.emit(#"{"t":"result","id":2,"ok":false,"error":{"code":"not_found","message":"gone"}}"#)
+        while !ledger.surfaces.isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     @Test func aDetachedTerminalReceivesNothingMore() async throws {
         let started = try await start()
         try await connect(started)

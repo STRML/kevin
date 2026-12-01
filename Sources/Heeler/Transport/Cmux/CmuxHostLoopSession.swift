@@ -248,7 +248,7 @@ actor CmuxHostLoopSession {
             viewports.remove(surface)
         case .result(let id, let result):
             note(result, of: id, on: current)
-            resolve(id, of: session, with: result.mapError { CmuxFailure.command($0) })
+            resolve(id, of: session, with: result.mapError(Self.failure))
             return false
         case .alive:
             return false
@@ -256,6 +256,10 @@ actor CmuxHostLoopSession {
             break
         }
         return true
+    }
+
+    private static func failure(_ error: CmuxCommandError) -> CmuxFailure {
+        error.code == .unknownDelivery ? .deliveryUnknown : .command(error)
     }
 
     private func note(_ result: Result<CmuxReply, CmuxCommandError>, of id: Int, on current: Live) {
@@ -269,7 +273,7 @@ actor CmuxHostLoopSession {
             if succeeded { viewports.remove(surface) }
         case .clearViewport(let surface):
             // Cleared, or the pane is gone and took the size with it.
-            viewports.remove(surface)
+            if succeeded || result.isNotFound { viewports.remove(surface) }
         case .closeSurface(let surface, _):
             if succeeded { current.attached.remove(surface) }
         case .input, .key, .viewport, .createTerminal, .closeWorkspace:
@@ -286,6 +290,13 @@ actor CmuxHostLoopSession {
             pending.continuation?.resume(throwing: CmuxFailure.deliveryUnknown)
         }
         current.pending = [:]
+    }
+}
+
+extension Result<CmuxReply, CmuxCommandError> {
+    fileprivate var isNotFound: Bool {
+        guard case .failure(let error) = self else { return false }
+        return error.code == .notFound
     }
 }
 
