@@ -77,6 +77,11 @@ enum AgentDisplayDensity: String, CaseIterable, Sendable {
     static let key = "agent.display-density"
     static let defaultValue: Self = .compact
     var toolHeight: CGFloat { self == .compact ? 28 : 36 }
+    func toolRowHeight(hasAction: Bool) -> CGFloat { hasAction ? Self.controlHeight : toolHeight }
+    func showsStatus(typing: Bool, revealed: Bool) -> Bool {
+        self == .compact ? revealed : !typing
+    }
+
     var bubbleHorizontal: CGFloat { self == .compact ? 12 : 14 }
     var bubbleVertical: CGFloat { self == .compact ? 8 : 10 }
     var codeInset: CGFloat { self == .compact ? 8 : 10 }

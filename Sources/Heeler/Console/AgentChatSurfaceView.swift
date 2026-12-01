@@ -1341,7 +1341,6 @@ struct AgentChatSurfaceView: View {
             keyboardDismissRequest: composerKeyboardDismissRequest,
             collapsesWithoutKeyboard: true,
             keyboardIsLeaving: keyboardIsLeaving,
-            floatsOverConversation: true,
             interrupt: stopInterrupt)
         .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
         .frame(maxWidth: .infinity)

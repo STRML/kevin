@@ -85,7 +85,7 @@ struct ChatTextSettingsTests {
             keyboardHandoff: TerminalKeyboardHandoff(), keyboardHeight: 300, actions: actions,
             attachLinksPopover: AttachLinksPopover(origin: .composerChip, presentedOrigin: .constant(nil),
                 links: [], open: { _ in }, copy: { _ in }), skills: nil, keyboardPresentation: .constant(.tools),
-            prepareKeyboardPresentation: { _ in }, collapsesWithoutKeyboard: true, floatsOverConversation: true)
+            prepareKeyboardPresentation: { _ in }, collapsesWithoutKeyboard: true)
         for density in AgentDisplayDensity.allCases {
             defaults.set(density.rawValue, forKey: AgentDisplayDensity.key)
             let view = composer.defaultAppStorage(defaults).dynamicTypeSize(.large)

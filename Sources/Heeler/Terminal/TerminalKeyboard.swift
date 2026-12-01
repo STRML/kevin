@@ -11,6 +11,7 @@ struct TerminalKeyModifiers: OptionSet, Sendable, Hashable {
     static let control = Self(rawValue: 1 << 0)
     static let option = Self(rawValue: 1 << 1)
     static let shift = Self(rawValue: 1 << 2)
+    static let command = Self(rawValue: 1 << 3)
 }
 
 extension TerminalKeyModifiers {
@@ -221,6 +222,7 @@ extension HeelerTerminalView {
         if modifiers.contains(.control) { flags.insert(.ctrl) }
         if modifiers.contains(.option) { flags.insert(.alt) }
         if modifiers.contains(.shift) { flags.insert(.shift) }
+        if modifiers.contains(.command) { flags.insert(.super_) }
 
         // The existing multiline action is Ctrl-J (LF in legacy mode).
         // Keep that action when Shift is armed on the full keyboard's Enter.

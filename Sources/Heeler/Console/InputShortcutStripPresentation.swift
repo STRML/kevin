@@ -4,15 +4,14 @@ import Foundation
 /// One control on Direct Input's shortcut strip. Views project this; they do
 /// not decide which keys belong on the strip.
 enum InputShortcutStripItem: Hashable, Sendable {
+    case keyboard
+    case modifier(TerminalKeyModifiers)
     case key(AgentQuickKey)
     case paste
     case more
 }
 
-/// Ordered shortcut-strip contents. One layout on every device and with or
-/// without a hardware keyboard: the scrolling key row with Enter (and More,
-/// where the surface has it) pinned at the trailing edge. The view must not
-/// recompute this inline.
+/// Agents scroll all keys in a single row. The Shell also keeps Enter pinned.
 struct InputShortcutStripPresentation: Equatable, Sendable {
     enum SizeClass: Equatable, Sendable, CaseIterable {
         case compact
@@ -23,36 +22,39 @@ struct InputShortcutStripPresentation: Equatable, Sendable {
     enum Surface: Equatable, Sendable, CaseIterable {
         /// Agent detail's Direct Input: the strip carries Paste and More.
         case directInput
+        case agentComposer
         /// The Shell Terminal: its input row, directly below, already has
         /// Paste and More, so the strip carries keys only.
         case shellTerminal
     }
 
+    let usesRoundKeys: Bool
+
     /// Keys that scroll horizontally.
     let leadingItems: [InputShortcutStripItem]
-    /// Pinned trailing keys (Enter + More).
+    /// Only the Shell keeps Enter pinned at the trailing edge.
     let trailingItems: [InputShortcutStripItem]
 
     var items: [InputShortcutStripItem] { leadingItems + trailingItems }
 
-    /// The Direct Input strip: navigation keys plus paste, Enter, More.
-    static let allItems: [InputShortcutStripItem] = [
-        .key(.escape), .key(.tab), .key(.shiftTab),
-        .key(.up), .key(.down), .key(.left), .key(.right),
-        .key(.backspace), .key(.shiftEnter),
-        .paste, .key(.enter), .more,
+    private static let navigation: [InputShortcutStripItem] = [
+        .key(.shiftTab), .key(.up), .key(.down), .key(.left), .key(.right),
+        .key(.backspace), .key(.shiftEnter), .key(.enter)
     ]
 
-    /// The Shell Terminal strip: the same keys, without Paste and More.
-    static let shellTerminalItems: [InputShortcutStripItem] = allItems.filter {
-        $0 != .paste && $0 != .more
-    }
+    private static let agentKeys: [InputShortcutStripItem] = [
+        .keyboard, .modifier(.control), .modifier(.option), .modifier(.command),
+        .modifier(.shift), .paste, .key(.tab), .key(.escape)
+    ] + navigation
+
+    static let shellTerminalItems: [InputShortcutStripItem] = [.key(.escape), .key(.tab)] + navigation
 
     init(surface: Surface = .directInput) {
+        usesRoundKeys = surface != .shellTerminal
         switch surface {
-        case .directInput:
-            leadingItems = Array(Self.allItems.dropLast(2))
-            trailingItems = Array(Self.allItems.suffix(2))
+        case .directInput, .agentComposer:
+            leadingItems = Self.agentKeys + (surface == .directInput ? [.more] : [])
+            trailingItems = []
         case .shellTerminal:
             leadingItems = Array(Self.shellTerminalItems.dropLast())
             trailingItems = Array(Self.shellTerminalItems.suffix(1))
@@ -122,6 +124,8 @@ enum InputChromeLayout {
         switch item {
         case .key(let key):
             compactWidth(for: key)
+        case .keyboard, .modifier:
+            shortcutRowHeight
         case .paste:
             pasteVisualWidth
         case .more:

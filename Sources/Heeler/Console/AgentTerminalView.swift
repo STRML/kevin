@@ -1383,7 +1383,7 @@ struct AgentTerminalView: View {
                     actions: composerActions(anchorsClose: true),
                     toggleKeyboard: toggleDirectKeyboard,
                     switchKeyboard: directKeyboardSwitchAction,
-                    sendQuickKey: sendAgentQuickKey,
+                    keyboardControl: keyboardControl, sendQuickKey: sendAgentQuickKey,
                     paste: { text in keyboardControl.paste(text) },
                     showComposer: { selectInputMode(.composer) },
                     restoreComposerThen: restoreComposerThen)))
@@ -1440,6 +1440,11 @@ struct AgentTerminalView: View {
             sendPolicy: sendPolicy,
             keyboardDismissRequest: composerKeyboardDismissRequest,
             collapsesWithoutKeyboard: false,
+            terminalKeys: { toggle in
+                AgentTerminalKeyStrip(
+                    surface: .agentComposer, keyboardControl: keyboardControl, toggleKeyboard: toggle,
+                    sendKey: sendAgentQuickKey, paste: composer.insertIntoDraft) { EmptyView() }
+            },
             interrupt: stopInterrupt,
             offersSend: console.capabilities(for: agent.hostID).composerSend)
     }

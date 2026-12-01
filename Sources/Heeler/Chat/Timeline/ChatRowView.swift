@@ -443,8 +443,8 @@ private struct ChatReasoningRow: View {
                 }
                 .font(chatFonts.subheadline)
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: density.toolHeight, alignment: .leading)
-                .contentShape(Rectangle().inset(by: (density.toolHeight - 44) / 2))
+                .frame(maxWidth: .infinity, minHeight: density.toolRowHeight(hasAction: !reasoning.text.isEmpty), alignment: .leading)
+                .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .disabled(reasoning.text.isEmpty)
@@ -509,8 +509,8 @@ private struct ChatTurnHeaderRow: View {
                     }
                     .font(chatFonts.subheadline)
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: density.toolHeight, alignment: .leading)
-                    .contentShape(Rectangle().inset(by: (density.toolHeight - 44) / 2))
+                    .frame(maxWidth: .infinity, minHeight: density.toolRowHeight(hasAction: true), alignment: .leading)
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(duration.map { String(localized: "Worked for \(Self.spoken($0))") } ?? String(localized: "Details"))
@@ -599,8 +599,8 @@ private struct ChatToolGroupRow: View {
             }
             .font(chatFonts.subheadline)
             .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: density.toolHeight, alignment: .leading)
-            .contentShape(Rectangle().inset(by: (density.toolHeight - 44) / 2))
+            .frame(maxWidth: .infinity, minHeight: density.toolRowHeight(hasAction: true), alignment: .leading)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
@@ -735,8 +735,8 @@ private struct ChatSubagentActivityRow: View {
                 }
                 .font(chatFonts.subheadline)
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: density.toolHeight, alignment: .leading)
-                .contentShape(Rectangle().inset(by: (density.toolHeight - 44) / 2))
+                .frame(maxWidth: .infinity, minHeight: density.toolRowHeight(hasAction: hasExpandableContent), alignment: .leading)
+                .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .disabled(!hasExpandableContent)
@@ -838,8 +838,8 @@ private struct ChatToolRow: View {
                 }
                 .font(chatFonts.subheadline)
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: density.toolHeight, alignment: .leading)
-                .contentShape(Rectangle().inset(by: (density.toolHeight - 44) / 2))
+                .frame(maxWidth: .infinity, minHeight: density.toolRowHeight(hasAction: canExpand), alignment: .leading)
+                .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .disabled(!canExpand)
