@@ -224,13 +224,13 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 let evidenceStarted = verifying == nil ? pasteStarted : clock.now()
                 if let refusal = await verifying?.refusal(staged: text) { return .refused(refusal) }
                 guard let after = try? await lease.read(), after.holder == before.holder,
-                      after.showsLiveRows, !after.blocked, after.bracketedPaste, !Task.isCancelled,
+                      after.foreground == before.foreground, after.showsLiveRows, !after.blocked, after.bracketedPaste, !Task.isCancelled,
                       clock.now() - evidenceStarted < .seconds(2) else {
                     return .refused(.notSubmitted(Self.pastedOnly))
                 }
                 do {
                     // The screen with the draft on it, and the input counted before it.
-                    let unmoved = Self.unmoved(since: after, needsPasteMode: false, screen: Self.sameDialog(as: after))
+                    let unmoved = Self.unmoved(since: after, needsPasteMode: true, screen: Self.sameDialog(as: after))
                     try await write(.keys(["enter"]), on: lease, restingOn: (before.localWrites, unmoved))
                     return .submitted
                 } catch is TypedElsewhere {
