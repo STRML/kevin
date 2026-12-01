@@ -139,6 +139,21 @@ struct CmuxGridDifferentialTests {
         }
     }
 
+    @Test("frames that list only the modes that differ from a reset, across random sequences")
+    func randomOmittedModes() {
+        for seed in 500...530 {
+            var generator = CmuxGridGenerator(seed: UInt64(seed), columns: 14 + seed % 20, rows: 4 + seed % 7)
+            generator.omitsDefaultModes = true
+            generator.randomizeAll()
+            var grids = [generator.grid]
+            for _ in 0..<25 {
+                generator.apply(generator.chance(50) ? .toggleMode : CmuxGridGenerator.Step.allCases[generator.int(0..<CmuxGridGenerator.Step.allCases.count)])
+                grids.append(generator.grid)
+            }
+            follow(grids, names: (0..<grids.count).map { "seed \($0) omitted \($0)" })
+        }
+    }
+
     @Test("a diff after a diff leaves no stale cell behind")
     func repeatedDiffs() {
         var generator = CmuxGridGenerator(seed: 4242, columns: 40, rows: 10)

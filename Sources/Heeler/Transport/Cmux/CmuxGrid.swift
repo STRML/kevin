@@ -254,6 +254,11 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
         let columns = try container.decode(Int.self, forKey: .columns)
         let rows = try container.decode(Int.self, forKey: .rows)
         let scrollbackRows = try container.decodeIfPresent(Int.self, forKey: .scrollbackRows) ?? 0
+        guard Size(columns: columns, rows: rows).isWithinLimits, (0...Limits.history).contains(scrollbackRows) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .columns, in: container,
+                debugDescription: "\(columns)x\(rows) with \(scrollbackRows) history rows is out of range")
+        }
         let styles = Dictionary(
             (try container.decodeIfPresent([StyleRecord].self, forKey: .styles) ?? []).map { ($0.id, $0.style) },
             uniquingKeysWith: { first, _ in first })
