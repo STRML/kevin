@@ -117,7 +117,7 @@ more than a third.
 The loop does not rely on that expiry, and gives each size back itself. Unless it renewed the size in the last 4 s, it
 first names it again at the size the pane has then, so a pane cmux already restored does not move. It then clears it.
 It does that on detach, takeover, exit, end of input and signals, on the next cmux connection after a lost one, and for
-each size the app's ledger asks it to clear.
+each size the app's ledger asks it to clear. Neither the app nor the loop drops a detach or a clear for being late.
 
 A loop that is killed cannot do any of that. With its first size it forks a watcher into a session of its own, holding
 none of the exec's pipes. The watcher reads the held sizes from the loop and, when that pipe closes, restores what is

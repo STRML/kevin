@@ -42,7 +42,8 @@ final class CmuxViewportLedger: Sendable {
 /// there when it was sent. With neither, it is refused; nothing waits to be
 /// sent later. One whose caller stops waiting, by its reply limit or by
 /// cancellation, is dropped if still unwritten. One being written then takes
-/// the exec with it, and the Host refuses one past its deadline.
+/// the exec with it, and the Host refuses one past its deadline. A detach and a
+/// clear only give a size back, so they are sent and carried out however late.
 actor CmuxHostLoopSession {
     static let pingInterval = Duration.seconds(5)
     /// A loop silent this long is taken for lost.
@@ -66,8 +67,8 @@ actor CmuxHostLoopSession {
         /// Nil for a ping.
         let id: Int?
         let line: Data
-        /// When its sender stops waiting.
-        let expiry: ContinuousClock.Instant
+        /// When its sender stops waiting; nil for a line that is sent however late.
+        let expiry: ContinuousClock.Instant?
         var cancellation: CmuxCancellation?
     }
 
@@ -178,10 +179,11 @@ actor CmuxHostLoopSession {
     /// Sends one command and waits for the loop's answer. `generation` pins it
     /// to the cmux connection the caller saw; nil takes the current one. A
     /// cancelled call throws `CancellationError` when nothing was sent, and
-    /// `deliveryUnknown` when the command may already be on its way.
+    /// `deliveryUnknown` when the command may already be on its way, as a
+    /// detach or a clear always may.
     @discardableResult
     func send(_ command: CmuxCommand, generation: Int? = nil) async throws -> CmuxReply {
-        try Task.checkCancellation()
+        if !command.isRelease { try Task.checkCancellation() }
         guard let current = live, let now = current.generation else { throw CmuxFailure.notConnected }
         if let generation, generation != now {
             throw Self.refusal(.stale, "The command was for an earlier cmux connection")
@@ -191,12 +193,12 @@ actor CmuxHostLoopSession {
         {
             throw Self.refusal(.notAttached, "The terminal is not attached")
         }
-        guard current.pending.count < Self.pendingLimit else {
+        guard command.isRelease || current.pending.count < Self.pendingLimit else {
             throw Self.refusal(.busy, "Too many commands are waiting")
         }
         let session = current.id
         let id = current.nextID()
-        let cancellation = CmuxCancellation()
+        let cancellation = command.isRelease ? nil : CmuxCancellation()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 enqueue(
@@ -204,7 +206,7 @@ actor CmuxHostLoopSession {
                     continuation: continuation)
             }
         } onCancel: {
-            cancellation.cancel()
+            cancellation?.cancel()
             Task { await self.withdraw(id, of: session, unsent: CancellationError()) }
         }
     }
@@ -243,7 +245,7 @@ actor CmuxHostLoopSession {
             guard (try? await Task.sleep(for: replyLimit)) != nil else { return }
             await self?.withdraw(id, of: session, unsent: CmuxFailure.notConnected)
         }
-        let expiry = now().advanced(by: replyLimit)
+        let expiry = command.isRelease ? nil : now().advanced(by: replyLimit)
         write(Outgoing(id: id, line: line, expiry: expiry, cancellation: cancellation), to: current)
     }
 
@@ -260,7 +262,7 @@ actor CmuxHostLoopSession {
     private func drain(_ session: UUID) async {
         while let current = live, current.id == session, !current.unwritten.isEmpty {
             let next = current.unwritten.removeFirst()
-            let remaining = now().duration(to: next.expiry)
+            let remaining = next.expiry.map { now().duration(to: $0) } ?? replyLimit
             let isCancelled = next.cancellation?.isCancelled == true
             if isCancelled || remaining <= .zero {
                 let unsent: any Error = isCancelled ? CancellationError() : CmuxFailure.notConnected
@@ -284,16 +286,20 @@ actor CmuxHostLoopSession {
         if let current = live, current.id == session { current.isWriting = false }
     }
 
-    /// Gives up on a command whose caller will wait no longer.
+    /// Gives up on a command whose caller will wait no longer. A release stays
+    /// on its way.
     private func withdraw(_ id: Int, of session: UUID, unsent: any Error) {
-        guard let current = live, current.id == session else { return }
-        if let waiting = current.unwritten.firstIndex(where: { $0.id == id }) {
-            current.unwritten.remove(at: waiting)
-            resolve(id, of: session, with: .failure(unsent))
-            return
+        guard let current = live, current.id == session, let command = current.pending[id]?.command
+        else { return }
+        if !command.isRelease {
+            if let waiting = current.unwritten.firstIndex(where: { $0.id == id }) {
+                current.unwritten.remove(at: waiting)
+                resolve(id, of: session, with: .failure(unsent))
+                return
+            }
+            if current.writing?.id == id { current.writing?.task.cancel() }
         }
-        if current.writing?.id == id { current.writing?.task.cancel() }
-        current.abandoned[id] = current.pending[id]?.command
+        current.abandoned[id] = command
         resolve(id, of: session, with: .failure(CmuxFailure.deliveryUnknown))
     }
 
@@ -560,6 +566,14 @@ extension Result<CmuxReply, CmuxCommandError> {
 }
 
 extension CmuxCommand {
+    /// Whether it only gives a size back.
+    fileprivate var isRelease: Bool {
+        switch self {
+        case .detach, .clearViewport: true
+        case .attach, .input, .key, .viewport, .settle, .createTerminal, .closeSurface, .closeWorkspace: false
+        }
+    }
+
     fileprivate var attachmentThatMustStand: CmuxAttachment? {
         if case .clearViewport = self { return nil }
         return attachment

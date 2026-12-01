@@ -528,6 +528,81 @@ final class SteppedClock: Sendable {
         first.0.cancel()
     }
 
+    private static let releases: [CmuxCommand] = [.detach(first), .clearViewport(first)]
+
+    /// A size given back late is still given back, so no release is dropped for being late.
+    @Test(arguments: releases)
+    func aReleaseGivenUpWhileWaitingItsTurnIsStillWritten(release: CmuxCommand) async throws {
+        let clock = SteppedClock()
+        let started = try await start(replyLimit: .seconds(30), clock: clock)
+        try await connect(started)
+        try await attach(started)
+        let first = try await stalledSend(started)
+        let waiting = sending(release, on: started.session)
+        #expect(try await soon { await started.session.pendingCount == 2 })
+        waiting.0.cancel()
+        // It may yet be sent, so the caller is not told that nothing was.
+        #expect(try await soon { waiting.1.value == "unknown" })
+        clock.advance(.seconds(31))
+        await started.channel.releaseWrites()
+        let commands = try await written(3, to: started.channel)
+        #expect(commands[2]["attachment"] == Self.first.id)
+        #expect(await started.channel.timeouts.last == .seconds(30))
+        first.0.cancel()
+    }
+
+    @Test(arguments: releases)
+    func aReleaseWhoseReplyLimitPassesIsNotTakenBack(release: CmuxCommand) async throws {
+        let started = try await start(replyLimit: .milliseconds(100))
+        try await connect(started)
+        try await attach(started)
+        await started.channel.holdWrites()
+        // One being written, and one behind it.
+        let writing = sending(release, on: started.session)
+        #expect(try await soon { await started.channel.stalled == 1 })
+        let behind = sending(.clearViewport(Self.second), on: started.session)
+        #expect(try await soon { writing.1.value == "unknown" && behind.1.value == "unknown" })
+        #expect(!(await started.channel.isClosed))
+        await started.channel.releaseWrites()
+        let commands = try await written(3, to: started.channel)
+        #expect(commands.dropFirst().compactMap { $0["attachment"] } == [Self.first.id, Self.second.id])
+    }
+
+    @Test(arguments: releases)
+    func aCancelledTaskStillSendsARelease(release: CmuxCommand) async throws {
+        let started = try await start(replyLimit: .seconds(5))
+        try await connect(started)
+        try await attach(started)
+        let session = started.session
+        let task = Task {
+            while !Task.isCancelled { await Task.yield() }
+            return try await session.send(release)
+        }
+        task.cancel()
+        _ = await task.result
+        let commands = try await written(2, to: started.channel)
+        #expect(commands[1]["attachment"] == Self.first.id)
+    }
+
+    @Test func aReleaseIsNotRefusedAsOneCommandTooMany() async throws {
+        let started = try await start()
+        try await connect(started)
+        try await attach(started)
+        await started.channel.holdWrites()
+        let (session, command) = (started.session, input)
+        let sends = (0..<CmuxHostLoopSession.pendingLimit).map { _ in
+            Task { _ = try? await session.send(command) }
+        }
+        #expect(try await soon { await session.pendingCount == CmuxHostLoopSession.pendingLimit })
+        let release = sending(.detach(Self.first), on: session)
+        #expect(try await soon { await session.pendingCount == CmuxHostLoopSession.pendingLimit + 1 })
+        #expect(release.1.value == nil)
+        await started.channel.end()
+        await started.channel.releaseWrites()
+        for send in sends { await send.value }
+        await release.0.value
+    }
+
     @Test func theCommandsWaitingAreBounded() async throws {
         let started = try await start()
         try await connect(started)

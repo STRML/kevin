@@ -1378,6 +1378,21 @@ class AttachmentTests(unittest.TestCase):
         Loop(self, fake=first.fake, client=first.client).expect("inventory")
         self.assertEqual(first.wait_exit(), 0)
 
+    def test_a_release_is_carried_out_however_late_it_arrives(self):
+        for number, fields in enumerate([{"cmd": "clear_viewport"}, {"cmd": "detach"}], start=2):
+            loop = self.start()
+            self.size(loop)
+            loop.send(id=number, gen=1, surface_id=ONE, deadline=host_now() - 60, **fields)
+            loop.assert_ok(loop.result(number))
+            until(lambda: loop.size_held() is None and loop.fake.pane_size() is None, what=fields["cmd"])
+            loop.send(id=9, gen=1, surface_id=ONE, deadline=None, **fields)
+            self.assertEqual(loop.result(9)["error"]["code"], "invalid", fields)
+
+    def test_a_late_release_still_needs_the_current_connection(self):
+        loop = self.start()
+        loop.send(id=2, gen=9, cmd="detach", surface_id=ONE, deadline=host_now() - 60)
+        self.assertEqual(loop.result(2)["error"]["code"], "stale")
+
     def test_a_command_that_arrives_after_its_deadline_is_dead(self):
         loop = self.start()
         for number, fields in enumerate(
