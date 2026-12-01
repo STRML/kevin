@@ -492,7 +492,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         do {
             switch input {
             case .viewport, .clearViewport: try await send()
-            case .text, .paste, .key, .scroll: try await surface.writes.inTurn(send)
+            case .text, .paste, .key, .scroll:
+                surface.input.unanswered += 1
+                defer { surface.input.unanswered -= 1 }
+                try await surface.writes.inTurn(send)
             }
         } catch let failure as CmuxFailure where failure.code == .notOwner {
             if surface.sizeOwner == user { surface.sizeOwner = nil }
@@ -554,7 +557,11 @@ final class CmuxPaneInput {
     /// Writes Terminal views have sent, the wheel's included: it can move a
     /// list's selection.
     var localWrites = 0
+    /// Terminal writes counted above that the Host has yet to answer.
+    var unanswered = 0
     let writes = CmuxWriteOrder()
+    /// A count no pane reaches, for a read that nothing may rest on.
+    static let unsettled = -1
 }
 
 /// Runs writes to one pane one after another, in the order they asked, each
