@@ -109,6 +109,7 @@ struct HerdrCoreSessionBinder: Sendable {
     enum ProcessScope: Equatable, Sendable {
         case herdrCore
         case tmux(paneID: String, socketPath: String, serverPID: Int)
+        case cmux(surfaceID: String)
         /// A Rex terminal: the session and block every process typed into it
         /// carries as `REX_SESSION` and `REX_BLOCK`, and the names Rex gave its
         /// foreground, its name and its first argument's last path part, one
@@ -484,6 +485,25 @@ struct HerdrCoreSessionBinder: Sendable {
             let withheld = terminal.map(tree.scopeIsUnavailable) ?? tree.scopeIsUnavailable(root)
             guard isOnMacOS, withheld, tree.walkAnswered else { return nil }
             return tree
+        case .cmux(let surfaceID):
+            guard isOnMacOS, let surface = UUID(uuidString: surfaceID), UUID(uuidString: record.address) == surface,
+                  let foreground = record.foreground,
+                  let pid = foreground.pid, pid > 0 else { return nil }
+            let root = String(pid)
+            let request = HostProcessReader.Request(
+                pids: [root], readsStart: true,
+                valuesOf: [HerdrCoreTerminalProcesses.cmuxSurfaceVariable] + ask.values,
+                namesOf: [HerdrCoreTerminalProcesses.scopeVariable] + ask.namesOf,
+                readsOpenFiles: ask.readsOpenFiles, argumentsAmong: ask.arguments,
+                preservesArgumentOrder: ask.preservesArgumentOrder, descendantsOf: root,
+                requiresDarwinForegroundGroup: true)
+            let facts = try await processes(request)
+            let tree = HerdrCoreTerminalProcesses(facts: facts, root: root, scope: .cmux(surface))
+            guard tree.sharesScope(root), let name = facts[root]?.name else { return nil }
+            let isClaude = program == .claude && Self.isClaudeCode(facts[root])
+            let isLauncher = Self.windowsRuntimes.contains(name)
+                && HerdrCoreAgentRule.program(arguments: foreground.argv, name: foreground.name) == .known(program.rawValue)
+            return name == program.rawValue || isClaude || isLauncher ? tree : nil
         case .rex(let sessionID, let blockID, let foregroundNames):
             return try await readRexTerminalProcesses(
                 of: record, ask: ask, from: root,
@@ -632,11 +652,49 @@ struct HerdrCoreSessionBinder: Sendable {
     }
 }
 
+extension HerdrCoreTerminalRecord {
+    init(cmuxSurfaceID: String, foregroundPID: Int, kind: String, cwd: String) {
+        address = cmuxSurfaceID
+        name = nil
+        labels = [:]
+        argv = []
+        self.cwd = cwd
+        keep = false
+        state = "live"
+        pid = nil
+        exitCode = nil
+        signal = nil
+        reason = nil
+        createdMilliseconds = nil
+        finishedMilliseconds = nil
+        screen = nil
+        columns = 0
+        rows = 0
+        identity = nil
+        status = nil
+        statusMilliseconds = nil
+        records = [:]
+        turn = 0
+        reported = false
+        title = ""
+        parent = nil
+        notify = false
+        dieWithParent = false
+        removeOnExit = false
+        template = nil
+        submit = nil
+        stop = nil
+        pasteGapMilliseconds = nil
+        foreground = foregroundPID > 0 ? HerdrCoreForeground(pid: foregroundPID, name: kind, argv: [], cwd: cwd) : nil
+    }
+}
+
 /// What one exec shows of a Terminal's processes, and which of them is the Agent.
 struct HerdrCoreTerminalProcesses: Sendable {
     static let scopeVariable = "HC_SCOPE"
     static let tmuxVariable = "TMUX"
     static let tmuxPaneVariable = "TMUX_PANE"
+    static let cmuxSurfaceVariable = "CMUX_SURFACE_ID"
     /// What Rex sets for every program in a terminal: its block id, and up
     /// to 0.1.0-preview.14 its session id. Rex 0.1.0-preview.23 sets
     /// `REX_BLOCK` and no `REX_SESSION`, on macOS and Windows alike, and a
@@ -677,6 +735,7 @@ struct HerdrCoreTerminalProcesses: Sendable {
     enum Scope: Equatable, Sendable {
         case herdrCore(String)
         case tmux(paneID: String, socketPath: String, serverPID: Int, macOS: Bool = false)
+        case cmux(UUID)
         /// `outer` is what the terminal's foreground carries of each of
         /// `nestedMultiplexerVariables` the read asked for, a value or unset,
         /// which a process in the terminal carries too.
@@ -727,6 +786,10 @@ struct HerdrCoreTerminalProcesses: Sendable {
         switch scope {
         case .herdrCore(let expected):
             return variables[Self.scopeVariable] == .value(expected)
+        case .cmux(let surface):
+            guard case .value(let value)? = variables[Self.cmuxSurfaceVariable],
+                  case .value(let names)? = facts[pid]?.nonEmptyNames else { return false }
+            return UUID(uuidString: value) == surface && !names.contains(Self.scopeVariable)
         case .tmux(let paneID, let socketPath, let serverPID, let macOS):
             guard variables[Self.tmuxPaneVariable] == .value(paneID),
                 case .value(let rawTmux)? = variables[Self.tmuxVariable],
@@ -750,6 +813,8 @@ struct HerdrCoreTerminalProcesses: Sendable {
             return variables[Self.scopeVariable] == .unavailable
         case .tmux:
             return variables[Self.tmuxVariable] == .unavailable || variables[Self.tmuxPaneVariable] == .unavailable
+        case .cmux:
+            return variables[Self.cmuxSurfaceVariable] == .unavailable
         case .rex:
             return variables[Self.rexBlockVariable] == .unavailable
         }
@@ -823,10 +888,19 @@ struct HerdrCoreTerminalProcesses: Sendable {
         skips: (HostProcessReader.Facts?) -> Bool = { _ in false }
     ) -> String? {
         let rootInScope = sharesScope(root)
+        if case .cmux = scope {
+            guard rootInScope, !skips(facts[root]) else { return nil }
+            if isAgent(facts[root]) { return root }
+            guard let name = facts[root]?.name, HerdrCoreSessionBinder.windowsRuntimes.contains(name) else { return nil }
+            let agents = descendants.filter {
+                facts[$0]?.parent == root && sharesScope($0) && isAgent(facts[$0]) && !skips(facts[$0])
+            }
+            return agents.count == 1 ? agents.first : nil
+        }
         let allowsWithheldRoot: Bool =
             switch scope {
             case .tmux, .rex: scopeIsUnavailable(root)
-            case .herdrCore, nil: false
+            case .herdrCore, .cmux, nil: false
             }
         guard rootInScope || allowsWithheldRoot else { return nil }
         var children: [String: [String]] = [:]

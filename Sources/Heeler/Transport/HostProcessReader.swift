@@ -34,6 +34,8 @@ enum HostProcessReader {
         /// A macOS Rex Devin validates its direct ACP writer between paste and Enter.
         /// Walk from the foreground PID without asking ps to list unrelated processes.
         var prefersDarwinChildPIDs = false
+        /// Limit the walk to this tty's foreground job while its leader still holds it.
+        var requiresDarwinForegroundGroup = false
 
         var readsEnvironment: Bool {
             !valuesOf.isEmpty || !namesOf.isEmpty || !namesWithPrefix.isEmpty
@@ -337,7 +339,13 @@ enum HostProcessReader {
     /// `NAME=x` the entry, so an asked name among those strings makes the read
     /// unavailable, and neither `unset` nor the wrong value can come of it.
     private static func macOSReads(_ request: Request) -> [String] {
-        let parents = request.prefersDarwinChildPIDs ? "child_parents \"$1\"" : "/bin/ps -ax -o pid=,ppid= </dev/null"
+        let parents: String
+        if request.requiresDarwinForegroundGroup {
+            parents = "/bin/ps -ax -o pid=,ppid=,pgid=,tpgid= </dev/null"
+                + " | awk -v r=\"$1\" '$3==r && $4==r {print $1,$2}'"
+        } else {
+            parents = request.prefersDarwinChildPIDs ? "child_parents \"$1\"" : "/bin/ps -ax -o pid=,ppid= </dev/null"
+        }
         let scopedWalk = request.prefersDarwinChildPIDs ? darwinParentList + "\n" : ""
         return [
             // In UTC, as Claude Code writes it, and so that a label compared later

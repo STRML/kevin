@@ -59,7 +59,7 @@ extension HerdrCoreSessionBinder {
         if tree.descendants.contains(where: { Self.isManagedDaemon(tree.facts[$0]) }) { return true }
         let launchesOnSharedServer: Bool? =
             switch processScope {
-            case .rex:
+            case .rex, .cmux:
                 process.name == "codex"
                     ? CodexLaunch.launchesOnSharedServer(orderedArguments: process.argumentVector) : nil
             case .herdrCore, .tmux: CodexLaunch.launchesOnSharedServer(foreground: record.foreground)
@@ -73,15 +73,17 @@ extension HerdrCoreSessionBinder {
     /// On a Rex terminal, also the words of each process's own command line that
     /// say how a Codex was launched, in order, with every other word left out.
     var codexProcessAsk: ProcessAsk {
-        guard case .rex = processScope else {
+        switch processScope {
+        case .herdrCore, .tmux:
             return ProcessAsk(
                 values: [Self.homeVariable, Self.codexHomeVariable], arguments: Self.codexDaemonArguments,
                 readsOpenFiles: true)
+        case .rex, .cmux:
+            return ProcessAsk(
+                values: [Self.homeVariable, Self.codexHomeVariable],
+                arguments: Array(Set(Self.codexDaemonArguments + CodexLaunch.launchWords)).sorted(),
+                preservesArgumentOrder: true, readsOpenFiles: true)
         }
-        return ProcessAsk(
-            values: [Self.homeVariable, Self.codexHomeVariable],
-            arguments: Array(Set(Self.codexDaemonArguments + CodexLaunch.launchWords)).sorted(),
-            preservesArgumentOrder: true, readsOpenFiles: true)
     }
 
     func codexAgent(in tree: HerdrCoreTerminalProcesses) -> String? {

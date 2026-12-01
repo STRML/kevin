@@ -177,7 +177,10 @@ struct HerdrCoreMacOSSessionBinderTests {
         let table = MacOSProcessTable(rows)
         binder.processes = { try await table.read($0) }
         binder.processScope = .cmux(surfaceID: Self.surfaceID)
-        #expect(try await binder.check(record) == expected)
+        let foreground = try #require(record.foreground?.pid)
+        let surface = HerdrCoreTerminalRecord(cmuxSurfaceID: Self.surfaceID, foregroundPID: foreground,
+                                              kind: program.rawValue, cwd: record.cwd)
+        #expect(try await binder.check(surface) == expected)
     }
 
     @Test func cmuxRefusesInheritedSurfaceIDsAndLeavesCoreOwnershipIntact() async throws {
@@ -186,9 +189,11 @@ struct HerdrCoreMacOSSessionBinderTests {
         foreground.environment["CMUX_SURFACE_ID"] = Self.surfaceID
         await rig.table.add(foreground.process)
         var binder = rig.binder(.claude)
-        let record = try rig.record()
+        let core = try rig.record()
         let expected = try #require(Self.exact.first { $0.scene == "claude-direct" }).evidence
-        #expect(try await binder.check(record) == expected)
+        #expect(try await binder.check(core) == expected)
+        let record = HerdrCoreTerminalRecord(cmuxSurfaceID: Self.surfaceID, foregroundPID: foreground.pid,
+                                             kind: "claude", cwd: core.cwd)
         binder.processScope = .cmux(surfaceID: Self.surfaceID)
         #expect(try await binder.check(record) == Self.cannotTell(.claude))
 
