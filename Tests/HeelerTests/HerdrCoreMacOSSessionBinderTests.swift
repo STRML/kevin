@@ -139,6 +139,82 @@ struct HerdrCoreMacOSSessionBinderTests {
 
     // MARK: Claude Code
 
+    private static let surfaceID = "573feab9-38ab-4462-9754-c24200e48314"
+
+    @Test(arguments: ["claude-direct", "codex-after-reply", "omp-breadcrumb", "after-first-prompt"])
+    func cmuxBindsTheForegroundAgentsOwnTranscript(scene: String) async throws {
+        let program: ChatProgram
+        let expected: ChatSessionEvidence
+        let record: HerdrCoreTerminalRecord
+        var binder: HerdrCoreSessionBinder
+        var rows: [HostEvidenceFixture.Row]
+        switch scene {
+        case "after-first-prompt":
+            program = .agy
+            expected = .bound(sessionID: "00000000-0000-4000-8000-000000000103",
+                              transcriptRoot: "/Users/developer/.gemini/antigravity-cli", directory: nil)
+            (binder, record, _) = try await Self.agyBinder(scene)
+            rows = try #require(HostEvidenceFixture.named("agy/presence-lock-1.5.3").scene(scene).processes)
+        default:
+            let rig = try await Rig(scene)
+            if scene == "omp-breadcrumb" {
+                program = .omp
+                expected = .bound(sessionID: Self.ompBreadcrumbFile,
+                                  transcriptRoot: "\(Self.lab)/omp/home/.omp/agent/sessions", directory: nil)
+            } else {
+                let sample = try #require(Self.exact.first { $0.scene == scene })
+                program = sample.program
+                expected = sample.evidence
+            }
+            binder = rig.binder(program)
+            record = try rig.record()
+            rows = try #require(rig.scene.processes)
+        }
+        for index in rows.indices {
+            rows[index].environment["HC_SCOPE"] = nil
+            rows[index].environment["CMUX_SURFACE_ID"] = Self.surfaceID.uppercased()
+        }
+        let table = MacOSProcessTable(rows)
+        binder.processes = { try await table.read($0) }
+        binder.processScope = .cmux(surfaceID: Self.surfaceID)
+        #expect(try await binder.check(record) == expected)
+    }
+
+    @Test func cmuxRefusesInheritedSurfaceIDsAndLeavesCoreOwnershipIntact() async throws {
+        let rig = try await Rig("claude-direct")
+        var foreground = try #require(rig.scene.processes?.first)
+        foreground.environment["CMUX_SURFACE_ID"] = Self.surfaceID
+        await rig.table.add(foreground.process)
+        var binder = rig.binder(.claude)
+        let record = try rig.record()
+        let expected = try #require(Self.exact.first { $0.scene == "claude-direct" }).evidence
+        #expect(try await binder.check(record) == expected)
+        binder.processScope = .cmux(surfaceID: Self.surfaceID)
+        #expect(try await binder.check(record) == Self.cannotTell(.claude))
+
+        foreground.environment["HC_SCOPE"] = nil
+        await rig.table.add(foreground.process)
+        var worker = foreground
+        worker.pid += 1
+        worker.parent = foreground.pid
+        await rig.table.add(worker.process)
+        let entry = "\(Self.lab)/claude/config/sessions"
+        let registry = try #require(rig.scene.files?["\(entry)/\(foreground.pid).json"])
+        await rig.files.write(registry
+            .replacingOccurrences(of: "\"pid\":\(foreground.pid)", with: "\"pid\":\(worker.pid)")
+            .replacingOccurrences(of: "0d8ecfef-5bc7-4f7d-af22-2c185d16d85c", with: Self.surfaceID),
+            at: "\(entry)/\(worker.pid).json")
+        #expect(try await binder.check(record) == expected)
+        foreground.environment["CMUX_SURFACE_ID"] = UUID().uuidString
+        await rig.table.add(foreground.process)
+        #expect(try await binder.check(record) == Self.cannotTell(.claude))
+        await rig.table.withholdEnvironment(of: foreground.pid)
+        #expect(try await binder.check(record) == Self.cannotTell(.claude))
+        var unsampled = record
+        unsampled.foreground = nil
+        #expect(try await binder.check(unsampled) == Self.cannotTell(.claude))
+    }
+
     @Test func aRegistryEntryFromAnotherStartBindsNothing() async throws {
         let rig = try await Rig("claude-direct")
         let entry = "\(Self.lab)/claude/config/sessions/997.json"
