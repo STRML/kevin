@@ -59,6 +59,21 @@ struct AgentNotificationRouterTests {
         #expect(router.cardLanding == nil)
     }
 
+    @Test func onlyTheLatestRepeatTapCanPopAPreexistingShellOnce() {
+        let router = AgentNotificationRouter()
+        let row = consoleAgent(hostID: UUID(), paneID: "%1")
+        let target = AgentNotificationTarget(hostID: row.hostID, paneID: "%1")
+        router.agentsDidChange([row])
+        router.open(target)
+        router.open(target)
+        let first = router.repeatLandings
+        router.open(target)
+        let next = router.repeatLandings
+        #expect(!router.takeShellReturn(for: row.id, repeatLanding: first))
+        #expect(router.takeShellReturn(for: row.id, repeatLanding: next))
+        #expect(!router.takeShellReturn(for: row.id, repeatLanding: next))
+    }
+
     @Test func openingACoverOnTheSamePaneWhileReadingKeepsTheCover() async throws {
         let router = AgentNotificationRouter()
         let row = consoleAgent(hostID: UUID(), paneID: "%1")

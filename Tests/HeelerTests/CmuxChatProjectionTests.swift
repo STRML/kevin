@@ -624,7 +624,7 @@ extension CmuxChatProjectionTests {
 }
 
 extension CmuxChatProjectionTests {
-    @Test(.timeLimit(.minutes(1)), arguments: ["live", "viewport", "answered", "reconnect"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["live", "viewport", "answered", "reconnect", "coveredBeforeReconnect"])
     func notificationTapReadsOnlyItsPaneAndNeverSendsInput(_ scenario: String) async throws {
         let f = Fixture()
         let console = ConsoleStore(prefetchesProcessBoundChats: false, connectCmux: { _, _ in f.link })
@@ -636,16 +636,21 @@ extension CmuxChatProjectionTests {
         let row = try #require(console.agents.first)
         let router = AgentNotificationRouter()
         router.agentsDidChange([row])
+        router.path = [row.id]
         router.open(AgentNotificationTarget(hostID: row.hostID, paneID: f.pane, checksForCard: true))
         let pin = TerminalCorePin()
         let ticket = try #require(router.cardLanding)
-        if scenario == "reconnect" {
+        if scenario == "reconnect" || scenario == "coveredBeforeReconnect" {
             try f.emit(#"{"t":"connected","gen":1,"socket":"fixture.sock"}"#)
             while console.hostStatuses[row.hostID] != .connecting { try await Task.sleep(for: .milliseconds(5)) }
             #expect(console.detailAgent(for: row.id) != nil)
             #expect(!console.notificationCardReady(for: row, keepingTo: pin))
             #expect(router.cardLanding == ticket)
             #expect(await f.link.commands.isEmpty)
+            if scenario == "coveredBeforeReconnect" {
+                router.userNavigated(in: row.id)
+                #expect(!router.takeShellReturn(for: row.id, repeatLanding: router.repeatLandings))
+            }
             try f.list(1)
             while console.hostStatuses[row.hostID] != .connected { try await Task.sleep(for: .milliseconds(5)) }
         }
@@ -674,7 +679,7 @@ extension CmuxChatProjectionTests {
             if case .attach(let pane, _) = command { return pane }
             return nil
         }
-        #expect(attached == [f.pane])
+        #expect(attached == (scenario == "coveredBeforeReconnect" ? [] : [f.pane]))
         #expect(await f.typed().isEmpty)
     }
 }
