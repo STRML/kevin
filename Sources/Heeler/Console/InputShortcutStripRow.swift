@@ -37,23 +37,25 @@ struct InputShortcutStripRow<Accessory: View>: View {
                 .padding(.trailing, 6)
             }
 
-            HStack(spacing: 4) {
-                ForEach(strip.trailingItems, id: \.self) { @Sendable item in
-                    MainActorContent { sizedItem(item) }
+            if !strip.trailingItems.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(strip.trailingItems, id: \.self) { @Sendable item in
+                        MainActorContent { sizedItem(item) }
+                    }
                 }
-            }
-            .padding(.leading, 4)
-            .padding(.trailing, 8)
-            .background(Color(uiColor: .secondarySystemBackground))
-            .overlay(alignment: .leading) {
-                LinearGradient(
-                    colors: [.clear, Color(uiColor: .separator).opacity(0.7)],
-                    startPoint: .leading,
-                    endPoint: .trailing)
-                    .frame(width: InputChromeLayout.pinnedFadeWidth)
-                    .offset(x: -InputChromeLayout.pinnedFadeWidth)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                .padding(.leading, 4)
+                .padding(.trailing, 8)
+                .background(Color(uiColor: .secondarySystemBackground))
+                .overlay(alignment: .leading) {
+                    LinearGradient(
+                        colors: [.clear, Color(uiColor: .separator).opacity(0.7)],
+                        startPoint: .leading,
+                        endPoint: .trailing)
+                        .frame(width: InputChromeLayout.pinnedFadeWidth)
+                        .offset(x: -InputChromeLayout.pinnedFadeWidth)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
         }
     }
@@ -61,7 +63,7 @@ struct InputShortcutStripRow<Accessory: View>: View {
     private func sizedItem(_ item: InputShortcutStripItem) -> some View {
         itemView(item)
             .frame(
-                width: InputChromeLayout.compactWidth(for: item),
+                width: strip.usesRoundKeys ? 44 : InputChromeLayout.compactWidth(for: item),
                 height: InputChromeLayout.shortcutRowHeight)
     }
 
@@ -70,7 +72,7 @@ struct InputShortcutStripRow<Accessory: View>: View {
         switch item {
         case .key(let key):
             keyButton(key)
-        case .paste, .more:
+        case .keyboard, .modifier, .paste, .more:
             accessory(item)
         }
     }
@@ -78,8 +80,15 @@ struct InputShortcutStripRow<Accessory: View>: View {
     @ViewBuilder
     private func keyButton(_ key: AgentQuickKey) -> some View {
         if key == .backspace {
-            TerminalBackspaceButton(isToolbar: true) { send(key) }
+            TerminalBackspaceButton(usesSymbol: strip.usesRoundKeys, isToolbar: true) { send(key) }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if strip.usesRoundKeys {
+            Button { send(key) } label: {
+                keyLabel(key)
+            }
+            .buttonStyle(AgentTerminalKeyButtonStyle())
+            .accessibilityLabel(key.accessibilityLabel)
+            .accessibilityHint(keyAccessibilityHint)
         } else {
             Button {
                 send(key)

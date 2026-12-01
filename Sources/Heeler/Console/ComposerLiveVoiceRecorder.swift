@@ -7,6 +7,7 @@ import UIKit
 /// the last words settle. A failure or a model download shows here too,
 /// until it is dismissed.
 struct ComposerLiveVoiceRecorder: View {
+    @Environment(\.chatFonts) private var chatFonts
     let voice: ComposerVoiceInput
     /// The draft, shown ahead of what is heard, which joins its end.
     let draft: String
@@ -42,7 +43,7 @@ struct ComposerLiveVoiceRecorder: View {
             HStack(spacing: 8) {
                 if let hint {
                     Text(hint)
-                        .font(.subheadline)
+                        .font(chatFonts.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -152,6 +153,7 @@ struct ComposerLiveVoiceRecorder: View {
 /// never shrinks while recording, so the terminal above resizes at most
 /// twice; longer text keeps its newest lines and fades out at the top.
 private struct ComposerLiveVoiceText: View {
+    @Environment(\.chatFonts) private var chatFonts
     let draft: String
     let heard: VoiceHeard
     /// Shown only when there is neither draft nor heard text.
@@ -163,10 +165,11 @@ private struct ComposerLiveVoiceText: View {
     private static let maximumLines: CGFloat = 3
 
     var body: some View {
-        let lineHeight = UIFont.preferredFont(forTextStyle: .body).lineHeight
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(chatFonts.size))
+        let lineHeight = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).lineHeight * CGFloat(chatFonts.percent) / 100
         let cap = (lineHeight * Self.maximumLines).rounded(.up)
         content
-            .font(.body)
+            .font(chatFonts.body)
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
@@ -244,6 +247,7 @@ private struct ComposerRecordingDot: View {
 
 /// Why a streaming recording could not start or finish, with what can fix it.
 private struct ComposerLiveVoiceFailure: View {
+    @Environment(\.chatFonts) private var chatFonts
     let failure: VoiceInputFailure
     let downloadModel: () -> Void
     let restart: () -> Void
@@ -262,10 +266,10 @@ private struct ComposerLiveVoiceFailure: View {
                     .background(Color(uiColor: .systemBackground).opacity(0.55), in: Circle())
                     .accessibilityHidden(true)
                 Text(failure.message)
-                    .font(.headline)
+                    .font(chatFonts.headline)
                 if let detail = failure.detail {
                     Text(detail)
-                        .font(.footnote)
+                        .font(chatFonts.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -309,6 +313,7 @@ private struct ComposerLiveVoiceFailure: View {
 
 /// The speech model on its way; recording starts once it is installed.
 private struct ComposerLiveVoiceDownload: View {
+    @Environment(\.chatFonts) private var chatFonts
     let progress: Double
     let cancel: () -> Void
 
@@ -322,9 +327,9 @@ private struct ComposerLiveVoiceDownload: View {
                     .background(Color(uiColor: .systemBackground).opacity(0.55), in: Circle())
                     .accessibilityHidden(true)
                 Text("Downloading Speech Model…")
-                    .font(.headline)
+                    .font(chatFonts.headline)
                 Text("Recording starts once it is installed.")
-                    .font(.footnote)
+                    .font(chatFonts.footnote)
                     .foregroundStyle(.secondary)
                 ProgressView(value: progress)
                     .frame(maxWidth: 220)

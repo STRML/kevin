@@ -4,6 +4,7 @@ import SwiftUI
 /// leading `/` matches. Tapping one completes it in the draft and sends
 /// nothing; an unavailable one stays visible but cannot be picked.
 struct ChatCommandSuggestions: View {
+    @Environment(\.chatFonts) private var chatFonts
     let commands: [ChatCommand]
     let onSelect: (ChatCommand) -> Void
     let onDismiss: () -> Void
@@ -16,7 +17,7 @@ struct ChatCommandSuggestions: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text("Commands")
-                    .font(.caption.weight(.semibold))
+                    .font(chatFonts.caption.weight(.semibold))
                     .textCase(.uppercase)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
@@ -24,7 +25,7 @@ struct ChatCommandSuggestions: View {
                     onDismiss()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
+                        .font(chatFonts.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .frame(width: 28, height: 28)
                         .contentShape(.rect)
@@ -61,13 +62,13 @@ struct ChatCommandSuggestions: View {
         } label: {
             VStack(alignment: .leading, spacing: 1) {
                 Text("/\(command.name)")
-                    .font(.subheadline.weight(.medium))
+                    .font(chatFonts.subheadline.weight(.medium))
                     .fontDesign(.monospaced)
                     .foregroundStyle(command.isEnabled ? .primary : .secondary)
                     .lineLimit(1)
                 if let summary = command.isEnabled ? command.summary : String(localized: "Available once the Agent is idle") {
                     Text(summary)
-                        .font(.caption)
+                        .font(chatFonts.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }

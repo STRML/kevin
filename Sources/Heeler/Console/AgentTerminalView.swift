@@ -1252,8 +1252,14 @@ struct AgentTerminalView: View {
         AgentDetailHeader.top(outputTop: terminalTopInset, barRow: barRow)
     }
 
+    @Environment(\.openAgentDisplay) private var openAgentDisplay
+
     private var backHeaderActions: [AgentDetailHeaderAction] {
         var actions: [AgentDetailHeaderAction] = []
+        if let openAgentDisplay {
+            actions.append(AgentDetailHeaderAction(id: "display", title: "Display", systemImage: "textformat.size",
+                                                   perform: { openAgentDisplay() }))
+        }
         if workspaceDrawer != nil {
             actions.append(AgentDetailHeaderAction(
                 id: "terminals", title: "Terminals", systemImage: "apple.terminal.on.rectangle"
@@ -1380,7 +1386,7 @@ struct AgentTerminalView: View {
                     actions: composerActions(anchorsClose: true),
                     toggleKeyboard: toggleDirectKeyboard,
                     switchKeyboard: directKeyboardSwitchAction,
-                    sendQuickKey: sendAgentQuickKey,
+                    keyboardControl: keyboardControl, sendQuickKey: sendAgentQuickKey,
                     paste: { text in keyboardControl.paste(text) },
                     showComposer: { selectInputMode(.composer) },
                     restoreComposerThen: restoreComposerThen)))
@@ -1419,6 +1425,7 @@ struct AgentTerminalView: View {
             keyboardHandoff: keyboardHandoff,
             inheritsKeyboardHandoff: inheritsKeyboardHandoff,
             keyboardHeight: composerKeyboardLayout.availableToolsHeight,
+            hasSoftwareKeyboard: keyboardInset.height > 0,
             actions: composerActions(anchorsClose: directToComposerHandoffID == nil),
             attachLinksPopover: attachLinksPopover(from: .composerChip),
             skills: skills,
@@ -1436,6 +1443,11 @@ struct AgentTerminalView: View {
             sendPolicy: sendPolicy,
             keyboardDismissRequest: composerKeyboardDismissRequest,
             collapsesWithoutKeyboard: false,
+            terminalKeys: { toggle in
+                AgentTerminalKeyStrip(
+                    surface: .agentComposer, keyboardControl: keyboardControl, toggleKeyboard: toggle,
+                    sendKey: sendAgentQuickKey, paste: composer.insertIntoDraft) { EmptyView() }
+            },
             interrupt: stopInterrupt,
             offersSend: console.capabilities(for: agent.hostID).composerSend)
     }

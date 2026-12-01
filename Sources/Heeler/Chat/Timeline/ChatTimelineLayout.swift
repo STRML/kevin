@@ -107,7 +107,9 @@ final class ChatTimelineLayout: UICollectionViewLayout {
         let width = max(0, collectionView.bounds.width - trailingReserve)
         // A row measured in another font is as stale as one in another size.
         let traits = collectionView.traitCollection
-        let category = "\(traits.preferredContentSizeCategory.rawValue)|\(traits.chatFont.rawValue)"
+        let percent = traits[ChatPercentTrait.self]
+        let multiplier = CGFloat(percent) / 100
+        let category = "\(traits.preferredContentSizeCategory.rawValue)|\(traits.chatFont.rawValue)|\(percent)|\(traits[ChatDensityTrait.self].rawValue)"
         if ids != self.ids || width != self.width || category != contentSizeCategory {
             self.ids = ids
             self.width = width
@@ -116,9 +118,9 @@ final class ChatTimelineLayout: UICollectionViewLayout {
                 0, min(width, ChatTimelineMetrics.maximumContentWidth) - 2 * ChatTimelineMetrics.horizontalPadding)
             let standard = ChatTextMetrics.standard
             textMetrics = ChatTextMetrics(
-                pointSize: UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize,
+                pointSize: UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize * multiplier,
                 lineHeight: UIFontMetrics(forTextStyle: .body).scaledValue(
-                    for: standard.lineHeight, compatibleWith: traits))
+                    for: standard.lineHeight, compatibleWith: traits) * multiplier)
             indexByID = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
             held = held.filter { indexByID[$0.key] != nil }
             geometry.setHeights(ids.map(estimatedHeight))

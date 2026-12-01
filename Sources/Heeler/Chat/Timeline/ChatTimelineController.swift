@@ -344,7 +344,14 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
     /// a change re-measures the rows like a system text size change.
     /// A nil size leaves the system's in place. Overrides are read only
     /// once set: reading an unset one throws.
-    func setTypography(size: DynamicTypeSize?, font: ChatFontOption) {
+    func setTypography(size: DynamicTypeSize?, font: ChatFontOption, percent: Int = 100,
+                       density: AgentDisplayDensity = .defaultValue) {
+        if !traitOverrides.contains(ChatDensityTrait.self) || traitOverrides[ChatDensityTrait.self] != density {
+            traitOverrides[ChatDensityTrait.self] = density
+        }
+        if !traitOverrides.contains(ChatPercentTrait.self) || traitOverrides[ChatPercentTrait.self] != percent {
+            traitOverrides[ChatPercentTrait.self] = percent
+        }
         let sizeTrait = UITraitPreferredContentSizeCategory.self
         if let size {
             let category = UIContentSizeCategory(size)
@@ -360,7 +367,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
     }
 
     /// The rows' breathing room inside the list's edges.
-    private static let contentInsets = UIEdgeInsets(top: 8, left: 0, bottom: 12, right: 0)
+    private static let contentInsets = UIEdgeInsets(top: 8, left: 0, bottom: 4, right: 0)
 
     override func loadView() {
         collectionView.backgroundColor = .clear
@@ -389,7 +396,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
             key.combine(disclosures[id] ?? 0)
             key.combine(row.topSpacing)
             key.combine(row.isNested)
-            return (row.seed, row.extent, key.finalize())
+            return (row.seed, row.extent(in: self.traitCollection[ChatDensityTrait.self]), key.finalize())
         }
         layout.isFollowing = { [weak self] in self?.latch.isFollowing ?? true }
         layout.disclosureAnchor = { [weak self] in self?.disclosureAnchor }
@@ -426,7 +433,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
             collectionView.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: id)
         }
         view = collectionView
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, ChatFontTrait.self]) {
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, ChatFontTrait.self, ChatPercentTrait.self, ChatDensityTrait.self]) {
             (self: Self, _: UITraitCollection) in
             self.layout.invalidateLayout()
         }

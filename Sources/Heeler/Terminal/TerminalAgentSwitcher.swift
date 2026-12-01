@@ -853,7 +853,7 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
             row.trailingAnchor.constraint(
                 equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -Self.rowInset),
             row.centerYAnchor.constraint(equalTo: scrollView.frameLayoutGuide.centerYAnchor),
-            row.heightAnchor.constraint(lessThanOrEqualTo: scrollView.frameLayoutGuide.heightAnchor),
+            row.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
         ])
 
         addInteraction(UILargeContentViewerInteraction())
@@ -996,6 +996,11 @@ final class TerminalAgentChip: UIControl {
         if window != nil {
             updatePulse()
         }
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        let extraHeight = max(0, AgentDisplayDensity.controlHeight - bounds.height)
+        return bounds.insetBy(dx: 0, dy: -extraHeight / 2).contains(point)
     }
 
     func apply(_ item: TerminalAgentSwitcherItem, selected: Bool) {
@@ -1177,6 +1182,8 @@ struct TerminalAgentSwitcherRow: View {
     var switchKeyboard: (() -> Void)?
     /// Optional Hide Composer / Show Composer.
     var modeControl: TerminalAgentSwitcherModeControl?
+    var minimumHeight: CGFloat = 0
+    var pullKeyboard: (() -> Void)?
     /// Matches `UIPasteControl`'s fixed glyph size in the row below. The
     /// optically smaller Composer symbol is corrected at its call site.
     private static let glyphPointSize: CGFloat = 12
@@ -1191,12 +1198,12 @@ struct TerminalAgentSwitcherRow: View {
 
     private var rowHeight: CGFloat {
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
-        return TerminalAgentSwitcherBar.preferredHeight(for: traits)
+        return max(minimumHeight, TerminalAgentSwitcherBar.preferredHeight(for: traits))
     }
 
     var body: some View {
         HStack(spacing: 0) {
-            StripRepresentable(switcher: switcher, scroll: scroll)
+            StripRepresentable(switcher: switcher, scroll: scroll, minimumHeight: minimumHeight)
             Rectangle()
                 .fill(Color(uiColor: .separator))
                 .frame(width: hairline, height: min(rowHeight - 16, max(20, rowHeight * 0.5)))
@@ -1220,6 +1227,7 @@ struct TerminalAgentSwitcherRow: View {
                 horizontalOffset: -Self.groupedGlyphOffset,
                 accessibilityLabel: isKeyboardUp ? String(localized: "Dismiss keyboard") : String(localized: "Show keyboard"),
                 action: toggleKeyboard)
+            .modifier(KeyboardPull(action: pullKeyboard))
             .padding(.trailing, 8)
         }
         .frame(height: rowHeight)
@@ -1277,9 +1285,34 @@ struct TerminalAgentSwitcherRow: View {
         }
     }
 
+    /// The keyboard button already owns a 44 pt target. Its handle needs no separate row.
+    private struct KeyboardPull: ViewModifier {
+        let action: (() -> Void)?
+
+        func body(content: Content) -> some View {
+            if let action {
+                content.overlay(alignment: .top) {
+                    Capsule().fill(.tertiary).frame(width: 18, height: 2)
+                        .padding(.top, 3).allowsHitTesting(false)
+                }
+                .highPriorityGesture(DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                    .onEnded { drag in
+                        if AgentComposerKeyboardPull.reachesHidingDistance(translation: drag.translation.height)
+                            || AgentComposerKeyboardPull.isFlickDown(translation: drag.translation.height,
+                                                                   predictedTranslation: drag.predictedEndTranslation.height) {
+                            action()
+                        }
+                    })
+            } else {
+                content
+            }
+        }
+    }
+
     private struct StripRepresentable: UIViewRepresentable {
         let switcher: TerminalAgentSwitcher
         let scroll: TerminalAgentSwitcherScroll?
+        let minimumHeight: CGFloat
 
         func makeUIView(context: Context) -> TerminalAgentSwitcherBar {
             let bar = TerminalAgentSwitcherBar()
@@ -1297,7 +1330,7 @@ struct TerminalAgentSwitcherRow: View {
                 preferredContentSizeCategory: UIContentSizeCategory(context.environment.dynamicTypeSize))
             return CGSize(
                 width: proposal.width ?? 0,
-                height: TerminalAgentSwitcherBar.preferredHeight(for: traits))
+                height: max(minimumHeight, TerminalAgentSwitcherBar.preferredHeight(for: traits)))
         }
 
         func updateUIView(_ bar: TerminalAgentSwitcherBar, context: Context) {

@@ -11,7 +11,7 @@ import UIKit
 struct TerminalKeyModifiersTests {
     @Test func retappingArmedModifiersDisarmsThem() {
         let control = TerminalKeyboardControl()
-        for modifier: TerminalKeyModifiers in [.control, .option, .shift] {
+        for modifier: TerminalKeyModifiers in [.control, .option, .command, .shift] {
             control.toggleModifier(modifier)
             #expect(control.pendingModifiers == modifier)
             control.toggleModifier(modifier)

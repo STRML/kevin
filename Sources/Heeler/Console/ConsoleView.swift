@@ -172,7 +172,8 @@ struct ConsoleView: View {
 
     var body: some View {
         let _ = PerfTrace.count("ConsoleView.body")
-        tabs.modifier(ConsoleDetailCoresRetention(cores: detailCores, held: heldDetails))
+        tabs.environment(\.openFullAgentSettings, { isShowingSettingsSheet = true })
+            .modifier(ConsoleDetailCoresRetention(cores: detailCores, held: heldDetails))
             .modifier(
                 HostUpdatesPrompt(
                     updates: hostUpdates,

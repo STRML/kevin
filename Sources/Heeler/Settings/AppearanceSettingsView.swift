@@ -89,19 +89,7 @@ private struct TerminalAppearanceSection: View {
                     Text(option.title).tag(option)
                 }
             }
-            Stepper(
-                value: Binding(
-                    get: { terminal.zoom.fontSize },
-                    set: { terminal.zoom.setFontSize($0) }),
-                in: TerminalZoomSettings.range,
-                step: 1
-            ) {
-                LabeledContent("Text Size") {
-                    Text("\(Int(terminal.zoom.fontSize)) pt")
-                        .monospacedDigit()
-                }
-            }
-            .accessibilityValue("\(Int(terminal.zoom.fontSize)) points")
+            TerminalTextSizeControl(zoom: terminal.zoom)
         } header: {
             Text("Terminal")
         } footer: {
@@ -118,10 +106,8 @@ enum ChatFoldSettings {
 /// The conversation's font and text size with a sample in them, and Fold
 /// Finished Turns, which is how a turn reads once it ends.
 private struct ChatAppearanceSection: View {
-    @AppStorage(ChatTextSettings.sizeOffsetKey) private var textSizeOffset = ChatTextSettings.defaultSizeOffset
     @AppStorage(ChatTextSettings.fontKey) private var font = ChatFontOption.system
     @AppStorage(ChatFoldSettings.defaultsKey) private var foldsFinishedTurns = true
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Section {
@@ -131,19 +117,8 @@ private struct ChatAppearanceSection: View {
                 }
             }
             .accessibilityIdentifier("settings.chat.font")
-            Stepper(value: $textSizeOffset, in: ChatTextSettings.sizeOffsetRange) {
-                LabeledContent("Text Size") {
-                    Text("\(bodyPoints) pt")
-                        .monospacedDigit()
-                }
-            }
-            .accessibilityValue("\(bodyPoints) points")
-            .accessibilityIdentifier("settings.chat.textSize")
-            Text("Agents reply here as they would in Chat.")
-                .dynamicTypeSize(textSize)
-                .fontDesign(font.design)
-                .padding(.vertical, 4)
-                .accessibilityIdentifier("settings.chat.textSample")
+            ChatTextSizeControl()
+            AgentDensityPicker()
             Toggle("Fold Finished Turns", isOn: $foldsFinishedTurns)
                 .accessibilityIdentifier("settings.chat.foldFinishedTurns")
         } header: {
@@ -153,12 +128,79 @@ private struct ChatAppearanceSection: View {
                 String(localized: "Code stays monospaced, and the text size follows the system's from there. A finished turn's steps fold behind one line above its answer; a turn stays open while it runs or while its background work does."))
         }
     }
+}
 
-    private var textSize: DynamicTypeSize {
-        ChatTextSettings.size(system: dynamicTypeSize, offset: textSizeOffset)
+private struct ChatTextSizeControl: View {
+    @AppStorage(ChatTextSettings.sizeOffsetKey) private var stored = ChatTextSettings.defaultPercent
+    @AppStorage(ChatTextSettings.fontKey) private var font = ChatFontOption.system
+    @Environment(\.dynamicTypeSize) private var category
+
+    private var percent: Int { ChatTextSettings.percent(stored: stored) }
+
+    var body: some View {
+        Stepper(value: Binding(get: { percent }, set: { stored = $0 }), in: ChatTextSettings.percentRange, step: 5) {
+            LabeledContent("Chat text size") { Text(Double(percent) / 100, format: .percent).monospacedDigit() }
+        }
+        .accessibilityValue(Text(Double(percent) / 100, format: .percent))
+        .accessibilityIdentifier("settings.chat.textSize")
+        Text("Agents reply here as they would in Chat.")
+            .font(ChatSemanticFonts(size: category, percent: percent).body)
+            .fontDesign(font.design)
+            .accessibilityIdentifier("settings.chat.textSample")
+        Button("Reset Chat text size") { stored = ChatTextSettings.defaultPercent }
+            .disabled(percent == ChatTextSettings.defaultPercent)
     }
+}
 
-    private var bodyPoints: Int {
-        Int(ChatTextSettings.bodyPointSize(at: textSize).rounded())
+private struct TerminalTextSizeControl: View {
+    let zoom: TerminalZoomSettings
+    var body: some View {
+        Stepper(value: Binding(get: { zoom.fontSize }, set: { zoom.setFontSize($0) }),
+                in: TerminalZoomSettings.range, step: 1) {
+            LabeledContent("Terminal text size") { Text(Double(zoom.percent) / 100, format: .percent).monospacedDigit() }
+        }
+        .accessibilityValue(Text(Double(zoom.percent) / 100, format: .percent))
+        Button("Reset Terminal text size") { zoom.setFontSize(TerminalZoomSettings.defaultFontSize) }
+            .disabled(zoom.fontSize == TerminalZoomSettings.defaultFontSize)
+    }
+}
+
+private struct AgentDensityPicker: View {
+    @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
+    var body: some View {
+        Picker("Density", selection: $density) {
+            ForEach(AgentDisplayDensity.allCases, id: \.self) { value in
+                Text(verbatim: value.title).tag(value)
+            }
+        }
+    }
+}
+
+struct AgentDisplaySheet: View {
+    let terminal: TerminalSettings
+    let openSettings: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section { ChatTextSizeControl() }
+                Section {
+                    TerminalTextSizeControl(zoom: terminal.zoom)
+                    TerminalThemePreview(theme: terminal.themes.terminalTheme(for: colorScheme),
+                                         fontSize: terminal.zoom.fontSize)
+                        .frame(height: 86)
+                }
+                Section { AgentDensityPicker() }
+                if let openSettings {
+                    Section { Button("All Settings", systemImage: "gearshape", action: openSettings) }
+                }
+            }
+            .navigationTitle("Display")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

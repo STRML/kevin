@@ -27,6 +27,8 @@ final class TerminalZoomSettings {
         fontSize = Self.clamped(stored)
     }
 
+    var percent: Int { Int((fontSize / Self.defaultFontSize * 100).rounded()) }
+
     func setFontSize(_ size: Float) {
         let clamped = Self.clamped(size)
         guard clamped != fontSize else { return }

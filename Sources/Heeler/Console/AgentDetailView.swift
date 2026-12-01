@@ -539,6 +539,10 @@ struct AgentDetailView: View {
         }
     }
 
+    @Environment(\.openFullAgentSettings) private var openFullSettings
+    @State private var showsDisplay = false
+    @State private var opensSettingsAfterDisplay = false
+
     var body: some View {
         let _ = PerfTrace.count("AgentDetailView.body")
         let _ = contentPass.advance()
@@ -643,6 +647,20 @@ struct AgentDetailView: View {
                     inheritsKeyboardHandoff: !permitsRetention || retainedAgent != nil || isOwnViewer)
                 .id(ObjectIdentifier(attach))
             }
+        }
+        .environment(\.openAgentDisplay, { showsDisplay = true })
+        .sheet(isPresented: $showsDisplay, onDismiss: {
+            if opensSettingsAfterDisplay {
+                opensSettingsAfterDisplay = false
+                openFullSettings?()
+            }
+        }) {
+            AgentDisplaySheet(terminal: terminal, openSettings: openFullSettings.map { _ in
+                {
+                    opensSettingsAfterDisplay = true
+                    showsDisplay = false
+                }
+            })
         }
         // Pushed as Hosts pushes a Host, so Back and the swipe are the
         // system's own; either one closes the presentation.

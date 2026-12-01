@@ -23,6 +23,7 @@ struct AgentDirectInputChromeContext {
         let actions: AgentComposerActions
         let toggleKeyboard: () -> Void
         let switchKeyboard: (() -> Void)?
+        let keyboardControl: TerminalKeyboardControl
         let sendQuickKey: (AgentQuickKey) -> Void
         let paste: (String) -> Void
         let showComposer: () -> Void
@@ -42,9 +43,9 @@ struct AgentDirectInputChromeContext {
 /// tear it down or leave a hollow gap.
 struct AgentDirectInputChrome: View {
     let context: AgentDirectInputChromeContext
-    @Environment(\.colorScheme) private var colorScheme
-
-    private let strip = InputShortcutStripPresentation()
+    @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
+    @Environment(\.themeColors) private var themeColors
+    @State private var revealsStatus = false
 
     private var presentation: AgentDirectInputChromeContext.Presentation {
         context.presentation
@@ -56,27 +57,24 @@ struct AgentDirectInputChrome: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
+            if density.showsStatus(typing: presentation.isKeyboardUp, revealed: revealsStatus) {
                 AgentDetailStatusChrome(
-                    status: presentation.status,
-                    hostTelemetry: presentation.hostTelemetry,
-                    changes: presentation.changes,
-                    chromeColorScheme: presentation.chromeColorScheme)
-
-                // Immediately above the Agent list/switcher strip. Keyboard
-                // show/hide stays on the switcher row — not duplicated here.
-                shortcutRow
-
-                TerminalAgentSwitcherRow(
-                    switcher: interactions.switcher,
-                    isKeyboardUp: presentation.isKeyboardUp,
-                    toggleKeyboard: interactions.toggleKeyboard,
-                    isToolsKeyboardPresented: presentation.isToolsKeyboardPresented,
-                    switchKeyboard: interactions.switchKeyboard,
-                    modeControl: modeControl)
+                    status: presentation.status, hostTelemetry: presentation.hostTelemetry,
+                    changes: presentation.changes, chromeColorScheme: presentation.chromeColorScheme)
             }
-            .padding(.vertical, 8)
+            AgentTerminalKeyStrip(
+                surface: .directInput, keyboardControl: interactions.keyboardControl,
+                toggleKeyboard: interactions.toggleKeyboard, sendKey: interactions.sendQuickKey,
+                paste: interactions.paste) { moreMenu }
+                .modifier(AgentCompactStatusGesture(density: density, revealed: $revealsStatus))
+            TerminalAgentSwitcherRow(
+                switcher: interactions.switcher, isKeyboardUp: presentation.isKeyboardUp,
+                toggleKeyboard: interactions.toggleKeyboard,
+                isToolsKeyboardPresented: presentation.isToolsKeyboardPresented,
+                switchKeyboard: interactions.switchKeyboard, modeControl: modeControl,
+                minimumHeight: AgentDisplayDensity.controlHeight)
         }
+        .background(themeColors.background.ignoresSafeArea(edges: .bottom))
     }
 
     private var modeControl: TerminalAgentSwitcherModeControl {
@@ -85,45 +83,6 @@ struct AgentDirectInputChrome: View {
             accessibilityLabel: AgentDirectInputPresentation.showComposerAccessibilityLabel,
             accessibilityHint: AgentDirectInputPresentation.showComposerAccessibilityHint,
             action: interactions.showComposer)
-    }
-
-    private var shortcutRow: some View {
-        InputShortcutStripRow(
-            strip: strip,
-            keyAccessibilityHint: String(localized: "Sends this key directly to the Agent"),
-            sendKey: interactions.sendQuickKey
-        ) { item in
-            switch item {
-            case .paste:
-                pasteKeyButton
-            case .more:
-                moreMenu
-            case .key:
-                EmptyView()
-            }
-        }
-    }
-
-    /// A system paste control, so a tap needs no Allow Paste prompt. Below
-    /// 34 pt tall it disables itself, so it is laid out at 34 pt and scaled
-    /// to the key caps' 30 pt.
-    private var pasteKeyButton: some View {
-        PinnedPasteControl(
-            backgroundColor: PinnedPasteControl.keyCapFill, cornerRadius: 7
-        ) { text in
-            UIDevice.current.playInputClick()
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            interactions.paste(text)
-        }
-        // The control resolves its colors once, when it is created.
-        .id(colorScheme)
-        .frame(
-            width: InputChromeLayout.pasteControlSide,
-            height: InputChromeLayout.pasteControlSide)
-        .scaleEffect(
-            InputChromeLayout.pasteVisualWidth / InputChromeLayout.pasteControlSide)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityHint("Pastes the clipboard into the Agent")
     }
 
     private var moreMenu: some View {
@@ -135,13 +94,89 @@ struct AgentDirectInputChrome: View {
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 12, weight: .semibold))
-                .inputShortcutKeyCap()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(.rect)
-        .buttonStyle(TerminalKeyboardButtonStyle())
+        .buttonStyle(AgentTerminalKeyButtonStyle())
         .accessibilityLabel("More")
         .accessibilityHint("Opens Agent actions")
         .agentCloseConfirmation(interactions.actions.closeConfirmation)
+    }
+}
+
+/// Both Agent terminal input modes use the same keys and one-shot modifiers.
+struct AgentTerminalKeyStrip<More: View>: View {
+    let surface: InputShortcutStripPresentation.Surface
+    let keyboardControl: TerminalKeyboardControl
+    let toggleKeyboard: () -> Void
+    let sendKey: (AgentQuickKey) -> Void
+    let paste: (String) -> Void
+    @ViewBuilder let more: () -> More
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        InputShortcutStripRow(
+            strip: InputShortcutStripPresentation(surface: surface),
+            keyAccessibilityHint: String(localized: "Sends this key directly to the Agent"), sendKey: sendKey
+        ) { item in
+            switch item {
+            case .keyboard:
+                Button(action: toggleKeyboard) { Image(systemName: "keyboard") }
+                    .buttonStyle(AgentTerminalKeyButtonStyle())
+                    .accessibilityLabel("Toggle Keyboard")
+            case .modifier(let modifier):
+                let armed = keyboardControl.isModifierArmed(modifier)
+                Button { keyboardControl.toggleModifier(modifier) } label: { Text(modifier.legend) }
+                    .buttonStyle(AgentTerminalKeyButtonStyle(armed: armed))
+                    .accessibilityLabel(modifier.spokenName)
+                    .accessibilityAddTraits(armed ? .isSelected : [])
+                    .accessibilityHint("Applies to the next terminal key")
+            case .paste:
+                PinnedPasteControl(backgroundColor: PinnedPasteControl.keyCapFill, paste: paste)
+                    .id(colorScheme)
+                    .frame(width: 44, height: 44)
+                    .accessibilityHint(surface == .agentComposer
+                        ? String(localized: "Pastes the clipboard into the draft")
+                        : String(localized: "Pastes the clipboard into the Agent"))
+            case .more:
+                more()
+            case .key:
+                EmptyView()
+            }
+        }
+    }
+}
+
+struct AgentTerminalKeyButtonStyle: ButtonStyle {
+    var armed = false
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(armed ? Color.white : .primary)
+            .frame(minWidth: 32, minHeight: 32)
+            .background(armed ? Color.accentColor : Color(uiColor: .secondarySystemFill), in: Capsule())
+            .frame(width: 44, height: 44)
+            .contentShape(.rect)
+            .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+private extension TerminalKeyModifiers {
+    var legend: String {
+        switch self {
+        case .control: "⌃"
+        case .option: "⌥"
+        case .command: "⌘"
+        default: "⇧"
+        }
+    }
+
+    var spokenName: String {
+        switch self {
+        case .control: String(localized: "Control")
+        case .option: String(localized: "Option")
+        case .command: String(localized: "Command")
+        default: String(localized: "Shift")
+        }
     }
 }

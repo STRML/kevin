@@ -113,10 +113,18 @@ struct ChatRow: Identifiable, Sendable {
         }
     }
 
+    func topSpacing(in density: AgentDisplayDensity) -> CGFloat {
+        if case .turnHeader = content { return density.timelineGap(topSpacing, startsTurn: true) }
+        return density.timelineGap(topSpacing)
+    }
+
     /// The text the row wraps, for the layout's first guess at its height.
     /// Nil for a row whose height does not follow its text: a plain tool call
     /// stays a line or two whatever it ran.
-    var extent: ChatRowExtent? {
+    var extent: ChatRowExtent? { extent(in: .comfortable) }
+
+    func extent(in density: AgentDisplayDensity) -> ChatRowExtent? {
+        let topSpacing = self.topSpacing(in: density)
         switch content {
         case .assistant(let source, let blocks):
             return ChatRowExtent(
@@ -129,23 +137,23 @@ struct ChatRow: Identifiable, Sendable {
                 minimumLines: Self.minimumLines(in: blocks))
         case .user(let message):
             let chipChrome: CGFloat =
-                (message.imageCount > 0 || !message.attachmentLabels.isEmpty || message.delivery == .queued) ? 22 : 0
+                (message.imageCount > 0 || !message.attachmentLabels.isEmpty) ? 22 : 0
             if message.command == nil {
                 // The bubble's padding, and the room it leaves at the leading edge.
                 return ChatRowExtent(
                     textBytes: ChatImageLink.displayedByteCount(of: message.text, imagePaths: message.imagePaths),
-                    blocks: 1, chrome: topSpacing + 20 + chipChrome, inset: 76,
+                    blocks: 1, chrome: topSpacing + 2 * density.bubbleVertical + chipChrome, inset: 48 + 2 * density.bubbleHorizontal,
                     minimumLines: Self.explicitNewlineLines(in: message.text))
             } else {
                 let text = message.displayText
                 return ChatRowExtent(
-                    textBytes: text.utf8.count, blocks: 1, chrome: topSpacing + 20 + chipChrome, inset: 76,
+                    textBytes: text.utf8.count, blocks: 1, chrome: topSpacing + 2 * density.bubbleVertical + chipChrome, inset: 48 + 2 * density.bubbleHorizontal,
                     minimumLines: Self.explicitNewlineLines(in: text))
             }
         case .pending(let echo):
             let statusChrome: CGFloat = echo.state == .sent ? 0 : 22
             return ChatRowExtent(
-                textBytes: echo.text.utf8.count, blocks: 1, chrome: topSpacing + 20 + statusChrome, inset: 76,
+                textBytes: echo.text.utf8.count, blocks: 1, chrome: topSpacing + 2 * density.bubbleVertical + statusChrome, inset: 48 + 2 * density.bubbleHorizontal,
                 minimumLines: Self.explicitNewlineLines(in: echo.text))
         case .tool(let tool):
             let inlineFileRows: Int

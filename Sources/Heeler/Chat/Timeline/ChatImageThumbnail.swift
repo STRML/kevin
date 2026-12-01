@@ -4,6 +4,7 @@ import SwiftUI
 /// a picture arriving, failing or waiting never moves the rows around it;
 /// only its width follows the picture. A tap opens the zoomable sheet.
 struct ChatImageThumbnail: View {
+    @Environment(\.chatFonts) private var chatFonts
     static let height: CGFloat = 180
     /// On a wide screen it stays a thumbnail.
     static let maximumWidth: CGFloat = 480
@@ -110,7 +111,7 @@ struct ChatImageThumbnail: View {
     private func note(_ text: String, action: String? = nil, symbol: String) -> some View {
         VStack(spacing: 6) {
             Image(systemName: symbol)
-                .font(.title3)
+                .font(chatFonts.title3)
                 .foregroundStyle(.secondary)
             Text(verbatim: text)
                 .foregroundStyle(.secondary)
@@ -119,7 +120,7 @@ struct ChatImageThumbnail: View {
                     .foregroundStyle(.tint)
             }
         }
-        .font(.caption)
+        .font(chatFonts.caption)
         .multilineTextAlignment(.center)
         .lineLimit(3)
         .minimumScaleFactor(0.7)
