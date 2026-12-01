@@ -91,6 +91,7 @@ enum ServerKind: String, Codable, Hashable, Sendable {
     /// A Rex server already running on a macOS or Linux Host, found by its
     /// socket (ADR 0049).
     case rex
+    case cmux
     /// Added by hand and waiting for the user to confirm one of the others. It
     /// stays in the shared catalog, and only its Host detail ever dials it.
     case unconfirmed
@@ -99,7 +100,7 @@ enum ServerKind: String, Codable, Hashable, Sendable {
 
     var hasHostIntegrations: Bool {
         switch self {
-        case .herdrTUI, .herdrCore, .tmux, .rex: true
+        case .herdrTUI, .herdrCore, .tmux, .rex, .cmux: true
         case .unconfirmed: false
         }
     }
@@ -122,7 +123,7 @@ enum ServerKind: String, Codable, Hashable, Sendable {
             return HerdrCoreSessionName.refusal(value)
         case .tmux:
             return TmuxSocketName.refusal(value)
-        case .rex, .unconfirmed:
+        case .cmux, .rex, .unconfirmed:
             return nil
         }
     }
@@ -132,7 +133,7 @@ enum ServerKind: String, Codable, Hashable, Sendable {
         switch self {
         case .herdrCore: HerdrCoreSessionName.normalized(value)
         case .tmux: TmuxSocketName.normalized(value)
-        case .rex: ""
+        case .cmux, .rex: ""
         case .herdrTUI, .unconfirmed: value.trimmingCharacters(in: .whitespaces)
         }
     }
@@ -142,6 +143,7 @@ enum ServerKind: String, Codable, Hashable, Sendable {
         case .herdrTUI: String(localized: "Herdr TUI")
         case .herdrCore: "Herdr Core"
         case .tmux: "Tmux"
+        case .cmux: "cmux"
         case .rex: "Rex"
         case .unconfirmed: String(localized: "Not confirmed")
         }
@@ -153,6 +155,7 @@ enum ServerKind: String, Codable, Hashable, Sendable {
         case .herdrCore: .core
         case .herdrTUI: .tui
         case .tmux: .tmux
+        case .cmux: .cmux
         case .rex: .rex
         case .unconfirmed: nil
         }

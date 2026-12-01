@@ -294,6 +294,9 @@ final class HostOnboardingStore {
         case .tmux:
             await performTmuxChecks(settings: settings)
             return
+        case .cmux:
+            await performCmuxChecks(settings: settings)
+            return
         case .rex:
             await performRexChecks(settings: settings)
             return
@@ -458,6 +461,32 @@ final class HostOnboardingStore {
             }
             hostHelperConfirmation = Task {
                 await confirmation()
+                try? await transport.close()
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            captureHostKeyReplacement(error)
+            report = failureReport(error)
+        }
+    }
+
+    private func performCmuxChecks(settings: SSHTransportSettings) async {
+        pluginStatus = .unsupportedServerKind
+        do {
+            let transport = try await connector.connectCmux(settings: settings, viewports: CmuxViewportLedger())
+            do {
+                _ = try await transport.status()
+                if !Task.isCancelled { report = .allPassed }
+            } catch let error as CmuxFailure {
+                if !Task.isCancelled {
+                    report = .failure(check: .serverRunning, hint: error.localizedDescription)
+                }
+            } catch {
+                if !Task.isCancelled { report = failureReport(error) }
+            }
+            if !Task.isCancelled, let confirmation = await hostHelper?.beginRefresh(over: transport) {
+                hostHelperConfirmation = Task { await confirmation(); try? await transport.close() }
+            } else {
                 try? await transport.close()
             }
         } catch {

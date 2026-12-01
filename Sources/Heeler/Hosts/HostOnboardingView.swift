@@ -600,7 +600,7 @@ enum HostOnboardingCoreFollow {
 
     static func reading(_ status: EventsSessionStatus?) -> Reading {
         switch status {
-        case .reconnecting(_, _, .herdrCoreNotRunning), .reconnecting(_, _, .tmuxServerNotRunning): .notRunning
+        case .reconnecting(_, _, .herdrCoreNotRunning), .reconnecting(_, _, .tmuxServerNotRunning), .reconnecting(_, _, .cmuxNotRunning): .notRunning
         case .connected: .connected
         default: .other
         }

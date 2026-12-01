@@ -114,6 +114,14 @@ struct HostServerScan: Equatable, Sendable {
             break
         }
 
+        switch detection.cmux {
+        case .running, .notRunning:
+            servers.append(FoundServer(key: HostServerKey(kind: .cmux, name: ""), isRunning: detection.cmux == .running, version: nil))
+        case .unavailable(let message):
+            missing.append(Missing(kind: .cmux, note: message))
+        case .absent: break
+        }
+
         self.servers = servers
         self.missing = missing
     }
@@ -167,7 +175,7 @@ final class HostServerDiscoveryStore {
     /// catalog of their own (ADR 0049): a build before Rex reads the shared
     /// key whole, and one Rex Server in it would lose that build everything
     /// it remembers.
-    private struct RexShare: Codable {
+    private struct KindShare: Codable {
         var connection: HostMachine.Connection
         var found: [FoundServer]
         var shown: Set<HostServerKey>
@@ -177,7 +185,7 @@ final class HostServerDiscoveryStore {
     static let shared = HostServerDiscoveryStore()
 
     private static let defaultsKey = "host-server-discoveries"
-    private static let rexDefaultsKey = "host-server-discoveries-rex"
+    private static let kindKeys: [(ServerKind, String)] = [(.rex, "host-server-discoveries-rex"), (.cmux, "host-server-discoveries-cmux")]
 
     private var entries: [Entry]
     /// When each Host was last looked at in the background, found or not. Not
@@ -191,12 +199,10 @@ final class HostServerDiscoveryStore {
         var entries =
             defaults?.data(forKey: Self.defaultsKey)
             .flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
-        let rexShares =
-            defaults?.data(forKey: Self.rexDefaultsKey)
-            .flatMap { try? JSONDecoder().decode([RexShare].self, from: $0) } ?? []
-        // A Rex Server joins its Host's entry, last as a look lists it. One
-        // whose Host has no entry went with it, in this build or another.
-        for share in rexShares {
+        let shares = Self.kindKeys.flatMap { _, key in
+            defaults?.data(forKey: key).flatMap { try? JSONDecoder().decode([KindShare].self, from: $0) } ?? []
+        }
+        for share in shares {
             guard let index = entries.firstIndex(where: { $0.connection == share.connection }) else { continue }
             let listed = Set(entries[index].found.map(\.key))
             entries[index].found += share.found.filter { !listed.contains($0.key) }
@@ -284,23 +290,25 @@ final class HostServerDiscoveryStore {
     private func persist() {
         guard let defaults else { return }
         var shared = entries
-        var rexShares: [RexShare] = []
-        for index in shared.indices {
-            let found = shared[index].found.filter { $0.key.kind == .rex }
-            let shown = shared[index].shown.filter { $0.kind == .rex }
-            guard !found.isEmpty || !shown.isEmpty else { continue }
-            rexShares.append(RexShare(connection: shared[index].connection, found: found, shown: shown))
-            shared[index].found.removeAll { $0.key.kind == .rex }
-            shared[index].shown.subtract(shown)
-        }
         let encoder = JSONEncoder()
+        for (kind, key) in Self.kindKeys {
+            var shares: [KindShare] = []
+            for index in shared.indices {
+                let found = shared[index].found.filter { $0.key.kind == kind }
+                let shown = shared[index].shown.filter { $0.kind == kind }
+                guard !found.isEmpty || !shown.isEmpty else { continue }
+                shares.append(KindShare(connection: shared[index].connection, found: found, shown: shown))
+                shared[index].found.removeAll { $0.key.kind == kind }
+                shared[index].shown.subtract(shown)
+            }
+            if shares.isEmpty {
+                defaults.removeObject(forKey: key)
+            } else if let data = try? encoder.encode(shares) {
+                defaults.set(data, forKey: key)
+            }
+        }
         if let data = try? encoder.encode(shared) {
             defaults.set(data, forKey: Self.defaultsKey)
-        }
-        if rexShares.isEmpty {
-            defaults.removeObject(forKey: Self.rexDefaultsKey)
-        } else if let data = try? encoder.encode(rexShares) {
-            defaults.set(data, forKey: Self.rexDefaultsKey)
         }
     }
 }

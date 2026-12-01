@@ -11,6 +11,7 @@ enum PreflightCheck: CaseIterable, Sendable {
     /// hello, which changes nothing on the server (ADR 0049).
     static func cases(for serverKind: ServerKind) -> [PreflightCheck] {
         switch serverKind {
+        case .cmux: [.connection, .serverRunning]
         case .tmux: allCases.filter { $0 != .protocolCompatible }
         case .rex: allCases.filter { $0 != .remoteEnvironment }
         case .herdrTUI, .herdrCore, .unconfirmed: allCases
@@ -40,6 +41,8 @@ enum PreflightCheck: CaseIterable, Sendable {
         case (.serverRunning, .herdrCore): String(localized: "Herdr Core running")
         case (.herdrInstalled, .tmux): String(localized: "Tmux installed")
         case (.serverRunning, .tmux): String(localized: "Tmux server running")
+        case (.serverRunning, .cmux): String(localized: "cmux server running")
+        case (.herdrInstalled, .cmux): String(localized: "cmux installed")
         case (.herdrInstalled, .rex): String(localized: "Rex installed")
         case (.serverRunning, .rex): String(localized: "Rex server running")
         case (.protocolCompatible, _): String(localized: "protocol compatible")
@@ -194,6 +197,9 @@ struct PreflightReport: Equatable, Sendable {
             hint = error.presentation.message
         case .rexNotInstalled, .rexLookupFailed:
             check = .herdrInstalled
+            hint = error.presentation.message
+        case .cmuxAccessRefused, .cmuxNotRunning:
+            check = .serverRunning
             hint = error.presentation.message
         case .rexServerNotRunning, .rexForwardingRefused, .rexSocketUnreachable, .rexAccountRefused, .rexRejected:
             check = .serverRunning
