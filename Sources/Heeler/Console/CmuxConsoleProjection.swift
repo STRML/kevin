@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 @MainActor
 final class CmuxConsoleProjection: ConsoleHostProjection {
@@ -78,7 +79,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
 
     static var disconnectedOnTheMac: TransportError {
         .hostFeatureUnavailable(feature: String(
-            localized: "This device was disconnected from the terminal on the Mac. Open it again to reconnect."))
+            localized: "This device was disconnected from the terminal on the Mac. Tap Reattach to reconnect."))
     }
 
     private var surfaces: [String: Surface] = [:]
@@ -365,7 +366,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         guard handler.admitsCore(inventoryCore) else { throw TerminalProgramEnd.finished }
         let user = UUID()
         let surface = try await openSurface(request.target.identifier, user: user,
-                                            reopen: request.viewer == .interactive)
+                                            reopen: request.userAskedAgain)
         handler.transportDidBecomeReady(transportGeneration)
         let viewer = CmuxPaneAttach(surfaceID: surface.id, write: { [weak self] input in
             guard let self else { throw CmuxFailure.notConnected }
@@ -404,9 +405,12 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
 
 extension CmuxViewportLedger {
     /// The Host remembers a disconnect and retires an earlier loop by this
-    /// name, so it outlives the app's launches.
-    static func persisted(for host: Host.ID, in defaults: UserDefaults = .standard) -> CmuxViewportLedger {
-        let key = "cmux.client.\(host.uuidString)"
+    /// name, so it outlives the app's launches. It is the device's own: a backup
+    /// restored elsewhere must not give two devices one name.
+    @MainActor static func persisted(for host: Host.ID, in defaults: UserDefaults = .standard,
+                                     device: UUID? = nil) -> CmuxViewportLedger {
+        let device = device ?? UIDevice.current.identifierForVendor
+        let key = "cmux.client.\(host.uuidString).\(device?.uuidString ?? "")"
         let client = defaults.string(forKey: key) ?? UUID().uuidString.lowercased()
         defaults.set(client, forKey: key)
         return CmuxViewportLedger(client: client)
