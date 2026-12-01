@@ -7,25 +7,13 @@ struct HostUpdateFailure: Equatable, Sendable {
     var detail: String?
 }
 
-/// One Heeler Plugin or Host Helper on one Host, as Updates and Host detail
-/// list it (ADR 0048).
+/// One Host Helper on one Host, as Updates and Host detail list it (ADR 0048).
 struct HostUpdateItem: Identifiable, Equatable, Sendable {
-    enum Component: Hashable, Sendable {
-        case plugin
-        case helper
+    static var helperName: String { String(localized: "Host Helper") }
 
-        var name: String {
-            switch self {
-            case .plugin: String(localized: "Heeler Plugin")
-            case .helper: String(localized: "Host Helper")
-            }
-        }
-    }
-
-    /// A plugin belongs to one Herdr TUI Server; a Helper to its Host, however
-    /// many herdr-core and tmux Servers are on there.
+    /// A Helper belongs to its Host, however many herdr-core and tmux Servers
+    /// are on there.
     enum ID: Hashable, Sendable {
-        case plugin(Host.ID)
         case helper(HostMachine.ID)
     }
 
@@ -33,8 +21,7 @@ struct HostUpdateItem: Identifiable, Equatable, Sendable {
         /// Nothing newer in this app.
         case current
         /// Installed in some way an update does not fit: not installed yet,
-        /// disabled, linked from a checkout, damaged. Its Server's page says
-        /// what to do.
+        /// damaged. Its Server's page says what to do.
         case other
         case updateAvailable
         /// Behind another update on the same Host.
@@ -77,7 +64,6 @@ struct HostUpdateItem: Identifiable, Equatable, Sendable {
     }
 
     let id: ID
-    let component: Component
     /// The record its update dials, and whose page shows the rest.
     let record: Host.ID
     /// Which Servers it serves: `Herdr TUI · ci`, or `herdr-core, tmux`.
@@ -94,46 +80,6 @@ struct HostUpdateItem: Identifiable, Equatable, Sendable {
     var offersRepair = false
     /// What the Host goes without until it updates.
     var notes: [String] = []
-
-    /// The plugin of one Herdr TUI Server, nil where none can be listed: a
-    /// Host whose plugin was never read, or that takes none.
-    static func plugin(
-        _ status: HeelerPluginStatus?, on record: Host,
-        bundled: PluginVersion = HeelerPluginCompatibility.bundled
-    ) -> HostUpdateItem? {
-        guard AppIdentity.offersHerdrPlugin, let status else { return nil }
-        let presentation = HeelerPluginPresentation(
-            status, session: record.sessionName, endpoint: record.herdrEndpoint, bundled: bundled)
-        let state: State
-        var installed = presentation.value
-        var notes: [String] = []
-        switch status {
-        case .checking, .unsupportedPlatform, .unsupportedServerKind, .unavailable:
-            return nil
-        case .notInstalled:
-            state = .other
-        case .installed:
-            if HeelerPluginPresentation.unattendedUpdate(for: status, on: record, bundled: bundled) != nil,
-                let version = status.confirmedVersion
-            {
-                state = .updateAvailable
-                installed = "\(version)"
-                // The newest two say enough under a list of several Hosts.
-                notes = HeelerPluginFeature.requirements(
-                    HeelerPluginFeature.allCases.filter { $0.minimumVersion <= bundled }, installed: version
-                ).suffix(2).map(\.note)
-            } else if let version = status.confirmedVersion, version >= bundled, presentation.notice == nil {
-                state = .current
-            } else {
-                state = .other
-            }
-        }
-        return HostUpdateItem(
-            id: .plugin(record.id), component: .plugin, record: record.id,
-            scope: record.serverKey?.label ?? record.serverKind.displayName,
-            installed: installed, bundled: bundled, state: state,
-            needsAttention: state == .other && presentation.notice?.tone == .warning, notes: notes)
-    }
 
     /// A Host's Helper, nil where it has none to list: a Host it does not run
     /// on, or whose Helper was never read.
@@ -164,15 +110,14 @@ struct HostUpdateItem: Identifiable, Equatable, Sendable {
             needsAttention = presentation.needsAttention
         }
         return HostUpdateItem(
-            id: .helper(machine), component: .helper, record: record.id, scope: scope,
+            id: .helper(machine), record: record.id, scope: scope,
             installed: installed, bundled: reading.bundled, state: state, needsAttention: needsAttention,
             offersRepair: reading.installAction == .repair)
     }
 }
 
 extension ServerKind {
-    /// Whether a Server of this kind is served by its Host's Helper, where a
-    /// Herdr TUI Server has its plugin.
+    /// Whether a Server of this kind is served by its Host's Helper.
     var usesHostHelper: Bool {
         switch self {
         case .herdrCore, .tmux, .rex, .cmux: true
@@ -181,7 +126,7 @@ extension ServerKind {
     }
 }
 
-/// Every Host's Plugin and Helper at one moment, and what the Hosts tab says
+/// Every Host's Helper at one moment, and what the Hosts tab says
 /// of them: the card over the list, the tab's badge, a row's tag and the
 /// Updates page's button.
 struct HostUpdatesSnapshot: Equatable, Sendable {
@@ -200,11 +145,11 @@ struct HostUpdatesSnapshot: Equatable, Sendable {
     }
 
     enum Card: Equatable, Sendable {
-        /// `components` are the kinds among the updates, for naming them.
-        case available(updates: Int, hosts: Int, components: Set<HostUpdateItem.Component>)
+        case available(updates: Int, hosts: Int)
         case updating(position: Int, total: Int, hosts: [String])
-        case finished([HostUpdateItem.Component: PluginVersion])
-        /// Nothing left to start, and these did not take: `Host · Component`.
+        /// The Helper version this app carries, once every update took.
+        case finished(PluginVersion?)
+        /// Nothing left to start, and these did not take: `Host · Host Helper`.
         case failed([String])
     }
 
@@ -264,24 +209,20 @@ struct HostUpdatesSnapshot: Equatable, Sendable {
             return .updating(position: progress.position, total: progress.total, hosts: hosts.map(\.name))
         }
         if run == .finished {
-            var versions: [HostUpdateItem.Component: PluginVersion] = [:]
-            for item in items where item.state == .updated || item.state == .current {
-                versions[item.component] = item.bundled
-            }
-            return .finished(versions)
+            let settled = items.last { $0.state == .updated || $0.state == .current }
+            return .finished(settled?.bundled)
         }
         let outstanding = outstanding
         guard !outstanding.isEmpty else { return nil }
         if !items.contains(where: { $0.state == .updateAvailable }) {
             let failed = groups.flatMap { group in
-                group.items.filter { $0.state.failure != nil }.map { "\(group.name) · \($0.component.name)" }
+                group.items.filter { $0.state.failure != nil }.map { _ in "\(group.name) · \(HostUpdateItem.helperName)" }
             }
             if !failed.isEmpty { return .failed(failed) }
         }
         return .available(
             updates: outstanding.count,
-            hosts: groups.filter { group in group.items.contains(where: \.state.isOutstanding) }.count,
-            components: Set(outstanding.map(\.component)))
+            hosts: groups.filter { group in group.items.contains(where: \.state.isOutstanding) }.count)
     }
 
     var badge: Badge? {
@@ -315,10 +256,10 @@ struct HostUpdatesSnapshot: Equatable, Sendable {
 extension HostUpdatesSnapshot.Card {
     var title: String {
         switch self {
-        case .available(let updates, _, _):
+        case .available(let updates, _):
             String(
                 localized: "\(updates) Updates Available",
-                comment: "Title of the card over the Hosts list. Argument: how many Plugin and Helper updates wait.")
+                comment: "Title of the card over the Hosts list. Argument: how many Helper updates wait.")
         case .updating(let position, let total, _):
             String(
                 localized: "Updating \(position) of \(total)…",
@@ -334,27 +275,14 @@ extension HostUpdatesSnapshot.Card {
 
     var subtitle: String {
         switch self {
-        case .available(_, let hosts, let components):
-            switch (components.contains(.plugin), components.contains(.helper)) {
-            case (true, false):
-                return String(
-                    localized: "Heeler Plugin on \(hosts) Hosts",
-                    comment: "Under the updates card's title: only plugins have updates. Argument: on how many Hosts.")
-            case (false, true):
-                return String(
-                    localized: "Host Helper on \(hosts) Hosts",
-                    comment: "Under the updates card's title: only Helpers have updates. Argument: on how many Hosts.")
-            default:
-                return String(
-                    localized: "Plugin and Helper on \(hosts) Hosts",
-                    comment: "Under the updates card's title: plugins and Helpers have updates. Argument: on how many Hosts.")
-            }
+        case .available(_, let hosts):
+            return String(
+                localized: "Host Helper on \(hosts) Hosts",
+                comment: "Under the updates card's title: Helpers have updates. Argument: on how many Hosts.")
         case .updating(_, _, let hosts):
             return hosts.formatted(.list(type: .and, width: .narrow))
-        case .finished(let versions):
-            return [HostUpdateItem.Component.plugin, .helper].compactMap { component in
-                versions[component].map { "\(component.name) \($0)" }
-            }.joined(separator: " · ")
+        case .finished(let version):
+            return version.map { "\(HostUpdateItem.helperName) \($0)" } ?? ""
         case .failed(let names):
             return names.formatted(.list(type: .and, width: .narrow))
         }
@@ -371,25 +299,16 @@ extension HostUpdatesSnapshot.PrimaryAction {
     }
 }
 
-/// The user guide's steps for updating on the Host itself, for an update that
-/// keeps failing from the app. The guide is written in English and Simplified
-/// Chinese; every other language reads the English one, as the READMEs link
-/// it.
+/// The user guide's steps for updating the Host Helper on the Host itself, for
+/// an update that keeps failing from the app. The guide is written in English
+/// and Simplified Chinese; every other language reads the English one, as the
+/// READMEs link it.
 enum HostUpdateGuide {
-    /// The steps for `component`, or with none the guide's table of failures.
     /// Each fragment is a heading of `docs/guides/updates.md` or its
     /// `zh/updates.md` as GitHub slugs it.
-    static func url(
-        for component: HostUpdateItem.Component?,
-        localization: String = Bundle.main.preferredLocalizations.first ?? "en"
-    ) -> URL? {
+    static func url(localization: String = Bundle.main.preferredLocalizations.first ?? "en") -> URL? {
         let isChinese = localization == "zh-Hans"
-        let fragment =
-            switch component {
-            case .plugin?: isChinese ? "手动更新-heeler-插件" : "update-the-heeler-plugin-by-hand"
-            case .helper?: isChinese ? "手动更新-host-helper" : "update-the-host-helper-by-hand"
-            case nil: isChinese ? "更新失败时" : "when-an-update-fails"
-            }
+        let fragment = isChinese ? "手动更新-host-helper" : "update-the-host-helper-by-hand"
         return AppIdentity.guideURL(file: isChinese ? "zh/updates.md" : "updates.md", fragment: fragment)
     }
 }

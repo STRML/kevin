@@ -108,31 +108,4 @@ struct HostsTransportLocalizationTests {
                 version: "0.2.0", socketPath: "/tmp/herdr-core/core.sock"
             ).summary == "0.2.0, socket found")
     }
-
-    @Test func aLeftoverPluginCopyAsksForTheRightSteps() throws {
-        func message(_ installation: HeelerPluginInstallation) throws -> String {
-            try #require(
-                HeelerPluginPresentation(
-                    .installed(installation), session: "", bundled: PluginVersion(0, 6, 0)
-                ).notice
-            ).message
-        }
-
-        #expect(
-            try message(HeelerPluginInstallation(version: "0.6.0", leftoverLegacyIDs: ["herdr-mobile.pairing"]))
-                == "An old copy of the Heeler plugin is still installed under its former name "
-                + "and may send duplicate notifications. Remove it:")
-        #expect(
-            try message(HeelerPluginInstallation(version: "0.5.0", leftoverLegacyIDs: ["herdr-mobile.pairing"]))
-                == "An old copy of the Heeler plugin is still installed under its former name "
-                + "and may send duplicate notifications. Remove it and update the plugin:")
-        #expect(
-            try message(HeelerPluginInstallation(version: "0.6.0", hasManifestWarning: true))
-                == "Herdr could not read the plugin's manifest, so its version may be out of "
-                + "date. Reinstall it.")
-        #expect(
-            try message(HeelerPluginInstallation(version: "0.6.0", source: .local, hasManifestWarning: true))
-                == "Herdr could not read the plugin's manifest, so its version may be out of "
-                + "date. Check the linked checkout.")
-    }
 }

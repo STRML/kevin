@@ -959,7 +959,7 @@ struct HostListEntry: Identifiable, Equatable {
     /// Labels of the Servers found on the Host that the user has not been
     /// shown yet.
     var unseen: [String] = []
-    /// What the Host's Plugin and Helper updates are up to, nil with none.
+    /// What the Host's Helper updates are up to, nil with none.
     var updateTag: HostUpdatesSnapshot.Tag?
 
     var id: HostMachine.ID { machine.id }

@@ -46,10 +46,8 @@ struct AppIdentityTests {
         #expect(DroidChatHook.fileName == "kevin-droid.py")
     }
 
-    @Test func noScreenOffersToInstallThePluginOfAnotherRepository() {
+    @Test func theAppNeverOffersToInstallThePluginOfAnotherRepository() {
         #expect(!AppIdentity.offersHerdrPlugin)
-        let item = HostUpdateItem.plugin(.notInstalled, on: Host(name: "mac", address: "mac.local", username: "me"))
-        #expect(item == nil)
     }
 
     @Test func derivedNamesCarryNoStockPrefix() {
