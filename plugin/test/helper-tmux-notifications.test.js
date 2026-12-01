@@ -1,5 +1,5 @@
 // Agent Notifications and Live Activity updates on tmux Hosts (ADRs 0033 and
-// 0046): a private real tmux server on one side and the fake Push Relay on the
+// 0046): a private real tmux server on one side and the fake APNs on the
 // other, with the Helper's real tmux follower and listeners in between.
 
 import { afterEach, beforeEach, suite, test } from "node:test";
@@ -7,7 +7,6 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createDecipheriv } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -22,6 +21,7 @@ import { TmuxTurnState } from "../helper/tmux/turn-state.js";
 import { decryptActivityEnvelope } from "../src/activity-envelope.js";
 import { FakeCore, exchange, waitFor } from "./support/fake-core.js";
 import { resolveTestTmux } from "./support/tmux.js";
+import { startApnsFor } from "./support/fake-apns.js";
 
 const { skip, requireTmux } = resolveTestTmux();
 const statusVectors = JSON.parse(readFileSync(new URL("../test-vectors/tmux-heeler-status-v1.json", import.meta.url), "utf8"));
@@ -44,33 +44,21 @@ const ACTIVITY_CORE = "f0".repeat(32);
 let root;
 let home;
 let directory;
-let relay;
+let apns;
 let logs;
 const cleanups = [];
 
-async function startRelay(respond = () => ({ status: 200, body: {} })) {
-  const requests = [];
-  const server = createServer((req, res) => {
-    let raw = "";
-    req.on("data", (chunk) => (raw += chunk));
-    req.on("end", async () => {
-      const request = { path: req.url, body: JSON.parse(raw) };
-      const { status, body } = await respond(request, requests.length);
-      requests.push(request);
-      res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify(body));
-    });
-  });
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  cleanups.push(() => new Promise((done) => server.close(done)));
-  return { url: `http://127.0.0.1:${server.address().port}`, requests };
+/** A fake APNs that this test's `apns.json` points at. */
+async function startApns(respond) {
+  const fake = await startApnsFor(directory, respond);
+  cleanups.push(() => fake.close());
+  return fake;
 }
 
-function writeConfig(relayUrl, { debounceMs = 20, activityDebounceMs = 20 } = {}) {
+function writeConfig({ debounceMs = 20, activityDebounceMs = 20 } = {}) {
   writeFileSync(
     join(directory, "notify.json"),
     JSON.stringify({
-      relay_url: relayUrl,
       debounce_ms: debounceMs,
       activity_debounce_ms: activityDebounceMs,
       retry_delay_ms: 1,
@@ -159,8 +147,8 @@ function startPrivateServer(socketName, sessionName, programArgs) {
   };
 }
 
-const alertsTo = (token) => relay.requests.filter((req) => req.body.kind !== "liveactivity" && req.body.token === token);
-const activitiesTo = (token) => relay.requests.map((req) => req.body).filter((body) => body.kind === "liveactivity" && body.token === token);
+const alertsTo = (token) => apns.requests.filter((req) => req.body.kind !== "liveactivity" && req.body.token === token);
+const activitiesTo = (token) => apns.requests.map((req) => req.body).filter((body) => body.kind === "liveactivity" && body.token === token);
 
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "heeler-tmux-notify-"));
@@ -169,8 +157,8 @@ beforeEach(async () => {
   mkdirSync(home, { recursive: true });
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   logs = [];
-  relay = await startRelay();
-  writeConfig(relay.url);
+  apns = await startApns();
+  writeConfig();
 });
 
 afterEach(async () => {
@@ -313,7 +301,7 @@ suite("tmux registration scoping and per-server Helper records", () => {
 suite("tmux Agent Notifications", () => {
   test("settles on first sight, sends Blocked, Error, stepped blocked=<n>, and per-device Done without double-notifying on idle", { skip }, async () => {
     // Use a debounce longer than pollIntervalMs to verify steady polls do not starve pending debounce timers.
-    writeConfig(relay.url, { debounceMs: 70, activityDebounceMs: 30 });
+    writeConfig({ debounceMs: 70, activityDebounceMs: 30 });
     const fakeClaude = makeAgentBinary("claude");
     const server = startPrivateServer("work", "backend-api", [fakeClaude, "--ide"]);
     // Seed an already-blocked state at turn=1:blocked=1 before the Helper ever sees this server.
@@ -337,7 +325,7 @@ suite("tmux Agent Notifications", () => {
     // Wait past debounce: first sight of a new server instance sends nothing.
     await waitFor(() => existsSync(join(directory, "tmux", "work", "notify.json")), "initial notify memory saved", PATIENCE_MS);
     await new Promise((done) => setTimeout(done, 130));
-    assert.equal(relay.requests.length, 0);
+    assert.equal(apns.requests.length, 0);
 
     // Stepping blocked=1 -> blocked=2 while still reading state=blocked sends a NEW Blocked alert!
     server.run("set-option", "-p", "-t", "%0", "@heeler-status", "state=blocked:app=claude-code:kind=permission:turn=1:blocked=2");
@@ -470,7 +458,7 @@ suite("tmux Live Activity and desktop declines", () => {
 
   test("a Claude Code desktop decline clears Blocked before notifications fire and ends the Live Activity", { skip }, async () => {
     // Production defaults are debounceMs=5000 > settleMs=1000; preserve that ordering under fast polling.
-    writeConfig(relay.url, { debounceMs: 1600, activityDebounceMs: 20 });
+    writeConfig({ debounceMs: 1600, activityDebounceMs: 20 });
     const fakeClaude = makeAgentBinary("claude");
     const server = startPrivateServer("work", "cli-tools", [fakeClaude, "--ide"]);
     const pid = Number(server.run("display-message", "-p", "-t", "%0", "#{pane_pid}").trim());
@@ -519,7 +507,7 @@ suite("tmux Live Activity and desktop declines", () => {
   });
 
   test("a normal Claude Code turn delivers Done even when the transcript watcher polls turn_duration before Stop", { skip }, async () => {
-    writeConfig(relay.url, { debounceMs: 20, activityDebounceMs: 20 });
+    writeConfig({ debounceMs: 20, activityDebounceMs: 20 });
     const fakeClaude = makeAgentBinary("claude");
     const server = startPrivateServer("work", "cli-tools", [fakeClaude, "--ide"]);
     const pid = Number(server.run("display-message", "-p", "-t", "%0", "#{pane_pid}").trim());

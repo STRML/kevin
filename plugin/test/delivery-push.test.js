@@ -68,7 +68,7 @@ suite("alert push", () => {
 
   test("a relay-origin 413 fails conclusively and keeps the token", async () => {
     await startFakeRelay(answering({ status: 413, text: '{"error":"payload_too_large"}' }));
-    await assert.rejects(sendAlert, /push for token aaaaaaaa… failed: relay answered 413/);
+    await assert.rejects(sendAlert, /^Error: push failed: relay answered 413/);
     assert.equal(relay.requests.length, 1);
   });
 
@@ -116,7 +116,7 @@ suite("Live Activity push", () => {
 
   test("a 413 from anything but the relay fails conclusively", async () => {
     await startFakeRelay(answering({ status: 413, text: "<html>too large</html>" }));
-    await assert.rejects(sendActivity, /push for token cccccccc… failed: relay answered 413/);
+    await assert.rejects(sendActivity, /^Error: push failed: relay answered 413/);
     assert.equal(relay.requests.length, 1);
   });
 });

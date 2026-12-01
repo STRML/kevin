@@ -134,6 +134,17 @@ function writeRegistrationFile(dir, file) {
   renameSync(temp, path);
 }
 
+/** Records the APNs environment that took `token`, an alert or Live Activity one. */
+export function storeEnvironment(dir, token, env) {
+  const file = readRegistrationFile(dir);
+  if (file === null) return;
+  for (const entry of file.devices) {
+    if (entry?.token === token) entry.env = env;
+    if (entry?.live_activity?.token === token) entry.live_activity.env = env;
+  }
+  writeRegistrationFile(dir, file);
+}
+
 /** Remove the entries of dead alert tokens (APNs 410 Unregistered). */
 export function pruneAlertTokens(dir, tokens) {
   const file = readRegistrationFile(dir);
