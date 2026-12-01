@@ -35,6 +35,17 @@ const SECOND_MS = 1000;
 // What the CLI writes into a prompt that no one typed.
 const NOT_TYPED = /^(<(command-|local-command|system-reminder|user-prompt-submit-hook|bash-)|\[Request interrupted)/;
 
+/** Whether the pane holds another session, or has had a prompt or request since `pane` was taken. */
+function hasMovedOn(pane) {
+  const current = pane.current();
+  return (
+    current.session?.id !== pane.session.id ||
+    current.session?.workstream !== pane.session.workstream ||
+    (current.strongAt ?? 0) !== (pane.strongAt ?? 0) ||
+    (current.requestAt ?? 0) !== (pane.requestAt ?? 0)
+  );
+}
+
 const fresh = (key) => ({ key, tries: 0, readAt: -Infinity, words: undefined, stamp: null, path: null });
 
 const wordsOf = (k, text, at) => {
@@ -187,7 +198,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
   async function summarize(item) {
     const { surface, status, counters, pane } = item;
     if (!pane.session?.id) return null;
-    const key = [pane.session.id, status, pane.notice?.id, pane.strongAt, ...counters].join("\u0000");
+    const key = [pane.session.id, status, pane.notice?.id, pane.strongAt, pane.requestAt, ...counters].join("\u0000");
     let state = memory.get(surface);
     if (state?.key !== key) {
       state = fresh(key);
@@ -195,21 +206,17 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     }
     state.isWorking = status === "working";
     if (!isDue(state)) return state.words;
-    const moved = () => {
-      const current = pane.current();
-      return current.session?.id !== pane.session.id || current.session?.workstream !== pane.session.workstream;
-    };
     state.readAt = now();
     state.tries += 1;
     let words = null;
-    if (!moved()) {
+    if (!hasMovedOn(pane)) {
       try {
         words = await wordsFor(item, state);
       } catch {
         words = null;
       }
     }
-    if (moved()) words = null;
+    if (hasMovedOn(pane)) words = null;
     state.words = words;
     return words;
   }
@@ -225,11 +232,16 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
       boot = next.boot;
     }
     const panes = {};
+    const found = [];
     const live = new Set();
     for (const item of next.items) {
       live.add(item.surface);
       const words = await summarize(item);
-      if (words !== null) panes[item.surface] = { session: item.pane.session.id, ...words };
+      // A prompt or another session may have come while others were read.
+      if (words !== null) found.push([item, words]);
+    }
+    for (const [item, words] of found) {
+      if (!hasMovedOn(item.pane)) panes[item.surface] = { session: item.pane.session.id, ...words };
     }
     for (const surface of memory.keys()) if (!live.has(surface)) memory.delete(surface);
     if (mine === epoch) publish(panes);

@@ -255,6 +255,37 @@ suite("which pane's words they are", () => {
     assert.deepEqual(written().panes, {});
   });
 
+  test("drops the words when a prompt comes while the transcript is read", async () => {
+    transcript([prompt(0, "go"), said(10, "old turn")]);
+    const pane = paneOf();
+    let looks = 0;
+    pane.current = () => ({ ...pane, strongAt: looks++ < 1 ? pane.strongAt : pane.strongAt + 60_000 });
+    await summaries().refresh(BOOT, [{ surface: "ABC", status: "working", counters: [1, 1], pane }]);
+    assert.deepEqual(written().panes, {});
+  });
+
+  test("drops words that a prompt outdated by the time the file is written", async () => {
+    transcript([prompt(0, "go"), said(10, "old turn")]);
+    const pane = paneOf();
+    let looks = 0;
+    pane.current = () => ({ ...pane, strongAt: looks++ < 2 ? pane.strongAt : pane.strongAt + 60_000 });
+    await summaries().refresh(BOOT, [{ surface: "ABC", status: "working", counters: [1, 1], pane }]);
+    assert.deepEqual(written().panes, {});
+  });
+
+  test("does not bring back an old question when a pane is blocked again", async () => {
+    const notice = { id: "n1", class: "waiting", createdAt: START + 30_000, read: false, body: "x" };
+    const asks = (text) => async () => ({
+      items: [{ id: "r", workstream_id: workstream(SESSION), status: "pending", kind: "question", created_at: at(30).slice(0, 19) + "Z", questions: [{ prompt: text }] }],
+    });
+    const writer = summaries();
+    await writer.refresh(BOOT, [item("blocked", { notice, feed: asks("First?") }, [1, 1])]);
+    transcript([prompt(0, "go"), said(10, "carrying on")]);
+    await writer.refresh(BOOT, [item("working", {}, [1, 1])]);
+    await writer.refresh(BOOT, [item("blocked", { notice: { ...notice, id: "n2" }, feed: asks("Second?") }, [1, 2])]);
+    assert.equal(written().panes.ABC.text, "Second?");
+  });
+
   test("names no file for a session id that is a path", async () => {
     const pane = paneOf({ session: { id: "../../etc/passwd", workstream: workstream("x"), cwd: "/work/api" } });
     await summaries().refresh(BOOT, [{ surface: "ABC", status: "working", counters: [1, 1], pane }]);
