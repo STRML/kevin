@@ -804,8 +804,11 @@ extension CmuxChatProjectionTests {
         await f.answerAttaches()
         let offered = p.checkedComposerSend(for: f.pane, keepingTo: TerminalCorePin(joined: p.inventoryCore), live: { p })
         let send = try #require(offered)
-        // Whatever now runs in the pane could take the draft.
-        await f.link.files.setProcessEnvironment(["CMUX_SURFACE_ID": f.pane], forProcess: 42, name: "codex", start: "one")
+        // Whatever now runs in the pane could take the draft. One process
+        // entry answers for pid 42, so the first agent's is replaced.
+        if occupant == .another {
+            await f.link.files.setProcessEnvironment(["CMUX_SURFACE_ID": f.pane], forProcess: 42, name: "codex", start: "one")
+        }
         try f.emit(#"{"t":"connected","gen":2,"socket":"fixture.sock"}"#)
         try f.list(2, program: occupant == .same ? "omp" : "codex")
         while p.generation != 2 || p.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
