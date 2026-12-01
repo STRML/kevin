@@ -607,7 +607,9 @@ struct HostHelperServiceTests {
     @Test func anUpdateCutOffByADroppedLinkLeavesTheRunningHelperAndKeepsItsStaging() async throws {
         let older = try await olderHelper()
         let before = await (host.filePaths(), host.folders)
-        await host.configure { $0.dropsLinkAtUploadNamed = "push.js" }
+        // An update copies the files the two versions share on the Host, so only
+        // the ones that changed travel and can be cut off.
+        await host.configure { $0.dropsLinkAtUploadNamed = "version.json" }
         await #expect(throws: HostHelperError.self) { _ = try await installer.install(over: older, bundle: bundle) }
         #expect(await host.folders[HostHelperFixture.staging(bundle)] != nil)
         await host.restoreLink()
