@@ -26,6 +26,23 @@
       ]
     },
     {
+      "name": "a cleared prompt ends the episode even when no sign of work follows",
+      "steps": [
+        { "prompt": true },
+        { "notify": "Permission" },
+        { "expect": ["blocked"] },
+        { "remove": true },
+        { "notify": "Permission" },
+        { "expect": ["blocked"] }
+      ]
+    },
+    {
+      "name": "a pane cmux lists late does not announce its old prompt",
+      "listedLate": ["c"],
+      "before": [{ "notify": "Permission", "pane": "c" }],
+      "steps": [{ "list": "c" }, { "expect": [] }]
+    },
+    {
       "name": "a tool running beside an unread prompt does not end the episode",
       "steps": [
         { "prompt": true },
