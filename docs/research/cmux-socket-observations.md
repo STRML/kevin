@@ -108,7 +108,7 @@ cmux refuses a disconnected viewer for either is **unverified**.
 In cmux's source, a wheel on an alternate screen whose program reads no mouse becomes arrow keys when mode 1007 is on,
 which can move a selection in a dialog (source, read in a September build by another reviewer; **unverified**). The
 loop's `scroll` command asks about a disconnect first, as for input, then reads the pane's modes, and refuses with
-`no_mouse` unless 1000, 1002 or 1003 is on. It sends at most 10 units. It has no click command, since a click can
+`no_mouse` unless the alternate screen is active with 1000, 1002 or 1003 on. It sends at most 10 units. It has no click command, since a click can
 choose an option.
 
 ## Screens
@@ -128,6 +128,22 @@ The loop emits a grid when it differs from the last one in anything but those tw
 capture counters. It sends grids verbatim. A 111×37 grid is 12.5 to 15.3 KB of compact JSON, and the two themes are
 5.5 KB of that (captured), so a busy pane at 15 Hz could reach about 230 KB/s. Omitting unchanged themes would save
 more than a third.
+
+## Which rows a replay holds
+
+The coordinator measured these on a DEV app of 0.65.2 with 869 rows of history (measured, reported).
+
+| Request or case | What happened |
+|---|---|
+| A replay with `anchor` `screen`, after the Mac scrolled 10, 30 and 300 units | the rows of the unscrolled grid, the live cursor, and `anchor` `screen` echoed |
+| The same with `max_scrollback_rows` 0 or 50 | honored |
+| A plain replay after it | unchanged, so the request does not move the Mac |
+| A plain replay while the Mac was scrolled | different rows each time |
+| Plain and sized replays | both 240 `scrollback_rows`, `row_space_revision` 1 |
+| A scroll of 2 on the alternate screen with no mouse mode | the program received 6 Up arrows |
+
+Every replay the loop sends asks `anchor` `screen` and `max_scrollback_rows` 240. A grid in which cmux echoes no anchor
+is passed on as `viewport`, which the app does not take for the live screen.
 
 ## Pane size
 

@@ -193,6 +193,9 @@ class FakeCmux:
         self.launched: list = []
         # The terminal modes every pane reports; its program reads the mouse unless a test says not.
         self.modes = [mode(1000), mode(1006)]
+        self.active_screen = "alternate"
+        # A cmux from before replays took an anchor reads the viewport and says nothing of it.
+        self.ignores_anchor = False
         # Methods on which cmux drops the connection.
         self.cut: set = set()
         self.unnamed = False
@@ -329,10 +332,12 @@ class FakeCmux:
         result["render_grid"] = {
             "format": "cmux.render-grid.v1", "surface_id": surface, "columns": columns, "rows": rows,
             "render_revision": self.revision, "terminal_theme_revision": 1000 + self.revision,
-            "modes": list(self.modes),
+            "modes": list(self.modes), "active_screen": self.active_screen,
             "state_seq": self.revision, "render_epoch": "epoch",
             "row_spans": [{"row": 0, "column": 0, "style_id": 0, "text": text}],
         }
+        if not self.ignores_anchor:
+            result["render_grid"]["anchor"] = params.get("anchor", "viewport")
         if self.viewports.get(surface):
             result["size_state"] = {"participants": [
                 {"id": "mobile:" + client, "viewport": {"cols": size[0], "rows": size[1]}}
@@ -598,6 +603,34 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(
             set(inventory["workspaces"][0]["terminals"][0]),
             set(expected["workspaces"][0]["terminals"][0]))
+
+    def test_every_replay_reads_the_live_screen_wherever_the_mac_has_scrolled(self):
+        loop = Loop(self, plan=("up", "up"), timing={"fresh": 0.0})
+        loop.expect("inventory")
+        loop.attach()
+        loop.send(id=2, gen=1, cmd="viewport", surface_id=ONE, columns=50, rows=30)
+        loop.assert_ok(loop.result(2))
+        until(lambda: loop.size_held() == (50, 30), what="size")
+        loop.send(id=3, gen=1, cmd="scroll", surface_id=ONE, lines=1, column=0, row=0)
+        loop.assert_ok(loop.result(3))
+        time.sleep(0.1)
+        loop.send(id=4, gen=1, cmd="detach", surface_id=ONE)
+        loop.assert_ok(loop.result(4))
+        loop.send(id=5, gen=1, cmd="create_terminal", argv=["claude"])
+        loop.assert_ok(loop.result(5))
+        replays = loop.fake.called("mobile.terminal.replay")
+        self.assertGreater(len(replays), 5)
+        self.assertEqual(
+            {(p.get("anchor"), p.get("max_scrollback_rows")) for p in replays}, {("screen", 240)})
+
+    def test_a_screen_says_which_rows_it_holds(self):
+        for old, anchor in ((False, "screen"), (True, "viewport")):
+            fake = FakeCmux()
+            fake.ignores_anchor = old
+            loop = Loop(self, fake=fake)
+            loop.expect("inventory")
+            loop.attach()
+            self.assertEqual(loop.expect("grid")["grid"]["anchor"], anchor)
 
     def test_says_it_is_alive_while_nothing_changes(self):
         loop = Loop(self)
@@ -1526,6 +1559,14 @@ class ScrollTests(unittest.TestCase):
         loop.fake.modes = [mode(1000, on=False)]
         self.assertEqual(self.scroll(loop, 2)["error"]["code"], "no_mouse")
         self.assertEqual(loop.fake.called("mobile.terminal.scroll"), [])
+
+    def test_scrolls_only_the_alternate_screen(self):
+        loop = self.start()
+        loop.fake.active_screen = "primary"
+        self.assertEqual(self.scroll(loop, 2)["error"]["code"], "no_mouse")
+        self.assertEqual(loop.fake.called("mobile.terminal.scroll"), [])
+        loop.fake.active_screen = "alternate"
+        loop.assert_ok(self.scroll(loop, 3))
 
     def test_a_pane_that_shows_no_screen_is_not_scrolled(self):
         loop = self.start()

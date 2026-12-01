@@ -89,8 +89,8 @@ enum CmuxCommand: Equatable, Sendable {
     /// the attachment stands.
     case settle(CmuxAttachment)
     /// A wheel at the pane's cell, counted from 0. Positive `lines` go toward
-    /// older output, ten at most. Refused `noMouse` unless the program reads the
-    /// mouse as the command arrives. A movement is stale soon, so one that has
+    /// older output, ten at most. Refused `noMouse` unless a program on the
+    /// alternate screen reads the mouse as the command arrives. A movement is stale soon, so one that has
     /// not started out by `sendBy` is dropped unsent.
     case scroll(CmuxAttachment, lines: Int, column: Int, row: Int, sendBy: ContinuousClock.Instant? = nil)
     /// Nil opens it in the workspace selected on the Mac. cmux starts `argv`
@@ -400,7 +400,7 @@ struct CmuxCommandError: Error, Equatable, Sendable {
         static let busy = Code(rawValue: "busy")
         /// A resize from a viewer that does not own the size. Nothing was sent.
         static let notOwner = Code(rawValue: "not_owner")
-        /// A scroll while the program reads no mouse. Nothing was sent.
+        /// A scroll while no full-screen program reads the mouse. Nothing was sent.
         static let noMouse = Code(rawValue: "no_mouse")
     }
 

@@ -48,6 +48,9 @@ SCROLL_LIMIT = 10
 # The modes in which a program reads the mouse. Without one, cmux turns a wheel into arrow keys on
 # an alternate screen, and moves the Mac's view on a normal one.
 MOUSE_MODES = (1000, 1002, 1003)
+# Every replay reads the rows a program is writing to, wherever the Mac has scrolled to, with as
+# much history above them as a plain replay gives.
+LIVE_SCREEN = {"anchor": "screen", "max_scrollback_rows": 240}
 NAME = re.compile(r"[A-Za-z0-9-]{1,64}\Z")
 IDENTIFIER = re.compile(r"[0-9a-f]{32}\Z")
 SURFACE_VARIABLE = re.compile(
@@ -309,6 +312,10 @@ def ttys_by_environment(table):
     return {surface: ttys.pop() for surface, ttys in found.items() if len(ttys) == 1}
 
 
+def replay_of(surface, **sizing):
+    return dict(LIVE_SCREEN, surface_id=surface, **sizing)
+
+
 def restore(call, surface, participant, fresh=False):
     """Gives a pane back the size cmux holds for `participant`, or held and let lapse.
 
@@ -318,12 +325,12 @@ def restore(call, surface, participant, fresh=False):
     if not fresh:
         # Refused for a viewer the Mac disconnected, which must not be sized again.
         call("mobile.terminal.viewport", {"surface_id": surface, "client_id": participant})
-        reply = call("mobile.terminal.replay", {"surface_id": surface})
+        reply = call("mobile.terminal.replay", replay_of(surface))
         grid = reply.get("render_grid") or reply
         try:
-            call("mobile.terminal.replay", {
-                "surface_id": surface, "client_id": participant,
-                "viewport_columns": grid.get("columns") or 80, "viewport_rows": grid.get("rows") or 24})
+            call("mobile.terminal.replay", replay_of(
+                surface, client_id=participant,
+                viewport_columns=grid.get("columns") or 80, viewport_rows=grid.get("rows") or 24))
         except Failure as error:
             # Refused while the pane resizes, with the size taken all the same.
             if error.code != "viewport_transition":
@@ -883,7 +890,7 @@ class Loop:
                 self.authorize(attachment)
             except Failure:
                 return
-        params = {"surface_id": surface}
+        params = replay_of(surface)
         if attachment.asserting and now >= attachment.renew_at:
             # Also after a refusal: cmux can refuse while it resizes, and plain replays must keep painting.
             attachment.renew_at = now + self.timing["renew"]
@@ -905,6 +912,8 @@ class Loop:
     def paint(self, surface, attachment, grid):
         if not isinstance(grid, dict):
             return
+        # A cmux that did not take the anchor says nothing of it: its rows may be scrolled back.
+        grid = dict(grid, anchor=grid.get("anchor") or "viewport")
         content = {key: value for key, value in grid.items() if key not in CAPTURE_COUNTERS}
         content = json.dumps(content, sort_keys=True)
         if content != attachment.painted:
@@ -1114,11 +1123,11 @@ class Loop:
 
     def require_mouse(self, surface):
         """Asks the pane as it is now: the app's last screen may be older than the program's modes."""
-        grid = self.inquire("mobile.terminal.replay", {"surface_id": surface}).get("render_grid") or {}
-        if not any(
+        grid = self.inquire("mobile.terminal.replay", replay_of(surface)).get("render_grid") or {}
+        if grid.get("active_screen") != "alternate" or not any(
                 mode.get("code") in MOUSE_MODES and mode.get("on") and not mode.get("ansi")
                 for mode in grid.get("modes") or []):
-            raise Failure("no_mouse", "The terminal's program is not reading the mouse")
+            raise Failure("no_mouse", "No full-screen program is reading the mouse")
 
     def settle(self, command):
         """A receipt: every command before it has been answered, and the attachment stands.
@@ -1205,7 +1214,7 @@ class Loop:
         if launch:
             try:
                 # Reading a terminal starts one the Mac has not shown, while its launch file waits.
-                self.call("mobile.terminal.replay", {"surface_id": surface})
+                self.call("mobile.terminal.replay", replay_of(surface))
             except Failure:
                 pass
         return {"surface_id": surface, "workspace_id": workspace}
