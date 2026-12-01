@@ -335,6 +335,8 @@ class Attachment:
         self.poll_at = 0.0
         self.check_at = 0.0
         self.painted = None
+        # How many screens this attachment has been sent.
+        self.screens = 0
         # The size this viewer wants, whether it is renewing it, and whether cmux may hold it.
         self.size = None
         self.asserting = False
@@ -646,7 +648,9 @@ class Loop:
         content = json.dumps(content, sort_keys=True)
         if content != attachment.painted:
             attachment.painted = content
-            self.event("grid", surface_id=surface, attachment=attachment.identifier, grid=grid)
+            attachment.screens += 1
+            self.event(
+                "grid", surface_id=surface, attachment=attachment.identifier, seq=attachment.screens, grid=grid)
 
     def clear(self, surface, participant):
         try:
@@ -747,12 +751,12 @@ class Loop:
 
     def settle(self, command):
         """A receipt: every command before it has been answered, and the attachment stands.
-        The screen follows, changed or not."""
+        The screen follows, changed or not, and the reply names its number."""
         attachment = self.attachment(command)
         self.authorize(attachment)
         attachment.painted = None
         attachment.poll_at = 0.0
-        return {"surface_id": attachment.surface}
+        return {"surface_id": attachment.surface, "seq": attachment.screens + 1}
 
     def viewport(self, command):
         attachment = self.attachment(command)

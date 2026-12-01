@@ -456,7 +456,7 @@ actor ScriptedCmuxExec: CmuxHostExec {
         try await connect(started)
         func grid(_ attachment: CmuxAttachment, _ number: Int) -> String {
             #"{"t":"grid","gen":1,"surface_id":"\#(attachment.surfaceID)","attachment":"\#(attachment.id)""#
-                + #","grid":{"columns":\#(number),"rows":1}}"#
+                + #","seq":\#(number),"grid":{"columns":\#(number),"rows":1}}"#
         }
         func inventory(_ title: String) -> String {
             #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"w","title":"\#(title)"}]}"#
