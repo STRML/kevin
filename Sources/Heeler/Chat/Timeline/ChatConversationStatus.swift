@@ -712,7 +712,7 @@ enum ChatTroubleshootingGuide {
             case .codexSharedServer: "codex-started-without---no-daemon"
             case .cannotTellConversation: "cant-tell-the-conversation"
             }
-        return AppIdentity.upstreamGuideURL(
+        return AppIdentity.guideURL(
             file: isChinese ? "zh/chat-troubleshooting.md" : "chat-troubleshooting.md", fragment: fragment)
     }
 }

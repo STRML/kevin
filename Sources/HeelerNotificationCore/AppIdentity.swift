@@ -33,22 +33,11 @@ enum AppIdentity {
     }
 
     /// A guide of Kevin's own, by heading. Each fragment is a heading of the
-    /// Markdown file as GitHub slugs it. Nil while Kevin has no repository.
+    /// Markdown file as GitHub slugs it. Nil while Kevin has no repository, so
+    /// no screen links to a page written for another app.
     static func guideURL(file: String, fragment: String) -> URL? {
-        repositoryURL.flatMap { guideURL(in: $0, file: file, fragment: fragment) }
-    }
-
-    /// Where this code came from. It names the source for attribution and
-    /// opens generic guides that hold for Kevin as they do there, never as
-    /// Kevin's own pages.
-    static let upstreamRepositoryURL = "https://github.com/ZingerLittleBee/Heeler"
-
-    static func upstreamGuideURL(file: String, fragment: String) -> URL? {
-        guideURL(in: upstreamRepositoryURL, file: file, fragment: fragment)
-    }
-
-    private static func guideURL(in repository: String, file: String, fragment: String) -> URL? {
-        var components = URLComponents(string: "\(repository)/blob/main/docs/guides/\(file)")
+        guard let repositoryURL else { return nil }
+        var components = URLComponents(string: "\(repositoryURL)/blob/main/docs/guides/\(file)")
         components?.fragment = fragment
         return components?.url
     }

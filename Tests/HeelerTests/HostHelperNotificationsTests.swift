@@ -106,6 +106,68 @@ struct HostHelperNotificationsTests {
         return false
     }
 
+    // MARK: The Mac's Apple push key
+
+    private func rigWithApns(_ state: String?) async throws -> Rig {
+        let helper = try await installedHelper()
+        if let state {
+            await helper.seedFile("\(Self.directory)/apns-state.json", Data(state.utf8))
+        }
+        let rig = try await rig(helper)
+        await rig.preferences.refresh()
+        return rig
+    }
+
+    private func unavailableMessage(_ rig: Rig) -> String? {
+        if case .unavailable(let message) = rig.preferences.states[host.id] { return message }
+        return nil
+    }
+
+    @Test func aMacWithNoPushKeyReadsAddOneNeverOn() async throws {
+        let rig = try await rigWithApns(#"{"v":1,"apns":"missing"}"#)
+        defer { rig.console.setHosts([]) }
+
+        let message = try #require(unavailableMessage(rig))
+        #expect(message.hasPrefix("Add an Apple push key on this Mac"))
+        #expect(!isRegistered(rig))
+    }
+
+    @Test func anUnreadablePushKeyIsNamedAsSuch() async throws {
+        let rig = try await rigWithApns(#"{"v":1,"apns":"unreadable"}"#)
+        defer { rig.console.setHosts([]) }
+
+        let message = try #require(unavailableMessage(rig))
+        #expect(message.hasPrefix("The Apple push key on this Mac cannot be read"))
+    }
+
+    @Test func aReadyPushKeyLeavesTheTogglesAsTheyWere() async throws {
+        let rig = try await rigWithApns(#"{"v":1,"apns":"ready"}"#)
+        defer { rig.console.setHosts([]) }
+
+        #expect(unavailableMessage(rig) == nil)
+        await rig.preferences.setNotificationsEnabled(true, for: host)
+        #expect(isRegistered(rig))
+    }
+
+    @Test(arguments: [nil, "not json", #"{"v":2,"apns":"missing"}"#, #"{"v":1,"apns":"maybe"}"#, #"{"v":1}"#])
+    func aStateThatIsAbsentOrDoesNotSayBlocksNothing(state: String?) async throws {
+        let rig = try await rigWithApns(state)
+        defer { rig.console.setHosts([]) }
+
+        #expect(unavailableMessage(rig) == nil)
+    }
+
+    @Test func enablingIsRefusedWhenTheKeyWentAwayAfterTheScreenLoaded() async throws {
+        let rig = try await rigWithApns(#"{"v":1,"apns":"ready"}"#)
+        defer { rig.console.setHosts([]) }
+        await rig.helper.seedFile("\(Self.directory)/apns-state.json", Data(#"{"v":1,"apns":"missing"}"#.utf8))
+
+        await rig.preferences.setNotificationsEnabled(true, for: host)
+
+        #expect(!isRegistered(rig))
+        #expect(await rig.helper.files[Self.registrationPath] == nil)
+    }
+
     private func waitUntil(
         _ what: String, _ condition: @MainActor () async -> Bool,
         sourceLocation: SourceLocation = #_sourceLocation
