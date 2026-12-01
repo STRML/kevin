@@ -63,7 +63,7 @@ struct ClaudeDialogParserTests {
         #expect(question.options.map(\.label) == ["App", "Helper", "Docs", "Type something", "Next", "Chat about this"])
         #expect(question.options.map(\.number) == [1, 2, 3, 4, nil, 5])
         #expect(question.options.map(\.isChecked) == [false, selectedHelper, false, false, nil, nil])
-        #expect(question.focus == DialogFocusState(focusedOrdinal: 1))
+        #expect(question.focus == DialogFocusState(focusedOrdinal: 1, checked: selectedHelper ? [2] : []))
     }
 
     @Test("A question taller than the phone shows its visible text and all four numbered choices")
