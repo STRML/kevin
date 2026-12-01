@@ -6,6 +6,8 @@ import Testing
 @MainActor
 struct CmuxHostCatalogTests {
     @Test func scanningAStoppedOrRefusedCmuxShowsTheReason() throws {
+        #expect(TransportError.cmuxNotRunning.isServerFailure)
+        #expect(TransportError.cmuxAccessRefused.isServerFailure)
         for (reason, expectedRunning) in [("not_running", false), ("refused", false)] {
             let text = """
                 scan herdr-tui begin
