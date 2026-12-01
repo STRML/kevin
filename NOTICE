@@ -1,0 +1,17 @@
+Kevin
+Copyright 2026 the Kevin contributors
+
+Kevin is a modified fork of Heeler (https://github.com/ZingerLittleBee/Heeler),
+which is copyright its author and contributors and licensed under the Apache
+License, Version 2.0 (see LICENSE). Kevin keeps that license and the upstream
+attribution. The changes made in this fork are recorded in its Git history.
+
+Kevin is not affiliated with, endorsed by, or sponsored by Heeler or its author,
+Herdr, or cmux. "Heeler", "Herdr" and "cmux" are names of their respective
+owners and are used here only to say what Kevin works with and where it came
+from. The Kevin icon is an original drawing and is not derived from the artwork
+of any of those projects.
+
+Third-party components bundled with the app are listed, with their licenses, in
+Sources/Heeler/Resources/Notices/ and in the app under Settings > About >
+Acknowledgements.
