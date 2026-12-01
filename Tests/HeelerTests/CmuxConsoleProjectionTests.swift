@@ -903,8 +903,10 @@ extension CmuxConsoleProjectionTests {
         b.session.send(Data("X".utf8))
         await gate.open()
         try await holding.value
-        try await a.session.sendAcknowledged(Data("!".utf8))
-        #expect(await !link.commands.contains { if case .click = $0.1 { true } else { false } })
+        // Drain the first queue with a motion report, which does not itself invalidate a click.
+        try await a.session.sendAcknowledged(Data("\u{1b}[<32;8;5M".utf8))
+        let clicked = await link.commands.contains { if case .click = $0.1 { true } else { false } }
+        #expect(!clicked)
         await a.session.end()
         await b.session.end()
         try await a.run.value

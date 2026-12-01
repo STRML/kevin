@@ -18,6 +18,9 @@ struct CmuxPaneAttachTests {
         #expect(attach.mouseTarget(column: 7, row: 1, size: size, viewport: ["old"] + rows.dropFirst()) == nil)
         attach.click(cell)
         try await settles { wheel.writes.count == 1 }
+        if case .click(let sent, _)? = wheel.writes.first {
+            #expect(sent.column == 7 && sent.row == 4)
+        } else { Issue.record("Expected one cmux click") }
         wheel.paint(mouse: false)
         attach.click(cell)
         try await session.sendAcknowledged(Data("x".utf8))

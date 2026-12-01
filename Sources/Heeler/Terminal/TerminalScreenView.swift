@@ -778,11 +778,14 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
     private var documentEpoch: UInt64 = 0
     private var documentPane: ObjectIdentifier?
+    private var paneInputEpoch: Int?
 
     private func synchronizeTextSession() {
-        let current = inputController?.liveCmuxPane.map(ObjectIdentifier.init)
-        guard current != documentPane else { return }
+        let pane = inputController?.liveCmuxPane
+        let current = pane.map(ObjectIdentifier.init)
+        guard current != documentPane || pane?.inputEpoch != paneInputEpoch else { return }
         documentPane = current
+        paneInputEpoch = pane?.inputEpoch
         forgetTypedLine()
     }
     private weak var touchedPane: CmuxPaneAttach?

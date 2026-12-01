@@ -49,7 +49,11 @@ final class CmuxPaneAttach {
     }
 
     private var replacement: Replacement?
-    private var inputEpoch = 0
+    private(set) var inputEpoch = 0
+    typealias ReadEdit = @MainActor @Sendable () async throws -> String?
+    typealias WriteEdit = @MainActor (@escaping ReadEdit) async throws -> Void
+    private let writeEdit: WriteEdit
+    private let paneHasPendingInput: @MainActor () -> Bool
 
     /// A resize from a view that no longer owns the size. Nothing was sent.
     struct SizeLost: Error, Equatable {}
@@ -103,6 +107,8 @@ final class CmuxPaneAttach {
     init(surfaceID: String, tally: TerminalInputTally = TerminalInputTally(),
          sizeSettle: Duration = CmuxPaneAttach.defaultSizeSettle,
          now: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now },
+         paneHasPendingInput: @escaping @MainActor () -> Bool = { false },
+         writeEdit: WriteEdit? = nil,
          write: @escaping @MainActor (Input) async throws -> Void,
          release: @escaping @MainActor () async -> Void) {
         self.surfaceID = surfaceID
@@ -111,6 +117,14 @@ final class CmuxPaneAttach {
         self.sizeSettle = sizeSettle
         self.now = now
         self.write = write
+        self.paneHasPendingInput = paneHasPendingInput
+        if let writeEdit {
+            self.writeEdit = writeEdit
+        } else {
+            self.writeEdit = { read in
+                if let text = try await read() { try await write(.text(text)) }
+            }
+        }
         self.release = release
     }
 
@@ -154,7 +168,7 @@ final class CmuxPaneAttach {
     var usesAlternateScreen: Bool { lastGrid?.activeScreen == .alternate }
 
     func mouseTarget(column: Int, row: Int, size local: CmuxGrid.Size, viewport: [String]) -> MouseTarget? {
-        guard !closed, let shown, shown.grid == lastGrid, shown.grid.showsLiveRows, shown.grid.tracksMouse,
+        guard !closed, !paneHasPendingInput(), let shown, shown.grid == lastGrid, shown.grid.showsLiveRows, shown.grid.tracksMouse,
               size?.columns == local.columns, size?.rows == local.rows, viewport.count == local.rows,
               (0..<min(local.columns, shown.grid.columns)).contains(column), (0..<local.rows).contains(row),
               row + shown.top < shown.grid.rows,
@@ -175,7 +189,7 @@ final class CmuxPaneAttach {
     }
 
     func acceptsQueuedClick(_ target: MouseTarget) -> Bool {
-        !closed && inputEpoch == target.epoch && lastGrid == target.grid
+        !closed && inputEpoch == target.epoch && tally.count == target.acceptedInput + 1 && lastGrid == target.grid
             && size?.columns == target.size.columns && size?.rows == target.size.rows
     }
 
@@ -205,13 +219,18 @@ final class CmuxPaneAttach {
     }
 
     private func deliverReplacement(_ group: Replacement, epoch: Int) async throws {
-        try await Task.sleep(until: group.deadline, clock: .continuous)
-        guard !closed, inputEpoch == epoch else { return }
-        if replacement === group { replacement = nil }
-        let text = Self.editBytes(from: group.before, to: group.after)
-        guard !text.isEmpty else { return }
-        do { try await typed(.text(text)) }
-        catch { finish(throwing: error); throw error }
+        wheel.clear()
+        do {
+            // On a shared pane this closure runs inside the same write turn as keys, paste and clicks.
+            try await writeEdit { [self] in
+                guard !closed, inputEpoch == epoch else { return nil }
+                try await Task.sleep(until: group.deadline, clock: .continuous)
+                guard !closed, inputEpoch == epoch else { return nil }
+                if replacement === group { replacement = nil }
+                let text = Self.editBytes(from: group.before, to: group.after)
+                return text.isEmpty ? nil : text
+            }
+        } catch { finish(throwing: error); throw error }
     }
 
     static func editBytes(from before: String, to after: String) -> String {
