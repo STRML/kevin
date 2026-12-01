@@ -53,3 +53,62 @@ struct ClaudeImagePasteTests {
         #expect(ClaudeImagePaste.parse("看看这个报错 \(staged) ") == nil)
     }
 }
+
+@Suite("Claude input box draft")
+struct ClaudeBoxDraftTests {
+    private func shows(_ pasted: String, onto before: [String] = [], rows: [String], width: Int = 48) -> Bool {
+        guard let expected = ClaudeBoxDraft.expectation(afterPasting: pasted, onto: before, program: .claude) else {
+            return false
+        }
+        return ClaudeBoxDraft.matches(expected, rows: rows, width: width)
+    }
+
+    @Test func textIsComparedExactlyIncludingItsSpaces() {
+        #expect(shows("echo a b", rows: ["echo a b"]))
+        #expect(!shows("echo a b", rows: ["echo ab"]))
+        #expect(!shows("echo ab", rows: ["echo a b"]))
+        #expect(shows("one\ntwo", rows: ["one", "two"]))
+        #expect(!shows("one\ntwo", rows: ["onetwo"]))
+        #expect(shows("  one  \n\n two ", rows: ["one", "two"]))
+    }
+
+    @Test func aRowBreakIsOnlyAWrapWhereTheRowWidthProvesIt() {
+        #expect(shows("abcdefghijklm", rows: ["abcdefghij", "klm"], width: 10))
+        #expect(!shows("abcdefklm", rows: ["abcdef", "klm"], width: 10))
+        #expect(shows("hello world foo", rows: ["hello world", "foo"], width: 12))
+        #expect(!shows("hello world foo", rows: ["hello world", "foo"], width: 20))
+    }
+
+    @Test func aPathAloneBecomesOneChipAndTheChipsThatWereThereKeepTheirNumbers() {
+        let path = "/Users/me/staged/a.png"
+        #expect(shows(path, rows: ["[Image #1]"]))
+        #expect(shows(path, rows: ["[Image #12]"]))
+        #expect(!shows(path, rows: ["[Image]"]))
+        #expect(shows(path, onto: ["[Image #1]"], rows: ["[Image #1] [Image #2]"]))
+        #expect(!shows(path, onto: ["[Image #1]"], rows: ["[Image #2] [Image #3]"]))
+        #expect(!shows(path, onto: ["[Image #1]"], rows: ["[Image #1]"]))
+        #expect(!shows(path, rows: ["stranger [Image #1]"]))
+        #expect(!shows(path, rows: []))
+    }
+
+    @Test func aChipMayWrapAtItsSpaceWhereTheRowProvesIt() {
+        let path = "/Users/me/staged/a.png"
+        #expect(shows(path, rows: ["[Image", "#1]"], width: 8))
+        #expect(!shows(path, rows: ["[Image", "#1]"], width: 48))
+    }
+
+    @Test func textAfterAPathFollowsItsChip() {
+        let paste = "/Users/me/staged/a.png\nwhat is this"
+        #expect(shows(paste, rows: ["[Image #1]what is this"]))
+        #expect(shows(paste, rows: ["[Image #1] what is this"]))
+        #expect(!shows(paste, rows: ["what is this [Image #1]"]))
+    }
+
+    @Test func aLongPasteMayBeAChipAndOtherProgramsHaveNoExpectation() {
+        #expect(shows("some pasted text", rows: ["[Pasted text #1 +4 lines]"]))
+        #expect(shows("some pasted text", rows: ["[Pasted text #2]"]))
+        #expect(!shows("some pasted text", rows: ["[Pasted text #1 +4 rows]"]))
+        #expect(ClaudeBoxDraft.expectation(afterPasting: "text", onto: [], program: .codex) == nil)
+        #expect(ClaudeBoxDraft.expectation(afterPasting: " \n ", onto: [], program: .claude) == nil)
+    }
+}

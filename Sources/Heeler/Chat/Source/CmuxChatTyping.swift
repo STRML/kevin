@@ -81,8 +81,8 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         let holder: CmuxChatHolder
         let foreground: CmuxChatForeground
         let localWrites: Int
-        /// What the box must hold for Enter alone to send the draft.
-        let box: String
+        /// What the box must show for Enter alone to send the draft.
+        let expectation: ClaudeBoxDraft.Expectation
     }
 
     private let state: InputState
@@ -261,16 +261,15 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 // A session recheck rereads the evidence, so its age counts from there.
                 let evidenceStarted = clock.now()
                 if let refusal = await verifying?.refusal(staged: text) { return .refused(refusal) }
-                guard current?() ?? true else { return withholding(before, box: nil) }
-                let program = before.holder.program
-                let want = Self.rewrittenBox(of: text, before: before)
-                let read = await readSettling(lease, want, program: program, since: evidenceStarted)
+                guard current?() ?? true else { return withholding(before, expectation: nil) }
+                let want = Self.expectation(of: text, before: before)
+                let read = await readSettling(lease, want, since: evidenceStarted)
                 guard let after = read, after.holder == before.holder,
                       await agentHolds(before.foreground, after.foreground, text: text, verifying: verifying, current: current),
                       after.showsLiveRows, !after.blocked, after.bracketedPaste, !Task.isCancelled,
-                      want == nil || Self.settledBox(after, program) == want,
+                      Self.boxMatches(want, after),
                       clock.now() - evidenceStarted < Self.enterWindow else {
-                    return withholding(before, box: want ?? read.flatMap { $0.holder == before.holder ? Self.settledBox($0, program) : nil })
+                    return withholding(before, expectation: want)
                 }
                 do {
                     // The screen with the draft on it, and the input counted before it.
@@ -282,7 +281,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                     return .refused(.notSubmitted(Self.typedAfterPaste))
                 } catch let error
                     where error is TerminalAttachInputError || error is Refusal || error is ScreenChanged {
-                    return withholding(before, box: Self.settledBox(after, program))
+                    return withholding(before, expectation: want)
                 } catch {
                     return .outcomeUnknown
                 }
@@ -312,49 +311,58 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         return await verifying.refusal(staged: text) == nil
     }
 
-    private static func settledBox(_ snapshot: CmuxChatSnapshot, _ program: ChatProgram) -> String? {
-        ClaudePasteChips.settledBox(in: snapshot.screen, program: program)
+    /// What Claude's box should show once `text` is pasted onto the box it
+    /// shows in `before`; nil for another program or a box that cannot be read.
+    private static func expectation(of text: String, before: CmuxChatSnapshot) -> ClaudeBoxDraft.Expectation? {
+        let program = before.holder.program
+        guard let rows = ClaudeBoxDraft.rows(in: before.screen, program: program) else { return nil }
+        return ClaudeBoxDraft.expectation(afterPasting: text, onto: rows, program: program)
     }
 
-    /// What Claude's box holds once it has rewritten a paste of `text` that
-    /// holds image paths, onto what it held before; nil for any other paste.
-    private static func rewrittenBox(of text: String, before: CmuxChatSnapshot) -> String? {
-        guard before.holder.program == .claude else { return nil }
-        return ClaudePasteChips.expectedBox(
-            afterPasting: text, onto: settledBox(before, .claude) ?? "")
+    /// Whether the box shows `want`, or there is nothing it must show.
+    private static func boxMatches(_ want: ClaudeBoxDraft.Expectation?, _ snapshot: CmuxChatSnapshot) -> Bool {
+        guard let want else { return true }
+        guard let rows = ClaudeBoxDraft.rows(in: snapshot.screen, program: snapshot.holder.program) else {
+            return false
+        }
+        return ClaudeBoxDraft.matches(want, rows: rows, width: ClaudeBoxDraft.width(of: snapshot.screen))
     }
 
-    /// The pane as it reads once the box holds exactly `want`, when it does
-    /// within the window the pasted draft may wait for Enter; else the last
-    /// read, which the caller refuses on.
+    /// The pane as it reads once the box shows `want`, when it does within
+    /// the window the pasted draft may wait for Enter; else the last read,
+    /// which the caller refuses on.
     private func readSettling(
-        _ lease: CmuxChatAttach, _ want: String?, program: ChatProgram, since started: ContinuousClock.Instant
+        _ lease: CmuxChatAttach, _ want: ClaudeBoxDraft.Expectation?, since started: ContinuousClock.Instant
     ) async -> CmuxChatSnapshot? {
         var read = try? await lease.read()
-        guard let want else { return read }
-        while let current = read, Self.settledBox(current, program) != want,
-              clock.now() - started < Self.enterWindow {
+        guard want != nil else { return read }
+        while let current = read, !Self.boxMatches(want, current), clock.now() - started < Self.enterWindow {
             do { try await clock.sleep(.milliseconds(100)) } catch { return nil }
             read = try? await lease.read()
         }
         return read
     }
 
-    /// Holds while the dialog is as in `sample` and the box still holds what
-    /// it held there, so a draft edited since is not the one checked.
+    /// Holds while the dialog is as in `sample` and the box still shows the
+    /// very rows it showed there, so a draft edited since is not the one
+    /// checked.
     private static func sameDraft(as sample: CmuxChatSnapshot) -> ScreenTest {
         let program = sample.holder.program
         let dialogHolds = sameDialog(as: sample)
-        let box = settledBox(sample, program)
-        return { dialogHolds($0) && ClaudePasteChips.settledBox(in: $0, program: program) == box }
+        let rows = ClaudeBoxDraft.rows(in: sample.screen, program: program)
+        return { dialogHolds($0) && ClaudeBoxDraft.rows(in: $0, program: program) == rows }
     }
 
-    /// Keeps the paste as one Send it may press Enter for, when the box is
-    /// known to hold, or soon to hold, a draft. Only where the paste went in
-    /// and Enter is known never to have left.
-    private func withholding(_ before: CmuxChatSnapshot, box: String?) -> CheckedSendOutcome {
-        state.withheld = box.flatMap { $0.isEmpty ? nil : $0 }.map {
-            Withheld(holder: before.holder, foreground: before.foreground, localWrites: before.localWrites, box: $0)
+    /// Keeps the paste as one Send it may press Enter for, when what the box
+    /// must show for it is known. Only where the paste went in and Enter is
+    /// known never to have left.
+    private func withholding(
+        _ before: CmuxChatSnapshot, expectation: ClaudeBoxDraft.Expectation?
+    ) -> CheckedSendOutcome {
+        state.withheld = expectation.map {
+            Withheld(
+                holder: before.holder, foreground: before.foreground, localWrites: before.localWrites,
+                expectation: $0)
         }
         return .refused(.notSubmitted(Self.pastedOnly))
     }
@@ -379,7 +387,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                     held.foreground, now.foreground, text: nil, verifying: verifying, current: current)
                 guard now.holder == held.holder, sameAgent, state.withheld?.id == ticket,
                       now.localWrites == held.localWrites, now.showsLiveRows, !now.blocked, now.bracketedPaste,
-                      Self.settledBox(now, held.holder.program) == held.box
+                      Self.boxMatches(held.expectation, now)
                 else {
                     state.withheld = nil
                     return .refused(.inputNotReady(Self.draftMoved))

@@ -31,6 +31,8 @@ struct CmuxChatTypingTests {
         var live = true
         /// The pane's foreground process as the Host lists it.
         var foregroundPID = 42
+        /// What the pane shows once a paste is typed into it, when a test needs it to.
+        var echo: ((String) -> String)?
         var foregroundKind: String?
         var foreground: CmuxChatForeground {
             CmuxChatForeground(pid: foregroundPID, kind: foregroundKind ?? program.rawValue)
@@ -47,6 +49,7 @@ struct CmuxChatTypingTests {
                 writeGate = nil
                 await gate.waitUntilOpen()
             }
+            if case .paste(let pasted) = input, let echo { paint = echo(pasted) }
             afterWrite?()
             if loseAnswer { throw TransportError.coreMutationOutcomeUnknown }
             return queued.isDisjoint(with: sent) ? .sent : .queued
@@ -507,8 +510,8 @@ struct CmuxChatTypingTests {
 
     /// Claude's box (52 columns, measured on 2.1.333 as `[Image #1]` within
     /// two seconds of a paste of a path alone) around `typed`.
-    private static func claudeBox(_ typed: String...) -> String {
-        let rule = String(repeating: "─", count: 52)
+    private static func claudeBox(width: Int = 52, _ typed: String...) -> String {
+        let rule = String(repeating: "─", count: width)
         let rows = typed.enumerated().map { $0.offset == 0 ? "❯ \($0.element)" : "  \($0.element)" }
         return ([rule] + rows + [rule]).joined(separator: "\n") + "\n"
     }
@@ -587,10 +590,10 @@ struct CmuxChatTypingTests {
 
     @Test func aChipTheBoxWrapsAcrossRowsStillCounts() async throws {
         let pane = Pane()
-        pane.paint = Self.claudeBox("")
+        pane.paint = Self.claudeBox(width: 12, "")
         let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
         _ = try await typing.readScreen()
-        Self.rewrites(pane, into: Self.claudeBox("[Image", "#1]"), afterReads: 2)
+        Self.rewrites(pane, into: Self.claudeBox(width: 12, "[Image", "#1]"), afterReads: 2)
         #expect(await typing.send(Self.imagePath, route: .chat, attach: nil) == .submitted)
     }
 
@@ -601,6 +604,7 @@ struct CmuxChatTypingTests {
         let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
         _ = try await typing.readScreen()
         let text = "look at \(Self.imagePath) please"
+        pane.echo = { Self.claudeBox($0) }
         #expect(await typing.send(text, route: .chat, attach: nil) == .submitted)
         #expect(pane.writes == [text, "enter"])
         #expect(clock.sleeps.isEmpty)
@@ -642,15 +646,17 @@ struct CmuxChatTypingTests {
     private func withheldPaste(
         _ pane: Pane, typed: String = "draft", state: CmuxChatTyping.InputState = .init()
     ) async throws -> CmuxChatTyping {
-        pane.paint = Self.claudeBox(typed)
+        pane.paint = Self.claudeBox("")
         let typing = CmuxChatTyping(state: state, open: { try pane.open() })
         _ = try await typing.readScreen()
+        pane.echo = { Self.claudeBox($0) }
         pane.afterWrite = { pane.foregroundPID = 99 }
         guard case .refused(.notSubmitted) = await typing.send(typed, route: .chat, attach: nil) else {
             Issue.record("The paste was not withheld")
             return typing
         }
         pane.afterWrite = nil
+        pane.echo = nil
         pane.foregroundPID = 42
         return typing
     }
@@ -713,6 +719,7 @@ struct CmuxChatTypingTests {
         let pane = Pane()
         let typing = try await withheldPaste(pane)
         pane.paint = Self.claudeBox("")
+        pane.echo = { Self.claudeBox($0) }
         #expect(await typing.send("next", route: .chat, attach: nil) == .submitted)
         #expect(!typing.withheldTicket != nil)
     }
@@ -784,6 +791,7 @@ struct CmuxChatTypingTests {
         let clock = ManualClock()
         let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
         _ = try await typing.readScreen()
+        pane.echo = { Self.claudeBox($0) }
         #expect(await typing.send(prose, route: .chat, attach: nil) == .submitted)
         #expect(pane.writes == [prose, "enter"])
         #expect(clock.sleeps.isEmpty)
@@ -872,10 +880,12 @@ struct CmuxChatTypingTests {
         let pane = Pane()
         let typing = try await withheldPaste(pane)
         let old = try #require(typing.withheldTicket)
-        pane.paint = Self.claudeBox("newer")
+        pane.paint = Self.claudeBox("")
+        pane.echo = { Self.claudeBox($0) }
         pane.afterWrite = { pane.foregroundPID = 99 }
         _ = await typing.send("newer", route: .chat, attach: nil)
         pane.afterWrite = nil
+        pane.echo = nil
         pane.foregroundPID = 42
         let current = try #require(typing.withheldTicket)
         #expect(current != old)

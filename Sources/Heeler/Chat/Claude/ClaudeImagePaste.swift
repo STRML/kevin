@@ -98,37 +98,152 @@ enum ClaudeImagePaste {
     }
 }
 
-/// The `[Image #N]` chips in Claude Code's input box, which is where a pasted
-/// image path ends up (2.1.333 on a 52-column pane, measured 2026-12-01:
-/// a path pasted alone becomes a chip within two seconds, appended to what
-/// the box held; a path inside words stays text, hard-wrapped mid-word).
-enum ClaudePasteChips {
-    private static let chip = "[Image#]"
+/// What Claude Code's input box should show after a paste, and whether it
+/// does (2.1.333 on a 52-column pane, measured 2026-12-01): a path pasted
+/// alone becomes an `[Image #N]` chip within two seconds, appended to what
+/// the box held; a path inside words stays text, hard-wrapped mid-word.
+///
+/// The text is compared exactly, chip numbers included, with one exception:
+/// where two rows meet the box may have consumed the space, or nothing,
+/// between them, and that is allowed only where the row's width proves a
+/// wrap. Numbers of chips the paste is expected to make are the only wildcard.
+enum ClaudeBoxDraft {
+    enum Element: Equatable, Sendable {
+        case character(Character)
+        case digits
+        /// A space Claude may or may not put between two parts it joins.
+        case optionalSpace
+    }
 
-    /// What the box holds as it settles: no spaces, since the box wraps
-    /// anywhere, and each chip without its number. Empty for an empty box;
-    /// nil where the screen shows no box that takes text.
-    static func settledBox(in screen: ANSIScreen, program: ChatProgram) -> String? {
-        let text: String
+    /// Alternative boxes a paste may leave, any of which is right.
+    struct Expectation: Equatable, Sendable {
+        let alternatives: [[Element]]
+    }
+
+    /// The rows of text the box shows, empty for an empty box; nil where
+    /// the screen shows no box that takes text.
+    static func rows(in screen: ANSIScreen, program: ChatProgram) -> [String]? {
         switch InputBoxStateDetector.detect(screen, program: program) {
-        case .empty: text = ""
-        case .text(let typed): text = typed
-        default: return nil
+        case .empty: []
+        case .text(let typed): typed.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        default: nil
         }
-        return squeezed(text).replacing(#/\[Image#\d+\]/#, with: chip)
     }
 
-    /// The box once Claude has rewritten a paste of `text` onto the box
-    /// `before`: what was there, one chip per image path, then the lines
-    /// that stay text. Nil when the paste holds no line that is an image
-    /// path as Claude reads one: absolute or quoted, and nothing else on it.
-    static func expectedBox(afterPasting text: String, onto before: String) -> String? {
-        guard let paste = ClaudeImagePaste.parse(text, requiringPathSyntax: true) else { return nil }
-        let rest = paste.remainingLines.map(squeezed).joined()
-        return before + String(repeating: chip, count: paste.imagePaths.count) + rest
+    /// How wide the text may run before the box wraps it: no more than the
+    /// screen less the prompt and its margin, so a row at least this long
+    /// may be a full one.
+    static func width(of screen: ANSIScreen) -> Int { max(8, screen.columns - 4) }
+
+    /// The box after `text` is pasted onto the box that showed `before`:
+    /// what was there, then one chip per image path with the lines that stay
+    /// text after them, or the text itself, or a `[Pasted text]` chip for it.
+    /// Nil for a program that is not Claude Code.
+    static func expectation(
+        afterPasting text: String, onto before: [String], program: ChatProgram
+    ) -> Expectation? {
+        guard program == .claude else { return nil }
+        let prefix = characters(before.joined(separator: " "))
+        if let paste = ClaudeImagePaste.parse(text, requiringPathSyntax: true) {
+            var shown = prefix
+            for _ in paste.imagePaths {
+                if !shown.isEmpty { shown.append(.optionalSpace) }
+                shown += imageChip
+            }
+            let rest = rows(of: paste.remainingLines.joined(separator: "\n"))
+            if !rest.isEmpty { shown += [.optionalSpace] + characters(rest.joined(separator: "\n")) }
+            return Expectation(alternatives: [shown])
+        }
+        let lines = rows(of: text)
+        guard !lines.isEmpty else { return nil }
+        let chip = characters("[Pasted text #")
+        let counts = characters(" +") + [.digits]
+        let chips = [
+            prefix + chip + [.digits] + characters("]"),
+            prefix + chip + [.digits] + counts + characters(" lines]"),
+            prefix + chip + [.digits] + counts + characters(" line]"),
+        ]
+        // A paste this long is always a chip, and matching it character by
+        // character would recurse as deep as it is long.
+        let literal = lines.joined(separator: "\n")
+        return Expectation(alternatives: literal.count > maximumLiteral ? chips : [prefix + characters(literal)] + chips)
     }
 
-    private static func squeezed(_ text: String) -> String {
-        String(text.filter { !$0.isWhitespace })
+    /// Whether `rows`, as the box shows them, are one of the expected boxes.
+    static func matches(_ expectation: Expectation, rows: [String], width: Int) -> Bool {
+        let shown = rows.map(Array.init)
+        return expectation.alternatives.contains { elements in
+            Matcher(elements: elements, rows: shown, width: width).matches(0, 0, 0)
+        }
+    }
+
+    private static let maximumLiteral = 1500
+
+    private static let imageChip = characters("[Image #") + [.digits] + characters("]")
+
+    private static func characters(_ text: String) -> [Element] {
+        text.map { .character($0) }
+    }
+
+    /// The lines of `text` as the box shows rows: trimmed, none blank.
+    private static func rows(of text: String) -> [String] {
+        text.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    private struct Matcher {
+        let elements: [Element]
+        let rows: [[Character]]
+        let width: Int
+
+        func matches(_ element: Int, _ row: Int, _ column: Int) -> Bool {
+            guard row < rows.count else { return optionalOnly(from: element) }
+            guard column < rows[row].count else { return crossesBoundary(element, row) }
+            guard element < elements.count else { return false }
+            switch elements[element] {
+            case .character(let expected):
+                return rows[row][column] == expected && matches(element + 1, row, column + 1)
+            case .digits:
+                var end = column
+                while end < rows[row].count, rows[row][end].isASCII, rows[row][end].isNumber {
+                    end += 1
+                    if matches(element + 1, row, end) { return true }
+                }
+                return false
+            case .optionalSpace:
+                if rows[row][column] == " ", matches(element + 1, row, column + 1) { return true }
+                return matches(element + 1, row, column)
+            }
+        }
+
+        private func optionalOnly(from element: Int) -> Bool {
+            elements[element...].allSatisfy { $0 == .optionalSpace }
+        }
+
+        /// Row `row` is used up. What the box left between it and the next
+        /// row is either a real line break, or a space or nothing it proves.
+        private func crossesBoundary(_ element: Int, _ row: Int) -> Bool {
+            guard row + 1 < rows.count else { return optionalOnly(from: element) }
+            if element < elements.count {
+                switch elements[element] {
+                case .character("\n"):
+                    if matches(element + 1, row + 1, 0) { return true }
+                case .character(" "):
+                    if wrapsAtSpace(row), matches(element + 1, row + 1, 0) { return true }
+                case .optionalSpace:
+                    if wrapsAtSpace(row), matches(element + 1, row + 1, 0) { return true }
+                    return matches(element + 1, row, rows[row].count)
+                default: break
+                }
+            }
+            return rows[row].count >= width && matches(element, row + 1, 0)
+        }
+
+        /// The next row's first word would not have fitted on this one.
+        private func wrapsAtSpace(_ row: Int) -> Bool {
+            let word = rows[row + 1].prefix { $0 != " " }.count
+            return rows[row].count + 1 + word > width
+        }
     }
 }
