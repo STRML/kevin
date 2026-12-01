@@ -378,7 +378,7 @@ the launcher in place.
 
 ## Pairing Code v3 (machine code)
 
-Version 3 is the code `heeler-pair` shows on a machine without herdr, such as
+Version 3 is the code `kevin-pair` shows on a machine without herdr, such as
 one whose Servers are herdr-core or tmux (ADR 0057). Its payload is a version
 1 payload, with the same fields, rules and canonical encoding. `sock` and
 `herdr` are not fields of it, so a machine code never has a Herdr endpoint.
@@ -395,31 +395,28 @@ machine that may run no herdr.
 one that also names an endpoint. Like v2, this plugin's decoder does not read
 it; the app's does.
 
-### `heeler-pair`
+### `kevin-pair`
 
 ```sh
-npx -y heeler-pair@latest [--port <port>] [--address <address>]...
+npm ci --prefix plugin
+node plugin/src/pair-cli.js [--port <port>] [--address <address>]...
 ```
 
 The command is this plugin's pairing screens and Enrollment entrypoint behind
-`src/pair-cli.js`, with no herdr around them:
+`src/pair-cli.js`, with no herdr around them. Nothing publishes it: run it from
+a checkout, or from a symlink to `src/pair-cli.js` named `kevin-pair`
+([pair-cli/README.md](pair-cli/README.md)).
 
 - `--port` and `--address` stand in for `pair.json`'s `ssh_port` and
   `addresses`. There is no launcher.
-- Ceremony state lives in `$XDG_STATE_HOME/heeler/pairing` (default
-  `~/.local/state/heeler/pairing`), created `0700`.
-- The forced command names the Node that ran the command and
-  `src/pair-accept.js` where npm unpacked the package, which only have to
-  outlive the code's two minutes.
+- Ceremony state lives in `$XDG_STATE_HOME/kevin/pairing` (default
+  `~/.local/state/kevin/pairing`), created `0700`.
+- The forced command names the Node that ran the command and the checkout's
+  `src/pair-accept.js`, which only have to outlive the code's two minutes.
 - It runs on macOS and Linux with Node 20 or newer.
 
-`pair-cli/package.json` is the npm package's manifest: its `files` list names
-the modules the command loads, and `test/pair-cli-package.test.js` holds that
-list to the entry's import closure and its dependency ranges to this plugin's.
-The package has its own version, so releasing it does not change
-`PLUGIN_VERSION` or make the app ask Hosts to update the plugin. Release it
-with `make pair-cli` ([releasing guide](../docs/guides/releasing.md#publishing-heeler-pair)).
-`pair-cli/` never reaches the `plugin` branch.
+`test/pair-cli.test.js` runs it against a temporary `HOME`. `pair-cli/` never
+reaches the `plugin` branch.
 
 ## Bootstrap Key lifecycle
 

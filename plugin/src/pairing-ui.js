@@ -1,5 +1,5 @@
 // The pairing screens (ADR 0007), behind both entrypoints: herdr's popup pane
-// (pair-popup.js) and the `heeler-pair` command for a machine without herdr
+// (pair-popup.js) and the `kevin-pair` command for a machine without herdr
 // (pair-cli.js, ADR 0057).
 //
 // Flow: sweep stale bootstrap lines -> enumerate candidate addresses -> user

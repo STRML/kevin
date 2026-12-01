@@ -168,11 +168,11 @@ The full new-device ceremony: scan a Pairing Code, connect with its Bootstrap Ke
 _Avoid_: scan to connect, binding
 
 **Pairing Code**:
-The versioned pairing payload (candidate addresses, host key fingerprint, Bootstrap Key, expiry). The pairing plugin produces version 1, or version 2 for a herdr outside the user's config home; version 2, also produced by an app that bundles its own herdr, carries a Herdr Endpoint. `heeler-pair`, the command for a machine without herdr, produces version 3, a machine code: a version 1 payload that names no Server. The QR image is just its rendering.
+The versioned pairing payload (candidate addresses, host key fingerprint, Bootstrap Key, expiry). The pairing plugin produces version 1, or version 2 for a herdr outside the user's config home; version 2, also produced by an app that bundles its own herdr, carries a Herdr Endpoint. `kevin-pair`, the command for a machine without herdr, produces version 3, a machine code: a version 1 payload that names no Server. The QR image is just its rendering.
 _Avoid_: QR code, invite
 
 **Machine code**:
-A Pairing Code version 3, shown by `heeler-pair` outside any server. It says nothing of what the machine runs, where a code from the pairing plugin vouches for a running Herdr TUI.
+A Pairing Code version 3, shown by `kevin-pair` outside any server. It says nothing of what the machine runs, where a code from the pairing plugin vouches for a running Herdr TUI.
 _Avoid_: CLI code, generic code
 
 **Herdr Endpoint**:

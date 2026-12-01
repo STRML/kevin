@@ -95,18 +95,25 @@ The popup shows **Device paired** and the key that was just added. If you didn't
 
 **Run on: Mac or Linux**
 
-A machine that runs Herdr Core, Tmux, or Rex and no Herdr has no plugin to show the code. Turn on SSH as in [step 1](#1-turn-on-ssh), then run this in a terminal on the machine, as the account Heeler should sign in to. It needs [Node.js](https://nodejs.org/) 20 or newer and a Heeler version after 0.1.20:
+A machine that runs Herdr Core, Tmux, or Rex and no Herdr has no plugin to show the code. Turn on SSH as in [step 1](#1-turn-on-ssh), then run `kevin-pair` in a terminal on the machine, as the account Kevin should sign in to. It needs [Node.js](https://nodejs.org/) 20 or newer and a checkout of this repository on that machine. From the checkout's top folder, install its packages once and start the command:
 
 ```sh
-npx -y heeler-pair@latest
+npm ci --prefix plugin
+node plugin/src/pair-cli.js
 ```
 
-`npx` downloads the command and runs it; nothing stays installed. It shows the same screens as the popup: check the addresses your iPhone or iPad can reach, press Enter, then scan the QR code as in [step 4](#4-scan-it-in-heeler). Heeler lists the Servers it finds on the machine, such as **Herdr Core** and **Tmux**. One that isn't running yet can be turned on later from the Host's page.
+To type `kevin-pair` instead, link the file into a folder on your `PATH`:
+
+```sh
+ln -s "$PWD/plugin/src/pair-cli.js" ~/.local/bin/kevin-pair
+```
+
+Nothing is published to npm, and the command installs nothing else. It shows the same screens as the popup: check the addresses your iPhone or iPad can reach, press Enter, then scan the QR code as in [step 4](#4-scan-it-in-heeler). Kevin lists the Servers it finds on the machine, such as **Herdr Core** and **Tmux**. One that isn't running yet can be turned on later from the Host's page.
 
 Behind a port mapping, pass the address and port your iPhone or iPad reaches instead of writing `pair.json`:
 
 ```sh
-npx -y heeler-pair@latest --port 2222 --address 192.168.1.10
+node plugin/src/pair-cli.js --port 2222 --address 192.168.1.10
 ```
 
 On **Herdr Core**, **Tmux**, and **Rex** Servers, Agent Notifications, Live Activity, and Usage need the Host Helper, which Heeler offers on each Server's page: see [Connect Herdr Core](herdr-core.md#host-helper), [Connect Tmux](tmux.md#host-helper), and [Connect Rex](rex.md#host-helper). Rex needs Host Helper 0.5.14 or newer.
@@ -158,6 +165,6 @@ Pairing errors appear in the popup or in Heeler, not in Herdr's plugin log.
 
 ## herdr-app / Herdr Core
 
-Pairing lists every Server it finds on the machine. For Agents started in the Herdr desktop app, leave **Herdr Core** checked on the last step, or turn it on later on the Host's page. A machine with the desktop app and no `herdr` command pairs with [`heeler-pair`](#pair-a-machine-without-herdr). On Windows, [add the Host over SSH](herdr-core.md).
+Pairing lists every Server it finds on the machine. For Agents started in the Herdr desktop app, leave **Herdr Core** checked on the last step, or turn it on later on the Host's page. A machine with the desktop app and no `herdr` command pairs with [`kevin-pair`](#pair-a-machine-without-herdr). On Windows, [add the Host over SSH](herdr-core.md).
 
 Checked against Heeler plugin 0.6.0 on 2026-10-14.
