@@ -59,6 +59,7 @@ TIMING = {
     "summaries": 0.1,
     "summary_gap": 0.5,
     "boot_retry": 0.3,
+    "summary_age": 90.0,
 }
 
 BOOTSTRAP = r"""
@@ -2585,6 +2586,53 @@ class SummaryTests(unittest.TestCase):
         until(lambda: any(
             e["t"] == "inventory" and e["workspaces"][0]["terminals"][0]["agent_state"] == "Running"
             for e in loop.seen), timeout=1.5, what="the other change")
+
+    def test_a_line_about_another_process_than_the_one_in_the_pane_is_left_out(self):
+        # PROCESSES: 200 leads the foreground group of ttys001 and 201 is in it; 100 is the shell.
+        for pid, shown in ((200, True), (201, True), (100, False), (999, False), ("200", None), (0, None), (True, None)):
+            fake = FakeCmux()
+            write_summaries(fake, {ONE: dict(SAID, session="s", pid=pid)})
+            event = self.start(fake).expect("inventory")
+            self.assertEqual(self.summaries(event)[ONE], SAID if shown else None, pid)
+
+    def test_a_line_that_names_no_process_is_sent_as_it_is(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s")})
+        self.assertEqual(self.summaries(self.start(fake).expect("inventory"))[ONE], SAID)
+
+    def test_a_file_the_helper_has_stopped_keeping_is_not_believed(self):
+        fake = FakeCmux()
+        path = write_summaries(fake, {ONE: dict(SAID, session="s")})
+        old = time.time() - 200
+        os.utime(path, (old, old))
+        loop = self.start(fake)
+        self.assertEqual(self.summaries(loop.expect("inventory")), {ONE: None, TWO: None})
+        time.sleep(0.4)
+        self.assertFalse(any(self.summaries(e)[ONE] for e in loop.seen if e["t"] == "inventory"))
+
+    def test_a_file_that_goes_unkept_while_the_loop_runs_is_withdrawn_at_once(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s")})
+        loop = self.start(fake, timing={"summary_age": 1.0, "summary_gap": 30.0})
+        self.assertEqual(self.summaries(loop.expect("inventory"))[ONE], SAID)
+        # A change alone has just been sent, so another would wait half a minute.
+        write_summaries(fake, {ONE: dict(SAID, text="again", session="s")})
+        until(lambda: self.summaries(
+            [e for e in loop.seen if e["t"] == "inventory"][-1])[ONE]["text"] == "again", what="the change")
+        until(lambda: self.summaries(
+            [e for e in loop.seen if e["t"] == "inventory"][-1])[ONE] is None, timeout=4.0, what="withdrawal")
+
+    def test_a_file_that_is_removed_is_withdrawn_at_once(self):
+        fake = FakeCmux()
+        path = write_summaries(fake, {ONE: dict(SAID, session="s")})
+        loop = self.start(fake, timing={"summary_gap": 30.0})
+        self.assertEqual(self.summaries(loop.expect("inventory"))[ONE], SAID)
+        write_summaries(fake, {ONE: dict(SAID, text="again", session="s")})
+        until(lambda: self.summaries(
+            [e for e in loop.seen if e["t"] == "inventory"][-1])[ONE]["text"] == "again", what="the change")
+        path.unlink()
+        until(lambda: self.summaries(
+            [e for e in loop.seen if e["t"] == "inventory"][-1])[ONE] is None, timeout=2.0, what="withdrawal")
 
     def test_the_helper_keeps_its_files_where_the_app_installs_it(self):
         namespace = {"__name__": "cmux_host_loop"}

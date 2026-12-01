@@ -257,7 +257,9 @@ on that pane's row of the inventory.
 | Its `boot` must be the boot cmux reports now, or no pane has a summary | a file from before a restart describes panes that may be gone |
 | An entry is left out alone unless `k` is `ask`, `said`, `prompt` or `error`, its text is one plain line of 700 bytes at most, and `at` is a number | the text is another program's |
 | The file is looked at once a second, and read only when it has changed | a Mac with many panes |
-| A summary changing alone is sent at most once in 2 s | each inventory is a screenful of rows |
+| A file older than 90 s by its modification time is not believed, so the Helper rewrites it at least every 30 s while it runs | a Helper that stopped or was killed leaves its last words |
+| An entry that names a `pid` is passed on only while that process is in the pane's foreground group | a new program in the same pane must not show the last one's line |
+| A summary changing alone is sent at most once in 2 s, but one that is withdrawn goes at once | each inventory is a screenful of rows, and removing text must not wait |
 
 cmux reports its boot only in the acknowledgement of `events.stream`. Without `after_seq` that stream replays nothing, so
 the loop opens one, reads that line and closes it, once a connection and again after 30 s if cmux refused (source,
