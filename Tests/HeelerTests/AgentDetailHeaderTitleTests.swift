@@ -100,11 +100,27 @@ struct AgentDetailHeaderLayoutTests {
                 fallback: 80) == AgentDetailHeader.Slots(leading: 80, trailing: 80))
     }
 
-    @Test func noControlsEverTakeMoreThanTwoFifthsOfTheHeaderFromTheTitle() {
-        let band = NavigationBarBand(top: 59, bottom: 103, leadingMaxX: 600, trailingMinX: 20)
-        let slots = AgentDetailHeader.barSlots(frame: Self.frame, band: band, fallback: 80)
-        #expect(slots.leading == Self.frame.width * 0.4)
-        #expect(slots.trailing == Self.frame.width * 0.4)
+    @Test func aControlInboardOfTheHeadersEdgeKeepsTheTitleOffItWhateverItsWidth() {
+        // A 400 pt header with a trailing control at x 220 to 280: the title ends
+        // a gap before the control, not 40% of the header in.
+        let frame = CGRect(x: 0, y: 59, width: 400, height: 44)
+        let band = NavigationBarBand(top: 59, bottom: 103, leadingMaxX: 50, trailingMinX: 220)
+
+        let slots = AgentDetailHeader.barSlots(frame: frame, band: band, fallback: 80)
+
+        #expect(slots == AgentDetailHeader.Slots(leading: 58, trailing: 188))
+        #expect(frame.maxX - slots.trailing <= 220 - 8)
+        #expect(frame.minX + slots.leading >= 50 + 8)
+        #expect(AgentDetailHeader.titleFits(frame: frame, slots: slots))
+    }
+
+    @Test func aTitleThatCannotFitBetweenTheControlsLeavesTheRow() {
+        let squeezed = AgentDetailHeader.Slots(leading: 300, trailing: 300)
+        #expect(!AgentDetailHeader.titleFits(frame: Self.frame, slots: squeezed))
+        // Just wide enough fits, and a header not measured yet is never hidden.
+        let room = Self.frame.width - AgentDetailHeader.minimumTitleWidth
+        #expect(AgentDetailHeader.titleFits(frame: Self.frame, slots: .init(leading: room / 2, trailing: room / 2)))
+        #expect(AgentDetailHeader.titleFits(frame: .zero, slots: squeezed))
     }
 
     @Test func aMeasuredEdgeBeyondTheHeaderTakesNoRoom() {
