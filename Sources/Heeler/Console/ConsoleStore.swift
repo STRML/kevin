@@ -1444,7 +1444,9 @@ final class ConsoleStore {
                     try await self.pasteIntoAgent(text, paneID: paneID, on: hostID)
                 }))
         source.requiresIndependentInputSession = hostProjection is RexConsoleProjection || hostProjection is CmuxConsoleProjection
-        if let typing = hostProjection.checkedChatTyping(at: paneID) {
+        if let cmux = hostProjection as? CmuxConsoleProjection {
+            source.screen = cmux.chatScreenIO(paneID)
+        } else if let typing = hostProjection.checkedChatTyping(at: paneID) {
             source.screen = typing.blockedScreen
         }
         if program.pinsComposerToSession {

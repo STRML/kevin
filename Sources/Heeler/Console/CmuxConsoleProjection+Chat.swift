@@ -53,8 +53,11 @@ extension CmuxConsoleProjection {
 
     private func typing(_ paneID: String) -> CmuxChatTyping {
         if let cached = chatTypings[paneID] { return cached }
-        let typing = CmuxChatTyping { [weak self] in
-            guard let self else { throw CmuxFailure.notConnected }
+        let state = chatInputStates[paneID] ?? CmuxChatTyping.InputState()
+        chatInputStates[paneID] = state
+        let epoch = connectionID
+        let typing = CmuxChatTyping(state: state) { [weak self] in
+            guard let self, self.connectionID == epoch else { throw CmuxFailure.notConnected }
             return try await self.openChat(paneID)
         }
         chatTypings[paneID] = typing
@@ -62,6 +65,20 @@ extension CmuxConsoleProjection {
     }
 
     func checkedChatTyping(at paneID: String) -> (any CheckedChatTyping)? { typing(paneID) }
+
+    func chatScreenIO(_ paneID: String) -> BlockedScreenIO {
+        var io = typing(paneID).blockedScreen
+        io.readScreen = { [weak self] in
+            guard let self else { throw CmuxFailure.notConnected }
+            return try await self.readAgentScreen(paneID)
+        }
+        io.typeWhileShowing = { [weak self] input, check in
+            guard let self else { throw CmuxFailure.notConnected }
+            let io = await self.typing(paneID).blockedScreen
+            try await io.type(input, whileShowing: check)
+        }
+        return io
+    }
 
     func checkedComposerSend(for paneID: String, keepingTo corePin: TerminalCorePin,
                              live: @escaping @MainActor () -> (any ConsoleHostProjection)?) -> (any CheckedComposerSend)? {
