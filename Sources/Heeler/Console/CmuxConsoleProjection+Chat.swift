@@ -115,9 +115,10 @@ extension CmuxConsoleProjection {
             try await AsyncDeadline.run(for: self.chatDeadline) {
                 try await self.writeChat(typing, to: surface, user: user)
             }
-        }, writeUnlessTyped: { typing, mark in
+        }, writeUnlessTyped: { typing, mark, stillShows in
             try await AsyncDeadline.run(for: self.chatDeadline) {
-                try await self.writeChat(typing, to: surface, user: user, unlessTypedSince: mark)
+                try await self.writeChat(
+                    typing, to: surface, user: user, unlessTypedSince: mark, whileShowing: stillShows)
             }
         }, settle: {
             try await AsyncDeadline.run(for: self.chatDeadline) {
@@ -181,8 +182,10 @@ extension CmuxConsoleProjection {
         return reply
     }
 
-    private func writeChat(_ typing: BlockedScreenIO.Typing, to surface: Surface,
-                           user: UUID, unlessTypedSince mark: Int? = nil) async throws -> CmuxChatDelivery {
+    private func writeChat(
+        _ typing: BlockedScreenIO.Typing, to surface: Surface, user: UUID, unlessTypedSince mark: Int? = nil,
+        whileShowing stillShows: CmuxChatScreenCheck? = nil
+    ) async throws -> CmuxChatDelivery {
         let commands = try Self.chatCommands(typing, to: attachment(of: surface))
         var typed = mark
         var delivery = CmuxChatDelivery.sent
@@ -199,9 +202,13 @@ extension CmuxConsoleProjection {
                     try Task.checkCancellation()
                     try self.require(surface, user: user)
                     // The newest screen, which may have changed since the read.
-                    guard mark == nil || surface.grid?.showsLiveRows == true else {
-                        if index == 0 { throw HerdrCoreChatTyping.Refusal(message: CmuxChatTyping.notLive) }
-                        throw CmuxFailure.deliveryUnknown
+                    // Later keys of one write change it themselves.
+                    if let stillShows {
+                        guard let grid = surface.grid, grid.showsLiveRows else {
+                            if index == 0 { throw HerdrCoreChatTyping.Refusal(message: CmuxChatTyping.notLive) }
+                            throw CmuxFailure.deliveryUnknown
+                        }
+                        guard index > 0 || stillShows(grid.chatScreen) else { throw CmuxChatTyping.ScreenChanged() }
                     }
                     return (try await surface.transport.send(command, generation: surface.generation), expected)
                 }
