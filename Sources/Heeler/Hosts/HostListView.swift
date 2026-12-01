@@ -362,7 +362,7 @@ struct HostListView: View {
         self.opensHostHelper = opensHostHelper
         self.usageStore = usageStore
         self.openUsage = openUsage
-        _isShowingSetupGuide = State(initialValue: showsSetupGuide)
+        _isShowingSetupGuide = State(initialValue: showsSetupGuide && AppIdentity.offersHerdrPlugin)
         self.connectionStatuses = connectionStatuses
         self.standingFailures = standingFailures
         self.latencies = latencies
@@ -410,7 +410,9 @@ struct HostListView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         Button("Add Manually") { isAddingHost = true }
-                        Button("Setup Guide") { isShowingSetupGuide = true }
+                        if AppIdentity.offersHerdrPlugin {
+                            Button("Setup Guide") { isShowingSetupGuide = true }
+                        }
                     }
                 } else {
                     List {

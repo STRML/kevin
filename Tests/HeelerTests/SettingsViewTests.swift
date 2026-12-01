@@ -34,13 +34,13 @@ struct SettingsViewTests {
                 == "https://github.com/ZingerLittleBee/Heeler")
     }
 
-    @Test func documentationLinkFollowsTheSetupGuideAndLeavesTheApp() throws {
+    @Test func documentationLinkFollowsTheVersionAndLeavesTheApp() throws {
         let url = try #require(SettingsView.documentationURL)
         #expect(url.absoluteString == "https://github.com/ZingerLittleBee/Heeler/tree/main/docs/guides")
 
         let rows = SettingsView.aboutRows
-        let setupGuide = try #require(rows.firstIndex(of: .setupGuide))
-        #expect(rows[setupGuide + 1] == .documentation)
+        let version = try #require(rows.firstIndex(of: .version))
+        #expect(rows[version + 1] == .documentation)
         #expect(SettingsView.aboutDestination(for: .documentation) == nil)
     }
 
@@ -65,11 +65,9 @@ struct SettingsViewTests {
         #expect(headingSlugs.contains(fragment))
     }
 
-    @Test func setupGuideRoutePushesTheGuideForReference() throws {
-        #expect(SettingsView.aboutRows.contains(.setupGuide))
-        let destination = try #require(SettingsView.aboutDestination(for: .setupGuide))
-        #expect(destination.rawValue == SettingsView.AboutRow.setupGuide.id)
-        #expect(destination.destinationTypeName == String(reflecting: HostSetupGuideView.self))
+    @Test func setupGuideIsNotOfferedWhileTheHerdrPluginIsNotOffered() {
+        #expect(!AppIdentity.offersHerdrPlugin)
+        #expect(!SettingsView.aboutRows.contains(.setupGuide))
     }
 
     @Test func acknowledgementsRouteIsOfferedUnderAboutByIdentity() throws {

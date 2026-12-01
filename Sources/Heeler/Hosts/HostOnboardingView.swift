@@ -458,7 +458,7 @@ struct HostOnboardingView: View {
     @ViewBuilder
     private var pluginRow: some View {
         let presentation = pluginPresentation
-        if let notice = presentation.notice {
+        if AppIdentity.offersHerdrPlugin, let notice = presentation.notice {
             Button {
                 isShowingPluginNotice = true
             } label: {
