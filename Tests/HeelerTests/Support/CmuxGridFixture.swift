@@ -429,3 +429,44 @@ struct CmuxGridGenerator {
         cursor = randomCursor()
     }
 }
+
+extension CmuxGrid {
+    /// What a terminal of `columns` by `rows` cells must show of this grid:
+    /// the right edge cut at cluster boundaries, the bottom rows kept (moved up
+    /// only to hold the cursor), the rest of a larger terminal blank. Written
+    /// from the rule, with the model's widths.
+    func clipped(columns: Int, rows: Int) -> CmuxGrid {
+        var result = self
+        let first = rows >= self.rows ? 0 : min(self.rows - rows, max(0, cursor?.row ?? self.rows))
+        result.columns = columns
+        result.rows = rows
+        result.rowSpans = rowSpans.compactMap { span in
+            guard (first..<(first + rows)).contains(span.row) else { return nil }
+            var moved = span
+            moved.row -= first
+            return Self.cut(moved, to: columns)
+        }
+        result.scrollbackSpans = scrollbackSpans.compactMap { Self.cut($0, to: columns) }
+        result.cursor = cursor.map {
+            .init(row: $0.row - first, column: min($0.column, columns - 1), visible: $0.visible, shape: $0.shape, blinking: $0.blinking)
+        }
+        return result
+    }
+
+    private static func cut(_ span: Span, to columns: Int) -> Span? {
+        guard span.column < columns else { return nil }
+        var kept = ""
+        var edge = span.column
+        for cluster in span.text {
+            let width = CmuxVTModel.width(of: cluster)
+            guard edge + width <= columns else { break }
+            kept.append(cluster)
+            edge += width
+        }
+        guard !kept.isEmpty else { return nil }
+        var cut = span
+        cut.text = kept
+        cut.cellWidth = edge - span.column
+        return cut
+    }
+}
