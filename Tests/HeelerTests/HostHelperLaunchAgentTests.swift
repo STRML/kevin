@@ -276,7 +276,7 @@ struct HostHelperMacOSTests {
 
         #expect(await host.files["\(directory)/app/manifest.json"] == manifest)
         #expect(await !host.journal.contains("promote"))
-        #expect(await !host.filePaths().contains { $0.contains("/staging-") })
+        #expect(await host.filePaths().contains("\(HostHelperFixture.staging(bundle, directory: directory))/main.js"))
     }
 
     @Test func aFirstInstallHasNothingToStopBeforeItsFilesGoInPlace() async throws {

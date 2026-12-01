@@ -81,6 +81,14 @@ struct Input: Decodable {
     var recordFiles: [String]?
     var recordFolders: [String]?
     var quietMinutes: Int?
+    var forInstall: Bool?
+    var staged: [Staged]?
+}
+
+struct Staged: Decodable {
+    var path: String
+    var sha256: String
+    var text: String?
 }
 
 let arguments = CommandLine.arguments
@@ -96,7 +104,15 @@ case "makeFolders": step = .makeFolders(input.folders ?? [], privateFolder: inpu
 case "prepareStaging":
     step = .prepareStaging(
         directory: input.directory ?? "", staging: input.staging ?? "", folders: input.folders ?? [])
-case "hashTree": step = .hashTree(root: input.path ?? "")
+case "hashTree": step = .hashTree(root: input.path ?? "", forInstall: input.forInstall ?? false)
+case "stageFiles":
+    step = .stageFiles(
+        staging: input.staging ?? "", app: input.app ?? "",
+        files: (input.staged ?? []).map {
+            HostHelperScript.StagedFile(
+                path: $0.path, sha256: $0.sha256, source: $0.text.map { .inline(Data($0.utf8)) } ?? .installed)
+        })
+case "removeStaging": step = .removeStaging(directory: input.directory ?? "")
 case "promote": step = .promote(staging: input.staging ?? "", app: input.app ?? "")
 case "systemctl": step = .systemctl(input.arguments ?? [])
 case "launchctl": step = .launchctl(input.arguments ?? [])
@@ -652,7 +668,7 @@ class InstallStepTests(HelperScriptCase):
         self.run_script(step="makeFolders", folders=[str(folder)], privateFolder=str(folder))
         self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
 
-    def test_prepare_staging_clears_what_an_interrupted_install_left(self) -> None:
+    def test_prepare_staging_clears_a_previous_app_and_keeps_every_staging_folder(self) -> None:
         self.helper_dir.mkdir(parents=True)
         (self.helper_dir / "staging-old").mkdir()
         (self.helper_dir / "app.old-1").mkdir()
@@ -663,15 +679,129 @@ class InstallStepTests(HelperScriptCase):
             folders=[str(staging / "shared/delivery")])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            sorted(path.name for path in self.helper_dir.iterdir()), ["notifications.json", "staging-new"])
+            sorted(path.name for path in self.helper_dir.iterdir()),
+            ["notifications.json", "staging-new", "staging-old"])
         self.assertEqual(stat.S_IMODE((staging / "shared/delivery").stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(staging.stat().st_mode), 0o700)
+
+    def test_prepare_staging_resumes_a_staging_folder_with_its_files(self) -> None:
+        staging = self.helper_dir / "staging-same"
+        (staging / "shared").mkdir(parents=True)
+        (staging / "main.js").write_text("one\n")
+        result = self.run_script(
+            step="prepareStaging", directory=str(self.helper_dir), staging=str(staging),
+            folders=[str(staging / "shared")])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((staging / "main.js").read_text(), "one\n")
+
+    def test_prepare_staging_refuses_a_staging_name_that_is_a_link(self) -> None:
+        self.helper_dir.mkdir(parents=True)
+        elsewhere = self.home / "elsewhere"
+        elsewhere.mkdir()
+        staging = self.helper_dir / "staging-same"
+        os.symlink(elsewhere, staging)
+        result = self.run_script(
+            step="prepareStaging", directory=str(self.helper_dir), staging=str(staging), folders=[])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(elsewhere.iterdir()), [])
 
     def test_hash_tree_lists_files_but_the_manifest(self) -> None:
         hashes = self.install_tree({"main.js": "one\n", "manifest.json": "{}\n"})
         result = self.run_script(step="hashTree", path=str(self.helper_dir / "app"))
         self.assertIn(f"hash {hashes['main.js']} main.js", result.stdout)
         self.assertNotIn("manifest.json", result.stdout)
+
+    def test_hash_tree_for_an_install_lists_the_manifest_and_flags_what_is_no_plain_file(self) -> None:
+        staging = self.helper_dir / "staging-1"
+        (staging / "sub").mkdir(parents=True)
+        (staging / "main.js").write_text("one\n")
+        (staging / "manifest.json").write_text("{}\n")
+        os.symlink("/etc/hostname", staging / "sub/link.js")
+        result = self.run_script(step="hashTree", path=str(staging), forInstall=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"hash {hashlib.sha256(b'one\n').hexdigest()} main.js", result.stdout)
+        self.assertIn(f"hash {hashlib.sha256(b'{}\n').hexdigest()} manifest.json", result.stdout)
+        self.assertIn("foreign sub/link.js", result.stdout)
+        self.assertNotIn("hash " + hashlib.sha256(b"x").hexdigest(), result.stdout)
+
+    def test_hash_tree_for_an_install_flags_a_staging_root_that_is_a_link(self) -> None:
+        elsewhere = self.home / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "main.js").write_text("one\n")
+        staging = self.helper_dir / "staging-1"
+        self.helper_dir.mkdir(parents=True)
+        os.symlink(elsewhere, staging)
+        result = self.run_script(step="hashTree", path=str(staging), forInstall=True)
+        self.assertIn("foreign", result.stdout)
+        self.assertNotIn("main.js", result.stdout)
+
+    def stage(self, staging: Path, files: list[dict]) -> subprocess.CompletedProcess:
+        return self.run_script(
+            step="stageFiles", staging=str(staging), app=str(self.helper_dir / "app"), staged=files)
+
+    @staticmethod
+    def sha(text: str) -> str:
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def test_stage_files_lands_each_file_only_once_its_hash_matches(self) -> None:
+        staging = self.helper_dir / "staging-1"
+        (staging / "sub").mkdir(parents=True)
+        result = self.stage(staging, [
+            {"path": "main.js", "sha256": self.sha("one\n"), "text": "one\n"},
+            {"path": "sub/tail.js", "sha256": self.sha("tail"), "text": "tail"},
+            {"path": "empty.js", "sha256": self.sha(""), "text": ""},
+            {"path": "bad.js", "sha256": self.sha("expected"), "text": "other"},
+        ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("staged main.js", result.stdout)
+        self.assertIn("staged sub/tail.js", result.stdout)
+        self.assertIn("staged empty.js", result.stdout)
+        self.assertIn("mismatch bad.js", result.stdout)
+        self.assertEqual((staging / "sub/tail.js").read_bytes(), b"tail")
+        self.assertEqual((staging / "empty.js").read_bytes(), b"")
+        self.assertFalse((staging / "bad.js").exists())
+        self.assertEqual(sorted(path.name for path in staging.iterdir()), ["empty.js", "main.js", "sub"])
+        self.assertEqual(stat.S_IMODE((staging / "main.js").stat().st_mode), 0o600)
+
+    def test_stage_files_keeps_text_a_shell_would_change(self) -> None:
+        staging = self.helper_dir / "staging-1"
+        staging.mkdir(parents=True)
+        body = "const a = `$HOME \\n ${x}`;\n  indented\\\n\u00e9\r\n"
+        result = self.stage(staging, [{"path": "odd.js", "sha256": self.sha(body), "text": body}])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((staging / "odd.js").read_bytes(), body.encode())
+
+    def test_stage_files_copies_from_the_helper_in_place_and_never_through_a_link(self) -> None:
+        self.install_tree({"main.js": "one\n", "sub/two.js": "two\n"})
+        os.symlink(self.helper_dir / "app/main.js", self.helper_dir / "app/via-link.js")
+        staging = self.helper_dir / "staging-1"
+        (staging / "sub").mkdir(parents=True)
+        result = self.stage(staging, [
+            {"path": "main.js", "sha256": self.sha("one\n")},
+            {"path": "sub/two.js", "sha256": self.sha("two\n")},
+            {"path": "via-link.js", "sha256": self.sha("one\n")},
+            {"path": "gone.js", "sha256": self.sha("x")},
+            {"path": "main.js", "sha256": self.sha("not it")},
+        ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("staged main.js", result.stdout)
+        self.assertIn("staged sub/two.js", result.stdout)
+        self.assertIn("mismatch via-link.js", result.stdout)
+        self.assertIn("mismatch gone.js", result.stdout)
+        self.assertIn("mismatch main.js", result.stdout)
+        self.assertEqual((staging / "sub/two.js").read_text(), "two\n")
+        self.assertFalse((staging / "via-link.js").exists())
+        self.assertEqual(sorted(path.name for path in staging.iterdir()), ["main.js", "sub"])
+
+    def test_remove_staging_clears_every_staging_folder_and_nothing_else(self) -> None:
+        for name in ("staging-a", "staging-b"):
+            (self.helper_dir / name / "sub").mkdir(parents=True)
+            (self.helper_dir / name / "sub/main.js").write_text("x")
+        (self.helper_dir / "notifications.json").write_text("{}")
+        self.install_tree({"main.js": "one\n"})
+        result = self.run_script(step="removeStaging", directory=str(self.helper_dir))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(path.name for path in self.helper_dir.iterdir()), ["app", "notifications.json"])
 
     def test_promote_replaces_the_app_and_keeps_its_neighbours(self) -> None:
         self.install_tree({"main.js": "old\n"})
@@ -1013,10 +1143,17 @@ class TidyStepTests(HelperScriptCase):
                 self.age()
                 result = self.tidy(shell)
                 self.assertIn("record-removed", result.stdout)
-                self.assertEqual(sorted(path.name for path in self.home.iterdir()), [".config"])
+                # Its staging stays for the next install to resume from, and the
+                # folders that lead to it with it.
+                self.assertEqual(sorted(path.name for path in self.home.iterdir()), [".config", ".local"])
+                self.assertEqual(
+                    sorted(path.name for path in self.helper_dir.iterdir()), ["staging-8D99F76C"])
                 self.assertEqual(list(self.config.iterdir()), [])
+                self.assertFalse(self.extensions[0].exists())
 
-    def test_the_probe_says_leftovers_are_there_and_then_gone(self) -> None:
+    def test_the_probe_says_leftovers_are_there_and_then_gone_but_not_for_a_staging_folder(self) -> None:
+        self.assertFalse(self.probe()["leftovers"])
+        (self.helper_dir / "app.old-1").mkdir()
         self.assertTrue(self.probe()["leftovers"])
         self.age()
         self.tidy()
@@ -1071,12 +1208,13 @@ class TidyStepTests(HelperScriptCase):
         self.assertEqual(sorted(path.name for path in self.helper_dir.iterdir()), ["tmux"])
         self.assertTrue(paths.is_file())
 
-    def test_a_helper_in_place_keeps_its_record_and_loses_its_staging(self) -> None:
+    def test_a_helper_in_place_keeps_its_record_and_its_staging_and_loses_a_previous_app(self) -> None:
         self.install_tree({"main.js": "one\n"})
         (self.helper_dir / "app.old-1").mkdir()
         self.age()
         self.tidy()
-        self.assertEqual(sorted(path.name for path in self.helper_dir.iterdir()), ["app", "installed.json"])
+        self.assertEqual(
+            sorted(path.name for path in self.helper_dir.iterdir()), ["app", "installed.json", "staging-8D99F76C"])
 
     def test_without_a_record_only_the_leftovers_go(self) -> None:
         (self.helper_dir / "installed.json.tmp-9").write_text("half")
