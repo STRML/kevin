@@ -61,6 +61,10 @@ extension TerminalAgentSwitcherItem {
     @MainActor private static var cachedQualifiers: [ConsoleAgent.ID: String] = [:]
     @MainActor private static var cachedItems: (key: ItemsCacheKey, items: [TerminalAgentSwitcherItem])?
 
+    /// Status has a fixed-size dot; in the title it would resize a chip on
+    /// every status change.
+    private static let statusFields: Set<AgentRowToken> = [.status, .stateText, .stateIcon, .statusBadge]
+
     /// Maps a Console row through the same pin store the list uses, so a pin
     /// made on either surface shows up on the other.
     @MainActor
@@ -70,7 +74,7 @@ extension TerminalAgentSwitcherItem {
     ) {
         self.init(
             id: agent.id,
-            title: AgentCardPresentation(agent: agent, layout: layout).switcherTitle,
+            title: AgentCardPresentation(agent: agent, layout: layout, hiding: Self.statusFields).switcherTitle,
             status: agent.agent.status,
             isPinned: pins.isPinned(hostID: agent.hostID, paneID: agent.agent.paneID),
             qualifier: qualifier)
@@ -140,7 +144,7 @@ extension TerminalAgentSwitcherItem {
             {
                 shown = cached
             } else {
-                let card = AgentCardPresentation(agent: agent, layout: hostLayout)
+                let card = AgentCardPresentation(agent: agent, layout: hostLayout, hiding: Self.statusFields)
                 shown = .init(title: card.switcherTitle, namesAgent: card.namesAgent(inFirst: 1))
                 cachedTitleKeyByAgent[agent.id] = titleKey
                 cachedShownByAgent[agent.id] = shown
@@ -198,23 +202,6 @@ enum TerminalAgentSwitcherUpdateDiff {
         let updatesStatus: Bool
         let updatesAccessibilityLabel: Bool
         let updatesAccessibilityValue: Bool
-    }
-
-    /// The strip keeps the order it shows. An Agent that comes or goes takes
-    /// its place at the end or leaves a gap that closes; a status or title
-    /// change never moves a chip. Only a Pin or Unpin adopts the incoming
-    /// order, since the Console sorts pinned Agents first.
-    static func stableOrder(
-        previous: [TerminalAgentSwitcherItem], incoming: [TerminalAgentSwitcherItem]
-    ) -> [TerminalAgentSwitcherItem] {
-        guard !previous.isEmpty else { return incoming }
-        let wasPinned = Dictionary(previous.map { ($0.id, $0.isPinned) }, uniquingKeysWith: { first, _ in first })
-        let pinsChanged = incoming.contains { item in wasPinned[item.id].map { $0 != item.isPinned } ?? false }
-        guard !pinsChanged else { return incoming }
-        let incomingByID = Dictionary(incoming.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let kept = previous.compactMap { incomingByID[$0.id] }
-        let known = Set(previous.map(\.id))
-        return kept + incoming.filter { !known.contains($0.id) }
     }
 
     static func shouldSkipScheduledUpdate(
@@ -549,8 +536,7 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
         update(items: pending.items, selectedID: pending.selectedID)
     }
 
-    func update(items incoming: [TerminalAgentSwitcherItem], selectedID: ConsoleAgent.ID?) {
-        let items = TerminalAgentSwitcherUpdateDiff.stableOrder(previous: self.items, incoming: incoming)
+    func update(items: [TerminalAgentSwitcherItem], selectedID: ConsoleAgent.ID?) {
         guard items != self.items || selectedID != self.selectedID else { return }
         appliedUpdateCount += 1
         let span = PerfTrace.begin("switcher.update")

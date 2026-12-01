@@ -104,6 +104,23 @@ struct TerminalAgentSwitcherTests {
         #expect(custom.status == .blocked)
     }
 
+    @MainActor
+    @Test func aStatusFieldInRowOneNeverReachesAChipTitle() throws {
+        let suiteName = "hm-switcher-status-title-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let pins = PinnedAgentsStore(defaults: defaults)
+        let layout = AgentRowLayout(rows: [[.init(.stateText), .init(.workspace)]])
+        let host = UUID()
+        let idle = Self.makeAgent(pane: "p1", workspace: "alpha", status: .idle, host: host)
+        let working = Self.makeAgent(pane: "p1", workspace: "alpha", status: .working, host: host)
+        let before = TerminalAgentSwitcherItem(agent: idle, pins: pins, layout: layout)
+        let after = TerminalAgentSwitcherItem(agent: working, pins: pins, layout: layout)
+        #expect(before.title == after.title)
+        #expect(before.title == "alpha")
+        #expect(before.status == .idle && after.status == .working)
+    }
+
     /// The switcher only pays off if the keyboard survives the switch: it
     /// lives on the keyboard, so dropping it would take the switcher with it.
     @MainActor
@@ -255,38 +272,20 @@ struct TerminalAgentSwitcherChurnTests {
         }
     }
 
-    private static func pinned(_ items: [TerminalAgentSwitcherItem], _ pinnedIDs: Set<ConsoleAgent.ID>)
-        -> [TerminalAgentSwitcherItem]
-    {
-        items.map {
-            TerminalAgentSwitcherItem(
-                id: $0.id, title: $0.title, status: $0.status, isPinned: pinnedIDs.contains($0.id))
-        }
-    }
-
-    @Test func aStatusOrTitleChangeNeverMovesAChip() {
+    @Test func theStripShowsTheOrderItIsGivenAndANewPaneLandsInItsHostPosition() async throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let bar = TerminalAgentSwitcherBar(frame: CGRect(x: 0, y: 0, width: 402, height: 40))
+        window.addSubview(bar)
+        window.isHidden = false
         let ids = Self.ids()
-        let shown = Self.items(ids, tick: 0)
-        let reordered = Self.items(ids, tick: 5)
-        let result = TerminalAgentSwitcherUpdateDiff.stableOrder(previous: shown, incoming: reordered)
-        #expect(result.map(\.id) == ids)
-        #expect(result.map(\.title) == ids.indices.map { "agent \($0) step 5" })
-    }
-
-    @Test func anAgentThatComesJoinsTheEndAndOneThatGoesLeavesNoGap() {
-        let ids = Self.ids()
-        let shown = Array(Self.items(ids, tick: 0).prefix(5))
-        let incoming = Array(Self.items(ids, tick: 0).dropFirst(1).prefix(6).reversed())
-        let result = TerminalAgentSwitcherUpdateDiff.stableOrder(previous: shown, incoming: incoming)
-        #expect(result.map(\.id) == [ids[1], ids[2], ids[3], ids[4], ids[6], ids[5]])
-    }
-
-    @Test func aPinOrUnpinTakesTheIncomingOrder() {
-        let ids = Self.ids()
-        let shown = Self.items(ids, tick: 0)
-        let incoming = Self.pinned(Self.items(ids, tick: 3), [ids[3]])
-        let result = TerminalAgentSwitcherUpdateDiff.stableOrder(previous: shown, incoming: incoming)
-        #expect(result.map(\.id) == incoming.map(\.id))
+        let all = Self.items(ids, tick: 0)
+        let withoutSecond = [all[0], all[2]]
+        bar.scheduleUpdate(items: withoutSecond, selectedID: ids[0])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(bar.chips.map(\.id) == [ids[0], ids[2]])
+        bar.scheduleUpdate(items: Array(all.prefix(3)), selectedID: ids[0])
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(bar.chips.map(\.id) == [ids[0], ids[1], ids[2]])
     }
 
     @Test func theStripSettlesWhenTheFeedStops() async throws {
@@ -385,7 +384,7 @@ struct TerminalAgentSwitcherChurnTests {
         #expect(applied <= 14)
         #expect(applied >= 3)
         #expect(bar.layoutPassCount - layoutsBefore <= applied * 3 + 10)
-        #expect(bar.chips.map(\.id) == ids)
+        #expect(bar.chips.map(\.id) == items(tick - 1).map(\.id))
         let chip = try #require(bar.chips.first { $0.id == ids[3] })
         #expect(chip.accessibilityLabel?.contains("step \(tick - 1)") == true)
     }
