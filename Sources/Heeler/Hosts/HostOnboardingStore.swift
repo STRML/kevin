@@ -580,6 +580,9 @@ final class HostOnboardingStore {
                     }
                     return transport
                 }
+                if host.serverKind == .cmux {
+                    return try await connector.connectCmux(settings: settings, viewports: CmuxViewportLedger())
+                }
                 return try await connector.connectCore(settings: settings)
             },
             tmuxPaths: { [weak self] in self?.host.tmuxPaths ?? initialHost.tmuxPaths },

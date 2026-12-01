@@ -631,6 +631,10 @@ struct HostListView: View {
             manualReconnects: manualReconnectInFlightHostIDs,
             reconnect: reconnectHost,
             retry: retryConnection)
+        if let harnessEdits {
+            link.generations = harnessEdits.hostConnectionGenerations
+            link.roomsClient = { [weak harnessEdits] id in await harnessEdits?.swarmRoomsClient(on: id) }
+        }
         if let stopConnecting {
             link.stopConnecting = { (machine: HostMachine) async in
                 for server in machine.servers {
