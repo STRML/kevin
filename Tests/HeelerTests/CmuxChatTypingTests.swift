@@ -930,4 +930,22 @@ struct CmuxChatTypingTests {
         #expect(await submit(typing, verifying: proof) == .submitted)
         #expect(sawNewPid)
     }
+
+    @Test(arguments: ["before the read", "after the read", "at the write turn"])
+    func aStagedPathIsNotPastedOnceTheAgentItWasAddedToIsNotInThePane(when: String) async throws {
+        final class Occupant: @unchecked Sendable { var holds = true }
+        let occupant = Occupant()
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        switch when {
+        case "before the read": occupant.holds = false
+        case "after the read": pane.readDelay = { occupant.holds = false }
+        default: pane.beforeCheckedWrite = { occupant.holds = false }
+        }
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        await #expect(throws: (any Error).self) {
+            try await typing.pasteIntoInput(Self.imagePath, holds: { occupant.holds })
+        }
+        #expect(pane.writes.isEmpty, "\(when)")
+    }
 }

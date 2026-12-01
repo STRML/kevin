@@ -1286,17 +1286,23 @@ final class ConsoleStore {
         try await projection(for: hostID).pasteIntoAgent(text, paneID: paneID)
     }
 
-    /// An upload can finish after a reconnect, so `corePin` is the detail's:
-    /// the path goes only into the pane of the core it was added in.
+    /// An upload can finish after a reconnect or after another agent took the
+    /// pane, so `corePin` is the detail's: the path goes only into the agent it
+    /// was added to, asked again through the read and the write.
     func pasteImagePathIntoInput(
         _ path: String, paneID: String, on hostID: Host.ID, keepingTo corePin: TerminalCorePin
     ) async throws {
         try requireNoTitleRename(.init(hostID: hostID, paneID: paneID))
-        guard !hasLeftCore(corePin, on: hostID) else {
+        let id = ConsoleAgent.ID(hostID: hostID, paneID: paneID)
+        let holds: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !self.hasLeftCore(corePin, on: hostID) && !self.hasLeftAgent(corePin, of: id)
+        }
+        guard holds() else {
             throw HerdrCoreChatTyping.Refusal(message: leftCoreError(on: hostID).presentation.message)
         }
         try requireReadyForInput(hostID)
-        try await projection(for: hostID).pasteImagePathIntoInput(path, paneID: paneID)
+        try await projection(for: hostID).pasteImagePathIntoInput(path, paneID: paneID, holds: holds)
     }
 
     /// Recovery rejects new input rather than holding it for the replacement.

@@ -171,21 +171,27 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     /// presses nothing: only where the box is on the live screen, empty or
     /// holding a draft, and no dialog is open. Claude Code makes a chip of a
     /// path pasted alone.
-    func pasteIntoInput(_ text: String) async throws {
+    /// `holds` says whether the Agent the path was added to is still the one
+    /// in the pane, and is asked before the read, after it and in the write's
+    /// own turn.
+    func pasteIntoInput(_ text: String, holds: (@MainActor @Sendable () -> Bool)? = nil) async throws {
+        guard holds?() ?? true else { throw Refusal(message: Self.agentChanged) }
         _ = try await readScreen()
+        guard holds?() ?? true else { throw Refusal(message: Self.agentChanged) }
         guard let program = screenHolder?.program else { throw Refusal(message: Self.notLive) }
         try await type(.paste(text), whileShowing: { screen in
             switch InputBoxStateDetector.detect(screen, program: program) {
             case .empty, .text: true
             default: false
             }
-        })
+        }, holds: holds)
     }
     func press(_ keys: [String]) async throws { try await type(.keys(keys)) }
 
     private func type(
         _ input: BlockedScreenIO.Typing,
-        whileShowing check: (@Sendable (ANSIScreen) async -> Bool)? = nil
+        whileShowing check: (@Sendable (ANSIScreen) async -> Bool)? = nil,
+        holds: (@MainActor @Sendable () -> Bool)? = nil
     ) async throws {
         let expected = inputHolder
         try await withInput { attach in
@@ -199,13 +205,15 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
             if case .paste(let text) = input, text.contains(where: \.isNewline), !sample.bracketedPaste {
                 throw Refusal(message: ComposerRefusal.programNotAcceptingPaste.message)
             }
+            guard holds?() ?? true else { throw Refusal(message: Self.agentChanged) }
             try Task.checkCancellation()
             var basis: Basis?
             if check != nil {
                 var multiline = false
                 if case .paste(let text) = input { multiline = text.contains(where: \.isNewline) }
+                let question = Self.sameQuestion(as: sample)
                 basis = (sample.localWrites, Self.unmoved(
-                    since: sample, needsPasteMode: multiline, screen: Self.sameQuestion(as: sample)))
+                    since: sample, needsPasteMode: multiline, screen: { (holds?() ?? true) && question($0) }))
             }
             do {
                 try await write(input, on: attach, restingOn: basis)

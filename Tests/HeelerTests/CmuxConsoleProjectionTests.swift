@@ -1514,3 +1514,28 @@ extension CmuxConsoleProjectionTests {
         #expect(store.hasLeftAgent(session.corePin, of: claude.id))
     }
 }
+
+extension CmuxConsoleProjectionTests {
+    /// An upload that finishes once another agent took the pane pastes
+    /// nowhere: the path was meant for the agent it was added to.
+    @Test(.timeLimit(.minutes(1))) func anImageThatFinishesAfterAnotherAgentTookThePaneIsNotPasted() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let host = Host(address: "mac", username: "dev", serverKind: .cmux)
+        let project = CmuxConsoleProjection(host: host, connect: { link }, onChange: {})
+        let store = ConsoleStore(makeProjection: { _ in project })
+        store.setHosts([host])
+        defer {
+            store.setHosts([])
+            project.end()
+        }
+        project.start(isActive: true)
+        try await reconnect(link, project, generation: 1, inventory: try agentInventory(pane))
+        let claude = try #require(project.agentsByPane[pane])
+        let old = ConsoleDetailCores().session(for: claude, console: store)
+        try await reconnect(link, project, generation: 2, inventory: try agentInventory(pane, source: "codex"))
+        await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
+            try await store.pasteImagePathIntoInput("/tmp/a.png", paneID: pane, on: host.id, keepingTo: old.corePin)
+        }
+    }
+}
