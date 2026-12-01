@@ -585,7 +585,7 @@ struct VoiceInputSessionTests {
     @Test func savedKeywordsAndPromptGoWithTheRecording() async throws {
         let fixture = try makeFixture(results: [.success("done")])
         defer { fixture.tearDown() }
-        fixture.settings.setKeywords(from: "herdr, Kevin")
+        fixture.settings.setKeywords(from: "herdr, Heeler")
         fixture.settings.setPrompt("Instructions to a coding agent")
         let store = fixture.makeStore()
 

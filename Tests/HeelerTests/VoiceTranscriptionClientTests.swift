@@ -113,7 +113,7 @@ struct VoiceTranscriptionClientTests {
             try fieldNames(openAI, keywords: terms, prompt: about)
                 == [
                     "model=gpt-transcribe", "languages[]=zh", "languages[]=en",
-                    "keywords[]=herdr", "keywords[]=Kevin", "prompt=\(about)",
+                    "keywords[]=herdr", "keywords[]=Heeler", "prompt=\(about)",
                 ])
         #expect(
             try fieldNames(try #require(VoiceInputEndpoint.preset(.deepInfra)), keywords: terms, prompt: about)
@@ -180,7 +180,7 @@ struct VoiceTranscriptionClientTests {
         let endpoint = VoiceInputEndpoint.custom(baseURL: base, model: "asr")
         let options = VoiceInputRequestOptions(fields: [
             .init(name: "languages[]", values: ["zh", "en"]),
-            .init(name: "prompt", values: ["Vocabulary: Kevin"]),
+            .init(name: "prompt", values: ["Vocabulary: Heeler"]),
             .init(name: "response_format", values: ["text"]),
             .init(name: "temperature", values: ["0"]),
             .init(name: "context", values: ["one", "two"]),
