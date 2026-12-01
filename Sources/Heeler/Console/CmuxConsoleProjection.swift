@@ -50,14 +50,15 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         /// Nil until the loop's answer to `opening` is taken up. Screens and
         /// ends that arrive first wait under the attachment they name.
         var attachment: CmuxAttachment?
-        var earlyGrids: [CmuxAttachment: CmuxGrid] = [:]
+        var earlyGrids: [CmuxAttachment: (grid: CmuxGrid, sequence: Int)] = [:]
         var earlyEnds: [CmuxAttachment: CmuxDetachReason] = [:]
         var users: Set<UUID> = []
         var viewers: [UUID: CmuxPaneAttach] = [:]
         var sizeOwner: UUID?
         var sizeWasSet = false
         var grid: CmuxGrid?
-        var gridsReceived = 0
+        /// The loop's number for `grid`.
+        var gridSequence = 0
 
         init(id: String, generation: Int, connectionID: UUID, transport: any CmuxTransport,
              reopen: Bool, after prior: Task<Void, Never>?) {
@@ -188,10 +189,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             if grid.surfaceID.isEmpty { grid.surfaceID = frame.surfaceID }
             guard grid.isFull, grid.surfaceID.caseInsensitiveCompare(surface.id) == .orderedSame else { return }
             guard let held = surface.attachment else {
-                surface.earlyGrids[frame.attachment] = grid
+                surface.earlyGrids[frame.attachment] = (grid, frame.sequence)
                 return
             }
-            if held == frame.attachment { show(grid, on: surface) }
+            if held == frame.attachment { show(grid, frame.sequence, on: surface) }
             return
         case .detached(let gen, _, .disconnected) where gen == generation:
             invalidate(CmuxFailure.notConnected)
@@ -217,9 +218,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         onChange()
     }
 
-    private func show(_ grid: CmuxGrid, on surface: Surface) {
+    private func show(_ grid: CmuxGrid, _ sequence: Int, on surface: Surface) {
         surface.grid = grid
-        surface.gridsReceived += 1
+        surface.gridSequence = sequence
         for viewer in surface.viewers.values { viewer.receive(grid) }
     }
 
@@ -239,7 +240,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             throw TerminalProgramEnd.finished
         }
         revoked.remove(surface.id)
-        if let grid = surface.earlyGrids[attachment] { show(grid, on: surface) }
+        if let early = surface.earlyGrids[attachment] { show(early.grid, early.sequence, on: surface) }
         surface.earlyGrids = [:]
         surface.earlyEnds = [:]
     }
