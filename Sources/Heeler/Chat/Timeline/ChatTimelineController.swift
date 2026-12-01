@@ -344,7 +344,10 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
     /// a change re-measures the rows like a system text size change.
     /// A nil size leaves the system's in place. Overrides are read only
     /// once set: reading an unset one throws.
-    func setTypography(size: DynamicTypeSize?, font: ChatFontOption) {
+    func setTypography(size: DynamicTypeSize?, font: ChatFontOption, percent: Int = 100) {
+        if !traitOverrides.contains(ChatPercentTrait.self) || traitOverrides[ChatPercentTrait.self] != percent {
+            traitOverrides[ChatPercentTrait.self] = percent
+        }
         let sizeTrait = UITraitPreferredContentSizeCategory.self
         if let size {
             let category = UIContentSizeCategory(size)
@@ -426,7 +429,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
             collectionView.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: id)
         }
         view = collectionView
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, ChatFontTrait.self]) {
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, ChatFontTrait.self, ChatPercentTrait.self]) {
             (self: Self, _: UITraitCollection) in
             self.layout.invalidateLayout()
         }

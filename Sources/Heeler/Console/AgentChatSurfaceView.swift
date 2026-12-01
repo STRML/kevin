@@ -105,7 +105,7 @@ struct AgentChatSurfaceView: View {
     @AppStorage("agent.back-header-expanded") private var isBackHeaderExpanded = false
     @AppStorage(ChatFoldSettings.defaultsKey) private var foldsFinishedTurns = true
     @AppStorage(ChatBackgroundWorkStyle.foldedDefaultsKey) private var foldsBackgroundWork = false
-    @AppStorage(ChatTextSettings.sizeOffsetKey) private var textSizeOffset = ChatTextSettings.defaultSizeOffset
+    @AppStorage(ChatTextSettings.sizeOffsetKey) private var storedChatSize = ChatTextSettings.defaultPercent
     @AppStorage(ChatTextSettings.fontKey) private var chatFont = ChatFontOption.system
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.themeAppearance) private var themeAppearance
@@ -189,6 +189,7 @@ struct AgentChatSurfaceView: View {
         let _ = PerfTrace.count("AgentChatSurfaceView.body")
         GeometryReader { proxy in
             presentedSurface
+                .environment(\.chatTextPercent, ChatTextSettings.percent(stored: storedChatSize))
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
         .confirmationDialog(
@@ -638,7 +639,8 @@ struct AgentChatSurfaceView: View {
                 collapseControlClearance: collapseControlHeight,
                 jumpControlClearance: AgentDetailHeader.controlSize,
                 trailingReserve: edgeHandleReserve,
-                textSize: ChatTextSettings.size(system: dynamicTypeSize, offset: textSizeOffset),
+                textSize: dynamicTypeSize,
+                textPercent: ChatTextSettings.percent(stored: storedChatSize),
                 font: chatFont,
                 hidesFromAccessibility: presentation != .timeline,
                 actions: timelineActions)
@@ -1337,6 +1339,7 @@ struct AgentChatSurfaceView: View {
             switcherProvider: { agentSwitcher },
             keyboardHandoff: keyboardHandoff,
             keyboardHeight: composerKeyboardLayout.availableToolsHeight,
+            hasSoftwareKeyboard: keyboardInset.height > 0,
             actions: composerActions,
             attachLinksPopover: AttachLinksPopover(
                 origin: .composerChip, presentedOrigin: .constant(nil), links: [],
@@ -2264,8 +2267,14 @@ struct AgentChatSurfaceView: View {
         AgentDetailSurfaceSwitch(current: .chat) { _ in showAgentTerminal() }
     }
 
+    @Environment(\.openAgentDisplay) private var openAgentDisplay
+
     private var backHeaderActions: [AgentDetailHeaderAction] {
         var actions: [AgentDetailHeaderAction] = []
+        if let openAgentDisplay {
+            actions.append(AgentDetailHeaderAction(id: "display", title: "Display", systemImage: "textformat.size",
+                                                   perform: { openAgentDisplay() }))
+        }
         if workspaceDrawer != nil {
             actions.append(AgentDetailHeaderAction(
                 id: "terminals", title: "Terminals", systemImage: "apple.terminal.on.rectangle"

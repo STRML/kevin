@@ -30,12 +30,26 @@ enum ChatFontOption: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Chat's text size and font, kept apart from the terminal's. The size is
-/// a number of Dynamic Type steps from the system's own, so Chat keeps
-/// following Larger Text and each text style keeps Apple's proportions.
+/// The same defaults entry holds the app's Chat percentage and older Dynamic Type offsets.
 enum ChatTextSettings {
     static let sizeOffsetKey = "chat.text-size-offset"
     static let fontKey = "chat.font"
+
+    static let percentRange = 70...160
+    static let defaultPercent = 100
+
+    static func percent(stored: Int) -> Int {
+        if sizeOffsetRange.contains(stored) {
+            let previous = size(system: .large, offset: stored)
+            return Int((100 * bodyPointSize(at: previous) / bodyPointSize(at: .large)).rounded())
+        }
+        return min(max(stored, percentRange.lowerBound), percentRange.upperBound)
+    }
+
+    static func points(for style: UIFont.TextStyle, size: DynamicTypeSize, percent: Int) -> CGFloat {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
+        return UIFont.preferredFont(forTextStyle: style, compatibleWith: traits).pointSize * (CGFloat(percent) / 100)
+    }
 
     /// Two steps below the system, body 15 pt at the default Large: the
     /// conversation is dense reading, and one step barely shows.
@@ -56,6 +70,71 @@ enum ChatTextSettings {
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
         return UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize
     }
+}
+
+enum AgentDisplayDensity: String, CaseIterable {
+    case comfortable, compact
+    static let key = "agent.display-density"
+    var title: String { self == .compact ? String(localized: "Compact") : String(localized: "Comfortable") }
+    var outerInset: CGFloat { self == .compact ? 1 : 3 }
+    var rowInset: CGFloat { self == .compact ? 1 : 2 }
+    var horizontalInset: CGFloat { self == .compact ? 4 : 6 }
+    var spacing: CGFloat { self == .compact ? 2 : 4 }
+
+    static let controlHeight: CGFloat = 44
+
+    func composerHeight(editor: CGFloat, switcher: CGFloat) -> CGFloat {
+        max(Self.controlHeight, editor) + max(Self.controlHeight, switcher) + 2 * (outerInset + rowInset)
+    }
+}
+
+struct ChatPercentTrait: UITraitDefinition {
+    static let defaultValue = 100
+    static let identifier = AppIdentity.qualified("chat-text-percent")
+}
+
+private struct ChatPercentKey: EnvironmentKey, UITraitBridgedEnvironmentKey {
+    static let defaultValue = 100
+    static func read(from traitCollection: UITraitCollection) -> Int { traitCollection[ChatPercentTrait.self] }
+    static func write(to mutableTraits: inout UIMutableTraits, value: Int) { mutableTraits[ChatPercentTrait.self] = value }
+}
+
+extension EnvironmentValues {
+    var chatTextPercent: Int {
+        get { self[ChatPercentKey.self] }
+        set { self[ChatPercentKey.self] = newValue }
+    }
+    @Entry var openAgentDisplay: (@MainActor () -> Void)? = nil
+    @Entry var openFullAgentSettings: (@MainActor () -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var chatFonts: ChatSemanticFonts {
+        ChatSemanticFonts(size: dynamicTypeSize, percent: chatTextPercent)
+    }
+}
+
+struct ChatSemanticFonts {
+    let size: DynamicTypeSize
+    let percent: Int
+
+    func font(_ style: Font.TextStyle, _ uiStyle: UIFont.TextStyle) -> Font {
+        let base = Font.system(style)
+        if percent == 100 { return base }
+        if #available(iOS 26.0, *) { return base.scaled(by: CGFloat(percent) / 100) }
+        let points = ChatTextSettings.points(for: uiStyle, size: size, percent: percent)
+        return .system(size: points, weight: style == .headline ? .semibold : .regular)
+    }
+
+    var body: Font { font(.body, .body) }
+    var callout: Font { font(.callout, .callout) }
+    var headline: Font { font(.headline, .headline) }
+    var subheadline: Font { font(.subheadline, .subheadline) }
+    var footnote: Font { font(.footnote, .footnote) }
+    var caption: Font { font(.caption, .caption1) }
+    var caption2: Font { font(.caption2, .caption2) }
+    var title2: Font { font(.title2, .title2) }
+    var title3: Font { font(.title3, .title3) }
 }
 
 /// Chat's font as a UIKit trait, so the timeline's hosted cells read it

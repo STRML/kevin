@@ -262,6 +262,7 @@ struct AgentComposerView: View {
     /// without it. See `AgentDetailView.prepareRetainedAgent`.
     var inheritsKeyboardHandoff = true
     let keyboardHeight: CGFloat
+    var hasSoftwareKeyboard = false
     let actions: AgentComposerActions
     /// Anchors the Attach Links list to the link chip that opens it.
     let attachLinksPopover: AttachLinksPopover
@@ -327,6 +328,13 @@ struct AgentComposerView: View {
     @State private var isDropTargeted = false
     @Environment(\.themeColors) private var themeColors
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.comfortable
+    @Environment(\.chatFonts) private var chatFonts
+    private var packsControls: Bool { UIDevice.current.userInterfaceIdiom == .phone || density == .compact }
+    private var inlineActions: Bool { packsControls || isCollapsed }
+    private var editorInset: CGFloat { packsControls ? density.spacing : 8 }
+    private var showsStatus: Bool { !packsControls || !isKeyboardPresented }
+
     @State private var keyboardPull: CGFloat = 0
 
     private var isToolsKeyboardPresented: Bool {
@@ -340,14 +348,13 @@ struct AgentComposerView: View {
     var body: some View {
         let _ = PerfTrace.count("AgentComposerView.body")
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                if !floatsOverConversation { statusChrome }
+            VStack(alignment: .leading, spacing: packsControls ? density.spacing : 6) {
+                if !floatsOverConversation && showsStatus { statusChrome }
 
                 VStack(spacing: 0) {
-                    if floatsOverConversation {
-                        // Clear of the keyboard grabber while it shows.
+                    if floatsOverConversation && showsStatus {
                         statusChrome
-                            .padding(.top, isKeyboardPresented ? 16 : 10)
+                            .padding(.top, packsControls ? density.spacing : (isKeyboardPresented ? 16 : 10))
                     }
                     inputArea
                         .modifier(ComposerInputReplacement(replacement: inputReplacement ?? liveVoiceRecorder))
@@ -362,7 +369,8 @@ struct AgentComposerView: View {
                         toggleKeyboard: dismissOrPresentKeyboard,
                         isToolsKeyboardPresented: isToolsKeyboardPresented,
                         switchKeyboard: keyboardSwitchAction,
-                        modeControl: modeControl)
+                        modeControl: modeControl,
+                        minimumHeight: packsControls ? AgentDisplayDensity.controlHeight : 0)
                 }
                 // What the card holds keeps to its corners; the glass behind
                 // it draws its own edge.
@@ -376,15 +384,19 @@ struct AgentComposerView: View {
                     RoundedRectangle(cornerRadius: 24, style: .continuous)
                         .stroke(composerCardStroke, lineWidth: composerCardStrokeWidth)
                 }
-                .overlay(alignment: .top) { keyboardGrabber }
+                .overlay(alignment: .top) {
+                    if (hasSoftwareKeyboard || isToolsKeyboardPresented) && isKeyboardPresented {
+                        keyboardGrabber
+                    }
+                }
                 .composerDropDestination(
                     isEnabled: ComposerDropPolicy.acceptsDrops(in: inputMode) && offersAdd,
                     isTargeted: $isDropTargeted,
                     accept: { store.acceptDrop($0) }
                 )
-                .padding(.horizontal, 12)
+                .padding(.horizontal, packsControls ? density.horizontalInset : 12)
             }
-            .padding(.vertical, 8)
+            .padding(.vertical, packsControls ? density.outerInset : 8)
 
         }
         .modifier(ConsoleComposerCommandRegistration(
@@ -502,7 +514,7 @@ struct AgentComposerView: View {
                 alignment: .top
             )
             .contentShape(Rectangle())
-            .offset(y: -AgentComposerKeyboardPull.touchOverhang)
+            .offset(y: packsControls ? -AgentComposerKeyboardPull.touchHeight : -AgentComposerKeyboardPull.touchOverhang)
             .opacity(isKeyboardPresented ? 1 : 0)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isKeyboardPresented)
             .allowsHitTesting(isKeyboardPresented)
@@ -535,7 +547,7 @@ struct AgentComposerView: View {
     /// The input with its suggestions, notices and actions; a card in its
     /// place replaces all of it.
     private var inputArea: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: packsControls ? density.spacing : 8) {
             suggestions
             if !store.imageAttachments.isEmpty {
                 ComposerImageStrip(
@@ -569,7 +581,7 @@ struct AgentComposerView: View {
             if let leftRunning = store.stop.leftRunning {
                 leftRunningRow(leftRunning)
             }
-            if !isCollapsed {
+            if !inlineActions {
                 actionRow
             }
         }
@@ -602,9 +614,14 @@ struct AgentComposerView: View {
     /// editor keeps its place in this row in both layouts: a new text view
     /// would drop the focus and any keyboard handoff in flight.
     private var editorRow: some View {
-        HStack(spacing: 8) {
-            if isCollapsed, offersAdd {
+        HStack(alignment: packsControls ? .bottom : .center, spacing: packsControls ? density.spacing : 8) {
+            if inlineActions, offersAdd {
                 addMenu
+                    .modifier(ComposerVoiceCover(isCovered: coversEditorRow))
+            }
+            if packsControls {
+                moreMenu
+                    .modifier(attachLinksPopover)
                     .modifier(ComposerVoiceCover(isCovered: coversEditorRow))
             }
             ZStack(alignment: .topLeading) {
@@ -615,6 +632,7 @@ struct AgentComposerView: View {
                     isFocused: inputFocus,
                     keyboardPresentation: keyboardPresentation,
                     lineLimit: isCollapsed ? 1 : 5,
+                    verticalInset: editorInset,
                     keyboardHandoffID: keyboardHandoffID,
                     isKeyboardHandoffCurrent: isKeyboardHandoffCurrent,
                     onFirstResponderRequest: onFirstResponderRequest,
@@ -624,21 +642,23 @@ struct AgentComposerView: View {
                     onPasteImage: actions.canBegin ? actions.pasteImage : nil)
                 if store.draft.isEmpty {
                     Text("Message Agent")
+                        .font(chatFonts.body)
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
-                        .padding(.top, 8)
+                        .padding(.top, editorInset)
                         .allowsHitTesting(false)
                 }
             }
             .frame(minHeight: 36, alignment: .topLeading)
             .accessibilityElement(children: .contain)
             .modifier(ComposerVoiceCover(isCovered: coversEditorRow))
-            if isCollapsed {
+            if inlineActions {
                 voiceButton
                 primaryButton
                     .modifier(ComposerVoiceCover(isCovered: isVoiceBarShown))
             }
         }
+        .frame(minHeight: packsControls ? AgentDisplayDensity.controlHeight : nil)
         .overlay(alignment: .leading) {
             if coversEditorRow {
                 HStack(spacing: 8) {
@@ -651,7 +671,7 @@ struct AgentComposerView: View {
 
     /// While folded, the recording bar takes Add's and the draft's place.
     private var coversEditorRow: Bool {
-        isCollapsed && isVoiceBarShown
+        inlineActions && isVoiceBarShown
     }
 
     private func failureRow(
@@ -659,7 +679,7 @@ struct AgentComposerView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(failure.detail, systemImage: "exclamationmark.triangle")
-                .font(.footnote)
+                .font(chatFonts.footnote)
                 .foregroundStyle(.errorInk)
                 .lineLimit(2)
             HStack(spacing: 8) {
@@ -770,7 +790,7 @@ struct AgentComposerView: View {
     /// notices whole on a phone at the default text size.
     private func noticeLabel(_ text: String) -> some View {
         Label(text, systemImage: "exclamationmark.bubble")
-            .font(.footnote)
+            .font(chatFonts.footnote)
             .foregroundStyle(.secondary)
             .lineLimit(6)
     }
@@ -794,23 +814,7 @@ struct AgentComposerView: View {
         HStack(spacing: 8) {
             if offersAdd { addMenu }
 
-            Menu {
-                AgentActionMenuContent(
-                    actions: actions,
-                    sections: AgentActionMenuPolicy.composerMoreSections)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(secondaryActionTint)
-                    .frame(width: 32, height: 32)
-                    .background(secondaryActionTint.opacity(0.14), in: Circle())
-                    .frame(width: 44, height: 44)
-                    .contentShape(.circle)
-                    .accessibilityLabel("More")
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint("Opens Agent actions")
-            .agentCloseConfirmation(actions.closeConfirmation)
+            moreMenu
 
             if let links = linkPresentation {
                 Button {
@@ -825,7 +829,7 @@ struct AgentComposerView: View {
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
                 .tint(secondaryActionTint)
-                .font(.footnote.weight(.semibold))
+                .font(chatFonts.footnote.weight(.semibold))
                 .frame(minHeight: 44)
                 .accessibilityLabel("Attach Links")
                 .accessibilityValue(links.accessibilityValue)
@@ -834,6 +838,30 @@ struct AgentComposerView: View {
 
             Spacer(minLength: 0)
         }
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            if packsControls, let links = linkPresentation {
+                Button("Attach Links", systemImage: "link", action: actions.showAttachLinks)
+                    .accessibilityValue(links.accessibilityValue)
+            }
+            AgentActionMenuContent(
+                actions: actions,
+                sections: AgentActionMenuPolicy.composerMoreSections)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(secondaryActionTint)
+                .frame(width: 32, height: 32)
+                .background(secondaryActionTint.opacity(0.14), in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(.circle)
+                .accessibilityLabel("More")
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens Agent actions")
+        .agentCloseConfirmation(actions.closeConfirmation)
     }
 
     @ViewBuilder
@@ -931,6 +959,10 @@ struct AgentComposerView: View {
     }
 
     private var inputAreaInsets: EdgeInsets {
+        if packsControls {
+            return EdgeInsets(top: density.rowInset, leading: density.horizontalInset,
+                              bottom: density.rowInset, trailing: density.horizontalInset)
+        }
         // Under the status row on a floating card, which already keeps the
         // input off the card's top edge.
         let top: CGFloat =
@@ -1189,6 +1221,7 @@ private struct ComposerSwitcherSlot: View {
     let isToolsKeyboardPresented: Bool
     let switchKeyboard: (() -> Void)?
     let modeControl: TerminalAgentSwitcherModeControl?
+    let minimumHeight: CGFloat
 
     var body: some View {
         let base = provider?() ?? fallback
@@ -1208,7 +1241,8 @@ private struct ComposerSwitcherSlot: View {
             toggleKeyboard: toggleKeyboard,
             isToolsKeyboardPresented: isToolsKeyboardPresented,
             switchKeyboard: switchKeyboard,
-            modeControl: modeControl)
+            modeControl: modeControl,
+            minimumHeight: minimumHeight)
     }
 }
 
@@ -1517,6 +1551,7 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
     /// How many lines show before the draft scrolls; one folds it to its
     /// first line.
     let lineLimit: Int
+    let verticalInset: CGFloat
     let keyboardHandoffID: UUID?
     let isKeyboardHandoffCurrent: (UUID) -> Bool
     let onFirstResponderRequest: (UUID, Bool) -> Void
@@ -1540,9 +1575,7 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
         let textView = AgentComposerUITextView()
         textView.delegate = context.coordinator
         textView.backgroundColor = .clear
-        textView.font = .preferredFont(forTextStyle: .body)
-        textView.adjustsFontForContentSizeCategory = true
-        textView.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
+        textView.adjustsFontForContentSizeCategory = false
         textView.textContainer.lineFragmentPadding = 0
         textView.accessibilityLabel = String(localized: "Message the Agent")
         textView.onKeyboardHandoffSettled = onKeyboardHandoffSettled
@@ -1552,6 +1585,15 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
     }
 
     func updateUIView(_ textView: AgentComposerUITextView, context: Context) {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(context.environment.dynamicTypeSize))
+        let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+        let font = body.withSize(body.pointSize * CGFloat(context.environment.chatTextPercent) / 100)
+        let inset = UIEdgeInsets(top: verticalInset, left: 0, bottom: verticalInset, right: 0)
+        if textView.font != font || textView.textContainerInset != inset {
+            textView.font = font
+            textView.textContainerInset = inset
+            textView.invalidateIntrinsicContentSize()
+        }
         context.coordinator.onEdit = onEdit
         context.coordinator.onComposingChange = onComposingChange
         if textView.text != text {

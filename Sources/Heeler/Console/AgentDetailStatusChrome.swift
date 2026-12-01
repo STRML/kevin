@@ -4,6 +4,7 @@ import SwiftUI
 /// caption used by Composer and Direct Input. One presentation keeps
 /// accessibility and visual treatment aligned.
 struct AgentDetailStatusChrome: View {
+    @Environment(\.chatFonts) private var chatFonts
     let status: AgentStatus
     let hostTelemetry: HostTelemetryPresentation?
     /// The Agent's Checkout, as a Tide git item and the totals its Agents
@@ -62,7 +63,7 @@ struct AgentDetailStatusChrome: View {
                 if showsGit || showsSession { StatusLineDivider() }
             } else {
                 Text(verbatim: "\u{200B}")
-                    .font(.caption2.weight(.medium))
+                    .font(chatFonts.caption2.weight(.medium))
                     .accessibilityHidden(true)
             }
             if let session, showsSession {
@@ -79,7 +80,7 @@ struct AgentDetailStatusChrome: View {
                 Spacer(minLength: 8)
                 if let store {
                     ChangesRowTotals(
-                        store: store, font: .caption2,
+                        store: store, font: chatFonts.caption2,
                         identifier: "agent-status-changes")
                     .modifier(OpensChanges(open: open))
                 }
@@ -116,7 +117,7 @@ struct AgentDetailStatusChrome: View {
             }
             Text(title)
         }
-        .font(.caption2.weight(.medium))
+        .font(chatFonts.caption2.weight(.medium))
         .foregroundStyle(Color(status.inkUIColor))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Agent status")
@@ -130,7 +131,7 @@ struct AgentDetailStatusChrome: View {
                 Text("Unknown")
                 Image(systemName: "info.circle")
             }
-            .font(.caption2.weight(.medium))
+            .font(chatFonts.caption2.weight(.medium))
             .foregroundStyle(.secondary)
             .padding(.vertical, 10)
             .contentShape(Rectangle())
@@ -150,7 +151,7 @@ struct AgentDetailStatusChrome: View {
         _ telemetry: HostTelemetryPresentation
     ) -> some View {
         Text(telemetry.title)
-            .font(.caption2)
+            .font(chatFonts.caption2)
             .monospacedDigit()
             // One step brighter on dark themes: tertiary gray recedes into a
             // near-black surface faster than it does into a light one.
@@ -350,6 +351,7 @@ extension AgentSessionSettings {
 }
 
 struct AgentPermissionModeLabel: View {
+    @Environment(\.chatFonts) private var chatFonts
     let settings: AgentSessionSettings
     var controls: AgentSessionControls? = nil
     @State private var confirmsBypass = false
@@ -391,7 +393,7 @@ struct AgentPermissionModeLabel: View {
             }
             Text(verbatim: AgentSessionSettings.permissionTitle(mode))
         }
-            .font(.caption2.weight(.medium))
+            .font(chatFonts.caption2.weight(.medium))
             .foregroundStyle(permissionInk(mode))
             .lineLimit(1)
             .fixedSize()

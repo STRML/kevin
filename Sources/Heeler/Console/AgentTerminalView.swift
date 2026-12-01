@@ -1259,8 +1259,14 @@ struct AgentTerminalView: View {
         AgentDetailHeader.top(outputTop: terminalTopInset, barRow: barRow)
     }
 
+    @Environment(\.openAgentDisplay) private var openAgentDisplay
+
     private var backHeaderActions: [AgentDetailHeaderAction] {
         var actions: [AgentDetailHeaderAction] = []
+        if let openAgentDisplay {
+            actions.append(AgentDetailHeaderAction(id: "display", title: "Display", systemImage: "textformat.size",
+                                                   perform: { openAgentDisplay() }))
+        }
         if workspaceDrawer != nil {
             actions.append(AgentDetailHeaderAction(
                 id: "terminals", title: "Terminals", systemImage: "apple.terminal.on.rectangle"
@@ -1426,6 +1432,7 @@ struct AgentTerminalView: View {
             keyboardHandoff: keyboardHandoff,
             inheritsKeyboardHandoff: inheritsKeyboardHandoff,
             keyboardHeight: composerKeyboardLayout.availableToolsHeight,
+            hasSoftwareKeyboard: keyboardInset.height > 0,
             actions: composerActions(anchorsClose: directToComposerHandoffID == nil),
             attachLinksPopover: attachLinksPopover(from: .composerChip),
             skills: skills,

@@ -240,6 +240,7 @@ private struct ChatMessageLinks: ViewModifier {
 }
 
 private struct ChatMarkdownBlockView: View {
+    @Environment(\.chatFonts) private var chatFonts
     @Environment(\.chatFileOpener) private var fileOpener
     @Environment(\.themeColors) private var themeColors
     @Environment(\.displayScale) private var displayScale
@@ -278,26 +279,26 @@ private struct ChatMarkdownBlockView: View {
     private var content: some View {
         switch block.kind {
         case .paragraph:
-            styledText(in: .body)
+            styledText(in: chatFonts.body)
         case .heading(let level):
-            styledText(in: ChatMarkdownView.headingFont(level))
+            styledText(in: (level == 1 ? chatFonts.title2 : level == 2 ? chatFonts.title3 : chatFonts.body).bold())
                 .accessibilityAddTraits(.isHeader)
         case .listItem(let marker):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 markerView(marker)
-                styledText(in: .body)
+                styledText(in: chatFonts.body)
             }
         case .code(let language):
             VStack(alignment: .leading, spacing: 4) {
                 if let language, !language.isEmpty {
                     Text(language)
-                        .font(.caption2.weight(.medium))
+                        .font(chatFonts.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
                 let baseContent = fileOpener != nil && block.hasFileLinks
                     ? block.styledContentWithFileLinks : block.content
                 Text(ChatMarkdownView.codeText(baseContent, opensImages: imageOpener != nil && block.hasImageLinks))
-                    .font(.footnote.monospaced())
+                    .font(chatFonts.footnote.monospaced())
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -306,7 +307,7 @@ private struct ChatMarkdownBlockView: View {
             if let table = block.table {
                 ChatMarkdownTableView(table: table)
             } else {
-                Text(verbatim: block.text).font(.body)
+                Text(verbatim: block.text).font(chatFonts.body)
             }
         case .thematicBreak:
             Rectangle()
@@ -316,7 +317,7 @@ private struct ChatMarkdownBlockView: View {
                 .padding(.vertical, 4)
         case .html:
             Text(verbatim: block.text)
-                .font(.body)
+                .font(chatFonts.body)
         }
     }
 
@@ -334,8 +335,8 @@ private struct ChatMarkdownBlockView: View {
         default:
             nil
         }
-        let view = (box.map { Text(Image(systemName: $0.symbol)).font(.subheadline) } ?? Text(marker))
-            .font(.body.monospacedDigit())
+        let view = (box.map { Text(Image(systemName: $0.symbol)).font(chatFonts.subheadline) } ?? Text(marker))
+            .font(chatFonts.body.monospacedDigit())
             .foregroundStyle(.secondary)
             .frame(minWidth: indent - 6, alignment: .trailing)
         if let box {
@@ -347,10 +348,10 @@ private struct ChatMarkdownBlockView: View {
 
     @ViewBuilder
     private func styledText(in font: Font) -> some View {
-        if imageOpener != nil, block.hasImageLinks {
+        if chatFonts.percent != 100 || (imageOpener != nil && block.hasImageLinks) {
             let baseContent = fileOpener != nil && block.hasFileLinks
                 ? ChatFileLink.enabling(in: block.content, enabled: true) : block.content
-            ChatMarkdownView.text(baseContent, in: font, opensImages: true)
+            ChatMarkdownView.text(baseContent, in: font, opensImages: imageOpener != nil)
                 .font(font)
         } else {
             Text(fileOpener != nil && block.hasFileLinks ? block.styledContentWithFileLinks : block.styledContent)
@@ -360,6 +361,7 @@ private struct ChatMarkdownBlockView: View {
 }
 
 struct ChatMarkdownTableView: View {
+    @Environment(\.chatFonts) private var chatFonts
     @Environment(\.chatFileOpener) private var fileOpener
     @Environment(\.themeColors) private var themeColors
     let table: ChatMarkdownBlock.Table
@@ -398,7 +400,7 @@ struct ChatMarkdownTableView: View {
                         MainActorContent {
                             let alignment = alignment(for: table.columns[column])
                             cellText(row: row, column: column)
-                                .font(row == 0 ? .subheadline.weight(.semibold) : .subheadline)
+                                .font(row == 0 ? chatFonts.subheadline.weight(.semibold) : chatFonts.subheadline)
                                 .multilineTextAlignment(textAlignment(for: table.columns[column]))
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
                                 .padding(8)
@@ -418,11 +420,11 @@ struct ChatMarkdownTableView: View {
     }
 
     private func cellText(row: Int, column: Int) -> Text {
-        if imageOpener != nil, table.hasImageLinks {
+        if chatFonts.percent != 100 || (imageOpener != nil && table.hasImageLinks) {
             let cell = fileOpener != nil && table.hasFileLinks
                 ? ChatFileLink.enabling(in: table.rows[row][column], enabled: true)
                 : table.rows[row][column]
-            return ChatMarkdownView.text(cell, in: .subheadline, opensImages: true)
+            return ChatMarkdownView.text(cell, in: chatFonts.subheadline, opensImages: imageOpener != nil)
         }
         let rows = fileOpener != nil && table.hasFileLinks ? table.styledRowsWithFileLinks : table.styledRows
         return Text(rows[row][column])

@@ -34,6 +34,7 @@ struct ChatTimelineView: UIViewControllerRepresentable {
     var trailingReserve: CGFloat = 0
     /// Chat's own text size; nil follows the system's.
     var textSize: DynamicTypeSize?
+    var textPercent = ChatTextSettings.defaultPercent
     var font: ChatFontOption = .system
     /// A placeholder covers the list. SwiftUI's `accessibilityHidden` on
     /// this view leaves the collection view's rows in the accessibility
@@ -53,7 +54,7 @@ struct ChatTimelineView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> ChatTimelineController {
         let controller = ChatTimelineController(actions: actions)
         controller.timelineModel = timelineModel
-        controller.setTypography(size: textSize, font: font)
+        controller.setTypography(size: textSize, font: font, percent: textPercent)
         controller.setTopObstruction(topObstruction)
         bottomEdge.controller = controller
         controller.setCollapseControlClearance(collapseControlClearance)
@@ -68,7 +69,7 @@ struct ChatTimelineView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: ChatTimelineController, context: Context) {
         controller.actions = actions
         controller.timelineModel = timelineModel
-        controller.setTypography(size: textSize, font: font)
+        controller.setTypography(size: textSize, font: font, percent: textPercent)
         controller.setTopObstruction(topObstruction)
         bottomEdge.controller = controller
         controller.setCollapseControlClearance(collapseControlClearance)

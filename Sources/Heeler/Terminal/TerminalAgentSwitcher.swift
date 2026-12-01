@@ -1105,6 +1105,7 @@ struct TerminalAgentSwitcherRow: View {
     var switchKeyboard: (() -> Void)?
     /// Optional Hide Composer / Show Composer.
     var modeControl: TerminalAgentSwitcherModeControl?
+    var minimumHeight: CGFloat = 0
     /// Matches `UIPasteControl`'s fixed glyph size in the row below. The
     /// optically smaller Composer symbol is corrected at its call site.
     private static let glyphPointSize: CGFloat = 12
@@ -1119,12 +1120,12 @@ struct TerminalAgentSwitcherRow: View {
 
     private var rowHeight: CGFloat {
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
-        return TerminalAgentSwitcherBar.preferredHeight(for: traits)
+        return max(minimumHeight, TerminalAgentSwitcherBar.preferredHeight(for: traits))
     }
 
     var body: some View {
         HStack(spacing: 0) {
-            StripRepresentable(switcher: switcher, scroll: scroll)
+            StripRepresentable(switcher: switcher, scroll: scroll, minimumHeight: minimumHeight)
             Rectangle()
                 .fill(Color(uiColor: .separator))
                 .frame(width: hairline, height: min(rowHeight - 16, max(20, rowHeight * 0.5)))
@@ -1208,6 +1209,7 @@ struct TerminalAgentSwitcherRow: View {
     private struct StripRepresentable: UIViewRepresentable {
         let switcher: TerminalAgentSwitcher
         let scroll: TerminalAgentSwitcherScroll?
+        let minimumHeight: CGFloat
 
         func makeUIView(context: Context) -> TerminalAgentSwitcherBar {
             let bar = TerminalAgentSwitcherBar()
@@ -1225,7 +1227,7 @@ struct TerminalAgentSwitcherRow: View {
                 preferredContentSizeCategory: UIContentSizeCategory(context.environment.dynamicTypeSize))
             return CGSize(
                 width: proposal.width ?? 0,
-                height: TerminalAgentSwitcherBar.preferredHeight(for: traits))
+                height: max(minimumHeight, TerminalAgentSwitcherBar.preferredHeight(for: traits)))
         }
 
         func updateUIView(_ bar: TerminalAgentSwitcherBar, context: Context) {

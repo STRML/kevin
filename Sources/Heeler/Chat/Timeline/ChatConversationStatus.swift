@@ -719,6 +719,7 @@ enum ChatTroubleshootingGuide {
 
 /// In the conversation's place while there is nothing to show.
 struct ChatUnavailableView: View {
+    @Environment(\.chatFonts) private var chatFonts
     let reason: ChatUnavailableReason
     var launchNotice: ChatLaunchNotice?
     /// Check Again is looking, so its capsule spins instead.
@@ -753,9 +754,9 @@ struct ChatUnavailableView: View {
                     Link(destination: guide) {
                         HStack(spacing: 4) {
                             Text("Learn More")
-                                .font(.footnote.weight(.medium))
+                                .font(chatFonts.footnote.weight(.medium))
                             Image(systemName: "arrow.up.right")
-                                .font(.caption2.weight(.semibold))
+                                .font(chatFonts.caption2.weight(.semibold))
                                 .accessibilityHidden(true)
                         }
                         .foregroundStyle(.secondary)
@@ -837,6 +838,7 @@ struct ChatUnavailableView: View {
 }
 
 struct ChatReadTimeoutView: View {
+    @Environment(\.chatFonts) private var chatFonts
     static let systemImage = "clock.arrow.circlepath"
 
     let timeoutRetry: ChatTimeoutRetry?
@@ -859,7 +861,7 @@ struct ChatReadTimeoutView: View {
                         ? String(localized: "Chat's last few tries timed out. The Host may be under heavy load. The Agent keeps running.")
                         : String(localized: "Reading the conversation timed out. Chat tries again on its own."))
                 ChatRetryCountdown(nextAttempt: timeoutRetry?.nextAttempt)
-                    .font(.footnote)
+                    .font(chatFonts.footnote)
             }
         } actions: {
             VStack(spacing: 10) {
@@ -933,6 +935,7 @@ struct UnavailableCapsuleStyle: ButtonStyle {
     }
 
     private struct CapsuleLabel: View {
+        @Environment(\.chatFonts) private var chatFonts
         let prominence: Prominence
         let configuration: Configuration
         @Environment(\.themeColors) private var themeColors
@@ -942,7 +945,7 @@ struct UnavailableCapsuleStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(prominence == .primary ? .callout.weight(.semibold) : .callout.weight(.medium))
+                .font(prominence == .primary ? chatFonts.callout.weight(.semibold) : chatFonts.callout.weight(.medium))
                 .foregroundStyle(
                     prominence == .primary ? themeColors.background : Color.primary.opacity(0.92))
                 .multilineTextAlignment(.center)
@@ -1002,6 +1005,7 @@ struct ChatEmptyConversationView: View {
 
 /// One line over the conversation: the Host is unreachable, a read failed,
 /// or the transcript went away.
+    @Environment(\.chatFonts) private var chatFonts
 struct ChatBanner: View {
     let systemImage: String
     let text: String
@@ -1031,10 +1035,10 @@ struct ChatBanner: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(text)
-                        .font(.footnote)
+                        .font(chatFonts.footnote)
                     if let retryCountdown {
                         retryCountdown
-                            .font(.caption)
+                            .font(chatFonts.caption)
                     }
                 }
                 .foregroundStyle(.secondary)
@@ -1045,7 +1049,7 @@ struct ChatBanner: View {
                 if let dismiss {
                     Button(action: dismiss) {
                         Image(systemName: "xmark")
-                            .font(.caption.weight(.semibold))
+                            .font(chatFonts.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .frame(width: 28, height: 28)
                             .contentShape(.rect)
@@ -1074,7 +1078,7 @@ struct ChatBanner: View {
     private var primaryAction: some View {
         if let actionTitle, let action {
             Button(actionTitle, action: action)
-                .font(.footnote.weight(.semibold))
+                .font(chatFonts.footnote.weight(.semibold))
         }
     }
 
@@ -1083,7 +1087,7 @@ struct ChatBanner: View {
         primaryAction
         if let secondaryActionTitle, let secondaryAction {
             Button(secondaryActionTitle, action: secondaryAction)
-                .font(.footnote.weight(.semibold))
+                .font(chatFonts.footnote.weight(.semibold))
         }
     }
 }
