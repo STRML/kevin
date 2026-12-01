@@ -162,6 +162,13 @@ extension HostCapabilities {
         // Rex lists and opens terminals on every supported kernel. POSIX project
         // reads and launches depend on the SSH account; Chat uses each kernel's
         // confirmed harnesses and its own foreground checks (ADRs 0049–0056).
+        if serverKind == .cmux {
+            self.init(startsAgents: true, startsTerminals: true, renameAgent: false, renamesWorkspaces: false,
+                      worktrees: false, uploads: true, composerSend: true, chat: true, tabNames: false,
+                      closeTab: true, syncLayoutFromPlugin: false, takeOver: false, retainsHiddenTerminals: false,
+                      chatPrograms: [.claude, .codex, .omp, .agy], requiresBoundAntigravity: true, copiesPaneID: true)
+            return
+        }
         guard serverKind != .rex else {
             let rexChatPrograms: Set<ChatProgram>? =
                 switch coreKernel {
