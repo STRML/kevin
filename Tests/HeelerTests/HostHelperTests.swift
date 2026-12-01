@@ -1537,3 +1537,195 @@ struct HostHelperForeignRecordTests {
         #expect(await host.files[foreign.entry] != nil)
     }
 }
+
+/// A record that is there but cannot be checked, and a Helper folder that leads
+/// into another app's. The scripted Host only records.
+@Suite("Host Helper records and folders it will not change")
+struct HostHelperRefusalTests {
+    enum Record: String, Sendable, CaseIterable {
+        case truncated, withoutFolders, ofALaterVersion, unreadable, notThisApps
+
+        var contents: Data {
+            let text =
+                switch self {
+                case .truncated: #"{"version":1,"files":["#
+                case .withoutFolders: #"{"version":1,"files":[]}"#
+                case .ofALaterVersion: #"{"version":2,"files":[],"folders":[]}"#
+                case .unreadable: #"{"version":1,"files":[],"folders":[]}"#
+                case .notThisApps: #"{"version":1,"files":["/etc/passwd"],"folders":[]}"#
+                }
+            return Data(text.utf8)
+        }
+    }
+
+    private let bundle = HostHelperFixture.bundle()
+
+    private func installed(onMac: Bool) async throws -> (ScriptedHelperHost, HostHelperInstaller, String) {
+        let host: ScriptedHelperHost
+        if onMac {
+            host = await ScriptedHelperHost.macOS()
+        } else {
+            host = ScriptedHelperHost()
+        }
+        let installer = HostHelperInstaller(host: host, bundle: { HostHelperFixture.bundle() }, healthGap: {})
+        _ = try await installer.install(over: try await installer.read(), bundle: bundle)
+        await host.configure { $0.clearLog() }
+        return (host, installer, onMac ? ScriptedHelperHost.macHelperDirectory : ScriptedHelperHost.helperDirectory)
+    }
+
+    private func spoil(_ record: Record, on host: ScriptedHelperHost, in directory: String) async {
+        await host.seedFile("\(directory)/installed.json", record.contents)
+        if record == .unreadable { await host.configure { $0.recordUnreadable = true } }
+        await host.configure { $0.clearLog() }
+    }
+
+    /// What a read alone may do: look.
+    private func changes(on host: ScriptedHelperHost) async -> [String] {
+        await host.journal.filter { line in
+            !["probe", "listExtensionFolders", "launchctl print"].contains { line.hasPrefix($0) }
+        }
+    }
+
+    private func refusedRemoval(
+        _ installer: HostHelperInstaller, on host: ScriptedHelperHost, naming part: String
+    ) async throws {
+        let reading = try await installer.read()
+        await host.configure { $0.clearLog() }
+        do {
+            try await installer.remove(over: reading) { Issue.record("an edit was undone") }
+            Issue.record("the removal ran")
+        } catch let error as HostHelperError {
+            #expect(error.message.contains(part), "\(error.message)")
+        }
+        #expect(await host.journal.isEmpty)
+    }
+
+    @Test(arguments: Record.allCases, [false, true])
+    func aRecordThatCannotBeCheckedRemovesNothing(_ record: Record, onMac: Bool) async throws {
+        let (host, installer, directory) = try await installed(onMac: onMac)
+        await spoil(record, on: host, in: directory)
+        let before = await (host.filePaths(), host.folders)
+
+        try await refusedRemoval(installer, on: host, naming: "installed.json")
+
+        #expect(await host.filePaths() == before.0)
+        #expect(await host.folders == before.1)
+    }
+
+    @Test(arguments: Record.allCases, [false, true])
+    func aRecordThatCannotBeCheckedIsNotTidiedBy(_ record: Record, onMac: Bool) async throws {
+        let (host, installer, directory) = try await installed(onMac: onMac)
+        await host.removeFolder("\(directory)/app")
+        await spoil(record, on: host, in: directory)
+        let before = await host.filePaths()
+
+        _ = try await installer.readLoadingAgent()
+
+        #expect(await changes(on: host).isEmpty)
+        #expect(await host.filePaths() == before)
+    }
+
+    @Test(arguments: Record.allCases)
+    func aRecordThatCannotBeCheckedLoadsNoAgent(_ record: Record) async throws {
+        let (host, installer, directory) = try await installed(onMac: true)
+        await host.configure { $0.agentLoaded = false }
+        await spoil(record, on: host, in: directory)
+
+        _ = try await installer.readLoadingAgent()
+
+        #expect(await changes(on: host).isEmpty)
+        #expect(await !host.agentLoaded)
+    }
+
+    @Test(arguments: Record.allCases.filter { $0 != .unreadable })
+    func aRepairReplacesSuchARecord(_ record: Record) async throws {
+        let (host, installer, directory) = try await installed(onMac: false)
+        await spoil(record, on: host, in: directory)
+        let reading = try await installer.read()
+        #expect(reading.installAction == .repair)
+
+        _ = try await installer.install(over: reading, bundle: bundle)
+        try await installer.remove(over: try await installer.read())
+
+        #expect(await host.folders[directory] == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func aSharedFolderIsNeverChanged(onMac: Bool) async throws {
+        let (host, installer, directory) = try await installed(onMac: onMac)
+        await host.configure {
+            $0.helperDirectoryShared = true
+            $0.agentLoaded = false
+        }
+        let before = await host.filePaths()
+
+        let reading = try await installer.read()
+        #expect(reading.installAction == nil)
+        try await refusedRemoval(installer, on: host, naming: directory)
+
+        await host.configure { $0.clearLog() }
+        await #expect(throws: HostHelperError.self) {
+            _ = try await installer.install(over: reading, bundle: bundle)
+        }
+        let paths = try #require(TmuxPaths(executable: "/opt/homebrew/bin/tmux", socket: "/private/tmp/tmux-501/work"))
+        try await installer.writeTmuxPaths(paths, over: reading)
+        _ = try await installer.readLoadingAgent()
+
+        #expect(await changes(on: host).isEmpty)
+        #expect(await host.filePaths() == before)
+    }
+
+    @Test func aSharedFolderTakesNoFirstInstall() async throws {
+        let host = ScriptedHelperHost()
+        await host.configure { $0.helperDirectoryShared = true }
+        let installer = HostHelperInstaller(host: host, bundle: { HostHelperFixture.bundle() }, healthGap: {})
+        let reading = try await installer.read()
+        await host.configure { $0.clearLog() }
+
+        await #expect(throws: HostHelperError.self) {
+            _ = try await installer.install(over: reading, bundle: bundle)
+        }
+
+        #expect(await host.journal.isEmpty)
+    }
+
+    @Test func aSharedFolderInterruptedPartwayIsNotTidied() async throws {
+        let (host, installer, directory) = try await installed(onMac: false)
+        await host.removeFolder("\(directory)/app")
+        await host.configure { $0.helperDirectoryShared = true }
+
+        _ = try await installer.readLoadingAgent()
+
+        #expect(await changes(on: host).isEmpty)
+    }
+
+    @MainActor
+    @Test func theSheetSaysTheFolderIsShared() async throws {
+        let (host, _, directory) = try await installed(onMac: false)
+        await host.configure { $0.helperDirectoryShared = true }
+        let core = ScriptedCoreHost(helper: host, channel: .refused)
+        let bundle = bundle
+        let store = HostHelperStore(connect: { core.transport() }, bundle: { bundle })
+
+        await store.refresh()
+
+        #expect(store.detail?.contains(directory) == true)
+        #expect(store.needsAttention)
+        #expect(store.installAction == nil)
+    }
+
+    /// The scripted Host runs no shell, so this holds the scripts to carrying
+    /// the same test of the folder that the probe reports.
+    @Test func theScriptsThatEmptyTheFolderCheckWhereItLeads() {
+        let directory = ScriptedHelperHost.helperDirectory
+        let steps: [HostHelperScript.Step] = [
+            .probe, .removeTree(directory, keeping: ["tmux"]),
+            .tidyInterruptedInstall(directory: directory, record: nil, quietMinutes: nil),
+        ]
+        for step in steps {
+            let text = HostHelperScript(step, nonce: "n").text
+            #expect(text.contains("-ef"), "\(step)")
+            #expect(text.contains("heeler/host-helper"), "\(step)")
+        }
+    }
+}

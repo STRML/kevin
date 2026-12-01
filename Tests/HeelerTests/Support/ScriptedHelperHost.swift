@@ -73,6 +73,10 @@ actor ScriptedHelperHost: HostHelperHost {
     var folderRefusal: (folder: String, message: String)?
     /// A Host with neither `sha256sum` nor `shasum`.
     var hashToolMissing = false
+    /// The Helper folder is a link, or the same folder as stock Heeler's.
+    var helperDirectoryShared = false
+    /// `installed.json` is there and the probe cannot read it.
+    var recordUnreadable = false
     /// What an install writes reads as written within the quiet minutes, as
     /// another install's still running would.
     var installWritesAreRecent = false
@@ -668,7 +672,10 @@ actor ScriptedHelperHost: HostHelperHost {
         }
         if serviceNodeGone { lines.append("helper-node-gone") }
         let directory = helperDirectory
-        if let record = files["\(directory)/installed.json"] { lines.append("record \(Self.hex(record.contents))") }
+        if helperDirectoryShared { lines.append("helper-directory-shared") }
+        if let record = files["\(directory)/installed.json"] {
+            lines.append("record \(recordUnreadable ? "" : Self.hex(record.contents))")
+        }
         let prefixes = Self.leftoverPrefixes(in: directory)
         if (Array(files.keys) + Array(folders.keys)).contains(where: { path in prefixes.contains { path.hasPrefix($0) } }) {
             lines.append(HostHelperScript.leftoverLine)
