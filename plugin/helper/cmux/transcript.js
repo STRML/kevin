@@ -155,6 +155,14 @@ export async function codexTail({ codexHome, sessionId, known = null, bytes }) {
   return null;
 }
 
+/** Antigravity's step log: `brain/<session>/.system_generated/logs/transcript_full.jsonl`, found by the session alone. */
+export async function agyTail({ agyHome, sessionId, known = null, bytes }) {
+  if (!isSessionId(sessionId)) return null;
+  const path = join(agyHome, sessionId, ".system_generated", "logs", "transcript_full.jsonl");
+  const tail = await readTail(agyHome, path, { known: known?.stamp ?? null, bytes });
+  return tail === null ? null : { ...tail, path };
+}
+
 export async function codexEntries(options) {
   return (await codexTail(options))?.entries ?? null;
 }

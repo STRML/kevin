@@ -35,7 +35,7 @@
     },
     {
       "path": "cmux/summaries.js",
-      "sha256": "67512d78b75bf2ed654f69c1665535e5e662a91fc529315804426b215e465f66"
+      "sha256": "c2ed00b1f89a72024dbccc966619e48f7550fdede434275c75fb78be95fdffd8"
     },
     {
       "path": "cmux/title.js",
@@ -43,7 +43,7 @@
     },
     {
       "path": "cmux/transcript.js",
-      "sha256": "44c1eb396ab42e0c7c46ecc75aa2e59f65c0bef95f4a206e86b30aa76a3017bf"
+      "sha256": "a69015385a11731e2b19dc8723ed5a3c8f2b8ace85a16b94db03a0e7f3571d72"
     },
     {
       "path": "cmux/turn-state.js",

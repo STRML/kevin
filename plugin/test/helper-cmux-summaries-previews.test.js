@@ -227,3 +227,56 @@ suite("a last resort for an idle pane whose transcript holds no words", () => {
     assert.deepEqual(written().panes, {});
   });
 });
+
+suite("an Antigravity pane's preview", () => {
+  const AGY = "7c1e5d0a-aaaa-4bbb-8ccc-ddddeeeeffff";
+  const brain = () => join(home, ".gemini", "antigravity-cli", "brain", AGY, ".system_generated", "logs");
+  const record = (seconds, type, source, content, extra = {}) => ({ type, source, content, created_at: at(seconds).slice(0, 19) + "Z", status: "DONE", step_index: seconds, ...extra });
+  const typed = (seconds, text) => record(seconds, "USER_INPUT", "USER_EXPLICIT", text);
+  const planned = (seconds, text, extra) => record(seconds, "PLANNER_RESPONSE", "MODEL", text, extra);
+  const step = (seconds) => record(seconds, "GENERIC", "MODEL", "ran a tool");
+  const reminder = (seconds) => record(seconds, "SYSTEM_MESSAGE", "SYSTEM", "A system reminder.");
+
+  const agy = async (status, records, extra = {}) => {
+    mkdirSync(brain(), { recursive: true });
+    writeFileSync(join(brain(), "transcript_full.jsonl"), lines(records));
+    await summaries().refresh(BOOT, [item(status, { kind: "agy", session: { id: AGY, workstream: null, cwd: "/work/api" }, strongAt: 0, ...extra })]);
+    return written().panes.ABC;
+  };
+
+  test("is the newest thing the model said since the last prompt", async () => {
+    const line = await agy("working", [typed(0, "plan the move"), planned(5, "First I will read the **config**."), step(6), planned(10, "Now the router."), step(11)]);
+    assert.deepEqual(line, { session: AGY, pid: PID, k: "said", text: "Now the router.", at: START + 10_000 });
+  });
+
+  test("is the prompt when the model has said nothing yet", async () => {
+    const line = await agy("working", [typed(0, "plan the move"), step(2)]);
+    assert.deepEqual(line, { session: AGY, pid: PID, k: "prompt", text: "plan the move", at: START });
+  });
+
+  test("is the last message of an idle pane, and never a system message or a tool step", async () => {
+    const line = await agy("idle", [typed(0, "go"), planned(5, "All moved."), step(6), reminder(7)]);
+    assert.equal(line.text, "All moved.");
+  });
+
+  test("skips a model response that holds only tool calls", async () => {
+    const line = await agy("idle", [typed(0, "go"), planned(5, "The answer."), planned(6, "", { tool_calls: [{ name: "x" }] })]);
+    assert.equal(line.text, "The answer.");
+  });
+
+  test("shows nothing of an earlier prompt's words while the new prompt has none", async () => {
+    const line = await agy("working", [typed(0, "first"), planned(5, "Answer to the first."), typed(20, "second")]);
+    assert.deepEqual(line, { session: AGY, pid: PID, k: "prompt", text: "second", at: START + 20_000 });
+  });
+
+  test("is the error the session reported", async () => {
+    const line = await agy("error", [typed(0, "go"), record(5, "ERROR_MESSAGE", "SYSTEM", "Quota exceeded.")]);
+    assert.deepEqual(line, { session: AGY, pid: PID, k: "error", text: "Quota exceeded.", at: START + 5000 });
+  });
+
+  test("is nothing for a session id that is a path", async () => {
+    mkdirSync(brain(), { recursive: true });
+    await summaries().refresh(BOOT, [item("idle", { kind: "agy", session: { id: "../x", workstream: null, cwd: null } })]);
+    assert.deepEqual(written().panes, {});
+  });
+});

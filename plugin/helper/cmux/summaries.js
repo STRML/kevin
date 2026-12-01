@@ -23,7 +23,7 @@ import {
   textOf,
 } from "./detail.js";
 import { includesText, wantsCmuxFollower } from "./notifier.js";
-import { DEEPEST_TAIL_BYTES, claudeTail, codexTail } from "./transcript.js";
+import { DEEPEST_TAIL_BYTES, agyTail, claudeTail, codexTail } from "./transcript.js";
 
 const FILE = join("cmux", "summaries.json");
 // Under the 256 KB the loop reads at most, which it drops whole when over.
@@ -141,7 +141,26 @@ function codexWords({ status, entries, pane }) {
   return status === "working" && typed !== undefined ? wordsOf("prompt", typed.payload.message, typed.at) : null;
 }
 
+// Antigravity's step log: what the model said is a PLANNER_RESPONSE it wrote, a prompt is the user's own input.
+const isAgy = (type, source) => (entry) => entry.type === type && entry.source === source;
+const isAgyPrompt = isAgy("USER_INPUT", "USER_EXPLICIT");
+const isAgyReply = (entry) => isAgy("PLANNER_RESPONSE", "MODEL")(entry) && typeof entry.content === "string" && entry.content.trim() !== "";
+
+function agyWords({ status, entries }) {
+  const stamped = entries.map((entry) => ({ ...entry, at: instant(entry.created_at) })).filter((entry) => entry.at !== null);
+  const promptAt = stamped.findLastIndex(isAgyPrompt);
+  const after = stamped.slice(promptAt + 1);
+  if (status === "error") {
+    const failed = after.findLast(isAgy("ERROR_MESSAGE", "SYSTEM"));
+    return failed === undefined ? null : wordsOf("error", failed.content, failed.at);
+  }
+  const said = after.findLast(isAgyReply) ?? (status === "working" ? undefined : stamped.findLast(isAgyReply));
+  if (said !== undefined) return wordsOf("said", plain(said.content), said.at);
+  return status === "working" && promptAt >= 0 ? wordsOf("prompt", stamped[promptAt].content, stamped[promptAt].at) : null;
+}
+
 const READERS = {
+  agy: { tail: (pane, home, known, bytes) => agyTail({ agyHome: join(home, ".gemini", "antigravity-cli", "brain"), sessionId: pane.session.id, known, bytes }), words: agyWords },
   claude: { tail: (pane, home, known, bytes) => claudeTail({ configDir: pane.homes?.claude || join(home, ".claude"), sessionId: pane.session.id, cwd: pane.session.cwd, known, bytes }), words: claudeWords },
   codex: { tail: (pane, home, known, bytes) => codexTail({ codexHome: pane.homes?.codex || join(home, ".codex"), sessionId: pane.session.id, known, bytes }), words: codexWords },
 };
