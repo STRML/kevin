@@ -14,7 +14,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Where Chat looks for the session (ADR 0034). The value is a JSON object. */
-const SESSION_LABEL = "heeler.session";
+const SESSION_LABEL = "kevin.session";
 const SOCKET_TIMEOUT_MS = 500;
 const PS_TIMEOUT_MS = 1000;
 /** PowerShell's own start takes a few seconds on a slow machine. */
@@ -31,7 +31,7 @@ const TMUX_SESSION_OPTION = "@heeler-session";
 const TMUX_TIMEOUT_MS = 2000;
 /** Beside this extension's own folder: where a Rex terminal's session goes, one file per process (ADR 0056). */
 // Rex session report format v2: a block can report without REX_SESSION.
-const REX_SESSION_FOLDER = "heeler-session";
+const REX_SESSION_FOLDER = "kevin-session";
 /** A folder nothing tidied for long is still looked through only this far. */
 const REX_SWEEP_LIMIT = 256;
 /** Programs known to report done, so their idle ends no turn (tmux-heeler-status-v1.json). */
@@ -448,7 +448,7 @@ async function reportToTmux(program, target) {
 
 /**
  * Where this process's session goes inside a Rex terminal, or null outside one:
- * `<agent directory>/heeler-session/<pid>.json`, beside the `extensions` folder
+ * `<agent directory>/kevin-session/<pid>.json`, beside the `extensions` folder
  * this file was loaded from, which is where Chat reads it. Rex identifies the
  * block with `REX_BLOCK`. Some releases omit `REX_SESSION`. A
  * tmux inside the terminal hands them on to its Panes, whose programs are not
@@ -491,7 +491,7 @@ async function sweepRexSessions(folder) {
 }
 
 /** On the process itself, since a program may load the extension again and one listener is enough. */
-const REX_EXIT_REMOVAL = Symbol.for("heeler.session.rex.exit-removal");
+const REX_EXIT_REMOVAL = Symbol.for("kevin.session.rex.exit-removal");
 
 /**
  * Takes the file away as the process ends, whatever ended it short of a kill:

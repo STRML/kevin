@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const EXTENSION = fileURLToPath(new URL("../helper/extensions/heeler-session.js", import.meta.url));
+const EXTENSION = fileURLToPath(new URL("../helper/extensions/kevin-session.js", import.meta.url));
 const OSC_7501 = "\x1b]7501;";
 
 const root = mkdtempSync(join(tmpdir(), "heeler-ext-"));
@@ -26,7 +26,7 @@ let copies = 0;
 async function loadExtension({ piVersion, piPackage = "@earendil-works/pi-coding-agent" } = {}) {
   const folder = join(root, `copy-${copies++}`);
   mkdirSync(folder);
-  cpSync(EXTENSION, join(folder, "heeler-session.js"));
+  cpSync(EXTENSION, join(folder, "kevin-session.js"));
   writeFileSync(join(folder, "package.json"), '{"type":"module"}\n');
   if (piVersion) {
     const home = join(folder, "node_modules", piPackage);
@@ -34,7 +34,7 @@ async function loadExtension({ piVersion, piPackage = "@earendil-works/pi-coding
     writeFileSync(join(home, "package.json"), '{"type":"module","main":"index.js"}\n');
     writeFileSync(join(home, "index.js"), `export const VERSION = ${JSON.stringify(piVersion)};\n`);
   }
-  return (await import(pathToFileURL(join(folder, "heeler-session.js")).href)).default;
+  return (await import(pathToFileURL(join(folder, "kevin-session.js")).href)).default;
 }
 
 /** The part of a program's extension API the extension may touch. */
@@ -212,15 +212,15 @@ suite("Heeler's Pi and Oh My Pi extension", () => {
       assert.equal(request.jsonrpc, "2.0");
       assert.equal(request.method, "terminal.label");
       assert.equal(request.params.terminal, "t7");
-      assert.deepEqual(Object.keys(request.params.labels), ["heeler.session"]);
-      const label = JSON.parse(request.params.labels["heeler.session"]);
+      assert.deepEqual(Object.keys(request.params.labels), ["kevin.session"]);
+      const label = JSON.parse(request.params.labels["kevin.session"]);
       assert.equal(label.session, "session-1");
       assert.equal(label.file, "/s/session-1.jsonl");
       assert.equal(label.pid, process.pid);
       assert.equal(label.start, startOfThisProcess());
     });
 
-    const labelsSent = () => socket.lines.map((line) => JSON.parse(line.params.labels["heeler.session"]).session);
+    const labelsSent = () => socket.lines.map((line) => JSON.parse(line.params.labels["kevin.session"]).session);
 
     test("Pi: a session switch runs the extension again and sends the new session", async () => {
       const heelerSession = await loadExtension({ piVersion: "1.4.0" });
@@ -290,7 +290,7 @@ suite("Heeler's Pi and Oh My Pi extension", () => {
       await program.emit("session_start");
       await socket.until(() => socket.lines.length === 1);
 
-      const label = JSON.parse(socket.lines[0].params.labels["heeler.session"]);
+      const label = JSON.parse(socket.lines[0].params.labels["kevin.session"]);
       assert.equal(label.session, "session-1");
       assert.equal("file" in label, false);
     });
@@ -545,7 +545,7 @@ suite("Heeler's Pi and Oh My Pi extension", () => {
     });
 
     test("says which folders already hold the extension", () => {
-      const home = makeHome([".pi/agent/extensions/heeler-session.js", ".omp/profiles/work/agent/"]);
+      const home = makeHome([".pi/agent/extensions/kevin-session.js", ".omp/profiles/work/agent/"]);
       assert.deepEqual(
         foldersIn(home).map(({ path, installed }) => [path.slice(home.length + 1), installed]),
         [
@@ -651,7 +651,7 @@ suite("Heeler's Pi and Oh My Pi extension", () => {
       const [request] = pipe.lines;
       assert.equal(request.method, "terminal.label");
       assert.equal(request.params.terminal, "t1t");
-      const label = JSON.parse(request.params.labels["heeler.session"]);
+      const label = JSON.parse(request.params.labels["kevin.session"]);
       assert.equal(label.session, "session-1");
       assert.equal(label.file, "C:\\Users\\user\\.pi\\agent\\sessions\\s.jsonl");
       assert.equal(label.pid, process.pid);
@@ -713,7 +713,7 @@ suite("Heeler's Pi and Oh My Pi extension", () => {
         await program.emit("session_start");
         await until(() => pipe.lines.length === 1);
 
-        assert.equal(JSON.parse(pipe.lines[0].params.labels["heeler.session"]).start, FILETIME);
+        assert.equal(JSON.parse(pipe.lines[0].params.labels["kevin.session"]).start, FILETIME);
         await pipe.close();
       });
     }
@@ -730,8 +730,8 @@ suite("Heeler's Pi and Oh My Pi extension", () => {
       await program.emit("session_switch");
       await until(() => pipe.lines.length === 2);
 
-      assert.equal(JSON.parse(pipe.lines[1].params.labels["heeler.session"]).session, "session-2");
-      assert.equal(JSON.parse(pipe.lines[1].params.labels["heeler.session"]).start, FILETIME);
+      assert.equal(JSON.parse(pipe.lines[1].params.labels["kevin.session"]).session, "session-2");
+      assert.equal(JSON.parse(pipe.lines[1].params.labels["kevin.session"]).start, FILETIME);
       assert.equal(readFileSync(reads, "utf8"), "read\n");
       await pipe.close();
     });
@@ -751,7 +751,7 @@ suite("Heeler's Pi and Oh My Pi extension", () => {
       process.env.PATH = savedPath;
 
       assert.equal(existsSync(ran), false);
-      assert.equal(JSON.parse(pipe.lines[0].params.labels["heeler.session"]).start, FILETIME);
+      assert.equal(JSON.parse(pipe.lines[0].params.labels["kevin.session"]).start, FILETIME);
       await pipe.close();
     });
 

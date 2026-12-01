@@ -22,7 +22,7 @@ let copies = 0;
 
 /** A copy of the folder, as the edit puts it under OpenCode's config directory. */
 function copyFolder() {
-  const folder = join(root, `copy-${copies++}`, "heeler-opencode");
+  const folder = join(root, `copy-${copies++}`, "kevin-opencode");
   cpSync(FOLDER, folder, { recursive: true });
   return folder;
 }
@@ -125,7 +125,7 @@ function startOfThisProcess() {
   return spawnSync("/bin/sh", ["-c", command], { encoding: "utf8" }).stdout.trim();
 }
 
-const labelOf = (line) => JSON.parse(line.params.labels["heeler.session"]);
+const labelOf = (line) => JSON.parse(line.params.labels["kevin.session"]);
 
 suite("Heeler's OpenCode plugin", () => {
   const savedEnvironment = { ...process.env };
@@ -204,7 +204,7 @@ suite("Heeler's OpenCode plugin", () => {
           assert.equal(socket.lines.length, 1);
           assert.equal(socket.lines[0].method, "terminal.label");
           assert.equal(socket.lines[0].params.terminal, "t17");
-          assert.deepEqual(Object.keys(socket.lines[0].params.labels), ["heeler.session"]);
+          assert.deepEqual(Object.keys(socket.lines[0].params.labels), ["kevin.session"]);
           assert.deepEqual(labelOf(socket.lines[0]), {
             session: "ses_a",
             pid: process.pid,
@@ -327,7 +327,7 @@ suite("Heeler's OpenCode plugin", () => {
       const folder = copyFolder();
       const module = await import(pathToFileURL(join(folder, "tui.js")).href);
       const plugin = module.default;
-      const sessions = join(folder, "..", "heeler-session");
+      const sessions = join(folder, "..", "kevin-session");
       const file = join(sessions, `${process.pid}.json`);
       const fake = version === 2 ? fakeV2(options) : fakeV1(options);
       const cleanup = version === 2 ? plugin.setup(fake.api) : await plugin.tui(fake.api);
@@ -346,7 +346,7 @@ suite("Heeler's OpenCode plugin", () => {
 
     for (const version of [2, 1]) {
       suite(`OpenCode ${version}.x`, () => {
-        test("writes its session atomically beside heeler-opencode and removes it on dispose", async () => {
+        test("writes its session atomically beside kevin-opencode and removes it on dispose", async () => {
           const { sessions, file, fake, settled, stop } = await runningRex(version, {
             sessions: { ses_a: { id: "ses_a" }, ses_b: { id: "ses_b" } },
           });
@@ -376,7 +376,7 @@ suite("Heeler's OpenCode plugin", () => {
     test("sweeps stale dead-PID files and stays inert when TMUX is also set", async () => {
       const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
       const folder = copyFolder();
-      const sessions = join(folder, "..", "heeler-session");
+      const sessions = join(folder, "..", "kevin-session");
       mkdirSync(sessions, { recursive: true, mode: 0o700 });
       const stale = join(sessions, `${deadPid}.json`);
       writeFileSync(stale, '{"session":"ses_old"}\n');
