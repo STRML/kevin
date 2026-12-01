@@ -316,11 +316,13 @@ extension CmuxGridEncoder {
             return pushed
         }
 
-        /// A taller pane takes its newest scrollback back onto its screen.
+        /// A taller pane takes its newest scrollback back onto its screen. It
+        /// is a patch only while the terminal's scrollback lacks those lines
+        /// too; once it has them, nothing but a reset removes them.
         private func gaveBack(to next: Painted) -> Bool {
             guard let before = historyTotal, let after = next.historyTotal, after <= before else { return false }
             let back = Int(clamping: before - after)
-            guard back <= next.paneRows - paneRows, back <= history.count else { return false }
+            guard back <= next.paneRows - paneRows, back <= pulled else { return false }
             let kept = history.dropLast(back)
             let shared = min(kept.count, next.history.count)
             return kept.suffix(shared) == next.history.suffix(shared) && (shared > 0 || next.history.isEmpty)
