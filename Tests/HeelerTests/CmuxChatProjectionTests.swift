@@ -119,7 +119,7 @@ struct CmuxChatProjectionTests {
         await #expect(throws: AsyncDeadlineError.timedOut) { try await p.openChat(f.pane) }
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["foreground", "connection", "host idle", "same process", "hidden"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["foreground", "coalesced foreground", "connection", "host idle", "same process", "hidden"])
     func theListAndChatSwitcherUseTheDialogOnlyForTheSameWorkingProcess(change: String) async throws {
         let f = Fixture()
         let console = ConsoleStore(prefetchesProcessBoundChats: false, connectCmux: { _, _ in f.link })
@@ -147,6 +147,17 @@ struct CmuxChatProjectionTests {
         case "foreground":
             try f.list(1, foreground: 99, program: "claude", state: "working")
             try f.list(1, foreground: 42, program: "claude", state: "working", title: "Updated")
+        case "coalesced foreground":
+            // The session delivered only the newest inventory; the PID was 99
+            // in the one it replaced. The list must drop the old run at once.
+            let json = #"{"t":"inventory","gen":1,"workspaces":[{"id":"\#(f.workspace)","title":"Updated","terminals":[{"id":"\#(f.pane)","agent_source":"claude","agent_state":"working","foreground_pid":42}]}],"groups":[]}"#
+            let previous = json.replacingOccurrences(of: #""foreground_pid":42"#, with: #""foreground_pid":99"#)
+            guard case .inventory(_, let old) = CmuxEvent(line: Data(previous.utf8)),
+                  case .inventory(let gen, let newest) = CmuxEvent(line: Data(json.utf8)) else {
+                Issue.record("Expected the foreground inventories")
+                return
+            }
+            f.link.eventsPipe.continuation.yield(.inventory(generation: gen, newest.replacing(old)))
         case "connection":
             try f.emit(#"{"t":"connected","gen":2,"socket":"fixture.sock"}"#)
             try f.list(2, program: "claude", state: "working", title: "Updated")
