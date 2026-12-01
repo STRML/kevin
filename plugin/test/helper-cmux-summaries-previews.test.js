@@ -135,3 +135,56 @@ suite("text the harness wrote is never a prompt", () => {
     assert.equal(written().panes.ABC.text, "Latest thought.");
   });
 });
+
+const result = (seconds, bytes) => ({
+  type: "user",
+  timestamp: at(seconds),
+  message: { role: "user", content: [{ type: "tool_result", tool_use_id: `t${seconds}`, content: "x".repeat(bytes) }] },
+});
+const padding = (from, count, bytes = 100_000) => Array.from({ length: count }, (_, index) => result(from + index, bytes));
+
+suite("an idle pane's last message, however far back", () => {
+  test("is found past the last 512 KB of its transcript", async () => {
+    const line = await lineOf("idle", [human(0, "go"), said(5, "Buried words."), ...padding(10, 14)]);
+    assert.equal(line.text, "Buried words.");
+    assert.equal(line.k, "said");
+  });
+
+  test("is found up to 4 MB back", async () => {
+    const line = await lineOf("idle", [human(0, "go"), said(5, "Deep words."), ...padding(10, 36)]);
+    assert.equal(line.text, "Deep words.");
+  });
+
+  test("is not looked for beyond 4 MB", async () => {
+    transcript([human(0, "go"), said(5, "Too deep."), ...padding(10, 45)]);
+    await summaries().refresh(BOOT, [item("idle")]);
+    assert.deepEqual(written().panes, {});
+  });
+
+  test("is not stepped back for in a working pane, which shows its prompt or nothing", async () => {
+    transcript([human(0, "go"), said(5, "Buried words."), ...padding(10, 14)]);
+    await summaries().refresh(BOOT, [item("working")]);
+    assert.deepEqual(written().panes, {});
+  });
+
+  test("is the last words in the tail when the last prompt has none after it", async () => {
+    const line = await lineOf("idle", [human(0, "first"), said(5, "Answer to the first."), human(20, "second, which was interrupted")]);
+    assert.equal(line.text, "Answer to the first.");
+  });
+});
+
+suite("a blocked pane with no question or request found", () => {
+  const notice = { id: "n1", class: "waiting", createdAt: START + 30_000, read: false, body: "Claude needs your attention" };
+
+  test("shows the last message of its transcript, never the notification's words", async () => {
+    transcript([human(0, "go"), said(10, "Which of the two should I keep?")]);
+    await summaries().refresh(BOOT, [item("blocked", { notice })]);
+    assert.deepEqual(written().panes.ABC, { session: SESSION, pid: PID, k: "said", text: "Which of the two should I keep?", at: START + 10_000 });
+  });
+
+  test("shows nothing when the transcript has no words either", async () => {
+    transcript([human(0, "go")]);
+    await summaries().refresh(BOOT, [item("blocked", { notice })]);
+    assert.deepEqual(written().panes, {});
+  });
+});

@@ -23,7 +23,7 @@ import {
   textOf,
 } from "./detail.js";
 import { includesText, wantsCmuxFollower } from "./notifier.js";
-import { claudeTail, codexTail } from "./transcript.js";
+import { DEEPEST_TAIL_BYTES, claudeTail, codexTail } from "./transcript.js";
 
 const FILE = join("cmux", "summaries.json");
 // Under the 256 KB the loop reads at most, which it drops whole when over.
@@ -37,6 +37,8 @@ const WORKING_EVERY_MS = 5000;
 const MISSING_FOR_MS = 30_000;
 // A message may not be written yet when the pane first reads as finished.
 const TRIES_WHEN_EMPTY = 4;
+// How far back an idle pane's transcript is read, in turn, for the last thing it said.
+const STEPS_BACK = [1024 * 1024, 2 * 1024 * 1024, DEEPEST_TAIL_BYTES];
 const SECOND_MS = 1000;
 
 /** Whether the pane holds another session, or has had a prompt or request since `pane` was taken. */
@@ -140,8 +142,8 @@ function codexWords({ status, entries, pane }) {
 }
 
 const READERS = {
-  claude: { tail: (pane, home, known) => claudeTail({ configDir: pane.homes?.claude || join(home, ".claude"), sessionId: pane.session.id, cwd: pane.session.cwd, known }), words: claudeWords },
-  codex: { tail: (pane, home, known) => codexTail({ codexHome: pane.homes?.codex || join(home, ".codex"), sessionId: pane.session.id, known }), words: codexWords },
+  claude: { tail: (pane, home, known, bytes) => claudeTail({ configDir: pane.homes?.claude || join(home, ".claude"), sessionId: pane.session.id, cwd: pane.session.cwd, known, bytes }), words: claudeWords },
+  codex: { tail: (pane, home, known, bytes) => codexTail({ codexHome: pane.homes?.codex || join(home, ".codex"), sessionId: pane.session.id, known, bytes }), words: codexWords },
 };
 
 /**
@@ -195,6 +197,21 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     writtenAt = now();
   }
 
+  // An idle pane's last message may lie before the end of a large transcript, past tool output.
+  async function wordsFurtherBack(item, state, reader, tail) {
+    let readTo = tail.size - (tail.from ?? 0);
+    for (const bytes of STEPS_BACK) {
+      if (tail.from === 0 || readTo >= tail.size) return null;
+      const wider = await reader.tail(item.pane, home, { path: state.path, stamp: null }, bytes);
+      if (wider === null) return null;
+      const words = reader.words({ status: item.status, entries: wider.entries, pane: item.pane });
+      if (words !== null) return words;
+      readTo = wider.size - (wider.from ?? 0);
+      if (wider.from === 0) return null;
+    }
+    return null;
+  }
+
   async function transcriptWords(item, state) {
     const { pane, status } = item;
     const reader = READERS[pane.kind];
@@ -208,14 +225,18 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     missing.delete(pane.session.id);
     state.path = tail.path;
     state.stamp = tail.stamp;
-    return tail.unchanged ? state.words : reader.words({ status, entries: tail.entries, pane });
+    if (tail.unchanged) return state.words;
+    const words = reader.words({ status, entries: tail.entries, pane });
+    if (words !== null || status === "working") return words;
+    return wordsFurtherBack(item, state, reader, tail);
   }
 
   const wordsFor = async (item, state) => {
     const { pane, status } = item;
     if (status === "blocked") {
       const detail = await cmuxDetail({ status, pane, notice: pane.notice, feed: pane.feed, current: pane.current, home, noticeWords: false });
-      return askedWords(detail, pane.notice);
+      // No request or open question found: the last thing it said, which is what it waits on.
+      return askedWords(detail, pane.notice) ?? transcriptWords(item, state);
     }
     return ["working", "idle", "error"].includes(status) ? transcriptWords(item, state) : null;
   };
