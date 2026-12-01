@@ -11,12 +11,14 @@ import { dirname, join } from "node:path";
 import { fitLine } from "../shared/notification-detail.js";
 import {
   SAME_PROMPT_MS,
-  blocksOf,
   claudeConversation,
   cmuxDetail,
   instant,
+  isHarnessText,
+  isHumanPrompt,
   isPrompt,
   lastWords,
+  promptText,
   plain,
   textOf,
 } from "./detail.js";
@@ -36,8 +38,6 @@ const MISSING_FOR_MS = 30_000;
 // A message may not be written yet when the pane first reads as finished.
 const TRIES_WHEN_EMPTY = 4;
 const SECOND_MS = 1000;
-// What the CLI writes into a prompt that no one typed.
-const NOT_TYPED = /^(<(command-|local-command|system-reminder|user-prompt-submit-hook|bash-)|\[Request interrupted)/;
 
 /** Whether the pane holds another session, or has had a prompt or request since `pane` was taken. */
 function hasMovedOn(pane) {
@@ -60,15 +60,10 @@ const wordsOf = (k, text, at) => {
   return line === "" || at === null || at === undefined ? null : { k, text: line, at };
 };
 
-function promptText(entry) {
-  const { content } = entry.message;
-  return typeof content === "string" ? content : blocksOf(entry).filter((block) => block.type === "text").map((block) => block.text).join("\n");
-}
-
 /** A prompt a person typed, which is shown as it was. */
 function typedPrompt(entry) {
   const text = promptText(entry);
-  return NOT_TYPED.test(text.trimStart()) ? null : wordsOf("prompt", text, entry.at);
+  return isHarnessText(text) ? null : wordsOf("prompt", text, entry.at);
 }
 
 // The notification's own generic words are no summary, so only a request or
@@ -82,18 +77,20 @@ function askedWords(detail, notice) {
 
 function claudeWords({ status, entries, pane }) {
   const conversation = claudeConversation(entries, pane.session.id, { end: Infinity, latest: Infinity });
-  const promptAt = conversation.findLastIndex(isPrompt);
-  const prompt = promptAt < 0 ? null : conversation[promptAt];
+  const humanAt = conversation.findLastIndex(isHumanPrompt);
+  const prompt = humanAt < 0 ? null : conversation[humanAt];
   const start = pane.strongAt ?? 0;
-  // A prompt a hook reported that the transcript does not hold yet: what it holds is an earlier turn's.
-  if (start > 0 && prompt !== null && prompt.at + SAME_PROMPT_MS < start) return null;
-  if (status === "working" && prompt === null && start === 0) return null;
-  const after = conversation.slice(promptAt + 1).filter((entry) => start === 0 || entry.at + SECOND_MS > start);
+  // A prompt of any kind that a hook reported and the transcript does not hold yet: what it holds is an earlier turn's.
+  const newest = conversation.findLast(isPrompt);
+  if (start > 0 && newest !== undefined && newest.at + SAME_PROMPT_MS < start) return null;
+  // A turn the harness began leaves the person's turn where it was.
+  const after = conversation.slice(humanAt + 1).filter((entry) => prompt !== null || start === 0 || entry.at + SECOND_MS > start);
   if (status === "error") {
     const last = lastWords(after, (entry) => entry.isApiErrorMessage === true);
     return last === undefined ? null : wordsOf("error", textOf(last), last.at);
   }
-  const last = lastWords(after, (entry) => !entry.isApiErrorMessage);
+  const isSaid = (entry) => !entry.isApiErrorMessage;
+  const last = lastWords(after, isSaid) ?? (status === "working" ? undefined : lastWords(conversation, isSaid));
   if (last !== undefined) return wordsOf("said", plain(textOf(last)), last.at);
   return status === "working" && prompt !== null ? typedPrompt(prompt) : null;
 }

@@ -119,6 +119,30 @@ export const isPrompt = (entry) =>
   (typeof entry.message?.content === "string" ||
     (blocksOf(entry).some((block) => block.type === "text") && !blocksOf(entry).some((block) => block.type === "tool_result")));
 
+// What the CLI and the harness write into a user record that no one typed.
+const HARNESS_TEXT =
+  /^(<(command-|local-command|system-reminder|user-prompt-submit-hook|bash-|task-notification|event[\s>]|cross-session-message)|\[Request interrupted|This session is being continued)/;
+
+/** The words of a user record, as it was written. */
+export function promptText(entry) {
+  const { content } = entry.message;
+  return typeof content === "string" ? content : blocksOf(entry).filter((block) => block.type === "text").map((block) => block.text).join("\n");
+}
+
+/** Whether `text` is something the harness put in a prompt, not what a person typed. */
+export const isHarnessText = (text) => HARNESS_TEXT.test(text.trimStart());
+
+/**
+ * A prompt a person typed: marked so by its origin, or, with no origin, not
+ * shaped like what the harness writes there (a task notification, a queued
+ * event, another session's message, an interruption or a continued session).
+ */
+export function isHumanPrompt(entry) {
+  if (!isPrompt(entry) || entry.isMeta === true) return false;
+  const kind = entry.origin?.kind;
+  return kind === undefined ? !isHarnessText(promptText(entry)) : kind === "human";
+}
+
 /** `entries` up to where `begins` marks a turn begun after the notification. */
 function beforeNextTurn(entries, turn, begins) {
   const next = entries.findIndex((entry) => begins(entry) && entry.at > turn.end);
