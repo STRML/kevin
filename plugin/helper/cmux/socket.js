@@ -12,8 +12,14 @@ const STREAM_SILENCE_MS = 45_000;
 const LINE_LIMIT = 8 * 1024 * 1024;
 const REFUSAL_CODES = /auth|denied|forbidden|unauthorized/i;
 
-/** cmux answered, and the answer was an error. */
-export class CmuxRequestError extends Error {}
+/** cmux answered one request with an error. */
+export class CmuxRequestError extends Error {
+  constructor(method, code) {
+    super(`cmux refused ${method}: ${code}`);
+    this.name = "CmuxRequestError";
+    this.code = code;
+  }
+}
 
 export class CmuxRefusedError extends Error {
   constructor(detail) {
@@ -21,6 +27,10 @@ export class CmuxRefusedError extends Error {
     this.name = "CmuxRefusedError";
   }
 }
+
+/** Whether an error says cmux will not serve this process. */
+export const isRefusal = (error) =>
+  error instanceof CmuxRefusedError || (error instanceof CmuxRequestError && REFUSAL_CODES.test(error.code));
 
 export function resolveCmuxSocket(env = process.env, home = homedir()) {
   if (env.CMUX_SOCKET_PATH) return env.CMUX_SOCKET_PATH;
@@ -54,9 +64,6 @@ function readFrames(socket, { onFrame, onClose }) {
       } catch {
         continue;
       }
-      if (frame?.ok === false && REFUSAL_CODES.test(String(frame.error?.code))) {
-        return drop(new CmuxRefusedError(String(frame.error.code)));
-      }
       onFrame(frame);
     }
     if (buffer.length > LINE_LIMIT) drop(new Error("cmux sent an oversized line"));
@@ -82,7 +89,7 @@ export function openRequests(connect) {
       if (waiting === undefined) return;
       pending.delete(frame.id);
       if (frame.ok === true) waiting.resolve(frame.result);
-      else waiting.reject(new CmuxRequestError(`cmux refused ${waiting.method}: ${frame.error?.code ?? "unknown error"}`));
+      else waiting.reject(new CmuxRequestError(waiting.method, String(frame.error?.code ?? "unknown error")));
     },
     onClose(reason) {
       closed = reason;
@@ -139,7 +146,9 @@ export function openEventStream(connect, params, onEvent) {
       expectMore();
       if (frame?.type === "ack") acknowledged.resolve(frame);
       else if (frame?.type === "event") onEvent(frame);
-      else if (frame?.ok === false) drop(new Error(`the event stream failed: ${frame.error?.code ?? "unknown error"}`));
+      else if (frame?.ok === false) {
+        drop(new CmuxRequestError("events.stream", String(frame.error?.code ?? "unknown error")));
+      }
     },
     onClose(reason) {
       clearTimeout(silence);

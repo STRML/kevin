@@ -752,6 +752,28 @@ class InputTests(unittest.TestCase):
         self.assertEqual({p["surface_id"] for p in sent}, {ONE})
         self.assertEqual(self.fake.called("mobile.terminal.input"), [])
 
+    def test_every_shared_key_name_is_pressed_typed_or_refused(self):
+        keys = VECTORS["keys"]
+        number = 100
+        for name, pressed in keys["pressed"].items():
+            number += 1
+            self.loop.send(id=number, gen=1, cmd="key", surface_id=ONE, key=name)
+            self.loop.assert_ok(self.loop.result(number))
+            self.assertEqual(self.fake.called("surface.send_key")[-1], {"surface_id": ONE, "key": pressed}, name)
+        for name, text in keys["typed"].items():
+            number += 1
+            self.loop.send(id=number, gen=1, cmd="key", surface_id=ONE, key=name)
+            self.loop.assert_ok(self.loop.result(number))
+            self.assertEqual(
+                self.fake.called("mobile.terminal.input")[-1],
+                {"surface_id": ONE, "client_id": self.loop.participant(), "text": text}, name)
+        sent = len(self.fake.calls)
+        for name in keys["refused"]:
+            number += 1
+            self.loop.send(id=number, gen=1, cmd="key", surface_id=ONE, key=name)
+            self.assertEqual(self.loop.result(number)["error"]["code"], "invalid", repr(name))
+        self.assertEqual(self.fake.called("surface.send_key")[len(keys["pressed"]):], [], self.fake.calls[sent:])
+
     def test_an_unknown_key_is_refused(self):
         self.loop.send(id=2, gen=1, cmd="key", surface_id=ONE, key="ctrl-é")
         self.assertEqual(self.loop.result(2)["error"]["code"], "invalid")
@@ -1031,6 +1053,19 @@ class AttachmentTests(unittest.TestCase):
             loop.send(id=number, gen=1, cmd="settle", surface_id=ONE)
             loop.assert_ok(loop.result(number))
             self.assertEqual(loop.expect("grid", surface_id=ONE)["grid"]["row_spans"][0]["text"], "first")
+
+    def test_screens_are_numbered_and_a_barrier_names_the_first_that_follows_it(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.attach()
+        self.assertEqual(loop.expect("grid")["seq"], 1)
+        loop.fake.screens[ONE] = "second"
+        self.assertEqual(loop.expect("grid")["seq"], 2)
+        loop.send(id=2, gen=1, cmd="settle", surface_id=ONE)
+        named = loop.result(2)["seq"]
+        self.assertEqual((named, loop.expect("grid")["seq"]), (3, 3))
+        loop.attach(identifier=3)
+        self.assertEqual(loop.expect("grid")["seq"], 1)
 
     def disconnected(self, command):
         loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})

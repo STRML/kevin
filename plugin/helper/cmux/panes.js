@@ -23,6 +23,26 @@ const emptyPane = () => ({
 });
 const emptyBook = () => ({ boot: null, since: 0, seq: null, panes: {} });
 
+const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
+
+/** A saved book, or null for one that cannot be trusted whole. */
+function savedBook(path) {
+  try {
+    const { v, boot, since, seq, panes } = JSON.parse(readFileSync(path, "utf8"));
+    const isSound =
+      v === VERSION &&
+      (boot === null || typeof boot === "string") &&
+      isCount(since) &&
+      (seq === null || isCount(seq)) &&
+      isRecord(panes) &&
+      Object.values(panes).every(isRecord);
+    return isSound ? { boot, since, seq, panes } : null;
+  } catch {
+    return null;
+  }
+}
+
 export class PaneBook {
   #path;
   #inspect;
@@ -37,12 +57,8 @@ export class PaneBook {
     this.#inspect = inspectProcess;
     this.#isCoveredElsewhere = isCoveredElsewhere;
     this.#now = now;
-    try {
-      const file = JSON.parse(readFileSync(path, "utf8"));
-      if (file?.v === VERSION && typeof file.panes === "object") this.#book = { ...emptyBook(), ...file };
-    } catch {
-      // Absent or unreadable: this cmux reads as seen for the first time.
-    }
+    // Absent or unsound: this cmux reads as seen for the first time.
+    this.#book = savedBook(path) ?? emptyBook();
   }
 
   get boot() {
@@ -61,12 +77,12 @@ export class PaneBook {
   /** Surfaces, processes and sequence numbers all belong to one cmux process. */
   enter(boot) {
     if (this.#book.boot === boot) return;
-    this.#book = { ...emptyBook(), boot, since: Date.now() };
+    this.#book = { ...emptyBook(), boot, since: this.#now() };
     this.#verdicts.clear();
   }
 
   noteSequence(seq) {
-    this.#book.seq = seq;
+    if (isCount(seq)) this.#book.seq = seq;
   }
 
   paneFor(surface) {
@@ -76,12 +92,16 @@ export class PaneBook {
   async note({ surface, kind, pid, lastingProcess, activity, programState, at }) {
     const pane = { ...this.paneFor(surface) };
     if (pid !== null) {
-      const judged = await this.#judge(pid, lastingProcess);
-      if (judged?.eligible === false && (await this.#isNestedBeside(pane, pid))) return;
+      // A process gone by the time its old report is read proves nothing.
+      const judged = await this.#judge(pid, lastingProcess && at >= this.since, at);
+      if (judged?.eligible === false && (await this.#isNestedBeside(pane, judged.pid, at))) return;
       if (judged !== null) {
         pane.excluded = !judged.eligible;
         pane.unsure = judged.unsure === true;
-        if (judged.eligible) pane.pid = pid;
+        if (judged.eligible) pane.pid = judged.pid;
+      } else if (kind !== null && pane.kind !== null && kind !== pane.kind) {
+        // What was learned of another Agent's process says nothing of this one.
+        Object.assign(pane, { pid: null, excluded: false, unsure: false });
       }
     }
     pane.kind = kind ?? pane.kind;
@@ -94,34 +114,40 @@ export class PaneBook {
     this.#book.panes[surface] = pane;
   }
 
-  /** `{eligible, unsure}` for a process, or null when nothing can be said of it. */
-  async #judge(pid, lastingProcess) {
+  /** `{pid, eligible, unsure}` for a process, or null when nothing can be said of it. */
+  async #judge(pid, lastingProcess, at) {
     const known = this.#verdicts.get(pid);
-    if (known !== undefined && this.#now() - known.at < VERDICT_LIFE_MS) return known;
+    const isFresh = known !== undefined && this.#now() - known.at < VERDICT_LIFE_MS;
+    // An unjudged pid is only remembered for one that cannot be waited for.
+    if (isFresh && (known.judged !== null || !lastingProcess)) return known.judged;
+    const earlier = known?.judged ?? null;
     let verdict;
     try {
-      verdict = await this.#inspect(pid);
+      verdict = await this.#inspect(pid, at);
     } catch {
-      return known ?? null;
+      return earlier;
     }
     // A process that exited, or whose environment cannot be read this time,
     // stays what it was seen to be.
-    if (known !== undefined && (verdict === null || verdict.unreadable)) return known;
-    if (verdict === null && !lastingProcess) return null;
+    if (earlier !== null && (verdict === null || verdict.unreadable)) return earlier;
     // Never read: left to herdr-core for now, and looked at again next time.
-    if (verdict?.unreadable) return { eligible: false, unsure: true };
-    // A process gone before anyone looked was a one-shot run.
-    const eligible =
-      verdict !== null && verdict.interactive && !verdict.core && !this.#isCoveredElsewhere(verdict);
-    const judged = { eligible, at: this.#now() };
-    this.#verdicts.set(pid, judged);
+    if (verdict?.unreadable) return { pid: verdict.pid ?? pid, eligible: false, unsure: true };
+    const judged = verdict === null && !lastingProcess ? null : this.#verdictOn(pid, verdict);
+    this.#verdicts.set(pid, { judged, at: this.#now() });
     return judged;
   }
 
-  async #isNestedBeside(pane, pid) {
+  // A process gone before anyone looked was a one-shot run.
+  #verdictOn(pid, verdict) {
+    const eligible =
+      verdict !== null && verdict.interactive && !verdict.core && !this.#isCoveredElsewhere(verdict);
+    return { pid: verdict?.pid ?? pid, eligible };
+  }
+
+  async #isNestedBeside(pane, pid, at) {
     if (pane.pid === null || pane.pid === pid || pane.excluded) return false;
     try {
-      return (await this.#inspect(pane.pid)) !== null;
+      return (await this.#inspect(pane.pid, at)) !== null;
     } catch {
       return true;
     }

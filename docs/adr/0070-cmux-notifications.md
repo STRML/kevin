@@ -21,10 +21,14 @@ carries no subagent marker.
   `~/.local/state/cmux/cmux.sock`) while a device is registered for the session
   `cmux`. It sends `events.stream`, `mobile.workspace.list`,
   `notification.list`, `window.list` and `system.identify`, all reads. It never
-  starts cmux or changes its socket mode. A missing or refusing socket is retried
+  starts cmux or changes its socket mode. The event stream is read from the
+  last sequence number kept, and from the start for a cmux it has none for, so
+  panes are classified by hooks sent before the Helper connected. A missing or refusing socket is retried
   with a delay that doubles up to one minute.
 - **What decides.** Events only say when to look. Each look takes a snapshot, and
-  the newest notification of each surface decides, by the start of its subtitle:
+  one notification of each surface decides, by the start of its subtitle: the
+  newest with a subtitle listed here, else the newest. An unlisted one marks
+  nothing as seen.
 
   | Subtitle | Meaning |
   |---|---|
@@ -40,8 +44,11 @@ carries no subagent marker.
   a subagent's tools cannot cause a second push. A prompt answered from the phone
   can stay unread, so a new `Permission` or `Waiting` notification also opens a
   new episode when work and then a new `PermissionRequest`, `AskUserQuestion` or
-  `ExitPlanMode` hook came after the episode began. Each finished turn pushes at
-  most once.
+  `ExitPlanMode` hook came after the episode began. Each finished turn pushes at most once. A new
+  `Completed` counts as another turn when work was seen since the last, or when
+  it comes more than 30 seconds later. A `Waiting` after a finished turn is the
+  idle reminder unless a question was asked since. A submitted prompt outdates
+  every notification before it.
 - **Oh My Pi's dialogs.** cmux creates no permission notification for Oh My Pi,
   but Oh My Pi writes `blocked` in its root OSC 7501 record while a dialog,
   question, plan review or console waits (`run-status.ts`, 19.0.1), and cmux
@@ -59,10 +66,14 @@ carries no subagent marker.
   user leaves. An unreadable screen,
   idle time or focus counts as away.
 - **Which processes count.** Hooks and sidebar reports name a process. It pushes
-  nothing when it has no terminal, was started by another agent, runs a one-shot
-  command (`-p`, `--print`, `--prompt`, `codex exec`), is marked by cmux as a
-  managed subagent, or was gone before the first look. Antigravity's hooks may
-  name a shell that has already exited, so a gone process judges nothing there. A
+  nothing when it has no terminal, was started by another agent (a script that
+  launches a binary of the same name is one agent), runs a one-shot command
+  (`-p`, `--print`, `--prompt`, `codex exec`), or is marked by cmux as a managed
+  subagent. Flags are read up to the first free word, because `ps` shows a prompt
+  unquoted. A Claude Code process gone before the first look pushes nothing. The
+  other agents' hooks may name a shell that has already exited, and an event sent
+  before this cmux was watched may name a process long gone, so a gone process
+  judges nothing in either case. A
   nested worker leaves the interactive agent around it alone. A verdict is read
   again after a minute, because the system reuses process ids.
 - **One sender per pane.** A process with a non-empty `HC_TERMINAL_ID` or
@@ -82,7 +93,8 @@ carries no subagent marker.
   `cmux-notify.json` in the Helper directory, the notification body replaces the
   label, trimmed to 80 characters. Workspace titles are never sent, because cmux
   writes them from the conversation.
-- **Cost.** A snapshot is taken every two seconds, and at once for a
+- **Cost.** One process table answers for every event sent before it was
+  taken. A snapshot is taken every two seconds, and at once for a
   notification, a focus change, a submitted prompt or a `blocked` program status.
   The stream subscribes to the whole `terminal` category, because cmux applies a
   name filter to every category at once.
@@ -102,8 +114,11 @@ carries no subagent marker.
 - The Helper now runs `/usr/sbin/ioreg`, and reads other processes with
   `/bin/ps` for cmux panes.
 - cmux has no Live Activity and writes no seen marks in the app.
-- A pane with no hook or sidebar report yet cannot be checked against the process
-  rules, and pushes.
+- A pane with no hook or sidebar report in cmux's retained events cannot be
+  checked against the process rules, and pushes.
+- A one-shot run of Codex, Oh My Pi or Antigravity that exits before the first
+  look is not recognized.
+- A one-shot flag written after the prompt is not seen.
 - A push for an Oh My Pi dialog depends on the event stream. The Helper reads
   program status from events only, so a dialog opened while events were lost
   sends nothing.

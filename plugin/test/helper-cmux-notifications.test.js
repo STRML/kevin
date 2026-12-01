@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, suite, test } from "node:test";
 import assert from "node:assert/strict";
 import { createDecipheriv, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -315,6 +316,140 @@ suite("cmux push contents", () => {
     await settle();
     assert.deepEqual(sent.map(({ payload }) => payload.status), ["done", "done"]);
   });
+});
+
+suite("cmux review cases", () => {
+  const statuses = () => sent.map(({ payload }) => payload.status);
+
+  test("reads a restarted cmux's own events from the start", async () => {
+    processes = { 700: "headless" };
+    startHelper();
+    await settle();
+    cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    await cmux.restart();
+    cmux.hook("a", "UserPromptSubmit", 700);
+    await settle();
+    cmux.notify("a", "Completed");
+    await settle();
+    assert.deepEqual(statuses(), []);
+    assert.equal(cmux.streamParams.at(-1).after_seq, 0);
+  });
+
+  test("learns which panes are workers' from events sent before it first connected", async () => {
+    processes = { 700: "headless" };
+    cmux.hook("a", "UserPromptSubmit", 700);
+    startHelper();
+    await settle();
+    cmux.notify("a", "Completed");
+    await settle();
+    assert.deepEqual(statuses(), []);
+  });
+
+  test("is not silenced about a prompt by a newer notice it does not understand", async () => {
+    cmux.focused = surfaceId("a");
+    startHelper();
+    await settle();
+    cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    cmux.notify("a", "Permission");
+    await settle();
+    cmux.notify("a", "Build finished", { read: true });
+    await settle();
+    present = false;
+    await settle();
+    assert.deepEqual(statuses(), ["blocked"]);
+  });
+
+  test("keeps pushing when cmux denies a focus read", async () => {
+    cmux.failing.add("window.list");
+    cmux.failureCode = "forbidden";
+    startHelper();
+    await settle();
+    cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    cmux.notify("a", "Completed");
+    await settle();
+    assert.deepEqual(statuses(), ["done"]);
+  });
+
+  test("names the socket mode when cmux denies a read it cannot do without", async () => {
+    cmux.failing.add("notification.list");
+    cmux.failureCode = "auth_required";
+    startHelper();
+    await waitFor(() => logs.some((line) => line.includes("Automation")), "the refusal to be named");
+  });
+
+  test("tells the process reader when the event was sent", async () => {
+    const asked = [];
+    helper = start({
+      directory,
+      connect: cmux.connect,
+      inspectProcess: async (pid, since) => {
+        asked.push([pid, since]);
+        return processVerdict(pid);
+      },
+      timings: TIMINGS,
+    });
+    await settle();
+    const before = Date.now();
+    cmux.hook("a", "UserPromptSubmit", 100);
+    await settle();
+    assert.equal(asked[0][0], 100);
+    assert.ok(asked[0][1] >= before, `${asked[0][1]}`);
+  });
+
+  test("looks again at once for a notification that arrived during a look", async () => {
+    helper = start({
+      directory,
+      connect: cmux.connect,
+      inspectProcess: async (pid) => processVerdict(pid),
+      sendAlert: async () => "ok",
+      timings: { ...TIMINGS, pollMs: 60_000, refreshGapMs: 200 },
+    });
+    await waitFor(() => cmux.snapshots === 1 && cmux.streaming, "the first snapshot");
+    await sleep(30);
+    cmux.notify("a", "Completed");
+    await waitFor(() => cmux.snapshots === 2, "a second snapshot", 1000);
+  });
+
+  test("stops promptly with events still queued", async () => {
+    helper = start({
+      directory,
+      connect: cmux.connect,
+      inspectProcess: async () => {
+        await sleep(40);
+        return { interactive: true, core: false, tmux: null };
+      },
+      timings: TIMINGS,
+    });
+    await settle();
+    for (let pid = 100; pid < 200; pid += 1) cmux.hook("a", "PreToolUse", pid);
+    await sleep(60);
+    const began = Date.now();
+    await helper.stop();
+    helper = null;
+    assert.ok(Date.now() - began < 500, `${Date.now() - began} ms`);
+  });
+
+  for (const [name, text] of [
+    ["null panes", '{"v":1,"boot":null,"panes":null}'],
+    ["a list for panes", '{"v":1,"panes":[]}'],
+    ["a sequence that is no number", '{"v":1,"panes":{},"seq":"7"}'],
+  ]) {
+    test(`starts over from a panes file with ${name}`, async () => {
+      mkdirSync(join(directory, "cmux"), { recursive: true });
+      writeFileSync(join(directory, "cmux", "panes.json"), text);
+      startHelper();
+      await settle();
+      assert.equal(cmux.streamParams[0].after_seq, 0);
+      cmux.hook("a", "UserPromptSubmit");
+      await settle();
+      cmux.notify("a", "Completed");
+      await settle();
+      assert.deepEqual(statuses(), ["done"]);
+    });
+  }
 });
 
 suite("cmux connection", () => {

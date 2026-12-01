@@ -324,6 +324,7 @@ final class AttachTerminalStore {
     private let takeover: Bool
     /// How the next attach joins a herdr-core Terminal.
     private var nextViewer: TerminalViewerRole
+    private var userAsksAgain = false
     /// Once output has reached this pipeline its surface holds the scrollback,
     /// and a reattach asking for it again would repeat every line.
     private var hasTakenOutput = false
@@ -505,6 +506,7 @@ final class AttachTerminalStore {
     func retry() {
         guard case .ended = status, runTask == nil else { return }
         nextViewer = .interactive
+        userAsksAgain = true
         start()
     }
 
@@ -868,10 +870,12 @@ final class AttachTerminalStore {
         // acts on it. One attached hidden that came into view while it was
         // opening is someone acting on it.
         let reportsOnceOpen = !isViewed || viewer == .interactive
-        let request = TerminalAttachRequest(
+        var request = TerminalAttachRequest(
             target: target, takeover: takeover, viewer: viewer, isViewed: isViewed,
             displayFacts: isViewed ? feed.displayFacts : nil,
             surfaceHasHistory: hasTakenOutput, cols: cols, rows: rows)
+        request.userAskedAgain = userAsksAgain
+        userAsksAgain = false
         let operation: TerminalSessionOperation = { [weak self] session in
             guard let self else {
                 await session.end()

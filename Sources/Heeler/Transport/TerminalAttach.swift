@@ -89,6 +89,10 @@ struct TerminalAttachRequest: Sendable, Equatable {
     var coreID: String?
     /// What a herdr-core Host knows of the program's reprints.
     var reprint = TerminalReprint.unknown
+    /// The user asked for this attach after the last one ended, which an attach
+    /// a screen builds on its own never says. A cmux Host undoes a disconnect
+    /// from the Mac only for this.
+    var userAskedAgain = false
 
     init(
         target: TerminalAttachTarget,

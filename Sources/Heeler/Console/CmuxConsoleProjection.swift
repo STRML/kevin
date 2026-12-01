@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 @MainActor
 final class CmuxConsoleProjection: ConsoleHostProjection {
@@ -50,14 +51,15 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         /// Nil until the loop's answer to `opening` is taken up. Screens and
         /// ends that arrive first wait under the attachment they name.
         var attachment: CmuxAttachment?
-        var earlyGrids: [CmuxAttachment: CmuxGrid] = [:]
+        var earlyGrids: [CmuxAttachment: (grid: CmuxGrid, sequence: Int)] = [:]
         var earlyEnds: [CmuxAttachment: CmuxDetachReason] = [:]
         var users: Set<UUID> = []
         var viewers: [UUID: CmuxPaneAttach] = [:]
         var sizeOwner: UUID?
         var sizeWasSet = false
         var grid: CmuxGrid?
-        var gridsReceived = 0
+        /// The loop's number for `grid`.
+        var gridSequence = 0
 
         init(id: String, generation: Int, connectionID: UUID, transport: any CmuxTransport,
              reopen: Bool, after prior: Task<Void, Never>?) {
@@ -77,7 +79,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
 
     static var disconnectedOnTheMac: TransportError {
         .hostFeatureUnavailable(feature: String(
-            localized: "This device was disconnected from the terminal on the Mac. Open it again to reconnect."))
+            localized: "This device was disconnected from the terminal on the Mac. Tap Reattach to reconnect."))
     }
 
     private var surfaces: [String: Surface] = [:]
@@ -188,10 +190,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             if grid.surfaceID.isEmpty { grid.surfaceID = frame.surfaceID }
             guard grid.isFull, grid.surfaceID.caseInsensitiveCompare(surface.id) == .orderedSame else { return }
             guard let held = surface.attachment else {
-                surface.earlyGrids[frame.attachment] = grid
+                surface.earlyGrids[frame.attachment] = (grid, frame.sequence)
                 return
             }
-            if held == frame.attachment { show(grid, on: surface) }
+            if held == frame.attachment { show(grid, frame.sequence, on: surface) }
             return
         case .detached(let gen, _, .disconnected) where gen == generation:
             invalidate(CmuxFailure.notConnected)
@@ -217,9 +219,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         onChange()
     }
 
-    private func show(_ grid: CmuxGrid, on surface: Surface) {
+    private func show(_ grid: CmuxGrid, _ sequence: Int, on surface: Surface) {
         surface.grid = grid
-        surface.gridsReceived += 1
+        surface.gridSequence = sequence
         for viewer in surface.viewers.values { viewer.receive(grid) }
     }
 
@@ -239,7 +241,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             throw TerminalProgramEnd.finished
         }
         revoked.remove(surface.id)
-        if let grid = surface.earlyGrids[attachment] { show(grid, on: surface) }
+        if let early = surface.earlyGrids[attachment] { show(early.grid, early.sequence, on: surface) }
         surface.earlyGrids = [:]
         surface.earlyEnds = [:]
     }
@@ -364,7 +366,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         guard handler.admitsCore(inventoryCore) else { throw TerminalProgramEnd.finished }
         let user = UUID()
         let surface = try await openSurface(request.target.identifier, user: user,
-                                            reopen: request.viewer == .interactive)
+                                            reopen: request.userAskedAgain)
         handler.transportDidBecomeReady(transportGeneration)
         let viewer = CmuxPaneAttach(surfaceID: surface.id, write: { [weak self] input in
             guard let self else { throw CmuxFailure.notConnected }
@@ -403,9 +405,12 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
 
 extension CmuxViewportLedger {
     /// The Host remembers a disconnect and retires an earlier loop by this
-    /// name, so it outlives the app's launches.
-    static func persisted(for host: Host.ID, in defaults: UserDefaults = .standard) -> CmuxViewportLedger {
-        let key = "cmux.client.\(host.uuidString)"
+    /// name, so it outlives the app's launches. It is the device's own: a backup
+    /// restored elsewhere must not give two devices one name.
+    @MainActor static func persisted(for host: Host.ID, in defaults: UserDefaults = .standard,
+                                     device: UUID? = nil) -> CmuxViewportLedger {
+        let device = device ?? UIDevice.current.identifierForVendor
+        let key = "cmux.client.\(host.uuidString).\(device?.uuidString ?? "")"
         let client = defaults.string(forKey: key) ?? UUID().uuidString.lowercased()
         defaults.set(client, forKey: key)
         return CmuxViewportLedger(client: client)

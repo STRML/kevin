@@ -28,6 +28,32 @@ struct CmuxKey: Equatable, Sendable {
     static let pageUp = CmuxKey("page-up")
     static let pageDown = CmuxKey("page-down")
 
+    private static let unmodified: Set<String> = [
+        "enter", "escape", "tab", "space", "backspace", "delete", "up", "down", "left", "right", "home", "end",
+        "page-up", "page-down",
+        // Typed as its byte: cmux has no name for it.
+        "ctrl-]",
+    ]
+    private static let modifiers: Set<String> = ["ctrl", "shift", "alt"]
+    private static let modifiable: Set<String> = [
+        "enter", "escape", "tab", "space", "backspace", "delete", "up", "down", "left", "right", "\\",
+    ]
+
+    /// The key as the wire spells it, such as `shift-left`, `alt-e` or
+    /// `ctrl-shift-up`: modifiers first, a letter in lower case. Nil for one
+    /// cmux cannot press, which includes every function key and a modifier on
+    /// Home, End or a Page key.
+    init?(named name: String) {
+        var held = name.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+        guard let key = held.popLast() else { return nil }
+        let isLetter = key.count == 1 && key.allSatisfy { $0.isASCII && $0.isLowercase }
+        let isModified =
+            !held.isEmpty && Set(held).count == held.count && held.allSatisfy(Self.modifiers.contains)
+            && (isLetter || Self.modifiable.contains(key))
+        guard isModified || Self.unmodified.contains(name) else { return nil }
+        self.init(name)
+    }
+
     static func control(_ letter: Character) -> CmuxKey? {
         guard letter.isASCII, letter.isLetter else { return nil }
         return CmuxKey("ctrl-\(letter.lowercased())")
@@ -330,6 +356,8 @@ struct CmuxReply: Equatable, Sendable {
     var sizeReleased = false
     /// cmux holds the input until the terminal has started.
     var queued = false
+    /// From a settle: screens of this `sequence` and later were read after it.
+    var gridSequence: Int?
 }
 
 struct CmuxCommandError: Error, Equatable, Sendable {
@@ -401,6 +429,8 @@ extension CmuxFailure: LocalizedError {
 struct CmuxGridFrame: Equatable, Sendable {
     let generation: Int
     let attachment: CmuxAttachment
+    /// Counts the screens sent for the attachment, from 1. Some may be skipped.
+    let sequence: Int
     let line: Data
 
     var surfaceID: String { attachment.surfaceID }
@@ -457,6 +487,7 @@ enum CmuxEvent: Equatable, Sendable {
         let workspaceID: String?
         let attachment: String?
         let released: Bool?
+        let seq: Int?
         let active: Bool?
         let id: Int?
         let ok: Bool?
@@ -465,7 +496,7 @@ enum CmuxEvent: Equatable, Sendable {
         let grid: Presence?
 
         enum CodingKeys: String, CodingKey {
-            case t, gen, socket, reason, detail, attachment, released, active, id, ok, queued, error, grid
+            case t, gen, socket, reason, detail, attachment, released, seq, active, id, ok, queued, error, grid
             case surfaceID = "surface_id"
             case workspaceID = "workspace_id"
         }
@@ -510,7 +541,8 @@ enum CmuxEvent: Equatable, Sendable {
 
     private static func grid(_ header: Header, line: Data) -> CmuxEvent? {
         guard let generation = header.gen, let attachment = attachment(header), header.grid != nil else { return nil }
-        return .grid(CmuxGridFrame(generation: generation, attachment: attachment, line: line))
+        return .grid(
+            CmuxGridFrame(generation: generation, attachment: attachment, sequence: header.seq ?? 0, line: line))
     }
 
     private static func detached(_ header: Header) -> CmuxEvent? {
@@ -536,7 +568,7 @@ enum CmuxEvent: Equatable, Sendable {
         if ok {
             let reply = CmuxReply(
                 surfaceID: header.surfaceID, workspaceID: header.workspaceID, attachment: attachment(header),
-                sizeReleased: header.released ?? false, queued: header.queued ?? false)
+                sizeReleased: header.released ?? false, queued: header.queued ?? false, gridSequence: header.seq)
             return .result(id: id, .success(reply))
         }
         guard let error = header.error else { return nil }

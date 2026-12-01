@@ -11,7 +11,7 @@ import { processInspector, userActivityReader } from "./host.js";
 import { CMUX_SESSION, cmuxNotifier, wantsCmuxFollower } from "./notifier.js";
 import { PaneBook } from "./panes.js";
 import { agentKindNamed, noticesBySurface, paneSignal } from "./signals.js";
-import { CmuxRefusedError, CmuxRequestError, openEventStream, openRequests, socketConnector } from "./socket.js";
+import { CmuxRequestError, isRefusal, openEventStream, openRequests, socketConnector } from "./socket.js";
 
 const TIMINGS = {
   pollMs: 2000,
@@ -79,49 +79,98 @@ function paneRecords({ terminals, notices, watched }, book) {
   return records;
 }
 
+/** A wait that a wake ends early, one asked for before the wait began included. */
+function alarm() {
+  let isDue = false;
+  let ring = null;
+  return {
+    wake() {
+      isDue = true;
+      ring?.();
+    },
+    async wait(limitMs) {
+      if (!isDue) {
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, limitMs);
+          ring = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        });
+      }
+      isDue = false;
+      ring = null;
+    },
+  };
+}
+
+/**
+ * The event stream of the cmux now running, from the cursor kept for it. A cmux
+ * the cursor is not about is read from its start.
+ */
+async function subscribe(connect, book) {
+  const open = async (after) => {
+    const early = [];
+    let take = (event) => early.push(event);
+    const stream = openEventStream(
+      connect,
+      { categories: EVENT_CATEGORIES, include_heartbeats: true, after_seq: after },
+      (event) => take(event),
+    );
+    const ack = await stream.acknowledged;
+    const listen = (listener) => {
+      take = listener;
+      early.splice(0).forEach(take);
+    };
+    return { ...stream, ack, listen };
+  };
+  const after = book.seq ?? 0;
+  const stream = await open(after);
+  if (after === 0 || stream.ack.boot_id === book.boot) return stream;
+  stream.close();
+  return open(0);
+}
+
 /** One connection to cmux, from its ack until either side drops it. */
 async function watch({ directory, connect, book, notifier, userActive, timings, signal, say, complain, onSettled }) {
-  const kicked = { wake: () => {} };
+  const due = alarm();
   let queue = Promise.resolve();
-  const early = [];
-  let take = (event) => early.push(event);
-
-  const resumeAfter = book.seq === null ? {} : { after_seq: book.seq };
-  const stream = openEventStream(
-    connect,
-    { categories: EVENT_CATEGORIES, include_heartbeats: true, ...resumeAfter },
-    (event) => take(event),
-  );
-  let requests = null;
+  let ended = null;
+  const sockets = new Set();
+  const tracked = () => {
+    const socket = connect();
+    sockets.add(socket);
+    return socket;
+  };
   const end = () => {
-    stream.close();
-    requests?.close();
+    for (const socket of sockets) socket.destroy();
+    due.wake();
   };
   signal.addEventListener("abort", end, { once: true });
-  let ended = null;
   try {
-    const ack = await stream.acknowledged;
+    const stream = await subscribe(tracked, book);
+    const { ack } = stream;
     book.enter(ack.boot_id);
     if (ack.resume?.gap === true) book.forgetProgramStates();
     say(`connected to cmux ${ack.boot_id}`);
-    take = (event) => {
+    stream.listen((event) => {
       if (event.boot_id !== ack.boot_id) return;
       queue = queue
         .then(async () => {
+          if (signal.aborted) return;
           const news = paneSignal(event);
           if (news !== null) await book.note(news);
           book.noteSequence(event.seq);
-          if (wakesALook(event, news)) kicked.wake();
+          if (wakesALook(event, news)) due.wake();
         })
         .catch((error) => say(`could not read an event: ${error.message}`));
-    };
-    early.splice(0).forEach(take);
+    });
     stream.closed.then((reason) => {
       ended = reason;
-      kicked.wake();
+      due.wake();
     });
 
-    requests = openRequests(connect);
+    const requests = openRequests(tracked);
     let isFirst = true;
     while (!signal.aborted && ended === null && wantsCmuxFollower(directory)) {
       await queue;
@@ -136,14 +185,7 @@ async function watch({ directory, connect, book, notifier, userActive, timings, 
       book.save();
       onSettled();
       await delay(timings.refreshGapMs, undefined, { signal }).catch(() => {});
-      await new Promise((resolve) => {
-        const timer = setTimeout(resolve, timings.pollMs);
-        kicked.wake = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-        if (signal.aborted || ended !== null) kicked.wake();
-      });
+      if (!signal.aborted && ended === null) await due.wait(timings.pollMs);
     }
     if (ended !== null) throw ended;
   } finally {
@@ -186,8 +228,8 @@ export function start({
   };
   const book = new PaneBook({
     path: join(directory, "cmux", "panes.json"),
-    inspectProcess: async (pid) => {
-      const verdict = await inspectProcess(pid);
+    inspectProcess: async (pid, since) => {
+      const verdict = await inspectProcess(pid, since);
       if (verdict?.unreadable) complain("cannot read a pane process's environment, so its pane is left to herdr-core");
       return verdict;
     },
@@ -196,7 +238,7 @@ export function start({
   const notifier = cmuxNotifier({ directory, log, retryTimers, sendAlert });
 
   const describe = (error) => {
-    if (error instanceof CmuxRefusedError) {
+    if (isRefusal(error)) {
       return "cmux refused the connection. Set cmux Settings > Automation > Socket Control Mode to Automation; nothing here changes it";
     }
     if (NO_SERVER_CODES.has(error.code)) return "waiting for cmux to run";
