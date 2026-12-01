@@ -298,8 +298,23 @@ extension CmuxPaneAttach.Input {
         case "ctrl-i": return .text("\t")
         case "ctrl-m": return .text("\r")
         case "esc": return .key(CmuxKey.escape.name)
-        case let wire: return CmuxKey(named: wire).map { .key($0.name) }
+        case let wire:
+            if let key = CmuxKey(named: wire) { return .key(key.name) }
+            return sequence(wire).map { .text($0) }
         }
+    }
+
+    /// Keys cmux names none for, or none with a modifier held.
+    private static let sequencedKeys: Set<String> = Set((1...12).map { "f\($0)" })
+        .union(["home", "end", "pageup", "pagedown", "insert"])
+
+    /// The bytes a legacy terminal sends for such a key, which cmux passes on
+    /// to the program as they are.
+    private static func sequence(_ wire: String) -> String? {
+        let spec = wire.replacingOccurrences(of: "page-", with: "page").replacingOccurrences(of: "-", with: "+")
+        guard let key = spec.split(separator: "+").last, sequencedKeys.contains(String(key)),
+              let bytes = TerminalKeyEncoder.encode(spec, modes: TerminalModeTracker()) else { return nil }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     private static func isTypable(_ scalar: Unicode.Scalar) -> Bool {
