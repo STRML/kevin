@@ -422,6 +422,31 @@ struct TerminalSizeNoticeTests {
         await store.stop()
     }
 
+    /// A take can reach the attach behind the leave that ended its showing,
+    /// whether made on its own or at a tap, so it is given back once it returns.
+    @Test(arguments: [false, true])
+    func aTakeThatOutlivesItsShowingIsGivenBack(tapped: Bool) async throws {
+        let remote = Remote(fitsAtOnce: tapped)
+        let settle = Gate()
+        settle.open()
+        let store = store(remote, settle: settle)
+        try await goLive(store, remote)
+        try await waitUntil("the showing's take") { remote.fits == 1 }
+        if tapped {
+            remote.report(server: Self.elsewhere, owner: Self.otherDevice, takenAway: 1)
+            try await waitUntil("the notice") { store.sizeNotice?.phase == .offered }
+            store.takeSize()
+            try await waitUntil("the tap's take") { remote.takes == 1 }
+        }
+
+        store.setViewed(false)
+        #expect(remote.viewerLefts == 1)
+        remote.fitGate.open()
+        remote.takeGate.open()
+        try await waitUntil("the late take given back") { remote.viewerLefts == 2 }
+        await store.stop()
+    }
+
     /// A Server Kind that sizes to the view has nothing to say or take.
     @Test func aServerThatSizesToTheViewHasNoNotice() async throws {
         let remote = Remote()

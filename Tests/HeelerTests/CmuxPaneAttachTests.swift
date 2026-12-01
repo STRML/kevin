@@ -354,6 +354,33 @@ extension CmuxPaneAttachTests {
         await session.end()
     }
 
+    /// The Host may have applied it, so it is cleared on leaving, and nothing
+    /// asks for another size on its own.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func aTakeWhoseAnswerIsLostStopsClaimingTheSize(asItOpened: Bool) async throws {
+        let host = Recorder()
+        host.answer = { input in
+            if case .viewport = input { throw TransportError.timedOut }
+        }
+        let session = host.view().open(columns: 40, rows: 20, fitting: asItOpened)
+        let ownership = try #require(session.sizeOwnership)
+        if asItOpened {
+            #expect(await ownership.opened() == .unknown)
+        } else {
+            #expect(await ownership.fit() == .unknown)
+        }
+        session.resize(cols: 50, rows: 20)
+        try await quiet()
+        #expect(host.writes == [.viewport(40, 20)])
+        let reports = try #require(session.sizeReports)
+        var sizes = reports.makeAsyncIterator()
+        let report = try #require(await sizes.next())
+        #expect(report.owner != report.client)
+        ownership.viewerLeft()
+        try await settles { host.writes == [.viewport(40, 20), .clearViewport] }
+        await session.end()
+    }
+
     @Test(.timeLimit(.minutes(1))) func aNewGridTheHostRefusesForNowIsAskedAgain() async throws {
         let host = Recorder()
         var refusals = 2
