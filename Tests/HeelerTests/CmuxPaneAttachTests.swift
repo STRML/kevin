@@ -49,6 +49,25 @@ struct CmuxPaneAttachTests {
         await session.end()
     }
 
+    @Test func UIKitSelectionDeleteAndInsertionProduceOneTerminalWrite() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let pane = CmuxPaneAttach(surfaceID: "P", write: { writes.append($0) }, release: {})
+        let session = pane.open()
+        let controller = TerminalInputController()
+        let generation = controller.beginSession(writer: { session.send($0) }, cmuxPane: pane)
+        controller.sessionDidBecomeLive(generation)
+        let view = TerminalScreenView.makeConfiguredTerminal()
+        view.inputController = controller
+        view.insertText("run: café 👩‍💻")
+        let start = try #require(view.position(from: view.beginningOfDocument, offset: 5))
+        view.selectedTextRange = view.textRange(from: start, to: view.endOfDocument)
+        view.deleteBackward()
+        view.insertText("café done")
+        try await session.sendAcknowledged(Data("\r".utf8))
+        #expect(writes == [.text("\u{7f}done"), .key("enter")])
+        await session.end()
+    }
+
     @Test func closingAnAttachDiscardsItsDictationHypothesis() async throws {
         var writes: [CmuxPaneAttach.Input] = []
         let pane = CmuxPaneAttach(surfaceID: "P", write: { writes.append($0) }, release: {})
@@ -662,7 +681,7 @@ extension CmuxPaneAttachTests {
         await session.end()
     }
 
-    /// A click could choose an option, so only the wheel leaves the phone.
+    /// Only an actual local tap can click. Raw mouse reports from the emulator cannot.
     @Test(.timeLimit(.minutes(1))) func clicksAndMotionSendNothing() async throws {
         let wheel = Wheel()
         let session = try await wheel.open()

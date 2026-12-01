@@ -119,6 +119,7 @@ struct ShellTerminalView: View {
 
     private var terminalScreen: TerminalScreenView {
         var screen = TerminalScreenView(feed: store.terminalFeed)
+        screen.inputController = store.input
         screen.retention = surfaceRetention
         screen.onSizeChanged = { cols, rows in
             store.viewDidResize(cols: cols, rows: rows)

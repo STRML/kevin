@@ -193,6 +193,7 @@ final class TerminalSurfaceRetention {
         surface?.updateCallbacks(
             onSizeChanged: nil, onViewportTextChanged: nil,
             onSend: nil, onScroll: nil, onPaste: nil)
+        surface?.inputController = nil
         surface?.setDialogSource(nil)
         surface?.onOpenLink = nil
         surface?.onFontSizeChanged = nil
@@ -234,6 +235,7 @@ struct TerminalScreenView: UIViewRepresentable {
     var keyboardControl: TerminalKeyboardControl?
     /// Handed the surface once it exists, so the message-jump chrome can
     /// drive remote scroll without holding the UIKit view itself.
+    var inputController: TerminalInputController?
     var dialogSource: TerminalDialogSource?
     var scrollControl: TerminalScrollControl?
     var isLocalInputEnabled = true
@@ -292,6 +294,7 @@ struct TerminalScreenView: UIViewRepresentable {
         view.setTextInputStyle(textInputStyle)
         view.setLocalInputEnabled(isLocalInputEnabled)
         view.setRemoteScrollEnabled(isRemoteScrollEnabled)
+        view.inputController = inputController
         view.setDialogSource(dialogSource)
         reportDisplayColors()
         view.onCellPixelsChange = { [weak feed] width, height in
@@ -376,6 +379,7 @@ struct TerminalScreenView: UIViewRepresentable {
         view.setTextInputStyle(textInputStyle)
         view.setLocalInputEnabled(isLocalInputEnabled)
         view.setRemoteScrollEnabled(isRemoteScrollEnabled)
+        view.inputController = inputController
         view.setDialogSource(dialogSource)
         if claimsKeyboardOnEnable, let keyboardHandoffID {
             DispatchQueue.main.async { [weak view, weak keyboardControl] in
@@ -765,6 +769,29 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private let clipboard: TerminalClipboard
     private var dialogInteraction: TerminalDialogInteraction?
     private var dialogScrollbar: TerminalScrollbar?
+    weak var inputController: TerminalInputController?
+    private weak var touchedPane: CmuxPaneAttach?
+    private var touchedCell: CmuxPaneAttach.MouseTarget?
+    private var touchedHistory = false
+
+    private var atLiveEdge: Bool {
+        if dialogUsesAlternateScreen { return true }
+        guard let bar = dialogScrollbar, bar.len == UInt64(gridPointMapper.rows), bar.total >= bar.len else { return false }
+        return bar.offset == bar.total - bar.len
+    }
+
+    private func mouseCell(at point: CGPoint, in pane: CmuxPaneAttach) -> CmuxPaneAttach.MouseTarget? {
+        let mapper = gridPointMapper
+        let cells = CGRect(origin: mapper.gridOrigin, size: CGSize(width: CGFloat(mapper.columns) * mapper.cellSize.width,
+                                                                   height: CGFloat(mapper.rows) * mapper.cellSize.height))
+        guard window?.windowScene?.activationState == .foregroundActive, dialogMetricsReady,
+              isRemoteScrollEnabled, pane.usesAlternateScreen == dialogUsesAlternateScreen,
+              atLiveEdge, cells.contains(point), let cell = mapper.cell(at: point),
+              let text = terminalSession.readViewportText() else { return nil }
+        return pane.mouseTarget(column: cell.column - 1, row: cell.row - 1,
+                                size: .init(columns: mapper.columns, rows: mapper.rows),
+                                viewport: text.components(separatedBy: "\n"))
+    }
     var dialogMetricsReady: Bool { hasTerminalGridMetrics && cellPixels != nil && gridReportPhase == .live }
     var dialogSelectionActive: Bool { hasInlineSelection }
     var dialogUsesAlternateScreen: Bool { modeTracker.isAlternateScreen }
@@ -1579,8 +1606,12 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// is what a remote line editor understands.
     override func replace(_ range: UITextRange, withText text: String) {
         guard isLocalInputEnabled else { return }
+        if let edit = range as? TerminalInputTextRange,
+           replaceCmuxSuffix(NSRange(location: edit.location, length: edit.length), with: text, starting: true) { return }
         guard markedTextRange == nil,
               let range = range as? TerminalInputTextRange,
+              range.location >= 0, range.length >= 0, range.location <= textInputStorage.utf16.count,
+              range.length <= textInputStorage.utf16.count - range.location,
               range.location + range.length == textInputSelection.location
         else {
             recordCommittedText(text)
@@ -1613,6 +1644,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
 
     /// Ghostty brackets the send with `textWillChange`/`textDidChange`.
     private func commitText(_ text: String) {
+        if replaceCmuxSuffix(textInputSelection, with: text, starting: textInputSelection.length > 0) { return }
         recordCommittedText(text)
         super.insertText(text)
     }
@@ -1637,6 +1669,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             super.deleteBackward()
             return
         }
+        if replaceCmuxSuffix(deletionRange, with: "", starting: textInputSelection.length > 0) { return }
         trackKoreanDeletion(in: deletionRange)
 
         // The Korean keyboard composes by selecting the trailing syllables it
@@ -1653,6 +1686,26 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         }
         inputDelegate?.selectionDidChange(self)
         inputDelegate?.textDidChange(self)
+    }
+
+    /// Only UIKit's unmarked, single-line suffix belongs to a remote replacement.
+    /// A lone insertion uses Ghostty unless it continues an open correction.
+    private func replaceCmuxSuffix(_ range: NSRange, with text: String, starting: Bool) -> Bool {
+        guard !isKoreanTextInput, markedTextRange == nil, let inputController,
+              inputController.liveCmuxPane != nil, NSMaxRange(textInputSelection) == textInputStorage.utf16.count,
+              range.location >= 0, range.length >= 0, range.location <= textInputStorage.utf16.count,
+              range.length == textInputStorage.utf16.count - range.location,
+              let suffix = Range(range, in: textInputStorage) else { return false }
+        let updated = textInputStorage.replacingCharacters(in: suffix, with: text)
+        guard inputController.replaceText(from: textInputStorage, to: updated, starting: starting) else { return false }
+        reliableInputDidBegin()
+        inputDelegate?.textWillChange(self)
+        inputDelegate?.selectionWillChange(self)
+        textInputStorage = updated
+        textInputSelection = NSRange(location: updated.utf16.count, length: 0)
+        inputDelegate?.selectionDidChange(self)
+        inputDelegate?.textDidChange(self)
+        return true
     }
 
     private func recordCommittedText(_ text: String) {
@@ -1947,6 +2000,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
+            touchedCell = nil
+            touchedPane = nil
             dialogInteraction?.detach()
             stopTouchScrollMomentum()
             responderGate.invalidateTouches()
@@ -1969,6 +2024,13 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         let directTouches = Self.directTouchCount(in: touches)
         if directTouches > 0 {
+            touchedPane = inputController?.liveCmuxPane
+            touchedCell = nil
+            touchedHistory = false
+            if directTouches == 1, let touch = touches.first, let pane = touchedPane, pane.tracksMouse {
+                touchedHistory = !atLiveEdge
+                touchedCell = mouseCell(at: touch.location(in: self), in: pane)
+            }
             // The native single tap waits for double/triple taps to fail.
             // Remember the halt until that decision, even after touches end.
             touchStoppedMomentum = isTouchScrollMomentumRunning
@@ -2017,7 +2079,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             let canClick = isLocalInputEnabled && (
                 modeTracker.tracksMouse || modeTracker.isAlternateScreen
                     || keyboardActivationRegion.contains(gestureRecognizer.location(in: self)))
-            guard canClick else {
+            guard canClick || (isRemoteScrollEnabled && inputController?.liveCmuxPane?.tracksMouse == true) else {
                 // Close a menu on an inert output row or a read-only terminal
                 // without a remote click. Do not reset selection gestures:
                 // UIKit asks here before the double/triple tap has failed.
@@ -2648,12 +2710,25 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
 
     override func toggleSoftwareKeyboard() {
-        // Ghostty calls this only after selection/menu dismissal declined the
-        // tap and the native handler sent its click. Do not send a second one.
-        guard isLocalInputEnabled, let tap = inlineSelectionTap, tap.state == .ended,
-            tapAction(at: tap.location(in: self)) == .report(raisesKeyboard: true)
-        else { return }
-        requestKeyboard()
+        // Ghostty calls this only for a single tap after selection/menu handling.
+        // cmux drops Ghostty's raw mouse reports and receives this one semantic click.
+        guard let tap = inlineSelectionTap, tap.state == .ended else { return }
+        let point = tap.location(in: self)
+        defer { touchedCell = nil; touchedPane = nil; touchedHistory = false }
+        if let pane = inputController?.liveCmuxPane, touchedPane === pane, pane.tracksMouse {
+            if touchedHistory || !atLiveEdge {
+                _ = performBindingAction("scroll_to_bottom")
+                return
+            }
+            if let touchedCell, let current = mouseCell(at: point, in: pane), current.sameCell(as: touchedCell) {
+                pane.click(current)
+            }
+            if tapAction(at: point) == .report(raisesKeyboard: true), !isLocalInputEnabled {
+                dialogInteraction?.source?.focusInput()
+                return
+            }
+        }
+        if isLocalInputEnabled, tapAction(at: point) == .report(raisesKeyboard: true) { requestKeyboard() }
     }
 
     /// What a tap means, given what the terminal is currently doing.
@@ -2798,6 +2873,7 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
     TerminalSurfaceLifecycleDelegate, TerminalSurfaceGridResizeDelegate, TerminalSurfaceScrollbarDelegate
 {
     func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
+        if dialogScrollbar != scrollbar { touchedCell = nil }
         dialogScrollbar = scrollbar
         dialogInteraction?.scrollbarChanged(scrollbar)
     }

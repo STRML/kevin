@@ -506,7 +506,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
                 if surface.sizeClaims.hasTakeOut { throw TerminalAttachInputError.notSent }
                 throw CmuxPaneAttach.SizeLost()
             }
-        case .text, .paste, .key, .scroll: break
+        case .text, .paste, .key, .scroll, .click: break
         }
         let command = try input.command(attachment(of: surface))
         let isTake = if case .viewport(_, _, take: true) = input { true } else { false }
@@ -516,6 +516,13 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             case .viewport, .clearViewport: try await deliver(command, to: surface)
             case .text, .paste, .key:
                 try await surface.writes.inTurn { try await self.deliver(command, to: surface) }
+            case .click(let target, let sendBy):
+                try await surface.writes.inTurn(holdingUntil: sendBy) {
+                    try self.require(surface, user: user)
+                    guard ContinuousClock.now < sendBy, surface.grid == target.grid, let view = surface.viewers[user],
+                          view.acceptsQueuedClick(target) else { throw TerminalAttachInputError.notSent }
+                    try await self.deliver(command, to: surface)
+                }
             case .scroll(_, _, _, let sendBy):
                 try await surface.writes.inTurn(holdingUntil: sendBy) {
                     if let sendBy, ContinuousClock.now >= sendBy { throw TerminalAttachInputError.notSent }
@@ -535,7 +542,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
                     await clearUnclaimedSize(of: surface)
                 }
                 throw TerminalAttachInputError.notSent
-            case .clearViewport, .scroll: throw TerminalAttachInputError.notSent
+            case .clearViewport, .scroll, .click: throw TerminalAttachInputError.notSent
             case .text, .paste, .key: throw Self.inputTooLate
             }
         } catch {

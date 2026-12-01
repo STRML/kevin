@@ -6,6 +6,7 @@ final class CmuxPaneAttach {
         case text(String)
         case paste(String)
         case key(String)
+        case click(MouseTarget, sendBy: ContinuousClock.Instant)
         /// `take` claims the size; without it the owner's grid changes.
         case viewport(Int, Int, take: Bool = false)
         case clearViewport
@@ -13,6 +14,42 @@ final class CmuxPaneAttach {
         /// One not started out by `sendBy` is dropped.
         case scroll(lines: Int, column: Int, row: Int, sendBy: ContinuousClock.Instant? = nil)
     }
+
+    struct MouseTarget: Equatable, Sendable {
+        let grid: CmuxGrid
+        let size: CmuxGrid.Size
+        let column: Int
+        let row: Int
+        let acceptedInput: Int
+        let epoch: Int
+
+        func sameCell(as other: Self) -> Bool {
+            guard column == other.column, row == other.row, size == other.size, epoch == other.epoch,
+                  acceptedInput == other.acceptedInput, grid.renderEpoch == other.grid.renderEpoch,
+                  grid.columns == other.grid.columns, grid.rows == other.grid.rows,
+                  grid.activeScreen == other.grid.activeScreen else { return false }
+            return grid.rowSpans.filter { $0.row == row } == other.grid.rowSpans.filter { $0.row == row }
+        }
+    }
+
+    /// The first hypothesis fixes both the line being edited and the latest
+    /// time to send it. Edits after that deadline start another write.
+    @MainActor private final class Replacement {
+        let before: String
+        var after: String
+        let deadline: ContinuousClock.Instant
+        var tally: Int
+
+        init(before: String, after: String, deadline: ContinuousClock.Instant, tally: Int) {
+            self.before = before
+            self.after = after
+            self.deadline = deadline
+            self.tally = tally
+        }
+    }
+
+    private var replacement: Replacement?
+    private var inputEpoch = 0
 
     /// A resize from a view that no longer owns the size. Nothing was sent.
     struct SizeLost: Error, Equatable {}
@@ -102,6 +139,7 @@ final class CmuxPaneAttach {
             paster: TerminalAttachPaster(refusal: { _ in nil }, paste: { [input] text in
                 input.perform(isInput: true) { try await self.sendPaste(text) }
             }),
+            cmuxPane: self,
             sizeReports: reports.stream,
             sizeOwnership: TerminalSizeOwnership(
                 take: { await self.takeSize(onItsOwn: false) }, fit: { await self.takeSize(onItsOwn: true) },
@@ -110,6 +148,75 @@ final class CmuxPaneAttach {
             // In the queue's order, ahead of the new drag's first rows.
             scrollDragBegan: { [input] in input.perform { await self.forgetWheel() } },
             ender: { await self.end() })
+    }
+
+    var tracksMouse: Bool { lastGrid?.tracksMouse == true }
+    var usesAlternateScreen: Bool { lastGrid?.activeScreen == .alternate }
+
+    func mouseTarget(column: Int, row: Int, size local: CmuxGrid.Size, viewport: [String]) -> MouseTarget? {
+        guard !closed, let shown, shown.grid == lastGrid, shown.grid.showsLiveRows, shown.grid.tracksMouse,
+              size?.columns == local.columns, size?.rows == local.rows, viewport.count == local.rows,
+              (0..<min(local.columns, shown.grid.columns)).contains(column), (0..<local.rows).contains(row),
+              row + shown.top < shown.grid.rows,
+              encoder.matchesViewport(viewport)
+        else { return nil }
+        return MouseTarget(grid: shown.grid, size: local, column: column, row: row + shown.top, acceptedInput: tally.count, epoch: inputEpoch)
+    }
+
+    func click(_ target: MouseTarget) {
+        guard !closed, target.grid == lastGrid, target.acceptedInput == tally.count else { return }
+        let sendBy = now() + .milliseconds(200)
+        input.perform(isInput: true) { try await self.deliverClick(target, sendBy: sendBy) }
+    }
+
+    private func deliverClick(_ target: MouseTarget, sendBy: ContinuousClock.Instant) async throws {
+        guard now() < sendBy, acceptsQueuedClick(target) else { return }
+        try await send(.click(target, sendBy: sendBy))
+    }
+
+    func acceptsQueuedClick(_ target: MouseTarget) -> Bool {
+        !closed && inputEpoch == target.epoch && lastGrid == target.grid
+            && size?.columns == target.size.columns && size?.rows == target.size.rows
+    }
+
+    func invalidateScreenInput() {
+        inputEpoch &+= 1
+        replacement = nil
+    }
+
+    /// A local, unmarked suffix edit. Adjacent rewrites share a FIFO slot;
+    /// a key, paste, click or another view's input separates them.
+    func replaceText(from before: String, to after: String, starting: Bool) -> Bool {
+        guard !closed, after.unicodeScalars.allSatisfy({ $0.properties.generalCategory != .control }) else { return false }
+        let instant = ContinuousClock.now
+        if let replacement, instant < replacement.deadline, replacement.tally == tally.count, replacement.after == before {
+            replacement.after = after
+            tally.add()
+            replacement.tally = tally.count
+            return true
+        }
+        guard starting else { return false }
+        let group = Replacement(before: before, after: after, deadline: instant + .milliseconds(150), tally: 0)
+        replacement = group
+        let epoch = inputEpoch
+        input.perform(isInput: true) { try await self.deliverReplacement(group, epoch: epoch) }
+        group.tally = tally.count
+        return true
+    }
+
+    private func deliverReplacement(_ group: Replacement, epoch: Int) async throws {
+        try await Task.sleep(until: group.deadline, clock: .continuous)
+        guard !closed, inputEpoch == epoch else { return }
+        if replacement === group { replacement = nil }
+        let text = Self.editBytes(from: group.before, to: group.after)
+        guard !text.isEmpty else { return }
+        do { try await typed(.text(text)) }
+        catch { finish(throwing: error); throw error }
+    }
+
+    static func editBytes(from before: String, to after: String) -> String {
+        let shared = zip(before, after).prefix { $0.0 == $0.1 }.count
+        return String(repeating: "\u{7f}", count: before.count - shared) + String(after.dropFirst(shared))
     }
 
     private func type(_ bytes: Data) async throws {
@@ -143,8 +250,7 @@ final class CmuxPaneAttach {
     }
 
     /// Without mouse tracking cmux moves the Mac's view, or turns the wheel
-    /// into arrow keys. Clicks and motion are never sent: a click could choose
-    /// an option.
+    /// into arrow keys. Raw click reports and motion never enter the wheel path.
     private func turnWheel(_ reports: [TmuxReport]) {
         guard lastGrid?.takesWheel == true, let shown else { return }
         for notch in reports.compactMap(\.wheel) {
@@ -449,6 +555,7 @@ extension CmuxPaneAttach.Input {
         case .clearViewport: return .clearViewport(attachment)
         case .scroll(let lines, let column, let row, let sendBy):
             return .scroll(attachment, lines: lines, column: column, row: row, sendBy: sendBy)
+        case .click(let cell, let sendBy): return .click(attachment, column: cell.column, row: cell.row, sendBy: sendBy)
         case .key(let name):
             guard let key = CmuxKey(named: name) else { throw TerminalAttachInputError.notSent }
             return .key(attachment, key)
@@ -509,11 +616,14 @@ private struct CmuxWheel {
     }
 }
 
-private extension CmuxGrid {
+extension CmuxGrid {
     /// Only where the wheel reaches the program: elsewhere cmux turns it into
     /// arrow keys or moves the Mac's own view.
     var takesWheel: Bool {
-        activeScreen == .alternate
-            && modes.contains { !$0.ansi && [1000, 1002, 1003].contains($0.code) && $0.on }
+        activeScreen == .alternate && tracksMouse
+    }
+
+    var tracksMouse: Bool {
+        modes.contains { !$0.ansi && [1000, 1002, 1003].contains($0.code) && $0.on }
     }
 }
