@@ -121,8 +121,7 @@ struct HostHelperFiles: HostNotificationFiles {
         let layout = try await layout()
         let data = try await host.readHostHelperFile(
             at: layout.file(named: HostHelperLayout.apnsStatusFileName), privateDirectory: layout.directory)
-        return HostHelperApnsReading(
-            data: data, macNow: layout.locations.macEpoch.map { Date(timeIntervalSince1970: TimeInterval($0)) })
+        return HostHelperApnsReading(data: data, macNow: layout.hostNow)
     }
 
     func replaceUsageAccountFile(_ contents: Data) async throws {
