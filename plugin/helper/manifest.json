@@ -95,7 +95,7 @@
     },
     {
       "path": "notifications/notifier.js",
-      "sha256": "6401987fce14641d4d504c10380fe7b5d56fede21625b3c36189ec878afedf66"
+      "sha256": "5a994bae0513bd5401db684494f778ce83055e278d7d05753e74cc72a5efc8af"
     },
     {
       "path": "notifications/seen-marks.js",

@@ -231,19 +231,27 @@ suite("an alert APNs puts off for fifteen minutes", () => {
     await waitFor(() => delivered().length === 1, "the delivery once the key is back");
   });
 
-  test("keeps its deadline through a reconnect to the same cmux", async () => {
-    cmux.notify("a", "Completed");
-    await waitFor(() => apns.requests.length === 1, "the first send");
-    await sleep(30);
-    await clock.advance(899_000);
-    await cmux.stop();
-    await sleep(60);
-    await cmux.start();
-    await settle();
-    await clock.advance(2_000);
-    await waitFor(() => delivered().length === 1, "the delivery after the pause");
-    assert.equal(apns.requests.length, 2);
-  });
+  for (const [name, before, during] of [
+    ["late in the pause", 899_000, 0],
+    ["for most of the pause", 100_000, 700_000],
+    ["until after the pause ended", 100_000, 900_000],
+  ]) {
+    test(`keeps its deadline though the same cmux was gone ${name}`, async () => {
+      cmux.notify("a", "Completed");
+      await waitFor(() => apns.requests.length === 1, "the first send");
+      await sleep(30);
+      await clock.advance(before);
+      await cmux.stop();
+      await sleep(60);
+      await clock.advance(during);
+      await cmux.start();
+      await settle();
+      await clock.advance(Math.max(901_000 - before - during, 0));
+      await waitFor(() => delivered().length === 1, "the delivery by the end of the pause");
+      await clock.advance(3_600_000);
+      assert.equal(apns.requests.length, 2);
+    });
+  }
 
   test("follows a debounce's try, made when a retry was due, with a wait and not with another try", async () => {
     answers.push({ status: 429, headers: { "retry-after": "5" } });
