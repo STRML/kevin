@@ -64,11 +64,23 @@ actor RecordingCmuxTransport: CmuxTransport {
     func send(_ command: CmuxCommand, generation: Int?) async throws -> CmuxReply {
         commands.append((generation, command))
         try await beforeReply?(command)
-        guard case .attach(let surface, _) = command else { return reply }
         var answer = reply
-        answer.attachment = Self.held(surface)
+        switch command {
+        case .attach(let surface, _): answer.attachment = Self.held(surface)
+        case .settle: answer.gridSequence = screens + 1
+        default: return answer
+        }
+        if let screen {
+            screens += 1
+            if let event = screen(screens) { eventsPipe.continuation.yield(event) }
+        }
         return answer
     }
+    /// What the loop sends after an attach or a settle, under the number given.
+    private var screen: (@Sendable (Int) -> CmuxEvent?)?
+    private var screens = 0
+    var nextScreen: Int { screens + 1 }
+    func paint(_ screen: (@Sendable (Int) -> CmuxEvent?)?) { self.screen = screen }
     /// The attachment every attach of `surface` answers with.
     static func held(_ surface: String) -> CmuxAttachment {
         CmuxAttachment(surfaceID: surface, id: "held")
