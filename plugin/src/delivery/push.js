@@ -1,30 +1,16 @@
-// Sending through the Push Relay.
+// Sending through a self-built Push Relay, for the Herdr TUI plugin's hooks.
+// The Host Helper sends to APNs itself (ADR 0069).
 //
 // The relay never retries by design (ADR 0008), so senders do: transient
 // failures (network errors, 429, 5xx) retry up to SEND_ATTEMPTS. Shared by the
-// notify and activity hooks and the Host Helper (ADR 0033).
+// notify and activity hooks.
 
-import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+
+export { collapseKeyFor } from "./collapse-key.js";
 
 const SEND_ATTEMPTS = 3;
 const REQUEST_TIMEOUT_MS = 10_000;
-
-/**
- * The `apns-collapse-id` passed through the relay so a newer status replaces
- * an older notification for the same pane. Keyed by the device's Notification
- * Key so it stays opaque: the relay can neither read nor dictionary-guess the
- * pane id behind it. 16 bytes -> 22 chars, well under APNs' 64-byte cap.
- */
-export function collapseKeyFor(key, paneId) {
-  return createHash("sha256")
-    .update(key)
-    .update("HERDR-NOTIFY-COLLAPSE:")
-    .update(paneId, "utf8")
-    .digest()
-    .subarray(0, 16)
-    .toString("base64url");
-}
 
 function isRelayOrigin413(detail) {
   try {
@@ -64,7 +50,7 @@ async function postPush(relayUrl, body, retryDelayMs, { canResendSmaller }) {
     lastFailure = `relay answered ${response.status}: ${detail}`;
     if (response.status !== 429 && response.status < 500) break;
   }
-  throw new Error(`push for token ${body.token.slice(0, 8)}… failed: ${lastFailure}`);
+  throw new Error(`push failed: ${lastFailure}`);
 }
 
 /**

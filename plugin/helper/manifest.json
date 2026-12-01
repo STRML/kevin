@@ -63,11 +63,11 @@
     },
     {
       "path": "notifications/activity.js",
-      "sha256": "0a89f18e7b285d39716fdc74a18e47ac499bc68dc36c37e89b07332d56c27e7a"
+      "sha256": "a12c9631b1a85b9dab5d715cc964f6eac9667b0da6da29f4e31b830e606e644f"
     },
     {
       "path": "notifications/notifier.js",
-      "sha256": "3667d0e51fdf8dd520fe15590897d1ef0f829836e3c225c0c22c7ac70bc6c36f"
+      "sha256": "251bd3adaea9ab4345adb6bf409f1534e5b0b99423f6a78c74fc751a708db293"
     },
     {
       "path": "notifications/seen-marks.js",
@@ -110,16 +110,32 @@
       "sha256": "9e6fc10bacccd383edf55ccc2f4c64b39f52c2dad2fa2a462f0910e730944ae0"
     },
     {
-      "path": "shared/delivery/activity-seal.js",
-      "sha256": "07b26ef76df758b34822e6502d3a37636efd3981e286aec2daa72e0c1b4e5bc1"
+      "path": "shared/delivery/activity-fit.js",
+      "sha256": "ad5925799f73a3e040c9fc2af93ee4e036d9e7a7f4ddd2e81f0865943ec5b963"
     },
     {
-      "path": "shared/delivery/push.js",
-      "sha256": "9cbec4370b580eabf3a708264fd862fd2fc82d88c823a33fb00b14900399746b"
+      "path": "shared/delivery/apns-config.js",
+      "sha256": "2600a2b8a6737a78e20e2524b0d31f43d539115110b9a4b7cc9247109b689088"
+    },
+    {
+      "path": "shared/delivery/apns-connections.js",
+      "sha256": "4679f084f50ef4843156511c62708f4f7d72497b45e938a3758a5eba27bb7a6e"
+    },
+    {
+      "path": "shared/delivery/apns-token.js",
+      "sha256": "bfd0b01b0b37fc4f252bf658f126f031b45728670afbcb78da4b9d338a70e410"
+    },
+    {
+      "path": "shared/delivery/apns.js",
+      "sha256": "fd2a9b5c27e01e3795ddb7bdc423db3ddc46592f721aa00b3105c3ee28583ef6"
+    },
+    {
+      "path": "shared/delivery/collapse-key.js",
+      "sha256": "7db0b3be2587909a6b7e2a4be55bd12c02c2c1fb932168ea59084c8ec0618fc5"
     },
     {
       "path": "shared/delivery/registrations.js",
-      "sha256": "4196325a92b39377ab1db4f6d58f301b712e3bd131b93471cc3fd479f32040fb"
+      "sha256": "411ff51bfea065a8aee4779a94a4444952964c15811bc879ada842d9abd163a0"
     },
     {
       "path": "shared/display-text.js",

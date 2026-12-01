@@ -1,10 +1,9 @@
 // Live Activity updates from the Helper (ADR 0033, docs/agents/live-activity-contract.md):
-// the fake core socket on one side and the fake Push Relay on the other, with the
+// the fake core socket on one side and the fake APNs on the other, with the
 // Helper's real listener between.
 
 import { afterEach, beforeEach, suite, test } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -14,6 +13,7 @@ import { seenMarkFileName } from "../helper/notifications/seen-marks.js";
 import { notificationKeyId } from "../helper/shared/notification-envelope.js";
 import { decryptActivityEnvelope } from "../src/activity-envelope.js";
 import { FakeCore, exchange, waitFor } from "./support/fake-core.js";
+import { startApnsFor } from "./support/fake-apns.js";
 
 const STATUS = exchange("server-status").result;
 const CORE = STATUS.core.id;
@@ -39,30 +39,19 @@ const SHELL = { pid: 4243, name: "zsh", argv: ["-zsh"], cwd: "/work/app" };
 let root;
 let directory;
 let env;
-let relay;
+let apns;
 let logs;
 const running = [];
 
-async function startRelay(respond = () => ({ status: 200, body: {} })) {
-  const requests = [];
-  const server = createServer((req, res) => {
-    let raw = "";
-    req.on("data", (chunk) => (raw += chunk));
-    req.on("end", () => {
-      const request = { path: req.url, body: JSON.parse(raw) };
-      const { status, body } = respond(request, requests.length);
-      requests.push(request);
-      res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify(body));
-    });
-  });
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  running.push(() => new Promise((done) => server.close(done)));
-  return { url: `http://127.0.0.1:${server.address().port}`, requests };
+/** A fake APNs that this test's `apns.json` points at. */
+async function startApns(respond) {
+  const fake = await startApnsFor(directory, respond);
+  running.push(() => fake.close());
+  return fake;
 }
 
-function writeConfig(relayUrl) {
-  writeFileSync(join(directory, "notify.json"), JSON.stringify({ relay_url: relayUrl, activity_debounce_ms: DEBOUNCE_MS, retry_delay_ms: 1 }));
+function writeConfig() {
+  writeFileSync(join(directory, "notify.json"), JSON.stringify({ activity_debounce_ms: DEBOUNCE_MS, retry_delay_ms: 1 }));
 }
 
 function entry(key, alert, activity, { session = SESSION, live = {} } = {}) {
@@ -136,7 +125,7 @@ function send(core, type, terminal, data) {
 const status = (core, terminal, state, app = "claude-code") =>
   send(core, "status", terminal, { status: { state, app }, records: {}, reported: true });
 
-const updatesTo = (token) => relay.requests.map((request) => request.body).filter((body) => body.token === token);
+const updatesTo = (token) => apns.requests.map((request) => request.body).filter((body) => body.token === token);
 const lastTo = (token) => updatesTo(token).at(-1);
 const opened = (body, key) => decryptActivityEnvelope(body.envelope, key);
 const quiet = () => new Promise((done) => setTimeout(done, DEBOUNCE_MS * 4));
@@ -150,8 +139,8 @@ beforeEach(async () => {
   mkdirSync(directory, { mode: 0o700 });
   env = { HOME: root, XDG_RUNTIME_DIR: join(root, "r") };
   logs = [];
-  relay = await startRelay();
-  writeConfig(relay.url);
+  apns = await startApns();
+  writeConfig();
 });
 
 afterEach(async () => {
@@ -160,15 +149,15 @@ afterEach(async () => {
 });
 
 suite("an update to a registered activity token", () => {
-  test("is sealed with that device's key and carries the relay's shape", async () => {
+  test("is sealed with that device's key and carries what a Live Activity push needs", async () => {
     register(entry(KEY_A, ALERT_A, ACTIVITY_A), entry(KEY_B, ALERT_B, ACTIVITY_B));
     await connected([agent("t1")]);
     await pushes(ACTIVITY_A, 1);
     await pushes(ACTIVITY_B, 1);
 
     for (const [token, key] of [[ACTIVITY_A, KEY_A], [ACTIVITY_B, KEY_B]]) {
-      const request = relay.requests.find((candidate) => candidate.body.token === token);
-      assert.equal(request.path, "/push");
+      const request = apns.requests.find((candidate) => candidate.body.token === token);
+      assert.equal(request.path, `/3/device/${token}`);
       const { body } = request;
       assert.equal(body.kind, "liveactivity");
       assert.equal(body.env, "sandbox");
@@ -284,7 +273,7 @@ suite("an update to a registered activity token", () => {
     await pushes(ACTIVITY_A, 1);
     await quiet();
 
-    assert.deepEqual([...new Set(relay.requests.map((request) => request.body.token))], [ACTIVITY_A]);
+    assert.deepEqual([...new Set(apns.requests.map((request) => request.body.token))], [ACTIVITY_A]);
   });
 
   test("a device with no activity token hears nothing", async () => {
@@ -292,13 +281,13 @@ suite("an update to a registered activity token", () => {
     await connected([agent("t1")]);
     await quiet();
 
-    assert.equal(relay.requests.length, 0);
+    assert.equal(apns.requests.length, 0);
   });
 });
 
 suite("when it is sent", () => {
   test("one Terminal's reports that change nothing do not hold back another's Blocked", async () => {
-    writeFileSync(join(directory, "notify.json"), JSON.stringify({ relay_url: relay.url, activity_debounce_ms: 80, retry_delay_ms: 1 }));
+    writeFileSync(join(directory, "notify.json"), JSON.stringify({ activity_debounce_ms: 80, retry_delay_ms: 1 }));
     register(entry(KEY_A, ALERT_A, ACTIVITY_A));
     const core = await connected([agent("t1"), agent("t2")]);
     await pushes(ACTIVITY_A, 1);
@@ -541,14 +530,14 @@ suite("across connections", () => {
     await quiet();
     await first.stop();
     while (running.length > 0) await running.pop()();
-    relay = await startRelay();
-    writeConfig(relay.url);
+    apns = await startApns();
+    writeConfig();
     logs = [];
 
     await connected([agent("t1")]);
     await quiet();
 
-    assert.equal(relay.requests.length, 0);
+    assert.equal(apns.requests.length, 0);
   });
 
   test("what moved while no Helper ran is sent once it is back", async () => {
@@ -591,7 +580,7 @@ suite("across connections", () => {
     assert.equal(updatesTo(ACTIVITY_A).length, 1);
 
     // 2. An unchanged Pane ("t2") keeps its signature across missed, so unchanged reports on it do not hold back "t1"'s Blocked.
-    writeFileSync(join(directory, "notify.json"), JSON.stringify({ relay_url: relay.url, activity_debounce_ms: 80, retry_delay_ms: 1 }));
+    writeFileSync(join(directory, "notify.json"), JSON.stringify({ activity_debounce_ms: 80, retry_delay_ms: 1 }));
     nextSeq += 1;
     core.last.sendEvents(
       `${JSON.stringify({
@@ -612,7 +601,7 @@ suite("across connections", () => {
     assert.equal(updatesTo(ACTIVITY_A).length, 2);
 
     // 3. A Pane ("t2") that leaves in missed loses its signature, so recreating it with its prior state resets a pending debounce.
-    writeFileSync(join(directory, "notify.json"), JSON.stringify({ relay_url: relay.url, activity_debounce_ms: 400, retry_delay_ms: 1 }));
+    writeFileSync(join(directory, "notify.json"), JSON.stringify({ activity_debounce_ms: 400, retry_delay_ms: 1 }));
     nextSeq += 1;
     core.last.sendEvents(
       `${JSON.stringify({
@@ -647,13 +636,13 @@ suite("across connections", () => {
     assert.equal(lastTo(ACTIVITY_A).event, "end");
   });
 
-  test("a relay that cannot be reached leaves the update to try again", async () => {
+  test("an APNs that cannot be reached leaves the update to try again", async () => {
     register(entry(KEY_A, ALERT_A, ACTIVITY_A));
-    writeConfig("http://127.0.0.1:9");
+    apns.unreachable();
     const core = await connected([agent("t1")]);
     await waitFor(() => logs.some((line) => line.includes("could not update")), "the failure", 15_000);
 
-    writeConfig(relay.url);
+    apns.reachable();
     send(core, "foreground", "t1", CLAUDE);
     await pushes(ACTIVITY_A, 1);
   });
@@ -664,10 +653,10 @@ suite("across connections", () => {
     await pushes(ACTIVITY_A, 1);
     assert.equal(lastTo(ACTIVITY_A).priority, 10);
 
-    writeConfig("http://127.0.0.1:9");
+    apns.unreachable();
     send(core, "created", "t2", agent("t2"));
     await waitFor(() => logs.some((line) => line.includes("could not update")), "the failure", 15_000);
-    writeConfig(relay.url);
+    apns.reachable();
     send(core, "foreground", "t1", CLAUDE);
     await pushes(ACTIVITY_A, 2);
 
@@ -676,10 +665,10 @@ suite("across connections", () => {
   });
 });
 
-suite("a token the relay says is gone", () => {
+suite("a token APNs says is gone", () => {
   test("leaves only its Live Activity field, and the alert token stays", async () => {
-    relay = await startRelay((request) => (request.body.token === ACTIVITY_A ? { status: 410, body: {} } : { status: 200, body: {} }));
-    writeConfig(relay.url);
+    apns = await startApns((request) => (request.body.token === ACTIVITY_A ? { status: 410, body: {} } : { status: 200, body: {} }));
+    writeConfig();
     register(entry(KEY_A, ALERT_A, ACTIVITY_A), entry(KEY_B, ALERT_B, ACTIVITY_B));
     const device = notificationKeyId(KEY_A);
     writeFileSync(join(directory, seenMarkFileName(device)), JSON.stringify({ core: CORE, device, marks: [], v: 1 }));

@@ -16,7 +16,9 @@ No push-to-start in v1.
 
 On a herdr-core Host the Heeler Host Helper takes the plugin's place (ADR 0033):
 the app writes the push token into the Helper's `notifications.json`, and the
-Helper drives updates and the end through this same relay request. It reads
+Helper drives updates and the end straight to APNs
+([ADR 0069](../adr/0069-direct-apns.md)): the relay request below is not used,
+and the APNs request below is what it sends, with its own key. It reads
 every status below from what the core reports, and counts Done per device from
 that device's seen marks, so each device's token has its own counts and list.
 

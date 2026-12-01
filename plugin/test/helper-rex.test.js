@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createDecipheriv, createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer as createHttpServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,6 +28,7 @@ import { notificationKeyId } from "../helper/shared/notification-envelope.js";
 import { rexUsageListener } from "../helper/usage/recorder.js";
 import { decryptActivityEnvelope } from "../src/activity-envelope.js";
 import { waitFor } from "./support/fake-core.js";
+import { startApnsFor } from "./support/fake-apns.js";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const TERMINAL_CREATOR = "com.superlogical.terminal";
@@ -275,22 +275,11 @@ async function startMockRexServer(socketPath, options = {}) {
   };
 }
 
-async function startRelay(respond = () => ({ status: 200, body: {} })) {
-  const requests = [];
-  const server = createHttpServer((req, res) => {
-    let raw = "";
-    req.on("data", (chunk) => (raw += chunk));
-    req.on("end", async () => {
-      const request = { path: req.url, body: JSON.parse(raw) };
-      const { status, body } = await respond(request, requests.length);
-      requests.push(request);
-      res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify(body));
-    });
-  });
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  cleanups.push(() => new Promise((done) => server.close(done)));
-  return { url: `http://127.0.0.1:${server.address().port}`, requests };
+/** A fake APNs that this test's `apns.json` points at. */
+async function startApns() {
+  const fake = await startApnsFor(directory);
+  cleanups.push(() => fake.close());
+  return fake;
 }
 
 function openAlert(envelope, key) {
@@ -303,11 +292,10 @@ function openAlert(envelope, key) {
   return JSON.parse(Buffer.concat([decipher.update(sealed.subarray(0, sealed.length - 16)), decipher.final()]).toString("utf8"));
 }
 
-function writeNotifyConfig(relayUrl) {
+function writeNotifyConfig() {
   writeFileSync(
     join(directory, "notify.json"),
     JSON.stringify({
-      relay_url: relayUrl,
       debounce_ms: 15,
       activity_debounce_ms: 15,
       retry_delay_ms: 1,
@@ -770,8 +758,8 @@ suite("Rex follower, notifications, Live Activity, and Usage", () => {
     });
 
     cpSync(HELPER, join(directory, "app"), { recursive: true });
-    const relay = await startRelay();
-    writeNotifyConfig(relay.url);
+    const apns = await startApns();
+    writeNotifyConfig();
     registerRex({ blocked: true, done: true, activity: ACTIVITY_A });
 
     const socketPath = join(root, "rex-live.sock");
@@ -851,9 +839,9 @@ suite("Rex follower, notifications, Live Activity, and Usage", () => {
         },
       });
 
-    const alerts = () => relay.requests.filter((r) => r.body.kind !== "liveactivity" && r.body.token === ALERT_A);
+    const alerts = () => apns.requests.filter((r) => r.body.kind !== "liveactivity" && r.body.token === ALERT_A);
     const activities = () =>
-      relay.requests.map((r) => r.body).filter((b) => b.kind === "liveactivity" && b.token === ACTIVITY_A);
+      apns.requests.map((r) => r.body).filter((b) => b.kind === "liveactivity" && b.token === ACTIVITY_A);
 
     emitStatus("working", "2026-11-28T12:00:05Z");
     await waitFor(() => activities().some((a) => a.counts?.working === 1), "working live activity", PATIENCE_MS);

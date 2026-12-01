@@ -20,7 +20,8 @@ import { normalizeSessionName } from "../core/session-name.js";
 import { AGENT_EVENTS, decisionSignature, foldEvent, foldRecord } from "../core/turn-fold.js";
 import { TurnState } from "../core/turn-state.js";
 import { strippedSidebarTitle } from "../shared/activity-rows.js";
-import { collapseKeyFor, sendAlertPush } from "../shared/delivery/push.js";
+import { apnsSender } from "../shared/delivery/apns.js";
+import { collapseKeyFor } from "../shared/delivery/collapse-key.js";
 import { pruneAlertTokens, readAlertDevices, registeredSessions } from "../shared/delivery/registrations.js";
 import { forDisplay } from "../shared/display-text.js";
 import { readNotificationConfig } from "../shared/notification-config.js";
@@ -103,6 +104,7 @@ class Terminal {
 
 function createNotifier({
   directory,
+  log,
   say,
   memoryPath,
   registrationSession,
@@ -114,6 +116,9 @@ function createNotifier({
   retryTimers,
 }) {
   const sessions = new Map();
+  const apns = apnsSender({ directory, log });
+  // Says at once why nothing would be sent, not at the first Agent that blocks.
+  apns.ready();
 
   function sessionNamed(key) {
     let memory = sessions.get(key);
@@ -162,7 +167,6 @@ function createNotifier({
 
   /** Sends one notification to each device, and returns the tokens whose send failed. */
   async function deliver(key, address, inspected, status, flag, wants = () => true) {
-    const config = readNotificationConfig(directory);
     const devices = readAlertDevices(directory, flag, registrationSession(key)).filter(wants);
     if (devices.length === 0) return [];
     const payload = {
@@ -178,11 +182,11 @@ function createNotifier({
     for (const device of devices) {
       try {
         const envelope = encryptNotificationEnvelope(payload, device.key);
-        const outcome = await sendAlertPush(config.relayUrl, device, envelope, collapseKeyFor(device.key, address), config.retryDelayMs);
+        const outcome = await apns.sendAlert(device, envelope, collapseKeyFor(device.key, address));
         if (outcome !== "ok") gone.push(device);
       } catch (error) {
         failed.push(device.token);
-        say(key, `could not notify about ${JSON.stringify(address)}: ${error.message}`);
+        if (error.code !== "backing_off") say(key, `could not notify about ${JSON.stringify(address)}: ${error.message}`);
       }
     }
     // Housekeeping, which says nothing of who heard this: the next 410 tries it again.
@@ -192,7 +196,7 @@ function createNotifier({
         for (const device of gone) removeSeenMarks(directory, notificationKeyId(device.key));
       }
     } catch (error) {
-      say(key, `could not remove a device the relay says is gone: ${error.message}`);
+      say(key, `could not remove a device APNs says is gone: ${error.message}`);
     }
     return failed;
   }
@@ -215,6 +219,8 @@ function createNotifier({
   }
 
   async function send(key, memory, address, terminal, record) {
+    // Nothing reads as notified while nothing can be sent.
+    if (!apns.ready()) return;
     const inspected = inspectItem(record, terminal.turns);
     // A send that failed waits for the next decision while what it said still holds.
     // What was notified is noted only once `deliver` returns: a report during the send
@@ -263,7 +269,7 @@ function createNotifier({
     remember(key, memory);
   }
 
-  // One at a time per Terminal: the relay can take a while, and a decision made
+  // One at a time per Terminal: a send can take a while, and a decision made
   // during another's send must see what that send settled.
   function decideNext(key, memory, address, terminal) {
     terminal.deciding = terminal.deciding
@@ -365,6 +371,7 @@ export function notificationListener({ directory, log = () => {}, retryTimers = 
   const say = (session, line) => log(`core session ${JSON.stringify(session)}: ${line}`);
   const notifier = createNotifier({
     directory,
+    log,
     say,
     memoryPath: (session) => join(directory, "state", "notify", `${session}.json`),
     registrationSession: (session) => session,
@@ -441,6 +448,7 @@ export function tmuxNotificationListener({ directory, log = () => {}, retryTimer
   const say = (socket, line) => log(`tmux socket ${JSON.stringify(socket)}: ${line}`);
   const notifier = createNotifier({
     directory,
+    log,
     say,
     memoryPath: (socket) => join(directory, "tmux", socket, "notify.json"),
     registrationSession: (socket) => `tmux/${socket}`,
@@ -508,6 +516,7 @@ export function rexNotificationListener({ directory, log = () => {}, retryTimers
   const say = (_key, line) => log(`rex: ${line}`);
   const notifier = createNotifier({
     directory,
+    log,
     say,
     memoryPath: () => join(directory, "rex", "notify.json"),
     registrationSession: () => REX_SESSION,
