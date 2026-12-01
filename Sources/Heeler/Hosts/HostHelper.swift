@@ -91,6 +91,8 @@ struct HostHelperBundle: Sendable, Equatable {
 /// live in `directory`, whose `app` folder alone gets replaced.
 struct HostHelperLayout: Sendable, Equatable {
     static let recordFileName = HostHelperScript.recordFileName
+    /// Where the Helper reports whether it can send to Apple (`HostHelperApnsState`).
+    static let apnsStateFileName = "apns-state.json"
 
     let directory: String
     let manager: HostHelperServiceManager
@@ -397,6 +399,39 @@ struct HostHelperReading: Sendable, Equatable {
 
     func notificationStanding(for serverKind: ServerKind) -> HostHelperNotificationStanding {
         HostHelperNotificationStanding(self, serverKind: serverKind)
+    }
+}
+
+/// Whether the Mac a Helper runs on can send to Apple: the one word it writes
+/// to `apns-state.json`, with no key, key id, team id or path. The Host page
+/// shows notifications as working only for `ready`.
+enum HostHelperApnsState: String, Sendable, Equatable {
+    case ready
+    case missing
+    case unreadable
+
+    /// Nil for a file that is absent or does not say, as an older Helper's Host:
+    /// that leaves notifications as the rest of the Helper's standing has them.
+    static func decode(_ data: Data?) -> HostHelperApnsState? {
+        guard let data,
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            object["v"] as? Int == 1,
+            let word = object["apns"] as? String
+        else { return nil }
+        return HostHelperApnsState(rawValue: word)
+    }
+
+    /// What the Host's notifications row says instead of on, with a line of help.
+    /// Nil when the Mac can send.
+    var requirement: String? {
+        switch self {
+        case .ready:
+            nil
+        case .missing:
+            String(localized: "Add an Apple push key on this Mac. Kevin sends notifications straight to Apple with a key from your own Apple Developer account, saved beside the Host Helper in apns.json.")
+        case .unreadable:
+            String(localized: "The Apple push key on this Mac cannot be read. Make apns.json and the key file readable by your account only, then check again.")
+        }
     }
 }
 
