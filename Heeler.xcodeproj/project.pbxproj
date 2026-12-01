@@ -686,6 +686,7 @@
 		79C46F7479FB413845C93247 /* ChatLineFramerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70329190BDE5019584E5CF51 /* ChatLineFramerTests.swift */; };
 		7A73A34256C7B55060AAE9DE /* ConsoleDetailPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86F44B0C95580FC88ED880FD /* ConsoleDetailPresentationTests.swift */; };
 		7A8A7E5229F7D8B6D8DD0DAA /* HeelerSSH in Frameworks */ = {isa = PBXBuildFile; productRef = AA935DB3E0C8656A6B4C33B2 /* HeelerSSH */; };
+		7ACE1FE29838DB3023D0F0E9 /* cmux-grid-dev.json in Resources */ = {isa = PBXBuildFile; fileRef = 0987EDEB19614BBD561C1DE1 /* cmux-grid-dev.json */; };
 		7AE6192AFC124330E8A619E3 /* ChatSendWitness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52E227DFBE58A2EC6054B55A /* ChatSendWitness.swift */; };
 		7B1292E9A9C6175D1272755D /* ConsoleHostStatusPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 530D32C2D59D0DD128053804 /* ConsoleHostStatusPresentation.swift */; };
 		7B3DE2945FDDFFE030150E18 /* CodexTranscriptLocator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6016B698725D9A00C38DE545 /* CodexTranscriptLocator.swift */; };
@@ -1540,6 +1541,7 @@
 		08B2655F8FDE37EAC2615457 /* AgentRouteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentRouteTests.swift; sourceTree = "<group>"; };
 		08D81528C94C69EA93E4F315 /* ConsoleSidebarChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsoleSidebarChrome.swift; sourceTree = "<group>"; };
 		08F1AEF22557C71005C85CF1 /* FileChatTranscriptCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileChatTranscriptCache.swift; sourceTree = "<group>"; };
+		0987EDEB19614BBD561C1DE1 /* cmux-grid-dev.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "cmux-grid-dev.json"; sourceTree = "<group>"; };
 		098C31232D2C36F910033723 /* droid */ = {isa = PBXFileReference; lastKnownFileType = folder; name = droid; path = integrations/droid; sourceTree = SOURCE_ROOT; };
 		09C8B33506454D0170CEEC11 /* PiTranscriptLocator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PiTranscriptLocator.swift; sourceTree = "<group>"; };
 		09C9FB49251E6D882F895843 /* RexProgramStatusLiveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexProgramStatusLiveTests.swift; sourceTree = "<group>"; };
@@ -4897,6 +4899,7 @@
 		F3E669D1CA6D978A80B0080D /* Fixtures */ = {
 			isa = PBXGroup;
 			children = (
+				0987EDEB19614BBD561C1DE1 /* cmux-grid-dev.json */,
 				DEADEF0E7739E5F7D32F5A01 /* cmux-grid-shell.json */,
 				AE3F9AF1350431041095083F /* cmux-grid-synthetic.json */,
 			);
@@ -5089,6 +5092,7 @@
 			files = (
 				32FD10D6802D96EF929E544E /* ChatFixtures in Resources */,
 				1893E3BC51C970A950250193 /* claude-code-hooks-v1.json in Resources */,
+				7ACE1FE29838DB3023D0F0E9 /* cmux-grid-dev.json in Resources */,
 				E4C489A8CEBBA5CAB10E123C /* cmux-grid-shell.json in Resources */,
 				18C683366C62B66CB2F338C5 /* cmux-grid-synthetic.json in Resources */,
 				591C3A0B6A0E40A7B66D6CC5 /* cmux-notify-v1.json in Resources */,
