@@ -80,14 +80,40 @@ function sidebarSignal(event) {
   };
 }
 
-/** `{surface, kind, pid, lastingProcess, activity, at}` from one event frame, or null when it says nothing of a pane's Agent. */
+// A program's own OSC 7501 record. Only the root one, without an id, is the
+// Agent's; a program reports it again only when it changes.
+function programSignal(event) {
+  const { payload } = event;
+  const isRootCleared = payload.event === "clear" && payload.id === "";
+  const root = Array.isArray(payload.records) ? payload.records.find((record) => record?.id === "") : undefined;
+  if (!isRootCleared && typeof root?.state !== "string") return null;
+  return {
+    surface: surfaceNamed(event.surface_id),
+    kind: null,
+    pid: null,
+    lastingProcess: true,
+    activity: null,
+    programState: isRootCleared ? "clear" : root.state,
+  };
+}
+
+const SIGNAL_READERS = [
+  ["agent.hook.", hookSignal],
+  ["sidebar.metadata.updated", sidebarSignal],
+  ["program_status.changed", programSignal],
+];
+
+/** Whether the pane's Agent itself says a dialog waits. Only OMP's word is taken (ADR 0070). */
+export const holdsDialog = (pane) => pane.kind === "omp" && pane.programState === "blocked";
+
+/** `{surface, kind, pid, lastingProcess, activity, at}`, with `programState` for a status report, or null. */
 export function paneSignal(event) {
   if (typeof event?.name !== "string" || typeof event.payload !== "object" || event.payload === null) return null;
-  let signal = null;
-  if (event.name.startsWith("agent.hook.")) signal = hookSignal(event);
-  else if (event.name === "sidebar.metadata.updated") signal = sidebarSignal(event);
+  const read = SIGNAL_READERS.find(([name]) => event.name.startsWith(name))?.[1];
+  const signal = read?.(event) ?? null;
   const at = instant(event.occurred_at);
-  if (signal === null || signal.surface === null || signal.kind === null || at === null) return null;
+  if (signal === null || signal.surface === null || at === null) return null;
+  if (signal.kind === null && signal.programState === undefined) return null;
   return { ...signal, at };
 }
 

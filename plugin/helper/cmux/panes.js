@@ -9,7 +9,18 @@ const VERSION = 1;
 const VERDICT_LIFE_MS = 60_000;
 const ACTIVITY_FIELDS = { strong: "strongAt", weak: "weakAt", request: "requestAt" };
 
-const emptyPane = () => ({ kind: null, pid: null, excluded: false, strongAt: 0, weakAt: 0, requestAt: 0 });
+const emptyPane = () => ({
+  kind: null,
+  pid: null,
+  excluded: false,
+  /** Excluded only because the process could not be judged yet. */
+  unsure: false,
+  strongAt: 0,
+  weakAt: 0,
+  requestAt: 0,
+  programState: null,
+  programAt: 0,
+});
 const emptyBook = () => ({ boot: null, since: 0, seq: null, panes: {} });
 
 export class PaneBook {
@@ -62,40 +73,49 @@ export class PaneBook {
     return this.#book.panes[surface] ?? emptyPane();
   }
 
-  async note({ surface, kind, pid, lastingProcess, activity, at }) {
+  async note({ surface, kind, pid, lastingProcess, activity, programState, at }) {
     const pane = { ...this.paneFor(surface) };
     if (pid !== null) {
-      const eligible = await this.#isEligible(pid, lastingProcess);
-      if (eligible === false && (await this.#isNestedBeside(pane, pid))) return;
-      if (eligible !== null) {
-        pane.excluded = !eligible;
-        if (eligible) pane.pid = pid;
+      const judged = await this.#judge(pid, lastingProcess);
+      if (judged?.eligible === false && (await this.#isNestedBeside(pane, pid))) return;
+      if (judged !== null) {
+        pane.excluded = !judged.eligible;
+        pane.unsure = judged.unsure === true;
+        if (judged.eligible) pane.pid = pid;
       }
     }
-    pane.kind = kind;
+    pane.kind = kind ?? pane.kind;
+    if (programState !== undefined && programState !== pane.programState) {
+      pane.programState = programState;
+      pane.programAt = at;
+    }
     const field = ACTIVITY_FIELDS[activity];
     if (field !== undefined) pane[field] = Math.max(pane[field] ?? 0, at);
     this.#book.panes[surface] = pane;
   }
 
-  /** True or false for a process that could be judged, null when the read failed. */
-  async #isEligible(pid, lastingProcess) {
+  /** `{eligible, unsure}` for a process, or null when nothing can be said of it. */
+  async #judge(pid, lastingProcess) {
     const known = this.#verdicts.get(pid);
-    if (known !== undefined && this.#now() - known.at < VERDICT_LIFE_MS) return known.eligible;
+    if (known !== undefined && this.#now() - known.at < VERDICT_LIFE_MS) return known;
     let verdict;
     try {
       verdict = await this.#inspect(pid);
     } catch {
-      return known?.eligible ?? null;
+      return known ?? null;
     }
-    // An exited process stays what it was seen to be.
-    if (verdict === null && known !== undefined) return known.eligible;
+    // A process that exited, or whose environment cannot be read this time,
+    // stays what it was seen to be.
+    if (known !== undefined && (verdict === null || verdict.unreadable)) return known;
     if (verdict === null && !lastingProcess) return null;
+    // Never read: left to herdr-core for now, and looked at again next time.
+    if (verdict?.unreadable) return { eligible: false, unsure: true };
     // A process gone before anyone looked was a one-shot run.
     const eligible =
       verdict !== null && verdict.interactive && !verdict.core && !this.#isCoveredElsewhere(verdict);
-    this.#verdicts.set(pid, { eligible, at: this.#now() });
-    return eligible;
+    const judged = { eligible, at: this.#now() };
+    this.#verdicts.set(pid, judged);
+    return judged;
   }
 
   async #isNestedBeside(pane, pid) {
@@ -105,6 +125,11 @@ export class PaneBook {
     } catch {
       return true;
     }
+  }
+
+  /** After lost events, what a program last said may no longer hold. */
+  forgetProgramStates() {
+    for (const pane of Object.values(this.#book.panes)) pane.programState = null;
   }
 
   keepOnly(surfaces) {
