@@ -1,17 +1,22 @@
-# Task runner for Heeler. Typical flows:
+# Task runner for Kevin. Typical flows:
 #   make install                 # build Debug and run it on the connected iPhone
 #   make install-ipad            # same, on the connected iPad
-#   make testflight VERSION=0.2.0 # first candidate of the intended version
-#   make testflight               # another build, same marketing version
+#   make kevin-testflight BUILD=N ASC_APP_ID=<id> # archive, export, upload to internal testers
 #   make plugin                  # publish plugin/ to the plugin branch
 
 PROJECT := Heeler.xcodeproj
 SCHEME  := Heeler
 ARCHIVE := build/Heeler.xcarchive
+EXPORT_DIR := build/export
+EXPORT_OPTIONS := scripts/kevin-export-options.plist
+IPA := $(EXPORT_DIR)/Heeler.ipa
+ASC_APP_ID ?=
+ASC_GROUP ?= Internal Testers
+ASC_XCODE_AUTH = $(if $(ASC_KEY_ID),-authenticationKeyPath '$(ASC_PRIVATE_KEY_PATH)' -authenticationKeyID '$(ASC_KEY_ID)' -authenticationKeyIssuerID '$(ASC_ISSUER_ID)')
 DERIVED_DEVICE ?= build/DerivedData-device
 DERIVED_SIMULATOR ?= build/DerivedData-simulator
 DERIVED ?= $(DERIVED_DEVICE)
-APP_ID  := dev.bybee.heeler
+APP_ID  := com.samuelreed.kevin
 SIM     ?= iPhone 17
 SIM_IPAD ?= iPad Pro 13-inch (M5)
 SIM_DESTINATION ?= platform=iOS Simulator,name=$(SIM)
@@ -213,12 +218,26 @@ sim-id: build-sim ## Install and launch the app on SIMULATOR_UDID only
 	xcrun simctl install '$(SIMULATOR_UDID)' $(DERIVED)/Build/Products/Debug-iphonesimulator/Heeler.app
 	xcrun simctl launch --terminate-running-process '$(SIMULATOR_UDID)' $(APP_ID)
 
-archive: generate ## Archive locally for inspection (no distribution upload)
+archive: generate ## Archive Release (VERSION=X.Y.Z BUILD=N; ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY_PATH for cloud signing)
 	@# HEELER_SOURCE_REVISION names the commit in About › Acknowledgements;
 	@# empty unless HEAD is pushed and only the build number is uncommitted.
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration Release \
 		-destination 'generic/platform=iOS' -archivePath $(ARCHIVE) \
-		-allowProvisioningUpdates HEELER_SOURCE_REVISION=$$(scripts/source-revision.sh) archive
+		-allowProvisioningUpdates $(ASC_XCODE_AUTH) \
+		$(if $(VERSION),MARKETING_VERSION=$(VERSION)) $(if $(BUILD),CURRENT_PROJECT_VERSION=$(BUILD)) \
+		HEELER_SOURCE_REVISION=$$(scripts/source-revision.sh) archive
+
+.PHONY: kevin-export kevin-upload kevin-testflight
+kevin-export: ## Export the archive to build/export/Heeler.ipa for App Store Connect
+	rm -rf '$(EXPORT_DIR)'
+	xcodebuild -exportArchive -archivePath $(ARCHIVE) -exportPath '$(EXPORT_DIR)' \
+		-exportOptionsPlist $(EXPORT_OPTIONS) -allowProvisioningUpdates $(ASC_XCODE_AUTH)
+
+kevin-upload: ## Upload the IPA with asc and add it to the internal group ASC_GROUP (ASC_APP_ID=<numeric id>)
+	@test -n "$(ASC_APP_ID)" || { echo "ASC_APP_ID is required: asc apps list --bundle-id $(APP_ID)"; exit 1; }
+	asc publish testflight --app '$(ASC_APP_ID)' --ipa '$(IPA)' --group '$(ASC_GROUP)' --wait
+
+kevin-testflight: archive kevin-export kevin-upload ## Archive, export, upload to internal testers (BUILD=N ASC_APP_ID=<id>)
 
 # Options are make variables, not flags: make eats `--dry-run` as its own -n and
 # rejects unknown long options, so a flag would never reach the recipe.
@@ -237,27 +256,9 @@ test-adhoc: ## Verify Ad Hoc packaging, publishing and download service
 	python3 scripts/test-adhoc-publish.py
 	node --test adhoc-host/test/*.test.mjs
 
-testflight: ## Cut and push a build tag; CI uploads (VERSION=X.Y.Z DRY_RUN=1 YES=1)
-	@python3 scripts/testflight.py cut
-
-testflight-retry: ## Resume the original candidate run safely (TAG=builds/X.Y.Z/N)
-	@python3 scripts/testflight.py retry
-
-release-status: ## Read recorded candidate state, not live store status (TAG=builds/X.Y.Z/N)
-	@python3 scripts/testflight.py status
-
-release-check: ## Dispatch signing/validation rehearsal, no upload (VERSION=X.Y.Z)
-	@python3 scripts/testflight.py check
-
-testflight-notes: ## List changelog entries external testers have not had (TAG=builds/X.Y.Z/N [SINCE=commit])
-	@python3 scripts/testflight.py notes
-
-testflight-beta: ## Set What to Test, add to external testing, submit for review (TAG=... NOTES=notes.txt)
-	@python3 scripts/testflight.py beta
-
-publish upload bump:
-	@echo "$@ is retired. Use make testflight VERSION=X.Y.Z (then make testflight for another build)." >&2
-	@echo "App Store publication selects an existing TestFlight build in App Store Connect. See docs/guides/releasing.md." >&2
+testflight testflight-retry release-status release-check testflight-notes testflight-beta publish upload bump:
+	@echo "$@ belongs to Heeler's tag-and-CI release flow, which Kevin does not use." >&2
+	@echo "Use make kevin-testflight. See docs/guides/kevin-release.md." >&2
 	@exit 1
 
 # Phony as well: plugin/ is a directory, so make would call the target up to date.

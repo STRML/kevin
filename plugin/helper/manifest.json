@@ -43,7 +43,7 @@
     },
     {
       "path": "extensions/heeler-session.js",
-      "sha256": "fdc549da3372b1c8aa5db9ddc3a77f9195dc908fd3a42bb0414f51a7974af476"
+      "sha256": "3b943276278e729ac5af48d0f7a46caefd73ab23158c29cacbdf23604aa514af"
     },
     {
       "path": "extensions/opencode/index.js",
@@ -55,7 +55,7 @@
     },
     {
       "path": "extensions/opencode/tui.js",
-      "sha256": "1440f8ccf401e23ee72b631689d0918a2529ccf420bb5a61e3e76f79af7c0e72"
+      "sha256": "2fd1c00c1a172f5dd8333ef726b7321d1888d085936d0daffcaa7e216d8fbcbf"
     },
     {
       "path": "main.js",
@@ -291,7 +291,7 @@
     },
     {
       "path": "usage/agy-limits-desktop.js",
-      "sha256": "7f2fd01a371f0e77781feb63d28ca5f4c1f56bb7cb323e4bfd383810b621541f"
+      "sha256": "7a099ecbd16be1ce110c91370f032ee4d7101e8b74ca5a5087a6735944f054c3"
     },
     {
       "path": "usage/layout.js",

@@ -13,7 +13,7 @@ import Testing
     private static let script = "/home/dev/.local/share/heeler/claude-code/hook.sh"
     private static let defaultSettings = "/home/dev/.claude/settings.json"
     private static let work = "/home/dev/.claude-work"
-    private static let accountFile = "/home/dev/.local/share/heeler/host-helper/usage-accounts.json"
+    private static let accountFile = "/home/dev/.local/share/kevin/host-helper/usage-accounts.json"
 
     @MainActor private final class Placements {
         var count = 0
@@ -169,7 +169,7 @@ import Testing
             sessionName: "work", tmuxPaths: ScriptedTmuxHost.paths("work"))
         await tmux.startServer("work")
         let dataHome = await tmux.dataHome
-        await tmux.helper.seedFolder("\(dataHome)/heeler/host-helper", mode: 0o700)
+        await tmux.helper.seedFolder("\(dataHome)/kevin/host-helper", mode: 0o700)
 
         let console = ConsoleStore(
             makeSession: { _, subscriptions in

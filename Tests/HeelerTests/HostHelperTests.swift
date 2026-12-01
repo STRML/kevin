@@ -321,7 +321,7 @@ struct HostHelperInstallTests {
 
         // The app folder and the record sit side by side, as they do on the Host.
         let helper = try #require(locations.first).folder
-        #expect(helper.displayPath == "~/.local/share/heeler/host-helper")
+        #expect(helper.displayPath == "~/.local/share/kevin/host-helper")
         #expect(helper.folders.map(\.name) == ["app"])
         #expect(helper.files == ["installed.json"])
         let app = try #require(helper.folders.first)
@@ -330,11 +330,11 @@ struct HostHelperInstallTests {
         // A folder holding only a folder folds into it.
         #expect(app.folders.map(\.name) == ["extensions", "shared/delivery"])
         #expect(app.folders.last?.files == ["push.js"])
-        #expect(app.folders.last?.displayPath == "~/.local/share/heeler/host-helper/app/shared/delivery")
+        #expect(app.folders.last?.displayPath == "~/.local/share/kevin/host-helper/app/shared/delivery")
 
         let unit = locations[1].folder
         #expect(unit.displayPath == "~/.config/systemd/user")
-        #expect(unit.files == ["heeler-host-helper.service"])
+        #expect(unit.files == ["kevin-host-helper.service"])
         #expect(unit.folders.map(\.name) == ["default.target.wants"])
 
         let extensions = locations[2]
@@ -522,9 +522,9 @@ struct HostHelperServiceTests {
         let calls = await host.journal.filter { $0.hasPrefix("systemctl") }
         #expect(calls == [
             "systemctl daemon-reload",
-            "systemctl reset-failed heeler-host-helper.service",
-            "systemctl enable heeler-host-helper.service",
-            "systemctl restart heeler-host-helper.service",
+            "systemctl reset-failed kevin-host-helper.service",
+            "systemctl enable kevin-host-helper.service",
+            "systemctl restart kevin-host-helper.service",
         ])
         #expect(after.status == .installed(version: HostHelperCompatibility.bundled, updateAvailable: false))
     }
@@ -863,7 +863,7 @@ struct HostHelperRemovalTests {
     @Test func worksInTheOrderTheDesignSays() async throws {
         try await installAndRemove()
         let steps = await host.journal
-        let disable = try #require(steps.firstIndex(of: "systemctl disable --now heeler-host-helper.service"))
+        let disable = try #require(steps.firstIndex(of: "systemctl disable --now kevin-host-helper.service"))
         let files = try #require(steps.firstIndex { $0.hasPrefix("removeFiles") })
         let folders = try #require(steps.firstIndex { $0.hasPrefix("removeEmptyFolders") })
         let tree = try #require(steps.firstIndex { $0.hasPrefix("removeTree") })
@@ -910,7 +910,7 @@ struct HostHelperRemovalTests {
         }
 
         let steps = await host.journal
-        let disable = try #require(steps.firstIndex(of: "systemctl disable --now heeler-host-helper.service"))
+        let disable = try #require(steps.firstIndex(of: "systemctl disable --now kevin-host-helper.service"))
         let files = try #require(steps.firstIndex { $0.hasPrefix("removeFiles") })
         let folders = try #require(steps.firstIndex { $0.hasPrefix("removeEmptyFolders") })
         let entry = try #require(steps.firstIndex(of: "writeText \(Self.openCodeConfig)"))
@@ -1121,7 +1121,7 @@ struct HostHelperRemovalTests {
         await host.configure { $0.userManagerReachable = false }
         try await installer.remove(over: try await installer.read())
         #expect(await host.filePaths().isEmpty)
-        #expect(await !host.journal.contains("systemctl disable --now heeler-host-helper.service"))
+        #expect(await !host.journal.contains("systemctl disable --now kevin-host-helper.service"))
     }
 
     @Test func aRecordThatIsGoneStillClearsHeelersOwnFiles() async throws {

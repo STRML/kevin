@@ -108,7 +108,7 @@ suite("the extension in a tmux Pane", { skip }, () => {
   function storePaths(name, paths) {
     const data =
       process.platform === "darwin" ? join(home, "Library", "Application Support") : join(home, ".local", "share");
-    const folder = join(data, "heeler", "host-helper", "tmux", name);
+    const folder = join(data, "kevin", "host-helper", "tmux", name);
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, "paths.json"), JSON.stringify(paths));
   }
@@ -301,7 +301,7 @@ suite("the extension in a tmux Pane", { skip }, () => {
       // Exact TmuxClaudeCodeHooks.storedPaths encoding: sorted keys, unescaped slashes, trailing newline.
       const data =
         process.platform === "darwin" ? join(home, "Library", "Application Support") : join(home, ".local", "share");
-      const folder = join(data, "heeler", "host-helper", "tmux", "installed-work");
+      const folder = join(data, "kevin", "host-helper", "tmux", "installed-work");
       mkdirSync(folder, { recursive: true, mode: 0o700 });
       writeFileSync(
         join(folder, "paths.json"),

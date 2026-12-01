@@ -24,7 +24,7 @@ enum BlockingCall {
                 let thread = Thread {
                     race.finish(body())
                 }
-                thread.name = "dev.bybee.heeler.overlay.\(name)"
+                thread.name = "com.samuelreed.kevin.overlay.\(name)"
                 thread.start()
 
                 if let timeout {
@@ -51,7 +51,7 @@ enum BlockingCall {
             let thread = Thread {
                 continuation.resume(returning: body())
             }
-            thread.name = "dev.bybee.heeler.overlay.\(name)"
+            thread.name = "com.samuelreed.kevin.overlay.\(name)"
             thread.start()
         }
     }

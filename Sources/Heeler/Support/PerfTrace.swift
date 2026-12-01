@@ -24,7 +24,7 @@ enum PerfTrace {
         ProcessInfo.processInfo.arguments.contains(launchArgument)
         || UserDefaults.standard.bool(forKey: defaultsKey)
 
-    fileprivate static let signposter = OSSignposter(subsystem: "dev.bybee.heeler", category: "PerfTrace")
+    fileprivate static let signposter = OSSignposter(subsystem: AppIdentity.bundleID, category: "PerfTrace")
 
     /// Main-actor work under way; nil while the trace is off.
     struct Span {
@@ -254,7 +254,7 @@ struct PerfRecord: Encodable, Sendable {
 final class PerfTraceRecorder: NSObject {
     static let shared = PerfTraceRecorder()
 
-    private static let log = Logger(subsystem: "dev.bybee.heeler", category: "Perf")
+    private static let log = Logger(subsystem: AppIdentity.bundleID, category: "Perf")
 
     /// Spans a hitch record lists, and a stat record.
     private static let hitchSpanLimit = 12
@@ -470,7 +470,7 @@ final class PerfTraceSink: @unchecked Sendable {
     private static let keptFiles = 8
 
     let fileURL: URL?
-    private let queue = DispatchQueue(label: "dev.bybee.heeler.perf-trace", qos: .utility)
+    private let queue = DispatchQueue(label: AppIdentity.qualified("perf-trace"), qos: .utility)
     private let handle: FileHandle?
     private let encoder: JSONEncoder
     /// Only read and written on `queue`.

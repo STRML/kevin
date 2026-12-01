@@ -1,16 +1,12 @@
 import Foundation
 import Observation
 
-/// The app-side custom Push Relay base URL (#76, ADR 0008). A self-builder who
-/// ships their own bundle id and APNs key can point every Host's plugin at
-/// their own relay instead of the developer-hosted default; the value is
-/// written into each Host's `notify.json` at Notification Registration.
+/// The app-side custom Push Relay base URL (#76, ADR 0008), written into each
+/// Host's `notify.json` at Notification Registration.
 ///
-/// Empty means "use the production relay"; Notification Registration writes
-/// that endpoint to the Host so old plugin configurations converge on the
-/// current deployment. Only an http(s) base URL is accepted — a malformed
-/// entry yields no `URL`, so a typo never lands on a Host, and the settings
-/// screen can flag it instead.
+/// Empty means no relay: nothing is written to the Host. Only an http(s) base
+/// URL is accepted. A malformed entry yields no `URL`, so a typo never lands
+/// on a Host, and the settings screen can flag it instead.
 @MainActor
 @Observable
 final class NotificationRelaySettings {
@@ -33,17 +29,11 @@ final class NotificationRelaySettings {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        let stored = defaults.string(forKey: Self.defaultsKey) ?? ""
-        if NotificationRelayEndpoint.isLegacyProductionBaseURL(stored) {
-            rawValue = ""
-            defaults.removeObject(forKey: Self.defaultsKey)
-        } else {
-            rawValue = stored
-        }
+        rawValue = defaults.string(forKey: Self.defaultsKey) ?? ""
     }
 
     /// A validated custom base URL, or nil when the field is empty or
-    /// malformed. Registration resolves nil to the production endpoint.
+    /// malformed. Registration sends no relay URL for nil.
     var relayURL: URL? {
         Self.validate(rawValue)
     }

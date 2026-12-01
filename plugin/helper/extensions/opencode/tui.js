@@ -108,7 +108,7 @@ function resolveTmux(env, socket) {
       : isAbsolute(env.XDG_DATA_HOME ?? "")
         ? env.XDG_DATA_HOME
         : join(home, ".local", "share");
-  const file = join(data, "heeler", "host-helper", "tmux", basename(socket), "paths.json");
+  const file = join(data, "kevin", "host-helper", "tmux", basename(socket), "paths.json");
   let raw;
   try {
     raw = readFileSync(file, "utf8");

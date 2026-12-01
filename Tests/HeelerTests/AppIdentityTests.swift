@@ -1,0 +1,59 @@
+import Foundation
+import Testing
+
+@testable import Heeler
+
+@Suite("App identity")
+struct AppIdentityTests {
+    private static let stockPrefixes = ["dev.bybee", "group.dev.bybee"]
+
+    @Test func bundleMatchesTheIdentityConstant() {
+        #expect(Bundle.main.bundleIdentifier == AppIdentity.bundleID)
+    }
+
+    @Test func appGroupDerivesFromTheBundleID() {
+        #expect(AppIdentity.appGroup == "group.\(AppIdentity.bundleID).shared")
+        #expect(NotificationKeyStore.sharedAccessGroup == AppIdentity.appGroup)
+    }
+
+    @Test func infoPlistRegistersTheNamesTheCodeUses() throws {
+        let info = try #require(Bundle.main.infoDictionary)
+        let urlTypes = try #require(info["CFBundleURLTypes"] as? [[String: Any]])
+        let schemes = urlTypes.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+        #expect(schemes.contains(AgentActivityLink.scheme))
+        #expect(AgentActivityLink.scheme == AppIdentity.urlScheme)
+
+        let activityTypes = try #require(info["NSUserActivityTypes"] as? [String])
+        #expect(activityTypes.contains(AgentRoute.activityType))
+
+        let tasks = try #require(info["BGTaskSchedulerPermittedIdentifiers"] as? [String])
+        #expect(tasks.contains(AgentUsageBackgroundRefresh.identifier))
+    }
+
+    @Test func hostHelperNamesDoNotCollideWithTheStockHelper() {
+        #expect(HostHelperLaunchAgent.label == "com.samuelreed.kevin.host-helper")
+        #expect(HostHelperScript.helperDirectorySuffix == "kevin/host-helper")
+        #expect(HostHelperScript.unitName == "kevin-host-helper.service")
+    }
+
+    @Test func derivedNamesCarryNoStockPrefix() {
+        let names = [
+            AppIdentity.bundleID, AppIdentity.appGroup, AppIdentity.qualified("ssh"),
+            AgentRoute.activityType, AgentUsageBackgroundRefresh.identifier,
+            HostHelperLaunchAgent.label, NotificationKeyStore.service,
+            UsageWidgetSnapshotStore.usageKind, UsageWidgetSnapshotStore.limitsKind,
+        ]
+        for name in names {
+            for prefix in Self.stockPrefixes {
+                #expect(!name.hasPrefix(prefix), "\(name)")
+            }
+        }
+    }
+
+    @Test func guideLinksOpenTheRepositoryNotAHostedDocsSite() throws {
+        let url = try #require(AppIdentity.guideURL(file: "updates.md", fragment: "when-an-update-fails"))
+        #expect(url.host == "github.com")
+        #expect(url.fragment == "when-an-update-fails")
+        #expect(!AppIdentity.documentationURL.contains("bybee"))
+    }
+}

@@ -32,7 +32,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 BACKEND = SCRIPTS / "isolated-herdr-backend.py"
 ASC_SCRIPT = SCRIPTS / "store-shots-asc.mjs"
-BUNDLE_ID = "dev.bybee.heeler"
+BUNDLE_ID = "com.samuelreed.kevin"
 DEFAULT_ROOT = "/tmp/heeler-shots"
 MARKER = ".store-shots"
 CLAUDE_SIDECARS = ("session-env", "file-history", "todos", "tasks", "debug")
