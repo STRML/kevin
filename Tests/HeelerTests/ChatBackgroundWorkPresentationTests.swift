@@ -399,6 +399,26 @@ struct ChatBackgroundWorkDismissalsTests {
         #expect(dismissals.expiries(in: rows, at: Self.start.addingTimeInterval(6)) == [Self.start.addingTimeInterval(7)])
     }
 
+    @Test func theCountLineStandsForOneTaskOnlyWhenOneRowIsShown() {
+        var work = ChatBackgroundWork()
+        work.isLive = true
+        func presentation(_ rows: [ChatBackgroundWork.Row]) -> ChatBackgroundWorkPresentation {
+            work.rows = rows
+            return ChatBackgroundWorkPresentation(work: work, isHostConnected: true, now: Self.start)
+        }
+
+        #expect(presentation([Self.row("waiter")]).soleRowID == "waiter")
+        #expect(presentation([Self.row("waiter"), Self.row("audit")]).soleRowID == nil)
+        #expect(presentation([]).soleRowID == nil)
+        // Once the others are swiped away, the line that is left stands for the one.
+        var dismissals = ChatBackgroundWorkDismissals()
+        dismissals.dismiss("audit")
+        let both = Self.work([Self.row("waiter"), Self.row("audit")])
+        let left = ChatBackgroundWorkPresentation(
+            work: dismissals.visible(both, at: Self.start), isHostConnected: true, now: Self.start)
+        #expect(left.soleRowID == "waiter")
+    }
+
     @Test func dismissingTouchesNothingButTheStripsOwnList() {
         var dismissals = ChatBackgroundWorkDismissals()
         let all = Self.work([Self.row("waiter"), Self.row("audit")])
