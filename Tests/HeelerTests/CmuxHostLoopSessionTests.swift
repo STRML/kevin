@@ -848,7 +848,7 @@ final class SteppedClock: Sendable {
             return
         }
         #expect(latest.workspaces.first?.title == "latest")
-        let expected: Set<String> = change == "same agent" ? [pane, other] : [other]
+        let expected: Set<String> = ["same agent", "status"].contains(change) ? [pane, other] : [other]
         #expect(latest.continuousAgentPanes == expected)
         #expect(try await started.next() == nil)
         #expect(await started.channel.commands().isEmpty)

@@ -127,8 +127,8 @@ struct CmuxChatProjectionTests {
         await #expect(throws: AsyncDeadlineError.timedOut) { try await p.openChat(f.pane) }
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["foreground", "coalesced foreground", "connection", "host idle", "same process", "hidden"])
-    func theListAndChatSwitcherUseTheDialogOnlyForTheSameWorkingProcess(change: String) async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: ["foreground", "coalesced foreground", "connection", "host idle", "host done", "same process", "hidden"])
+    func theListAndChatSwitcherUseTheDialogOnlyForTheSameProcess(change: String) async throws {
         let f = Fixture()
         let console = ConsoleStore(prefetchesProcessBoundChats: false, connectCmux: { _, _ in f.link })
         console.setHosts([f.host])
@@ -181,14 +181,15 @@ struct CmuxChatProjectionTests {
             try f.list(2, program: "claude", state: "working", title: "Updated")
         case "host idle":
             try f.list(1, program: "claude", state: "idle", title: "Updated")
+        case "host done":
+            try f.list(1, program: "claude", state: "done", title: "Updated")
         case "same process":
             try f.list(1, program: "claude", state: "working", title: "Updated")
         default:
             publish(nil)
         }
         let expected: AgentStatus = switch change {
-        case "host idle": .idle
-        case "same process": .blocked
+        case "host idle", "host done", "same process": .blocked
         default: .working
         }
         if change != "hidden" {
