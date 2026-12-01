@@ -416,6 +416,83 @@ struct CmuxGridEncoderTests {
         expectScreen(model, shows: grid(["b", "c"], total: 3, space: 2))
     }
 
+    // MARK: A terminal of another size
+
+    private func rowText(_ model: CmuxVTModel, _ row: Int) -> String {
+        var text = ""
+        for cell in model.screen[row] where !cell.isSpacer { text += cell.text.isEmpty ? " " : cell.text }
+        while text.last == " " { text.removeLast() }
+        return text
+    }
+
+    @Test("a narrower terminal cuts the right edge, drops a wide cell that straddles it, and wraps nothing")
+    func clipsColumns() {
+        func span(_ row: Int, _ column: Int, _ text: String, _ width: Int) -> CmuxGrid.Span {
+            .init(row: row, column: column, text: text, cellWidth: width)
+        }
+        let grid = CmuxGrid(
+            columns: 20, rows: 4, cursor: .init(row: 3, column: 15),
+            rowSpans: [
+                span(0, 0, "abcdefghijklmnopqrst", 20), span(1, 0, "12345678", 8), span(1, 9, "中", 2),
+                span(2, 0, "xxxxxxxx", 8), span(2, 8, "中", 2), span(2, 10, "tail", 4), span(3, 0, "next", 4),
+            ])
+        var encoder = CmuxGridEncoder()
+        let model = CmuxVTModel(columns: 10, rows: 4)
+        model.feed(encoder.encode(grid, local: .init(columns: 10, rows: 4)).bytes)
+        #expect(rowText(model, 0) == "abcdefghij")
+        #expect(rowText(model, 1) == "12345678")
+        #expect(model.screen[1][9].visibleText == "" && !model.screen[1][9].isSpacer)
+        #expect(rowText(model, 2) == "xxxxxxxx中")
+        #expect(model.screen[2][9].isSpacer)
+        #expect(rowText(model, 3) == "next")
+        #expect(model.history.isEmpty)
+        #expect(model.cursor.column == 9)
+    }
+
+    @Test("a shorter terminal keeps the bottom rows, or the rows to the cursor above them, and pushes none to history")
+    func clipsRows() {
+        func grid(cursorRow: Int) -> CmuxGrid {
+            CmuxGrid(
+                columns: 10, rows: 8, cursor: .init(row: cursorRow, column: 1),
+                rowSpans: (0..<8).map { .init(row: $0, column: 0, text: "r\($0)", cellWidth: 2) })
+        }
+        var encoder = CmuxGridEncoder()
+        let model = CmuxVTModel(columns: 10, rows: 3)
+        model.feed(encoder.encode(grid(cursorRow: 7), local: .init(columns: 10, rows: 3)).bytes)
+        #expect((0..<3).map { rowText(model, $0) } == ["r5", "r6", "r7"])
+        #expect(model.cursor.row == 2)
+        model.feed(encoder.encode(grid(cursorRow: 1), local: .init(columns: 10, rows: 3)).bytes)
+        #expect((0..<3).map { rowText(model, $0) } == ["r1", "r2", "r3"])
+        #expect(model.cursor.row == 0)
+        #expect(model.history.isEmpty)
+    }
+
+    @Test("a larger terminal shows the grid at its top left, blank beyond, and still takes scrollback")
+    func padsToLargerTerminal() {
+        let grid = CmuxGrid(
+            columns: 6, rows: 3, cursor: .init(row: 2, column: 1),
+            rowSpans: (0..<3).map { .init(row: $0, column: 0, text: "r\($0)", cellWidth: 2) },
+            scrollbackSpans: (0..<2).map { .init(row: $0, column: 0, text: "h\($0)", cellWidth: 2) }, scrollbackRows: 2)
+        var encoder = CmuxGridEncoder()
+        let model = CmuxVTModel(columns: 10, rows: 5)
+        model.feed(encoder.encode(grid, local: .init(columns: 10, rows: 5)).bytes)
+        #expect((0..<5).map { rowText(model, $0) } == ["r0", "r1", "r2", "", ""])
+        #expect(model.history.count == 2)
+        expectScreen(model, shows: grid.clipped(columns: 10, rows: 5), historyCount: 2)
+    }
+
+    @Test("a change of the terminal's size repaints in full, and a size of nothing paints nothing")
+    func localSizeChange() {
+        let grid = CmuxGrid(columns: 10, rows: 4, rowSpans: [.init(row: 0, column: 0, text: "hi", cellWidth: 2)])
+        var encoder = CmuxGridEncoder()
+        #expect(encoder.encode(grid, local: .init(columns: 8, rows: 3)).kind == .full)
+        #expect(encoder.encode(grid, local: .init(columns: 8, rows: 3)).kind == .unchanged)
+        #expect(encoder.encode(grid, local: .init(columns: 9, rows: 3)).kind == .full)
+        #expect(encoder.encode(grid, local: .init(columns: 0, rows: 3)).kind == .skipped)
+        #expect(encoder.encode(grid, local: .init(columns: 9, rows: 100_000)).kind == .skipped)
+        #expect(encoder.encode(grid, local: .init(columns: 9, rows: 3)).kind == .unchanged)
+    }
+
     // MARK: What a paint contains
 
     @Test("a full paint resets the terminal first")

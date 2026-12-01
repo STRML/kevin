@@ -32,6 +32,16 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
         static let palette = 256
     }
 
+    /// A terminal's size in cells.
+    struct Size: Sendable, Equatable {
+        var columns: Int
+        var rows: Int
+
+        var isWithinLimits: Bool {
+            (1...Limits.columns).contains(columns) && (1...Limits.rows).contains(rows)
+        }
+    }
+
     /// Whether the frame is within `Limits`, whoever built it.
     var isPaintable: Bool {
         (1...Limits.columns).contains(columns) && (1...Limits.rows).contains(rows)
