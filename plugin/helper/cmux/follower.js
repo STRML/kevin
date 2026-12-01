@@ -12,6 +12,7 @@ import { CMUX_SESSION, cmuxNotifier, wantsCmuxFollower } from "./notifier.js";
 import { PaneBook } from "./panes.js";
 import { agentKindNamed, isDialog, noticesBySurface, paneSignal } from "./signals.js";
 import { CmuxRequestError, isRefusal, openEventStream, openRequests, socketConnector } from "./socket.js";
+import { cmuxSummaries } from "./summaries.js";
 
 const TIMINGS = {
   pollMs: 2000,
@@ -95,6 +96,16 @@ function paneRecords({ terminals, notices, watched }, book, requests) {
     });
   }
   return records;
+}
+
+/** The panes whose one-line summary is kept: the ones this Helper follows, with where their turn stands. */
+function summaryItems(notifier, records) {
+  const { terminals } = notifier.sessionNamed(CMUX_SESSION);
+  return [...records].flatMap(([address, pane]) => {
+    const turns = terminals.get(address)?.turns;
+    if (turns === undefined || pane.kind === null || pane.excluded || pane.unsure) return [];
+    return [{ surface: pane.surface, status: turns.agentStatus, counters: [turns.turn, turns.episode], pane }];
+  });
 }
 
 /** A wait that a wake ends early, one asked for before the wait began included. */
@@ -262,7 +273,7 @@ function streamHealth({ steadyMs, log }) {
  * One cmux, for as long as it answers: snapshots on a request connection, woken
  * by an event stream that may close and reopen under them without ending this.
  */
-async function watch({ directory, connect, book, notifier, userActive, timings, signal, say, complain, health, onSettled }) {
+async function watch({ directory, connect, book, notifier, summaries, userActive, timings, signal, say, complain, health, onSettled }) {
   const due = alarm();
   const ending = new AbortController();
   const end = () => ending.abort();
@@ -307,6 +318,7 @@ async function watch({ directory, connect, book, notifier, userActive, timings, 
         enqueue(() => {
           book.noteSequence(seq, boot);
           book.forgetProgramStates(boot);
+          summaries.forget();
         });
       },
     },
@@ -315,7 +327,12 @@ async function watch({ directory, connect, book, notifier, userActive, timings, 
       complain(`connected to cmux ${ack.boot_id}`);
       book.enter(ack.boot_id);
       // In turn, so what an earlier event said cannot return after a gap.
-      if (ack.resume?.gap === true) enqueue(() => book.forgetProgramStates(ack.boot_id));
+      if (ack.resume?.gap === true) {
+        enqueue(() => {
+          book.forgetProgramStates(ack.boot_id);
+          summaries.forget();
+        });
+      }
       const isUsable = requests !== null && !requests.connection.isClosed;
       if (!isUsable || (requests.boot !== null && requests.boot !== ack.boot_id)) openConnection();
       requests.boot = ack.boot_id;
@@ -370,7 +387,10 @@ async function watch({ directory, connect, book, notifier, userActive, timings, 
       if (ending.signal.aborted) break;
       if (book.boot !== boot) continue;
       book.keepOnly(new Set(state.terminals.map((terminal) => terminal.id.toUpperCase())));
-      report(notifier, book, paneRecords(state, book, connection), isFirst);
+      const records = paneRecords(state, book, connection);
+      report(notifier, book, records, isFirst);
+      // Off the path of an alert: it is read when it is read.
+      summaries.refresh(book.boot, summaryItems(notifier, records));
       isFirst = false;
       book.save();
       onSettled();
@@ -384,6 +404,7 @@ async function watch({ directory, connect, book, notifier, userActive, timings, 
     requests?.connection.close();
     await subscribed;
     await queue;
+    summaries.clear();
     notifier.noteEnded(CMUX_SESSION);
   }
 }
@@ -414,6 +435,7 @@ export function start({
   userActive = userActivityReader(),
   sendAlert,
   retryTimers,
+  home,
   timings = {},
 }) {
   const pace = { ...TIMINGS, ...timings };
@@ -441,6 +463,7 @@ export function start({
     isCoveredElsewhere: coveredByTmux(directory),
   });
   const notifier = cmuxNotifier({ directory, log, retryTimers, sendAlert });
+  const summaries = cmuxSummaries({ directory, home });
   const health = streamHealth({ steadyMs: pace.steadyMs, log });
 
   const describe = (error) => {
@@ -455,6 +478,7 @@ export function start({
     let wait = pace.retryDelayMs;
     while (!signal.aborted) {
       if (!wantsCmuxFollower(directory)) {
+        summaries.clear();
         await delay(pace.reconcileMs, undefined, { signal }).catch(() => {});
         continue;
       }
@@ -464,6 +488,7 @@ export function start({
           connect,
           book,
           notifier,
+          summaries,
           userActive,
           timings: pace,
           signal,
@@ -485,10 +510,11 @@ export function start({
   const done = run();
 
   return {
-    stop() {
+    async stop() {
       stopping.abort();
       health.stop();
-      return done;
+      await done;
+      summaries.clear();
     },
   };
 }

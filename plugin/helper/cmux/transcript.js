@@ -26,8 +26,14 @@ async function reached(root, path) {
   return status;
 }
 
-/** The JSON lines at the end of `path`, or null for a file that may not be read. */
-export async function tailOf(root, path, { beforeOpen = () => {} } = {}) {
+const stampOf = (status) => `${status.size}:${status.mtimeMs}`;
+
+/**
+ * The JSON lines at the end of `path` with a stamp of the file as read, or null
+ * for a file that may not be read. With `known` equal to the file's stamp the
+ * lines are left unread and `unchanged` is set.
+ */
+export async function readTail(root, path, { beforeOpen = () => {}, known = null } = {}) {
   let file;
   try {
     // The root may itself be a link: the user's own choice of folder.
@@ -42,23 +48,31 @@ export async function tailOf(root, path, { beforeOpen = () => {} } = {}) {
     const now = await reached(inside, target);
     if (now === null || now.ino !== status.ino || now.dev !== status.dev) return null;
     if (!status.isFile() || status.uid !== process.getuid()) return null;
+    const stamp = stampOf(status);
+    if (stamp === known) return { stamp, unchanged: true, entries: null };
     const from = Math.max(0, status.size - TAIL_BYTES);
     const buffer = Buffer.alloc(status.size - from);
     const { bytesRead } = await file.read(buffer, 0, buffer.length, from);
     // The first line may be cut short, and the last still being written.
     const lines = buffer.toString("utf8", 0, bytesRead).split("\n").slice(from > 0 ? 1 : 0, -1);
-    return lines.flatMap((line) => {
+    const entries = lines.flatMap((line) => {
       try {
         return [JSON.parse(line)];
       } catch {
         return [];
       }
     });
+    return { stamp, unchanged: false, entries };
   } catch {
     return null;
   } finally {
     await file?.close().catch(() => {});
   }
+}
+
+/** The JSON lines at the end of `path`, or null for a file that may not be read. */
+export async function tailOf(root, path, options) {
+  return (await readTail(root, path, options))?.entries ?? null;
 }
 
 const folderNames = async (path) => {
@@ -70,19 +84,34 @@ const folderNames = async (path) => {
   }
 };
 
-/** Claude Code's transcript: the working folder's project first, then the rest. */
-export async function claudeEntries({ configDir, sessionId, cwd }) {
+/**
+ * Claude Code's transcript: the working folder's project first, then the rest.
+ * `known` is what an earlier read of this session returned (`path` and `stamp`).
+ */
+export async function claudeTail({ configDir, sessionId, cwd, known = null }) {
   if (!isSessionId(sessionId)) return null;
   const projects = join(configDir, "projects");
+  const read = async (path, stamp) => {
+    const tail = await readTail(projects, path, { known: stamp });
+    return tail === null ? null : { ...tail, path };
+  };
+  if (known?.path) {
+    const again = await read(known.path, known.stamp);
+    if (again !== null) return again;
+  }
   // The CLI's key (ClaudeProjectKey.swift). One too long to be exact is found by the listing.
   const guess = typeof cwd === "string" ? cwd.normalize("NFC").replace(/[^A-Za-z0-9]/g, "-") : null;
   const others = await folderNames(projects);
   const folders = [...new Set([...(guess === null ? [] : [guess]), ...others.slice(0, PROJECT_LIMIT)])];
   for (const folder of folders) {
-    const entries = await tailOf(projects, join(projects, folder, `${sessionId}.jsonl`));
-    if (entries !== null) return entries;
+    const found = await read(join(projects, folder, `${sessionId}.jsonl`), null);
+    if (found !== null) return found;
   }
   return null;
+}
+
+export async function claudeEntries(options) {
+  return (await claudeTail(options))?.entries ?? null;
 }
 
 // A Codex thread id is a UUIDv7, whose first 48 bits say when it began.
@@ -97,9 +126,17 @@ function rolloutDays(sessionId) {
   });
 }
 
-export async function codexEntries({ codexHome, sessionId }) {
+export async function codexTail({ codexHome, sessionId, known = null }) {
   if (!isSessionId(sessionId)) return null;
   const sessions = join(codexHome, "sessions");
+  const read = async (path, stamp) => {
+    const tail = await readTail(sessions, path, { known: stamp });
+    return tail === null ? null : { ...tail, path };
+  };
+  if (known?.path) {
+    const again = await read(known.path, known.stamp);
+    if (again !== null) return again;
+  }
   for (const day of rolloutDays(sessionId)) {
     let names;
     try {
@@ -111,7 +148,11 @@ export async function codexEntries({ codexHome, sessionId }) {
       (entry) =>
         entry.startsWith("rollout-") && (entry.endsWith(`-${sessionId}.jsonl`) || entry.includes(`-${sessionId}_`)),
     );
-    if (name !== undefined) return tailOf(sessions, join(sessions, day, name));
+    if (name !== undefined) return read(join(sessions, day, name), null);
   }
   return null;
+}
+
+export async function codexEntries(options) {
+  return (await codexTail(options))?.entries ?? null;
 }

@@ -1,13 +1,13 @@
 {
-  "version": "0.5.20",
+  "version": "0.5.21",
   "files": [
     {
       "path": "cmux/detail.js",
-      "sha256": "face1123c923f9c98016e2f1100d3e91fb75181476f99748c8ff0b0f4979d8fa"
+      "sha256": "282c0baeff1c9c10ce0dc6cd3bf9056e4cc9d712fc9ec72fdeb375ec634cec2e"
     },
     {
       "path": "cmux/follower.js",
-      "sha256": "ae98d8997996ed6db4f1da9b911b03625ed266e3f4d1bad751220b275f161a81"
+      "sha256": "d982da608a7581d16ffa8e6b9e525b9edb8a8ccbcf28da3c2773653f28735b20"
     },
     {
       "path": "cmux/host.js",
@@ -15,11 +15,11 @@
     },
     {
       "path": "cmux/notifier.js",
-      "sha256": "7cb82300596f2a1ff6880d6995878bff8caab4e62509c9da29d4400bfde086d6"
+      "sha256": "cce78e59eba1eef94a1a73803c3f7cd4139ee82777495f3456684976b641c8c4"
     },
     {
       "path": "cmux/panes.js",
-      "sha256": "20bfcb7b90c16a7d69fab66d3c6507ff34dfea1575de3754746e9b31be9ed050"
+      "sha256": "249da464eaef9dad152f614fcafdf7fe8cf4c22fbed1c09c129d1768b47d83d6"
     },
     {
       "path": "cmux/signals.js",
@@ -30,8 +30,12 @@
       "sha256": "1347885d3dd413820d39da7f3cd1be1383532129130059c85922fa3b4c397d37"
     },
     {
+      "path": "cmux/summaries.js",
+      "sha256": "da86988c95920884ef0e4c21667999d06c02bb67ec0d2c0be55571b25a3df7f9"
+    },
+    {
       "path": "cmux/transcript.js",
-      "sha256": "ed7f5181db7c8cc62b65eedada7df7428f83f4ecb2f12955702b12f1b18d00e8"
+      "sha256": "f51a006e80db2b1af2c1a71518f10a6ca799c1612adcd1c17bdb71100a680700"
     },
     {
       "path": "cmux/turn-state.js",
@@ -191,7 +195,7 @@
     },
     {
       "path": "shared/notification-detail.js",
-      "sha256": "7ac4e9cd3135eafe2580acccf180b8deba2be90cfa1da12d987d4775970d6659"
+      "sha256": "0f719b9ba797339645f3e8eaa43b008ebcaf79c6bdc67ca7274673ac4aecc69b"
     },
     {
       "path": "shared/notification-envelope.js",
@@ -371,7 +375,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "aa9677532d97256b5f97e1886ebee18adbc35ecc884223f7ce71717d3487729c"
+      "sha256": "303c776ecfed64e3851a28cf2bf69503d94f2e7f502c6040cc88de38beddddea"
     }
   ]
 }

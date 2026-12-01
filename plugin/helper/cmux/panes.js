@@ -24,6 +24,9 @@ const emptyPane = () => ({
   programAt: 0,
   /** The session the last accepted hook named, and where its Agent keeps its files. */
   session: null,
+  /** The process whose hook named that session, and when. */
+  sessionPid: null,
+  sessionAt: 0,
   homes: {},
 });
 const emptyBook = () => ({ boot: null, since: 0, seq: null, isNotified: false, panes: {} });
@@ -107,11 +110,13 @@ export class PaneBook {
   async note({ surface, kind, pid, lastingProcess, activity, programState, session, at }) {
     const { boot } = this.#book;
     const pane = { ...this.paneFor(surface) };
+    let judgedPid = null;
     if (pid !== null) {
       // A process gone by the time its old report is read proves nothing.
       const judged = await this.#judge(pid, lastingProcess && at >= this.since, at);
       if (judged?.eligible === false && (await this.#isNestedBeside(pane, judged.pid, at))) return;
       if (boot !== this.#book.boot) return;
+      judgedPid = judged?.pid ?? null;
       if (judged !== null) {
         pane.excluded = !judged.eligible;
         pane.unsure = judged.unsure === true;
@@ -125,7 +130,11 @@ export class PaneBook {
       }
     }
     pane.kind = kind ?? pane.kind;
-    pane.session = session ?? pane.session;
+    if (session !== null && session !== undefined) {
+      pane.session = session;
+      pane.sessionPid = pid === null ? null : (judgedPid ?? pid);
+      pane.sessionAt = at;
+    }
     if (programState !== undefined && programState !== pane.programState) {
       pane.programState = programState;
       pane.programAt = at;

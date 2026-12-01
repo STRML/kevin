@@ -142,6 +142,29 @@ JSON text, and its `plan` is what is shown), else from the agent's
 - **Turning it off.** `{"include_text": false}` in `cmux-notify.json` in the
   Helper directory sends no detail and reads neither the feed nor a transcript.
   A file there that is not JSON counts as off.
+- **One line per pane.** For the app's Agents list the Helper also keeps
+  `cmux/summaries.json` (mode 0600, replaced by rename, under 240 KB), read by the
+  loop: `{v: 1, boot, wrote, panes: {<SURFACE>: {session, pid, k, text, at}}}`.
+  `pid` is the process whose hook named `session`, so the loop can show a line only
+  while that process still holds the pane. A session no known process named has no line.
+  `wrote` is when the file was last written, and it is written again every thirty
+  seconds when nothing changed, so a reader can tell a Helper that is gone from one
+  with nothing new to say. `k` is `ask`
+  (a blocked pane's question, or the tool and command awaiting approval), `said`
+  (the newest thing a working Agent said this turn, or an idle one's last message),
+  `prompt` (a working Agent that has said nothing yet) or `error`. `text` is one line
+  of at most 240 graphemes and 700 bytes, stripped as a detail is. It is read by the same
+  transcript readers and under the same session and turn rules as a detail, never
+  from the notification's generic words, and a pane the Helper excludes has none.
+  A working pane is read again after five seconds, and only if its transcript's size
+  or time changed. A pane that is idle, blocked or in error is read when a hook or
+  notification moves it on. After lost events every line is withdrawn, and a pane
+  shows one again only after a hook names its session, because any other report can
+  come from a replacement process. A line is
+  written only if the newest snapshot still says what it was read for, and the
+  owner's choice and the registration are asked again just before the write. The file is only written when its content changes, drops
+  the oldest lines past 240 KB, and is removed when `include_text` is off, when no
+  device is registered, and when the Helper stops.
 - **Cost.** One process table answers for every event sent before it was taken. A
   snapshot is taken every two seconds, and at once for a new notification, a
   submitted prompt or a `blocked` program status. A change of focus waits for the
