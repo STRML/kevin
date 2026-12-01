@@ -268,6 +268,8 @@ struct DialogSubject: Sendable, Hashable {
     var environment: String?
     /// Questions: the question text shown on this page.
     var question: String?
+    /// Claude's “↑ N more lines” on a question whose heading is off screen.
+    var clippedQuestionIndicator: String?
     /// Oh My Pi 19.2.1's `HtmlFormDialog`: Esc releases keyboard focus to
     /// the composer first, and a second Esc there cancels the ask and ends
     /// the turn.

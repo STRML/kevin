@@ -50,6 +50,79 @@ struct ClaudeDialogParserTests {
         #expect(question.focus == DialogFocusState(focusedOrdinal: 1))
     }
 
+    @Test("Claude’s phone multi-select reflects the Helper checkbox and stays on Parts", arguments: [false, true])
+    func cmuxMultiSelectQuestion(selectedHelper: Bool) throws {
+        let grid = try ScreenFixture.cmuxQuestion(selectedHelper ? "multiclick" : "multi")
+        let result = ClaudeDialogParser.parse(grid.chatScreen)
+        let question = try #require(result.dialog)
+        #expect(question.kind == .claudeQuestion)
+        #expect(question.title == "Which parts?")
+        #expect(question.progress == "Parts")
+        #expect(question.subject.questionHeaders == ["Parts", "Speed"])
+        #expect(question.isMultiSelect)
+        #expect(question.options.map(\.label) == ["App", "Helper", "Docs", "Type something", "Next", "Chat about this"])
+        #expect(question.options.map(\.number) == [1, 2, 3, 4, nil, 5])
+        #expect(question.options.map(\.isChecked) == [false, selectedHelper, false, false, nil, nil])
+        #expect(question.focus == DialogFocusState(focusedOrdinal: 1, checked: selectedHelper ? [2] : []))
+    }
+
+    @Test("A question taller than the phone shows its visible text and all four numbered choices")
+    func cmuxClippedQuestion() throws {
+        let grid = try ScreenFixture.cmuxQuestion("huge")
+        let result = ClaudeDialogParser.parse(grid.chatScreen)
+        let question = try #require(result.dialog)
+        #expect(question.kind == .claudeQuestion)
+        #expect(question.title.hasPrefix("One-way door: it uploads an IPA"))
+        #expect(question.title.hasSuffix("live six of s…"))
+        #expect(!question.title.contains("│"))
+        #expect(question.subject.question == question.title)
+        #expect(question.subject.clippedQuestionIndicator == "↑ 17 more lines")
+        #expect(question.subject.questionHeaders.isEmpty)
+        #expect(question.options.map(\.label) == ["Upload build 45", "Hold", "Type something.", "Chat about this"])
+        #expect(question.options.map(\.role) == [.answer, .answer, .otherText, .chat])
+        #expect(question.focus == DialogFocusState(focusedOrdinal: 1))
+
+        var next = grid
+        let markerIndex = next.rowSpans.firstIndex { $0.row == 35 }
+        let marker = try #require(markerIndex)
+        next.rowSpans[marker].text = " ↑ 18 more lines "
+        let changed = ClaudeDialogParser.parse(next.chatScreen)
+        let other = try #require(changed.dialog)
+        #expect(!question.fingerprint.matches(other.fingerprint))
+    }
+
+    @Test(arguments: [0, 28, 32, 33, 34, 35, 36])
+    func clippedPhoneQuestionRequiresItsVisibleControls(removedRow: Int) throws {
+        var grid = try ScreenFixture.cmuxQuestion("huge")
+        grid.rowSpans.removeAll { $0.row == removedRow }
+        #expect(ClaudeDialogParser.parse(grid.chatScreen).dialog == nil)
+    }
+
+    @Test(arguments: ["caption", "footer", "question style", "clipping marker", "other choice"])
+    func clippedPhoneQuestionRejectsLookalikes(changed: String) throws {
+        var grid = try ScreenFixture.cmuxQuestion("huge")
+        let row = switch changed {
+        case "caption": 34
+        case "other choice": 32
+        case "footer": 36
+        case "question style": 0
+        default: 35
+        }
+        let position = grid.rowSpans.lastIndex { $0.row == row && !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
+        let index = try #require(position)
+        switch changed {
+        case "caption": grid.rowSpans[index].text = "that"
+        case "other choice":
+            grid.rowSpans[index].text = "3."
+            grid.rowSpans[index].cellWidth = 2
+            grid.rowSpans.append(.init(row: row, column: 5, text: "Run everything."))
+        case "footer": grid.rowSpans[index].text = "Space to select · ↑/↓ to navigate · Esc to cancel"
+        case "question style": grid.rowSpans[index].style = .default
+        default: grid.rowSpans[index].text = " ↑ no more lines "
+        }
+        #expect(ClaudeDialogParser.parse(grid.chatScreen).dialog == nil)
+    }
+
     @Test("A Bash permission dialog")
     func bash() throws {
         let dialog = try dialog("claude-02-c1-bash-blocked")
