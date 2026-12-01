@@ -10719,6 +10719,8 @@
         }
       }
     },
+    "Answer in the terminal." : {},
+    "Answer stopped. Check the terminal before trying again." : {},
     "Answer this dialog in the Agent terminal." : {
       "localizations" : {
         "ja" : {
@@ -35491,6 +35493,7 @@
         }
       }
     },
+    "Kevin could not read the Host Helper's install record at %@, so it removes nothing by it. Delete that file on the Host, or install or repair the Host Helper to write it again." : {},
     "Kevin could not read this Agent's conversation in time. Open its Chat, then try again." : {
       "localizations" : {
         "ja" : {
@@ -44597,6 +44600,7 @@
       }
     },
     "Note for %@" : {},
+    "Notes" : {},
     "Notes from the terminal: %@" : {
       "localizations" : {
         "ja" : {
@@ -48084,6 +48088,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "選項 %lld 的內容是「%@」，Kevin 不認得這個標籤。"
+          }
+        }
+      }
+    },
+    "Option %lld, %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Option %1$lld, %2$@"
           }
         }
       }
@@ -61745,6 +61759,16 @@
         }
       }
     },
+    "Step %lld of %lld. %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Step %1$lld of %2$lld. %3$@"
+          }
+        }
+      }
+    },
     "Step %lld of %lld. %@. %@" : {
       "localizations" : {
         "en" : {
@@ -63518,6 +63542,7 @@
         }
       }
     },
+    "Tap again to choose" : {},
     "Tap to Load" : {
       "localizations" : {
         "ja" : {
@@ -65960,6 +65985,7 @@
         }
       }
     },
+    "The Host Helper folder %@ leads somewhere else, through a link or because stock Heeler's Helper uses the same folder, so Kevin changes nothing there. Give Kevin a folder of its own on the Host, then check again." : {},
     "The Host Helper has not reached Rex yet. Start Rex if it is not running." : {},
     "The Host Helper has not reached this Tmux server yet. Start Tmux if it is not running." : {},
     "The Host Helper has not reached this session's core yet. Start the core if it is not running." : {
@@ -66226,6 +66252,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "上傳後 Host Helper 的檔案比對不符，因此未安裝到位。"
+          }
+        }
+      }
+    },
+    "The Host Helper's install record at %@ names %@, which Kevin did not install, so Kevin removes nothing by it. Delete that file on the Host, or install or repair the Host Helper to write it again." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The Host Helper's install record at %1$@ names %2$@, which Kevin did not install, so Kevin removes nothing by it. Delete that file on the Host, or install or repair the Host Helper to write it again."
           }
         }
       }
@@ -72750,6 +72786,8 @@
         }
       }
     },
+    "The terminal was typed into after the draft was pasted, so Kevin did not press Enter. Check the draft in the terminal." : {},
+    "The terminal was typed into just now, so Kevin sent nothing. Check the terminal, then send again." : {},
     "The terminal's screen couldn't be read through Rex" : {},
     "The top of Oh My Pi's panel is off screen." : {
       "localizations" : {
@@ -81203,6 +81241,7 @@
         }
       }
     },
+    "Waiting for the terminal to change." : {},
     "Waiting for video…" : {
       "localizations" : {
         "ja" : {
@@ -82988,6 +83027,7 @@
     "cmux can't press %@, so Kevin pressed nothing. Use the Mac for this key." : {},
     "cmux can't press that key, so nothing after it was sent. Check the terminal, then tap Reattach." : {},
     "cmux did not answer: %@" : {},
+    "cmux did not say this is the live screen, so Kevin sent nothing. Check the terminal and type there." : {},
     "cmux didn't take that input in time, so nothing after it was sent. Check the terminal, then tap Reattach." : {},
     "cmux installed" : {},
     "cmux is not running" : {},
