@@ -250,9 +250,24 @@ protocol CheckedComposerSend: AnyObject {
     func send(
         _ text: String, route: ComposerRoute, attach: AgentAttachStore?, verifying: ComposerWriteVerification?
     ) async -> CheckedSendOutcome
+
+    /// Whether a paste of this Send's own is still waiting in the program's
+    /// input box for Enter, so the Composer may offer to submit it.
+    var hasWithheldDraft: Bool { get }
+
+    /// Presses Enter once for that paste, after rereading that it is the
+    /// same session, the same Agent and the same box with nothing typed
+    /// since. Nothing else goes out.
+    func submitWithheld(verifying: ComposerWriteVerification?) async -> CheckedSendOutcome
 }
 
 extension CheckedComposerSend {
+    var hasWithheldDraft: Bool { false }
+
+    func submitWithheld(verifying _: ComposerWriteVerification?) async -> CheckedSendOutcome {
+        .refused(.inputNotReady(String(localized: "Nothing from Kevin is waiting in the input box.")))
+    }
+
     func send(_ text: String, route: ComposerRoute, attach: AgentAttachStore?) async -> CheckedSendOutcome {
         await send(text, route: route, attach: attach, verifying: nil)
     }

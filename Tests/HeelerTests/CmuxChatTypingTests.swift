@@ -627,4 +627,99 @@ struct CmuxChatTypingTests {
         #expect(await typing.send(Self.imagePath, route: .chat, attach: nil) == .submitted)
         #expect(clock.sleeps.isEmpty)
     }
+
+    // MARK: A paste left in the box for Enter
+
+    /// A send whose paste went in and whose Enter was withheld, with the box
+    /// showing `typed`.
+    private func withheldPaste(
+        _ pane: Pane, typed: String = "draft", state: CmuxChatTyping.InputState = .init()
+    ) async throws -> CmuxChatTyping {
+        pane.paint = Self.claudeBox(typed)
+        let typing = CmuxChatTyping(state: state, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.afterWrite = { pane.foregroundPID = 99 }
+        guard case .refused(.notSubmitted) = await typing.send(typed, route: .chat, attach: nil) else {
+            Issue.record("The paste was not withheld")
+            return typing
+        }
+        pane.afterWrite = nil
+        pane.foregroundPID = 42
+        return typing
+    }
+
+    @Test func aPasteLeftInTheBoxIsSubmittedByEnterAlone() async throws {
+        let pane = Pane()
+        let typing = try await withheldPaste(pane)
+        #expect(typing.hasWithheldDraft)
+        #expect(await typing.submitWithheld(verifying: nil) == .submitted)
+        #expect(pane.writes == ["draft", "enter"])
+        #expect(!typing.hasWithheldDraft)
+        guard case .refused = await typing.submitWithheld(verifying: nil) else {
+            Issue.record("Enter went in twice")
+            return
+        }
+        #expect(pane.writes == ["draft", "enter"])
+    }
+
+    @Test(arguments: ["typed since", "connection", "new process", "box empty", "dialog", "not live", "blocked", "session"])
+    func sendItPressesNothingOnceWhatWasCheckedHasMoved(change: String) async throws {
+        let pane = Pane()
+        let typing = try await withheldPaste(pane)
+        switch change {
+        case "typed since": pane.localWrites = 1
+        case "connection": pane.connectionID = UUID()
+        case "new process": pane.start = "after"
+        case "box empty": pane.paint = Self.claudeBox("")
+        case "dialog": pane.paint = try ScreenFixture.text("claude-02-c1-bash-blocked")
+        case "not live": pane.live = false
+        case "blocked": pane.blocked = true
+        default: break
+        }
+        let proof = change == "session" ? ComposerWriteVerification(session: { _ in false }) : nil
+        guard case .refused = await typing.submitWithheld(verifying: proof) else {
+            Issue.record("Enter went in after \(change)")
+            return
+        }
+        #expect(pane.writes == ["draft"], "\(change)")
+    }
+
+    @Test func aNewProcessIdPassesForTheSameAgentKindOnlyWithTheSessionProven() async throws {
+        for proven in [true, false] {
+            let pane = Pane()
+            let typing = try await withheldPaste(pane)
+            pane.foregroundPID = 77
+            let proof = proven ? ComposerWriteVerification(session: { _ in true }) : nil
+            #expect((await typing.submitWithheld(verifying: proof) == .submitted) == proven, "\(proven)")
+        }
+    }
+
+    @Test func aQueuedPasteIsNotOfferedForEnterAndANewSendDropsTheOldOne() async throws {
+        let queuedPane = Pane()
+        queuedPane.queued = ["draft"]
+        let queued = CmuxChatTyping(open: { try queuedPane.open() })
+        _ = try await queued.readScreen()
+        _ = await queued.send("draft", route: .chat, attach: nil)
+        #expect(!queued.hasWithheldDraft)
+
+        let pane = Pane()
+        let typing = try await withheldPaste(pane)
+        pane.paint = Self.claudeBox("")
+        #expect(await typing.send("next", route: .chat, attach: nil) == .submitted)
+        #expect(!typing.hasWithheldDraft)
+    }
+
+    @Test func aReconnectedTypingSharingThePaneStateStillHoldsTheDraftButNotForANewConnection() async throws {
+        let pane = Pane()
+        let state = CmuxChatTyping.InputState()
+        _ = try await withheldPaste(pane, state: state)
+        pane.connectionID = UUID()
+        let resumed = CmuxChatTyping(state: state, open: { try pane.open() })
+        _ = try await resumed.readScreen()
+        guard case .refused = await resumed.submitWithheld(verifying: nil) else {
+            Issue.record("Enter went into another connection")
+            return
+        }
+        #expect(pane.writes == ["draft"])
+    }
 }

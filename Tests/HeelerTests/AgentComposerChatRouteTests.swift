@@ -609,6 +609,137 @@ struct AgentComposerChatRouteTests {
         #expect(store.notice == nil)
     }
 
+    // MARK: A paste that was not submitted
+
+    @MainActor private final class WithheldSend: CheckedComposerSend {
+        var held = true
+        var next: CheckedSendOutcome = .refused(.notSubmitted("The draft was pasted."))
+        var pasted: [String] = []
+        var submits = 0
+        var proofs: [Bool] = []
+
+        var hasWithheldDraft: Bool { held }
+
+        func send(
+            _ text: String, route _: ComposerRoute, attach _: AgentAttachStore?,
+            verifying _: ComposerWriteVerification?
+        ) async -> CheckedSendOutcome {
+            pasted.append(text)
+            return next
+        }
+
+        func submitWithheld(verifying: ComposerWriteVerification?) async -> CheckedSendOutcome {
+            submits += 1
+            proofs.append(verifying != nil)
+            let outcome = next
+            next = .refused(.notSubmitted("The draft was pasted."))
+            return outcome
+        }
+    }
+
+    private static func withheldStore(
+        _ sender: WithheldSend, _ transport: ScriptedTransport
+    ) -> AgentComposerStore {
+        AgentComposerStore(target: "w1:p1", initialStatus: .idle, checkedSend: sender) { params in
+            try await transport.promptAgent(params)
+        }
+    }
+
+    @Test func aPasteThatWasNotSubmittedCanBeSubmittedAsItIsWithSendIt() async {
+        let sender = WithheldSend()
+        let store = Self.withheldStore(sender, ScriptedTransport())
+        let policy = ComposerDeliveryPolicy(
+            route: .chat, insertsIntoAttachWhenBlocked: false, outgoingText: { $0 }, validate: { _ in nil },
+            preflight: nil, verify: nil)
+        store.replaceDraft(with: "look at this")
+        #expect(await store.send(policy: policy) == .refused(.notSubmitted("The draft was pasted.")))
+        #expect(store.draft == "look at this")
+        #expect(store.canSendWithheld)
+
+        sender.next = .submitted
+        #expect(await store.sendWithheld(policy: policy) == .submittedViaAttach)
+        #expect(sender.pasted == ["look at this"])
+        #expect(sender.submits == 1)
+        #expect(store.draft.isEmpty)
+        #expect(store.notice == nil)
+        #expect(store.messages.map(\.text) == ["look at this"])
+        #expect(!store.canSendWithheld)
+        #expect(await store.sendWithheld(policy: policy) == .ignored)
+        #expect(sender.submits == 1)
+    }
+
+    @Test func theBoxAlreadyHavingKevinsOwnDraftOffersSendItToo() async {
+        let sender = WithheldSend()
+        let store = Self.withheldStore(sender, ScriptedTransport())
+        var boxHasText = false
+        let policy = ComposerDeliveryPolicy(
+            route: .chat, insertsIntoAttachWhenBlocked: false, outgoingText: { $0 }, validate: { _ in nil },
+            preflight: { _ in
+                boxHasText ? .inputNotReady("The Agent's input box already has text.") : nil
+            }, verify: nil)
+        store.replaceDraft(with: "draft")
+        _ = await store.send(policy: policy)
+        boxHasText = true
+        #expect(await store.send(policy: policy) == .refused(.inputNotReady("The Agent's input box already has text.")))
+        #expect(store.canSendWithheld)
+        sender.next = .submitted
+        #expect(await store.sendWithheld(policy: policy) == .submittedViaAttach)
+        #expect(store.draft.isEmpty)
+    }
+
+    @Test func sendItGoesOnlyForTheDraftThatWasPastedAndOnlyWhereTheTypingHoldsIt() async {
+        let policy = ComposerDeliveryPolicy(
+            route: .chat, insertsIntoAttachWhenBlocked: false, outgoingText: { $0 }, validate: { _ in nil },
+            preflight: nil, verify: nil)
+        for change in ["edited", "nothing held", "other route"] {
+            let sender = WithheldSend()
+            sender.held = change != "nothing held"
+            let store = Self.withheldStore(sender, ScriptedTransport())
+            store.replaceDraft(with: "draft")
+            _ = await store.send(policy: policy)
+            if change == "edited" { store.replaceDraft(with: "draft and more") }
+            sender.next = .submitted
+            #expect(store.canSendWithheld == (change == "other route"), "\(change)")
+            var other = policy
+            other.route = .terminal
+            let result = await store.sendWithheld(policy: change == "other route" ? other : policy)
+            #expect(result == .ignored, "\(change)")
+            #expect(sender.submits == 0, "\(change)")
+        }
+    }
+
+    @Test func aRefusedSendItLeavesTheDraftAndSaysWhy() async {
+        let sender = WithheldSend()
+        let store = Self.withheldStore(sender, ScriptedTransport())
+        let policy = ComposerDeliveryPolicy(
+            route: .chat, insertsIntoAttachWhenBlocked: false, outgoingText: { $0 }, validate: { _ in nil },
+            preflight: nil, verify: nil)
+        store.replaceDraft(with: "draft")
+        _ = await store.send(policy: policy)
+        sender.next = .refused(.inputNotReady("The terminal was typed into."))
+        #expect(await store.sendWithheld(policy: policy) == .refused(.inputNotReady("The terminal was typed into.")))
+        #expect(store.draft == "draft")
+        #expect(store.messages.isEmpty)
+        #expect(store.notice?.refusal == .inputNotReady("The terminal was typed into."))
+        // The typing says it no longer holds that draft, so there is nothing to submit.
+        sender.held = false
+        #expect(!store.canSendWithheld)
+    }
+
+    @Test func anEnterThatMayHaveLeftIsAMessageOfUnknownOutcomeNotADraft() async {
+        let sender = WithheldSend()
+        let store = Self.withheldStore(sender, ScriptedTransport())
+        let policy = ComposerDeliveryPolicy(
+            route: .chat, insertsIntoAttachWhenBlocked: false, outgoingText: { $0 }, validate: { _ in nil },
+            preflight: nil, verify: nil)
+        store.replaceDraft(with: "draft")
+        _ = await store.send(policy: policy)
+        sender.next = .outcomeUnknown
+        #expect(await store.sendWithheld(policy: policy) == .outcomeUnknown)
+        #expect(store.draft.isEmpty)
+        #expect(store.messages.map(\.state) == [.outcomeUnknown])
+    }
+
     private func waitUntil(
         _ comment: Comment,
         timeout: Duration = .seconds(2),

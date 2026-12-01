@@ -123,6 +123,8 @@ final class AgentComposerStore: ComposerDraftOperations {
         case outcomeUnknown
     }
 
+    private static let log = Logger(subsystem: AppIdentity.bundleID, category: "Composer")
+
     private(set) var messages: [Message] = []
     private(set) var draft = "" {
         didSet {
@@ -789,6 +791,15 @@ final class AgentComposerStore: ComposerDraftOperations {
         return await deliver(id, policy: policy)
     }
 
+    /// Why a send was held, for the log: Kevin's own wording, and never any of
+    /// the draft, which the command names would carry.
+    private static func reason(of refusal: ComposerRefusal) -> String {
+        switch refusal {
+        case .unknownCommand, .commandAwaitsIdle, .commandUnavailable: "a command the menu does not offer"
+        default: refusal.message
+        }
+    }
+
     /// Keeps a refusal as the notice; any other outcome ends the last one.
     /// A refusal shows even when Agent Status changed under the Send: the
     /// draft came back, and the notice is the only word of why. The next
@@ -797,6 +808,7 @@ final class AgentComposerStore: ComposerDraftOperations {
         _ result: SendResult, policy: ComposerDeliveryPolicy, retried: Message.ID? = nil
     ) -> SendResult {
         if case .refused(let refusal) = result {
+            Self.log.notice("Composer held a send: \(Self.reason(of: refusal), privacy: .public)")
             notice = ComposerNotice(
                 refusal: refusal, route: policy.route, conversation: policy.conversation?(), retried: retried)
         } else {
@@ -1008,6 +1020,7 @@ final class AgentComposerStore: ComposerDraftOperations {
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return .ignored }
         switch outcome {
         case .submitted:
+            withheldMessage = nil
             messages[index].state = .delivered(progressAfterAcknowledgment(for: messages[index]))
             releaseStagedImages(ofMessageAt: index)
             if let verify = policy.verify {
@@ -1018,7 +1031,9 @@ final class AgentComposerStore: ComposerDraftOperations {
             }
             return success
         case .refused(let refusal):
+            let held = messages[index]
             returnRefused(id, policy: policy)
+            if case .notSubmitted = refusal, checkedSend?.hasWithheldDraft == true { withheldMessage = held }
             return .refused(refusal)
         case .failed(let message):
             return fail(id, message: message)
@@ -1026,6 +1041,52 @@ final class AgentComposerStore: ComposerDraftOperations {
             messages[index].tracksAgentProgress = false
             messages[index].state = .outcomeUnknown
             return .outcomeUnknown
+        }
+    }
+
+    /// The message a checked Send pasted and did not submit, which is back in
+    /// the draft and also in the program's input box.
+    private var withheldMessage: Message?
+
+    /// Whether the draft is still the one pasted into the program's input
+    /// box, so that Enter alone would send it.
+    var canSendWithheld: Bool {
+        guard let held = withheldMessage, let notice, checkedSend?.hasWithheldDraft == true,
+            isConnectionAvailable, notice.route == held.route, notice.retried == nil,
+            draft == held.draftText, imageAttachments.map(\.id) == held.stagedImages.map(\.id)
+        else { return false }
+        switch notice.refusal {
+        case .notSubmitted, .inputNotReady: return true
+        default: return false
+        }
+    }
+
+    /// Presses Enter for the draft Kevin pasted and did not submit, once the
+    /// typing has checked it is still there and nothing has moved. The
+    /// draft's text and images are the message then.
+    @discardableResult
+    func sendWithheld(policy: ComposerDeliveryPolicy) async -> SendResult {
+        guard canSendWithheld, let held = withheldMessage, let checkedSend, held.route == policy.route else {
+            return .ignored
+        }
+        let outcome = await checkedSend.submitWithheld(verifying: policy.writeVerification)
+        switch outcome {
+        case .submitted, .outcomeUnknown:
+            withheldMessage = nil
+            draft = ""
+            draftSelection = NSRange(location: 0, length: 0)
+            imageAttachments = []
+            var message = held
+            message.state = .sending
+            messages.append(message)
+            let result = finishChecked(
+                held.id, outgoing: held.text, policy: policy, outcome: outcome, success: .submittedViaAttach)
+            return noting(result, policy: policy)
+        case .refused(let refusal):
+            if case .notSubmitted = refusal {} else { withheldMessage = nil }
+            return noting(.refused(refusal), policy: policy)
+        case .failed(let message):
+            return noting(.refused(.inputNotReady(message)), policy: policy)
         }
     }
 

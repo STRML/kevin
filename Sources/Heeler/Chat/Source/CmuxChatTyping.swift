@@ -71,6 +71,15 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     @MainActor final class InputState {
         fileprivate var writing = false
         fileprivate var needsSettlement = false
+        fileprivate var withheld: Withheld?
+    }
+
+    /// A paste of this Send's own that is in the box and has had no Enter,
+    /// with the pane as it was when it went in.
+    fileprivate struct Withheld: Equatable {
+        let holder: CmuxChatHolder
+        let foreground: CmuxChatForeground
+        let localWrites: Int
     }
 
     private let state: InputState
@@ -229,18 +238,19 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                       Self.sameAgent(before.foreground, after.foreground, sessionProven: verifying?.session != nil),
                       after.showsLiveRows, !after.blocked, after.bracketedPaste, !Task.isCancelled,
                       clock.now() - evidenceStarted < Self.enterWindow else {
-                    return .refused(.notSubmitted(Self.pastedOnly))
+                    return withholding(before)
                 }
                 do {
                     // The screen with the draft on it, and the input counted before it.
                     let unmoved = Self.unmoved(since: after, needsPasteMode: true, screen: Self.sameDialog(as: after))
                     try await write(.keys(["enter"]), on: lease, restingOn: (before.localWrites, unmoved))
+                    state.withheld = nil
                     return .submitted
                 } catch is TypedElsewhere {
                     return .refused(.notSubmitted(Self.typedAfterPaste))
                 } catch let error
                     where error is TerminalAttachInputError || error is Refusal || error is ScreenChanged {
-                    return .refused(.notSubmitted(Self.pastedOnly))
+                    return withholding(before)
                 } catch {
                     return .outcomeUnknown
                 }
@@ -291,6 +301,49 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         return read
     }
 
+    private func withholding(_ before: CmuxChatSnapshot) -> CheckedSendOutcome {
+        state.withheld = Withheld(holder: before.holder, foreground: before.foreground, localWrites: before.localWrites)
+        return .refused(.notSubmitted(Self.pastedOnly))
+    }
+
+    var hasWithheldDraft: Bool { state.withheld != nil }
+
+    func submitWithheld(verifying: ComposerWriteVerification?) async -> CheckedSendOutcome {
+        guard let held = state.withheld else { return .refused(.inputNotReady(Self.nothingWaiting)) }
+        do {
+            return try await withInput { lease in
+                if let refusal = await verifying?.refusal() { return .refused(refusal) }
+                let now = try await lease.read()
+                guard now.holder == held.holder,
+                      Self.sameAgent(held.foreground, now.foreground, sessionProven: verifying?.session != nil),
+                      now.localWrites == held.localWrites, now.showsLiveRows, !now.blocked, now.bracketedPaste,
+                      case .text = InputBoxStateDetector.detect(now.screen, program: held.holder.program)
+                else {
+                    state.withheld = nil
+                    return .refused(.inputNotReady(Self.draftMoved))
+                }
+                try Task.checkCancellation()
+                let unmoved = Self.unmoved(since: now, needsPasteMode: true, screen: Self.sameDialog(as: now))
+                do {
+                    try await write(.keys(["enter"]), on: lease, restingOn: (now.localWrites, unmoved))
+                    state.withheld = nil
+                    return .submitted
+                } catch is TypedElsewhere {
+                    return .refused(.notSubmitted(Self.typedAfterPaste))
+                } catch let error
+                    where error is TerminalAttachInputError || error is Refusal || error is ScreenChanged {
+                    return .refused(.notSubmitted(Self.pastedOnly))
+                } catch {
+                    return .outcomeUnknown
+                }
+            }
+        } catch let refusal as Refusal {
+            return .refused(.inputNotReady(refusal.message))
+        } catch {
+            return .failed(Self.disconnected)
+        }
+    }
+
     private static func unmoved(
         since sample: CmuxChatSnapshot, needsPasteMode: Bool, screen holds: @escaping ScreenTest
     ) -> CmuxChatCheck {
@@ -326,6 +379,8 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     private static let agentChanged = String(localized: "The foreground Agent changed. Reopen Chat before sending.")
     private static let disconnected = String(localized: "The cmux terminal is unavailable. Check the connection and try again.")
     private static let queuedPaste = String(localized: "cmux queued the draft. Check the terminal before pressing Enter.")
+    private static let nothingWaiting = String(localized: "Nothing from Kevin is waiting in the input box.")
+    private static let draftMoved = String(localized: "The terminal is no longer as the draft was pasted, so Kevin pressed nothing. Check the terminal.")
     private static let pastedOnly = String(localized: "The draft was pasted. Check the terminal before pressing Enter.")
     private static let typedBeforePaste = String(localized: "The terminal was typed into just now, so Kevin sent nothing. Check the terminal, then send again.")
     private static let typedAfterPaste = String(localized: "The terminal was typed into after the draft was pasted, so Kevin did not press Enter. Check the draft in the terminal.")
