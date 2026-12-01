@@ -451,9 +451,15 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     }
 
     private func write(_ input: CmuxPaneAttach.Input, from user: UUID, on surface: Surface) async throws {
+        let previousOwner = surface.sizeOwner
         switch input {
-        case .clearViewport: guard surface.sizeOwner == user else { return }
-        case .viewport: surface.sizeWasSet = true
+        case .clearViewport:
+            // While another viewer may hold the size, this one's stays unanswered.
+            guard previousOwner == nil || previousOwner == user else { throw TerminalAttachInputError.notSent }
+        case .viewport:
+            // The owner from the ask on: the Host may apply a size and never answer.
+            surface.sizeOwner = user
+            surface.sizeWasSet = true
         case .text, .paste, .key: break
         }
         let command = try input.command(attachment(of: surface))
@@ -463,15 +469,17 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             // Nothing was sent. A size can be asked for again; a keystroke ends
             // the attach, so nothing queued behind it can follow.
             switch input {
-            case .viewport, .clearViewport: throw TerminalAttachInputError.notSent
+            case .viewport:
+                if surface.sizeOwner == user { surface.sizeOwner = previousOwner }
+                throw TerminalAttachInputError.notSent
+            case .clearViewport: throw TerminalAttachInputError.notSent
             case .text, .paste, .key: throw Self.inputTooLate
             }
         }
-        // The size changes hands only once the Host has answered.
         switch input {
         case .viewport:
-            if let previous = surface.sizeOwner, previous != user { surface.viewers[previous]?.lostSize() }
-            surface.sizeOwner = user
+            // The earlier viewer's size is gone only once the Host has answered.
+            if let previousOwner, previousOwner != user { surface.viewers[previousOwner]?.lostSize() }
         case .clearViewport:
             if surface.sizeOwner == user { surface.sizeOwner = nil }
         case .text, .paste, .key: break

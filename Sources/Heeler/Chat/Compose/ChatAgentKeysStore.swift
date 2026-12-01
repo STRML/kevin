@@ -14,6 +14,8 @@ enum ChatKeyDelivery: Equatable, Sendable {
 /// Return behind text that never left.
 struct ChatKeysDropped: Error, Equatable {
     let message: String
+    /// Nothing left, so the delivery was withheld rather than failed.
+    var nothingSent = false
 }
 
 /// Chat's Agent controls: keys pressed in the Agent's program through
@@ -146,7 +148,7 @@ final class ChatAgentKeysStore {
             } catch let dropped as ChatKeysDropped {
                 self?.drops += 1
                 self?.failure = dropped.message
-                return .failed
+                return dropped.nothingSent ? .withheld(dropped.message) : .failed
             } catch let refusal as HerdrCoreChatTyping.Refusal {
                 return .withheld(refusal.message)
             } catch {

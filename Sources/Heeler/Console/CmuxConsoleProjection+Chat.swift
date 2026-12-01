@@ -94,7 +94,7 @@ extension CmuxConsoleProjection {
         do {
             try await typing(paneID).press(keys)
         } catch let refusal as HerdrCoreChatTyping.Refusal {
-            throw ChatKeysDropped(message: refusal.message)
+            throw ChatKeysDropped(message: refusal.message, nothingSent: true)
         } catch {
             throw ChatKeysDropped(message: String(
                 localized: "The key may not have reached the Agent, so nothing after it was sent."))
