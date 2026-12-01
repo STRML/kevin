@@ -161,6 +161,16 @@ struct CmuxChatTypingTests {
         #expect(pane.settles == 0)
     }
 
+    @Test func noEnterFollowsAForegroundThatChangedBehindThePaste() async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.afterWrite = { pane.foregroundPID = 99 }
+        let outcome = await typing.send("one", route: .chat, attach: nil)
+        if case .refused(.notSubmitted) = outcome {} else { Issue.record("Reported as \(outcome)") }
+        #expect(pane.writes == ["one"])
+    }
+
     @Test func aCardAnswerCheckedOnOneDialogIsNotTypedIntoTheNext() async throws {
         let pane = Pane()
         pane.paint = try ScreenFixture.text("claude-02-c1-bash-blocked")
