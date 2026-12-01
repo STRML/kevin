@@ -200,7 +200,7 @@ struct CmuxChatTypingTests {
         pane.afterWrite = nil
     }
 
-    @Test func aQueuedPasteWaitsForTheUserAndIsNotCalledUncertain() async throws {
+    @Test func aQueuedPasteIsNotSubmittedAndHoldsTheNextSendUntilTheUserIsWarned() async throws {
         let pane = Pane()
         let typing = CmuxChatTyping(open: { try pane.open() })
         _ = try await typing.readScreen()
@@ -209,9 +209,23 @@ struct CmuxChatTypingTests {
             Issue.record("A queued paste was submitted or called uncertain")
             return
         }
+        // The queued draft shows on no screen yet, so pasting again would type it twice.
+        guard case .refused(.inputNotReady) = await typing.send("draft", route: .chat, attach: nil) else {
+            Issue.record("The next Send went ahead of the warning")
+            return
+        }
         #expect(pane.writes == ["draft"])
+        #expect(pane.settles == 1)
         #expect(await typing.send("next", route: .chat, attach: nil) == .submitted)
-        #expect(pane.settles == 0)
+    }
+
+    @Test func aCardPressesNothingAfterItsPasteWasQueued() async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        pane.queued = ["note"]
+        try await typing.paste("note")
+        await #expect(throws: HerdrCoreChatTyping.Refusal.self) { try await typing.press(["enter"]) }
+        #expect(pane.writes == ["note"])
     }
 
     @Test func aQueuedEnterOrCardKeyCountsAsSent() async throws {
