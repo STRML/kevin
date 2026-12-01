@@ -395,7 +395,10 @@ def read_summaries(path, boot):
     if not isinstance(document, dict) or type(document.get("v")) is not int or document["v"] != 1:
         return {}, None
     panes, wrote = document.get("panes"), document.get("wrote")
-    if boot is None or document.get("boot") != boot or not isinstance(panes, dict) or type(wrote) is not int:
+    # Whole milliseconds, like each record's time, compared as integers.
+    if boot is None or document.get("boot") != boot or not isinstance(panes, dict):
+        return {}, None
+    if type(wrote) is not int or not 0 <= wrote < 10 ** 14:
         return {}, None
     found = {}
     for surface, entry in panes.items():
@@ -995,8 +998,8 @@ class Loop:
             (self.summaries, self.summaries_wrote), self.summaries_stamp = read_summaries(path, boot), stamp
         # The Helper keeps rewriting the file while it runs, so one it has stopped keeping, or killed,
         # holds only its last words.
-        age = time.time() * 1000 - (self.summaries_wrote or 0)
-        if self.summaries_wrote is None or not -5000 <= age <= self.timing["summary_age"] * 1000:
+        if self.summaries_wrote is None or not -5000 <= int(time.time() * 1000) - self.summaries_wrote <= int(
+                self.timing["summary_age"] * 1000):
             self.summaries = {}
 
     def occupied(self, terminal):

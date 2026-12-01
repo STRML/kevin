@@ -2714,6 +2714,19 @@ class SummaryTests(unittest.TestCase):
             e["t"] == "inventory" and e["workspaces"][0]["terminals"][0]["agent_state"] == "Running"
             for e in loop.seen), what="ordinary inventory still working")
 
+    def test_a_heartbeat_that_cannot_be_compared_withdraws_the_summaries_and_costs_nothing_else(self):
+        for name, wrote in (("huge", "9" * 400), ("beyond", str(10 ** 15)), ("negative", "-5")):
+            fake = FakeCmux()
+            raw = '{"v":1,"boot":"boot-1","wrote":%s,"panes":{"%s":{"k":"said","text":"a","at":5}}}' % (wrote, ONE)
+            write_summaries(fake, {}, raw=raw)
+            loop = self.start(fake)
+            self.assertEqual(self.summaries(loop.expect("inventory")), {ONE: None, TWO: None}, name)
+            with fake.lock:
+                fake.workspaces[0]["terminals"][0]["agent_state"] = "Running"
+            until(lambda: any(
+                e["t"] == "inventory" and e["workspaces"][0]["terminals"][0]["agent_state"] == "Running"
+                for e in loop.seen), what="ordinary inventory still working after " + name)
+
     def test_a_boot_answer_that_cannot_be_parsed_means_no_boot(self):
         namespace = {"__name__": "cmux_host_loop"}
         exec(compile(program(), "cmux_host_loop", "exec"), namespace)
