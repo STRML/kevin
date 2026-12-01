@@ -77,7 +77,10 @@ struct CmuxPaneAttachTests {
     /// cmux presses Escape for an escape sequence given as input and types the
     /// rest as text, so none of these may go as its bytes.
     @Test(.timeLimit(.minutes(1)), arguments: [
-        "\u{1B}OP", "\u{1B}[15~", "\u{1B}[1;5H", "\u{1B}[2~", "\u{1B}.", "\u{1B}1", "\u{1B}\u{1F}",
+        "\u{1B}OP", "\u{1B}OQ", "\u{1B}OR", "\u{1B}OS", "\u{1B}[15~", "\u{1B}[17~", "\u{1B}[18~", "\u{1B}[19~",
+        "\u{1B}[20~", "\u{1B}[21~", "\u{1B}[23~", "\u{1B}[24~", "\u{1B}[2~",
+        "\u{1B}[1;5H", "\u{1B}[1;2H", "\u{1B}[1;5F", "\u{1B}[1;2F", "\u{1B}[5;5~", "\u{1B}[6;3~",
+        "\u{1B}.", "\u{1B}-", "\u{1B}1", "\u{1B}9", "\u{1B}\u{1F}",
     ])
     func aKeyCmuxCannotPressEndsTheViewWithNothingBehindItSent(bytes: String) async throws {
         var writes: [CmuxPaneAttach.Input] = []
@@ -87,7 +90,12 @@ struct CmuxPaneAttachTests {
         await #expect(throws: CmuxPaneAttach.unpressableKey) {
             try await session.sendAcknowledged(Data(bytes.utf8))
         }
-        await #expect(throws: CmuxPaneAttach.unpressableKey) { _ = try await output.next() }
+        do {
+            _ = try await output.next()
+            Issue.record("The ended view still supplied output")
+        } catch let error as TransportError {
+            #expect(error == CmuxPaneAttach.unpressableKey)
+        }
         await #expect(throws: TerminalAttachInputError.sessionEnded) {
             try await session.sendAcknowledged(Data([0x0D]))
         }
@@ -135,6 +143,11 @@ struct CmuxPaneAttachTests {
         await session.end()
     }
 
+    @MainActor private final class Refusing {
+        var isOn: Bool
+        init(_ isOn: Bool) { self.isOn = isOn }
+    }
+
     /// Waits for what the input queue and its retries write on their own.
     private func settles(_ condition: () -> Bool) async throws {
         while !condition() { try await Task.sleep(for: .milliseconds(10)) }
@@ -142,15 +155,15 @@ struct CmuxPaneAttachTests {
 
     @Test(.timeLimit(.minutes(1))) func aSizeHeldFromBeforeARefusedResizeIsStillGivenBack() async throws {
         var writes: [CmuxPaneAttach.Input] = []
-        var refusesSizes = false
+        let refusesSizes = Refusing(false)
         let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { input in
             writes.append(input)
-            if refusesSizes, case .viewport = input { throw TerminalAttachInputError.notSent }
+            if refusesSizes.isOn, case .viewport = input { throw TerminalAttachInputError.notSent }
         }, release: {})
         let session = attach.open(columns: 40, rows: 20)
         let ownership = try #require(session.sizeOwnership)
         #expect(await ownership.take() == .taken)
-        refusesSizes = true
+        refusesSizes.isOn = true
         session.resize(cols: 50, rows: 20)
         try await settles { writes.last == .viewport(50, 20) }
         ownership.viewerLeft()
@@ -180,10 +193,10 @@ struct CmuxPaneAttachTests {
 
     @Test(.timeLimit(.minutes(1))) func takingTheSizeAgainStopsAskingForAClear() async throws {
         var writes: [CmuxPaneAttach.Input] = []
-        var refusesClears = true
+        let refusesClears = Refusing(true)
         let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { input in
             writes.append(input)
-            if refusesClears, input == .clearViewport { throw TerminalAttachInputError.notSent }
+            if refusesClears.isOn, input == .clearViewport { throw TerminalAttachInputError.notSent }
         }, release: {})
         let session = attach.open(columns: 40, rows: 20)
         let ownership = try #require(session.sizeOwnership)
@@ -194,7 +207,7 @@ struct CmuxPaneAttachTests {
         let asked = writes.count
         try await Task.sleep(for: .milliseconds(500))
         #expect(writes.count == asked)
-        refusesClears = false
+        refusesClears.isOn = false
         await session.end()
         #expect(writes.last == .clearViewport)
     }
@@ -222,5 +235,77 @@ struct CmuxPaneAttachTests {
         #expect(second == [.viewport(90, 40), .text("界")])
         await two.end()
         #expect(second.last == .clearViewport)
+    }
+}
+
+extension CmuxPaneAttachTests {
+    /// The shapes of bytes the terminal view can write for a key.
+    enum ByteForm: CaseIterable {
+        case single, kitty, kittyAlternates, modifyOtherKeys, numbered, lettered
+
+        private static let codes: [Int] = Array(0...0x24F) + [0x370, 0x410, 0x3042, 0xFF01, 0x1F600]
+        private static let held: ClosedRange<Int> = 1...16
+
+        private static func csi(_ body: String) -> [UInt8] { Array("\u{1B}[\(body)".utf8) }
+
+        private static func singles(_ byte: UInt8) -> [[UInt8]] {
+            [[byte], [0x1B, byte], [0x1B, 0x1B, byte], [0x1B, 0x4F, byte], [0x1B, 0x1B, 0x4F, byte]]
+        }
+
+        private static func alternates(_ code: Int, _ held: Int) -> [[UInt8]] {
+            [csi("\(code):27;\(held)u"), csi("\(code):31;\(held)u"), csi("\(code):65;\(held)u"),
+             csi("\(code);\(held);27u")]
+        }
+
+        private static func numbers(_ number: Int, _ held: Int) -> [[UInt8]] {
+            let modified = csi("\(number);\(held)~")
+            return [modified, csi("\(number)~"), [0x1B] + modified]
+        }
+
+        private static func letters(_ letter: UInt8, _ held: Int) -> [[UInt8]] {
+            [csi("1;\(held)") + [letter], csi("") + [letter]]
+        }
+
+        var chunks: [[UInt8]] {
+            switch self {
+            case .single:
+                return (UInt8.min...UInt8.max).flatMap { Self.singles($0) }
+            case .kitty:
+                return Self.held.flatMap { held in Self.codes.map { Self.csi("\($0);\(held)u") } }
+            case .kittyAlternates:
+                return Self.held.flatMap { held in (0..<128).flatMap { Self.alternates($0, held) } }
+            case .modifyOtherKeys:
+                return Self.held.flatMap { held in Self.codes.map { Self.csi("27;\(held);\($0)~") } }
+            case .numbered:
+                return Self.held.flatMap { held in (0...40).flatMap { Self.numbers($0, held) } }
+            case .lettered:
+                return Self.held.flatMap { held in (UInt8(0x40)...UInt8(0x7E)).flatMap { Self.letters($0, held) } }
+            }
+        }
+    }
+
+    /// cmux presses Escape for input text that holds one and types what follows,
+    /// so no key and no run of text may carry it.
+    @Test(arguments: ByteForm.allCases)
+    func noKeyTheTerminalWritesGoesToCmuxAsTextHoldingEscape(form: ByteForm) {
+        var keysAsText: Set<String> = []
+        var holdingEscape: [String] = []
+        for chunk in form.chunks {
+            for item in TmuxKeyReader.read(Data(chunk)) {
+                switch item {
+                case .text(let text):
+                    if text.unicodeScalars.contains("\u{1B}") { holdingEscape.append("text from \(chunk)") }
+                case .key(let key):
+                    let name = CmuxPaneAttach.keyName(key.name)
+                    guard case .text(let text)? = CmuxPaneAttach.Input.keystroke(name) else { continue }
+                    keysAsText.insert(name)
+                    if text.unicodeScalars.contains("\u{1B}") { holdingEscape.append(name) }
+                case .paste, .reports:
+                    continue
+                }
+            }
+        }
+        #expect(holdingEscape.isEmpty)
+        #expect(keysAsText.isSubset(of: ["ctrl-i", "ctrl-m", "ctrl-_", "ctrl-/", "ctrl-^"]))
     }
 }
