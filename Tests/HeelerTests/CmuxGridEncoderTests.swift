@@ -644,9 +644,27 @@ struct CmuxGridRowChangeTests {
         _ = phone.paint(grid(["a", "b", "c", "d"]), rows: 4)
         _ = phone.paint(grid(["a", "b", "c", "d"]), rows: 2)
         #expect(phone.history == ["h1", "h2", "a", "b"])
-        #expect(phone.paint(grid(["b", "c", "d", "e"], history: ["h1", "h2", "a"], total: 3), rows: 2) == .diff)
+        let written = grid(["b", "c", "d", "e"], history: ["h1", "h2", "a"], total: 3)
+        #expect(phone.paint(written, rows: 2) == .diff)
         #expect(phone.screen == ["d", "e"])
         #expect(phone.history == ["h1", "h2", "a", "b"])
+        // Growing again takes the pane's own newest line onto the screen too.
+        #expect(phone.paint(written, rows: 4) == .diff)
+        #expect(phone.screen == ["b", "c", "d", "e"])
+        #expect(phone.history == ["h1", "h2", "a"])
+    }
+
+    @Test("a pane that stays shorter gets back what the phone pulled up with its next output")
+    func paneStaysShorter() {
+        var phone = Phone()
+        _ = phone.paint(grid(["a", "b", "c", "d"]), rows: 4)
+        let short = grid(["c", "d"], history: ["h1", "h2", "a", "b"], total: 4)
+        _ = phone.paint(short, rows: 2)
+        _ = phone.paint(short, rows: 4)
+        let written = grid(["d", "e"], history: ["h1", "h2", "a", "b", "c"], total: 5)
+        #expect(phone.paint(written, rows: 4) == .diff)
+        #expect(phone.screen == ["d", "e", "", ""])
+        #expect(phone.history == ["h1", "h2", "a", "b", "c"])
     }
 
     enum Rewrite: CaseIterable {
