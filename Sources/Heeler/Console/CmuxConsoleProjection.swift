@@ -503,15 +503,17 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
                 }
             }
         } catch let failure as CmuxFailure where failure.code == .notOwner {
-            if let take { surface.sizeClaims.refuse(take) }
             surface.sizeClaims.giveUp(user)
+            if let take, surface.sizeClaims.refuse(take) == .unclaimed { await clearUnclaimedSize(of: surface) }
             throw CmuxPaneAttach.SizeLost()
         } catch let failure as CmuxFailure where failure.refusedForNow {
             // Nothing was sent. A size can be asked for again; a keystroke ends
             // the attach, so nothing queued behind it can follow.
             switch input {
             case .viewport:
-                if let take { surface.sizeClaims.refuse(take) }
+                if let take, surface.sizeClaims.refuse(take) == .unclaimed {
+                    await clearUnclaimedSize(of: surface)
+                }
                 throw TerminalAttachInputError.notSent
             case .clearViewport, .scroll: throw TerminalAttachInputError.notSent
             case .text, .paste, .key: throw Self.inputTooLate
@@ -594,6 +596,8 @@ struct CmuxSizeClaims {
     private var applied = 0
     /// The newest take asked when a loss was last heard.
     private var doubted = 0
+    /// A take in doubt was answered and no later one has taken the size since.
+    private var mayHoldUnclaimed = false
 
     private var passed: Int { max(applied, doubted) }
     var owner: UUID? { out.last(where: { $0.take > passed })?.user ?? holder }
@@ -610,17 +614,31 @@ struct CmuxSizeClaims {
         guard let index = out.firstIndex(where: { $0.take == take }) else { return .settled }
         let user = out.remove(at: index).user
         // Its view heard of the loss when it was.
-        guard take > doubted else { return owner == nil ? .unclaimed : .settled }
+        guard take > doubted else {
+            mayHoldUnclaimed = holder == nil
+            return releaseWhereNobodyCan()
+        }
         guard take > applied else { return user == owner ? .settled : .lost(user) }
         applied = take
+        mayHoldUnclaimed = false
         let before = holder
         holder = user
         guard let before, before != user else { return .settled }
         return .lost(before)
     }
 
-    mutating func refuse(_ take: Int) {
+    /// The Host applied nothing for `take`.
+    mutating func refuse(_ take: Int) -> Answer {
         out.removeAll { $0.take == take }
+        return releaseWhereNobodyCan()
+    }
+
+    /// `unclaimed`, once, where a size may be held and no take still out can
+    /// claim it.
+    private mutating func releaseWhereNobodyCan() -> Answer {
+        guard mayHoldUnclaimed, owner == nil else { return .settled }
+        mayHoldUnclaimed = false
+        return .unclaimed
     }
 
     mutating func giveUp(_ user: UUID) {
