@@ -3,8 +3,10 @@ extension CmuxHostLoop {
     static let program = #"""
 import json
 import os
+import pwd
 import re
 import select
+import shlex
 import signal
 import socket
 import subprocess
@@ -25,6 +27,9 @@ DEFAULT_SOCKET = "~/.local/state/cmux/cmux.sock"
 COMMAND_LIMIT = 4 * 1024 * 1024
 EXIT_FLUSH_SECONDS = 1.0
 PS = ("/bin/ps", "-axo", "pid=,pgid=,tpgid=,tty=,comm=")
+VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+# One line that POSIX shells and fish read alike, so the login shell's PATH reaches the program.
+LAUNCH = "exec /bin/sh -c \"$KEVIN_LAUNCH\""
 
 UUID = re.compile(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\Z")
 
@@ -258,6 +263,34 @@ def uuid_of(command, key):
     if not isinstance(value, str) or not UUID.match(value):
         raise Failure("invalid", key + " must be a UUID")
     return value
+
+
+def text_of(value):
+    return isinstance(value, str) and "\0" not in value
+
+
+def launch_of(command):
+    """The `surface.create` fields that start a terminal with its program, in one request."""
+    cwd = command.get("cwd")
+    arguments = command.get("argv", [])
+    environment = command.get("env", {})
+    if cwd is not None and not (text_of(cwd) and cwd):
+        raise Failure("invalid", "cwd must be a path")
+    if not isinstance(arguments, list) or not all(map(text_of, arguments)):
+        raise Failure("invalid", "argv must be a list of strings")
+    if not isinstance(environment, dict) or not all(
+            VARIABLE.match(name) and text_of(value) for name, value in environment.items()):
+        raise Failure("invalid", "env must map variable names to strings")
+    fields = {} if cwd is None else {"working_directory": cwd}
+    if not arguments and not environment:
+        return fields
+    shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/zsh"
+    script = ["unset KEVIN_LAUNCH"]
+    script += ["export %s=%s" % (name, shlex.quote(value)) for name, value in sorted(environment.items())]
+    script.append("exec " + " ".join(map(shlex.quote, arguments or [shell, "-l"])))
+    fields["initial_command"] = "%s -lic %s" % (shlex.quote(shell), shlex.quote(LAUNCH))
+    fields["startup_environment"] = {"KEVIN_LAUNCH": "\n".join(script)}
+    return fields
 
 
 def pick(value, keys):
@@ -552,17 +585,17 @@ class Loop:
         return {"surface_id": surface}
 
     def create_terminal(self, command):
-        params = {}
+        params = launch_of(command)
         if command.get("workspace_id") is not None:
             params["workspace_id"] = uuid_of(command, "workspace_id")
-        result = self.call("mobile.terminal.create", params)
-        surface = result.get("created_terminal_id")
-        if not surface:
+        result = self.call("surface.create", params)
+        surface, workspace = result.get("surface_id"), result.get("workspace_id")
+        if not surface or not workspace:
             raise Failure("error", "cmux did not name the terminal it created")
-        # The reply lists only the workspace that changed.
-        self.listed.update(surfaces_of(inventory_of(result)))
+        # Attachable before the next list.
+        self.listed[surface] = workspace
         self.list_at = 0.0
-        return {"surface_id": surface}
+        return {"surface_id": surface, "workspace_id": workspace}
 
     def close_target(self, command):
         force = command.get("force") is True

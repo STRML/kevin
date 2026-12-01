@@ -130,6 +130,15 @@ agent_state) apart from `surfaces` of every kind (captured). The loop keeps term
 appear. cmux derives `agent_source` and `agent_state` from the agent processes it tracks (source), and both were null
 for a plain shell (captured).
 
+## Creating a terminal
+
+`surface.create` takes `workspace_id`, `working_directory`, `initial_command` and `startup_environment`, answers with
+`workspace_id` and `surface_id`, and leaves the Mac's focus alone for a socket caller (source). Unlike
+`workspace.create`, it does not put `initial_command` under a login shell (source). The loop therefore sends the login
+shell with `-lic`, which hands a `/bin/sh` script in `KEVIN_LAUNCH` the exact environment and arguments. The tests run
+that command under zsh, bash, sh and fish. Whether cmux starts it before the terminal is first shown or read, and what
+the pane does when the program exits, are **unverified**.
+
 ## Foreground process
 
 `system.tree` with `all_windows: true` names each surface's `tty`, which cmux knows only after the pane's shell
