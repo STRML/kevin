@@ -267,7 +267,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
     private func rebuildAccessibility() {
         guard let view, let layout, let dialog else { setAccessibility([]); return }
         var seen = Set<TerminalDialogChoice>()
-        let buttons = layout.targets.compactMap { target -> TerminalChoiceElement? in
+        let buttons = layout.accessibilityTargets.compactMap { target -> TerminalChoiceElement? in
             let choice = target.choice
             guard seen.insert(choice).inserted else { return nil }
             let button = TerminalChoiceElement(accessibilityContainer: view)
@@ -285,9 +285,9 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
                 self?.refreshNow()
                 guard let self, let button, elements.contains(where: { $0 === button }) else { return false }
                 if layout.tracksMouse {
-                    guard let view = self.view, let frame = self.frame else { return false }
+                    guard let view = self.view, let frame = self.frame, let column = target.activationColumn else { return false }
                     let mapper = view.gridPointMapper
-                    let point = CGPoint(x: mapper.gridOrigin.x + (CGFloat(target.activationColumn) + 0.5) * mapper.cellSize.width,
+                    let point = CGPoint(x: mapper.gridOrigin.x + (CGFloat(column) + 0.5) * mapper.cellSize.width,
                                         y: rect(target).midY)
                     guard view.clickAccessibleOption(at: point, grid: frame.grid) else { return false }
                     if (try? TerminalDialogAnswer.plan(choice, on: dialog))?.focusesInput == true {
