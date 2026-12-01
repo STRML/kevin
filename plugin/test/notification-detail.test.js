@@ -100,6 +100,28 @@ suite("notification detail", () => {
     assert.ok(bytes(JSON.stringify(detail)) <= 1500);
   });
 
+  test("reads no more options than it takes to find four", () => {
+    const many = ["", "a", "b", "c", "d", "e"];
+    let read = 0;
+    const options = new Proxy(Array(100_000).fill("x".repeat(8000)), {
+      get(target, key) {
+        if (/^\d+$/.test(String(key))) {
+          read += 1;
+          return many[key] ?? target[key];
+        }
+        return Reflect.get(target, key);
+      },
+    });
+    assert.deepEqual(fitDetail({ k: "question", opts: options }).opts, ["a", "b", "c", "d"]);
+    assert.ok(read <= 5, `read ${read} options`);
+  });
+
+  test("gives up on options after many that say nothing", () => {
+    const began = Date.now();
+    assert.deepEqual(fitDetail({ k: "question", opts: Array(1_000_000).fill(" ") }), { k: "question" });
+    assert.ok(Date.now() - began < 200, `${Date.now() - began} ms`);
+  });
+
   test("returns promptly for a very long text", () => {
     const began = Date.now();
     fitDetail({ k: "done", text: "word ".repeat(400_000) });

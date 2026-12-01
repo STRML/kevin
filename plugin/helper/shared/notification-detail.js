@@ -8,6 +8,8 @@ const HEAD = { graphemes: 100, bytes: 400 };
 const TEXT = { graphemes: Infinity, bytes: 700 };
 const OPTION = { graphemes: 60, bytes: 240 };
 const OPTION_COUNT = 4;
+// How far down a list the four are looked for.
+const OPTIONS_SCANNED = 32;
 const DETAIL_BYTES = 1500;
 const ELLIPSIS = "…";
 // Far past every limit, and short enough to segment at once.
@@ -57,6 +59,16 @@ const assembled = (k, head, text, options) => ({
   ...(options.length > 0 ? { opts: options } : {}),
 });
 
+function usableOptions(values) {
+  const options = [];
+  const end = Array.isArray(values) ? Math.min(values.length, OPTIONS_SCANNED) : 0;
+  for (let index = 0; index < end && options.length < OPTION_COUNT; index += 1) {
+    const option = within(values[index], OPTION);
+    if (option) options.push(option);
+  }
+  return options;
+}
+
 /**
  * `value` as a detail that may be sealed, or null for one of no known kind.
  * Over the byte limit, the text gives way first, then options from the last,
@@ -67,10 +79,7 @@ export function fitDetail(value) {
   if (!KINDS.has(k)) return null;
   let head = within(value.head, HEAD);
   const body = within(value.text, TEXT, { isOneLine: false });
-  const options = (Array.isArray(value.opts) ? value.opts : [])
-    .map((option) => within(option, OPTION))
-    .filter(Boolean)
-    .slice(0, OPTION_COUNT);
+  const options = usableOptions(value.opts);
   let text = body;
   const excess = () => sizeOf(JSON.stringify(assembled(k, head, text, options))) - DETAIL_BYTES;
   while (text !== "" && excess() > 0) {

@@ -20,7 +20,8 @@ carries no subagent marker.
 - **Connection.** The Helper opens `cmux.sock` itself (`CMUX_SOCKET_PATH`, else
   `~/.local/state/cmux/cmux.sock`) while a device is registered for the session
   `cmux`. It sends `events.stream`, `mobile.workspace.list`,
-  `notification.list`, `window.list` and `system.identify`, all reads. It never
+  `notification.list`, `window.list`, `system.identify` and, for an alert's
+  detail, `feed.list`, all reads. It never
   starts cmux or changes its socket mode. A missing or refusing socket is retried
   with a delay that doubles up to one minute.
 - **The event stream may close.** cmux writes events to a non-blocking socket and
@@ -116,18 +117,25 @@ carries no subagent marker.
   text stays generic. Workspace titles are never sent, because cmux writes them
   from the conversation.
 - **Where a detail comes from.** A question, permission or plan comes from
-  cmux's pending feed requests (`feed.list`), else from the open tool in the
-  agent's transcript. A finished turn or an error comes from the end of the
+  cmux's pending feed requests (`feed.list`), else from the agent's
+  transcript: an open question or plan, or the one open tool the notification
+  names, never a `Task` or `Agent`. A finished turn or an error comes from the end of the
   transcript: Claude Code's `<config>/projects/*/<session>.jsonl` or Codex's
   rollout, found by the session a hook named and the agent's own
   `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. Failing those, the cmux notification's
   body is the text. Only the last 512 KB of that one file is read, and only if
-  it is a regular file the user owns, reached by no link.
+  it is a regular file the user owns, reached from that folder through no
+  link, checked before and after it is opened.
 - **Only this turn.** A feed request must name the pane's session, be pending,
   and be made within ten seconds before the notification; two that fit mean
-  neither is used. Transcript words must come after the turn's prompt and no
-  later than the notification. A prompt or question newer than the notification
-  drops the detail. A detail gets one second for the whole decision, then the
+  neither is used. Transcript words must come after the turn's prompt, no
+  later than the notification, and before any later prompt. cmux writes a
+  notification's time to the second (`ISO8601DateFormatter` without fractions,
+  Sept-24 source), so anything stamped within that second counts as no later; a
+  request made later in that same second cannot be told apart. A
+  prompt newer than the notification by any amount, or another session in the
+  pane, drops the detail, as does a later question. A duration is left out when the transcript's last prompt and the
+  last prompt a hook reported differ. A detail gets one second for the whole decision, then the
   alert goes without it, and an alert that a detail makes too large for APNs is
   sent without it. A retried send repeats the detail first found.
 - **Turning it off.** `{"include_text": false}` in `cmux-notify.json` in the

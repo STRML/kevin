@@ -76,7 +76,8 @@ async function snapshot(requests, { userActive, complain, book }) {
 }
 
 function paneRecords({ terminals, notices, watched }, book, requests) {
-  const feed = () => requests.request("feed.list", { pending_only: true });
+  // A detail is worth no more than the alert's one second, and no connection.
+  const feed = () => requests.request("feed.list", { pending_only: true }, { giveUpMs: 1000 });
   const records = new Map();
   for (const terminal of terminals) {
     const surface = terminal.id.toUpperCase();

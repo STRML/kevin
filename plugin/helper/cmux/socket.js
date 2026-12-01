@@ -77,7 +77,11 @@ function readFrames(socket, { onFrame, onClose }) {
 
 const requestLine = (id, method, params) => `${JSON.stringify({ id, method, params })}\n`;
 
-/** `{request(method), isClosed, close()}` over one connection. */
+/**
+ * `{request(method, params, options), isClosed, close()}` over one connection. A
+ * request unanswered in time drops the connection, except one given `giveUpMs`,
+ * which only gives up on itself.
+ */
 export function openRequests(connect) {
   const socket = connect();
   const pending = new Map();
@@ -102,12 +106,17 @@ export function openRequests(connect) {
     get isClosed() {
       return closed !== null || socket.destroyed;
     },
-    request(method, params = {}) {
+    request(method, params = {}, { giveUpMs } = {}) {
       if (closed !== null) return Promise.reject(closed);
       nextId += 1;
       const id = `heeler-${nextId}`;
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => drop(new Error(`cmux did not answer ${method}`)), REQUEST_TIMEOUT_MS);
+        const unanswered = () => new Error(`cmux did not answer ${method}`);
+        const timer = setTimeout(() => {
+          if (giveUpMs === undefined) return drop(unanswered());
+          pending.delete(id);
+          reject(unanswered());
+        }, giveUpMs ?? REQUEST_TIMEOUT_MS);
         const settle = (finish) => (value) => {
           clearTimeout(timer);
           finish(value);

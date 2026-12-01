@@ -3,12 +3,13 @@
 
 import { afterEach, beforeEach, suite, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { cmuxDetail } from "../helper/cmux/detail.js";
 import { paneSignal } from "../helper/cmux/signals.js";
+import { tailOf } from "../helper/cmux/transcript.js";
 
 const SESSION = "0199c1de-1111-7222-8333-444455556666";
 const CODEX_ID = "019f6a3c-0c00-7000-8000-000000000001";
@@ -53,6 +54,16 @@ const answered = (seconds, id) => ({
   timestamp: at(seconds),
   message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] },
 });
+
+/** A Codex pane whose rollout holds `entries`. */
+function codexRollout(entries) {
+  const day = new Date(Number.parseInt(CODEX_ID.replaceAll("-", "").slice(0, 12), 16));
+  const two = (value) => String(value).padStart(2, "0");
+  const directory = join(home, ".codex", "sessions", String(day.getFullYear()), two(day.getMonth() + 1), two(day.getDate()));
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, `rollout-2026-07-16T00-00-00-${CODEX_ID}.jsonl`), lines(entries));
+  return pane({ kind: "codex", session: { id: CODEX_ID, workstream: workstream(CODEX_ID, "codex") } });
+}
 
 const notice = (kind, seconds, body = "Claude needs your attention") => ({
   id: "n",
@@ -143,6 +154,7 @@ suite("a blocked pane's detail", () => {
     ["from the turn before", { created_at: `${at(-300).slice(0, 19)}Z` }],
     ["long before the notice", { created_at: `${at(2).slice(0, 19)}Z` }],
     ["after the notice", { created_at: `${at(90).slice(0, 19)}Z` }],
+    ["made seconds after the notice", { created_at: `${at(32).slice(0, 19)}Z` }],
   ]) {
     test(`ignores a feed item that is ${name}, leaving the notice's words`, async () => {
       const found = await blocked([item("permissionRequest", 30, { tool_name: "Bash", tool_input: "{}", ...change })]);
@@ -169,10 +181,28 @@ suite("a blocked pane's detail", () => {
     assert.deepEqual(await blocked([]), { k: "question", head: "Store", text: "Which store?", opts: ["Postgres"] });
   });
 
-  test("reads the one open tool as a permission", async () => {
+  const asking = (body) => ({ notice: notice("permission", 30, body) });
+
+  test("reads the one open tool as the permission the notice names", async () => {
     claudeTranscript([prompt(0, "go"), used(29, "t1", "WebFetch", { url: "https://example.com/a" })]);
-    assert.deepEqual(await blocked([]), { k: "permission", head: "WebFetch", text: "https://example.com/a" });
+    assert.deepEqual(await blocked([], asking("WebFetch needs approval")), {
+      k: "permission",
+      head: "WebFetch",
+      text: "https://example.com/a",
+    });
   });
+
+  for (const [name, tool, body] of [
+    ["a tool the notice does not name", "Bash", "Claude needs your permission"],
+    ["a tool whose name only begins another's", "Web", "WebFetch needs approval"],
+    ["a Task, whose subagent may be the one asking", "Task", "Task needs approval"],
+    ["an Agent, whose subagent may be the one asking", "Agent", "Agent needs approval"],
+  ]) {
+    test(`takes the notice's words rather than ${name}`, async () => {
+      claudeTranscript([prompt(0, "go"), used(29, "t1", tool, { command: "sleep 9" })]);
+      assert.deepEqual(await blocked([], asking(body)), { k: "permission", text: body });
+    });
+  }
 
   test("does not guess between two open tools", async () => {
     claudeTranscript([prompt(0, "go"), used(28, "t1", "Bash", { command: "a" }), used(29, "t2", "Bash", { command: "b" })]);
@@ -181,7 +211,60 @@ suite("a blocked pane's detail", () => {
 
   test("ignores a subagent's open tool", async () => {
     claudeTranscript([prompt(0, "go"), used(29, "t1", "Bash", { command: "a" }, { isSidechain: true })]);
+    const body = "Bash needs approval";
+    assert.deepEqual(await blocked([], asking(body)), { k: "permission", text: body });
+  });
+
+  // The notice at 30 s; the next turn begins a second later and asks at 32 s.
+  const nextQuestion = used(32, "t9", "AskUserQuestion", { questions: [{ question: "Next turn's?" }] });
+
+  test("says nothing once a prompt is newer than the notice, however little", async () => {
+    claudeTranscript([prompt(0, "a"), prompt(31, "b"), nextQuestion]);
+    const feedItem = item("question", 31, { questions: [{ prompt: "Next turn's?" }] });
+    assert.equal(await blocked([feedItem], { pane: pane({ strongAt: START + 31_000 }) }), null);
+    assert.equal(await blocked([], { current: () => ({ strongAt: START + 30_001 }) }), null);
+  });
+
+  test("reads nothing of a turn the transcript shows began after the notice", async () => {
+    claudeTranscript([prompt(0, "a"), prompt(30.5, "b"), used(30.8, "t9", "AskUserQuestion", { questions: [{ question: "Next?" }] })]);
     assert.deepEqual(await blocked([]), { k: "permission", text: "Claude needs your attention" });
+  });
+
+  test("says nothing once the pane holds another session, also one that arrives during the lookup", async () => {
+    const other = { id: "other", workstream: workstream("other") };
+    const question = item("question", 30, { questions: [{ prompt: "Old session's?" }] });
+    assert.equal(await blocked([question], { current: () => ({ ...pane(), session: other }) }), null);
+    let now = pane();
+    const during = await blocked([], {
+      feed: async () => {
+        now = { ...pane(), session: other };
+        return { items: [question] };
+      },
+      current: () => now,
+    });
+    assert.equal(during, null);
+  });
+
+  // cmux writes a notification's time to the second, so only that second is its own.
+  for (const [name, noticeAt, recordAt] of [
+    ["400 ms after a notice timed to the millisecond", 30.2, 30.6],
+    ["in the second after a notice timed to the second", 30, 31],
+  ]) {
+    test(`takes no question stamped ${name}`, async () => {
+      claudeTranscript([prompt(0, "a"), used(recordAt, "t9", "AskUserQuestion", { questions: [{ question: "Another?" }] })]);
+      const found = await blocked([], { notice: notice("permission", noticeAt) });
+      assert.deepEqual(found, { k: "permission", text: "Claude needs your attention" });
+    });
+  }
+
+  test("takes a question stamped within the second its notice is timed to", async () => {
+    claudeTranscript([prompt(0, "a"), used(30.4, "t1", "AskUserQuestion", { questions: [{ question: "Mine?" }] })]);
+    assert.equal((await blocked([])).text, "Mine?");
+  });
+
+  test("says nothing once the pane's session goes by another workstream", async () => {
+    const renamed = { ...pane().session, workstream: workstream("other") };
+    assert.equal(await blocked([], { current: () => ({ ...pane(), session: renamed }) }), null);
   });
 
   test("calls a waiting notice a question", async () => {
@@ -211,9 +294,33 @@ suite("a finished turn's detail", () => {
     });
   });
 
+  test("says no duration when the transcript shows a later start than the last prompt heard of", async () => {
+    claudeTranscript([prompt(0, "a"), said(20, "First."), prompt(200, "woken"), said(250, "Second.")]);
+    assert.deepEqual(await detail({}), { k: "done", text: "Second." });
+  });
+
+  test("times the turn from the transcript's prompt when none was heard of", async () => {
+    claudeTranscript([prompt(240, "a"), said(250, "Quick.")]);
+    assert.deepEqual(await detail({ pane: pane({ strongAt: 0 }) }), { k: "done", head: "Finished in 12s", text: "Quick." });
+  });
+
   test("keeps to its own turn when the next has begun", async () => {
     claudeTranscript([prompt(0, "a"), said(250, "First."), prompt(300, "b"), said(310, "Second.")]);
     assert.equal((await detail({})).text, "First.");
+  });
+
+  test("keeps to its own turn when the next begins within the second after", async () => {
+    claudeTranscript([prompt(0, "a"), said(251, "Mine."), prompt(252.4, "b"), said(252.8, "Theirs.")]);
+    assert.equal((await detail({})).text, "Mine.");
+  });
+
+  test("reads nothing of a Codex turn that began after the notice", async () => {
+    const codex = codexRollout([
+      { timestamp: at(250), type: "event_msg", payload: { type: "task_complete", last_agent_message: "Mine." } },
+      { timestamp: at(252.3), type: "event_msg", payload: { type: "task_started" } },
+      { timestamp: at(252.6), type: "event_msg", payload: { type: "task_complete", last_agent_message: "Theirs." } },
+    ]);
+    assert.equal((await detail({ pane: codex })).text, "Mine.");
   });
 
   test("says nothing of a turn once a newer prompt is known", async () => {
@@ -256,18 +363,23 @@ suite("a finished turn's detail", () => {
   });
 
   test("reads Codex's own account of the turn", async () => {
-    const day = new Date(Number.parseInt(CODEX_ID.replaceAll("-", "").slice(0, 12), 16));
-    const two = (value) => String(value).padStart(2, "0");
-    const directory = join(home, ".codex", "sessions", String(day.getFullYear()), two(day.getMonth() + 1), two(day.getDate()));
-    mkdirSync(directory, { recursive: true });
-    writeFileSync(
-      join(directory, `rollout-2026-07-16T00-00-00-${CODEX_ID}.jsonl`),
-      lines([
-        { timestamp: at(250), type: "event_msg", payload: { type: "task_complete", last_agent_message: "Merged.", duration_ms: 65_000 } },
-      ]),
-    );
-    const codex = pane({ kind: "codex", session: { id: CODEX_ID, workstream: workstream(CODEX_ID, "codex") } });
+    const codex = codexRollout([
+      { timestamp: at(250), type: "event_msg", payload: { type: "task_complete", last_agent_message: "Merged.", duration_ms: 65_000 } },
+    ]);
     assert.deepEqual(await detail({ pane: codex }), { k: "done", head: "Finished in 1m 5s", text: "Merged." });
+  });
+
+  test("reads nothing through a folder swapped for a link after it was checked", async () => {
+    claudeTranscript([prompt(0, "a"), said(250, "Mine.")]);
+    const outside = claudeTranscript([prompt(0, "a"), said(250, "Elsewhere.")], { config: join(home, "outside") });
+    const folder = join(home, ".claude", "projects", "-work-api");
+    const entries = await tailOf(join(home, ".claude", "projects"), join(folder, `${SESSION}.jsonl`), {
+      beforeOpen() {
+        renameSync(folder, `${folder}.was`);
+        symlinkSync(dirname(outside), folder);
+      },
+    });
+    assert.equal(entries, null);
   });
 
   test("gives an error its words", async () => {
