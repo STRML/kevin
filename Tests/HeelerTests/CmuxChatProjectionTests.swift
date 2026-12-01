@@ -8,6 +8,7 @@ struct CmuxChatProjectionTests {
     @MainActor private struct Fixture {
         let host = Host(address: "test-mac", username: "dev", serverKind: .cmux)
         let pane = UUID().uuidString
+        let workspace = UUID().uuidString
         let link = RecordingCmuxTransport()
 
         func inventory(_ generation: Int = 1) throws {
@@ -15,8 +16,8 @@ struct CmuxChatProjectionTests {
             try list(generation)
         }
 
-        func list(_ generation: Int, foreground: Int = 42) throws {
-            try emit(#"{"t":"inventory","gen":\#(generation),"workspaces":[{"id":"\#(UUID().uuidString)","title":"Build","terminals":[{"id":"\#(pane)","agent_source":"omp","agent_state":"blocked","tty":"ttys013","foreground_pid":\#(foreground),"current_directory":"/work"}]}],"groups":[]}"#)
+        func list(_ generation: Int, foreground: Int = 42, program: String = "omp", state: String = "blocked") throws {
+            try emit(#"{"t":"inventory","gen":\#(generation),"workspaces":[{"id":"\#(workspace)","title":"Build","terminals":[{"id":"\#(pane)","agent_source":"\#(program)","agent_state":"\#(state)","tty":"ttys013","foreground_pid":\#(foreground),"current_directory":"/work"}]}],"groups":[]}"#)
         }
 
         func emit(_ json: String) throws {
@@ -115,6 +116,55 @@ struct CmuxChatProjectionTests {
         await lease.close()
         await f.link.script { _ in try await Task.sleep(for: .seconds(3)) }
         await #expect(throws: AsyncDeadlineError.timedOut) { try await p.openChat(f.pane) }
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["foreground", "connection", "host idle", "hidden"])
+    func theListAndChatSwitcherUseTheDialogOnlyForTheSameWorkingProcess(change: String) async throws {
+        let f = Fixture()
+        let console = ConsoleStore(prefetchesProcessBoundChats: false, connectCmux: { _, _ in f.link })
+        console.setHosts([f.host])
+        try f.emit(#"{"t":"connected","gen":1,"socket":"fixture.sock"}"#)
+        try f.list(1, program: "claude", state: "working")
+        await console.reactivate()
+        defer { console.setHosts([]) }
+        while console.agents.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let agent = try #require(console.agents.first)
+        let chat = try #require(console.chatStore(for: agent, program: .claude))
+        let publish = try #require(chat.blocked.onWorkingClaudeDialogChange)
+        await f.link.files.setProcessEnvironment(["CMUX_SURFACE_ID": f.pane], forProcess: 42, name: "claude", start: "one")
+        await f.answerAttaches()
+        let screen = try await console.readAgentScreen(f.pane, on: f.host.id)
+        let run = try #require(screen.cmuxDialogRead?.workingClaudeRun)
+        let commands = await f.link.commands.count
+        publish(run)
+        #expect(console.chatDisplayAgents.first?.agent.status == .blocked)
+        let chips = TerminalAgentSwitcherItem.items(for: console.chatDisplayAgents, pins: console.pins) { _ in .heelerDefault }
+        #expect(chips.first?.status == .blocked)
+        #expect(console.agents.first?.agent.status == .working)
+        #expect(chat.agent.status == .working)
+        switch change {
+        case "foreground":
+            try f.list(1, foreground: 99, program: "claude", state: "working")
+            try f.list(1, foreground: 42, program: "claude", state: "working")
+        case "connection":
+            try f.emit(#"{"t":"connected","gen":2,"socket":"fixture.sock"}"#)
+            try f.list(2, program: "claude", state: "working")
+        case "host idle":
+            try f.list(1, program: "claude", state: "idle")
+        default:
+            publish(nil)
+        }
+        let expected: AgentStatus = change == "host idle" ? .idle : .working
+        let deadline = ContinuousClock.now + .seconds(3)
+        while console.chatDisplayAgents.first?.agent.status != expected, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(console.chatDisplayAgents.first?.agent.status == expected)
+        if change != "hidden" {
+            publish(run)
+            #expect(console.chatDisplayAgents.first?.agent.status == expected)
+        }
+        #expect(await f.link.commands.count == commands)
     }
 
     @Test(.timeLimit(.minutes(1))) func consoleChecksTheBoundSessionBeforeChatCanWrite() async throws {

@@ -18,7 +18,7 @@ struct BlockedCardStoreTests {
         let poll = ChatPendingRequest(entryID: ChatEntryID("poll"), callID: "poll", kind: .command,
                                       toolName: "Poll", summary: "Waiting for the script")
         let stamp = CmuxDialogRead(holder: .init(surfaceID: "pane", connectionID: UUID(), pid: 42,
-                                                program: .claude, start: "birth"), showsLiveRows: true, localWrites: 0)
+                                                program: .claude, start: "birth"), showsLiveRows: true, localWrites: 0, workingClaudeRun: UUID())
 
         init(_ fixture: String, live: Bool = true, terminalTypesBeforeWrite: Bool = false) throws {
             let pane = FakePane(try Self.screen(fixture, stamp: stamp, live: live))
@@ -31,7 +31,7 @@ struct BlockedCardStoreTests {
                 var screen = try await pane.read()
                 if terminalTypesBeforeWrite, let read = screen.cmuxDialogRead {
                     screen.cmuxDialogRead = CmuxDialogRead(holder: read.holder, showsLiveRows: read.showsLiveRows,
-                                                          localWrites: read.localWrites + 1)
+                                                          localWrites: read.localWrites + 1, workingClaudeRun: read.workingClaudeRun)
                 }
                 guard await check(screen) else {
                     throw TransportError.cancelled
@@ -55,7 +55,7 @@ struct BlockedCardStoreTests {
 
         static func screen(_ fixture: String, stamp: CmuxDialogRead, live: Bool = true, writes: Int = 0) throws -> ANSIScreen {
             var screen = try ScreenFixture.screen(fixture)
-            screen.cmuxDialogRead = CmuxDialogRead(holder: stamp.holder, showsLiveRows: live, localWrites: writes)
+            screen.cmuxDialogRead = CmuxDialogRead(holder: stamp.holder, showsLiveRows: live, localWrites: writes, workingClaudeRun: stamp.workingClaudeRun)
             return screen
         }
 
@@ -173,6 +173,56 @@ struct BlockedCardStoreTests {
         store.show()
         await store.refresh()
         #expect(await chat.pane.reads == 5)
+    }
+
+    @Test(arguments: ["hide", "suspend", "ready screen", "different question", "failed read", "host idle",
+                      "session changed", "answer", "stale viewport"])
+    func onlyVisibleConfirmedScriptDialogsReportBlocked(change: String) async throws {
+        let fixture = "claude-39-c8-phone-question-titled-rule"
+        let chat = try ScriptChat(fixture, live: change != "stale viewport")
+        let store = chat.store
+        defer { store.end() }
+        var reports: [UUID?] = []
+        store.onWorkingClaudeDialogChange = { reports.append($0) }
+        store.show()
+        try await chat.tick()
+        #expect(reports.isEmpty)
+        try await chat.tick()
+        if change == "stale viewport" {
+            #expect(reports.isEmpty)
+            return
+        }
+        let run = try #require(chat.stamp.workingClaudeRun)
+        #expect(reports == [run])
+        switch change {
+        case "hide":
+            store.hide()
+            let reads = await chat.pane.reads
+            chat.clock.advance(.seconds(10))
+            await store.refresh()
+            #expect(await chat.pane.reads == reads)
+        case "suspend": store.suspend()
+        case "host idle": store.update(activity: .idle)
+        case "session changed": store.displayedInputSessionChanged()
+        case "answer":
+            guard case .card(let card) = store.content else {
+                Issue.record("Expected the visible question")
+                return
+            }
+            // Keep the answered screen painted. The report must clear when
+            // its answer leaves, even before Claude repaints it.
+            await store.perform(.dismiss, shownCard: card)
+            #expect(await chat.pane.keys == [["esc"]])
+            try await chat.tick()
+        case "failed read":
+            await chat.pane.failNextReads(1)
+            try await chat.tick()
+        default:
+            let next = change == "ready screen" ? "claude-01-ready" : "claude-14-c4-review"
+            await chat.pane.show(try ScriptChat.screen(next, stamp: chat.stamp))
+            try await chat.tick()
+        }
+        #expect(reports == [run, nil])
     }
 
     @Test func tmuxChecksFirstTrustAgainstTheForegroundAfterAWorkingReport() async throws {
