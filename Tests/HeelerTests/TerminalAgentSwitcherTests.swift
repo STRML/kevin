@@ -16,6 +16,7 @@ struct TerminalAgentSwitcherTests {
         name: String? = nil,
         kind: String = "claude",
         status: AgentStatus = .idle,
+        order: Int? = nil,
         host: UUID = UUID()
     ) -> ConsoleAgent {
         ConsoleAgent(
@@ -33,7 +34,47 @@ struct TerminalAgentSwitcherTests {
                     repoRoot: "/work/\($0)",
                     checkoutPath: "/work/\($0)",
                     isLinkedWorktree: false)
-            })
+            }, snapshotOrder: order)
+    }
+
+    @Test func stripKeepsMacOrderAndFirstSeenFallbackThroughReconnect() {
+        let host = UUID()
+        let ranks = [host: 0]
+        let a = Self.makeAgent(pane: "a", order: 0, host: host)
+        let b = Self.makeAgent(pane: "b", status: .blocked, order: 2, host: host)
+        let c = Self.makeAgent(pane: "c", order: 1, host: host)
+        let unknown1 = Self.makeAgent(pane: "z", host: host)
+        let unknown2 = Self.makeAgent(pane: "x", host: host)
+        var order = TerminalAgentSwitcherOrder()
+        let initial = order.sorted([b, unknown1, a, unknown2], hosts: ranks)
+        #expect(initial.map(\.id) == [a.id, b.id, unknown1.id, unknown2.id])
+        _ = order.sorted([], hosts: ranks)
+        let back = order.sorted([unknown2, b, c, unknown1, a], hosts: ranks)
+        #expect(back.map(\.id) == [a.id, c.id, b.id, unknown1.id, unknown2.id])
+        let removed = order.sorted([unknown2, c, unknown1, a], hosts: ranks)
+        #expect(removed.map(\.id) == [a.id, c.id, unknown1.id, unknown2.id])
+    }
+
+    @MainActor @Test func chipNameAndWidthStayIndependentOfStatusTextInTheRowLayout() {
+        let host = UUID()
+        let idle = Self.makeAgent(pane: "p", workspace: "kevin", host: host)
+        let working = Self.makeAgent(pane: "p", workspace: "kevin", status: .working, host: host)
+        let layout = AgentRowLayout(rows: [[.init(.workspace), .init(.status)]])
+        let pins = PinnedAgentsStore()
+        let first = TerminalAgentSwitcherItem(agent: idle, pins: pins, layout: layout)
+        let changed = TerminalAgentSwitcherItem.items(for: [working], pins: pins) { _ in layout }
+        #expect(first.title == "kevin")
+        #expect(changed.first?.title == first.title)
+        #expect(changed.first?.status == .working)
+    }
+
+    @Test func keyboardDownGapAboveTheHomeIndicatorAreaIsAtMostSixPoints() {
+        for safeBottom in [CGFloat(0), 21, 34] {
+            for density in AgentDisplayDensity.allCases {
+                let windowBottom = safeBottom + density.cardBottomInset(keyboardVisible: false)
+                #expect(windowBottom >= safeBottom && windowBottom - safeBottom <= 6)
+            }
+        }
     }
 
     @Test func chipLabelsUseTheSharedFirstRowAndBoundLongText() {
