@@ -1172,6 +1172,7 @@ struct AgentTerminalView: View {
                     surfaceSwitch: chatSurfaceSwitch,
                     title: AgentDetailHeaderTitle(agent),
                     statusTitle: connectionRecoveryTitle,
+                    attentionCount: console.attentionCount(excluding: agent.id),
                     controlPlacement: headerControlPlacement)
                 .environment(
                     \.colorScheme,
@@ -1230,7 +1231,8 @@ struct AgentTerminalView: View {
             isExpanded: $isBackHeaderExpanded,
             actions: backHeaderActions,
             surfaceSwitch: chatSurfaceSwitch,
-            onBack: showsBackButton && usesVerticalToolbar ? { dismiss() } : nil)
+            onBack: showsBackButton && usesVerticalToolbar ? { dismiss() } : nil,
+            details: AgentDetailHeaderDetails.lines(title: AgentDetailHeaderTitle(agent), settings: nil))
         .prioritizesVerticalDetailToolbar()
     }
 

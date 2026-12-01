@@ -537,6 +537,7 @@ struct AgentChatSurfaceView: View {
                     statusTitle: headerStatusTitle,
                     sessionSettings: sessionSettings,
                     sessionControls: sessionControls,
+                    attentionCount: console.attentionCount(excluding: agent.id),
                     controlPlacement: headerControlPlacement)
             }
             .equatable()
@@ -586,7 +587,8 @@ struct AgentChatSurfaceView: View {
             isExpanded: $isBackHeaderExpanded,
             actions: backHeaderActions,
             surfaceSwitch: terminalSurfaceSwitch,
-            onBack: showsBackButton && usesVerticalToolbar ? { dismiss() } : nil)
+            onBack: showsBackButton && usesVerticalToolbar ? { dismiss() } : nil,
+            details: AgentDetailHeaderDetails.lines(title: AgentDetailHeaderTitle(agent), settings: sessionSettings))
         .prioritizesVerticalDetailToolbar()
     }
 
@@ -1257,6 +1259,7 @@ struct AgentChatSurfaceView: View {
             usesVerticalToolbar: usesVerticalToolbar,
             headerSharesBar: headerSharesBar,
             backHeaderTop: backHeaderTop,
+            attentionCount: console.attentionCount(excluding: agent.id),
             statusTitle: headerStatusTitle,
             sessionSettings: sessionSettings,
             isSessionControlsEnabled: isSessionControlsEnabled,
@@ -2406,6 +2409,7 @@ private struct HeaderChromeKey: Equatable, Sendable {
     var usesVerticalToolbar: Bool
     var headerSharesBar: Bool
     var backHeaderTop: CGFloat
+    var attentionCount: Int
     var statusTitle: String?
     var sessionSettings: AgentSessionSettings?
     var isSessionControlsEnabled: Bool
