@@ -29,7 +29,7 @@ Non-goals: Windows or Linux hosts, App Store release, Android, and surviving a c
 | `mobile.workspace.list` | 9 workspaces, 16 KB |
 | `mobile.terminal.replay` | Styled grid, modes, cursor, scrollback. 17-32 KB. 243 calls/s on one connection |
 | Replay of a pane just created | `ok` with no `render_grid`; the call one second later had one |
-| `mobile.terminal.input {text}` | Typed into a live shell; the trailing `\r` did not run the line in that capture |
+| `mobile.terminal.input {text}` | Typed into a live shell; a trailing `\r` ran the line (recorded replay q5) |
 | `mobile.terminal.input {bytes}` | Refused: `Missing text` |
 | `mobile.terminal.viewport` | Pane became 50x30; `clear` returned ok |
 | `mobile.events.subscribe` | `method_not_found` |
