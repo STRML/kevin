@@ -104,7 +104,7 @@ struct AgentChatSurfaceView: View {
     /// Shared with the terminal: one reading preference across surfaces.
     @AppStorage("agent.back-header-expanded") private var isBackHeaderExpanded = false
     @AppStorage(ChatFoldSettings.defaultsKey) private var foldsFinishedTurns = true
-    @AppStorage(ChatBackgroundWorkStyle.foldedDefaultsKey) private var foldsBackgroundWork = false
+    @AppStorage(ChatBackgroundWorkStyle.foldedDefaultsKey) private var foldsBackgroundWork = true
     @AppStorage(ChatTextSettings.sizeOffsetKey) private var textSizeOffset = ChatTextSettings.defaultSizeOffset
     @AppStorage(ChatTextSettings.fontKey) private var chatFont = ChatFontOption.system
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -2511,12 +2511,24 @@ private struct BackgroundWorkInset: View {
     let open: (String?) -> Void
 
     var body: some View {
-        let work = chat.backgroundWork
+        // A finished row leaves by itself: one redraw at the moment it is due.
+        let due = chat.backgroundWorkDismissals.expiries(in: chat.backgroundWork, at: .now)
+        if due.isEmpty {
+            strip(at: .now)
+        } else {
+            TimelineView(.explicit(due)) { context in
+                strip(at: max(context.date, .now))
+            }
+        }
+    }
+
+    private func strip(at now: Date) -> some View {
+        let work = chat.backgroundWorkDismissals.visible(chat.backgroundWork, at: now)
         let showsFinished = work.showsFinishedInStrip(
             agentStatus: chat.agent.status,
             isHostConnected: isHostConnected,
             turns: chat.conversation.transcript.turns)
-        ChatBackgroundWorkStrip(
+        return ChatBackgroundWorkStrip(
             work: work,
             isHostConnected: isHostConnected,
             isCondensed: isCondensed,
@@ -2524,6 +2536,7 @@ private struct BackgroundWorkInset: View {
             isFolded: isFolded,
             toggleFold: toggleFold,
             open: open,
+            dismiss: { chat.dismissBackgroundWork($0) },
             swarm: chat.agySwarm,
             openSwarm: openSwarm)
     }

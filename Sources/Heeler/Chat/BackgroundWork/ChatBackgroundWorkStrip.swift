@@ -8,7 +8,9 @@ import UIKit
 /// them into itself, which the user's choice keeps. Each is one line while
 /// the Composer is open or a Blocked card stands in its place, whatever
 /// that choice. Every row opens its sheet; nothing here stops work. Empty
-/// when there is nothing to list, so its height drops to zero.
+/// when there is nothing to list, so its height drops to zero. A swipe either
+/// way takes a row off the strip, as does the row's Dismiss action; the work
+/// itself goes on.
 struct ChatBackgroundWorkStrip: View {
     let work: ChatBackgroundWork
     let isHostConnected: Bool
@@ -21,6 +23,8 @@ struct ChatBackgroundWorkStrip: View {
     var toggleFold: () -> Void = {}
     /// Opens the sheet at a row's id, or at no row.
     let open: (String?) -> Void
+    /// Takes a row off the strip, by its id. Nothing is stopped.
+    var dismiss: (String) -> Void = { _ in }
     /// The Agent's Swarm, which leads the strip.
     var swarm: AgySwarmSnapshot? = nil
     var openSwarm: () -> Void = {}
@@ -91,8 +95,10 @@ struct ChatBackgroundWorkStrip: View {
                 }
             }
             if role == nil || role == .folds {
-                ChatBackgroundWorkRows(presentation: presentation, isLed: isLed || role != nil, open: open)
-                    .transition(.opacity)
+                ChatBackgroundWorkRows(
+                    presentation: presentation, isLed: isLed || role != nil, open: open, dismiss: dismiss
+                )
+                .transition(.opacity)
             }
         }
     }
@@ -103,6 +109,8 @@ enum ChatBackgroundWorkStyle {
     /// Agent's Chat.
     static let foldedDefaultsKey = "chat.background-work-folded"
     static let hint = String(localized: "Shows all background work.")
+    /// How far a swipe has to go, in points, to take a row off the strip.
+    static let swipeThreshold: CGFloat = 72
     /// How far a strip row stands in from the strip's edge.
     static let rowInset: CGFloat = 14
     /// Between a row's glyph and its text.
@@ -169,6 +177,7 @@ private struct ChatBackgroundWorkRows: View {
     /// Whether the Swarm's row stands over these.
     let isLed: Bool
     let open: (String?) -> Void
+    let dismiss: (String) -> Void
 
     @ScaledMetric(relativeTo: .subheadline) private var glyphColumn = ChatBackgroundWorkStyle.glyphColumn
 
@@ -187,7 +196,9 @@ private struct ChatBackgroundWorkRows: View {
                     .accessibilityHint(ChatBackgroundWorkStyle.hint)
                     .accessibilityAddTraits(row.status == .running ? [.isButton, .updatesFrequently] : .isButton)
                     .accessibilityIdentifier("chat.background-work.\(row.id)")
+                    .modifier(ChatStripSwipeToDismiss { dismiss(row.id) })
                 }
+                .transition(.opacity)
             }
             if presentation.overflow > 0 {
                 Button { open(nil) } label: {
@@ -208,9 +219,46 @@ private struct ChatBackgroundWorkRows: View {
                 .accessibilityIdentifier("chat.background-work.more")
             }
         }
+        .animation(.snappy, value: presentation.stripRows.map(\.id))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Background work")
         .accessibilityIdentifier("chat.background-work")
+    }
+}
+
+/// A swipe either way takes a strip row away, and so does the row's Dismiss
+/// action for VoiceOver. The tap that opens the row's sheet still works; a
+/// swipe that stops short springs back.
+private struct ChatStripSwipeToDismiss: ViewModifier {
+    let dismiss: () -> Void
+
+    @State private var offset: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: offset)
+            .opacity(1 - min(abs(offset) / 240, 0.5))
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 16)
+                    .onChanged { value in
+                        guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                        offset = value.translation.width
+                    }
+                    .onEnded { value in
+                        let travelled = value.translation.width
+                        guard abs(travelled) >= ChatBackgroundWorkStyle.swipeThreshold,
+                            abs(travelled) > abs(value.translation.height)
+                        else {
+                            withAnimation(.snappy) { offset = 0 }
+                            return
+                        }
+                        withAnimation(.snappy) {
+                            offset = travelled > 0 ? 320 : -320
+                            dismiss()
+                        }
+                    }
+            )
+            .accessibilityAction(named: Text("Dismiss")) { dismiss() }
     }
 }
 
