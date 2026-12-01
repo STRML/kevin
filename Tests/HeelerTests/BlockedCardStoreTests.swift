@@ -87,6 +87,8 @@ struct BlockedCardStoreTests {
         try await chat.tick()
         #expect(store.content == .card(card))
         try await chat.tick()
+        #expect(store.content == .card(card))
+        try await chat.tick()
         #expect(store.content == .none)
     }
 
@@ -122,6 +124,58 @@ struct BlockedCardStoreTests {
         try await chat.tick()
         #expect(store.content == .none)
         #expect(reports == [chat.stamp.holder.connectionID, nil])
+    }
+
+    @Test func aBlockedReportWakesAClearWatchAtTheNextEligibleSecond() async throws {
+        let chat = try ScriptChat("claude-01-ready")
+        defer { chat.store.end() }
+        chat.store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        let question = try ScriptChat.screen("claude-39-c8-phone-question-titled-rule", stamp: chat.stamp)
+        await chat.pane.show(question)
+        chat.store.update(activity: .blocked)
+        #expect(await chat.pane.reads == 1)
+        try await chat.tick()
+        #expect(await chat.pane.reads == 2)
+        #expect(chat.store.content == .none)
+        try await chat.tick()
+        guard case .card = chat.store.content else {
+            Issue.record("Expected the question on the second live sample")
+            return
+        }
+    }
+
+    @Test func statusAndTranscriptBurstsDoNotAccelerateVisibleDialogSampling() async throws {
+        let stem = "claude-39-c8-phone-question-titled-rule"
+        let chat = try ScriptChat(stem)
+        let question = try ScriptChat.screen(stem, stamp: chat.stamp)
+        let empty = try ScriptChat.screen("claude-01-ready", stamp: chat.stamp)
+        let store = chat.store
+        defer { store.end() }
+        var transitions: [ContinuousClock.Instant] = []
+        store.onVisibleClaudeDialogChange = { _ in transitions.append(chat.clock.clock.now()) }
+        store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        for frame in 1...200 {
+            chat.clock.advance(.milliseconds(50))
+            await chat.pane.show(frame < 40 || (120..<160).contains(frame) ? question : empty)
+            store.update(activity: [.working, .idle, .blocked][frame % 3])
+            store.update(transcript: Self.transcript(), recordEnd: UInt64(frame))
+            store.show()
+            // The visible timer and a transcript wake can both enter refresh.
+            await store.refresh()
+        }
+        #expect(store.dialogWatchStarts == 1)
+        #expect(await chat.pane.reads <= 11) // t = 0...10 inclusive
+        #expect(transitions.count >= 2)
+        for (before, after) in zip(transitions, transitions.dropFirst()) {
+            #expect(after - before >= .seconds(3))
+        }
+        let before = await chat.pane.reads
+        store.hide()
+        store.show()
+        await store.refresh()
+        #expect(await chat.pane.reads == before)
     }
 
     @Test func aTapReadUsesChatsWorkingDialogConfirmationAndRejectsAnIdleOldPaint() async throws {
@@ -275,9 +329,9 @@ struct BlockedCardStoreTests {
         await chat.pane.show(question)
         let end: UInt64 = transcriptAdvances ? 42 : 41
         if transcriptAdvances {
-            // Wakes the parked watcher without advancing its manual clock.
             store.update(transcript: Self.transcript(), recordEnd: end)
-            try #require(await chat.clock.parks(for: .seconds(1)))
+            #expect(await chat.pane.reads == 3)
+            try await chat.tick()
         } else {
             try await chat.tick()
             try await chat.tick()
@@ -360,6 +414,7 @@ struct BlockedCardStoreTests {
             try await chat.tick()
             #expect(reports == [run])
             try await chat.tick()
+            if change == "ready screen" { try await chat.tick() }
             if change == "different question" {
                 #expect(reports == [run])
                 return

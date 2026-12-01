@@ -122,6 +122,76 @@ enum PerfTrace {
     }
 }
 
+/// One outstanding main-queue heartbeat; a stalled queue cannot accumulate pings or records.
+struct MainThreadHeartbeat {
+    enum Action { case ping, wait, report }
+    private var sentAt: CFTimeInterval?
+    private var reported = false
+
+    mutating func tick(at now: CFTimeInterval) -> Action {
+        guard let sentAt else {
+            self.sentAt = now
+            return .ping
+        }
+        guard now - sentAt > 2, !reported else { return .wait }
+        reported = true
+        return .report
+    }
+}
+
+/// Runs only while a scene is active. A marker reaches the app log from a background
+/// queue while the hang is in progress, even if the main thread never recovers.
+final class MainThreadStallMonitor: @unchecked Sendable {
+    static let shared = MainThreadStallMonitor()
+    private let queue = DispatchQueue(label: AppIdentity.qualified("main-heartbeat"), qos: .utility)
+    // Confined to queue.
+    private var timer: DispatchSourceTimer?
+    private var epoch = 0
+    private var heartbeat = MainThreadHeartbeat()
+
+    func setActive(_ active: Bool) {
+        queue.async { [self] in
+            guard active != (self.timer != nil) else { return }
+            epoch += 1
+            heartbeat = MainThreadHeartbeat()
+            guard active else {
+                self.timer?.cancel()
+                self.timer = nil
+                return
+            }
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now(), repeating: .seconds(1), leeway: .milliseconds(100))
+            timer.setEventHandler { [weak self] in self?.check() }
+            self.timer = timer
+            timer.resume()
+        }
+    }
+
+    private func check() {
+        let now = CACurrentMediaTime()
+        switch heartbeat.tick(at: now) {
+        case .ping:
+            let epoch = self.epoch
+            DispatchQueue.main.async { [self] in
+                let answered = CACurrentMediaTime()
+                queue.async { [self] in
+                    guard epoch == self.epoch else { return }
+                    if heartbeat.tick(at: answered) == .report { writeMarker(at: answered) }
+                    heartbeat = MainThreadHeartbeat()
+                }
+            }
+        case .report: writeMarker(at: now)
+        case .wait: break
+        }
+    }
+
+    private func writeMarker(at now: CFTimeInterval) {
+        var record = PerfRecord(time: now, kind: "event")
+        record.n = "main.stall.over-2s"
+        PerfTraceSink.shared.write(record)
+    }
+}
+
 /// What ran on the main actor over a stretch of time: a frame, or a second.
 struct PerfFrameLedger: Equatable {
     struct Total: Equatable {

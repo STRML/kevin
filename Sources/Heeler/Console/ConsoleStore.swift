@@ -105,6 +105,18 @@ final class ConsoleStore {
     /// Live rows plus saved Chat entry points while a Host is unproven. The
     /// separate `agents` property remains the only realtime inventory.
     private(set) var chatDisplayAgents: [ConsoleAgent] = []
+    /// The same display rows in the Host's pane order. Selecting or updating an Agent keeps its place.
+    private(set) var switcherAgents: [ConsoleAgent] = []
+    private(set) var attentionAgentIDs: Set<ConsoleAgent.ID> = []
+    #if DEBUG
+        @ObservationIgnored private(set) var chatDisplayPublicationCount = 0
+    #endif
+    @ObservationIgnored private var switcherInsertionRank: [ConsoleAgent.ID: Int] = [:]
+    @ObservationIgnored private var lastSwitcherPosition: [ConsoleAgent.ID: Int] = [:]
+    @ObservationIgnored private var nextSwitcherRank = 0
+    @ObservationIgnored private let chatDisplayClock: BlockedCardClock
+    @ObservationIgnored private var nextChatDisplayPublication: ContinuousClock.Instant?
+    @ObservationIgnored private var pendingChatDisplay: Task<Void, Never>?
     /// The saved entries among `chatDisplayAgents`, each with its Host's
     /// readiness, so its row reads as saved rather than as an Agent that is
     /// running. Live Agents have no entry.
@@ -373,12 +385,14 @@ final class ConsoleStore {
         coreLinuxChatPrograms: Set<ChatProgram> = HostCapabilities.confirmedLinuxCoreChatPrograms,
         coreMacOSChatPrograms: Set<ChatProgram> = HostCapabilities.confirmedMacOSCoreChatPrograms,
         coreWindowsChatPrograms: Set<ChatProgram> = HostCapabilities.confirmedWindowsCoreChatPrograms,
+        chatDisplayClock: BlockedCardClock = .live,
         chatTiming: AgentChatStore.Timing = AgentChatStore.Timing(),
         chatNow: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.coreLinuxChatPrograms = coreLinuxChatPrograms
         self.coreMacOSChatPrograms = coreMacOSChatPrograms
         self.coreWindowsChatPrograms = coreWindowsChatPrograms
+        self.chatDisplayClock = chatDisplayClock
         self.chatTiming = chatTiming
         self.chatNow = chatNow
         self.coreSendClock = coreSendClock
@@ -3918,6 +3932,20 @@ final class ConsoleStore {
     }
 
     private func rebuildChatDisplayAgents() {
+        let now = chatDisplayClock.now()
+        if let deadline = nextChatDisplayPublication, now < deadline {
+            guard pendingChatDisplay == nil else { return }
+            pendingChatDisplay = Task { [weak self, clock = chatDisplayClock] in
+                let delay = deadline - clock.now()
+                if delay > .zero { try? await clock.sleep(delay) }
+                guard !Task.isCancelled, let self else { return }
+                self.pendingChatDisplay = nil
+                self.rebuildChatDisplayAgents()
+            }
+            return
+        }
+        pendingChatDisplay?.cancel()
+        pendingChatDisplay = nil
         let span = PerfTrace.begin("console.chat-display-agents")
         defer { PerfTrace.end(span) }
         let live = listedAgentIDs
@@ -3948,7 +3976,26 @@ final class ConsoleStore {
                 first, _ in first
             }
         }
-        if chatDisplayAgents != nextDisplay { chatDisplayAgents = nextDisplay }
+        let line = orderedSwitcherAgents(nextDisplay)
+        let attention = Set(displayedLive.compactMap { row -> ConsoleAgent.ID? in
+            switch row.agent.status.rawValue {
+            case "blocked", "done", "error": row.id
+            default: nil
+            }
+        })
+        let displayChanged = chatDisplayAgents != nextDisplay
+        let switcherChanged = switcherAgents != line
+        if displayChanged || switcherChanged || attentionAgentIDs != attention {
+            nextChatDisplayPublication = now + .milliseconds(250)
+            if displayChanged {
+                chatDisplayAgents = nextDisplay
+                #if DEBUG
+                    chatDisplayPublicationCount += 1
+                #endif
+            }
+            if switcherChanged { switcherAgents = line }
+            if attentionAgentIDs != attention { attentionAgentIDs = attention }
+        }
         if savedChatEntries != nextSavedEntries { savedChatEntries = nextSavedEntries }
         var nextStructures: [Host.ID: [ChatCachedWorkspace]] = [:]
         for projection in projections.values where showsSavedChats(for: projection) {
@@ -3957,6 +4004,32 @@ final class ConsoleStore {
         }
         if savedWorkspaceStructures != nextStructures {
             savedWorkspaceStructures = nextStructures
+        }
+    }
+
+    private func orderedSwitcherAgents(_ rows: [ConsoleAgent]) -> [ConsoleAgent] {
+        let hostRanks = catalogServerOrder()
+        let present = Set(rows.map(\.id))
+        switcherInsertionRank = switcherInsertionRank.filter { id, _ in
+            if present.contains(id) { return true }
+            guard let projection = projections[id.hostID] else { return false }
+            return showsSavedChats(for: projection)
+        }
+        lastSwitcherPosition = lastSwitcherPosition.filter { switcherInsertionRank[$0.key] != nil }
+        for row in rows {
+            if switcherInsertionRank[row.id] == nil {
+                switcherInsertionRank[row.id] = nextSwitcherRank
+                nextSwitcherRank += 1
+            }
+            if let position = row.snapshotOrder { lastSwitcherPosition[row.id] = position }
+        }
+        return rows.sorted { a, b in
+            if a.hostID != b.hostID {
+                return (hostRanks[a.hostID] ?? .max, a.hostID.uuidString)
+                    < (hostRanks[b.hostID] ?? .max, b.hostID.uuidString)
+            }
+            return (lastSwitcherPosition[a.id] ?? .max, switcherInsertionRank[a.id] ?? .max)
+                < (lastSwitcherPosition[b.id] ?? .max, switcherInsertionRank[b.id] ?? .max)
         }
     }
 
@@ -3983,9 +4056,11 @@ final class ConsoleStore {
                 return applyingClientTitles(to: previous)
             }
         }
-        if let shown = chatDisplayAgents.first(where: { $0.id == id }) ?? departedAgents.first(where: { $0.id == id }) {
-            return shown
+        if let projection = projections[id.hostID], showsSavedChats(for: projection),
+           let saved = cachedChats.agents(on: projection.host).first(where: { $0.id == id }) {
+            return pendingTitleRenames.applying(to: saved)
         }
+        if let departed = departedAgents.first(where: { $0.id == id }) { return departed }
         guard panesAwaitingForeground.contains(id), let projection = projections[id.hostID] else { return nil }
         return cachedChats.agents(on: projection.host).first { $0.id == id }.map { pendingTitleRenames.applying(to: $0) }
     }

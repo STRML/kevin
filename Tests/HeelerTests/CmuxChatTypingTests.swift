@@ -479,7 +479,12 @@ struct CmuxChatTypingTests {
         io.typeWhileShowing = { input, verify in
             try await raw.type(input) { await verify(liveRows($0)) }
         }
-        let store = BlockedCardStore(program: program, io: io)
+        let time = ManualClock()
+        let pacedClock = BlockedCardClock(now: time.clock.now, sleep: { duration in
+            if duration >= .seconds(1) { try await time.parkedSleep(for: duration) }
+            else { try await time.clock.sleep(duration) }
+        })
+        let store = BlockedCardStore(program: program, io: io, clock: pacedClock)
         if program == .claude {
             let request = ChatPendingRequest(
                 entryID: ChatEntryID("call"), callID: "call", kind: kind == .claudeBash ? .command : .question,
@@ -492,7 +497,12 @@ struct CmuxChatTypingTests {
         store.update(activity: .blocked)
         store.show()
         defer { store.end() }
-        await store.refresh()
+        try #require(await time.parks(for: .seconds(1)))
+        if program == .claude {
+            #expect(store.content == .none)
+            time.advance(.seconds(1))
+            try #require(await time.parks(for: .seconds(1)))
+        }
         guard case .card(let shown) = store.content else {
             Issue.record("Expected the captured \(kind) card")
             return

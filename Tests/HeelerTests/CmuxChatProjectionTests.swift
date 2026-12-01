@@ -1,5 +1,7 @@
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -145,9 +147,19 @@ struct CmuxChatProjectionTests {
         let screen = try await console.readAgentScreen(f.pane, on: f.host.id)
         let run = try #require(screen.claudeRun)
         let commands = await f.link.commands.count
+        func waitForDisplay(_ status: AgentStatus, renamed: Bool = false) async throws {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while ContinuousClock.now < deadline {
+                if let row = console.chatDisplayAgents.first, row.agent.status == status,
+                   !renamed || row.workspaceLabel == "Updated" { return }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            Issue.record("Timed out waiting for the display publication")
+        }
         publish(run)
+        try await waitForDisplay(.blocked)
         #expect(console.chatDisplayAgents.first?.agent.status == .blocked)
-        let chips = TerminalAgentSwitcherItem.items(for: console.chatDisplayAgents, pins: console.pins) { _ in .heelerDefault }
+        let chips = TerminalAgentSwitcherItem.items(for: console.switcherAgents, pins: console.pins) { _ in .heelerDefault }
         #expect(chips.first?.status == .blocked)
         #expect(console.agents.first?.agent.status == .working)
         #expect(chat.agent.status == .working)
@@ -199,13 +211,115 @@ struct CmuxChatProjectionTests {
             }
             try #require(console.agents.first?.workspaceLabel == "Updated")
         }
+        try await waitForDisplay(expected, renamed: change != "hidden")
         #expect(console.chatDisplayAgents.first?.agent.status == expected)
         if change != "hidden" {
             publish(nil)
+            let rawAgent = try #require(console.agents.first)
+            try await waitForDisplay(rawAgent.agent.status)
             publish(run)
+            try await waitForDisplay(expected)
             #expect(console.chatDisplayAgents.first?.agent.status == expected)
         }
         #expect(await f.link.commands.count == commands)
+    }
+
+    /// Mount the production surface under the same pane/opening identity as the detail column.
+    private struct ChatMount: View {
+        let store: ConsoleStore
+        let selected: ConsoleAgent.ID
+        let host: Host
+        let settings: TerminalSettings
+        let handoff = TerminalKeyboardHandoff()
+        let inset = TerminalKeyboardInset()
+        let appeared: () -> Void
+        let disappeared: () -> Void
+
+        var body: some View {
+            if let row = store.detailAgent(for: selected) {
+                AgentChatSurfaceView(
+                    agent: row, program: .claude, console: store, terminal: settings, hosts: [host],
+                    session: store.composerSession(for: row), keyboardHandoff: handoff, keyboardInset: inset,
+                    isOnStage: { true }, onSwitch: { _ in }, onClosed: {}, canOpenTerminal: false,
+                    isOpeningTerminal: false, openTerminal: {}, showChanges: nil, workspaceDrawer: nil,
+                    selectSurface: { _ in })
+                    .onAppear(perform: appeared)
+                    .onDisappear(perform: disappeared)
+                    .id(ConsoleDetailIdentity(shown: .agent(row.id), opening: 1))
+            }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func burstInventoriesPublishTheLastOfThirteenRowsAtMostFourTimesASecond() async throws {
+        let f = Fixture()
+        let clock = ManualClock()
+        let displayClock = BlockedCardClock(now: clock.clock.now, sleep: clock.parkedSleep)
+        let store = ConsoleStore(prefetchesProcessBoundChats: false, connectCmux: { _, _ in f.link }, chatDisplayClock: displayClock)
+        let panes = [f.pane] + (0..<12).map { _ in UUID().uuidString }
+        func emit(_ frame: Int) throws {
+            let states = ["working", "idle", "blocked"]
+            let terminals = panes.enumerated().map { index, pane in
+                #"{"id":"\#(pane)","agent_source":"claude","agent_state":"\#(states[(frame + index) % 3])","foreground_pid":\#(42 + index),"tty":"ttys013","current_directory":"/work","title":"tick \#(frame)"}"#
+            }.joined(separator: ",")
+            try f.emit(#"{"t":"inventory","gen":1,"workspaces":[{"id":"\#(f.workspace)","title":"work","terminals":[\#(terminals)]}],"groups":[]}"#)
+        }
+        store.setHosts([f.host])
+        defer { store.setHosts([]) }
+        try f.emit(#"{"t":"connected","gen":1,"socket":"fixture.sock"}"#)
+        try emit(0)
+        await store.reactivate()
+        while store.agents.count != 13 { try await Task.sleep(for: .milliseconds(1)) }
+        let first = try #require(store.agents.first { $0.id.paneID == f.pane })
+        let chat = try #require(store.chatStore(for: first, program: .claude))
+        await f.link.files.setProcessEnvironment(["CMUX_SURFACE_ID": f.pane], forProcess: 42, name: "claude", start: "one")
+        await f.answerAttaches()
+        let run = try await store.readAgentScreen(f.pane, on: f.host.id).claudeRun
+        let badge = try #require(chat.blocked.onVisibleClaudeDialogChange)
+        let suite = "switcher-stress-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = TerminalSettings(themes: .init(defaults: defaults), zoom: .init(defaults: defaults),
+                                        fonts: .init(defaults: defaults), snippets: .init(defaults: defaults))
+        var appearances = 0
+        var disappearances = 0
+        let root = ChatMount(store: store, selected: first.id, host: f.host, settings: settings,
+                             appeared: { appearances += 1 }, disappeared: { disappearances += 1 })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: root)
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        while chat.viewerTokens.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let mountedViewers = chat.viewerTokens
+        let firstPublication = store.chatDisplayPublicationCount
+        let mounted = ConsoleDetailIdentity(shown: .agent(first.id), opening: 1)
+        var publications: [ContinuousClock.Instant] = []
+        var previous = store.chatDisplayAgents
+        for frame in 1...200 {
+            clock.advance(.milliseconds(50))
+            try emit(frame)
+            if frame.isMultiple(of: 20) { badge(frame.isMultiple(of: 40) ? nil : run) }
+            while store.agents.first?.agent.terminalTitle != "tick \(frame)" { try await Task.sleep(for: .milliseconds(1)) }
+            if store.chatDisplayAgents != previous {
+                publications.append(clock.clock.now())
+                #expect(store.switcherAgents.map(\.id.paneID) == panes)
+                previous = store.chatDisplayAgents
+            }
+            let current = try #require(store.detailAgent(for: first.id))
+            #expect(store.chatStore(for: current, program: .claude) === chat)
+            #expect(ConsoleDetailIdentity(shown: .agent(current.id), opening: 1) == mounted)
+        }
+        clock.advance(.milliseconds(250))
+        while store.chatDisplayAgents.first?.agent.terminalTitle != "tick 200" { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(store.chatDisplayAgents.count == 13)
+        #expect(!publications.isEmpty)
+        #expect(publications.count <= 40)
+        #expect(store.chatDisplayPublicationCount - firstPublication <= 41) // includes trailing deadline
+        #expect(appearances == 1 && disappearances == 0)
+        #expect(chat.viewerTokens == mountedViewers)
+        #expect(chat.blocked.dialogWatchStarts == 1)
     }
 
     @Test(.timeLimit(.minutes(1))) func consoleChecksTheBoundSessionBeforeChatCanWrite() async throws {
