@@ -9,7 +9,8 @@ It creates one unfocused workspace named heeler-spike-keys-*, runs a raw-mode
 byte reader in it, types into that pane only, closes the workspace, and prints
 Markdown for docs/research/cmux-socket-observations.md. It reports the bytes each
 way of typing delivers, which grid fields change on an idle pane, the pane's tty
-and foreground process, and how a phone-sized viewport lapses. `--fixtures DIR`
+and foreground process, how a phone-sized viewport lapses, and what disconnecting
+that viewer on the Mac then refuses. `--fixtures DIR`
 also saves replays of that pane: scrollback, alternate screen and wide text.
 
 `--program` prints the host loop's program instead, for the sshd check:
@@ -246,6 +247,34 @@ def measure_viewport(pane):
         print("| %s | %s |" % (step, found))
 
 
+def measure_disconnect(pane):
+    """Disconnects a viewer of its own, as the Mac's user would, and asks what still answers."""
+    client = CLIENT + "-cut"
+    sized = dict(client_id=client, viewport_columns=50, viewport_rows=20)
+    steps = [
+        ("size it", "mobile.terminal.replay", sized),
+        ("disconnect it", "terminal.participant.disconnect", {"participant_id": "mobile:" + client}),
+        ("viewport, no size", "mobile.terminal.viewport", {"client_id": client}),
+        ("replay with its size", "mobile.terminal.replay", sized),
+        ("input from it", "mobile.terminal.input", {"client_id": client, "text": "a"}),
+        ("clear", "mobile.terminal.viewport", {"client_id": client, "clear": True}),
+        ("viewport after the clear", "mobile.terminal.viewport", {"client_id": client}),
+        ("disconnect a name that never sized", "terminal.participant.disconnect",
+         {"participant_id": "mobile:" + client + "-unsized"}),
+        ("a plain replay", "mobile.terminal.replay", {}),
+    ]
+    print("\n### Disconnect on the Mac\n\n| step | answer |\n|---|---|")
+    for step, method, params in steps:
+        try:
+            reply = pane.cmux.call(method, dict(surface_id=pane.surface, **params))
+        except pane.host["Failure"] as error:
+            found = "refused: %s" % error.code
+        else:
+            found = "ok, " + sizing(reply) if "render_grid" in reply else "ok"
+        print("| %s | %s |" % (step, found))
+        time.sleep(pane.timing["settle"])
+
+
 def measure_replay(pane):
     started = time.monotonic()
     size = 0
@@ -305,6 +334,7 @@ def main(argv, connect=None, timing=None, processes=None, environments=None) -> 
                     pane, processes or host["list_processes"], environments or host["list_environments"])),
                 ("fixtures", lambda: save_fixtures(pane, fixtures) if fixtures else True),
                 ("viewport", lambda: measure_viewport(pane)),
+                ("disconnect", lambda: measure_disconnect(pane)),
                 ("replay timing", lambda: measure_replay(pane)),
             ]
             failures = (
