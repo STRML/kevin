@@ -364,13 +364,64 @@ struct ClaudeSyntheticTranscriptTests {
             Self.busyWithEvents + "\n"
                 + #"""
                 {"type":"attachment","uuid":"q1","parentUuid":"a1","attachment":{"type":"queued_command","prompt":"\#(Self.replEvent)","source_uuid":"src1","commandMode":"prompt","origin":{"kind":"task-notification"}}}
-                {"type":"attachment","uuid":"q2","parentUuid":"q1","attachment":{"type":"queued_command","prompt":"\#(Self.replStatusEvent)","commandMode":"prompt","origin":{"kind":"human"}}}
+                {"type":"attachment","uuid":"q2","parentUuid":"q1","attachment":{"type":"queued_command","prompt":"\#(Self.replStatusEvent)","commandMode":"prompt","origin":{"kind":"system"}}}
                 {"type":"user","uuid":"e1","parentUuid":"q2","message":{"role":"user","content":"\#(Self.replEvent)"},"promptSource":"system","origin":{"kind":"system"}}
                 {"type":"attachment","uuid":"poll1","parentUuid":"e1","attachment":{"type":"poll_events","envelopes":["<event nonce=\"bD1rDGlY\" kind=\"repl-eval\" at=\"2026-11-23T17:26:53.383Z\" eval=\"1\" ms=\"2584\" status=\"settled\">\n<log>noise</log>\n</event>"]}}
                 """#,
             activity: .working)
         #expect(transcript.entries.map(\.id) == [ChatEntryID("user:p1"), ChatEntryID("tool:toolu_test")])
         #expect(transcript.turns.map(\.firstEntryID) == [ChatEntryID("user:p1")])
+    }
+
+    @Test("A record that says a person typed it keeps its text, even when it quotes a whole event")
+    func markedHumanRecordsQuotingEventsShow() {
+        let (typed, _) = Self.read(
+            Self.firstTurn + "\n"
+                + #"""
+                {"type":"user","uuid":"p2","parentUuid":"t1","message":{"role":"user","content":"\#(Self.replEvent)"},"promptSource":"typed","origin":{"kind":"human"}}
+                """#)
+        #expect(typed.entries.map(\.id.rawValue) == ["user:p1", "text:a1", "user:p2"])
+        #expect(typed.recordedPrompts.last?.text.hasPrefix(#"<event kind="repl-eval" at="#) == true)
+
+        let (queued, _) = Self.read(
+            Self.busyWithEvents + "\n"
+                + #"""
+                {"type":"attachment","uuid":"q1","parentUuid":"a1","attachment":{"type":"queued_command","prompt":"\#(Self.replStatusEvent)","commandMode":"prompt","origin":{"kind":"human"}}}
+                """#,
+            activity: .working)
+        #expect(queued.entries.map(\.id.rawValue) == ["user:p1", "tool:toolu_test", "user:q1"])
+    }
+
+    @Test("A queued line whose label only quotes kind and at is not an event")
+    func quotedAttributesDoNotMakeAnEvent() {
+        let example = #"<event label=\" kind=\"a\" at=\"b\"\">see this</event>"#
+        let (transcript, lines) = Self.read(
+            Self.busyWithEvents + "\n"
+                + #"""
+                {"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-23T17:26:53.390Z","content":"\#(example)","sessionId":"s1"}
+                """#,
+            activity: .working)
+        #expect(transcript.entries.last?.id == ChatEntryID("queued:\(lines[2].offset)"))
+    }
+
+    @Test("A failed Poll keeps its row and error, and an event cut by the preview cap keeps what it held")
+    func pollFailureAndCap() {
+        let failed = Self.read(
+            Self.replTurn.replacingOccurrences(
+                of: #"{"type":"tool_result","tool_use_id":"toolu_poll1","content":"","is_error":false}"#,
+                with: #"{"type":"tool_result","tool_use_id":"toolu_poll1","content":"Poll failed: unknown eval","is_error":true}"#)
+        ).0
+        let poll = Self.tool("tool:toolu_poll1", in: failed)
+        #expect(poll?.status == .failed)
+        #expect(poll?.preview?.text == "Poll failed: unknown eval")
+
+        let long = String(repeating: "x", count: 20_000)
+        let capped = Self.read(
+            Self.replTurn.replacingOccurrences(of: "<log>building</log>", with: "<log>\(long)</log>")
+        ).0
+        let cut = Self.tool("tool:toolu_poll2", in: capped)
+        #expect(cut?.preview?.isTruncated == true)
+        #expect(cut?.preview?.text.hasPrefix("xxxx") == true)
     }
 
     private static let replTurn = #"""
