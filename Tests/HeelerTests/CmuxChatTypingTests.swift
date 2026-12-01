@@ -630,6 +630,13 @@ struct CmuxChatTypingTests {
 
     // MARK: A paste left in the box for Enter
 
+    /// Send it for the ticket the typing holds.
+    private func submit(
+        _ typing: CmuxChatTyping, verifying: ComposerWriteVerification?
+    ) async -> CheckedSendOutcome {
+        await typing.submitWithheld(ticket: typing.withheldTicket ?? UUID(), verifying: verifying)
+    }
+
     /// A send whose paste went in and whose Enter was withheld, with the box
     /// showing `typed`.
     private func withheldPaste(
@@ -651,11 +658,11 @@ struct CmuxChatTypingTests {
     @Test func aPasteLeftInTheBoxIsSubmittedByEnterAlone() async throws {
         let pane = Pane()
         let typing = try await withheldPaste(pane)
-        #expect(typing.hasWithheldDraft)
-        #expect(await typing.submitWithheld(verifying: nil) == .submitted)
+        #expect(typing.withheldTicket != nil)
+        #expect(await submit(typing, verifying: nil) == .submitted)
         #expect(pane.writes == ["draft", "enter"])
-        #expect(!typing.hasWithheldDraft)
-        guard case .refused = await typing.submitWithheld(verifying: nil) else {
+        #expect(!typing.withheldTicket != nil)
+        guard case .refused = await submit(typing, verifying: nil) else {
             Issue.record("Enter went in twice")
             return
         }
@@ -678,7 +685,7 @@ struct CmuxChatTypingTests {
         default: break
         }
         let proof = change == "session" ? ComposerWriteVerification(session: { _ in false }) : nil
-        guard case .refused = await typing.submitWithheld(verifying: proof) else {
+        guard case .refused = await submit(typing, verifying: proof) else {
             Issue.record("Enter went in after \(change)")
             return
         }
@@ -691,7 +698,7 @@ struct CmuxChatTypingTests {
             let typing = try await withheldPaste(pane)
             pane.foregroundPID = 77
             let proof = proven ? ComposerWriteVerification(session: { _ in true }) : nil
-            #expect((await typing.submitWithheld(verifying: proof) == .submitted) == proven, "\(proven)")
+            #expect((await submit(typing, verifying: proof) == .submitted) == proven, "\(proven)")
         }
     }
 
@@ -701,13 +708,13 @@ struct CmuxChatTypingTests {
         let queued = CmuxChatTyping(open: { try queuedPane.open() })
         _ = try await queued.readScreen()
         _ = await queued.send("draft", route: .chat, attach: nil)
-        #expect(!queued.hasWithheldDraft)
+        #expect(!queued.withheldTicket != nil)
 
         let pane = Pane()
         let typing = try await withheldPaste(pane)
         pane.paint = Self.claudeBox("")
         #expect(await typing.send("next", route: .chat, attach: nil) == .submitted)
-        #expect(!typing.hasWithheldDraft)
+        #expect(!typing.withheldTicket != nil)
     }
 
     @Test func aReconnectedTypingSharingThePaneStateStillHoldsTheDraftButNotForANewConnection() async throws {
@@ -717,7 +724,7 @@ struct CmuxChatTypingTests {
         pane.connectionID = UUID()
         let resumed = CmuxChatTyping(state: state, open: { try pane.open() })
         _ = try await resumed.readScreen()
-        guard case .refused = await resumed.submitWithheld(verifying: nil) else {
+        guard case .refused = await submit(resumed, verifying: nil) else {
             Issue.record("Enter went into another connection")
             return
         }
@@ -730,15 +737,15 @@ struct CmuxChatTypingTests {
         final class Current: @unchecked Sendable { var now = true }
         let current = Current()
         let send = CmuxComposerSend(typing: typing, isCurrent: { current.now })
-        #expect(send.hasWithheldDraft)
+        let ticket = try #require(send.withheldTicket)
         current.now = false
-        guard case .failed = await send.submitWithheld(verifying: nil) else {
+        guard case .failed = await send.submitWithheld(ticket: ticket, verifying: nil) else {
             Issue.record("A superseded projection pressed Enter")
             return
         }
         #expect(pane.writes == ["draft"])
         current.now = true
-        #expect(await send.submitWithheld(verifying: nil) == .submitted)
+        #expect(await send.submitWithheld(ticket: ticket, verifying: nil) == .submitted)
         #expect(pane.writes == ["draft", "enter"])
     }
 
@@ -824,7 +831,7 @@ struct CmuxChatTypingTests {
             return
         }
         #expect(pane.writes == [Self.imagePath])
-        guard case .refused = await typing.submitWithheld(verifying: nil) else {
+        guard case .refused = await submit(typing, verifying: nil) else {
             Issue.record("Send it pressed Enter on a changed draft")
             return
         }
@@ -840,24 +847,77 @@ struct CmuxChatTypingTests {
             Issue.record("Enter went in without the chip")
             return
         }
-        #expect(typing.hasWithheldDraft)
+        #expect(typing.withheldTicket != nil)
         pane.paint = Self.claudeBox("[Image #1]")
-        #expect(await typing.submitWithheld(verifying: nil) == .submitted)
+        #expect(await submit(typing, verifying: nil) == .submitted)
         #expect(pane.writes == [Self.imagePath, "enter"])
     }
 
     @Test func noTicketRemainsWhereEnterMayHaveLeftOrAPasteMayHaveLeftSinceTheOne() async throws {
         let pane = Pane()
         let typing = try await withheldPaste(pane)
-        #expect(typing.hasWithheldDraft)
+        #expect(typing.withheldTicket != nil)
         pane.afterWrite = { pane.loseAnswer = true }
-        #expect(await typing.submitWithheld(verifying: nil) == .outcomeUnknown)
-        #expect(!typing.hasWithheldDraft)
+        #expect(await submit(typing, verifying: nil) == .outcomeUnknown)
+        #expect(!typing.withheldTicket != nil)
 
         let second = Pane()
         let again = try await withheldPaste(second)
         second.afterWrite = { second.loseAnswer = true }
         #expect(await again.send("newer", route: .chat, attach: nil) == .outcomeUnknown)
-        #expect(!again.hasWithheldDraft)
+        #expect(!again.withheldTicket != nil)
+    }
+
+    @Test func aTicketOfAnEarlierPasteDoesNotPressEnterForALaterOne() async throws {
+        let pane = Pane()
+        let typing = try await withheldPaste(pane)
+        let old = try #require(typing.withheldTicket)
+        pane.paint = Self.claudeBox("newer")
+        pane.afterWrite = { pane.foregroundPID = 99 }
+        _ = await typing.send("newer", route: .chat, attach: nil)
+        pane.afterWrite = nil
+        pane.foregroundPID = 42
+        let current = try #require(typing.withheldTicket)
+        #expect(current != old)
+        guard case .refused = await typing.submitWithheld(ticket: old, verifying: nil) else {
+            Issue.record("An old ticket pressed Enter")
+            return
+        }
+        #expect(!pane.writes.contains("enter"))
+        #expect(await typing.submitWithheld(ticket: current, verifying: nil) == .submitted)
+    }
+
+    @Test(arguments: ["no binding", "binding", "binding refuses", "superseded"])
+    func theProjectionsSendTakesANewPidOnlyOnTheCallersOwnSessionProofCheckedAfterTheNewPid(
+        case name: String
+    ) async throws {
+        final class Flag: @unchecked Sendable { var current = true }
+        let flag = Flag()
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.afterWrite = { pane.foregroundPID = 99 }
+        var sessionSawNewPid: [Bool] = []
+        let proof: ComposerWriteVerification? = name == "no binding" ? nil
+            : ComposerWriteVerification(session: { _ in
+                sessionSawNewPid.append(pane.foregroundPID == 99)
+                return name != "binding refuses"
+            })
+        let send = CmuxComposerSend(typing: typing, isCurrent: { flag.current })
+        if name == "superseded" { pane.afterWrite = { pane.foregroundPID = 99; flag.current = false } }
+        let outcome = await send.send("draft", route: .chat, attach: nil, verifying: proof)
+        #expect((outcome == .submitted) == (name == "binding"), "\(name)")
+        #expect(pane.writes.contains("enter") == (name == "binding"), "\(name)")
+        if name == "binding" { #expect(sessionSawNewPid.last == true) }
+    }
+
+    @Test func aSendItBoundToTheCallersSessionChecksItAfterTheNewPidToo() async throws {
+        let pane = Pane()
+        let typing = try await withheldPaste(pane)
+        pane.foregroundPID = 77
+        var sawNewPid = false
+        let proof = ComposerWriteVerification(session: { _ in sawNewPid = pane.foregroundPID == 77; return true })
+        #expect(await submit(typing, verifying: proof) == .submitted)
+        #expect(sawNewPid)
     }
 }

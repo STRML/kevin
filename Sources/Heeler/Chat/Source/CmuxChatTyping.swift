@@ -77,6 +77,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     /// A paste of this Send's own that is in the box and has had no Enter,
     /// with the pane as it was when it went in.
     fileprivate struct Withheld: Equatable {
+        let id = UUID()
         let holder: CmuxChatHolder
         let foreground: CmuxChatForeground
         let localWrites: Int
@@ -217,6 +218,16 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     func send(
         _ text: String, route: ComposerRoute, attach: AgentAttachStore?, verifying: ComposerWriteVerification? = nil
     ) async -> CheckedSendOutcome {
+        await send(text, route: route, verifying: verifying, current: nil)
+    }
+
+    /// `current` says whether whoever sends is still the projection that
+    /// should: separate from `verifying`, whose session check alone proves
+    /// the bound conversation.
+    func send(
+        _ text: String, route: ComposerRoute, verifying: ComposerWriteVerification?,
+        current: (@MainActor @Sendable () -> Bool)?
+    ) async -> CheckedSendOutcome {
         let expected = inputHolder
         do {
             return try await withInput { lease in
@@ -250,11 +261,12 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 // A session recheck rereads the evidence, so its age counts from there.
                 let evidenceStarted = clock.now()
                 if let refusal = await verifying?.refusal(staged: text) { return .refused(refusal) }
+                guard current?() ?? true else { return withholding(before, box: nil) }
                 let program = before.holder.program
                 let want = Self.rewrittenBox(of: text, before: before)
                 let read = await readSettling(lease, want, program: program, since: evidenceStarted)
                 guard let after = read, after.holder == before.holder,
-                      Self.sameAgent(before.foreground, after.foreground, sessionProven: verifying?.session != nil),
+                      await agentHolds(before.foreground, after.foreground, text: text, verifying: verifying, current: current),
                       after.showsLiveRows, !after.blocked, after.bracketedPaste, !Task.isCancelled,
                       want == nil || Self.settledBox(after, program) == want,
                       clock.now() - evidenceStarted < Self.enterWindow else {
@@ -287,11 +299,17 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     static let enterWindow: Duration = .seconds(10)
 
     /// The same Agent holds the pane. A new process id passes only for the
-    /// same kind of Agent with the bound session proven unchanged.
-    private static func sameAgent(
-        _ before: CmuxChatForeground, _ after: CmuxChatForeground, sessionProven: Bool
-    ) -> Bool {
-        before == after || (sessionProven && before.kind == after.kind)
+    /// same kind of Agent, with the caller's own check of the bound session
+    /// made now, after the new id was seen, and the caller still current.
+    private func agentHolds(
+        _ before: CmuxChatForeground, _ after: CmuxChatForeground, text: String?,
+        verifying: ComposerWriteVerification?, current: (@MainActor @Sendable () -> Bool)?
+    ) async -> Bool {
+        if before == after { return true }
+        guard before.kind == after.kind, current?() ?? true, let verifying, verifying.session != nil else {
+            return false
+        }
+        return await verifying.refusal(staged: text) == nil
     }
 
     private static func settledBox(_ snapshot: CmuxChatSnapshot, _ program: ChatProgram) -> String? {
@@ -341,16 +359,25 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         return .refused(.notSubmitted(Self.pastedOnly))
     }
 
-    var hasWithheldDraft: Bool { state.withheld != nil }
+    var withheldTicket: UUID? { state.withheld?.id }
 
-    func submitWithheld(verifying: ComposerWriteVerification?) async -> CheckedSendOutcome {
-        guard let held = state.withheld else { return .refused(.inputNotReady(Self.nothingWaiting)) }
+    func submitWithheld(ticket: UUID, verifying: ComposerWriteVerification?) async -> CheckedSendOutcome {
+        await submitWithheld(ticket: ticket, verifying: verifying, current: nil)
+    }
+
+    func submitWithheld(
+        ticket: UUID, verifying: ComposerWriteVerification?, current: (@MainActor @Sendable () -> Bool)?
+    ) async -> CheckedSendOutcome {
+        guard let held = state.withheld, held.id == ticket else {
+            return .refused(.inputNotReady(Self.nothingWaiting))
+        }
         do {
             return try await withInput { lease in
                 if let refusal = await verifying?.refusal() { return .refused(refusal) }
                 let now = try await lease.read()
-                guard now.holder == held.holder,
-                      Self.sameAgent(held.foreground, now.foreground, sessionProven: verifying?.session != nil),
+                let sameAgent = await agentHolds(
+                    held.foreground, now.foreground, text: nil, verifying: verifying, current: current)
+                guard now.holder == held.holder, sameAgent, state.withheld?.id == ticket,
                       now.localWrites == held.localWrites, now.showsLiveRows, !now.blocked, now.bracketedPaste,
                       Self.settledBox(now, held.holder.program) == held.box
                 else {

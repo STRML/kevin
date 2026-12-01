@@ -256,20 +256,22 @@ protocol CheckedComposerSend: AnyObject {
         _ text: String, route: ComposerRoute, attach: AgentAttachStore?, verifying: ComposerWriteVerification?
     ) async -> CheckedSendOutcome
 
-    /// Whether a paste of this Send's own is still waiting in the program's
-    /// input box for Enter, so the Composer may offer to submit it.
-    var hasWithheldDraft: Bool { get }
+    /// The ticket for a paste of this Send's own that is in the program's
+    /// input box with Enter known never to have left, so the Composer may
+    /// offer to submit it. Each paste invalidates the one before, and Enter
+    /// that may have left consumes it.
+    var withheldTicket: UUID? { get }
 
-    /// Presses Enter once for that paste, after rereading that it is the
-    /// same session, the same Agent and the same box with nothing typed
-    /// since. Nothing else goes out.
-    func submitWithheld(verifying: ComposerWriteVerification?) async -> CheckedSendOutcome
+    /// Presses Enter once for that ticket's paste, after rereading that it
+    /// is the same session, the same Agent and the same box, with nothing
+    /// typed since. Nothing else goes out.
+    func submitWithheld(ticket: UUID, verifying: ComposerWriteVerification?) async -> CheckedSendOutcome
 }
 
 extension CheckedComposerSend {
-    var hasWithheldDraft: Bool { false }
+    var withheldTicket: UUID? { nil }
 
-    func submitWithheld(verifying _: ComposerWriteVerification?) async -> CheckedSendOutcome {
+    func submitWithheld(ticket _: UUID, verifying _: ComposerWriteVerification?) async -> CheckedSendOutcome {
         .refused(.inputNotReady(String(localized: "Nothing from Kevin is waiting in the input box.")))
     }
 

@@ -1269,8 +1269,15 @@ final class ConsoleStore {
         try await projection(for: hostID).pasteIntoAgent(text, paneID: paneID)
     }
 
-    func pasteImagePathIntoInput(_ path: String, paneID: String, on hostID: Host.ID) async throws {
+    /// An upload can finish after a reconnect, so `corePin` is the detail's:
+    /// the path goes only into the pane of the core it was added in.
+    func pasteImagePathIntoInput(
+        _ path: String, paneID: String, on hostID: Host.ID, keepingTo corePin: TerminalCorePin
+    ) async throws {
         try requireNoTitleRename(.init(hostID: hostID, paneID: paneID))
+        guard !hasLeftCore(corePin, on: hostID) else {
+            throw HerdrCoreChatTyping.Refusal(message: leftCoreError(on: hostID).presentation.message)
+        }
         try requireReadyForInput(hostID)
         try await projection(for: hostID).pasteImagePathIntoInput(path, paneID: paneID)
     }

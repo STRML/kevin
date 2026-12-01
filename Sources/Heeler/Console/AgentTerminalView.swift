@@ -946,8 +946,9 @@ struct AgentTerminalView: View {
         guard hosts.first(where: { $0.id == agent.hostID })?.serverKind == .cmux else { return }
         let hostID = agent.hostID
         let paneID = agent.agent.paneID
+        let corePin = session.corePin
         composer.pastesImagesIntoInput = { [console] path in
-            try await console.pasteImagePathIntoInput(path, paneID: paneID, on: hostID)
+            try await console.pasteImagePathIntoInput(path, paneID: paneID, on: hostID, keepingTo: corePin)
         }
     }
 

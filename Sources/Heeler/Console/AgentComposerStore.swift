@@ -1020,7 +1020,7 @@ final class AgentComposerStore: ComposerDraftOperations {
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return .ignored }
         switch outcome {
         case .submitted:
-            withheldMessage = nil
+            withheld = nil
             messages[index].state = .delivered(progressAfterAcknowledgment(for: messages[index]))
             releaseStagedImages(ofMessageAt: index)
             if let verify = policy.verify {
@@ -1033,7 +1033,9 @@ final class AgentComposerStore: ComposerDraftOperations {
         case .refused(let refusal):
             let held = messages[index]
             returnRefused(id, policy: policy)
-            if case .notSubmitted = refusal, checkedSend?.hasWithheldDraft == true { withheldMessage = held }
+            if case .notSubmitted = refusal, let ticket = checkedSend?.withheldTicket {
+                withheld = (held, ticket)
+            }
             return .refused(refusal)
         case .failed(let message):
             return fail(id, message: message)
@@ -1045,15 +1047,18 @@ final class AgentComposerStore: ComposerDraftOperations {
     }
 
     /// The message a checked Send pasted and did not submit, which is back in
-    /// the draft and also in the program's input box.
-    private var withheldMessage: Message?
+    /// the draft and also in the program's input box, with the typing's ticket
+    /// for that paste.
+    private var withheld: (message: Message, ticket: UUID)?
 
     /// Whether the draft is still the one pasted into the program's input
-    /// box, so that Enter alone would send it.
+    /// box, and its ticket is still the typing's, so that Enter alone would
+    /// send it.
     var canSendWithheld: Bool {
-        guard let held = withheldMessage, let notice, checkedSend?.hasWithheldDraft == true,
-            isConnectionAvailable, notice.route == held.route, notice.retried == nil,
-            draft == held.draftText, imageAttachments.map(\.id) == held.stagedImages.map(\.id)
+        guard let withheld, let notice, checkedSend?.withheldTicket == withheld.ticket,
+            isConnectionAvailable, notice.route == withheld.message.route, notice.retried == nil,
+            draft == withheld.message.draftText,
+            imageAttachments.map(\.id) == withheld.message.stagedImages.map(\.id)
         else { return false }
         switch notice.refusal {
         case .notSubmitted, .inputNotReady: return true
@@ -1063,29 +1068,33 @@ final class AgentComposerStore: ComposerDraftOperations {
 
     /// Presses Enter for the draft Kevin pasted and did not submit, once the
     /// typing has checked it is still there and nothing has moved. The
-    /// draft's text and images are the message then.
+    /// draft's text and images are the message then, and anything typed
+    /// since stays in the draft.
     @discardableResult
     func sendWithheld(policy: ComposerDeliveryPolicy) async -> SendResult {
-        guard canSendWithheld, let held = withheldMessage, let checkedSend, held.route == policy.route else {
+        guard canSendWithheld, let held = withheld, let checkedSend, held.message.route == policy.route else {
             return .ignored
         }
-        let outcome = await checkedSend.submitWithheld(verifying: policy.writeVerification)
+        let outcome = await checkedSend.submitWithheld(ticket: held.ticket, verifying: policy.writeVerification)
         switch outcome {
         case .submitted, .outcomeUnknown:
-            withheldMessage = nil
-            draft = ""
-            draftSelection = NSRange(location: 0, length: 0)
-            imageAttachments = []
-            var message = held
+            withheld = nil
+            if draft == held.message.draftText {
+                draft = ""
+                draftSelection = NSRange(location: 0, length: 0)
+            }
+            if imageAttachments.map(\.id) == held.message.stagedImages.map(\.id) { imageAttachments = [] }
+            var message = held.message
             message.state = .sending
             messages.append(message)
             let result = finishChecked(
-                held.id, outgoing: held.text, policy: policy, outcome: outcome, success: .submittedViaAttach)
+                message.id, outgoing: message.text, policy: policy, outcome: outcome, success: .submittedViaAttach)
             return noting(result, policy: policy)
         case .refused(let refusal):
-            if case .notSubmitted = refusal {} else { withheldMessage = nil }
+            if case .notSubmitted = refusal {} else { withheld = nil }
             return noting(.refused(refusal), policy: policy)
         case .failed(let message):
+            withheld = nil
             return noting(.refused(.inputNotReady(message)), policy: policy)
         }
     }
@@ -1234,6 +1243,7 @@ final class AgentComposerStore: ComposerDraftOperations {
         let id = UUID()
         activeImageOperations[operationID] = id
         imageAttachments.append(ComposerImageAttachment(id: id, kind: kind, preview: nil, phase: .preparing))
+        bindPasteDestination(to: id)
     }
 
     func imageStagingDidPrepare(
@@ -1260,7 +1270,9 @@ final class AgentComposerStore: ComposerDraftOperations {
         path: String,
         preview: ComposerImageAttachment.Preview?
     ) {
-        if let paste = pastesImagesIntoInput {
+        if let attachmentID = activeImageOperations[operationID],
+            let paste = terminalPastes.removeValue(forKey: attachmentID)
+        {
             pasteStagedImage(path, operationID: operationID, preview: preview, using: paste)
             return
         }
@@ -1282,9 +1294,17 @@ final class AgentComposerStore: ComposerDraftOperations {
     }
 
     /// While a terminal page shows this Composer on a Host that takes it, an
-    /// image that finishes staging goes into the Agent's input as its path,
-    /// alone and with no Enter, in place of a pill. Chat leaves it nil.
+    /// image added from it goes into the Agent's input as its path, alone and
+    /// with no Enter, in place of a pill. Chat leaves it nil. Which way an
+    /// image goes is decided when it is added, so showing the other page
+    /// while it uploads changes nothing about it.
     var pastesImagesIntoInput: (@MainActor (String) async throws -> Void)?
+    private var terminalPastes: [UUID: @MainActor (String) async throws -> Void] = [:]
+
+    private func bindPasteDestination(to attachmentID: UUID) {
+        terminalPastes = terminalPastes.filter { key, _ in imageAttachments.contains { $0.id == key } }
+        terminalPastes[attachmentID] = pastesImagesIntoInput
+    }
 
     private func pasteStagedImage(
         _ path: String, operationID: UInt64, preview: ComposerImageAttachment.Preview?,
@@ -1354,6 +1374,7 @@ final class AgentComposerStore: ComposerDraftOperations {
         let id = UUID()
         queuedImageSelections[id] = selection
         imageAttachments.append(ComposerImageAttachment(id: id, preview: nil, phase: .queued))
+        bindPasteDestination(to: id)
     }
 
     private func enqueueQueuedFile(_ selection: any FileSelection) {
@@ -1364,6 +1385,7 @@ final class AgentComposerStore: ComposerDraftOperations {
             let id = UUID()
             queuedVideoSelections[id] = selection
             imageAttachments.append(ComposerImageAttachment(id: id, kind: .video, preview: nil, phase: .queued))
+            bindPasteDestination(to: id)
         } else {
             queuedFileSelections.append(selection)
         }
