@@ -80,6 +80,8 @@ class Terminal {
   retryTimer = null;
   /** Waits armed since a send last reached everyone or the state changed. */
   retryAttempts = 0;
+  /** A decision found nothing could be sent, so the next report decides again. */
+  awaitsSender = false;
 
   toJSON() {
     return {
@@ -221,7 +223,8 @@ export function createNotifier({
 
   async function send(key, memory, address, terminal, record) {
     // Nothing reads as notified while nothing can be sent.
-    if (!apns.ready()) return;
+    terminal.awaitsSender = !apns.ready();
+    if (terminal.awaitsSender) return;
     const inspected = inspectItem(record, terminal.turns);
     // A send that failed waits for the next decision while what it said still holds.
     // What was notified is noted only once `deliver` returns: a report during the send
@@ -330,7 +333,9 @@ export function createNotifier({
       const changed = nextSignature !== terminal.signature;
       terminal.signature = nextSignature;
       if (changed) dirty = true;
-      if (armUnchanged || changed) decideLater(key, memory, address);
+      // A wait under way is left alone: polls closer than the debounce would restart it for ever.
+      const isDueAgain = terminal.awaitsSender && terminal.timer === null;
+      if (armUnchanged || changed || isDueAgain) decideLater(key, memory, address);
     }
     if (dirty) remember(key, memory);
   }

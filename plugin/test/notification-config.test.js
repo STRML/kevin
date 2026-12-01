@@ -46,6 +46,22 @@ suite("notification config", () => {
     }
   }
 
+  for (const url of [
+    "https://heeler-apns.bybee.dev./",
+    "https://HEELER-APNS.BYBEE.DEV..:443",
+    "heeler-apns.bybee.dev",
+    "relay.example.com",
+    "ftp://relay.example.com",
+    "file:///tmp/relay",
+    "not a url",
+  ]) {
+    test(`reads ${url} as naming no relay`, () => {
+      writeConfig({ relay_url: url });
+
+      assert.equal(readNotificationConfig(configDir).relayUrl, null);
+    });
+  }
+
   test("uses the documented debounce and retry defaults", () => {
     configDir = mkdtempSync(join(tmpdir(), "notification-config-"));
 

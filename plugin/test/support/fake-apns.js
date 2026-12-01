@@ -33,7 +33,7 @@ function flattened(env, headers, token, payload) {
 
 /**
  * `respond(request, index)` answers `{status, body, headers}`; `{hang: true}`
- * never answers.
+ * never answers, and `{cutOff: true}` drops the connection partway through.
  */
 export async function startFakeApns(respond = () => ({ status: 200 })) {
   const requests = [];
@@ -42,6 +42,11 @@ export async function startFakeApns(respond = () => ({ status: 200 })) {
 
   async function listen(env) {
     const server = createServer();
+    const sockets = new Set();
+    server.on("connection", (socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+    });
     server.on("session", (session) => {
       sessions.add(session);
       session.on("error", () => {});
@@ -57,13 +62,20 @@ export async function startFakeApns(respond = () => ({ status: 200 })) {
         const token = path.split("/").at(-1);
         const payload = JSON.parse(raw);
         const request = { env, path, headers, raw, payload, body: flattened(env, headers, token, payload) };
+        Object.defineProperties(request, { session: { value: stream.session }, streamId: { value: stream.id } });
         const index = seen;
         seen += 1;
         const answer = await respond(request, index);
         requests.push(request);
         if (answer.hang || stream.destroyed) return;
         stream.respond({ ":status": answer.status, ...answer.headers });
-        stream.end(answer.body === undefined ? "" : JSON.stringify(answer.body));
+        const text = answer.body === undefined ? "" : JSON.stringify(answer.body);
+        if (!answer.cutOff) return stream.end(text);
+        // The headers and part of the body arrive, then the connection drops.
+        stream.write(text.slice(0, 4));
+        setTimeout(() => {
+          for (const socket of sockets) socket.destroy();
+        }, 15);
       });
     });
     await new Promise((done) => server.listen(0, "127.0.0.1", done));

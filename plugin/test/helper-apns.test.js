@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { liveActivityListener } from "../helper/notifications/activity.js";
-import { notificationListener } from "../helper/notifications/notifier.js";
+import { notificationListener, tmuxNotificationListener } from "../helper/notifications/notifier.js";
 import { startFakeApns, writeApnsConfig } from "./support/fake-apns.js";
 import { waitFor } from "./support/fake-core.js";
 
@@ -122,6 +122,30 @@ suite("the Helper without apns.json", () => {
     alert.inventoryReplaced({ session: SESSION, inventory: inventory("blocked") });
 
     await waitFor(() => alerts().length === 1, "the alert that waited for apns.json");
+  });
+
+  // tmux and cmux report every Pane at each poll, and arm only what changed.
+  test("a Pane that stays Blocked through its polls is sent once apns.json is there", async () => {
+    const entry = { token: TOKEN_A, key: KEY_A.toString("base64url"), env: "sandbox", session: "tmux/work", notify: { blocked: true } };
+    writeFileSync(join(directory, "notifications.json"), JSON.stringify({ v: 1, devices: [entry] }));
+    const listener = tmuxNotificationListener({ directory, log });
+    const panes = (state) => [
+      { paneID: "%1", agentKind: "claude", isDead: false, sessionName: "main", status: `state=${state}:app=claude-code:turn=0:blocked=1` },
+    ];
+    const poll = () => listener.panesUpdated({ socket: "work", instance: "server-1", panes: panes("blocked") });
+    listener.serverStarted({ socket: "work", instance: "server-1", panes: panes("working") });
+    // Polls closer together than the debounce must not hold it back for ever.
+    const polling = setInterval(poll, 4);
+    try {
+      await settle();
+      await apns();
+      await waitFor(() => alerts().length === 1, "the alert that waited for apns.json", 2000);
+      await settle();
+      assert.equal(alerts().length, 1);
+    } finally {
+      clearInterval(polling);
+      listener.serverEnded({ socket: "work" });
+    }
   });
 
   test("says so as soon as it starts listening", () => {

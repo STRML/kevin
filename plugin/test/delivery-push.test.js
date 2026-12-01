@@ -130,3 +130,14 @@ suite("collapse key", () => {
     assert.notEqual(collapseKeyFor(Buffer.alloc(32, 8), "w1:p2"), collapseKeyFor(key, "w1:p2"));
   });
 });
+
+suite("no relay", () => {
+  for (const url of [null, undefined, ""]) {
+    test(`a relay URL of ${JSON.stringify(url)} is refused before any request`, async (t) => {
+      const fetched = t.mock.method(globalThis, "fetch", async () => new Response("{}"));
+      await assert.rejects(sendAlertPush(url, DEVICE, "ENVELOPE", "COLLAPSE", 1), /no relay is configured/);
+      await assert.rejects(sendLiveActivityPush(url, ACTIVITY_BODY, 1), /no relay is configured/);
+      assert.equal(fetched.mock.callCount(), 0);
+    });
+  }
+});
