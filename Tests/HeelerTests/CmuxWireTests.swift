@@ -91,6 +91,10 @@ enum CmuxWireVectors {
         #expect(workspace.terminals.map(\.id) == [Self.surface, "22222222-2222-4222-8222-222222222222"])
         #expect(workspace.terminals[0].agentSource == "claude_code")
         #expect(workspace.terminals[0].agentState == "Running")
+        #expect(workspace.terminals[0].tty == "ttys001")
+        #expect(workspace.terminals[0].foregroundPID == 4242)
+        #expect(workspace.terminals[0].foregroundExecutable == "/opt/homebrew/bin/claude")
+        #expect(workspace.terminals[1].foregroundPID == nil)
         #expect(workspace.terminals[1].agentSource == nil)
         #expect(workspace.terminals[1].currentDirectory == nil)
         #expect(!workspace.terminals[1].isReady)
@@ -160,7 +164,7 @@ enum CmuxWireVectors {
             return
         }
         #expect(unavailable.reason == .refused)
-        #expect(unavailable.message.contains("Automation"))
+        #expect(unavailable.message.contains("Socket Control Mode to Automation mode"))
         let password = CmuxUnavailable(reason: .authRequired, detail: "")
         #expect(password.message.contains("Automation"))
     }

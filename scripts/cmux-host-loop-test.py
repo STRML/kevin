@@ -53,6 +53,7 @@ TIMING = {
 BOOTSTRAP = r"""
 import json, socket, sys, time
 source_path, plan, timing, argv = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4:]
+table_path = source_path + ".ps"
 namespace = {"__name__": "cmux_host_loop"}
 with open(source_path, encoding="utf-8") as handle:
     exec(compile(handle.read(), "cmux_host_loop", "exec"), namespace)
@@ -65,7 +66,14 @@ def connect():
         raise FileNotFoundError(2, "No such file or directory")
     return socket.socket(fileno=step), "/fake/cmux.sock"
 
-sys.exit(namespace["main"](argv, connect=connect, timing=timing))
+def processes():
+    with open(table_path, encoding="utf-8") as handle:
+        text = handle.read()
+    if text == "refused":
+        raise OSError(1, "Operation not permitted")
+    return text
+
+sys.exit(namespace["main"](argv, connect=connect, timing=timing, processes=processes))
 """
 
 
@@ -76,6 +84,15 @@ def program() -> str:
     start = text.index('#"""\n') + len('#"""\n')
     end = text.index('\n"""#', start)
     return text[start:end] + "\n"
+
+
+# pid, process group, the terminal's foreground group, tty, command
+PROCESSES = """
+  100   100   200 ttys001  -zsh
+  200   200   200 ttys001  /opt/homebrew/bin/claude
+  201   200   200 ttys001  /usr/bin/helper with spaces
+  300   300   300 ??       /usr/sbin/daemon
+"""
 
 
 def terminal(surface: str, title: str, **extra):
@@ -113,6 +130,8 @@ class FakeCmux:
         self.auth_required = False
         self.hang: set = set()
         self.errors: dict = {}
+        self.resizing = False
+        self.ttys = {ONE: "ttys001", TWO: None}
         self.revision = 0
         self.connections: list = []
 
@@ -177,6 +196,12 @@ class FakeCmux:
     def _mobile_workspace_list(self, params):
         return ok({"workspaces": copy.deepcopy(self.workspaces), "groups": []})
 
+    def _system_tree(self, params):
+        if params != {"all_windows": True}:
+            return error("invalid_params", "expected every window")
+        surfaces = [{"id": surface, "tty": tty} for surface, tty in self.ttys.items()]
+        return ok({"windows": [{"workspaces": [{"panes": [{"surfaces": surfaces}]}]}]})
+
     def _mobile_terminal_replay(self, params):
         surface = self._surface(params)
         if surface is None:
@@ -184,6 +209,8 @@ class FakeCmux:
         if "viewport_columns" in params:
             self.viewports.setdefault(surface, {})[params["client_id"]] = (
                 params["viewport_columns"], params["viewport_rows"])
+        if self.resizing and "viewport_columns" in params:
+            return error("viewport_transition", "Terminal viewport is still resizing")
         result = {"surface_id": surface, "workspace_id": WORKSPACE, "seq": 0}
         if surface in self.without_grid:
             return ok(result)
@@ -261,6 +288,8 @@ class Loop:
         self.directory = tempfile.TemporaryDirectory()
         source = Path(self.directory.name) / "program.py"
         source.write_text(program(), encoding="utf-8")
+        self.table = Path(self.directory.name) / "program.py.ps"
+        self.table.write_text(PROCESSES, encoding="utf-8")
         merged = dict(TIMING, **(timing or {}))
         self.process = subprocess.Popen(
             [SYSTEM_PYTHON, "-I", "-u", "-c", BOOTSTRAP, str(source), json.dumps(steps),
@@ -393,6 +422,43 @@ class InventoryTests(unittest.TestCase):
         loop = Loop(self)
         loop.expect("inventory")
         loop.expect("alive")
+
+
+class ForegroundTests(unittest.TestCase):
+    def foreground(self, event, surface=ONE):
+        found = next(t for w in event["workspaces"] for t in w["terminals"] if t["id"] == surface)
+        return found["tty"], found["foreground_pid"], found["foreground_executable"]
+
+    def test_a_terminal_names_its_tty_and_foreground_process(self):
+        loop = Loop(self)
+        inventory = loop.expect("inventory")
+        self.assertEqual(self.foreground(inventory), ("ttys001", 200, "/opt/homebrew/bin/claude"))
+        self.assertEqual(self.foreground(inventory, TWO), (None, None, None))
+
+    def test_a_new_foreground_process_is_a_new_inventory(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.table.write_text("100 100 100 ttys001 -zsh\n", encoding="utf-8")
+        self.assertEqual(self.foreground(loop.expect("inventory")), ("ttys001", 100, "-zsh"))
+
+    def test_a_group_without_its_leader_is_named_by_a_member(self):
+        fake = FakeCmux()
+        loop = Loop(self, fake=fake)
+        loop.expect("inventory")
+        loop.table.write_text("205 200 200 ttys001 node\n201 200 200 ttys001 tee\n", encoding="utf-8")
+        self.assertEqual(self.foreground(loop.expect("inventory")), ("ttys001", 201, "tee"))
+
+    def test_a_host_that_hides_its_processes_still_lists_terminals(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.table.write_text("refused", encoding="utf-8")
+        self.assertEqual(self.foreground(loop.expect("inventory")), ("ttys001", None, None))
+
+    def test_a_cmux_without_the_tree_still_lists_terminals(self):
+        fake = FakeCmux()
+        fake.errors["system.tree"] = ("method_not_found", "Unknown method")
+        loop = Loop(self, fake=fake)
+        self.assertEqual(self.foreground(loop.expect("inventory")), (None, None, None))
 
 
 class PollingTests(unittest.TestCase):
@@ -718,6 +784,23 @@ class ViewportTests(unittest.TestCase):
         self.assertEqual(
             [p for p in loop.fake.called("mobile.terminal.viewport") if not p.get("clear")], [])
 
+    def test_a_size_cmux_cannot_apply_yet_does_not_stop_the_painting(self):
+        loop = Loop(self, timing={"grace": 5.0, "renew": 0.2})
+        loop.expect("inventory")
+        loop.attach()
+        loop.expect("grid")
+        loop.fake.resizing = True
+        loop.send(id=2, gen=1, cmd="viewport", surface_id=ONE, columns=50, rows=30)
+        loop.assert_ok(loop.result(2))
+        until(lambda: loop.fake.viewports.get(ONE) == {"kevin": (50, 30)}, what="viewport")
+        loop.fake.screens[ONE] = "typed while resizing"
+        painted = loop.expect("grid", timeout=1.0, surface_id=ONE)
+        self.assertEqual(painted["grid"]["row_spans"][0]["text"], "typed while resizing")
+        renewals = lambda: sum("viewport_columns" in p for p in loop.fake.called("mobile.terminal.replay"))
+        before = renewals()
+        time.sleep(0.6)
+        self.assertIn(renewals() - before, range(1, 6))
+
     def test_a_viewport_needs_an_attach_and_a_sane_size(self):
         loop = Loop(self)
         loop.expect("inventory")
@@ -844,7 +927,7 @@ class ProbeTests(unittest.TestCase):
         loop = Loop(self, mode="probe")
         loop.expect("connected")
         self.assertEqual(loop.wait_exit(), 0)
-        self.assertEqual({name for name, _ in loop.fake.calls}, {"mobile.workspace.list"})
+        self.assertEqual({name for name, _ in loop.fake.calls}, {"mobile.workspace.list", "system.tree"})
 
     def test_a_probe_of_a_stopped_cmux_says_so(self):
         loop = Loop(self, plan=(), mode="probe")

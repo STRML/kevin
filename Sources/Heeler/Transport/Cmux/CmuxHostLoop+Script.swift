@@ -7,6 +7,7 @@ import re
 import select
 import signal
 import socket
+import subprocess
 import sys
 import time
 
@@ -23,6 +24,7 @@ TIMING = {
 DEFAULT_SOCKET = "~/.local/state/cmux/cmux.sock"
 COMMAND_LIMIT = 4 * 1024 * 1024
 EXIT_FLUSH_SECONDS = 1.0
+PS = ("/bin/ps", "-axo", "pid=,pgid=,tpgid=,tty=,comm=")
 
 UUID = re.compile(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\Z")
 
@@ -96,6 +98,39 @@ def connect_socket():
         connection.close()
         raise OSError(error.errno, error.strerror, path)
     return connection, path
+
+
+def list_processes():
+    completed = subprocess.run(
+        PS, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMING["call"], check=True)
+    return completed.stdout.decode("utf-8", "replace")
+
+
+def foreground_by_tty(table):
+    """Each terminal's foreground group, named by its leader or its lowest surviving member."""
+    found = {}
+    for line in table.splitlines():
+        fields = line.split(None, 4)
+        if len(fields) != 5 or fields[1] != fields[2] or not fields[0].isdigit():
+            continue
+        pid, group, _, tty, command = fields
+        candidate = (pid != group, int(pid), command)
+        if tty not in found or candidate < found[tty]:
+            found[tty] = candidate
+    return {tty: (pid, command) for tty, (_, pid, command) in found.items()}
+
+
+def ttys_of(tree):
+    """The terminals whose shell has told cmux its tty."""
+    found = {}
+    for window in tree.get("windows") or []:
+        for workspace in window.get("workspaces") or []:
+            for pane in workspace.get("panes") or []:
+                for surface in pane.get("surfaces") or []:
+                    tty = surface.get("tty")
+                    if tty:
+                        found[surface.get("id")] = tty.replace("/dev/", "")
+    return found
 
 
 class Cmux:
@@ -250,8 +285,9 @@ def surfaces_of(inventory):
 
 
 class Loop:
-    def __init__(self, connect, client, timing, output):
+    def __init__(self, connect, processes, client, timing, output):
         self.connector = connect
+        self.processes = processes
         self.client = client
         self.timing = timing
         self.output = output
@@ -343,8 +379,28 @@ class Loop:
         if self.attached.pop(surface, None) is not None:
             self.event("detached", surface_id=surface, reason=reason)
 
+    def foregrounds(self):
+        try:
+            ttys = ttys_of(self.call("system.tree", {"all_windows": True}))
+        except Failure:
+            return {}
+        front = {}
+        if ttys:
+            try:
+                front = foreground_by_tty(self.processes())
+            except (OSError, subprocess.SubprocessError):
+                pass
+        return {surface: (tty,) + front.get(tty, (None, None)) for surface, tty in ttys.items()}
+
     def publish(self, listing):
         inventory = inventory_of(listing)
+        found = self.foregrounds()
+        if self.cmux is None:
+            return
+        for workspace in inventory["workspaces"]:
+            for terminal in workspace["terminals"]:
+                tty, pid, command = found.get(terminal["id"], (None, None, None))
+                terminal.update(tty=tty, foreground_pid=pid, foreground_executable=command)
         self.list_at = time.monotonic() + self.timing["list"]
         self.listed = surfaces_of(inventory)
         if inventory != self.inventory:
@@ -373,6 +429,9 @@ class Loop:
         try:
             result = self.call("mobile.terminal.replay", params)
         except Failure as error:
+            # cmux can refuse the size while it resizes; plain replays must keep painting.
+            if renewing:
+                attachment.renew_at = now + self.timing["renew"]
             self.replay_failed(surface, attachment, error)
             return
         in_grace = now < attachment.activated_at + self.timing["grace"]
@@ -606,9 +665,11 @@ def probe(loop):
     loop.output.drain(EXIT_FLUSH_SECONDS)
 
 
-def main(argv, connect=None, timing=None):
+def main(argv, connect=None, timing=None, processes=None):
     mode, client = argv[0], argv[1]
-    loop = Loop(connect or connect_socket, client, dict(TIMING, **(timing or {})), Output(sys.stdout.fileno()))
+    loop = Loop(
+        connect or connect_socket, processes or list_processes, client, dict(TIMING, **(timing or {})),
+        Output(sys.stdout.fileno()))
     if mode == "probe":
         probe(loop)
         return 0

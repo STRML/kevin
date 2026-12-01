@@ -199,9 +199,17 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
         /// cmux's own view of the agent in the pane; nil for many panes.
         let agentSource: String?
         let agentState: String?
+        /// Such as `ttys001`; nil until the pane's shell has told cmux.
+        let tty: String?
+        /// The leader of the tty's foreground process group, or its lowest
+        /// surviving member, and the command `ps` names it by.
+        let foregroundPID: Int?
+        let foregroundExecutable: String?
 
         enum CodingKeys: String, CodingKey {
-            case id, title
+            case id, title, tty
+            case foregroundPID = "foreground_pid"
+            case foregroundExecutable = "foreground_executable"
             case currentDirectory = "current_directory"
             case isFocused = "is_focused"
             case isReady = "is_ready"
@@ -218,6 +226,9 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
             isReady = try values.decodeIfPresent(Bool.self, forKey: .isReady) ?? false
             agentSource = try values.decodeIfPresent(String.self, forKey: .agentSource)
             agentState = try values.decodeIfPresent(String.self, forKey: .agentState)
+            tty = try values.decodeIfPresent(String.self, forKey: .tty)
+            foregroundPID = try values.decodeIfPresent(Int.self, forKey: .foregroundPID)
+            foregroundExecutable = try values.decodeIfPresent(String.self, forKey: .foregroundExecutable)
         }
     }
 
@@ -248,12 +259,12 @@ struct CmuxUnavailable: Equatable, Sendable {
         case .refused:
             String(
                 localized:
-                    "cmux refused this connection. In cmux Settings, set Socket Control Mode to Automation, then try again."
+                    "cmux refused this connection. In cmux Settings, set Socket Control Mode to Automation mode, then try again."
             )
         case .authRequired:
             String(
                 localized:
-                    "cmux asks for a socket password. In cmux Settings, set Socket Control Mode to Automation, then try again."
+                    "cmux asks for a socket password. In cmux Settings, set Socket Control Mode to Automation mode, then try again."
             )
         case .foreignSocket:
             String(localized: "The cmux socket on this Host belongs to another user.")
