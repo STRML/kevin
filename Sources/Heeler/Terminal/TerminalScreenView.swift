@@ -2099,6 +2099,11 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         if gestureRecognizer is UIPanGestureRecognizer || gestureRecognizer is UIPinchGestureRecognizer {
             dialogInteraction?.clear()
         }
+        if touchStoppedMomentum, gestureRecognizer !== inlineSelectionTap,
+            gestureRecognizer is UITapGestureRecognizer || gestureRecognizer is UILongPressGestureRecognizer
+        {
+            return false
+        }
         if gestureRecognizer === inlineSelectionPan {
             return hasInlineSelection || inlineSelectionPan?.numberOfTouches == 2
         }
