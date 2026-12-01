@@ -1,0 +1,237 @@
+import Foundation
+import Testing
+
+@testable import Heeler
+
+@MainActor
+@Suite("cmux Chat input")
+struct CmuxChatTypingTests {
+    @MainActor private final class Pane {
+        var connectionID = UUID()
+        var pid = 42
+        var start = "before"
+        var program = ChatProgram.claude
+        var connected = true
+        var paint = "Allow this action?"
+        var blocked = false
+        var bracketed = true
+        var afterWrite: (() -> Void)?
+        var loseAnswer = false
+        var canSettle = true
+        var settles = 0
+        var writeGate: ScriptedTransportCallGate?
+        var writes: [String] = []
+        var closes = 0
+
+        func open() throws -> CmuxChatAttach {
+            guard connected else { throw TransportError.cancelled }
+            return CmuxChatAttach(
+                read: {
+                    guard self.connected else { throw TransportError.cancelled }
+                    return CmuxChatSnapshot(
+                        holder: CmuxChatHolder(surfaceID: "surface", connectionID: self.connectionID,
+                                               pid: self.pid, program: self.program, start: self.start),
+                        screen: ANSIScreenDecoder.decode(self.paint), bracketedPaste: self.bracketed, blocked: self.blocked)
+                },
+                write: { input in
+                    switch input {
+                    case .keys(let keys): self.writes += keys
+                    case .paste(let text): self.writes.append(text)
+                    }
+                    if let gate = self.writeGate {
+                        self.writeGate = nil
+                        await gate.waitUntilOpen()
+                    }
+                    self.afterWrite?()
+                    if self.loseAnswer { throw TransportError.coreMutationOutcomeUnknown }
+                },
+                settle: {
+                    self.settles += 1
+                    guard self.canSettle else { throw TransportError.cancelled }
+                },
+                close: { self.closes += 1 })
+        }
+    }
+
+    @Test func aSendPastesOnceAndSubmitsOnlyOnTheOriginalForegroundAndConnection() async throws {
+        for change in ["none", "process", "pid reuse", "connection", "disconnect", "blocked", "lost acknowledgement"] {
+            let pane = Pane()
+            let typing = CmuxChatTyping(open: { try pane.open() })
+            _ = try await typing.readScreen()
+            pane.afterWrite = {
+                switch change {
+                case "process": pane.pid += 1
+                case "pid reuse": pane.start = "after"
+                case "connection": pane.connectionID = UUID()
+                case "disconnect": pane.connected = false
+                case "blocked": pane.blocked = true
+                case "lost acknowledgement": pane.loseAnswer = true
+                default: break
+                }
+            }
+            let outcome = await typing.send("one\ntwo", route: .chat, attach: nil)
+            #expect(pane.writes == (change == "none" ? ["one\ntwo", "enter"] : ["one\ntwo"]), "\(change)")
+            #expect((outcome == .submitted) == (change == "none"), "\(change)")
+            if change == "lost acknowledgement" { #expect(outcome == .outcomeUnknown) }
+            #expect(pane.closes == 2)
+            pane.afterWrite = nil
+        }
+    }
+
+    @Test func disconnectedSendNeverReplaysOnReconnect() async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.connected = false
+        guard case .failed = await typing.send("offline", route: .chat, attach: nil) else {
+            Issue.record("A disconnected Send must return a visible failure")
+            return
+        }
+        pane.connected = true
+        #expect(await typing.send("online", route: .chat, attach: nil) == .submitted)
+        #expect(pane.writes == ["online", "enter"])
+    }
+
+    @Test func sendCannotTypeIntoTheReplacementForTheAgentChatLastRead() async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.pid += 1
+        guard case .refused = await typing.send("for the previous agent", route: .chat, attach: nil) else {
+            Issue.record("The former foreground changed before Send")
+            return
+        }
+        #expect(pane.writes.isEmpty)
+    }
+
+    @Test func aChatSendRequiresAReadAndRefusesTheReadThatChangedHolder() async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        guard case .refused = await typing.send("without a read", route: .chat, attach: nil) else {
+            Issue.record("Chat sent without a holder")
+            return
+        }
+        _ = try await typing.readScreen()
+        pane.start = "another process"
+        _ = try await typing.readScreen()
+        guard case .refused = await typing.send("for previous holder", route: .chat, attach: nil) else {
+            Issue.record("Chat sent immediately after a holder change")
+            return
+        }
+        #expect(pane.writes.isEmpty)
+    }
+
+    @Test(arguments: ["paste", "enter", "card"])
+    func uncertainInputHoldsAllInputUntilTheHostAnswersAndWarnsOnce(lost: String) async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        let card = typing.blockedScreen
+        _ = try await card.readScreen()
+        pane.afterWrite = { pane.loseAnswer = lost != "enter" || pane.writes.last == "enter" }
+        if lost == "card" {
+            await #expect(throws: (any Error).self) { try await card.type(.keys(["1"])) { _ in true } }
+        } else {
+            #expect(await typing.send("draft", route: .chat, attach: nil) == .outcomeUnknown)
+        }
+        let first = lost == "card" ? ["1"] : lost == "paste" ? ["draft"] : ["draft", "enter"]
+        #expect(pane.writes == first)
+        pane.afterWrite = nil
+        pane.loseAnswer = false
+        pane.canSettle = false
+        _ = try await typing.readScreen()
+        await #expect(throws: (any Error).self) { try await card.type(.keys(["1"])) { _ in true } }
+        #expect(pane.writes == first)
+        pane.canSettle = true
+        guard case .refused(.inputNotReady) = await typing.send("retry", route: .chat, attach: nil) else {
+            Issue.record("The first settled retry should only warn")
+            return
+        }
+        #expect(pane.writes == first)
+        #expect(pane.settles == 2)
+        #expect(await typing.send("new", route: .chat, attach: nil) == .submitted)
+        #expect(pane.writes == first + ["new", "enter"])
+    }
+
+    @Test func simultaneousSendAndCardActionCanOnlyWriteOneDraft() async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        let gate = ScriptedTransportCallGate()
+        pane.writeGate = gate
+        let first = Task { await typing.send("first", route: .chat, attach: nil) }
+        await gate.waitForEntry()
+        let second = await typing.send("second", route: .chat, attach: nil)
+        await #expect(throws: (any Error).self) { try await typing.blockedScreen.type(.keys(["1"])) { _ in true } }
+        await gate.open()
+        #expect(await first.value == .submitted)
+        guard case .refused = second else {
+            Issue.record("The second Send ran during the first paste")
+            return
+        }
+        #expect(pane.writes == ["first", "enter"])
+    }
+
+    @Test func latePostPasteVerificationCannotPressEnter() async throws {
+        let pane = Pane()
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.afterWrite = { clock.advance(.seconds(3)) }
+        guard case .refused(.notSubmitted) = await typing.send("late", route: .chat, attach: nil) else {
+            Issue.record("Submitted beyond the verification window")
+            return
+        }
+        #expect(pane.writes == ["late"])
+        pane.afterWrite = nil
+    }
+
+    @Test func aCardAnswerRequiresTheSameDialogAndTheSameAgent() async throws {
+        for change in ["none", "screen", "process", "connection"] {
+            let pane = Pane()
+            let typing = CmuxChatTyping(open: { try pane.open() })
+            let card = typing.blockedScreen
+            _ = try await card.readScreen()
+            switch change {
+            case "screen": pane.paint = "Another question"
+            case "process": pane.pid += 1
+            case "connection": pane.connectionID = UUID()
+            default: break
+            }
+            do {
+                try await card.type(.keys(["down", "enter"])) { screen in
+                    screen.rows.first?.text == "Allow this action?"
+                }
+                #expect(change == "none")
+            } catch {
+                #expect(change != "none")
+            }
+            #expect(pane.writes == (change == "none" ? ["down", "enter"] : []))
+        }
+    }
+
+    @Test(arguments: [
+        (ChatProgram.claude, "claude-02-c1-bash-blocked", BlockedDialogKind.claudeBash),
+        (.claude, "claude-14-c4-review", .claudeQuestionReview),
+        (.codex, "codex-01-x1-exec", .codexExec),
+        (.codex, "codex-05-x3-q2", .codexQuestion),
+    ])
+    func capturedCardsAnswerThroughTheCmuxAttach(program: ChatProgram, fixture: String, kind: BlockedDialogKind) async throws {
+        let pane = Pane()
+        pane.program = program
+        pane.blocked = true
+        pane.paint = try ScreenFixture.text(fixture)
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        let store = BlockedCardStore(program: program, io: typing.blockedScreen)
+        store.update(activity: .blocked)
+        await store.refresh()
+        guard case .card(let shown) = store.content else {
+            Issue.record("Expected the captured \(kind) card")
+            return
+        }
+        #expect(shown.dialog.kind == kind)
+        pane.afterWrite = { pane.paint = ""; pane.blocked = false }
+        await store.perform(.choose(ordinal: 1), shownCard: shown)
+        #expect(pane.writes == ["1"])
+        pane.afterWrite = nil
+    }
+}

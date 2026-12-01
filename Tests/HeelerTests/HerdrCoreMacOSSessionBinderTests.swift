@@ -139,6 +139,118 @@ struct HerdrCoreMacOSSessionBinderTests {
 
     // MARK: Claude Code
 
+    private static let surfaceID = "573feab9-38ab-4462-9754-c24200e48314"
+
+    @Test(arguments: ["claude-direct", "codex-after-reply", "omp-breadcrumb", "after-first-prompt"])
+    func cmuxBindsTheForegroundAgentsOwnTranscript(scene: String) async throws {
+        let program: ChatProgram
+        let expected: ChatSessionEvidence
+        let record: HerdrCoreTerminalRecord
+        var binder: HerdrCoreSessionBinder
+        var rows: [HostEvidenceFixture.Row]
+        switch scene {
+        case "after-first-prompt":
+            program = .agy
+            expected = .bound(sessionID: "00000000-0000-4000-8000-000000000103",
+                              transcriptRoot: "/Users/developer/.gemini/antigravity-cli", directory: nil)
+            (binder, record, _) = try await Self.agyBinder(scene)
+            rows = try #require(HostEvidenceFixture.named("agy/presence-lock-1.5.3").scene(scene).processes)
+        default:
+            let rig = try await Rig(scene)
+            if scene == "omp-breadcrumb" {
+                program = .omp
+                expected = .bound(sessionID: Self.ompBreadcrumbFile,
+                                  transcriptRoot: "\(Self.lab)/omp/home/.omp/agent/sessions", directory: nil)
+            } else {
+                let sample = try #require(Self.exact.first { $0.scene == scene })
+                program = sample.program
+                expected = sample.evidence
+            }
+            binder = rig.binder(program)
+            record = try rig.record()
+            rows = try #require(rig.scene.processes)
+        }
+        for index in rows.indices {
+            rows[index].environment["HC_SCOPE"] = nil
+            rows[index].environment["HC_TERMINAL_ID"] = nil
+            rows[index].environment["CMUX_SURFACE_ID"] = Self.surfaceID.uppercased()
+        }
+        let table = MacOSProcessTable(rows)
+        binder.processes = { try await table.read($0) }
+        binder.processScope = .cmux(surfaceID: Self.surfaceID, tty: "ttys023")
+        let foreground = try #require(record.foreground?.pid)
+        let surface = HerdrCoreTerminalRecord(cmuxSurfaceID: Self.surfaceID, foregroundPID: foreground,
+                                              kind: program.rawValue, cwd: record.cwd)
+        #expect(try await binder.check(surface) == expected)
+    }
+
+    @Test func cmuxRefusesInheritedSurfaceIDsAndLeavesCoreOwnershipIntact() async throws {
+        let rig = try await Rig("claude-direct")
+        var foreground = try #require(rig.scene.processes?.first)
+        foreground.environment["CMUX_SURFACE_ID"] = Self.surfaceID
+        await rig.table.add(foreground.process)
+        var binder = rig.binder(.claude)
+        let core = try rig.record()
+        let expected = try #require(Self.exact.first { $0.scene == "claude-direct" }).evidence
+        #expect(try await binder.check(core) == expected)
+        let record = HerdrCoreTerminalRecord(cmuxSurfaceID: Self.surfaceID, foregroundPID: foreground.pid,
+                                             kind: "claude", cwd: core.cwd)
+        binder.processScope = .cmux(surfaceID: Self.surfaceID, tty: "ttys023")
+        #expect(try await binder.check(record) == Self.cannotTell(.claude))
+        let connection = UUID()
+        #expect(try await binder.cmuxChatHolder(of: record, connectionID: connection) == nil)
+
+        foreground.environment["HC_SCOPE"] = nil
+        foreground.environment["HC_TERMINAL_ID"] = "inner"
+        await rig.table.add(foreground.process)
+        #expect(try await binder.cmuxChatHolder(of: record, connectionID: connection) == nil)
+        #expect(try await binder.check(record) == Self.cannotTell(.claude))
+        foreground.environment["HC_TERMINAL_ID"] = nil
+        await rig.table.add(foreground.process)
+        var worker = foreground
+        worker.pid += 1
+        worker.parent = foreground.pid
+        await rig.table.add(worker.process)
+        let entry = "\(Self.lab)/claude/config/sessions"
+        let registry = try #require(rig.scene.files?["\(entry)/\(foreground.pid).json"])
+        await rig.files.write(registry
+            .replacingOccurrences(of: "\"pid\":\(foreground.pid)", with: "\"pid\":\(worker.pid)")
+            .replacingOccurrences(of: "0d8ecfef-5bc7-4f7d-af22-2c185d16d85c", with: Self.surfaceID),
+            at: "\(entry)/\(worker.pid).json")
+        #expect(try await binder.check(record) == expected)
+        #expect(try await binder.cmuxChatHolder(of: record, connectionID: connection) ==
+            CmuxChatHolder(surfaceID: Self.surfaceID, connectionID: connection, pid: foreground.pid,
+                           program: .claude, start: foreground.start))
+        var runtime = foreground
+        runtime.name = "node"
+        await rig.table.add(runtime.process)
+        #expect(try await binder.check(record) == Self.cannotTell(.claude))
+        foreground.environment["CMUX_SURFACE_ID"] = UUID().uuidString
+        await rig.table.add(foreground.process)
+        #expect(try await binder.check(record) == Self.cannotTell(.claude))
+        await rig.table.withholdEnvironment(of: foreground.pid)
+        #expect(try await binder.check(record) == Self.cannotTell(.claude))
+        var unsampled = record
+        unsampled.foreground = nil
+        #expect(try await binder.check(unsampled) == Self.cannotTell(.claude))
+    }
+
+    @Test(arguments: [["/opt/bin/agy"], ["agy", "--conversation", "other"], ["agy", "unrecognized"], []])
+    func freshCmuxAgyRequiresTheKernelsBareArgumentCount(argv: [String]) async throws {
+        var (binder, original, _) = try await Self.agyBinder("at-prompt")
+        var row = try #require(HostEvidenceFixture.named("agy/presence-lock-1.5.3").scene("at-prompt").processes?.first)
+        row.environment = ["CMUX_SURFACE_ID": Self.surfaceID, "HOME": Self.home]
+        row.argv = argv
+        let table = ScriptedProcessTable()
+        await table.add(row.process)
+        binder.processes = { try await table.read($0) }
+        binder.processScope = .cmux(surfaceID: Self.surfaceID, tty: "ttys023")
+        let record = HerdrCoreTerminalRecord(cmuxSurfaceID: Self.surfaceID, foregroundPID: row.pid,
+                                             kind: "agy", cwd: original.cwd)
+        let expected: ChatSessionEvidence = argv.count == 1 ? .unavailable(.noConversationYet(.agy)) : Self.cannotTell(.agy)
+        #expect(try await binder.check(record) == expected)
+    }
+
     @Test func aRegistryEntryFromAnotherStartBindsNothing() async throws {
         let rig = try await Rig("claude-direct")
         let entry = "\(Self.lab)/claude/config/sessions/997.json"
