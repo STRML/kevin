@@ -6419,6 +6419,7 @@
         }
       }
     },
+    "A Tailscale name or 100.x address works from anywhere. A local address works only on the same Wi-Fi." : {},
     "A Terminal in this worktree could not be confirmed ended, so the checkout was not removed. Others may have ended. Check the Host, then try again." : {
       "localizations" : {
         "ja" : {
@@ -9054,6 +9055,7 @@
         }
       }
     },
+    "After Kevin lists the Servers" : {},
     "After Recording" : {
       "comment" : "Voice Input recognition: the whole recording is sent once the user stops",
       "localizations" : {
@@ -14886,6 +14888,8 @@
       }
     },
     "Check that Python 3 can read Devin’s session database on this Host." : {},
+    "Check that Remote Login is on in System Settings, General, Sharing on the Mac." : {},
+    "Check that Tailscale is on, on this device and on the Mac." : {},
     "Check that the Host is awake and reachable, then verify its address and port." : {
       "localizations" : {
         "ja" : {
@@ -24714,6 +24718,7 @@
         }
       }
     },
+    "Enter the Mac's account name as the User" : {},
     "Enter the model name the service expects." : {
       "localizations" : {
         "ja" : {
@@ -26718,6 +26723,7 @@
         }
       }
     },
+    "Find the Mac's machine name in the Tailscale app on the Mac, or on the Machines page of the Tailscale admin console. Type that name, or the Mac's 100.x address, as the Address in Add Host. Either works from anywhere. A local address works only on the same Wi-Fi." : {},
     "Finish Droid startup in this terminal. Chat is waiting for its session." : {},
     "Finish choosing a slash command in the Droid terminal." : {},
     "Finish choosing the model in the Droid terminal." : {},
@@ -32733,6 +32739,7 @@
         }
       }
     },
+    "If it is, check that Remote Login is on in System Settings, General, Sharing on the Mac." : {},
     "Ignore" : {
       "localizations" : {
         "ja" : {
@@ -33093,6 +33100,8 @@
         }
       }
     },
+    "In Add Host, under Authentication, tap Copy authorized_keys Line, then add that line to ~/.ssh/authorized_keys on the Mac. Create the folder first with mkdir -p ~/.ssh if it is missing. Or choose Password, if the Mac allows password login." : {},
+    "In Terminal on the Mac, run whoami and type what it prints." : {},
     "In This App" : {
       "localizations" : {
         "ja" : {
@@ -33162,6 +33171,7 @@
       }
     },
     "In cmux Settings, set Socket Control Mode to Automation, then try again." : {},
+    "In cmux, open Settings, Automation, and set Socket Control Mode to Automation mode. Until then, cmux accepts only processes started inside its own terminals, which Kevin is not." : {},
     "In progress" : {
       "localizations" : {
         "ja" : {
@@ -33585,6 +33595,7 @@
     "Install Kevin’s Droid hook, then restart or resume Droid in this terminal so Chat can follow its conversation." : {},
     "Install Kevin’s plugin on the Host to read the thread open in this Amp terminal." : {},
     "Install Rex and start it, then check again." : {},
+    "Install Tailscale on the Mac and on this device" : {},
     "Install Tailscale on your Mac and sign in with the same account. It appears here, ready to add as a Host." : {
       "localizations" : {
         "ja" : {
@@ -45573,6 +45584,7 @@
         }
       }
     },
+    "On the Mac, turn on Remote Login" : {},
     "On this branch" : {
       "localizations" : {
         "ja" : {
@@ -46048,6 +46060,7 @@
         }
       }
     },
+    "Open System Settings, General, Sharing, and turn on Remote Login. Make sure Allow access for includes your user." : {},
     "Open Terminal" : {
       "localizations" : {
         "ja" : {
@@ -46349,6 +46362,7 @@
     "Open the Devin terminal to check the current turn before interrupting it." : {},
     "Open the Droid terminal for this action." : {},
     "Open the Droid terminal to review the full prompt." : {},
+    "Open the Host's details and install the Host Helper, then turn on notifications in Settings › Notifications. Notifications also need an Apple push key on the Mac." : {},
     "Open the Swarm bar above the input box to view the board in Chat, or use the terminal for /swarm board." : {
       "localizations" : {
         "ja" : {
@@ -51857,6 +51871,7 @@
         }
       }
     },
+    "Rather not install the Tailscale app? Kevin can join your tailnet itself: open More Options, or Settings › Overlay Networks." : {},
     "Reach a Mac outside your local network through Tailscale, ZeroTier, EasyTier, or tailcat. Kevin joins on its own, without a VPN." : {
       "localizations" : {
         "ja" : {
@@ -58141,6 +58156,7 @@
         }
       }
     },
+    "Set Up Your Mac" : {},
     "Set in the Agent’s shell. ~ and $HOME are each Host’s home folder. A variable here wins over the Account’s." : {
       "localizations" : {
         "ja" : {
@@ -58251,6 +58267,7 @@
         }
       }
     },
+    "Set up your Mac" : {},
     "Sets %@ to the Account’s folder. Add Accounts in each Host’s Accounts so Usage and Chat find them too." : {
       "localizations" : {
         "ja" : {
@@ -60144,6 +60161,8 @@
         }
       }
     },
+    "Sign in to the same Tailscale account on both. This is the recommended way: it works away from home and opens no port on your router." : {},
+    "Sign in with the Device Key" : {},
     "Sign in with your account" : {
       "localizations" : {
         "ja" : {
@@ -61722,6 +61741,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "第 %1$lld 步，共 %2$lld 步，%3$@"
+          }
+        }
+      }
+    },
+    "Step %lld of %lld. %@. %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Step %1$lld of %2$lld. %3$@. %4$@"
           }
         }
       }
@@ -63375,6 +63404,8 @@
       }
     },
     "Tailscale SSH answers port %lld at %@, not OpenSSH, so this device cannot be enrolled there. On the computer, start pairing again with a port OpenSSH listens on, then scan the new Pairing Code." : {},
+    "Tailscale for Mac" : {},
+    "Tailscale on the App Store" : {},
     "Take Over" : {
       "localizations" : {
         "ja" : {
@@ -79930,6 +79961,7 @@
       }
     },
     "Use the Antigravity terminal for commands." : {},
+    "Use the Mac's Tailscale name as the Address" : {},
     "Use the Tunnel's Address" : {
       "localizations" : {
         "ja" : {
@@ -80175,6 +80207,7 @@
         }
       }
     },
+    "Using cmux? Allow automation" : {},
     "Value" : {
       "localizations" : {
         "ja" : {
