@@ -15,7 +15,7 @@
     },
     {
       "path": "cmux/notifier.js",
-      "sha256": "d55a0463de9b8a8faa6f1981aff77f7023f19136c8af466c63ffad202e91aecc"
+      "sha256": "706f371727d26652e9c1f92adff4f82596a06b6074abf4e4d2b2fb76bbf7de32"
     },
     {
       "path": "cmux/panes.js",
@@ -111,7 +111,7 @@
     },
     {
       "path": "notifications/notifier.js",
-      "sha256": "15fb7c2887ca3e3cd916ef52df2d001d35c01f040307144a9dfd9bd738613706"
+      "sha256": "3c64d583ee185f6c132e458bda98c01eaf2b5e0071b69af71c354f4b095f3c09"
     },
     {
       "path": "notifications/seen-marks.js",
@@ -203,7 +203,7 @@
     },
     {
       "path": "shared/notification-envelope.js",
-      "sha256": "31c1182fb85068baf6f6c72cfdd86bd6e95c0929128e2d6b2583461692433ea7"
+      "sha256": "0ce93c1b2aacf27dc4dc1f30199daa5b2e48f3523d8a51f66f295c028f787fdc"
     },
     {
       "path": "shared/seal-envelope.js",

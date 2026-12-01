@@ -194,6 +194,7 @@ suite("cmux push contents", () => {
     const { ts, detail, ...payload } = sent[0].payload;
     assert.ok(Number.isInteger(ts));
     assert.deepEqual(payload, { pane: surfaceId("a"), kind: "claude", status: "done", project: "a", title: "Claude" });
+    assert.ok(!("named" in payload));
     assert.deepEqual([detail.k, detail.text], ["done", "secret transcript text"]);
   });
 
@@ -257,6 +258,24 @@ suite("cmux push contents", () => {
     assert.deepEqual(await titled("⠋ a​", { cwd: "/work/a" }), ["Claude"]);
   });
 
+  test("says the title is the pane's own name, and only then", async () => {
+    cmux.addPane("a", { title: "\u280B kevin" });
+    startHelper();
+    await finishTurn();
+    assert.equal(sent[0].payload.title, "kevin");
+    assert.equal(sent[0].payload.named, true);
+  });
+
+  for (const [name, title] of [["empty", ""], ["the agent's label", "Claude"], ["the folder", "a"]]) {
+    test(`does not say named for a title that is ${name}`, async () => {
+      cmux.addPane("a", { title });
+      startHelper();
+      await finishTurn();
+      assert.equal(sent[0].payload.title, "Claude");
+      assert.ok(!("named" in sent[0].payload));
+    });
+  }
+
   test("strips controls and bidi marks, and keeps one line of at most 80 graphemes", async () => {
     const [name] = await titled(`first\nsecond\u202E ${"x".repeat(200)}`);
     assert.ok(!/[\n\u202E]/.test(name));
@@ -298,6 +317,7 @@ suite("cmux push contents", () => {
   test("keeps the agent label with include_text false", async () => {
     writeFileSync(join(directory, "cmux-notify.json"), JSON.stringify({ include_text: false }));
     assert.deepEqual(await titled("kevin"), ["Claude"]);
+    assert.ok(sent.every(({ payload }) => !("named" in payload)));
   });
 
   test("says nothing beyond the status, and looks nothing up, with include_text false", async () => {

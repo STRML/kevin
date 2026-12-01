@@ -234,6 +234,7 @@ export function createNotifier({
       timestamp: Math.floor(Date.now() / 1000),
       project: forDisplay(inspected.project),
       title: forDisplay(inspected.title),
+      named: inspected.named === true,
       // Looked for once, for every device the decision reaches.
       detail: await detailFrom(inspected.detail),
     };

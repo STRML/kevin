@@ -1,3 +1,4 @@
+import { createDecipheriv } from "node:crypto";
 import { test, suite } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -77,6 +78,32 @@ suite("encryptNotificationEnvelope", () => {
     for (const bad of bads) {
       assert.throws(
         () => encryptNotificationEnvelope(bad, key),
+        (error) => error instanceof NotificationEnvelopeError && error.code === "bad_payload",
+      );
+    }
+  });
+
+  test("seals named right after title, only when true", () => {
+    const nonce = Buffer.alloc(12);
+    const decrypted = (extra) => {
+      const { ct } = JSON.parse(encryptNotificationEnvelope({ ...payload, project: "api", title: "kevin", ...extra }, key, { nonce }));
+      const bytes = Buffer.from(ct, "base64url");
+      const decipher = createDecipheriv("aes-256-gcm", key, nonce);
+      decipher.setAAD(Buffer.from("HERDR-NOTIFY:1"));
+      decipher.setAuthTag(bytes.subarray(bytes.length - 16));
+      return Buffer.concat([decipher.update(bytes.subarray(0, bytes.length - 16)), decipher.final()]).toString("utf8");
+    };
+    assert.deepEqual(Object.keys(JSON.parse(decrypted({ named: true }))), ["pane", "kind", "status", "ts", "project", "title", "named"]);
+    assert.ok(decrypted({ named: true }).includes('"title":"kevin","named":true'));
+    for (const absent of [{}, { named: false }, { named: null }, { named: undefined }]) {
+      assert.ok(!decrypted(absent).includes("named"), JSON.stringify(absent));
+    }
+  });
+
+  test("rejects a named that is not a boolean", () => {
+    for (const named of ["true", 1, {}, []]) {
+      assert.throws(
+        () => encryptNotificationEnvelope({ ...payload, named }, key),
         (error) => error instanceof NotificationEnvelopeError && error.code === "bad_payload",
       );
     }

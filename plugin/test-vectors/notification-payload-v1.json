@@ -1,5 +1,5 @@
 {
-  "description": "Shared notification envelope v1 test vectors (ADR 0008). Single source of truth for the encrypted Agent Notification payload, consumed by both the Node plugin tests (encrypt direction) and the Swift app tests (decrypt direction). Envelopes were generated with raw AES-256-GCM calls, independent of both implementations, and resealed the same way when `paneId` values were updated to observed-family herdr identifiers (opaque alphanumeric `w…:p…` strings, uppercase included — not tmux-style `%N`). `key` is the 32-byte Notification Key and `keyId` its derived id, both unpadded base64url. `envelope` is the exact canonical envelope string; non-`decodeOnly` valid vectors must be reproduced byte-for-byte by the encrypt side. `decodeOnly: true` marks envelopes that must decrypt to `payload` but are not a canonical encoding of it. `project` and `title` are the optional display fields, omitted from the plaintext when absent. `detail` is the optional member after `title`: `{k, head?, text?, opts?}` with `k` one of question, permission, plan, done or error; a reader ignores members it does not know, trims lengths itself rather than rejecting them, and shows its plain wording for a detail whose `k` it does not know or whose members have the wrong type. Invalid vectors must fail decryption with the given typed error.",
+  "description": "Shared notification envelope v1 test vectors (ADR 0008). Single source of truth for the encrypted Agent Notification payload, consumed by both the Node plugin tests (encrypt direction) and the Swift app tests (decrypt direction). Envelopes were generated with raw AES-256-GCM calls, independent of both implementations, and resealed the same way when `paneId` values were updated to observed-family herdr identifiers (opaque alphanumeric `w…:p…` strings, uppercase included — not tmux-style `%N`). `key` is the 32-byte Notification Key and `keyId` its derived id, both unpadded base64url. `envelope` is the exact canonical envelope string; non-`decodeOnly` valid vectors must be reproduced byte-for-byte by the encrypt side. `decodeOnly: true` marks envelopes that must decrypt to `payload` but are not a canonical encoding of it. `project` and `title` are the optional display fields, omitted from the plaintext when absent. `named`, when true, marks a cmux pane name immediately after `title`. `detail` is the optional member after the display fields: `{k, head?, text?, opts?}` with `k` one of question, permission, plan, done or error; a reader ignores members it does not know, trims lengths itself rather than rejecting them, and shows its plain wording for a detail whose `k` it does not know or whose members have the wrong type. Invalid vectors must fail decryption with the given typed error.",
   "valid": [
     {
       "name": "blocked claude agent",
@@ -228,6 +228,35 @@
         "agentKind": "claude",
         "status": "done",
         "timestamp": 1796150100
+      }
+    },
+    {
+      "name": "cmux pane name authenticated by the helper",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "keyId": "Yw3NKWbEM2Y",
+      "envelope": "{\"v\":1,\"kid\":\"Yw3NKWbEM2Y\",\"n\":\"g4ODg4ODg4ODg4OD\",\"ct\":\"Efu2VXm8NwPAVbvSxWPh5Eb_qFtJEFwlfUb1p8ngc0jm7e-eXo4Hw6BNC_Qmst3Ff_tvG3XJHOXQ0XrhF_3P2iSKwPd2Zg58vcTwjkUlmrxeA4LNKnJW9OKnqRGW31rCXmrGqS09pvnCwT4weLaIlDuNO47GqCRTOhH0VDbSDgDpcTOzko33Iqy8D9IzqVeQTGOcqHfl3Usq_h3yOrfJxHNE--WQ\"}",
+      "payload": {
+        "paneId": "65dabc19-32a5-40a1-a76d-dde9ae434420",
+        "agentKind": "claude",
+        "status": "blocked",
+        "timestamp": 1796150000,
+        "project": "demo-repo",
+        "title": "kevin",
+        "named": true
+      }
+    },
+    {
+      "name": "legacy cmux notice title without a name marker",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "keyId": "Yw3NKWbEM2Y",
+      "envelope": "{\"v\":1,\"kid\":\"Yw3NKWbEM2Y\",\"n\":\"hISEhISEhISEhISE\",\"ct\":\"hUIpLBYCWi15PVgmUMz1PQpaZX_4nsPxDRxJblBnTXoaoF78cy4iDOtjTyUvmexbYRd3NcskPtS4F7I-SW47m8nnHr-HV4jUxMrgRxdnzBBCEdbYJek8Suen2pBns5KkFeKE-exNUTfX_ype8v1q33xjdssuL8oSHHMVcuL5yjRZS_EQzUhwQ1J1Y5xxdGdDhCcKH4klMjlv0xoa5imei4Vm\"}",
+      "payload": {
+        "paneId": "65dabc19-32a5-40a1-a76d-dde9ae434420",
+        "agentKind": "claude",
+        "status": "blocked",
+        "timestamp": 1796150000,
+        "project": "demo-repo",
+        "title": "Old notice body"
       }
     }
   ],

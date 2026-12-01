@@ -124,7 +124,11 @@ carries no subagent marker.
   label. cmux writes these titles from the conversation, so a title can say what
   the work is about, and it goes only inside the sealed envelope, never into the
   APNs text or a log. Workspace titles are never sent: a workspace holds panes
-  of several Agents.
+  of several Agents. A name is sealed with `named: true`, right after `title`, and
+  the key is absent for the agent's label. Before build 45 cmux put the notice's body
+  in `title`, which no field of an old envelope tells from a name, so the app shows a
+  cmux pane's title as its name only when `named` is true. Other servers' titles
+  need no marker.
 - **Where a detail comes from.** A question, permission or plan comes from
   cmux's pending feed requests (`feed.list`; a plan arrives as the tool input's
 JSON text, and its `plan` is what is shown), else from the agent's
