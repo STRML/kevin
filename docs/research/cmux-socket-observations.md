@@ -135,9 +135,19 @@ for a plain shell (captured).
 `surface.create` takes `workspace_id`, `working_directory`, `initial_command` and `startup_environment`, answers with
 `workspace_id` and `surface_id`, and leaves the Mac's focus alone for a socket caller (source). Unlike
 `workspace.create`, it does not put `initial_command` under a login shell (source). The loop therefore sends the login
-shell with `-lic`, which hands a `/bin/sh` script in `KEVIN_LAUNCH` the exact environment and arguments. The tests run
-that command under zsh, bash, sh and fish. Whether cmux starts it before the terminal is first shown or read, and what
-the pane does when the program exits, are **unverified**.
+shell with `-lic`, which hands a `/bin/sh` script in `KEVIN_LAUNCH` the exact environment and arguments.
+
+A program started this way misses two things that a cmux shell does, so the script does them (source for both):
+
+- cmux seeds wrapper directories into `PATH`, named by `CMUX_CLAUDE_WRAPPER_SHIM_ROOT` and
+  `CMUX_AGENT_COMMAND_SHIM_ROOT`, and a profile can push them behind Homebrew. The script puts them first again. It
+  trusts a directory that the user owns and nobody else can write, a simpler check than cmux's own.
+- cmux learns a pane's tty when the shell integration sends `report_tty` from a prompt hook. The script sends the same
+  line, so `system.tree` can name the tty.
+
+The tests run the command under zsh, bash, sh and fish, with stand-ins for `tty` and `nc`. A live launch is
+**unverified**: whether cmux starts it before the terminal is shown or read, what the pane does when the program
+exits, whether the wrappers take effect and whether the tty report arrives.
 
 ## Foreground process
 

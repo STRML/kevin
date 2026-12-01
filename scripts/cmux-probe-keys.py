@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import subprocess
 import sys
 import tempfile
 import time
@@ -126,34 +127,38 @@ def shown(text: str) -> str:
     return repr(text)[1:-1]
 
 
+def typed(text):
+    return ("input `%s`" % shown(text), "mobile.terminal.input", {"text": text})
+
+
+def pressed(key):
+    return ("send_key `%s`" % key, "surface.send_key", {"key": key})
+
+
 def measure_keys(pane) -> bool:
-    rows = []
-    for text in TEXTS:
-        rows.append(("input `%s`" % shown(text), pane.measure("mobile.terminal.input", {"text": text})))
-    for text in PASTES:
-        got = pane.measure("mobile.terminal.paste", {"text": text, "submit_key": "none"})
-        rows.append(("paste `%s`" % shown(text), got))
-    rows.append(("input `{bytes}`", pane.measure("mobile.terminal.input", {"bytes": "Aw=="})))
-    for key in list(pane.host["KEYS"].values()) + ["ctrl+enter"]:
-        rows.append(("send_key `%s`" % key, pane.measure("surface.send_key", {"key": key})))
-    table("Bracketed paste on, legacy keyboard", rows)
+    cases = [typed(text) for text in TEXTS]
+    cases += [
+        ("paste `%s`" % shown(text), "mobile.terminal.paste", {"text": text, "submit_key": "none"})
+        for text in PASTES]
+    cases.append(("input `{bytes}`", "mobile.terminal.input", {"bytes": "Aw=="}))
+    cases += [pressed(key) for key in list(pane.host["KEYS"].values()) + ["ctrl+enter"]]
+    table(pane, "Bracketed paste on, legacy keyboard", cases)
 
     pane.cmux.call("mobile.terminal.input", {"surface_id": pane.surface, "text": KITTY})
     if not pane.wait_for("KITTY"):
         print("The kitty keyboard pass did not start.")
         return False
-    rows = [("send_key `%s`" % key, pane.measure("surface.send_key", {"key": key})) for key in KITTY_KEYS]
-    rows.append(("input `\\r`", pane.measure("mobile.terminal.input", {"text": "\r"})))
-    table("Kitty keyboard flags 1", rows)
+    table(pane, "Kitty keyboard flags 1", [pressed(key) for key in KITTY_KEYS] + [typed("\r")])
     return True
 
 
-def table(title, rows):
+def table(pane, title, cases):
+    """Printed row by row, so a failure keeps what was measured."""
     print("\n### %s\n" % title)
     print("| sent | program received (hex) |")
     print("|---|---|")
-    for sent, received in rows:
-        print("| %s | %s |" % (sent.replace("|", "\\|"), received))
+    for sent, method, params in cases:
+        print("| %s | %s |" % (sent.replace("|", "\\|"), pane.measure(method, params)))
 
 
 def sizing(result) -> str:
@@ -179,10 +184,7 @@ def measure_idle(pane):
 
 def measure_foreground(pane, processes):
     tty = pane.host["ttys_of"](pane.cmux.call("system.tree", {"all_windows": True})).get(pane.surface)
-    try:
-        pid, command = pane.host["foreground_by_tty"](processes()).get(tty, (None, None))
-    except OSError as error:
-        pid, command = None, str(error)
+    pid, command = pane.host["foreground_by_tty"](processes()).get(tty, (None, None))
     print("\nsystem.tree tty %s, foreground pid %s %s" % (tty, pid, command))
 
 
@@ -192,16 +194,20 @@ def save_fixtures(pane, directory) -> bool:
         ("~alt~", "ALT", {"alternate": {}}),
         ("~wide~", "WIDE", {"wide": {}}),
     ]
+    complete = True
     for command, word, saved in cases:
         pane.cmux.call("mobile.terminal.input", {"surface_id": pane.surface, "text": command})
         if not pane.wait_for(word):
             print("The reader never printed %s." % word, file=sys.stderr)
-            return False
+            complete = False
+            continue
         for name, params in saved.items():
             path = Path(directory) / ("cmux-replay-%s.json" % name)
-            path.write_text(json.dumps(pane.replay(**params), ensure_ascii=False, indent=1), encoding="utf-8")
+            # size_state names the devices watching the pane.
+            reply = {key: value for key, value in pane.replay(**params).items() if key != "size_state"}
+            path.write_text(json.dumps(reply, ensure_ascii=False, indent=1), encoding="utf-8")
             print("Saved %s" % path)
-    return True
+    return complete
 
 
 def measure_viewport(pane):
@@ -279,13 +285,23 @@ def main(argv, connect=None, timing=None, processes=None) -> int:
                 print("The reader never said READY in the new pane.", file=sys.stderr)
                 return 1
             print("Measured through %s." % path)
-            measure_idle(pane)
-            measure_foreground(pane, processes or host["list_processes"])
-            if fixtures and not save_fixtures(pane, fixtures):
-                return 1
-            complete = measure_keys(pane)
-            measure_viewport(pane)
-            measure_replay(pane)
+            sections = [
+                ("keys", lambda: measure_keys(pane)),
+                ("idle pane", lambda: measure_idle(pane)),
+                ("foreground process", lambda: measure_foreground(pane, processes or host["list_processes"])),
+                ("fixtures", lambda: save_fixtures(pane, fixtures) if fixtures else True),
+                ("viewport", lambda: measure_viewport(pane)),
+                ("replay timing", lambda: measure_replay(pane)),
+            ]
+            failures = (
+                host["Failure"], host["Lost"], host["Unavailable"], OSError, subprocess.SubprocessError)
+            complete = True
+            for name, section in sections:
+                try:
+                    complete = section() is not False and complete
+                except failures as error:
+                    print("\nThe %s failed: %s" % (name, error))
+                    complete = False
             return 0 if complete else 1
         finally:
             cmux.call("workspace.close", {"workspace_id": workspace, "force": True})

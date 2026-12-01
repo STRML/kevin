@@ -32,7 +32,8 @@ def load():
 
 
 class FakePane:
-    def __init__(self, ready=True, created_title=None):
+    def __init__(self, ready=True, created_title=None, broken=()):
+        self.broken = broken
         self.ready = ready
         self.created_title = created_title
         self.calls = []
@@ -73,19 +74,24 @@ class FakePane:
         if method == "mobile.workspace.list":
             return {"ok": True, "result": {"groups": [], "workspaces": [
                 {"id": MINE_WORKSPACE, "title": self.title, "terminals": [{"id": MINE}]}]}}
+        if method in self.broken:
+            return {"ok": False, "error": {"code": "method_not_found", "message": "Unknown method"}}
         if method == "system.tree":
             surfaces = [{"id": MINE, "tty": "ttys009"}]
             return {"ok": True, "result": {"windows": [{"workspaces": [{"panes": [{"surfaces": surfaces}]}]}]}}
         if method == "mobile.terminal.replay":
             self.revision += 1
+            size_state = {"participants": [{"device_name": "Someone's Mac", "device_id": "abc"}]}
             grid = {"columns": 80, "rows": 24, "render_revision": self.revision,
                     "row_space_revision": self.revision, "row_spans": [
                 {"row": n, "column": 0, "text": text} for n, text in enumerate(self.rows)]}
-            return {"ok": True, "result": {"render_grid": grid}}
+            return {"ok": True, "result": {"render_grid": grid, "size_state": size_state}}
         if method in ("mobile.terminal.input", "mobile.terminal.paste"):
             if "text" not in params:
                 return {"ok": False, "error": {"code": "invalid_params", "message": "Missing text"}}
-            if params["text"] in ("~kitty~", "~seq~", "~alt~", "~wide~"):
+            if params["text"] in self.broken:
+                pass
+            elif params["text"] in ("~kitty~", "~seq~", "~alt~", "~wide~"):
                 self.rows.append(params["text"].strip("~").upper())
             else:
                 self.received(params["text"].replace("\n", "\r").encode())
@@ -148,7 +154,22 @@ class ProbeKeysTests(unittest.TestCase):
             set(saved),
             {"cmux-replay-%s.json" % n for n in ("scrollback", "scrollback-screen", "alternate", "wide")})
         self.assertTrue(all("render_grid" in reply for reply in saved.values()))
+        self.assertNotIn("Someone", json.dumps(saved))
         self.assertLessEqual(self.targets(pane), {MINE, MINE_WORKSPACE})
+
+    def test_a_section_that_fails_costs_no_other(self):
+        pane = FakePane(broken=("system.tree", "~seq~"))
+        with tempfile.TemporaryDirectory() as directory:
+            status, output = self.run_probe(pane, ["--fixtures", directory])
+            self.assertEqual(
+                {p.name for p in Path(directory).iterdir()},
+                {"cmux-replay-alternate.json", "cmux-replay-wide.json"}, output)
+        self.assertEqual(status, 1, output)
+        for expected in ("| send_key `enter` |", "Fields that differ", "foreground process failed",
+                         "never printed SEQ", "### Viewport lease", "Replay: "):
+            self.assertIn(expected, output)
+        self.assertLess(output.index("| send_key `enter` |"), output.index("Fields that differ"))
+        self.assertEqual(pane.calls[-1][0], "workspace.close")
 
     def test_closes_the_workspace_when_the_reader_never_starts(self):
         pane = FakePane(ready=False)

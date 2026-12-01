@@ -10,8 +10,14 @@ enum CmuxWireVectors {
     static let created = "33333333-3333-4333-8333-333333333333"
     static let workspace = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
 
+    private final class Token {}
+
+    /// The copy in the test bundle; the source tree's where the build bundles
+    /// none, as `scripts/cmux-swift-test.py` does.
     static func root() throws -> [String: Any] {
-        let url = URL(fileURLWithPath: #filePath)
+        let url =
+            Bundle(for: Token.self).url(forResource: "cmux-wire-v1", withExtension: "json")
+            ?? URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
