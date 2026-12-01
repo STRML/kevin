@@ -351,7 +351,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private func show(_ grid: CmuxGrid, _ sequence: Int, on surface: Surface) {
         surface.grid = grid
         surface.gridSequence = sequence
-        for viewer in surface.viewers.values { viewer.receive(grid) }
+        for viewer in surface.viewers.values { viewer.receive(grid, sequence: sequence) }
     }
 
     /// Drops a surface the loop detached and says why. The loop also closes an
@@ -586,9 +586,13 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             guard let self else { throw CmuxFailure.notConnected }
             try self.require(surface, user: user)
             try await self.write(input, from: user, on: surface)
+        }, scroll: { [weak self] input in
+            guard let self else { throw CmuxFailure.notConnected }
+            try self.require(surface, user: user)
+            return try await self.write(input, from: user, on: surface)
         }, release: { [weak self] in await self?.release(surface, user: user) })
         surface.viewers[user] = viewer
-        viewer.receive(surface.grid)
+        viewer.receive(surface.grid, sequence: surface.gridSequence)
         // Asked after the last wait, so the answer is the view's as it opens.
         let session = viewer.open(columns: request.cols, rows: request.rows, fitting: handler.takesSizeOnOpen())
         try await handler.runEndingSession(session)
@@ -609,7 +613,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         }
     }
 
-    private func write(_ input: CmuxPaneAttach.Input, from user: UUID, on surface: Surface) async throws {
+    /// What the Host answered, for a scroll: its fence says which screens could show it.
+    @discardableResult
+    private func write(_ input: CmuxPaneAttach.Input, from user: UUID, on surface: Surface) async throws -> CmuxReply? {
         let owner = surface.sizeClaims.owner
         switch input {
         case .clearViewport:
@@ -630,6 +636,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         let command = try input.command(attachment(of: surface))
         let isTake = if case .viewport(_, _, take: true) = input { true } else { false }
         let take = isTake ? surface.sizeClaims.ask(user) : nil
+        var answer: CmuxReply?
         do {
             switch input {
             case .viewport, .clearViewport: try await deliver(command, to: surface)
@@ -648,11 +655,11 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
                     try await self.deliver(command, to: surface)
                 }
             case .scroll(_, _, _, let sendBy):
-                try await surface.writes.inTurn(holdingUntil: sendBy) {
+                answer = try await surface.writes.inTurn(holdingUntil: sendBy) {
                     if let sendBy, ContinuousClock.now >= sendBy { throw TerminalAttachInputError.notSent }
                     try self.require(surface, user: user)
                     surface.willType(from: user)
-                    try await self.deliver(command, to: surface)
+                    return try await self.deliver(command, to: surface)
                 }
             }
         } catch let failure as CmuxFailure where failure.code == .notOwner {
@@ -677,13 +684,14 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             throw error
         }
         if input == .clearViewport { surface.sizeClaims.giveUp(user) }
-        guard let take else { return }
+        guard let take else { return answer }
         switch surface.sizeClaims.confirm(take) {
         // The earlier viewer's size is gone only once the Host has answered.
         case .lost(let loser): surface.viewers[loser]?.lostSize()
         case .unclaimed: await clearUnclaimedSize(of: surface)
         case .settled: break
         }
+        return answer
     }
 
     /// The Host may hold a size that no view here claims. Releasing the
@@ -693,8 +701,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         _ = try? await surface.transport.send(.clearViewport(attachment), generation: surface.generation)
     }
 
-    private func deliver(_ command: CmuxCommand, to surface: Surface) async throws {
-        _ = try await surface.transport.send(command, generation: surface.generation)
+    @discardableResult
+    private func deliver(_ command: CmuxCommand, to surface: Surface) async throws -> CmuxReply {
+        try await surface.transport.send(command, generation: surface.generation)
     }
 
     func refreshTerminalInventory() async {}

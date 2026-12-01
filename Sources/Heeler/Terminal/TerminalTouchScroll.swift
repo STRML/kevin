@@ -614,7 +614,8 @@ struct ScrollIntentLedger {
     /// Writes off sent commands no grid credited in time. A command whose
     /// reply has not come keeps its place, and the RPC slot with it: its
     /// answer, even a late queued or unknown one, still ends the gesture.
-    mutating func expire(at now: Duration) {
+    @discardableResult
+    mutating func expire(at now: Duration) -> [Int] {
         let expired = tokens.filter { $0.state == .sent && $0.writeOffAt <= now }
         for token in expired {
             attempts[token.target, default: 0] += 1
@@ -623,7 +624,11 @@ struct ScrollIntentLedger {
             }
         }
         tokens.removeAll { token in expired.contains { $0.id == token.id } }
+        return expired.map(\.id)
     }
+
+    /// The command a matched shift would credit next.
+    var oldestID: Int? { tokens.first?.id }
 
     /// A new touch: the stop, the attempt counts and the pause start over.
     /// Commands still unanswered or unseen keep their place in the ledger.

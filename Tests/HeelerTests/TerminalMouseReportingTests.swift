@@ -235,6 +235,19 @@ struct ScrollIntentLedgerTests {
         #expect(ledger.unresolved == 0)
     }
 
+    @Test func expiryNamesTheCommandsItWroteOffAndTheOldestIsKnown() {
+        var ledger = ScrollIntentLedger()
+        ledger.gridArrived()
+        let first = ledger.dispatch(direction: .older, target: 1, at: ms(0))
+        ledger.reply(first, .sent, afterSeq: 1, at: ms(10))
+        let second = ledger.dispatch(direction: .older, target: 2, at: ms(100))
+        ledger.reply(second, .sent, afterSeq: 1, at: ms(110))
+        #expect(ledger.oldestID == first)
+        #expect(ledger.expire(at: ms(320)) == [first])
+        #expect(ledger.oldestID == second)
+        #expect(ledger.expire(at: ms(320)).isEmpty)
+    }
+
     @Test func afterAGridTheWriteOffIs300ms() {
         var ledger = ScrollIntentLedger()
         ledger.gridArrived()

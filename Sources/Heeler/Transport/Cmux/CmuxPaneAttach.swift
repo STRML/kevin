@@ -69,6 +69,8 @@ final class CmuxPaneAttach {
     let surfaceID: String
     private let sizeSettle: Duration
     private let write: @MainActor (Input) async throws -> Void
+    /// Carries a scroll and returns the Host's answer to it, when it gave one.
+    private let scroll: @MainActor (Input) async throws -> CmuxReply?
     private let release: @MainActor () async -> Void
     private let input: TerminalAttachInputQueue
     private let tally: TerminalInputTally
@@ -98,8 +100,10 @@ final class CmuxPaneAttach {
     private var sizesAsked = 0
     private var clearing: Task<Void, Never>?
     private let now: @MainActor () -> ContinuousClock.Instant
-    private var wheel = CmuxWheel()
+    private var wheel: CmuxWheel
     private var isScrolling = false
+    private var scrollWake: Task<Void, Never>?
+    private var lastSequence = 0
 
     /// Whether input this view accepted can still reach the program.
     var hasPendingInput: Bool { input.holdsTalliedInput || isScrolling }
@@ -110,6 +114,7 @@ final class CmuxPaneAttach {
          paneHasPendingInput: @escaping @MainActor () -> Bool = { false },
          writeEdit: WriteEdit? = nil,
          write: @escaping @MainActor (Input) async throws -> Void,
+         scroll: (@MainActor (Input) async throws -> CmuxReply?)? = nil,
          release: @escaping @MainActor () async -> Void) {
         self.surfaceID = surfaceID
         self.tally = tally
@@ -117,6 +122,11 @@ final class CmuxPaneAttach {
         self.sizeSettle = sizeSettle
         self.now = now
         self.write = write
+        self.scroll = scroll ?? { input in
+            try await write(input)
+            return nil
+        }
+        wheel = CmuxWheel(origin: now())
         self.paneHasPendingInput = paneHasPendingInput
         if let writeEdit {
             self.writeEdit = writeEdit
@@ -280,21 +290,45 @@ final class CmuxPaneAttach {
         sendScroll()
     }
 
-    /// One scroll is out at a time, beside the input queue: typing waits for it
-    /// only until it can no longer leave. What turns meanwhile goes as one.
+    /// One unit is out at a time, beside the input queue: typing waits for it
+    /// only until it can no longer leave. The ledger says when the next may go.
     private func sendScroll() {
         guard lastGrid?.takesWheel == true else { return wheel.clear() }
-        guard !closed, !isScrolling, let scroll = wheel.take(at: now()) else { return }
+        guard !closed, !isScrolling, let unit = wheel.take(at: now()) else { return wakeForScroll() }
         isScrolling = true
         // Counted again as it leaves: a wheel report may have come as keystrokes.
         tally.add()
         let clears = wheel.clears
         Task { [weak self] in
             guard let self else { return }
-            // Typing, leaving or the program letting go of the mouse can come
-            // first. A scroll the Host did not take is not repeated.
-            if clears == wheel.clears { try? await send(scroll) }
+            await deliver(unit, clearsAtTake: clears)
             isScrolling = false
+            sendScroll()
+        }
+    }
+
+    /// Typing, leaving or the program letting go of the mouse can come first.
+    /// A unit the Host did not take is not repeated.
+    private func deliver(_ unit: CmuxWheel.Unit, clearsAtTake clears: Int) async {
+        guard !closed, clears == wheel.clears else { return wheel.refused(unit.id, at: now()) }
+        do {
+            let reply = try await scroll(unit.input)
+            wheel.replied(unit.id, reply?.queued == true ? .queued : .sent, afterSeq: reply?.afterSeq, at: now())
+        } catch CmuxFailure.deliveryUnknown {
+            wheel.replied(unit.id, .unknown, afterSeq: nil, at: now())
+        } catch {
+            wheel.refused(unit.id, at: now())
+        }
+    }
+
+    /// A gap, a pause or an unseen unit holds the next one back with no event
+    /// to end it, so the wheel looks again soon, until nothing waits.
+    private func wakeForScroll() {
+        guard wheel.isBusy, !closed, scrollWake == nil else { return }
+        scrollWake = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(20))
+            guard let self, !Task.isCancelled else { return }
+            scrollWake = nil
             sendScroll()
         }
     }
@@ -332,7 +366,7 @@ final class CmuxPaneAttach {
         let grid = TerminalSizeReport.Grid(columns: columns, rows: rows)
         let changed = grid != size
         size = grid
-        if changed { receive(lastGrid) }
+        if changed { receive(lastGrid, sequence: lastSequence) }
         report.local = grid
         reports.continuation.yield(report)
         if changed, holdsSize { settle(after: sizeSettle) }
@@ -460,15 +494,23 @@ final class CmuxPaneAttach {
         }
     }
 
-    func receive(_ grid: CmuxGrid?) {
+    func receive(_ grid: CmuxGrid?, sequence: Int = 0) {
         guard !closed, let grid, grid.surfaceID.caseInsensitiveCompare(surfaceID) == .orderedSame else { return }
         let dimensions = TerminalSizeReport.Grid(columns: grid.columns, rows: grid.rows)
         if dimensions != report.server {
             report.server = dimensions
             reports.continuation.yield(report)
         }
+        let before = lastGrid
         lastGrid = grid
-        if !grid.takesWheel { wheel.clear() }
+        lastSequence = sequence
+        if grid.takesWheel {
+            let rows = wheel.awaitsGrid ? before.map { (old: $0.rowTexts, new: grid.rowTexts) } : nil
+            wheel.gridArrived(rows: rows, sequence: sequence, at: now())
+            sendScroll()
+        } else {
+            wheel.clear()
+        }
         pendingGrid = grid
         guard let reader, let paint = paint() else { return }
         self.reader = nil
@@ -515,6 +557,8 @@ final class CmuxPaneAttach {
         closed = true
         failure = error
         readID = nil
+        scrollWake?.cancel()
+        scrollWake = nil
         reports.continuation.finish()
         input.abandon()
         inputTask?.cancel()
@@ -582,60 +626,147 @@ extension CmuxPaneAttach.Input {
     }
 }
 
-/// Wheel notches not yet sent. cmux turns each line of scroll into three.
-private struct CmuxWheel {
-    private static let notchesPerLine = 3
-    private static let mostLines = 10
-    /// For wheel reports that come with no drag to say when one starts: after
-    /// this long, their part of a line goes.
-    private static let rest = Duration.seconds(1)
-    /// How long a whole line may wait to leave.
-    private static let lifetime = Duration.milliseconds(200)
+/// Wheel notches turned into one-line scroll units. cmux turns each line into
+/// three notches, so a unit is what three notches of finger travel ask for.
+/// What may leave, and when, is the ledger's: a unit stays unresolved until a
+/// later grid shows the rows moving its way or its write-off time passes.
+struct CmuxWheel {
+    struct Unit {
+        let id: Int
+        let input: CmuxPaneAttach.Input
+    }
 
+    private static let notchesPerLine = 3
+    /// Lines of finger travel that may wait ahead of what was dispatched.
+    private static let backlogLines = 4
+    /// For wheel reports that come with no drag to say when one starts: after
+    /// this long, they belong to a new touch.
+    private static let rest = Duration.seconds(1)
+    /// How long a wanted line may wait to leave, and a dispatched unit to be sent.
+    private static let lifetime = Duration.milliseconds(200)
+    private static let matcher = RowShiftMatcher(maximumShift: 6)
+
+    private let origin: ContinuousClock.Instant
+    private var ledger = ScrollIntentLedger()
     private var notches = 0
+    /// Lines dispatched in this touch and not written off.
+    private var committed = 0
     private var cell = (column: 0, row: 0)
     private var last: ContinuousClock.Instant?
-    /// Since when a whole line has waited. Later notches never move it.
     private var waitingSince: ContinuousClock.Instant?
+    private var units: [Int: (line: Int, touch: Int, since: ContinuousClock.Instant)] = [:]
+    private var touch = 0
     /// How many times what waited was dropped.
     private(set) var clears = 0
 
+    init(origin: ContinuousClock.Instant) {
+        self.origin = origin
+    }
+
+    private var wanted: Int { notches / Self.notchesPerLine }
+
+    /// Whether something still needs a later look: a line waiting to leave or a unit unseen.
+    var isBusy: Bool { ledger.unresolved > 0 || wanted != committed }
+
+    var awaitsGrid: Bool { ledger.unresolved > 0 }
+
     mutating func turn(older: Bool, column: Int, row: Int, at now: ContinuousClock.Instant) {
         let rested = last.map { now - $0 > Self.rest } ?? false
-        let expired = waitingSince.map { now - $0 > Self.lifetime } ?? false
-        if rested || expired || cell != (column, row) { forget() }
-        notches += older ? 1 : -1
+        if rested || cell != (column, row) { startOver() }
         cell = (column, row)
         last = now
-        if abs(notches) >= Self.notchesPerLine, waitingSince == nil { waitingSince = now }
+        let ahead = Self.backlogLines * Self.notchesPerLine + Self.notchesPerLine - 1
+        notches = min(max(notches + (older ? 1 : -1), committed * Self.notchesPerLine - ahead),
+                      committed * Self.notchesPerLine + ahead)
+        if wanted != committed, waitingSince == nil { waitingSince = now }
     }
 
-    mutating func take(at now: ContinuousClock.Instant) -> CmuxPaneAttach.Input? {
-        let lines = min(max(notches / Self.notchesPerLine, -Self.mostLines), Self.mostLines)
-        guard lines != 0, let since = waitingSince else { return nil }
-        guard now - since <= Self.lifetime else {
-            forget()
+    mutating func take(at now: ContinuousClock.Instant) -> Unit? {
+        let offset = now - origin
+        for id in ledger.expire(at: offset) { release(id, waitingFrom: now) }
+        let remaining = wanted - committed
+        guard remaining != 0 else {
+            waitingSince = nil
             return nil
         }
-        // Past the most one scroll carries, the rest is dropped.
-        notches = (notches - lines * Self.notchesPerLine) % Self.notchesPerLine
-        waitingSince = nil
-        return .scroll(lines: lines, column: cell.column, row: cell.row, sendBy: since + Self.lifetime)
+        let since = waitingSince ?? now
+        waitingSince = since
+        guard now - since <= Self.lifetime else {
+            notches = committed * Self.notchesPerLine
+            waitingSince = nil
+            return nil
+        }
+        let line = remaining > 0 ? 1 : -1
+        guard ledger.canDispatch(target: committed + line, at: offset) else { return nil }
+        let id = ledger.dispatch(direction: line > 0 ? .older : .newer, target: committed + line, at: offset)
+        units[id] = (line, touch, since)
+        committed += line
+        waitingSince = wanted == committed ? nil : now
+        return Unit(id: id, input: .scroll(lines: line, column: cell.column, row: cell.row, sendBy: now + Self.lifetime))
     }
 
+    mutating func replied(
+        _ id: Int, _ delivery: ScrollIntentLedger.Delivery, afterSeq: Int?, at now: ContinuousClock.Instant
+    ) {
+        ledger.reply(id, delivery, afterSeq: afterSeq, at: now - origin)
+        if delivery != .sent { release(id, waitingFrom: nil) }
+    }
+
+    /// The Host took nothing of it: it was never sent, expired or was turned away.
+    mutating func refused(_ id: Int, at now: ContinuousClock.Instant) {
+        ledger.refused(id, at: now - origin)
+        release(id, waitingFrom: nil)
+    }
+
+    /// A newer screen, with the rows of it and of the one before when a unit awaits one.
+    mutating func gridArrived(
+        rows: (old: [String], new: [String])?, sequence: Int, at now: ContinuousClock.Instant
+    ) {
+        ledger.gridArrived()
+        let offset = now - origin
+        if let rows, case .shift(let shift) = Self.matcher.match(old: rows.old, new: rows.new),
+           let oldest = ledger.oldestID, ledger.observe(shift: shift, seq: sequence, at: offset) {
+            units[oldest] = nil
+        }
+        for id in ledger.expire(at: offset) { release(id, waitingFrom: now) }
+    }
+
+    /// A new touch, or typing and leaving: what waited is dropped, and the
+    /// ledger's attempts and stop start over.
     mutating func clear() {
-        forget()
+        startOver()
         last = nil
         clears += 1
     }
 
-    private mutating func forget() {
+    /// The unit's line wants sending again. A line the Host turned away keeps
+    /// the time it first waited from, so it cannot outlive its lifetime by
+    /// being refused; one that went unseen waits afresh.
+    private mutating func release(_ id: Int, waitingFrom restart: ContinuousClock.Instant?) {
+        guard let unit = units.removeValue(forKey: id), unit.touch == touch else { return }
+        committed -= unit.line
+        waitingSince = restart ?? unit.since
+    }
+
+    private mutating func startOver() {
         notches = 0
+        committed = 0
         waitingSince = nil
+        touch += 1
+        ledger.beginGesture()
     }
 }
 
 extension CmuxGrid {
+    /// The text of each visible row, for telling how rows moved between two screens.
+    var rowTexts: [String] {
+        var texts = [String](repeating: "", count: max(rows, 0))
+        for span in rowSpans.sorted(by: { ($0.row, $0.column) < ($1.row, $1.column) }) where texts.indices.contains(span.row) {
+            texts[span.row] += span.text
+        }
+        return texts
+    }
+
     /// Only where the wheel reaches the program: elsewhere cmux turns it into
     /// arrow keys or moves the Mac's own view.
     var takesWheel: Bool {
