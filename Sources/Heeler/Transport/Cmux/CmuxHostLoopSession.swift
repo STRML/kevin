@@ -155,7 +155,7 @@ actor CmuxHostLoopSession {
         if let live { await close(live.id) }
         let script = CmuxHostLoop.script(.loop, client: viewports.client)
         let channel = try await exec.openCmuxHostLoop(Data(script.utf8))
-        guard opening == openings else {
+        guard opening == openings, !Task.isCancelled else {
             try? await channel.close(timeout: Self.closeTimeout)
             throw CancellationError()
         }
