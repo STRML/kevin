@@ -818,3 +818,26 @@ extension CmuxConsoleProjectionTests {
         try await second.run.value
     }
 }
+
+extension CmuxConsoleProjectionTests {
+    /// Chat lets its attach go between reading a card and answering it.
+    @Test(.timeLimit(.minutes(1))) func typingBetweenTwoAttachesStillCountsAgainstAnEarlierRead() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let reader = UUID()
+        let read = try await project.openSurface(pane, user: reader)
+        let mark = read.localWrites
+        await project.release(read, user: reader)
+        let view = try await watch(project, pane)
+        try await view.session.sendAcknowledged(Data("a".utf8))
+        await view.session.end()
+        try await view.run.value
+        let lease = try await project.openChat(pane)
+        await #expect(throws: CmuxChatTyping.TypedElsewhere.self) {
+            try await lease.writeUnlessTyped(.keys(["1"]), mark)
+        }
+        await lease.close()
+    }
+}
