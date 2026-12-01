@@ -996,3 +996,88 @@ extension CmuxConsoleProjectionTests {
         try await third.run.value
     }
 }
+
+extension CmuxConsoleProjectionTests {
+    /// The Host applies takes in the order asked, whichever answer is heard first.
+    @Test(.timeLimit(.minutes(1))) func aTakeAnsweredLateTakesNothingBackFromALaterOne() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let first = try await watch(project, pane)
+        let second = try await watch(project, pane)
+        let third = try await watch(project, pane)
+        let firstSize = try #require(first.session.sizeOwnership)
+        let secondSize = try #require(second.session.sizeOwnership)
+        let thirdSize = try #require(third.session.sizeOwnership)
+        #expect(await firstSize.take() == .taken)
+        let held = RecordingCmuxTransport.held(pane)
+        let secondTake = CmuxCommand.viewport(held, columns: 60, rows: 20, take: true)
+        let thirdTake = CmuxCommand.viewport(held, columns: 50, rows: 20, take: true)
+        let secondGate = ScriptedTransportCallGate()
+        let thirdGate = ScriptedTransportCallGate()
+        await link.script { command in
+            if command == secondTake { await secondGate.waitUntilOpen() }
+            if command == thirdTake { await thirdGate.waitUntilOpen() }
+        }
+        second.session.resize(cols: 60, rows: 20)
+        let secondTaken = Task { await secondSize.take() }
+        await secondGate.waitForEntry()
+        third.session.resize(cols: 50, rows: 20)
+        let thirdTaken = Task { await thirdSize.take() }
+        await thirdGate.waitForEntry()
+        await thirdGate.open()
+        #expect(await thirdTaken.value == .taken)
+        third.session.resize(cols: 70, rows: 20)
+        try await waitsFor(.viewport(held, columns: 70, rows: 20), on: link)
+        thirdSize.viewerLeft()
+        try await waitsFor(.clearViewport(held), on: link)
+        await secondGate.open()
+        #expect(await secondTaken.value == .refused)
+        second.session.resize(cols: 80, rows: 20)
+        try await Task.sleep(for: .milliseconds(500))
+        let late = await sizing(link).filter { $0 == .viewport(held, columns: 80, rows: 20) }
+        #expect(late.isEmpty)
+        await first.session.end()
+        await second.session.end()
+        await third.session.end()
+        try await first.run.value
+        try await second.run.value
+        try await third.run.value
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aSizeTakenOnTheHostIsLostToEveryViewThatHadOrAskedForIt() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let first = try await watch(project, pane)
+        let second = try await watch(project, pane)
+        let firstSize = try #require(first.session.sizeOwnership)
+        let secondSize = try #require(second.session.sizeOwnership)
+        #expect(await firstSize.take() == .taken)
+        let held = RecordingCmuxTransport.held(pane)
+        let firstTake = CmuxCommand.viewport(held, columns: 80, rows: 24, take: true)
+        let secondTake = CmuxCommand.viewport(held, columns: 60, rows: 20, take: true)
+        let gate = ScriptedTransportCallGate()
+        await link.script { command in
+            if command == secondTake { await gate.waitUntilOpen() }
+        }
+        second.session.resize(cols: 60, rows: 20)
+        let secondTaken = Task { await secondSize.take() }
+        await gate.waitForEntry()
+        let lost = #"{"t":"viewport","gen":1,"surface_id":"\#(pane)","attachment":"held","active":false,"reason":"taken_over"}"#
+        link.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(lost.utf8))))
+        try await Task.sleep(for: .milliseconds(300))
+        await gate.open()
+        #expect(await secondTaken.value == .refused)
+        // A view that still held the size would ask for nothing.
+        #expect(await firstSize.fit() == .taken)
+        let takes = await sizing(link).filter { $0 == firstTake }
+        #expect(takes.count == 2)
+        await first.session.end()
+        await second.session.end()
+        try await first.run.value
+        try await second.run.value
+    }
+}
