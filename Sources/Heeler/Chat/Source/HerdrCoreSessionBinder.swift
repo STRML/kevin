@@ -509,9 +509,7 @@ struct HerdrCoreSessionBinder: Sendable {
             let tree = HerdrCoreTerminalProcesses(facts: facts, root: root, scope: .cmux(surface))
             guard tree.sharesScope(root), let name = facts[root]?.name else { return nil }
             let isClaude = program == .claude && Self.isClaudeCode(facts[root])
-            let isLauncher = Self.windowsRuntimes.contains(name)
-                && HerdrCoreAgentRule.program(arguments: foreground.argv, name: foreground.name) == .known(program.rawValue)
-            return name == program.rawValue || isClaude || isLauncher ? tree : nil
+            return name == program.rawValue || isClaude ? tree : nil
         case .rex(let sessionID, let blockID, let foregroundNames):
             return try await readRexTerminalProcesses(
                 of: record, ask: ask, from: root,
@@ -897,13 +895,7 @@ struct HerdrCoreTerminalProcesses: Sendable {
     ) -> String? {
         let rootInScope = sharesScope(root)
         if case .cmux = scope {
-            guard rootInScope, !skips(facts[root]) else { return nil }
-            if isAgent(facts[root]) { return root }
-            guard let name = facts[root]?.name, HerdrCoreSessionBinder.windowsRuntimes.contains(name) else { return nil }
-            let agents = descendants.filter {
-                facts[$0]?.parent == root && sharesScope($0) && isAgent(facts[$0]) && !skips(facts[$0])
-            }
-            return agents.count == 1 ? agents.first : nil
+            return rootInScope && isAgent(facts[root]) && !skips(facts[root]) ? root : nil
         }
         let allowsWithheldRoot: Bool =
             switch scope {

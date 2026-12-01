@@ -6,7 +6,7 @@ import Testing
 @MainActor
 @Suite("cmux Chat input")
 struct CmuxChatTypingTests {
-    private final class Pane {
+    @MainActor private final class Pane {
         var connectionID = UUID()
         var pid = 42
         var start = "before"

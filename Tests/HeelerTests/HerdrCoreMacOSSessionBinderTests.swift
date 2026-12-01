@@ -215,6 +215,10 @@ struct HerdrCoreMacOSSessionBinderTests {
         #expect(try await binder.cmuxChatHolder(of: record, connectionID: connection) ==
             CmuxChatHolder(surfaceID: Self.surfaceID, connectionID: connection, pid: foreground.pid,
                            program: .claude, start: foreground.start))
+        var runtime = foreground
+        runtime.name = "node"
+        await rig.table.add(runtime.process)
+        #expect(try await binder.check(record) == Self.cannotTell(.claude))
         foreground.environment["CMUX_SURFACE_ID"] = UUID().uuidString
         await rig.table.add(foreground.process)
         #expect(try await binder.check(record) == Self.cannotTell(.claude))
