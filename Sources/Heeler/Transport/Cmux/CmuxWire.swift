@@ -204,6 +204,37 @@ enum CmuxCommand: Equatable, Sendable {
     }
 }
 
+/// One transcript record for the live Agents list.
+struct CmuxAgentSummary: Decodable, Equatable, Sendable {
+    enum Kind: String, Decodable, Sendable { case ask, said, prompt, error }
+
+    let kind: Kind
+    let text: String
+    /// Unix milliseconds of the record, not the time the inventory reached the phone.
+    let at: Int
+
+    private enum CodingKeys: String, CodingKey { case k, text, at }
+
+    init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try fields.decode(Kind.self, forKey: .k)
+        text = try fields.decode(String.self, forKey: .text)
+        at = try fields.decode(Int.self, forKey: .at)
+        guard (1...253_402_300_799_999).contains(at), text.utf8.count <= 700, text.count <= 240,
+              text.contains(where: { !$0.isWhitespace }), text.unicodeScalars.allSatisfy(Self.allowed) else {
+            throw DecodingError.dataCorruptedError(forKey: .text, in: fields, debugDescription: "Invalid pane summary")
+        }
+    }
+
+    private static func allowed(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0...0x1F, 0x7F...0x9F, 0x061C, 0x200B, 0x200E, 0x200F,
+             0x2028...0x202E, 0x2060, 0x2066...0x2069, 0xFEFF: false
+        default: true
+        }
+    }
+}
+
 /// Every workspace and terminal cmux lists, in cmux's order.
 struct CmuxInventory: Equatable, Sendable, Decodable {
     struct Group: Equatable, Sendable, Decodable {
@@ -242,7 +273,7 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
         let previewAt: Double?
         /// Seconds since 1970.
         let lastActivityAt: Double?
-        let terminals: [Terminal]
+        fileprivate(set) var terminals: [Terminal]
 
         enum CodingKeys: String, CodingKey {
             case id, title, preview, terminals
@@ -291,9 +322,10 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
         /// surviving member, and the command `ps` names it by.
         let foregroundPID: Int?
         let foregroundExecutable: String?
+        fileprivate(set) var summary: CmuxAgentSummary?
 
         enum CodingKeys: String, CodingKey {
-            case id, title, tty
+            case id, title, tty, summary
             case foregroundPID = "foreground_pid"
             case foregroundExecutable = "foreground_executable"
             case currentDirectory = "current_directory"
@@ -315,6 +347,7 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
             tty = try values.decodeIfPresent(String.self, forKey: .tty)
             foregroundPID = try values.decodeIfPresent(Int.self, forKey: .foregroundPID)
             foregroundExecutable = try values.decodeIfPresent(String.self, forKey: .foregroundExecutable)
+            summary = try? values.decode(CmuxAgentSummary.self, forKey: .summary)
         }
     }
 
@@ -338,7 +371,23 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
         return next
     }
 
-    private var uniqueTerminals: [String: Terminal] {
+    /// A list-message update leaves every existing inventory consumer on its normal revision.
+    /// Compare the other fields with synthesized equality so newly added fields participate.
+    func hasSameRows(as prior: Self) -> Bool {
+        guard groups == prior.groups, workspaces.count == prior.workspaces.count else { return false }
+        return zip(workspaces, prior.workspaces).allSatisfy { current, old in
+            var header = old
+            header.terminals = current.terminals
+            guard header == current, current.terminals.count == old.terminals.count else { return false }
+            return zip(current.terminals, old.terminals).allSatisfy { row, previous in
+                var compared = previous
+                compared.summary = row.summary
+                return row == compared
+            }
+        }
+    }
+
+    var uniqueTerminals: [String: Terminal] {
         var spaces: Set<UUID> = []
         let listed = workspaces.filter { space in
             guard let id = UUID(uuidString: space.id) else { return false }

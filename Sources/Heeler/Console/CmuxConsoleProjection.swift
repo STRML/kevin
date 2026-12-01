@@ -1,5 +1,38 @@
 import Foundation
+import Observation
 import UIKit
+
+/// Kept outside ConsoleAgent so a message cannot enter other Agent indexes, saved Chat rows or activities.
+@MainActor @Observable
+final class AgentListMessageCell {
+    var value: CmuxAgentSummary?
+    init(_ value: CmuxAgentSummary?) { self.value = value }
+}
+
+struct AgentListMessageMember: Equatable, Sendable {
+    let cell: AgentListMessageCell
+    let status: AgentStatus
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.cell === rhs.cell && lhs.status == rhs.status }
+
+    @MainActor var message: CmuxAgentSummary? {
+        guard let value = cell.value, value.kind != .ask || status == .blocked else { return nil }
+        return value
+    }
+
+    @MainActor static func latest(in members: [Self]) -> CmuxAgentSummary? {
+        var newest: CmuxAgentSummary?
+        for member in members {
+            if let candidate = member.message, candidate.at > (newest?.at ?? 0) { newest = candidate }
+        }
+        return newest
+    }
+}
+
+extension CmuxAgentSummary {
+    var displayText: String { kind == .prompt ? String(localized: "You: \(text)") : text }
+    var date: Date { Date(timeIntervalSince1970: Double(at) / 1000) }
+}
 
 @MainActor
 final class CmuxConsoleProjection: ConsoleHostProjection {
@@ -16,6 +49,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private(set) var generation: Int?
     private(set) var connectionID = UUID()
     private(set) var inventory: CmuxInventory?
+    private(set) var summaryCells: [String: AgentListMessageCell] = [:]
     private(set) var transportGeneration: UInt64 = 0
     private(set) var status: EventsSessionStatus?
     private(set) var standingFailure: TransportError?
@@ -198,11 +232,18 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             standingFailure = failure
             status = .reconnecting(attempt: 1, delay: ReconnectPolicy.default.initialDelay, failure: failure)
         case .inventory(let gen, let inventory) where generation == gen:
+            let previous = self.inventory
             self.inventory = inventory
+            if status == .connected, let previous, inventory.hasSameRows(as: previous),
+               inventory.continuousAgentPanes?.isSuperset(of: workingClaudeRuns.keys) != false {
+                updateSummaryCells(inventory)
+                return
+            }
             let rows = ConsolePaneRowBuilder(host: host, inventory: CmuxOrganization.snapshot(inventory))
             let agents = rows.agentRows(liveChange: { _ in nil })
             terminalsByPane = rows.terminalRows(agents: agents, liveChange: { _ in nil })
             agentsByPane = agents
+            updateSummaryCells(inventory)
             updateWorkingClaudeRuns(inventory)
             lastKnownAgentsByPane = agents
             let paths = Dictionary(inventory.workspaces.compactMap { space in
@@ -243,6 +284,22 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         default: return
         }
         onChange()
+    }
+
+    private func updateSummaryCells(_ inventory: CmuxInventory) {
+        let terminals = inventory.uniqueTerminals
+        for (pane, cell) in summaryCells where agentsByPane[pane] == nil {
+            cell.value = nil
+            summaryCells.removeValue(forKey: pane)
+        }
+        for pane in agentsByPane.keys {
+            let next = terminals[pane]?.summary
+            if let cell = summaryCells[pane] {
+                if cell.value != next { cell.value = next }
+            } else {
+                summaryCells[pane] = AgentListMessageCell(next)
+            }
+        }
     }
 
     private func updateWorkingClaudeRuns(_ inventory: CmuxInventory) {
@@ -321,6 +378,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private func invalidate(_ reason: any Error) {
         generation = nil
         inventory = nil
+        for cell in summaryCells.values { cell.value = nil }
+        summaryCells.removeAll()
         workingClaudeRuns.removeAll()
         for id in Array(surfaces.keys) { drop(id, reason: reason) }
         detaching.removeAll()
