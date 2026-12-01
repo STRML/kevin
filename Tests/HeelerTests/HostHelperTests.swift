@@ -1628,11 +1628,17 @@ struct HostHelperRefusalTests {
     @Test(arguments: Record.allCases)
     func aRecordThatCannotBeCheckedLoadsNoAgent(_ record: Record) async throws {
         let (host, installer, directory) = try await installed(onMac: true)
+        // With the app's own record, this fixture is one a read loads again.
+        await host.configure { $0.agentLoaded = false }
+        _ = try await installer.readLoadingAgent()
+        #expect(await host.agentLoaded)
+
         await host.configure { $0.agentLoaded = false }
         await spoil(record, on: host, in: directory)
 
-        _ = try await installer.readLoadingAgent()
+        let reading = try await installer.readLoadingAgent()
 
+        #expect(reading.refusal != nil)
         #expect(await changes(on: host).isEmpty)
         #expect(await !host.agentLoaded)
     }
