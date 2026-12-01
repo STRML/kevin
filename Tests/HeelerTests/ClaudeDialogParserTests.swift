@@ -50,9 +50,9 @@ struct ClaudeDialogParserTests {
         #expect(question.focus == DialogFocusState(focusedOrdinal: 1))
     }
 
-    @Test("Claude’s phone multi-select retains its checkboxes, navigation and wrapped footer")
-    func cmuxMultiSelectQuestion() throws {
-        let grid = try ScreenFixture.cmuxQuestion("multi")
+    @Test("Claude’s phone multi-select reflects the Helper checkbox and stays on Parts", arguments: [false, true])
+    func cmuxMultiSelectQuestion(selectedHelper: Bool) throws {
+        let grid = try ScreenFixture.cmuxQuestion(selectedHelper ? "multiclick" : "multi")
         let result = ClaudeDialogParser.parse(grid.chatScreen)
         let question = try #require(result.dialog)
         #expect(question.kind == .claudeQuestion)
@@ -62,7 +62,7 @@ struct ClaudeDialogParserTests {
         #expect(question.isMultiSelect)
         #expect(question.options.map(\.label) == ["App", "Helper", "Docs", "Type something", "Next", "Chat about this"])
         #expect(question.options.map(\.number) == [1, 2, 3, 4, nil, 5])
-        #expect(question.options.map(\.isChecked) == [false, false, false, false, nil, nil])
+        #expect(question.options.map(\.isChecked) == [false, selectedHelper, false, false, nil, nil])
         #expect(question.focus == DialogFocusState(focusedOrdinal: 1))
     }
 
