@@ -37,8 +37,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     let keepsDetailsToInventory = true
     /// What a view opened on this Host holds to. A pane is the same pane after
     /// a reconnect, so this outlives it: whether the pane carries on is for
-    /// the first inventory after it to say. Only cmux itself stopping ends it.
-    private var lineage = UUID()
+    /// the first inventory after it to say, which holds for cmux restarting too.
+    private let lineage = UUID()
     var inventoryCore: String? { inventory == nil ? nil : lineage.uuidString }
     var isAwaitingSnapshot: Bool { inventory == nil }
     var routeID: UUID? { transport?.routeID }
@@ -167,7 +167,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             }
             guard activation == token, !Task.isCancelled else { return }
             transport = nil
-            invalidate(failure, cmuxStopped: Self.isNotRunning(failure))
+            invalidate(failure.isRetryable ? Self.closedUnderViews : failure)
             standingFailure = failure
             attempt += 1
             let delay = ReconnectPolicy.default.delay(beforeAttempt: attempt)
@@ -196,8 +196,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private func consume(_ event: CmuxEvent) throws {
         switch event {
         case .connected(let next, _):
-            // A view tries again for a connection that closed under it.
-            invalidate(TransportError.sshUnreachable(detail: String(localized: "The cmux connection closed.")))
+            invalidate(Self.closedUnderViews)
             generation = next
             connectionID = UUID()
             transportGeneration &+= 1
@@ -206,7 +205,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         case .unavailable(let problem):
             let failure = Self.transportError(CmuxFailure.unavailable(problem))
             if !failure.isRetryable { throw failure }
-            invalidate(failure, cmuxStopped: Self.isNotRunning(failure))
+            invalidate(Self.closedUnderViews)
             standingFailure = failure
             status = .reconnecting(attempt: 1, delay: ReconnectPolicy.default.initialDelay, failure: failure)
         case .inventory(let gen, let inventory) where generation == gen:
@@ -238,7 +237,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             if held == frame.attachment { show(grid, frame.sequence, on: surface) }
             return
         case .detached(let gen, _, .disconnected) where gen == generation:
-            invalidate(CmuxFailure.notConnected, cmuxStopped: true)
+            invalidate(Self.closedUnderViews)
             standingFailure = .cmuxNotRunning
             status = .reconnecting(attempt: 1, delay: ReconnectPolicy.default.initialDelay, failure: .cmuxNotRunning)
         case .detached(let gen, let attachment, let reason) where gen == generation:
@@ -332,20 +331,16 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         surface.earlyEnds = [:]
     }
 
-    private static func isNotRunning(_ failure: TransportError) -> Bool {
-        if case .cmuxNotRunning = failure { true } else { false }
+    /// What a view's session ends with when the connection under it is lost or
+    /// cmux stops: a loss it tries again after, as the terminal store does.
+    private static var closedUnderViews: TransportError {
+        .sshUnreachable(detail: String(localized: "The cmux connection closed."))
     }
 
-    /// `cmuxStopped`: its programs went with it, so no view carries on.
-    private func invalidate(_ reason: any Error, cmuxStopped: Bool = false) {
-        if cmuxStopped {
-            lineage = UUID()
-            kindsBeforeReconnect.removeAll()
-        } else {
-            for (id, surface) in surfaces where !surface.viewers.isEmpty {
-                if let kind = agentsByPane[id]?.agent.kind, kindsBeforeReconnect[id] == nil {
-                    kindsBeforeReconnect[id] = kind
-                }
+    private func invalidate(_ reason: any Error) {
+        for (id, surface) in surfaces where !surface.viewers.isEmpty {
+            if let kind = agentsByPane[id]?.agent.kind, kindsBeforeReconnect[id] == nil {
+                kindsBeforeReconnect[id] = kind
             }
         }
         replacedPanes.removeAll()
