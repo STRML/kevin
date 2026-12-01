@@ -506,7 +506,7 @@ private struct ClaudeDialogReader {
                         ordinal: index + 1, number: draft.number, label: draft.label, role: role,
                         isFocused: draft.isFocused))
             }
-            let bodyRows = (titleRows.last.map { $0 + 1 } ?? tabsRow + 1)..<firstOption
+            let bodyRows = (titleRows.last.map { $0 + 1 } ?? titleStart)..<firstOption
             let body = bodyRows.map { rows[$0].trimmedText }.filter { !$0.isEmpty }
             subject.reviewAnswers = reviewAnswers(in: bodyRows)
             // Claude's own title, which the planner's page check expects;
