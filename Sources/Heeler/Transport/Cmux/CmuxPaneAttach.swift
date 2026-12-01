@@ -70,7 +70,9 @@ final class CmuxPaneAttach {
     private let sizeSettle: Duration
     private let write: @MainActor (Input) async throws -> Void
     /// Carries a scroll and returns the Host's answer to it, when it gave one.
-    private let scroll: @MainActor (Input) async throws -> CmuxReply?
+    /// `admits` is asked again at the last moment before the write, once the
+    /// pane's turn is the scroll's, and says whether the finger still wants it.
+    private let scroll: @MainActor (Input, _ admits: @MainActor () -> Bool) async throws -> CmuxReply?
     private let release: @MainActor () async -> Void
     private let input: TerminalAttachInputQueue
     private let tally: TerminalInputTally
@@ -114,7 +116,7 @@ final class CmuxPaneAttach {
          paneHasPendingInput: @escaping @MainActor () -> Bool = { false },
          writeEdit: WriteEdit? = nil,
          write: @escaping @MainActor (Input) async throws -> Void,
-         scroll: (@MainActor (Input) async throws -> CmuxReply?)? = nil,
+         scroll: (@MainActor (Input, _ admits: @MainActor () -> Bool) async throws -> CmuxReply?)? = nil,
          release: @escaping @MainActor () async -> Void) {
         self.surfaceID = surfaceID
         self.tally = tally
@@ -122,7 +124,8 @@ final class CmuxPaneAttach {
         self.sizeSettle = sizeSettle
         self.now = now
         self.write = write
-        self.scroll = scroll ?? { input in
+        self.scroll = scroll ?? { input, admits in
+            guard admits() else { throw TerminalAttachInputError.notSent }
             try await write(input)
             return nil
         }
@@ -298,10 +301,9 @@ final class CmuxPaneAttach {
         isScrolling = true
         // Counted again as it leaves: a wheel report may have come as keystrokes.
         tally.add()
-        let clears = wheel.clears
         Task { [weak self] in
             guard let self else { return }
-            await deliver(unit, clearsAtTake: clears)
+            await deliver(unit)
             isScrolling = false
             sendScroll()
         }
@@ -309,10 +311,10 @@ final class CmuxPaneAttach {
 
     /// Typing, leaving or the program letting go of the mouse can come first.
     /// A unit the Host did not take is not repeated.
-    private func deliver(_ unit: CmuxWheel.Unit, clearsAtTake clears: Int) async {
-        guard !closed, clears == wheel.clears else { return wheel.refused(unit.id, at: now()) }
+    private func deliver(_ unit: CmuxWheel.Unit) async {
+        guard !closed, wheel.admits(unit.id) else { return wheel.refused(unit.id, at: now()) }
         do {
-            let reply = try await scroll(unit.input)
+            let reply = try await scroll(unit.input) { [weak self] in self?.wheel.admits(unit.id) == true }
             wheel.replied(unit.id, reply?.queued == true ? .queued : .sent, afterSeq: reply?.afterSeq, at: now())
         } catch CmuxFailure.deliveryUnknown {
             wheel.replied(unit.id, .unknown, afterSeq: nil, at: now())
@@ -366,7 +368,10 @@ final class CmuxPaneAttach {
         let grid = TerminalSizeReport.Grid(columns: columns, rows: rows)
         let changed = grid != size
         size = grid
-        if changed { receive(lastGrid, sequence: lastSequence) }
+        if changed {
+            wheel.rebase()
+            receive(lastGrid, sequence: lastSequence)
+        }
         report.local = grid
         reports.continuation.yield(report)
         if changed, holdsSize { settle(after: sizeSettle) }
@@ -502,11 +507,15 @@ final class CmuxPaneAttach {
             reports.continuation.yield(report)
         }
         let before = lastGrid
+        let isNewer = sequence > lastSequence
         lastGrid = grid
-        lastSequence = sequence
+        if isNewer { lastSequence = sequence }
         if grid.takesWheel {
-            let rows = wheel.awaitsGrid ? before.map { (old: $0.rowTexts, new: grid.rowTexts) } : nil
-            wheel.gridArrived(rows: rows, sequence: sequence, at: now())
+            let comparable = before.flatMap { $0.takesWheel && $0.hasShape(of: grid) ? $0 : nil }
+            if comparable == nil { wheel.rebase() }
+            let rows = wheel.awaitsGrid && isNewer
+                ? comparable.map { (old: $0.rowTexts, new: grid.rowTexts) } : nil
+            wheel.gridArrived(rows: rows, sequence: isNewer ? sequence : nil, at: now())
             sendScroll()
         } else {
             wheel.clear()
@@ -660,8 +669,6 @@ struct CmuxWheel {
     /// Matched shifts no unit has claimed yet: a grid can come before the
     /// answer that says which screens could show a unit.
     private var shifts: [(rows: Int, seq: Int)] = []
-    /// How many times what waited was dropped.
-    private(set) var clears = 0
 
     init(origin: ContinuousClock.Instant) {
         self.origin = origin
@@ -676,7 +683,7 @@ struct CmuxWheel {
 
     mutating func turn(older: Bool, column: Int, row: Int, at now: ContinuousClock.Instant) {
         let rested = last.map { now - $0 > Self.rest } ?? false
-        if rested || cell != (column, row) { startOver() }
+        if rested { startOver(newTouch: true) } else if cell != (column, row) { startOver(newTouch: false) }
         cell = (column, row)
         last = now
         let ahead = Self.backlogLines * Self.notchesPerLine + Self.notchesPerLine - 1
@@ -724,10 +731,10 @@ struct CmuxWheel {
 
     /// A newer screen, with the rows of it and of the one before when a unit awaits one.
     mutating func gridArrived(
-        rows: (old: [String], new: [String])?, sequence: Int, at now: ContinuousClock.Instant
+        rows: (old: [String], new: [String])?, sequence: Int?, at now: ContinuousClock.Instant
     ) {
-        ledger.gridArrived()
-        if let rows, case .shift(let shift) = Self.matcher.match(old: rows.old, new: rows.new), shift != 0 {
+        if let sequence { ledger.gridArrived(seq: sequence) }
+        if let rows, let sequence, case .shift(let shift) = Self.matcher.match(old: rows.old, new: rows.new), shift != 0 {
             shifts = Array((shifts + [(shift, sequence)]).suffix(Self.shiftsKept))
         }
         claimShifts(at: now)
@@ -758,37 +765,61 @@ struct CmuxWheel {
     /// A new touch, or typing and leaving: what waited is dropped, and the
     /// ledger's attempts and stop start over.
     mutating func clear() {
-        startOver()
+        startOver(newTouch: true)
         last = nil
-        clears += 1
     }
 
-    /// A unit nothing showed: its line wants sending again, within its attempts.
-    /// One the Host turned away or only queued is given up, never repeated.
+    /// The screens no longer compare with the ones before: nothing seen so far
+    /// can credit a unit.
+    mutating func rebase() {
+        shifts = []
+    }
+
+    /// Whether the unit still has its place: the touch it came from goes on and
+    /// the finger still wants a line its way.
+    func admits(_ id: Int) -> Bool {
+        guard let unit = units[id], unit.touch == touch else { return false }
+        return (wanted - (committed - unit.line)) * unit.line > 0
+    }
+
+    /// A unit nothing showed is written off with the finger travel that asked
+    /// for it: another attempt at its target needs fresh travel. One the Host
+    /// turned away or only queued is given up, never repeated.
     private mutating func release(_ id: Int, at now: ContinuousClock.Instant) {
         guard let unit = units.removeValue(forKey: id), unit.touch == touch else { return }
         committed -= unit.line
-        waitingSince = now
+        notches -= unit.line * Self.notchesPerLine
+        waitingSince = wanted == committed ? nil : now
     }
 
-    private mutating func startOver() {
+    /// A new touch also gives the ledger its attempts and its stop back; a
+    /// finger moving to another cell keeps both.
+    private mutating func startOver(newTouch: Bool) {
         notches = 0
         committed = 0
         waitingSince = nil
         shifts = []
         touch += 1
-        ledger.beginGesture()
+        if newTouch { ledger.beginGesture() }
     }
 }
 
 extension CmuxGrid {
-    /// The text of each visible row, for telling how rows moved between two screens.
+    /// The text of each visible row, with a space for every column no span
+    /// covers, for telling how rows moved between two screens.
     var rowTexts: [String] {
         var texts = [String](repeating: "", count: max(rows, 0))
+        var widths = [Int](repeating: 0, count: texts.count)
         for span in rowSpans.sorted(by: { ($0.row, $0.column) < ($1.row, $1.column) }) where texts.indices.contains(span.row) {
-            texts[span.row] += span.text
+            texts[span.row] += String(repeating: " ", count: max(span.column - widths[span.row], 0)) + span.text
+            widths[span.row] = max(widths[span.row], span.column + (span.cellWidth ?? span.text.count))
         }
         return texts
+    }
+
+    /// Whether rows of this screen and of `other` stand for the same cells.
+    func hasShape(of other: CmuxGrid) -> Bool {
+        columns == other.columns && rows == other.rows && activeScreen == other.activeScreen && anchor == other.anchor
     }
 
     /// Only where the wheel reaches the program: elsewhere cmux turns it into

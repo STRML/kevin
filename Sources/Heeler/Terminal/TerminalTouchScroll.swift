@@ -611,6 +611,12 @@ struct ScrollIntentLedger {
         hasSeenGrid = true
     }
 
+    /// Only a grid newer than some sent command's fence can have shown it, so
+    /// only that one moves later write-off times to the shorter window.
+    mutating func gridArrived(seq: Int) {
+        if tokens.contains(where: { ($0.afterSeq ?? Int.max) < seq }) { hasSeenGrid = true }
+    }
+
     /// Writes off sent commands no grid credited in time. A command whose
     /// reply has not come keeps its place, and the RPC slot with it: its
     /// answer, even a late queued or unknown one, still ends the gesture.
