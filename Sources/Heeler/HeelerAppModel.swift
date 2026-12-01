@@ -190,7 +190,7 @@ final class HeelerAppModel {
             },
             registrationGate: { [weak hostStore, weak notificationPreferences] id in
                 switch hostStore?.hosts.first(where: { $0.id == id })?.serverKind {
-                case .herdrCore, .tmux, .rex:
+                case .herdrCore, .tmux, .rex, .cmux:
                     return notificationPreferences?.liveActivityGate(forCoreHost: id) ?? .unknown
                 case .herdrTUI, .unconfirmed, nil:
                     return .open
