@@ -186,19 +186,19 @@ extension CmuxConsoleProjection {
         var delivery = CmuxChatDelivery.sent
         for (index, command) in commands.enumerated() {
             do {
-                let reply = try await surface.writes.inTurn {
+                let (reply, counted) = try await surface.writes.inTurn { [typed] in
                     // In turn, so a Terminal view's write is either counted
                     // here or leaves after this command is answered.
                     let expected = typed ?? surface.localWrites
-                    typed = expected
                     guard surface.localWrites == expected else {
                         if index == 0 { throw CmuxChatTyping.TypedElsewhere() }
                         throw CmuxFailure.deliveryUnknown
                     }
                     try Task.checkCancellation()
                     try self.require(surface, user: user)
-                    return try await surface.transport.send(command, generation: surface.generation)
+                    return (try await surface.transport.send(command, generation: surface.generation), expected)
                 }
+                typed = counted
                 if reply.queued { delivery = .queued }
             } catch where index == 0 {
                 throw Self.firstWriteError(error)

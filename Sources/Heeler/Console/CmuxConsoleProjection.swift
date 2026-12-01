@@ -483,19 +483,16 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         case .text, .paste, .key, .scroll: surface.localWrites += 1
         }
         let command = try input.command(attachment(of: surface))
-        let send = { @MainActor in
-            _ = try await surface.transport.send(command, generation: surface.generation)
-        }
         let isTake = if case .viewport(_, _, take: true) = input { true } else { false }
         if isTake { surface.takesOut += 1 }
         defer { if isTake { surface.takesOut -= 1 } }
         do {
             switch input {
-            case .viewport, .clearViewport: try await send()
+            case .viewport, .clearViewport: try await deliver(command, to: surface)
             case .text, .paste, .key, .scroll:
                 surface.input.unanswered += 1
                 defer { surface.input.unanswered -= 1 }
-                try await surface.writes.inTurn(send)
+                try await surface.writes.inTurn { try await self.deliver(command, to: surface) }
             }
         } catch let failure as CmuxFailure where failure.code == .notOwner {
             if surface.sizeOwner == user { surface.sizeOwner = nil }
@@ -519,6 +516,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             if surface.sizeOwner == user { surface.sizeOwner = nil }
         case .text, .paste, .key, .scroll: break
         }
+    }
+
+    private func deliver(_ command: CmuxCommand, to surface: Surface) async throws {
+        _ = try await surface.transport.send(command, generation: surface.generation)
     }
 
     func refreshTerminalInventory() async {}
