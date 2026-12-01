@@ -839,6 +839,9 @@ struct CmuxChatTypingTests {
             return
         }
         #expect(pane.writes == [Self.imagePath])
+        // The rewrite helper repaints the chip on every read, which would hide the edit.
+        pane.readDelay = nil
+        #expect(pane.paint == Self.claudeBox("[Image #1] edited on the Mac"))
         guard case .refused = await submit(typing, verifying: nil) else {
             Issue.record("Send it pressed Enter on a changed draft")
             return

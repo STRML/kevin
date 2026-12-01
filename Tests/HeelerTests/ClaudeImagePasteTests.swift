@@ -49,7 +49,8 @@ struct ClaudeImagePasteTests {
             ClaudeImagePaste.parse("看看这个报错\n\(staged) /tmp/second.png ")
                 == ClaudeImagePaste.Paste(
                     imagePaths: [staged, "/tmp/second.png"],
-                    recordedText: "\(staged) /tmp/second.png看看这个报错"))
+                    recordedText: "\(staged) /tmp/second.png看看这个报错",
+                    remainingLines: ["看看这个报错"]))
         #expect(ClaudeImagePaste.parse("看看这个报错 \(staged) ") == nil)
     }
 }
