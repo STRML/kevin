@@ -109,7 +109,7 @@ struct HerdrCoreSessionBinder: Sendable {
     enum ProcessScope: Equatable, Sendable {
         case herdrCore
         case tmux(paneID: String, socketPath: String, serverPID: Int)
-        case cmux(surfaceID: String)
+        case cmux(surfaceID: String, tty: String)
         /// A Rex terminal: the session and block every process typed into it
         /// carries as `REX_SESSION` and `REX_BLOCK`, and the names Rex gave its
         /// foreground, its name and its first argument's last path part, one
@@ -422,7 +422,7 @@ struct HerdrCoreSessionBinder: Sendable {
     // MARK: Process
 
     func cmuxChatHolder(of record: HerdrCoreTerminalRecord, connectionID: UUID) async throws -> CmuxChatHolder? {
-        guard case .cmux(let surfaceID) = processScope,
+        guard case .cmux(let surfaceID, _) = processScope,
               let tree = try await readTerminalProcesses(of: record, ask: ProcessAsk()),
               let pid = agentProcess(in: tree), let number = Int(pid),
               case .value(let start)? = tree.facts[pid]?.start else { return nil }
@@ -493,7 +493,7 @@ struct HerdrCoreSessionBinder: Sendable {
             let withheld = terminal.map(tree.scopeIsUnavailable) ?? tree.scopeIsUnavailable(root)
             guard isOnMacOS, withheld, tree.walkAnswered else { return nil }
             return tree
-        case .cmux(let surfaceID):
+        case .cmux(let surfaceID, let tty):
             guard isOnMacOS, let surface = UUID(uuidString: surfaceID), UUID(uuidString: record.address) == surface,
                   let foreground = record.foreground,
                   let pid = foreground.pid, pid > 0 else { return nil }
@@ -501,10 +501,10 @@ struct HerdrCoreSessionBinder: Sendable {
             let request = HostProcessReader.Request(
                 pids: [root], readsStart: true,
                 valuesOf: [HerdrCoreTerminalProcesses.cmuxSurfaceVariable] + ask.values,
-                namesOf: [HerdrCoreTerminalProcesses.scopeVariable] + ask.namesOf,
+                namesOf: HerdrCoreTerminalProcesses.coreOwnerNames + ask.namesOf,
                 readsOpenFiles: ask.readsOpenFiles, argumentsAmong: ask.arguments,
                 preservesArgumentOrder: ask.preservesArgumentOrder, descendantsOf: root,
-                requiresDarwinForegroundGroup: true)
+                darwinForegroundTTY: tty)
             let facts = try await processes(request)
             let tree = HerdrCoreTerminalProcesses(facts: facts, root: root, scope: .cmux(surface))
             guard tree.sharesScope(root), let name = facts[root]?.name else { return nil }
@@ -700,6 +700,7 @@ struct HerdrCoreTerminalProcesses: Sendable {
     static let scopeVariable = "HC_SCOPE"
     static let tmuxVariable = "TMUX"
     static let tmuxPaneVariable = "TMUX_PANE"
+    static let coreOwnerNames = [scopeVariable, "HC_TERMINAL_ID"]
     static let cmuxSurfaceVariable = "CMUX_SURFACE_ID"
     /// What Rex sets for every program in a terminal: its block id, and up
     /// to 0.1.0-preview.14 its session id. Rex 0.1.0-preview.23 sets
@@ -795,7 +796,7 @@ struct HerdrCoreTerminalProcesses: Sendable {
         case .cmux(let surface):
             guard case .value(let value)? = variables[Self.cmuxSurfaceVariable],
                   case .value(let names)? = facts[pid]?.nonEmptyNames else { return false }
-            return UUID(uuidString: value) == surface && !names.contains(Self.scopeVariable)
+            return UUID(uuidString: value) == surface && names.isDisjoint(with: Self.coreOwnerNames)
         case .tmux(let paneID, let socketPath, let serverPID, let macOS):
             guard variables[Self.tmuxPaneVariable] == .value(paneID),
                 case .value(let rawTmux)? = variables[Self.tmuxVariable],
