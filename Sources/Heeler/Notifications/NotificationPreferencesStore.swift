@@ -453,10 +453,12 @@ final class NotificationPreferencesStore {
                 return RegistrationRead(
                     registration: try await files.readNotificationRegistration(), standing: nil, helper: nil)
             }
+            let standing = reading.notificationStanding(for: host.serverKind)
             return RegistrationRead(
                 registration: reading.offersRemoval ? try await files.readNotificationRegistration() : nil,
-                standing: reading.notificationStanding(for: host.serverKind), helper: reading.presentation,
-                apns: try? await files.readHelperApnsStatus(), asksHelper: true)
+                standing: standing, helper: reading.presentation,
+                apns: standing.canRegister ? try? await files.readHelperApnsStatus() : nil,
+                asksHelper: standing.canRegister)
         }
     }
 
