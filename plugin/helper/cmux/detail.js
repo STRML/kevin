@@ -66,7 +66,10 @@ function questionDetail(questions, wordsKey) {
     k: "question",
     head: first.header,
     text: first[wordsKey],
-    opts: listIn(first.options).map((option) => option?.label),
+    // More than the four a detail keeps, should some say nothing.
+    opts: listIn(first.options)
+      .slice(0, 32)
+      .map((option) => option?.label),
   };
 }
 

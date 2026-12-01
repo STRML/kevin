@@ -3,7 +3,7 @@
   "files": [
     {
       "path": "cmux/detail.js",
-      "sha256": "ed1cf7bf7d1e03b6e343cf5a71096da1430c827aaa24d3049fcd2d70219f0744"
+      "sha256": "88c8dc790dcf2b46a660c1709cb23d4095a65ab6cc3c7628f132e7dd204fb62b"
     },
     {
       "path": "cmux/follower.js",
@@ -191,7 +191,7 @@
     },
     {
       "path": "shared/notification-detail.js",
-      "sha256": "90c186ff095119a770284f5a1d16516003b4463195f7e72533c5d2f93722ab67"
+      "sha256": "7ac4e9cd3135eafe2580acccf180b8deba2be90cfa1da12d987d4775970d6659"
     },
     {
       "path": "shared/notification-envelope.js",
