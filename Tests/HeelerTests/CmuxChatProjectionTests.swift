@@ -622,3 +622,41 @@ extension CmuxChatProjectionTests {
         }
     }
 }
+
+extension CmuxChatProjectionTests {
+    @Test(.timeLimit(.minutes(1)), arguments: ["live", "viewport", "answered"])
+    func notificationTapReadsOnlyItsPaneAndNeverSendsInput(_ scenario: String) async throws {
+        let f = Fixture()
+        let console = ConsoleStore(prefetchesProcessBoundChats: false, connectCmux: { _, _ in f.link })
+        console.setHosts([f.host])
+        defer { console.setHosts([]) }
+        try f.inventory()
+        await console.reactivate()
+        while console.agents.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let row = try #require(console.agents.first)
+        await f.seed(start: "one")
+
+        let capture = try ScreenFixture.screen("omp-24-approval-a-dialog").rows.map(\.text)
+        let first = try #require(capture.firstIndex { $0.hasPrefix("╭─ Allow tool: bash") })
+        let last = try #require(capture[first...].firstIndex { $0.hasPrefix("╰─") })
+        let rows = scenario == "answered" ? ["Ready"] : Array(capture[first...last])
+        let spans: [[String: Any]] = rows.enumerated().map { ["row": $0.offset, "column": 0, "text": $0.element] }
+        let line = try JSONSerialization.data(withJSONObject: ["grid": [
+            "format": "cmux.render-grid.v1", "columns": 120, "rows": rows.count, "row_spans": spans,
+            "anchor": scenario == "viewport" ? "viewport" : "screen",
+        ] as [String: Any]])
+        await f.link.paint { [attachment = f.held] sequence in
+            .grid(CmuxGridFrame(generation: 1, attachment: attachment, sequence: sequence, line: line))
+        }
+
+        let found = await console.hasNotificationCard(for: row, program: .omp, keepingTo: console.corePin(on: row.hostID))
+        #expect(found == (scenario == "live"))
+        let commands = await f.link.commands.map(\.1)
+        let attached = commands.compactMap { command -> String? in
+            if case .attach(let pane, _) = command { return pane }
+            return nil
+        }
+        #expect(attached == [f.pane])
+        #expect(await f.typed().isEmpty)
+    }
+}

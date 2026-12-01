@@ -274,6 +274,13 @@ struct AgentNotificationRendererTests {
         #expect(alert.userInfo["detail"] == nil)
     }
 
+    @Test func lineBreaksAndTabsFollowTheProducerDisplayRules() throws {
+        let (alert, _) = try render(["k": "question", "head": "Data \r\n store",
+                                     "text": "line one\rline two\tend", "opts": ["first\nsecond"]] as [String: Any])
+        #expect(alert.subtitle == "Data store")
+        #expect(alert.body == "line one\nline two end\n1. first second")
+    }
+
     @Test func rendersEachStatusMatchingKind() throws {
         for (kind, status) in [("permission", "blocked"), ("plan", "blocked"), ("done", "done"), ("error", "error")] {
             let (alert, target) = try render(["k": kind, "head": "Detail", "text": "Body"], status: status)
