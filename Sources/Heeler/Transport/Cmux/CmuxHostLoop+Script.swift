@@ -200,8 +200,6 @@ class State:
                 path = os.path.join(self.directory, name)
                 if name.startswith("launch-") and os.stat(path).st_mtime < time.time() - lifetime:
                     self.remove(path)
-                if name.startswith("wheel-") and os.stat(path).st_mtime < time.time() - 3600:
-                    self.remove(path)
         except OSError:
             pass
 
@@ -210,7 +208,9 @@ class State:
         waited for, the time of the last reservation is read and, if `gap` seconds have passed, this
         one is written: so two loops of this Mac cannot both reserve inside the gap. The time is
         written before the call that uses it, so an attempt whose answer is lost still counts. It
-        bounds when wheels are dispatched, not the order they reach cmux in."""
+        bounds when wheels are dispatched, not the order they reach cmux in. The file is one of a
+        few bytes a terminal and is never removed: removing it while another loop holds it open
+        would let a third loop lock a new file and bypass the stamp."""
         path = os.path.join(self.directory, "wheel-" + surface)
         try:
             descriptor = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -1464,22 +1464,16 @@ class Loop:
         viewer is checked, and the event goes only to a program that reads the mouse in SGR."""
         attachment = self.attachment(command)
         direction, column, row = (command.get(key) for key in ("direction", "column", "row"))
-        number = command.get("wheel_seq")
         if direction not in ("up", "down") or any(type(cell) is not int or cell < 0 for cell in (column, row)):
             raise Failure("invalid", "direction is up or down, and column and row are a cell of the pane")
-        if number is not None and type(number) is not int:
-            raise Failure("invalid", "wheel_seq must be a whole number")
         if not self.timing["raw_wheel"]:
             raise Failure("unavailable", "Wheel events are not enabled on this Mac")
         surface = attachment.surface
         text = "\x1b[<%d;%d;%dM" % (64 if direction == "up" else 65, column + 1, row + 1)
         params = {"surface_id": surface, "client_id": attachment.participant, "text": text}
-        reply = self.send(
+        return self.send(
             attachment, "mobile.terminal.input", params, lambda: self.require_sgr_mouse(surface, column, row),
             lambda: self.state.reserve_wheel(surface, self.timing["wheel_gap"]), fence=True, boost=True)
-        if number is not None:
-            reply["wheel_seq"] = number
-        return reply
 
     def require_sgr_mouse(self, surface, column, row):
         """What the pane is now: an alternate screen, named by the anchor cmux echoed, whose program

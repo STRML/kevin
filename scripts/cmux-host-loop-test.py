@@ -1730,8 +1730,8 @@ class WheelTests(unittest.TestCase):
     def test_sends_one_sgr_event_at_a_one_based_cell_and_says_how_it_went(self):
         loop = self.start(wheel_gap=0.0)
         loop.expect("grid")
-        up = self.wheel(loop, 2, direction="up", wheel_seq=5)
-        down = self.wheel(loop, 3, direction="down", wheel_seq=6, column=0, row=0)
+        up = self.wheel(loop, 2, direction="up")
+        down = self.wheel(loop, 3, direction="down", column=0, row=0)
         for reply in (up, down):
             loop.assert_ok(reply)
         self.assertEqual(
@@ -1739,7 +1739,8 @@ class WheelTests(unittest.TestCase):
             ["\x1b[<64;8;5M", "\x1b[<65;1;1M"])
         self.assertEqual(
             {call["client_id"] for call in loop.fake.called("mobile.terminal.input")}, {loop.participant()})
-        self.assertEqual((up["delivery"], up["wheel_seq"], up["surface_id"]), ("sent", 5, ONE))
+        self.assertEqual((up["delivery"], up["surface_id"]), ("sent", ONE))
+        self.assertNotIn("wheel_seq", up)
         self.assertIsInstance(up["after_seq"], int)
 
     def test_stays_off_until_the_queuing_check_is_in_and_says_so_before_any_gesture(self):
@@ -1753,8 +1754,7 @@ class WheelTests(unittest.TestCase):
 
     def test_refuses_what_is_not_a_wheel(self):
         loop = self.start(wheel_gap=0.0)
-        bad = [{"direction": "sideways"}, {"direction": None}, {"column": -1}, {"row": 1.5}, {"column": "3"},
-               {"wheel_seq": "1"}]
+        bad = [{"direction": "sideways"}, {"direction": None}, {"column": -1}, {"row": 1.5}, {"column": "3"}]
         for number, fields in enumerate(bad, start=2):
             self.assertEqual(self.wheel(loop, number, **fields)["error"]["code"], "invalid", fields)
         self.assertEqual(loop.fake.called("mobile.terminal.input"), [])

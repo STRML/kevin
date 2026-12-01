@@ -56,7 +56,7 @@ enum CmuxWireVectors {
         ("viewportTake", 16, .viewport(attachment, columns: 50, rows: 30, take: true)),
         ("scroll", 17, .scroll(attachment, lines: -3, column: 7, row: 4)),
         ("click", 18, .click(attachment, column: 12, row: 8)),
-        ("wheel", 19, .wheel(attachment, up: true, column: 7, row: 4, wheelSeq: 5)),
+        ("wheel", 19, .wheel(attachment, up: true, column: 7, row: 4)),
         ("wheelDown", 20, .wheel(attachment, up: false, column: 0, row: 0)),
         ("clearViewport", 7, .clearViewport(attachment)),
         ("settle", 12, .settle(attachment)),
@@ -207,21 +207,19 @@ enum CmuxWireVectors {
     @Test func aScrollOrWheelReplyCarriesHowItWentAndTheFence() throws {
         let line = Data(
             (#"{"t":"result","id":2,"ok":true,"surface_id":"\#(Self.surface)","delivery":"queued","queued":true,"#
-                + #""after_seq":4,"wheel_seq":5}"#).utf8)
+                + #""after_seq":4}"#).utf8)
         guard case .result(_, .success(let reply)) = CmuxEvent(line: line) else {
             Issue.record("not a reply")
             return
         }
         #expect(reply.queued)
         #expect(reply.afterSeq == 4)
-        #expect(reply.wheelSeq == 5)
         let plain = Data(#"{"t":"result","id":3,"ok":true}"#.utf8)
         guard case .result(_, .success(let bare)) = CmuxEvent(line: plain) else {
             Issue.record("not a reply")
             return
         }
         #expect(bare.afterSeq == nil)
-        #expect(bare.wheelSeq == nil)
     }
 
     @Test func theWheelCodesAreTheLoopsOwn() {

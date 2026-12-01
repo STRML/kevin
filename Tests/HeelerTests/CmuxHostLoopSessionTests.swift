@@ -1047,8 +1047,7 @@ final class SteppedClock: Sendable {
         try await attach(started)
         let first = try await stalledSend(started)
         let wheel = CmuxCommand.wheel(
-            Self.first, up: true, column: 0, row: 0, wheelSeq: 1,
-            sendBy: clock.now.advanced(by: .milliseconds(200)))
+            Self.first, up: true, column: 0, row: 0, sendBy: clock.now.advanced(by: .milliseconds(200)))
         let second = sending(wheel, on: started.session)
         #expect(try await soon { await started.session.pendingCount == 2 })
         clock.advance(.milliseconds(300))

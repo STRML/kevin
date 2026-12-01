@@ -14,6 +14,7 @@ Line kinds (every line has "t"):
   header  {format: "cmux-scroll-trace-v1", name, description, columns, rows, footer_rows,
            uplink_ms, downlink_ms}: the link's delays, 0 unless a trace is about them
   wheel   {at, wheel_seq, sent, dispatched, direction, column, row, reply}
+          `wheel_seq` only numbers the trace's wheels; the wire carries no such number.
           `sent` is when the app wrote the command, `dispatched` when the loop sent it on to cmux
           (sent + uplink), `at` when the reply reached the app. `reply` is
           {"delivery": "sent"|"queued", "after_seq": n} or {"error": {"code": ...}}.
