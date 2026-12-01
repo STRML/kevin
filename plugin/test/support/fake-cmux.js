@@ -21,6 +21,13 @@ export class FakeCmux {
   refusal = null;
   failing = new Set();
   failureCode = "method_not_found";
+  /** How many replayed events fit before cmux finds the socket full and closes it. */
+  replayLimit = Infinity;
+  /** Closes a subscription before it is acknowledged. */
+  rejectStreams = false;
+  afterAck = () => {};
+  answerDelayMs = 0;
+  #requestSockets = new Set();
   #retained = [];
   #sockets = new Set();
   #streams = new Map();
@@ -133,8 +140,8 @@ export class FakeCmux {
       payload,
     };
     this.#retained.push(frame);
-    for (const [stream, categories] of this.#streams) {
-      if (categories.includes(category)) stream.write(`${JSON.stringify(frame)}\n`);
+    for (const [stream, accepts] of this.#streams) {
+      if (accepts(frame)) stream.write(`${JSON.stringify(frame)}\n`);
     }
   }
 
@@ -150,6 +157,18 @@ export class FakeCmux {
     this.gapNext = true;
     for (const stream of this.#streams.keys()) stream.destroy();
     this.#streams.clear();
+  }
+
+  /** Closes every event stream, losing nothing it retains. */
+  cutStreams() {
+    for (const stream of this.#streams.keys()) stream.destroy();
+    this.#streams.clear();
+  }
+
+  /** What cmux does to a request connection left idle. */
+  cutRequests() {
+    for (const socket of this.#requestSockets) socket.destroy();
+    this.#requestSockets.clear();
   }
 
   sendRaw(line) {
@@ -189,7 +208,21 @@ export class FakeCmux {
     }
     if (method === "events.stream") {
       this.streamParams.push(params);
-      const gap = this.gapNext;
+      if (this.rejectStreams) {
+        socket.destroy();
+        return;
+      }
+      // cmux's rule: a name filter and a category filter both narrow, replay included.
+      const names = params.names ?? [];
+      const categories = params.categories ?? [];
+      const accepts = (frame) =>
+        (names.length === 0 || names.includes(frame.name)) &&
+        (categories.length === 0 || categories.includes(frame.category));
+      const after = params.after_seq;
+      // A gap has lost what would have been replayed.
+      const gapNow = this.gapNext;
+      const replayed =
+        gapNow || after === undefined ? [] : this.#retained.filter((frame) => frame.seq > after && accepts(frame));
       this.gapNext = false;
       socket.write(
         `${JSON.stringify({
@@ -197,20 +230,23 @@ export class FakeCmux {
           protocol: "cmux-events",
           version: 1,
           boot_id: this.bootId,
-          replay_count: 0,
+          replay_count: replayed.length,
           heartbeat_interval_seconds: 15,
-          resume: { after_seq: params.after_seq ?? null, gap, latest_seq: this.seq, oldest_seq: 1, next_seq: this.seq + 1 },
+          resume: { after_seq: after ?? null, gap: gapNow, latest_seq: this.seq, oldest_seq: 1, next_seq: this.seq + 1 },
         })}\n`,
       );
-      const categories = params.categories ?? [];
-      // cmux replays what it still holds after the cursor; a gap has lost it.
-      const replayed = gap || params.after_seq === undefined ? [] : this.#retained;
-      for (const frame of replayed) {
-        if (frame.seq > params.after_seq && categories.includes(frame.category)) socket.write(`${JSON.stringify(frame)}\n`);
+      const fits = replayed.slice(0, this.replayLimit);
+      const lines = fits.map((frame) => `${JSON.stringify(frame)}\n`).join("");
+      if (fits.length < replayed.length) {
+        socket.end(lines);
+        return;
       }
-      this.#streams.set(socket, categories);
+      socket.write(lines);
+      this.#streams.set(socket, accepts);
+      this.afterAck();
       return;
     }
+    this.#requestSockets.add(socket);
     const results = {
       "mobile.workspace.list": () => {
         this.snapshots += 1;
@@ -235,6 +271,16 @@ export class FakeCmux {
       "window.list": () => ({ windows: [{ id: surfaceId("x"), key: this.frontmost, visible: true }] }),
       "system.identify": () => ({ focused: this.focused === null ? null : { surface_id: this.focused } }),
     };
+    if (this.answerDelayMs > 0) {
+      const delayMs = this.answerDelayMs;
+      setTimeout(() => this.#reply(socket, id, method, results), delayMs);
+      return;
+    }
+    this.#reply(socket, id, method, results);
+  }
+
+  #reply(socket, id, method, results) {
+    if (socket.destroyed) return;
     const result = this.failing.has(method) ? undefined : results[method];
     socket.write(
       `${JSON.stringify(

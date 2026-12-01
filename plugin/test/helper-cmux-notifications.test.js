@@ -15,7 +15,16 @@ const vectors = JSON.parse(readFileSync(new URL("../test-vectors/cmux-notify-v1.
 const KEY = randomBytes(32);
 const TOKEN = "a0".repeat(32);
 const DEBOUNCE_MS = 15;
-const TIMINGS = { pollMs: 10, reconcileMs: 20, retryDelayMs: 20, retryCeilingMs: 200, refreshGapMs: 5 };
+const TIMINGS = {
+  pollMs: 10,
+  reconcileMs: 20,
+  retryDelayMs: 20,
+  retryCeilingMs: 200,
+  refreshGapMs: 5,
+  resubscribeMs: 15,
+  catchUpMs: 2,
+  steadyMs: 150,
+};
 
 let directory;
 let cmux;
@@ -450,6 +459,187 @@ suite("cmux review cases", () => {
       assert.deepEqual(statuses(), ["done"]);
     });
   }
+});
+
+suite("cmux event stream drops", () => {
+  const statuses = () => sent.map(({ payload }) => payload.status);
+  const lines = (text) => logs.filter((line) => line.includes(text)).length;
+  const slowRetries = { ...TIMINGS, retryDelayMs: 5000, retryCeilingMs: 5000 };
+  const launch = (options = {}) => {
+    helper = start({
+      directory,
+      log: (line) => logs.push(line),
+      connect: cmux.connect,
+      inspectProcess: async (pid) => processVerdict(pid),
+      userActive: async () => present,
+      sendAlert: async (device, envelope) => {
+        sent.push({ device, payload: open(envelope) });
+        return "ok";
+      },
+      timings: slowRetries,
+      ...options,
+    });
+  };
+
+  test("asks only for the events it reads, by name", async () => {
+    launch();
+    await settle();
+    const params = cmux.streamParams[0];
+    assert.equal(params.categories, undefined);
+    assert.deepEqual([...params.names].sort(), [
+      "agent.hook.AskUserQuestion",
+      "agent.hook.ExitPlanMode",
+      "agent.hook.PermissionRequest",
+      "agent.hook.SessionStart",
+      "agent.hook.Stop",
+      "agent.hook.UserPromptSubmit",
+      "notification.created",
+      "program_status.changed",
+      "sidebar.metadata.updated",
+    ]);
+  });
+
+  test("pushes a Done that lands while the stream is down, exactly once", async () => {
+    launch();
+    await settle();
+    cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    cmux.cutStreams();
+    cmux.notify("a", "Completed");
+    await waitFor(() => cmux.streaming, "a new subscription", 1000);
+    await settle();
+    cmux.cutStreams();
+    await waitFor(() => cmux.streaming, "another subscription", 1000);
+    await settle();
+    assert.deepEqual(statuses(), ["done"]);
+  });
+
+  test("pushes a Done that lands before the first look at this cmux could finish", async () => {
+    let cut = false;
+    cmux.afterAck = () => {
+      if (cut) return;
+      cut = true;
+      setTimeout(() => {
+        cmux.notify("a", "Completed");
+        cmux.cutStreams();
+        cmux.cutRequests();
+      }, 2);
+    };
+    // Nothing is answered until the stream that acknowledged has gone.
+    cmux.answerDelayMs = 40;
+    launch();
+    await waitFor(() => sent.length > 0, "the Done push");
+    await sleep(100);
+    assert.deepEqual(statuses(), ["done"]);
+  });
+
+  test("keeps pushing once while the stream drops over and over, and says so once", async () => {
+    launch();
+    await settle();
+    cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    for (let drop = 0; drop < 8; drop += 1) {
+      cmux.cutStreams();
+      if (drop === 3) cmux.notify("a", "Completed");
+      await waitFor(() => cmux.streaming, "a new subscription", 1000);
+      await sleep(20);
+    }
+    await settle();
+    assert.deepEqual(statuses(), ["done"]);
+    assert.equal(lines("stream dropped"), 1);
+    assert.equal(lines("connected to cmux"), 1);
+    await waitFor(() => lines("stream steady") === 1, "the steady line");
+    cmux.cutStreams();
+    await waitFor(() => lines("stream dropped") === 2, "the next drop to be said");
+  });
+
+  test("keeps a pending push through a drop", async () => {
+    writeFileSync(join(directory, "notify.json"), JSON.stringify({ debounce_ms: 120 }));
+    launch();
+    await settle();
+    cmux.notify("a", "Permission");
+    await sleep(40);
+    cmux.cutStreams();
+    const began = Date.now();
+    await waitFor(() => sent.length === 1, "the push", 1000);
+    assert.ok(Date.now() - began < 400, `${Date.now() - began} ms`);
+  });
+
+  test("backs off while subscriptions fail before they are acknowledged", async () => {
+    cmux.rejectStreams = true;
+    launch({ timings: TIMINGS });
+    await sleep(600);
+    assert.ok(cmux.streamParams.length <= 8, `${cmux.streamParams.length} subscriptions in 600 ms`);
+  });
+
+  test("works through a replay cmux keeps cutting off, from where it got to", async () => {
+    processes = { 700: "headless" };
+    for (let prompt = 0; prompt < 40; prompt += 1) cmux.hook("b", "UserPromptSubmit");
+    cmux.hook("a", "UserPromptSubmit", 700);
+    cmux.replayLimit = 4;
+    launch();
+    await waitFor(() => cmux.streaming, "the replay to be read through", 2000);
+    await settle();
+    cmux.notify("a", "Completed");
+    await settle();
+    assert.deepEqual(statuses(), []);
+    const cursors = cmux.streamParams.map((params) => params.after_seq);
+    assert.deepEqual(cursors, [...cursors].sort((left, right) => left - right));
+  });
+
+  test("gives up a replay that gets nowhere and listens from now", async () => {
+    for (let prompt = 0; prompt < 5; prompt += 1) cmux.hook("a", "UserPromptSubmit");
+    cmux.replayLimit = 0;
+    launch();
+    await waitFor(() => cmux.streaming, "a live subscription", 2000);
+    assert.equal(cmux.streamParams.at(-1).after_seq, cmux.seq);
+    assert.equal(lines("could not be replayed"), 1);
+  });
+
+  test("resumes after the last event received, though its process is still being read", async () => {
+    let release;
+    const read = new Promise((done) => (release = done));
+    launch({ inspectProcess: () => read });
+    await settle();
+    cmux.hook("a", "UserPromptSubmit", 101);
+    cmux.hook("a", "UserPromptSubmit", 102);
+    await sleep(30);
+    const last = cmux.seq;
+    cmux.cutStreams();
+    try {
+      await waitFor(() => cmux.streaming, "a new subscription", 1000);
+      assert.equal(cmux.streamParams.at(-1).after_seq, last);
+    } finally {
+      release(null);
+    }
+  });
+
+  test("reopens a request connection cmux closed, without starting over", async () => {
+    launch();
+    await settle();
+    cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    const subscriptions = cmux.streamParams.length;
+    cmux.cutRequests();
+    cmux.notify("a", "Completed");
+    await settle();
+    assert.deepEqual(statuses(), ["done"]);
+    assert.equal(cmux.streamParams.length, subscriptions);
+    assert.equal(lines("lost cmux"), 0);
+  });
+
+  test("repeats nothing for a device that registers again", async () => {
+    launch();
+    await settle();
+    cmux.notify("a", "Permission");
+    await settle();
+    register({ session: "rex" });
+    await waitFor(() => !cmux.streaming, "the stream to close");
+    register();
+    await waitFor(() => cmux.streaming, "a new subscription", 1000);
+    await settle();
+    assert.deepEqual(statuses(), ["blocked"]);
+  });
 });
 
 suite("cmux connection", () => {
