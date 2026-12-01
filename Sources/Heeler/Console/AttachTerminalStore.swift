@@ -721,7 +721,7 @@ final class AttachTerminalStore {
             guard let self, !Task.isCancelled else { return }
             self.sizeNoticeTask = nil
             guard self.wantsSizeNotice, self.sizeNotice == nil, let server = self.sizeReport?.server else { return }
-            self.sizeNotice = TerminalSizeNotice(server: server, phase: .offered)
+            self.sizeNotice = TerminalSizeNotice(server: server, phase: .offered, offersTakeOver: self.sizeReport?.offersSizeTakeOver == true)
         }
     }
 

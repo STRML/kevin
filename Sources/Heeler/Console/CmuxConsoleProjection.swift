@@ -5,6 +5,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     typealias Connect = @Sendable () async throws -> any CmuxTransport
 
     let host: Host
+    let chatDeadline: Duration
     private let connect: Connect
     private let onChange: @MainActor @Sendable () -> Void
     private var run: Task<Void, Never>?
@@ -67,8 +68,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private var detaching: [String: (UUID, Task<Void, Never>)] = [:]
     var chatTypings: [String: CmuxChatTyping] = [:]
 
-    init(host: Host, connect: @escaping Connect, onChange: @escaping @MainActor @Sendable () -> Void) {
+    init(host: Host, connect: @escaping Connect, chatDeadline: Duration = .seconds(10),
+         onChange: @escaping @MainActor @Sendable () -> Void) {
         self.host = host
+        self.chatDeadline = chatDeadline
         self.connect = connect
         self.onChange = onChange
     }
@@ -157,7 +160,6 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             }, uniquingKeysWith: { first, _ in first })
             workspaces = rows.workspaceRows { paths[$0] }
             for id in surfaces.keys.filter({ terminalsByPane[$0] == nil }) { drop(id, reason: TerminalProgramEnd.finished) }
-            chatTypings = chatTypings.filter { agents[$0.key] != nil }
             sidebarRevision &+= 1
             status = .connected
         case .grid(let frame) where generation == frame.generation:
@@ -190,7 +192,6 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         inventory = nil
         for id in Array(surfaces.keys) { drop(id, reason: reason) }
         detaching.removeAll()
-        chatTypings.removeAll()
         agentsByPane.removeAll()
         terminalsByPane.removeAll()
         workspaces.removeAll()
@@ -203,7 +204,6 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         for viewer in surface.viewers.values { viewer.finish(throwing: reason) }
         surface.viewers.removeAll()
         surface.users.removeAll()
-        chatTypings[id] = nil
     }
 
     func resume() async { start(isActive: true) }
@@ -306,7 +306,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         surface.viewers[user] = viewer
         viewer.receive(surface.grid)
         let session = viewer.open(columns: request.cols, rows: request.rows,
-                                  visible: request.isViewed && handler.takesSizeOnOpen())
+                                  visible: request.isViewed)
         try await handler.runEndingSession(session)
     }
 

@@ -166,7 +166,7 @@ extension HostCapabilities {
             self.init(startsAgents: true, startsTerminals: true, renameAgent: false, renamesWorkspaces: false,
                       worktrees: false, uploads: true, composerSend: true, chat: true, tabNames: false,
                       closeTab: true, syncLayoutFromPlugin: false, takeOver: false, retainsHiddenTerminals: false,
-                      chatPrograms: [.claude, .codex, .omp, .agy], requiresBoundAntigravity: true, copiesPaneID: true)
+                      chatPrograms: [.claude, .codex, .omp, .agy], copiesPaneID: true)
             return
         }
         guard serverKind != .rex else {

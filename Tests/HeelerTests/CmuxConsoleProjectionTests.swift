@@ -47,20 +47,23 @@ struct CmuxConsoleProjectionTests {
     }
 }
 
-private actor RecordingCmuxTransport: CmuxTransport {
+actor RecordingCmuxTransport: CmuxTransport {
     nonisolated let routeID: UUID? = nil
     nonisolated let files = ScriptedTmuxHost()
     nonisolated var hostHelperHost: any HostHelperHost { files }
     nonisolated var hostServices: any HostServices { files }
     let isConnected = true
     nonisolated let eventsPipe = AsyncThrowingStream<CmuxEvent, any Error>.makeStream()
+    var beforeReply: (@Sendable (CmuxCommand) async throws -> Void)?
+    func script(_ operation: (@Sendable (CmuxCommand) async throws -> Void)?) { beforeReply = operation }
     var reply = CmuxReply()
     func setReply(_ reply: CmuxReply) { self.reply = reply }
     private(set) var commands: [(Int?, CmuxCommand)] = []
     func status() throws -> CmuxStatus { throw CmuxFailure.notConnected }
     func events() -> AsyncThrowingStream<CmuxEvent, any Error> { eventsPipe.stream }
-    func send(_ command: CmuxCommand, generation: Int?) -> CmuxReply {
+    func send(_ command: CmuxCommand, generation: Int?) async throws -> CmuxReply {
         commands.append((generation, command))
+        try await beforeReply?(command)
         return reply
     }
     func close() { eventsPipe.continuation.finish() }
