@@ -1,10 +1,10 @@
 // The end of an Agent's own transcript: Claude Code's and Codex's session files.
 // Only the file named for the session is read, only its last 512 KB, and only a
-// regular file the user owns, reached by no link.
+// regular file the user owns, reached from the Agent's folder through no link.
 
 import { constants } from "node:fs";
-import { open, readdir, realpath } from "node:fs/promises";
-import { join, sep } from "node:path";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { join, relative, sep } from "node:path";
 
 const TAIL_BYTES = 512 * 1024;
 const PROJECT_LIMIT = 2000;
@@ -13,15 +13,34 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const isSessionId = (value) => typeof value === "string" && SESSION_ID.test(value) && !value.includes("..");
 
+/** What stands at `path` under `root`, or null where any step to it is a link or leaves `root`. */
+async function reached(root, path) {
+  let step = root;
+  let status = null;
+  for (const name of relative(root, path).split(sep)) {
+    if (name === "..") return null;
+    step = join(step, name);
+    status = await lstat(step);
+    if (status.isSymbolicLink()) return null;
+  }
+  return status;
+}
+
 /** The JSON lines at the end of `path`, or null for a file that may not be read. */
-async function tailOf(root, path) {
+export async function tailOf(root, path, { beforeOpen = () => {} } = {}) {
   let file;
   try {
-    const [inside, resolved] = await Promise.all([realpath(root), realpath(path)]);
-    if (!resolved.startsWith(inside + sep)) return null;
+    // The root may itself be a link: the user's own choice of folder.
+    const inside = await realpath(root);
+    const target = join(inside, relative(root, path));
+    if ((await reached(inside, target)) === null) return null;
+    beforeOpen();
     // No link at the end, and no wait on a pipe put where the file should be.
-    file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    file = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const status = await file.stat();
+    // A folder on the way may have changed since: what is open must still be what the path reaches.
+    const now = await reached(inside, target);
+    if (now === null || now.ino !== status.ino || now.dev !== status.dev) return null;
     if (!status.isFile() || status.uid !== process.getuid()) return null;
     const from = Math.max(0, status.size - TAIL_BYTES);
     const buffer = Buffer.alloc(status.size - from);

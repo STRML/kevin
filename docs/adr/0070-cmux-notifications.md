@@ -124,12 +124,14 @@ carries no subagent marker.
   rollout, found by the session a hook named and the agent's own
   `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. Failing those, the cmux notification's
   body is the text. Only the last 512 KB of that one file is read, and only if
-  it is a regular file the user owns, reached by no link.
+  it is a regular file the user owns, reached from that folder through no
+  link, checked before and after it is opened.
 - **Only this turn.** A feed request must name the pane's session, be pending,
   and be made within ten seconds before the notification; two that fit mean
   neither is used. Transcript words must come after the turn's prompt and no
-  later than the notification. A prompt or question newer than the notification
-  drops the detail. A duration is left out when the transcript's last prompt and the
+  more than a second after the notification, and before any later prompt. A
+  prompt newer than the notification by any amount drops the detail, as does a
+  question more than a second newer. A duration is left out when the transcript's last prompt and the
   last prompt a hook reported differ. A detail gets one second for the whole decision, then the
   alert goes without it, and an alert that a detail makes too large for APNs is
   sent without it. A retried send repeats the detail first found.

@@ -9,7 +9,9 @@ import { claudeEntries, codexEntries } from "./transcript.js";
 
 // A request and the notification that shows it are made about together.
 const REQUEST_LEAD_MS = 10_000;
-const NOTICE_LAG_MS = 5000;
+// How far after the notification its own records may be stamped. A prompt after
+// it, by any amount, begins another turn.
+const NOTICE_LAG_MS = 1000;
 // cmux writes some times to the second.
 const SECOND_MS = 1000;
 // With no turn start known, only what was said just before the notification counts.
@@ -107,13 +109,24 @@ const isPrompt = (entry) =>
   (typeof entry.message?.content === "string" ||
     (blocksOf(entry).some((block) => block.type === "text") && !blocksOf(entry).some((block) => block.type === "tool_result")));
 
+/** `entries` up to where `begins` marks a turn begun after the notification. */
+function beforeNextTurn(entries, turn, begins) {
+  const next = entries.findIndex((entry) => begins(entry) && entry.at > turn.end);
+  return next < 0 ? entries : entries.slice(0, next);
+}
+
 /** The conversation's own entries up to the notification, each with its time. */
 function claudeConversation(entries, sessionId, turn) {
-  return entries
+  const own = entries
     .filter((entry) => !entry.isSidechain && !entry.isMeta && (entry.sessionId ?? sessionId) === sessionId)
     .map((entry) => ({ ...entry, at: instant(entry.timestamp) }))
     .filter((entry) => entry.at !== null && entry.at <= turn.end + NOTICE_LAG_MS);
+  return beforeNextTurn(own, turn, isPrompt);
 }
+
+const beginsCodexTurn = ({ type, payload }) =>
+  (type === "event_msg" && ["task_started", "turn_started", "user_message"].includes(payload?.type)) ||
+  (type === "response_item" && payload?.type === "message" && payload.role === "user");
 
 /** What was written in this turn: after its prompt, and not before it began. */
 function ofThisTurn(conversation, turn) {
@@ -210,11 +223,10 @@ async function fromTranscript({ status, pane, notice, turn, home }) {
   const entries = await codexEntries({ codexHome, sessionId });
   if (entries === null) return null;
   const earliest = turn.start > 0 ? turn.start - SECOND_MS : turn.end - RECENT_MS;
-  const within = entries.filter((entry) => {
-    const at = instant(entry.timestamp);
-    return at !== null && at >= earliest && at <= turn.end + NOTICE_LAG_MS;
-  });
-  return CODEX_READERS[status](within);
+  const within = entries
+    .map((entry) => ({ ...entry, at: instant(entry.timestamp) }))
+    .filter((entry) => entry.at !== null && entry.at >= earliest && entry.at <= turn.end + NOTICE_LAG_MS);
+  return CODEX_READERS[status](beforeNextTurn(within, turn, beginsCodexTurn));
 }
 
 function fromNotice({ status, notice }) {
@@ -260,8 +272,14 @@ const attempt = async (source) => {
  */
 export async function cmuxDetail({ status, pane, notice, feed, current = () => pane, home = homedir() }) {
   if (!NOTICE_CLASSES[status]?.includes(notice?.class)) return null;
-  const start = pane.strongAt <= notice.createdAt + NOTICE_LAG_MS ? (pane.strongAt ?? 0) : 0;
+  const start = pane.strongAt <= notice.createdAt ? (pane.strongAt ?? 0) : 0;
   const turn = { start, end: notice.createdAt };
+  // A prompt since the notification, or a later question, has moved the pane on.
+  const hasMovedOn = () => {
+    const { strongAt = 0, requestAt = 0 } = current();
+    return strongAt > turn.end || (status === "blocked" && requestAt > turn.end + NOTICE_LAG_MS);
+  };
+  if (hasMovedOn()) return null;
   const sources = [
     ...(status === "blocked" ? [() => fromFeed({ feed, pane, turn })] : []),
     () => fromTranscript({ status, pane, notice, turn, home }),
@@ -271,9 +289,6 @@ export async function cmuxDetail({ status, pane, notice, feed, current = () => p
   for (let next = 0; found === null && next < sources.length; next += 1) {
     found = await attempt(sources[next]);
   }
-  // A prompt or a question since then, even one that came while reading, has moved the pane on.
-  const now = current();
-  const movedOn =
-    (now.strongAt ?? 0) > turn.end + NOTICE_LAG_MS || (status === "blocked" && (now.requestAt ?? 0) > turn.end + NOTICE_LAG_MS);
-  return movedOn ? null : withDuration(found, turn);
+  // Asked again: the prompt can have come while reading.
+  return hasMovedOn() ? null : withDuration(found, turn);
 }
