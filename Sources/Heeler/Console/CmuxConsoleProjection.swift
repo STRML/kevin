@@ -79,7 +79,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
 
     static var disconnectedOnTheMac: TransportError {
         .hostFeatureUnavailable(feature: String(
-            localized: "This device was disconnected from the terminal on the Mac. Tap Reattach to reconnect."))
+            localized: "This device was disconnected from the terminal on the Mac. Open the terminal and tap Reattach to reconnect."))
     }
 
     private var surfaces: [String: Surface] = [:]
