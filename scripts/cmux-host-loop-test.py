@@ -1054,6 +1054,19 @@ class AttachmentTests(unittest.TestCase):
             loop.assert_ok(loop.result(number))
             self.assertEqual(loop.expect("grid", surface_id=ONE)["grid"]["row_spans"][0]["text"], "first")
 
+    def test_screens_are_numbered_and_a_barrier_names_the_first_that_follows_it(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.attach()
+        self.assertEqual(loop.expect("grid")["seq"], 1)
+        loop.fake.screens[ONE] = "second"
+        self.assertEqual(loop.expect("grid")["seq"], 2)
+        loop.send(id=2, gen=1, cmd="settle", surface_id=ONE)
+        named = loop.result(2)["seq"]
+        self.assertEqual((named, loop.expect("grid")["seq"]), (3, 3))
+        loop.attach(identifier=3)
+        self.assertEqual(loop.expect("grid")["seq"], 1)
+
     def disconnected(self, command):
         loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
         loop.fake.disconnect_on_mac(ONE, loop.participant())
