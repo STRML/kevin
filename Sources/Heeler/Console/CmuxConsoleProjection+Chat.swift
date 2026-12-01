@@ -11,6 +11,10 @@ extension CmuxConsoleProjection {
         return HerdrCoreTerminalRecord(cmuxSurfaceID: id, foregroundPID: pid, kind: agent.kind, cwd: agent.cwd)
     }
 
+    private static func takesBracketedPaste(_ grid: CmuxGrid) -> Bool {
+        grid.modes.contains { !$0.ansi && $0.code == 2004 && $0.on }
+    }
+
     private func chatForeground(_ id: String) -> CmuxChatForeground? {
         guard let kind = agentsByPane[id]?.agent.kind,
               let pid = inventory?.workspaces.lazy.flatMap(\.terminals).first(where: { $0.id == id })?.foregroundPID
@@ -156,7 +160,7 @@ extension CmuxConsoleProjection {
         let screen = grid.chatScreen
         let blocked = BlockedDialogParser.parse(screen, program: program).fingerprint != nil
         return CmuxChatSnapshot(holder: holder, screen: screen,
-                                bracketedPaste: grid.chatBracketedPaste, blocked: blocked,
+                                bracketedPaste: Self.takesBracketedPaste(grid), blocked: blocked,
                                 localWrites: localWrites, showsLiveRows: grid.showsLiveRows, foreground: foreground)
     }
 
@@ -217,7 +221,7 @@ extension CmuxConsoleProjection {
                         }
                         if index == 0 {
                             try check(CmuxChatSight(
-                                screen: grid.chatScreen, bracketedPaste: grid.chatBracketedPaste,
+                                screen: grid.chatScreen, bracketedPaste: Self.takesBracketedPaste(grid),
                                 foreground: self.chatForeground(surface.id)))
                         }
                     }
@@ -293,8 +297,6 @@ final class CmuxComposerSend: CheckedComposerSend {
 }
 
 private extension CmuxGrid {
-    var chatBracketedPaste: Bool { modes.contains { !$0.ansi && $0.code == 2004 && $0.on } }
-
     var chatScreen: ANSIScreen {
         let spans = Dictionary(grouping: rowSpans, by: \.row)
         let lines = (0..<rows).map { row in
