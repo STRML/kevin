@@ -2152,7 +2152,7 @@ struct AgentChatSurfaceView: View {
     private var agentSwitcher: TerminalAgentSwitcher {
         let items = PerfTrace.span("switcher.items") {
             TerminalAgentSwitcherItem.items(
-                for: console.chatDisplayAgents, onHosts: hostFilter, showing: agent.id,
+                for: console.switcherAgents, onHosts: hostFilter, showing: agent.id,
                 pins: console.pins,
                 layout: { console.rowLayout(for: $0) })
         }

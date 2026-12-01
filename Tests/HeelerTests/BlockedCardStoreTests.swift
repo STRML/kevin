@@ -161,9 +161,11 @@ struct BlockedCardStoreTests {
             await chat.pane.show(frame < 40 || (120..<160).contains(frame) ? question : empty)
             store.update(activity: [.working, .idle, .blocked][frame % 3])
             store.update(transcript: Self.transcript(), recordEnd: UInt64(frame))
+            store.show()
             // The visible timer and a transcript wake can both enter refresh.
             await store.refresh()
         }
+        #expect(store.dialogWatchStarts == 1)
         #expect(await chat.pane.reads <= 11) // t = 0...10 inclusive
         #expect(transitions.count >= 2)
         for (before, after) in zip(transitions, transitions.dropFirst()) {

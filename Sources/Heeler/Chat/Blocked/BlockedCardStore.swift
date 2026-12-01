@@ -37,6 +37,7 @@ struct BlockedScreenIO: Sendable {
     /// A tmux Pane may retain the preceding process's Working report at first trust.
     var checksTrustWithStaleWorkingReport = false
     var checksVisibleClaudeDialogs = false
+    var dialogProbePace: ClaudeDialogProbePace?
     var readScreen: @Sendable () async throws -> ANSIScreen
     var readOpensAttach = false
     var sendKeys: @Sendable ([String]) async throws -> Void
@@ -74,6 +75,22 @@ struct BlockedCardClock: Sendable {
     var sleep: @Sendable (Duration) async throws -> Void
 
     static let live = BlockedCardClock(now: { ContinuousClock.now }, sleep: { try await Task.sleep(for: $0) })
+}
+
+/// Shared by watchers of one cmux pane, including across view and typing lease replacements.
+@MainActor
+final class ClaudeDialogProbePace {
+    private(set) var nextStart: ContinuousClock.Instant?
+    private var reading = false
+
+    func begin(at now: ContinuousClock.Instant) -> Bool {
+        guard !reading, nextStart.map({ now >= $0 }) != false else { return false }
+        reading = true
+        nextStart = now + .seconds(1)
+        return true
+    }
+
+    func finish() { reading = false }
 }
 
 /// A dialog the parsers know, with the transcript's request for it.
@@ -278,12 +295,14 @@ final class BlockedCardStore {
             case dialog(ClaudeDialogSample)
             case viewport(ClaudeDialogSample)
         }
+        var nextVisibilityChange: ContinuousClock.Instant?
         var previous: Evidence?
         var confirmed: ClaudeDialogSample?
         var viewportPreview: ClaudeDialogSample?
         var displayed: ClaudeDialogSample? { confirmed ?? viewportPreview }
 
         mutating func forgetOccupant() {
+            nextVisibilityChange = nil
             previous = nil
             confirmed = nil
             viewportPreview = nil
@@ -291,6 +310,12 @@ final class BlockedCardStore {
 
         mutating func saw(_ evidence: Evidence?, at time: ContinuousClock.Instant, interval: Duration) {
             if let evidence, evidence == previous {
+                let wasVisible = displayed != nil
+                let willBeVisible = evidence != .absent
+                if wasVisible != willBeVisible, let nextVisibilityChange, time < nextVisibilityChange {
+                    nextRead = time + interval
+                    return
+                }
                 switch evidence {
                 case .absent:
                     confirmed = nil
@@ -301,12 +326,14 @@ final class BlockedCardStore {
                 case .viewport(let sample):
                     if confirmed == nil { viewportPreview = sample }
                 }
+                if wasVisible != (displayed != nil) { nextVisibilityChange = time + .seconds(3) }
             }
             previous = evidence
             let clearScreen = evidence == .absent && displayed == nil
             nextRead = time + interval * (clearScreen ? 3 : 1)
         }
     }
+    @ObservationIgnored private let probePace: ClaudeDialogProbePace
     @ObservationIgnored private var cmuxConnected = true
     @ObservationIgnored private var claudeDialogWatch: ClaudeDialogWatch?
     @ObservationIgnored var onVisibleClaudeDialogChange: (@MainActor (UUID?) -> Void)?
@@ -349,6 +376,9 @@ final class BlockedCardStore {
     @ObservationIgnored private var watcher: Task<Void, Never>?
     @ObservationIgnored private var watchSleep: Task<Void, Never>?
     @ObservationIgnored private var claudeReadRequested = false
+    #if DEBUG
+        @ObservationIgnored private(set) var dialogWatchStarts = 0
+    #endif
     /// The dialog an answer showed no effect on, while it stays on screen.
     @ObservationIgnored private var unconfirmedFingerprint: DialogFingerprint?
     /// The dialog on screen and when it first showed.
@@ -363,6 +393,7 @@ final class BlockedCardStore {
     init(program: ChatProgram, io: BlockedScreenIO, timing: Timing = Timing(), clock: BlockedCardClock = .live) {
         self.program = program
         self.io = io
+        probePace = io.dialogProbePace ?? ClaudeDialogProbePace()
         self.timing = timing
         self.clock = clock
     }
@@ -424,7 +455,10 @@ final class BlockedCardStore {
             case .claude: activity == .idle
             default: false
             }
-        if activity == .blocked { quietSince = clock.now() }
+        if activity == .blocked {
+            quietSince = clock.now()
+            if claudeDialogWatch != nil { requestClaudeRead() }
+        }
         if progress != .acting {
             if !readsScreen {
                 clear()
@@ -567,8 +601,11 @@ final class BlockedCardStore {
 
     /// Coalesce transcript updates during a replay, and interrupt only the pause between reads.
     private func requestClaudeRead() {
+        guard !claudeReadRequested else { return }
         claudeReadRequested = true
-        watchSleep?.cancel()
+        // A transcript burst shares the next sample. Only an eligible probe
+        // needs to interrupt a parked watcher.
+        if probePace.nextStart.map({ clock.now() >= $0 }) != false { watchSleep?.cancel() }
     }
 
     func cmuxConnectionChanged(_ connected: Bool) {
@@ -939,6 +976,10 @@ final class BlockedCardStore {
         let shouldWatch = isVisible && !isSuspended && cmuxConnected && readsScreen
         if shouldWatch && checksCmuxClaude {
             if claudeDialogWatch == nil {
+                #if DEBUG
+                    dialogWatchStarts += 1
+                #endif
+                PerfTrace.count("chat.dialog.watch.start")
                 claudeDialogWatch = ClaudeDialogWatch(nextRead: clock.now())
                 requestClaudeRead()
                 if progress != .acting { clear() }
@@ -982,8 +1023,11 @@ final class BlockedCardStore {
         guard progress != .acting, readsScreen else { return }
         let watchID = claudeDialogWatch?.id
         if checksCmuxClaude {
-            guard let watch = claudeDialogWatch, clock.now() >= watch.nextRead else { return }
+            let now = clock.now()
+            guard let watch = claudeDialogWatch, (claudeReadRequested || now >= watch.nextRead),
+                  probePace.begin(at: now) else { return }
         }
+        defer { if checksCmuxClaude { probePace.finish() } }
         limitFirstUnknownRead()
         let observation = await observe()
         // Whatever it found, or if it failed, the read decided: a card it

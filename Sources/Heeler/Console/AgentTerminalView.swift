@@ -869,7 +869,7 @@ struct AgentTerminalView: View {
     private var agentSwitcher: TerminalAgentSwitcher {
         TerminalAgentSwitcher(
             items: TerminalAgentSwitcherItem.items(
-                for: console.agents, onHosts: hostFilter, showing: agent.id,
+                for: console.switcherAgents.filter { console.savedChatEntries[$0.id] == nil }, onHosts: hostFilter, showing: agent.id,
                 pins: console.pins,
                 layout: { console.rowLayout(for: $0) }),
             selectedID: agent.id,
