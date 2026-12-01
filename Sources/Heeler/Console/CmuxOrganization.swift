@@ -23,7 +23,9 @@ enum CmuxOrganization {
                 let cwd = terminal.currentDirectory ?? space.currentDirectory ?? ""
                 let title = terminal.title
                 let stripped = TerminalTitleGlyphs.strip(title)
-                let kind = agentKind(terminal.agentSource)
+                let kind = agentKind(terminal.agentSource) ?? terminal.foregroundExecutable.flatMap { path in
+                    agentKind((path as NSString).lastPathComponent)
+                }
                 let status = agentStatus(terminal.agentState)
                 tabs.append(TabInfo(agentStatus: status, focused: terminal.isFocused, label: title,
                                     number: index + 1, paneCount: 1, tabID: id, workspaceID: space.id))
@@ -49,6 +51,8 @@ enum CmuxOrganization {
         guard let source else { return nil }
         switch source.lowercased() {
         case "claude_code", "claude-code": return "claude"
+        case "cursor-agent": return "cursor"
+        case "kiro-cli": return "kiro"
         case "antigravity": return "agy"
         case "oh-my-pi", "oh_my_pi": return "omp"
         default: return SupportedAgentKind(rawValue: source.lowercased())?.rawValue

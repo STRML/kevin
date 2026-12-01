@@ -729,7 +729,7 @@ final class StartAgentStore {
     /// A herdr-core Host, and a tmux Host, find Agents through the user's
     /// interactive shell (ADR 0032), not the Host's PATH.
     var discoversThroughUserShell: Bool {
-        selectedHost?.serverKind == .herdrCore || selectedHost?.serverKind == .tmux || selectedHost?.serverKind == .rex
+        [.herdrCore, .tmux, .rex, .cmux].contains(selectedHost?.serverKind)
     }
 
     private var selectedHost: Host? {

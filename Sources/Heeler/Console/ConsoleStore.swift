@@ -2916,7 +2916,10 @@ final class ConsoleStore {
                         onLatencyChange: onLatencyChange,
                         onChange: onChange)
                 case .cmux:
-                    CmuxConsoleProjection(host: host, connect: { [connectCmux, viewports = CmuxViewportLedger()] in try await connectCmux(host, viewports) }, onChange: onChange)
+                    CmuxConsoleProjection(
+                        host: host, connect: { [connectCmux, viewports = CmuxViewportLedger()] in
+                            try await connectCmux(host, viewports)
+                        }, onChange: onChange)
                 case .rex:
                     RexConsoleProjection(
                         host: host, session: makeRexSession(host), memory: coreHostMemory, pins: pins,
@@ -3299,7 +3302,7 @@ final class ConsoleStore {
             let hostID = projection.host.id
             // A Rex Host is POSIX without a probe (ADR 0056).
             guard projection.host.serverKind != .rex,
-                projection.host.serverKind != .tmux,
+                projection.host.serverKind != .tmux, projection.host.serverKind != .cmux,
                 hostPlatformGenerations[hostID] != projection.transportGeneration,
                 mayOfferChat(on: projection)
                     || (projection.host.serverKind == .herdrCore
@@ -4411,7 +4414,7 @@ final class ConsoleStore {
         let platform =
             kind == .rex && host?.rexSocket?.isWindowsPipe == true
             ? .nativeWindows
-            : hostPlatforms[agent.hostID] ?? (kind == .tmux || kind == .rex ? .posix : nil)
+            : hostPlatforms[agent.hostID] ?? (kind == .tmux || kind == .rex || kind == .cmux ? .posix : nil)
         if let platform {
             return AgentChatAvailability.program(
                 for: agent.agent, platform: platform,
