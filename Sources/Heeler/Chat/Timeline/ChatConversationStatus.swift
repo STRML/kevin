@@ -1005,8 +1005,8 @@ struct ChatEmptyConversationView: View {
 
 /// One line over the conversation: the Host is unreachable, a read failed,
 /// or the transcript went away.
-    @Environment(\.chatFonts) private var chatFonts
 struct ChatBanner: View {
+    @Environment(\.chatFonts) private var chatFonts
     let systemImage: String
     let text: String
     var showsProgress = false
