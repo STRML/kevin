@@ -215,8 +215,6 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             let agents = rows.agentRows(liveChange: { _ in nil })
             terminalsByPane = rows.terminalRows(agents: agents, liveChange: { _ in nil })
             agentsByPane = agents
-            for (pane, kind) in kindsBeforeReconnect where agents[pane]?.agent.kind != kind { replacedPanes.insert(pane) }
-            kindsBeforeReconnect.removeAll()
             updateWorkingClaudeRuns(inventory)
             lastKnownAgentsByPane = agents
             let paths = Dictionary(inventory.workspaces.compactMap { space in
@@ -224,6 +222,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             }, uniquingKeysWith: { first, _ in first })
             workspaces = rows.workspaceRows { paths[$0] }
             for id in surfaces.keys.filter({ terminalsByPane[$0] == nil }) { drop(id, reason: TerminalProgramEnd.finished) }
+            for (pane, kind) in kindsBeforeReconnect where agents[pane]?.agent.kind != kind { replacedPanes.insert(pane) }
+            kindsBeforeReconnect.removeAll()
             sidebarRevision &+= 1
             status = .connected
         case .grid(let frame) where generation == frame.generation:
