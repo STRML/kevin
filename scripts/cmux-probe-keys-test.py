@@ -110,6 +110,7 @@ class ProbeKeysTests(unittest.TestCase):
             status = load().main(
                 list(argv), connect=lambda: (theirs, "/fake"),
                 processes=lambda: "9 9 9 ttys009 /usr/bin/python3\n",
+                environments=lambda: "9 ttys009 python3 CMUX_SURFACE_ID=%s\n" % MINE,
                 timing={"settle": 0.05, "ready": 0.5, "expiry": 0.05})
         return status, output.getvalue()
 
@@ -143,6 +144,15 @@ class ProbeKeysTests(unittest.TestCase):
         status, output = self.run_probe(FakePane())
         self.assertEqual(status, 0, output)
         self.assertIn("tty ttys009, foreground pid 9 /usr/bin/python3", output)
+        self.assertIn("environment tty ttys009", output)
+
+    def test_measures_whether_a_lapsed_size_is_given_back(self):
+        pane = FakePane()
+        status, output = self.run_probe(pane)
+        self.assertEqual(status, 0, output)
+        self.assertLess(output.index("| after a bare clear |"), output.index("| after the loop's restore |"))
+        self.assertEqual(
+            [p["clear"] for m, p in pane.calls if m == "mobile.terminal.viewport"], [True, True])
 
     def test_saves_replays_of_its_own_pane_when_asked(self):
         pane = FakePane()
