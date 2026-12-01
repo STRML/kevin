@@ -82,19 +82,26 @@ async function snapshot(requests, { userActive, complain, book }) {
  * The session each wanted pane holds by cmux's own hook files, with each process
  * the book has not judged yet judged as a report of it would be.
  */
-async function seedsFor(terminals, { directory, seeder, judged, book }) {
+async function seedsFor(terminals, { directory, seeder }) {
   if (!includesText(directory)) return new Map();
-  const seeds = await seeder.read(terminals.map((terminal) => terminal.id.toUpperCase()));
+  return seeder.read(terminals.map((terminal) => terminal.id.toUpperCase()));
+}
+
+/**
+ * Judges the process of each seed that names its pane's session, as a hook's
+ * would be. Run in turn with the events, so a hook that comes meanwhile is not
+ * written over, and asked again of the book: a hook that came after the seed
+ * leaves the pane to itself.
+ */
+async function adoptSeeds(seeds, { book, judged }) {
   const boot = book.boot;
   for (const [surface, seed] of seeds) {
-    // A hook that came later names the pane, and the seed's process and Agent are not its own.
-    if (!takesSeed(book.paneFor(surface), seed)) continue;
+    if (book.boot !== boot || !takesSeed(book.paneFor(surface), seed)) continue;
     const key = `${boot}\u0000${seed.kind}\u0000${seed.pid}`;
     if (judged.get(surface) === key) continue;
     judged.set(surface, key);
     await book.note({ surface, kind: seed.kind, pid: seed.pid, lastingProcess: true, activity: null, session: null, at: seed.updatedAt });
   }
-  return seeds;
 }
 
 function paneRecords({ terminals, notices, watched }, book, requests, seedOf) {
@@ -106,8 +113,8 @@ function paneRecords({ terminals, notices, watched }, book, requests, seedOf) {
     const pane = withSeed(book.paneFor(surface), seedOf(surface));
     records.set(terminal.id, {
       ...pane,
-      // The Agent of a live hook entry is the pane's, whatever cmux's own label says.
-      kind: pane.isSeeded ? pane.kind : (agentKindNamed(terminal.agent_source) ?? pane.kind),
+      // The Agent goes with the session in force, a hook's or a live entry's, whatever cmux's own label says.
+      kind: pane.session ? (pane.kind ?? agentKindNamed(terminal.agent_source)) : (agentKindNamed(terminal.agent_source) ?? pane.kind),
       cwd: terminal.current_directory || null,
       title: terminal.title,
       notice: notices.get(surface) ?? null,
@@ -313,6 +320,7 @@ async function watch({ directory, connect, book, notifier, summaries, seeder, us
     queue = queue
       .then(() => (ending.signal.aborted ? undefined : work()))
       .catch((error) => say(`could not read an event: ${error.message}`));
+    return queue;
   };
   // A request connection serves the cmux whose stream was live while it was open.
   let requests = null;
@@ -417,7 +425,8 @@ async function watch({ directory, connect, book, notifier, summaries, seeder, us
       if (ending.signal.aborted) break;
       if (book.boot !== boot) continue;
       book.keepOnly(new Set(state.terminals.map((terminal) => terminal.id.toUpperCase())));
-      seeds = await seedsFor(state.terminals, { directory, seeder, judged, book }).catch(() => new Map());
+      seeds = await seedsFor(state.terminals, { directory, seeder }).catch(() => new Map());
+      await enqueue(() => adoptSeeds(seeds, { book, judged }));
       if (book.boot !== boot) continue;
       const records = paneRecords(state, book, connection, (surface) => seeds.get(surface));
       report(notifier, book, records, isFirst);

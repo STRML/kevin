@@ -33,6 +33,8 @@ let headless;
 let running;
 let backgrounded;
 let surfaces;
+let holds;
+let inspections;
 
 const file = () => join(directory, "cmux", "summaries.json");
 
@@ -43,6 +45,8 @@ beforeEach(async () => {
   running = new Map();
   backgrounded = new Set();
   surfaces = new Map();
+  holds = new Map();
+  inspections = [];
   cmux = new FakeCmux();
   await cmux.start();
   writeFileSync(
@@ -67,7 +71,11 @@ function startHelper() {
     directory,
     home,
     connect: cmux.connect,
-    inspectProcess: async (pid) => ({ interactive: !headless.has(pid), core: false, tmux: null }),
+    inspectProcess: async (pid) => {
+      inspections.push(pid);
+      await holds.get(pid);
+      return { interactive: !headless.has(pid), core: false, tmux: null };
+    },
     userActive: async () => false,
     sendAlert: async () => ({ ok: true }),
     surfaceOf: async (pid) => surfaces.get(pid) ?? null,
@@ -253,6 +261,43 @@ suite("a pane known from cmux's own hook file", () => {
     await waitFor(() => existsSync(file()) && Object.keys(JSON.parse(readFileSync(file(), "utf8")).panes).length > 0, "a line");
     const line = JSON.parse(readFileSync(file(), "utf8")).panes[surfaceId("work")];
     assert.deepEqual([line.session, line.text], [SESSION, "The hook's own session."]);
+  });
+
+  const hookWords = () => {
+    const now = Date.now();
+    transcript(SESSION, [
+      { type: "user", origin: { kind: "human" }, timestamp: new Date(now).toISOString(), message: { role: "user", content: "go" } },
+      { type: "assistant", timestamp: new Date(now + 10).toISOString(), message: { id: "m", role: "assistant", content: [{ type: "text", text: "The hook's own session." }] } },
+    ]);
+  };
+  const lineFor = (name) => JSON.parse(readFileSync(file(), "utf8")).panes[surfaceId(name)];
+  const OTHER = "0199c1de-9999-7222-8333-444455556666";
+
+  test("keeps a newer hook's Agent when cmux's own label names another recognized Agent", async () => {
+    cmux.addPane("work", { source: "codex" });
+    prompting("work", 100);
+    keep([entry("work", { sessionId: OTHER, updatedAt: Date.now() / 1000 - 600 })], "codex-hook-sessions.json");
+    running.set(4242, STARTED);
+    hookWords();
+    startHelper();
+    await waitFor(() => existsSync(file()) && lineFor("work") !== undefined, "a line");
+    assert.deepEqual([lineFor("work").session, lineFor("work").text], [SESSION, "The hook's own session."]);
+  });
+
+  test("lets a hook that arrives while a seed's process is being judged stand", async () => {
+    cmux.addPane("work", { source: "mystery" });
+    keep([entry("work", { sessionId: OTHER, updatedAt: Date.now() / 1000 - 600 })], "codex-hook-sessions.json");
+    running.set(4242, STARTED);
+    let release;
+    holds.set(4242, new Promise((resolve) => (release = resolve)));
+    hookWords();
+    startHelper();
+    await waitFor(() => inspections.includes(4242), "the seed's process to be looked at");
+    prompting("work", 100);
+    await sleep(80);
+    release();
+    await waitFor(() => existsSync(file()) && lineFor("work") !== undefined, "a line");
+    assert.deepEqual([lineFor("work").session, lineFor("work").text], [SESSION, "The hook's own session."]);
   });
 
   test("takes the line away when the process ends", async () => {

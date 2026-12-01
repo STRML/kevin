@@ -205,8 +205,10 @@ JSON text, and its `plan` is what is shown), else from the agent's
   lost events), and whose environment's `CMUX_SURFACE_ID` is this pane's, since a
   process holds the terminal it was started under and a foreground process of another
   pane proves nothing of this one (an unreadable environment omits the seed). An Agent
-  put in the background of a pane another now holds is thereby not taken for it. The file that holds the entry says which Agent the pane
-  runs, whatever cmux's own label says. The process is judged as a hook's would be
+  put in the background of a pane another now holds is thereby not taken for it. The Agent goes with the session in force, a hook's or an
+  entry's (the file that holds the entry says which), whatever cmux's own label says;
+  the label is used only for a pane with neither. An entry's process is judged in turn
+  with the events, so a hook that arrives meanwhile is not written over. The process is judged as a hook's would be
   (one-shot, nested, herdr-core), and its environment gives the Agent's own config
   folder. A hook that came after the entry still wins: then the entry's
   process is not judged, its Agent is not taken, and it says nothing of the pane

@@ -7,11 +7,11 @@
     },
     {
       "path": "cmux/follower.js",
-      "sha256": "342542438f2a544f4dec87db613be19fd162d7a25874a5024bf1699048a34d79"
+      "sha256": "2e5bc5122703084b4e959da81b3d37ae38aee59d6bd07c0dbc658e11c87538b7"
     },
     {
       "path": "cmux/hook-sessions.js",
-      "sha256": "4b885766d49a79e54628734e6727c690a25a84267063ff4f9ae7e630c6b91619"
+      "sha256": "c5fe6ea820d60e69c9608e4d79be45e1d8e38c2aac7835052c032466bc043798"
     },
     {
       "path": "cmux/host.js",

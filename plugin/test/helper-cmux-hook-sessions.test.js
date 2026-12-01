@@ -285,7 +285,6 @@ suite("a seed against what a hook reported", () => {
       session: { id: ID, workstream: null, cwd: "/work/api" },
       sessionPid: 4242,
       sessionAt: 3_000_000,
-      isSeeded: true,
     });
   });
 

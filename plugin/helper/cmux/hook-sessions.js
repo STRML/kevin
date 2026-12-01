@@ -194,5 +194,5 @@ export function withSeed(pane, seed) {
   const entry = { lastBody: seed.lastBody, lastSubtitle: seed.lastSubtitle, lifecycle: seed.lifecycle, updatedAt: seed.updatedAt };
   if (!takesSeed(pane, seed)) return pane.session.id === seed.id ? { ...pane, entry } : pane;
   const session = pane.session?.id === seed.id ? pane.session : { id: seed.id, workstream: null, cwd: seed.cwd };
-  return { ...pane, kind: seed.kind, entry, session, sessionPid: seed.pid, sessionAt: seed.provenAt, isSeeded: true };
+  return { ...pane, kind: seed.kind, entry, session, sessionPid: seed.pid, sessionAt: seed.provenAt };
 }
