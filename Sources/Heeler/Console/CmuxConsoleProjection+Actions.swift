@@ -31,10 +31,18 @@ extension CmuxConsoleProjection {
         return (pane, reply.workspaceID ?? workspace)
     }
 
+    /// cmux closes a terminal only for an attachment of it.
     func closePane(_ paneID: String) async throws {
-        guard status == .connected, let transport, let generation else { throw CmuxFailure.notConnected }
-        guard terminalsByPane[paneID] != nil else { throw TerminalProgramEnd.finished }
-        try await transport.send(.closeSurface(surfaceID: paneID, force: true), generation: generation)
+        let user = UUID()
+        let surface = try await openSurface(paneID, user: user)
+        do {
+            try await surface.transport.send(.closeSurface(attachment(of: surface), force: true),
+                                             generation: surface.generation)
+        } catch {
+            await release(surface, user: user)
+            throw error
+        }
+        await release(surface, user: user)
     }
 
     func closeTab(_ tabID: String) async throws { try await closePane(tabID) }
