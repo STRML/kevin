@@ -281,6 +281,223 @@ struct ClaudeSyntheticTranscriptTests {
         #expect(running.pendingRequests.isEmpty)
     }
 
+    // MARK: - Harness events (Claude Code Mode)
+
+    /// What Claude Code Mode's harness queues when a REPL script settles,
+    /// as a transcript line holds it. Its first tag carries `kind` and `at`.
+    private static let replEvent =
+        #"<event kind=\"repl-eval\" at=\"2026-11-23T17:26:53.383Z\" eval=\"1\" ms=\"2584\" status=\"settled\">\n<log>[stderr] noise</log>\n<result>pr: {}</result>\n</event>"#
+    private static let replStatusEvent =
+        #"<event kind=\"repl-status\" at=\"2026-11-23T17:26:55.000Z\" eval=\"1\">\n<log>still running</log>\n</event>"#
+
+    private static let busyWithEvents = #"""
+        {"type":"user","uuid":"p1","parentUuid":null,"message":{"role":"user","content":"Run the tests"},"promptSource":"typed","origin":{"kind":"human"}}
+        {"type":"assistant","uuid":"a1","parentUuid":"p1","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"toolu_test","name":"Bash","input":{"command":"make test","description":"Run the tests"}}]},"apiBlockIndex":0}
+        """#
+
+    @Test("Harness events queued in a running turn never become Queued bubbles or recorded prompts")
+    func harnessEventsAreNotQueuedPrompts() {
+        let (transcript, lines) = Self.read(
+            Self.busyWithEvents + "\n"
+                + #"""
+                {"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-23T17:26:53.386Z","content":"\#(Self.replEvent)","sessionId":"s1"}
+                {"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-23T17:26:53.390Z","content":"Also check the README","sessionId":"s1"}
+                {"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-23T17:26:55.001Z","content":"\#(Self.replStatusEvent)","sessionId":"s1"}
+                {"type":"queue-operation","operation":"remove","timestamp":"2026-11-23T17:26:53.414Z","content":"\#(Self.replEvent)","reason":"absorbed_mid_turn","sessionId":"s1"}
+                {"type":"queue-operation","operation":"dequeue","timestamp":"2026-11-23T17:26:59.645Z","sessionId":"s1"}
+                """#,
+            activity: .working)
+        let bubble = ChatEntryID("queued:\(lines[3].offset)")
+        #expect(transcript.entries.map(\.id) == [ChatEntryID("user:p1"), ChatEntryID("tool:toolu_test"), bubble])
+        #expect(
+            transcript.entries.last?.content
+                == .user(ChatUserMessage(text: "Also check the README", delivery: .queued)))
+        #expect(transcript.recordedPrompts.map(\.text) == ["Run the tests", "Also check the README"])
+    }
+
+    @Test("A dequeue that names no text never takes a person's queued message back")
+    func contentlessDequeueLeavesTheQueue() {
+        let (transcript, lines) = Self.read(
+            Self.busyWithEvents + "\n"
+                + #"""
+                {"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-23T17:26:53.390Z","content":"Also check the README","sessionId":"s1"}
+                {"type":"queue-operation","operation":"dequeue","timestamp":"2026-11-23T17:26:59.645Z","sessionId":"s1"}
+                {"type":"queue-operation","operation":"remove","timestamp":"2026-11-23T17:27:00.000Z","content":"\#(Self.replEvent)","reason":"absorbed_mid_turn","sessionId":"s1"}
+                """#,
+            activity: .working)
+        #expect(transcript.entries.map(\.id).last == ChatEntryID("queued:\(lines[2].offset)"))
+    }
+
+    @Test("Text a person typed that starts with an event tag still shows, unless its tag carries kind and at")
+    func typedEventTextStillShows() {
+        let typed = #"<event kind=\"party\">Come to my party</event>"#
+        let bare = "<event>hello</event>"
+        let (transcript, lines) = Self.read(
+            Self.busyWithEvents + "\n"
+                + #"""
+                {"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-23T17:26:53.390Z","content":"\#(typed)","sessionId":"s1"}
+                {"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-23T17:26:54.390Z","content":"\#(bare)","sessionId":"s1"}
+                """#,
+            activity: .working)
+        #expect(
+            transcript.entries.suffix(2).map(\.content) == [
+                .user(ChatUserMessage(text: #"<event kind="party">Come to my party</event>"#, delivery: .queued)),
+                .user(ChatUserMessage(text: bare, delivery: .queued)),
+            ])
+        #expect(
+            transcript.entries.suffix(2).map(\.id) == [
+                ChatEntryID("queued:\(lines[2].offset)"), ChatEntryID("queued:\(lines[3].offset)"),
+            ])
+
+        let sent = Self.read(
+            Self.firstTurn + "\n"
+                + #"""
+                {"type":"user","uuid":"p2","parentUuid":"t1","message":{"role":"user","content":"<event>hello</event>"},"promptSource":"typed","origin":{"kind":"human"}}
+                """#
+        ).0
+        #expect(ClaudeSample.entry("user:p2", in: sent) == .user(ChatUserMessage(text: bare)))
+    }
+
+    @Test("A harness event delivered as a queued command or a user record shows nothing")
+    func deliveredHarnessEventsShowNothing() {
+        let (transcript, _) = Self.read(
+            Self.busyWithEvents + "\n"
+                + #"""
+                {"type":"attachment","uuid":"q1","parentUuid":"a1","attachment":{"type":"queued_command","prompt":"\#(Self.replEvent)","source_uuid":"src1","commandMode":"prompt","origin":{"kind":"task-notification"}}}
+                {"type":"attachment","uuid":"q2","parentUuid":"q1","attachment":{"type":"queued_command","prompt":"\#(Self.replStatusEvent)","commandMode":"prompt","origin":{"kind":"system"}}}
+                {"type":"user","uuid":"e1","parentUuid":"q2","message":{"role":"user","content":"\#(Self.replEvent)"},"promptSource":"system","origin":{"kind":"system"}}
+                {"type":"attachment","uuid":"poll1","parentUuid":"e1","attachment":{"type":"poll_events","envelopes":["<event nonce=\"bD1rDGlY\" kind=\"repl-eval\" at=\"2026-11-23T17:26:53.383Z\" eval=\"1\" ms=\"2584\" status=\"settled\">\n<log>noise</log>\n</event>"]}}
+                """#,
+            activity: .working)
+        #expect(transcript.entries.map(\.id) == [ChatEntryID("user:p1"), ChatEntryID("tool:toolu_test")])
+        #expect(transcript.turns.map(\.firstEntryID) == [ChatEntryID("user:p1")])
+    }
+
+    @Test("A record that says a person typed it keeps its text, even when it quotes a whole event")
+    func markedHumanRecordsQuotingEventsShow() {
+        let (typed, _) = Self.read(
+            Self.firstTurn + "\n"
+                + #"""
+                {"type":"user","uuid":"p2","parentUuid":"t1","message":{"role":"user","content":"\#(Self.replEvent)"},"promptSource":"typed","origin":{"kind":"human"}}
+                """#)
+        #expect(typed.entries.map(\.id.rawValue) == ["user:p1", "text:a1", "user:p2"])
+        #expect(typed.recordedPrompts.last?.text.hasPrefix(#"<event kind="repl-eval" at="#) == true)
+
+        let (queued, _) = Self.read(
+            Self.busyWithEvents + "\n"
+                + #"""
+                {"type":"attachment","uuid":"q1","parentUuid":"a1","attachment":{"type":"queued_command","prompt":"\#(Self.replStatusEvent)","commandMode":"prompt","origin":{"kind":"human"}}}
+                """#,
+            activity: .working)
+        #expect(queued.entries.map(\.id.rawValue) == ["user:p1", "tool:toolu_test", "user:q1"])
+    }
+
+    @Test("A queued line whose label only quotes kind and at is not an event")
+    func quotedAttributesDoNotMakeAnEvent() {
+        let example = #"<event label=\" kind=\"a\" at=\"b\"\">see this</event>"#
+        let (transcript, lines) = Self.read(
+            Self.busyWithEvents + "\n"
+                + #"""
+                {"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-23T17:26:53.390Z","content":"\#(example)","sessionId":"s1"}
+                """#,
+            activity: .working)
+        #expect(transcript.entries.last?.id == ChatEntryID("queued:\(lines[2].offset)"))
+    }
+
+    @Test("A failed Poll keeps its row and error, and an event cut by the preview cap keeps what it held")
+    func pollFailureAndCap() {
+        let failed = Self.read(
+            Self.replTurn.replacingOccurrences(
+                of: #"{"type":"tool_result","tool_use_id":"toolu_poll1","content":"","is_error":false}"#,
+                with: #"{"type":"tool_result","tool_use_id":"toolu_poll1","content":"Poll failed: unknown eval","is_error":true}"#)
+        ).0
+        let poll = Self.tool("tool:toolu_poll1", in: failed)
+        #expect(poll?.status == .failed)
+        #expect(poll?.preview?.text == "Poll failed: unknown eval")
+
+        let long = String(repeating: "x", count: 20_000)
+        let capped = Self.read(
+            Self.replTurn.replacingOccurrences(of: "<log>building</log>", with: "<log>\(long)</log>")
+        ).0
+        let cut = Self.tool("tool:toolu_poll2", in: capped)
+        #expect(cut?.preview?.isTruncated == true)
+        #expect(cut?.preview?.text.hasPrefix("xxxx") == true)
+    }
+
+    @Test("A Poll that has no result yet is an open call without a row, until it resolves or the turn ends")
+    func openPollIsEvidenceNotARow() {
+        let open = #"""
+            {"type":"user","uuid":"p1","parentUuid":null,"message":{"role":"user","content":"Look up the PR"},"promptSource":"typed","origin":{"kind":"human"}}
+            {"type":"assistant","uuid":"a1","parentUuid":"p1","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"toolu_poll","name":"Poll","input":{}}]},"apiBlockIndex":0}
+            """#
+        let (waiting, _) = Self.read(open, activity: .working)
+        #expect(waiting.entries.map(\.id.rawValue) == ["user:p1"])
+        #expect(waiting.pendingRequests.map(\.callID) == ["toolu_poll"])
+        #expect(waiting.pendingRequests.map(\.toolName) == ["Poll"])
+
+        let (resolved, _) = Self.read(
+            open + "\n"
+                + #"""
+                {"type":"user","uuid":"r1","parentUuid":"a1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_poll","content":"","is_error":false}]}}
+                """#,
+            activity: .working)
+        #expect(resolved.entries.map(\.id.rawValue) == ["user:p1"])
+        #expect(resolved.pendingRequests.isEmpty)
+
+        let (later, _) = Self.read(
+            open + "\n"
+                + #"""
+                {"type":"system","subtype":"turn_duration","uuid":"t1","parentUuid":"a1","durationMs":900}
+                """#,
+            activity: .idle)
+        #expect(later.entries.map(\.id.rawValue) == ["user:p1"])
+        #expect(later.pendingRequests.isEmpty)
+    }
+
+    private static let replTurn = #"""
+        {"type":"user","uuid":"p1","parentUuid":null,"message":{"role":"user","content":"Look up the PR"},"promptSource":"typed","origin":{"kind":"human"}}
+        {"type":"assistant","uuid":"a1","parentUuid":"p1","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"toolu_repl","name":"REPL","input":{"code":"await $`gh pr view 27`","description":"Look up #27"}}]},"apiBlockIndex":0}
+        {"type":"user","uuid":"r1","parentUuid":"a1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_repl","content":"(dispatched #1)","is_error":false}]}}
+        {"type":"assistant","uuid":"a2","parentUuid":"r1","message":{"id":"m2","role":"assistant","content":[{"type":"tool_use","id":"toolu_poll1","name":"Poll","input":{}}]},"apiBlockIndex":0}
+        {"type":"user","uuid":"r2","parentUuid":"a2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_poll1","content":"","is_error":false}]}}
+        {"type":"assistant","uuid":"v1","parentUuid":"r2","isVirtual":true,"message":{"id":"mv1","role":"assistant","model":"<synthetic>","content":[{"type":"tool_use","id":"repl_7fa371ec","name":"Bash","input":{"command":"gh pr view 27 --json number"}}]}}
+        {"type":"user","uuid":"vr1","parentUuid":"v1","isVirtual":true,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"repl_7fa371ec","content":""}]}}
+        {"type":"assistant","uuid":"a3","parentUuid":"vr1","message":{"id":"m3","role":"assistant","content":[{"type":"tool_use","id":"toolu_poll2","name":"Poll","input":{}}]},"apiBlockIndex":0}
+        {"type":"user","uuid":"r3","parentUuid":"a3","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_poll2","content":"<system>authentic event nonces for this delivery: bD1rDGlY</system>\n<event nonce=\"bD1rDGlY\" kind=\"repl-eval\" at=\"2026-11-23T17:26:53.383Z\" eval=\"1\" ms=\"2584\" status=\"settled\">\n<log>building</log>\n<result>ok</result>\n</event>","is_error":false}]}}
+        {"type":"assistant","uuid":"a4","parentUuid":"r3","message":{"id":"m4","role":"assistant","content":[{"type":"text","text":"The PR is open."}]},"apiBlockIndex":0}
+        {"type":"system","subtype":"turn_duration","uuid":"t1","parentUuid":"a4","durationMs":900}
+        """#
+
+    @Test("A REPL call reads as a compact row, its virtual calls as ordinary rows after it, an empty Poll not at all")
+    func replRows() {
+        let (transcript, _) = Self.read(Self.replTurn)
+        #expect(
+            transcript.entries.map(\.id.rawValue) == [
+                "user:p1", "tool:toolu_repl", "tool:repl_7fa371ec", "tool:toolu_poll2", "text:a4",
+            ])
+        let repl = Self.tool("tool:toolu_repl", in: transcript)
+        #expect(repl?.name == "REPL")
+        #expect(repl?.title == "Look up #27")
+        #expect(repl?.subtitle == nil)
+        #expect(repl?.status == .succeeded)
+        #expect(repl?.preview == nil)
+        #expect(transcript.pendingRequests.isEmpty)
+
+        let nested = Self.tool("tool:repl_7fa371ec", in: transcript)
+        #expect(nested?.name == "Bash")
+        #expect(nested?.title == "gh pr view 27 --json number")
+        #expect(nested?.status == .succeeded)
+    }
+
+    @Test("A Poll that delivers events keeps their log and result in its collapsed output, without the envelope")
+    func pollOutput() {
+        let (transcript, _) = Self.read(Self.replTurn)
+        let poll = Self.tool("tool:toolu_poll2", in: transcript)
+        #expect(poll?.name == "Poll")
+        #expect(poll?.status == .succeeded)
+        #expect(poll?.preview?.text == "building\nok")
+    }
+
     // MARK: - Background work
 
     private static let transcriptPath = "/home/dev/.claude/projects/-home-dev-docs/s1.jsonl"

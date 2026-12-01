@@ -17,7 +17,7 @@ const OPTIONS_FILE = "cmux-notify.json";
 
 // On unless the owner turns it off. A file that cannot be understood may be the
 // owner turning it off, so it counts as off.
-function includesText(directory) {
+export function includesText(directory) {
   let text;
   try {
     text = readFileSync(join(directory, OPTIONS_FILE), "utf8");

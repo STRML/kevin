@@ -658,6 +658,13 @@ extension ConsoleView {
                 let consoleHosts = hosts.consoleHosts
                 let repeatLandings = notificationRouter.repeatLandings
                 let session = detailCores.session(for: agent, console: console)
+                if detailCores.isOnAnotherAgent(agent, console: console) {
+                    ContentUnavailableView {
+                        Label("Agent Ended", systemImage: "stop.circle")
+                    } description: {
+                        Text(verbatim: TerminalStatusPresentation.coreGoneMessage)
+                    }
+                } else {
                 KeyedContent(
                     key: ConsoleAgentDetailKey(
                         pass: detailBuilderPass, tab: tab, agent: agent, hosts: consoleHosts,
@@ -708,6 +715,7 @@ extension ConsoleView {
                     .id(ConsoleDetailIdentity(shown: .agent(id), opening: detailOpening))
                 }
                 .equatable()
+                }
             } else {
                 let presentation = MissingAgentPresentation(
                     agentID: id, console: console, hosts: hosts)

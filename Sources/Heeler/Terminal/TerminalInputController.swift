@@ -35,7 +35,10 @@ final class TerminalInputController {
     /// Input during that interval is rejected, never held for reconnection.
     var isEnabled = true {
         didSet {
-            if !isEnabled { discardPendingScroll?() }
+            if !isEnabled {
+                discardPendingScroll?()
+                pane?.invalidateScreenInput()
+            }
             if isEnabled, let readyGeneration { sessionDidBecomeLive(readyGeneration) }
         }
     }
@@ -50,6 +53,9 @@ final class TerminalInputController {
     private var tmuxSend: TmuxAttachSend?
     /// Set for a session whose server pastes for it (Rex): pastes and
     /// multiline Snippets go there as text, never framed here.
+    private var pane: CmuxPaneAttach?
+    var liveCmuxPane: CmuxPaneAttach? { isEnabled && readySession != nil ? pane : nil }
+
     private var paster: TerminalAttachPaster?
     private var scroller: ((Data, Int) -> Void)?
     private var discardPendingScroll: (() -> Void)?
@@ -94,7 +100,8 @@ final class TerminalInputController {
         scrollDragBegan: (() -> Void)? = nil,
         acknowledgedWriter: (@Sendable (Data) async throws -> Void)? = nil,
         tmuxSend: TmuxAttachSend? = nil,
-        paster: TerminalAttachPaster? = nil
+        paster: TerminalAttachPaster? = nil,
+        cmuxPane: CmuxPaneAttach? = nil
     ) -> SessionGeneration {
         self.discardPendingScroll?()
         nextGeneration &+= 1
@@ -106,6 +113,8 @@ final class TerminalInputController {
         self.writer = writer
         self.acknowledgedWriter = acknowledgedWriter
         self.tmuxSend = tmuxSend
+        pane?.invalidateScreenInput()
+        pane = cmuxPane
         self.paster = paster
         self.scroller = scroller
         self.discardPendingScroll = discardPendingScroll
@@ -115,6 +124,8 @@ final class TerminalInputController {
 
     func endSession(_ generation: SessionGeneration, preservingPendingPaste: Bool = false) {
         guard generation == liveGeneration else { return }
+        pane?.invalidateScreenInput()
+        pane = nil
         discardPendingScroll?()
         discardPendingScroll = nil
         liveGeneration = nil
@@ -136,6 +147,8 @@ final class TerminalInputController {
     /// replacement is scheduled. A reviewed Paste belongs to the surrounding
     /// interaction, so it remains pending for the replacement session.
     func detachSessionForReplacement() {
+        pane?.invalidateScreenInput()
+        pane = nil
         discardPendingScroll?()
         discardPendingScroll = nil
         liveGeneration = nil
@@ -201,6 +214,12 @@ final class TerminalInputController {
     /// once that session is gone or on another Server Kind.
     func tmuxSend(for generation: SessionGeneration) -> TmuxAttachSend? {
         generation == liveGeneration ? tmuxSend : nil
+    }
+
+    func replaceText(from before: String, to after: String, starting: Bool) -> Bool {
+        guard let pane = liveCmuxPane, pane.replaceText(from: before, to: after, starting: starting) else { return false }
+        userMessageIndex.observeOutgoing(Data(CmuxPaneAttach.editBytes(from: before, to: after).utf8))
+        return true
     }
 
     /// Sends ordinary terminal bytes if a live Attach session exists.

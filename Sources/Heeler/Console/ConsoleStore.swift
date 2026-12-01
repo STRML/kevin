@@ -817,6 +817,13 @@ final class ConsoleStore {
         return cmux.displayedDialogFrame(agent.id, program: program)
     }
 
+    func listMessageMember(for agent: ConsoleAgent) -> AgentListMessageMember? {
+        guard savedChatEntries[agent.id] == nil,
+              let cmux = projections[agent.hostID] as? CmuxConsoleProjection,
+              let cell = cmux.summaryCells[agent.id.paneID] else { return nil }
+        return AgentListMessageMember(cell: cell, status: agent.agent.status)
+    }
+
     func tmuxProjection(on hostID: Host.ID) -> TmuxConsoleProjection? {
         projections[hostID] as? TmuxConsoleProjection
     }
@@ -836,6 +843,16 @@ final class ConsoleStore {
     func hasLeftCore(_ pin: TerminalCorePin?, on hostID: Host.ID) -> Bool {
         guard let pin, let core = hostCores[hostID] else { return false }
         return !pin.admits(core)
+    }
+
+    /// Whether another agent holds the pane `pin` opened on, which only a Host whose
+    /// panes change hands under one core answers. The detail is then left behind
+    /// as it is when the core goes.
+    func hasLeftAgent(_ pin: TerminalCorePin?, of id: ConsoleAgent.ID) -> Bool {
+        guard let pin, let cmux = projections[id.hostID] as? CmuxConsoleProjection, cmux.inventoryCore != nil else {
+            return false
+        }
+        return !pin.keepsToAgent(cmux.agentsByPane[id.paneID]?.agent.kind, at: id.paneID)
     }
 
     /// What an ended terminal says in a detail that keeps to `corePin`, or nil for
@@ -1244,7 +1261,7 @@ final class ConsoleStore {
         _ keys: [String], to paneID: String, on hostID: Host.ID, keepingTo corePin: TerminalCorePin? = nil
     ) async throws {
         try requireNoTitleRename(.init(hostID: hostID, paneID: paneID))
-        guard !hasLeftCore(corePin, on: hostID) else {
+        guard !hasLeftCore(corePin, on: hostID), !hasLeftAgent(corePin, of: .init(hostID: hostID, paneID: paneID)) else {
             throw HerdrCoreChatTyping.Refusal(message: leftCoreError(on: hostID).presentation.message)
         }
         try requireReadyForInput(hostID)
@@ -1301,10 +1318,14 @@ final class ConsoleStore {
         // Another core's Agent is another Agent. A detail still open on the old
         // one keeps its own session, which keeps to the old core (`ConsoleDetailCores`).
         if let existing = composerSessions[agent.id] {
-            if !hasLeftCore(existing.corePin, on: hostID) { return existing }
+            if !hasLeftCore(existing.corePin, on: hostID), !hasLeftAgent(existing.corePin, of: agent.id) { return existing }
             existing.end()
         }
         let corePin = self.corePin(on: hostID)
+        // A detail made while its Host recovers has no inventory to look at.
+        if projections[hostID] is CmuxConsoleProjection {
+            _ = corePin.admits(agent: agent.agent.kind, at: agent.agent.paneID)
+        }
         let checkedSend = projections[hostID]?.checkedComposerSend(
             for: agent.agent.paneID, keepingTo: corePin,
             live: { [weak self] in self?.projections[hostID] })

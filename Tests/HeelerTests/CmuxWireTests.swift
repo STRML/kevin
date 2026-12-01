@@ -55,6 +55,7 @@ enum CmuxWireVectors {
         ("viewport", 6, .viewport(attachment, columns: 50, rows: 30)),
         ("viewportTake", 16, .viewport(attachment, columns: 50, rows: 30, take: true)),
         ("scroll", 17, .scroll(attachment, lines: -3, column: 7, row: 4)),
+        ("click", 18, .click(attachment, column: 12, row: 8)),
         ("clearViewport", 7, .clearViewport(attachment)),
         ("settle", 12, .settle(attachment)),
         ("reopen", 13, .attach(surfaceID: surface, reopen: true)),
@@ -112,6 +113,47 @@ enum CmuxWireVectors {
         #expect(CmuxKey.control("C") == CmuxKey.control("c"))
         #expect(CmuxKey.control("é") == nil)
         #expect(CmuxKey.control("1") == nil)
+    }
+
+    @Test func onlyTheOptionalSummaryIsLostWhenItsShapeIsBad() throws {
+        let stamp = 1_796_155_000_123
+        func terminal(_ summary: Any) throws -> CmuxInventory.Terminal {
+            let data = try JSONSerialization.data(withJSONObject: ["id": "pane", "agent_state": "blocked", "summary": summary])
+            return try JSONDecoder().decode(CmuxInventory.Terminal.self, from: data)
+        }
+        let good = try terminal(["k": "ask", "text": "Which database?", "at": stamp] as [String: Any])
+        #expect(good.summary?.kind == .ask)
+        #expect(good.summary?.text == "Which database?")
+        #expect(good.summary?.at == stamp)
+        let invalid: [Any] = [NSNull(), 3, ["k": "new", "text": "old", "at": stamp] as [String: Any],
+            ["k": "said", "text": 7, "at": stamp] as [String: Any], ["k": "ask", "text": "where", "at": -1] as [String: Any],
+            ["k": "said", "text": "  ", "at": stamp] as [String: Any]]
+        for unsafe in ["bidi\u{202E}", "two\nlines", String(repeating: "a", count: 241), String(repeating: "🍎", count: 176)] {
+            let row = try terminal(["k": "said", "text": unsafe, "at": stamp] as [String: Any])
+            #expect(row.summary == nil)
+        }
+        let joined = "👩‍💻 می‌نویسم"
+        let joinedRow = try terminal(["k": "said", "text": joined, "at": stamp] as [String: Any])
+        #expect(joinedRow.summary?.text == joined)
+        for input in invalid {
+            let row = try terminal(input)
+            #expect(row.id == "pane" && row.agentState == "blocked")
+            #expect(row.summary == nil)
+        }
+    }
+
+    @Test func optionalSummariesDecodeFromTheSharedInventory() throws {
+        guard case .inventory(_, let inventory) = try CmuxWireVectors.event("inventoryWithSummaries") else {
+            Issue.record("not an inventory")
+            return
+        }
+        let workspace = try #require(inventory.workspaces.first)
+        #expect(workspace.terminals.count == 2)
+        let line = try #require(workspace.terminals.first?.summary)
+        #expect(line.kind == .said)
+        #expect(line.text == "Screened 2% slower on build-host-1, reverting")
+        #expect(line.at == 1_796_100_000_500)
+        #expect(workspace.terminals.last?.summary == nil)
     }
 
     @Test func inventoryDecodes() throws {

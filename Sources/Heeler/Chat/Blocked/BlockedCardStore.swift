@@ -273,15 +273,13 @@ final class BlockedCardStore {
     private struct WorkingClaudeWatch {
         let id = UUID()
         var nextRead: ContinuousClock.Instant
-        var interval = 1
         var previous: ClaudeDialogSample?
         var confirmed: ClaudeDialogSample?
 
         mutating func saw(_ sample: ClaudeDialogSample?, at time: ContinuousClock.Instant, interval unit: Duration) {
             confirmed = sample == previous ? sample : nil
             previous = sample
-            interval = sample == nil ? min(interval * 2, 5) : 1
-            nextRead = time + unit * interval
+            nextRead = time + unit * (sample == nil ? 3 : 1)
         }
     }
     @ObservationIgnored private var workingClaudeWatch: WorkingClaudeWatch?
@@ -323,6 +321,8 @@ final class BlockedCardStore {
     @ObservationIgnored private var isVisible = false
     @ObservationIgnored private var isSuspended = false
     @ObservationIgnored private var watcher: Task<Void, Never>?
+    @ObservationIgnored private var watchSleep: Task<Void, Never>?
+    @ObservationIgnored private var workingReadRequested = false
     /// The dialog an answer showed no effect on, while it stays on screen.
     @ObservationIgnored private var unconfirmedFingerprint: DialogFingerprint?
     /// The dialog on screen and when it first showed.
@@ -420,13 +420,10 @@ final class BlockedCardStore {
         rexRecordEnd = recordEnd
         let openCalls = Set(pendingRequests.compactMap(\.callID))
         if workingClaudeWatch != nil, transcriptAdvanced {
-            if waiting.isDisjoint(with: openCalls) {
+            if waiting != openCalls, waiting.isDisjoint(with: openCalls) {
                 resetWorkingClaudeWatch()
             } else {
-                workingClaudeWatch?.interval = 1
-                if let due = workingClaudeWatch?.nextRead {
-                    workingClaudeWatch?.nextRead = min(due, clock.now() + timing.watchInterval)
-                }
+                requestWorkingRead()
             }
         }
         if openCalls != waiting { consecutiveCleanIdleReads = 0 }
@@ -547,7 +544,14 @@ final class BlockedCardStore {
     private var checksCmuxClaude: Bool { program == .claude && io.checksWorkingClaudeDialogs }
 
     private var readsWorkingClaude: Bool {
-        checksCmuxClaude && activity == .working && !pendingRequests.isEmpty
+        // Code Mode can draw a question before it writes any tool call to this conversation.
+        checksCmuxClaude && activity == .working
+    }
+
+    /// Coalesce transcript updates during a replay, and interrupt only the pause between reads.
+    private func requestWorkingRead() {
+        workingReadRequested = true
+        watchSleep?.cancel()
     }
 
     private func resetWorkingClaudeWatch() {
@@ -912,7 +916,8 @@ final class BlockedCardStore {
         let shouldWatch = isVisible && !isSuspended && readsScreen
         if shouldWatch && readsWorkingClaude {
             if workingClaudeWatch == nil {
-                workingClaudeWatch = WorkingClaudeWatch(nextRead: clock.now() + timing.watchInterval)
+                workingClaudeWatch = WorkingClaudeWatch(nextRead: clock.now())
+                requestWorkingRead()
                 if progress != .acting { clear() }
             }
         } else if workingClaudeWatch != nil {
@@ -924,12 +929,26 @@ final class BlockedCardStore {
             watcher = Task { [weak self] in
                 while !Task.isCancelled {
                     guard let self else { return }
+                    if self.workingReadRequested {
+                        self.workingReadRequested = false
+                        self.workingClaudeWatch?.nextRead = self.clock.now()
+                    }
                     await self.refresh()
-                    try? await self.clock.sleep(self.currentWatchInterval)
+                    guard !Task.isCancelled else { return }
+                    if self.workingReadRequested { continue }
+                    let interval = self.currentWatchInterval
+                    let sleep = Task<Void, Never> { [clock = self.clock] in try? await clock.sleep(interval) }
+                    self.watchSleep = sleep
+                    await sleep.value
+                    guard !Task.isCancelled else { return }
+                    self.watchSleep = nil
                 }
             }
         } else if !shouldWatch, let watcher {
             watcher.cancel()
+            watchSleep?.cancel()
+            watchSleep = nil
+            workingReadRequested = false
             self.watcher = nil
         }
     }
@@ -1396,7 +1415,7 @@ final class BlockedCardStore {
     private static let recordedOnceAnswered: Set<BlockedDialogKind> = [.claudeQuestion, .claudeQuestionReview]
 
     private func unrecordedRexEnd(for dialog: BlockedDialog, on screen: ANSIScreen) -> UInt64? {
-        let unrecordedScriptDialog = readsWorkingClaude && screen.cmuxDialogRead?.showsLiveRows == true
+        let unrecordedScriptDialog = readsWorkingClaude && !pendingRequests.isEmpty && screen.cmuxDialogRead?.showsLiveRows == true
             && dialog.kind != .claudeWorkspaceTrust
         guard readRexRecordEnd != nil, Self.recordedOnceAnswered.contains(dialog.kind) || unrecordedScriptDialog,
               BlockedRequestMatch.requests(answering: dialog, in: pendingRequests).isEmpty else { return nil }

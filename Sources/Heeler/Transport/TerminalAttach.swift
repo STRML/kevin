@@ -1089,6 +1089,7 @@ final class TerminalAttachSession: Sendable {
     /// Pastes go as the server's own paste rather than as bytes; nil for a
     /// Server Kind whose pastes are bytes the view frames.
     let paster: TerminalAttachPaster?
+    let cmuxPane: CmuxPaneAttach?
     /// How the terminal's size stands with its server, for a Server Kind whose
     /// terminals keep a size of their own. One reader; nil for the others.
     let sizeReports: AsyncStream<TerminalSizeReport>?
@@ -1107,6 +1108,7 @@ final class TerminalAttachSession: Sendable {
         tmuxSend: TmuxAttachSend? = nil,
         inputBeginsWithOutput: Bool = false,
         paster: TerminalAttachPaster? = nil,
+        cmuxPane: CmuxPaneAttach? = nil,
         sizeReports: AsyncStream<TerminalSizeReport>? = nil,
         sizeOwnership: TerminalSizeOwnership? = nil,
         scrollDragBegan: @escaping @Sendable () -> Void = {},
@@ -1121,6 +1123,7 @@ final class TerminalAttachSession: Sendable {
         self.tmuxSend = tmuxSend
         self.inputBeginsWithOutput = inputBeginsWithOutput
         self.paster = paster
+        self.cmuxPane = cmuxPane
         self.sizeReports = sizeReports
         self.sizeOwnership = sizeOwnership
         self.ender = ender

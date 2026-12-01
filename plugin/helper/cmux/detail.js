@@ -18,7 +18,7 @@ const latestOf = (at) => at + (at % SECOND_MS === 0 ? SECOND_MS - 1 : 0);
 // With no turn start known, only what was said just before the notification counts.
 const RECENT_MS = 120_000;
 // A hook and the transcript time one prompt this closely.
-const SAME_PROMPT_MS = 5000;
+export const SAME_PROMPT_MS = 5000;
 // A tool that runs another Agent, whose own request is then the one waiting.
 const AGENT_TOOLS = new Set(["Task", "Agent"]);
 
@@ -32,7 +32,7 @@ const parsed = (text) => {
   }
 };
 
-const instant = (value) => {
+export const instant = (value) => {
   const at = Date.parse(value);
   return Number.isFinite(at) ? at : null;
 };
@@ -41,7 +41,7 @@ const textIn = (value) => (typeof value === "string" ? value : "");
 const listIn = (value) => (Array.isArray(value) ? value : []);
 
 /** Markdown as the plain text a notification can show. */
-const plain = (markdown) =>
+export const plain = (markdown) =>
   textIn(markdown)
     .replace(/^\s*```.*$/gm, "")
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
@@ -112,9 +112,9 @@ async function fromFeed({ feed, pane, turn }) {
   return fitting.length === 1 ? FEED_KINDS[fitting[0].kind](fitting[0]) : null;
 }
 
-const blocksOf = (entry) => listIn(entry.message?.content);
+export const blocksOf = (entry) => listIn(entry.message?.content);
 
-const isPrompt = (entry) =>
+export const isPrompt = (entry) =>
   entry.type === "user" &&
   (typeof entry.message?.content === "string" ||
     (blocksOf(entry).some((block) => block.type === "text") && !blocksOf(entry).some((block) => block.type === "tool_result")));
@@ -126,7 +126,7 @@ function beforeNextTurn(entries, turn, begins) {
 }
 
 /** The conversation's own entries up to the notification, each with its time. */
-function claudeConversation(entries, sessionId, turn) {
+export function claudeConversation(entries, sessionId, turn) {
   const own = entries
     .filter((entry) => !entry.isSidechain && !entry.isMeta && (entry.sessionId ?? sessionId) === sessionId)
     .map((entry) => ({ ...entry, at: instant(entry.timestamp) }))
@@ -168,13 +168,13 @@ function openToolDetail(entries, notice) {
   return named.length === 1 ? permissionDetail(named[0].name, named[0].input) : null;
 }
 
-const textOf = (entry) =>
+export const textOf = (entry) =>
   blocksOf(entry)
     .filter((block) => block.type === "text")
     .map((block) => block.text)
     .join("\n");
 
-const lastWords = (entries, wants) =>
+export const lastWords = (entries, wants) =>
   entries.filter((entry) => entry.type === "assistant" && wants(entry) && textOf(entry) !== "").at(-1);
 
 const CLAUDE_READERS = {
@@ -280,7 +280,7 @@ const attempt = async (source) => {
  * decision was made from, `feed` answers cmux's pending requests, and `current`
  * says what is known of the pane now.
  */
-export async function cmuxDetail({ status, pane, notice, feed, current = () => pane, home = homedir() }) {
+export async function cmuxDetail({ status, pane, notice, feed, current = () => pane, home = homedir(), noticeWords = true }) {
   if (!NOTICE_CLASSES[status]?.includes(notice?.class)) return null;
   const start = pane.strongAt <= notice.createdAt ? (pane.strongAt ?? 0) : 0;
   const turn = { start, end: notice.createdAt, latest: latestOf(notice.createdAt) };
@@ -295,7 +295,7 @@ export async function cmuxDetail({ status, pane, notice, feed, current = () => p
   const sources = [
     ...(status === "blocked" ? [() => fromFeed({ feed, pane, turn })] : []),
     () => fromTranscript({ status, pane, notice, turn, home }),
-    () => fromNotice({ status, notice }),
+    ...(noticeWords ? [() => fromNotice({ status, notice })] : []),
   ];
   let found = null;
   for (let next = 0; found === null && next < sources.length; next += 1) {

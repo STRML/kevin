@@ -19,6 +19,7 @@ struct ConsoleView: View {
     @State var selectedTerminal: ConsoleTerminal? = nil
     @State var titleRename: AgentTitleRenameStore? = nil
     @SceneStorage("console.list-tab") var sceneListTab = ""
+    @AppStorage(AgentListMessagePreference.key) var showsLastMessage = AgentListMessagePreference.defaultValue
     @AppStorage("console.last-list-tab") var lastListTab: ConsoleTab = .agents
     @State var listTab: ConsoleTab? = nil
     @State var isHostsTabSelected = false

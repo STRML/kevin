@@ -1,0 +1,41 @@
+{
+  "format": "cmux.render-grid.v1",
+  "active_screen": "alternate",
+  "columns": 52,
+  "rows": 37,
+  "anchor": "screen",
+  "full": true,
+  "styles": [
+    {"id": 0, "background_source": "default", "foreground_source": "default"},
+    {"foreground_source": "rgb", "background_source": "default", "foreground": "#999999", "id": 4},
+    {"background": "#B1B9F9", "foreground_source": "rgb", "foreground": "#000000", "background_source": "rgb", "id": 9},
+    {"background_source": "default", "bold": true, "id": 10, "foreground": "#FFFFFF", "foreground_source": "rgb"},
+    {"background_source": "default", "foreground": "#B1B9F9", "foreground_source": "rgb", "id": 11}
+  ],
+  "row_spans": [
+    {"row": 21, "column": 0, "cell_width": 52, "style_id": 4, "text": "────────────────────────────────────────────────────"},
+    {"row": 22, "column": 0, "cell_width": 9, "style_id": 9, "text": " ☐ Color "},
+    {"row": 24, "column": 0, "cell_width": 12, "style_id": 10, "text": "Which color?"},
+    {"row": 26, "column": 0, "cell_width": 1, "style_id": 11, "text": "❯"},
+    {"row": 26, "column": 2, "cell_width": 2, "style_id": 4, "text": "1."},
+    {"row": 26, "column": 5, "cell_width": 3, "style_id": 11, "text": "Red"},
+    {"row": 27, "column": 0, "cell_width": 1, "style_id": 0, "text": " "},
+    {"row": 27, "column": 2, "cell_width": 3, "style_id": 0, "text": "   "},
+    {"row": 27, "column": 5, "cell_width": 4, "style_id": 4, "text": "warm"},
+    {"row": 28, "column": 0, "cell_width": 2, "style_id": 0, "text": "  "},
+    {"row": 28, "column": 2, "cell_width": 2, "style_id": 4, "text": "2."},
+    {"row": 28, "column": 4, "cell_width": 6, "style_id": 0, "text": " Green"},
+    {"row": 29, "column": 5, "cell_width": 4, "style_id": 4, "text": "calm"},
+    {"row": 30, "column": 2, "cell_width": 2, "style_id": 4, "text": "3."},
+    {"row": 30, "column": 5, "cell_width": 4, "style_id": 0, "text": "Blue"},
+    {"row": 31, "column": 5, "cell_width": 4, "style_id": 4, "text": "cold"},
+    {"row": 32, "column": 2, "cell_width": 18, "style_id": 4, "text": "4. Type something."},
+    {"row": 32, "column": 20, "cell_width": 12, "style_id": 0, "text": "            "},
+    {"row": 33, "column": 0, "cell_width": 52, "style_id": 4, "text": "────────────────────────────────────────────────────"},
+    {"row": 34, "column": 0, "cell_width": 4, "style_id": 0, "text": "  5."},
+    {"row": 34, "column": 5, "cell_width": 4, "style_id": 0, "text": "Chat"},
+    {"row": 34, "column": 10, "cell_width": 5, "style_id": 0, "text": "about"},
+    {"row": 34, "column": 16, "cell_width": 4, "style_id": 0, "text": "this"},
+    {"row": 36, "column": 0, "cell_width": 49, "style_id": 4, "text": "Enter to select · ↑/↓ to navigate · Esc to cancel"}
+  ]
+}

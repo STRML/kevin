@@ -93,6 +93,10 @@ enum CmuxCommand: Equatable, Sendable {
     /// alternate screen reads the mouse as the command arrives. A movement is stale soon, so one that has
     /// not started out by `sendBy` is dropped unsent.
     case scroll(CmuxAttachment, lines: Int, column: Int, row: Int, sendBy: ContinuousClock.Instant? = nil)
+    /// One press and release at the pane's cell, counted from 0. Refused `noMouse`
+    /// unless the program reads the mouse as the command arrives, on either screen.
+    /// Dropped unsent once `sendBy` has passed, like a scroll.
+    case click(CmuxAttachment, column: Int, row: Int, sendBy: ContinuousClock.Instant? = nil)
     /// Nil opens it in the workspace selected on the Mac. cmux starts `argv`
     /// as the terminal's own program under the login shell, so nothing is ever
     /// typed into a shell to launch it. No `argv` opens a shell.
@@ -139,7 +143,7 @@ enum CmuxCommand: Equatable, Sendable {
         switch self {
         case .detach(let attachment), .input(let attachment, _, _), .key(let attachment, _),
             .viewport(let attachment, _, _, _), .clearViewport(let attachment), .settle(let attachment),
-            .scroll(let attachment, _, _, _, _), .closeSurface(let attachment, _):
+            .scroll(let attachment, _, _, _, _), .click(let attachment, _, _, _), .closeSurface(let attachment, _):
             attachment
         case .attach, .createTerminal, .closeWorkspace:
             nil
@@ -172,6 +176,9 @@ enum CmuxCommand: Equatable, Sendable {
             line.lines = lines
             line.column = column
             line.row = row
+        case .click(_, let column, let row, _):
+            line.column = column
+            line.row = row
         case .createTerminal(let workspace, let cwd, let argv, let environment):
             line.workspaceID = workspace
             line.cwd = cwd
@@ -198,8 +205,40 @@ enum CmuxCommand: Equatable, Sendable {
         case .clearViewport: "clear_viewport"
         case .settle: "settle"
         case .scroll: "scroll"
+        case .click: "click"
         case .createTerminal: "create_terminal"
         case .closeSurface, .closeWorkspace: "close"
+        }
+    }
+}
+
+/// One transcript record for the live Agents list.
+struct CmuxAgentSummary: Decodable, Equatable, Sendable {
+    enum Kind: String, Decodable, Sendable { case ask, said, prompt, error }
+
+    let kind: Kind
+    let text: String
+    /// Unix milliseconds of the record, not the time the inventory reached the phone.
+    let at: Int
+
+    private enum CodingKeys: String, CodingKey { case k, text, at }
+
+    init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try fields.decode(Kind.self, forKey: .k)
+        text = try fields.decode(String.self, forKey: .text)
+        at = try fields.decode(Int.self, forKey: .at)
+        guard (1...253_402_300_799_999).contains(at), text.utf8.count <= 700, text.count <= 240,
+              text.contains(where: { !$0.isWhitespace }), text.unicodeScalars.allSatisfy(Self.allowed) else {
+            throw DecodingError.dataCorruptedError(forKey: .text, in: fields, debugDescription: "Invalid pane summary")
+        }
+    }
+
+    private static func allowed(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0...0x1F, 0x7F...0x9F, 0x061C, 0x200B, 0x200E, 0x200F,
+             0x2028...0x202E, 0x2060, 0x2066...0x2069, 0xFEFF: false
+        default: true
         }
     }
 }
@@ -242,7 +281,7 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
         let previewAt: Double?
         /// Seconds since 1970.
         let lastActivityAt: Double?
-        let terminals: [Terminal]
+        fileprivate(set) var terminals: [Terminal]
 
         enum CodingKeys: String, CodingKey {
             case id, title, preview, terminals
@@ -291,9 +330,10 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
         /// surviving member, and the command `ps` names it by.
         let foregroundPID: Int?
         let foregroundExecutable: String?
+        fileprivate(set) var summary: CmuxAgentSummary?
 
         enum CodingKeys: String, CodingKey {
-            case id, title, tty
+            case id, title, tty, summary
             case foregroundPID = "foreground_pid"
             case foregroundExecutable = "foreground_executable"
             case currentDirectory = "current_directory"
@@ -315,6 +355,7 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
             tty = try values.decodeIfPresent(String.self, forKey: .tty)
             foregroundPID = try values.decodeIfPresent(Int.self, forKey: .foregroundPID)
             foregroundExecutable = try values.decodeIfPresent(String.self, forKey: .foregroundExecutable)
+            summary = try? values.decode(CmuxAgentSummary.self, forKey: .summary)
         }
     }
 
@@ -338,7 +379,23 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
         return next
     }
 
-    private var uniqueTerminals: [String: Terminal] {
+    /// A list-message update leaves every existing inventory consumer on its normal revision.
+    /// Compare the other fields with synthesized equality so newly added fields participate.
+    func hasSameRows(as prior: Self) -> Bool {
+        guard groups == prior.groups, workspaces.count == prior.workspaces.count else { return false }
+        return zip(workspaces, prior.workspaces).allSatisfy { current, old in
+            var header = old
+            header.terminals = current.terminals
+            guard header == current, current.terminals.count == old.terminals.count else { return false }
+            return zip(current.terminals, old.terminals).allSatisfy { row, previous in
+                var compared = previous
+                compared.summary = row.summary
+                return row == compared
+            }
+        }
+    }
+
+    var uniqueTerminals: [String: Terminal] {
         var spaces: Set<UUID> = []
         let listed = workspaces.filter { space in
             guard let id = UUID(uuidString: space.id) else { return false }
@@ -427,7 +484,7 @@ struct CmuxCommandError: Error, Equatable, Sendable {
         static let busy = Code(rawValue: "busy")
         /// A resize from a viewer that does not own the size. Nothing was sent.
         static let notOwner = Code(rawValue: "not_owner")
-        /// A scroll while no full-screen program reads the mouse. Nothing was sent.
+        /// A scroll or a click while no program reads the mouse. Nothing was sent.
         static let noMouse = Code(rawValue: "no_mouse")
     }
 

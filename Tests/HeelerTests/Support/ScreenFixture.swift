@@ -5,6 +5,12 @@ import Foundation
 /// Captured Agent screens under `ChatFixtures/screens/`, addressed by stem:
 /// `claude-27-n1-narrow-bash` reads `screens/claude/claude-27-n1-narrow-bash.ansi`.
 enum ScreenFixture {
+    /// Live cmux grids recorded on the phone-sized Claude pane.
+    static func cmuxQuestion(_ name: String) throws -> CmuxGrid {
+        let data = try ChatFixture.data("screens/claude/cmux-phone-question-\(name).json")
+        return try JSONDecoder().decode(CmuxGrid.self, from: data)
+    }
+
     static let claude = [
         "claude-00-trust", "claude-01-ready", "claude-02-c1-bash-blocked", "claude-03-c1-focus-no",
         "claude-03-bash-touch-permission", "claude-04-c1-tab-on-no", "claude-05-c1-pasted-feedback",

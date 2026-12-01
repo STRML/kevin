@@ -178,8 +178,13 @@ extension ConsoleView {
                 isSelected: selection == .agent(agent.id),
                 isShownInWindow: shownAgentID == agent.id,
                 renamesTitle: renamesTitle,
-                offers: offers)
+                offers: offers,
+                messageMember: listMessage(for: agent))
         }
+    }
+
+    private func listMessage(for agent: ConsoleAgent) -> AgentListMessageMember? {
+        showsLastMessage ? console.listMessageMember(for: agent) : nil
     }
 
     func makeAgentRowDisplay(
@@ -285,7 +290,8 @@ extension ConsoleView {
                         isCollapsed: card.isCollapsed,
                         accessibilityValue: card.accessibilityValue,
                         checkouts: summarySlicesForCollapsed),
-                    collapsedSummaries: summariesForCollapsed ?? [])
+                    collapsedSummaries: summariesForCollapsed ?? [],
+                    messageMembers: card.agents.compactMap { listMessage(for: $0) })
             case .summary:
                 let summaries = summariesForCollapsed ?? (card.isRepository ? checkoutSummaries(card) : [])
                 let slices = summariesForCollapsed != nil
@@ -389,7 +395,8 @@ extension ConsoleView {
                     isShownInWindow: isSelected,
                     renamesTitle: renamesTitle,
                     offers: offers,
-                    newAgentOrigin: origin)
+                    newAgentOrigin: origin,
+                    messageMembers: listMessage(for: agent).map { [$0] } ?? [])
             }
         }
     }
@@ -411,6 +418,7 @@ extension ConsoleView {
                 card: card, title: title,
                 subtitle: [primary.hostName, primary.pathText].compactMap { $0 }.joined(separator: " · "),
                 checkouts: key.collapsedSummaries,
+                messageMembers: key.messageMembers,
                 onToggle: { toggleWorkspaceSection(primary.id) }
             )
             .modifier(ConsoleWorkspaceCardRow(placed: placed, indent: .icon, top: 8, bottom: 4))
@@ -456,6 +464,7 @@ extension ConsoleView {
                     qualifier: key.qualifier, saved: key.saved,
                     headingTitle: key.resolvedCheckoutTitle,
                     precomputedPresentation: key.agentPresentation,
+                    messageMember: key.messageMembers.first,
                     readsChanges: true)
                 .modifier(reveal)
             } preview: {
@@ -465,6 +474,7 @@ extension ConsoleView {
                     qualifier: key.qualifier, saved: key.saved,
                     headingTitle: key.resolvedCheckoutTitle,
                     precomputedPresentation: key.agentPresentation,
+                    messageMember: key.messageMembers.first,
                     readsChanges: false)
             }
         }
@@ -476,6 +486,7 @@ extension ConsoleView {
         qualifier: String?, saved: HostReadiness?,
         headingTitle: ConsoleCheckoutTitle? = nil,
         precomputedPresentation: AgentCardPresentation? = nil,
+        messageMember: AgentListMessageMember? = nil,
         readsChanges: Bool
     ) -> some View {
         let showsHost = standsAlone && !card.isRepository
@@ -484,7 +495,8 @@ extension ConsoleView {
                 title: headingTitle
                     ?? (card.isRepository ? checkoutTitle(section) : ConsoleCheckoutTitle(title: section.title)),
                 isProminent: !card.isRepository,
-                systemImage: ConsoleWorkspaceCardIcon.systemName(for: section.checkout))
+                systemImage: ConsoleWorkspaceCardIcon.systemName(for: section.checkout),
+                statusCounts: card.isRepository ? nil : card.statusCountsLine)
             : nil
         return AgentCardView(
             agent: agent,
@@ -498,7 +510,8 @@ extension ConsoleView {
             heading: heading,
             showsHost: showsHost,
             lead: .card,
-            precomputedPresentation: precomputedPresentation)
+            precomputedPresentation: precomputedPresentation,
+            messageMember: messageMember)
     }
 
     func checkoutTitle(_ section: ConsoleWorkspaceSection) -> ConsoleCheckoutTitle {
@@ -628,7 +641,8 @@ extension ConsoleView {
                 changes: console.rowChanges.store(for: key.agent),
                 qualifier: key.qualifier,
                 saved: key.saved,
-                precomputedPresentation: key.display.presentation)
+                precomputedPresentation: key.display.presentation,
+                messageMember: key.messageMember)
         } preview: {
             AgentCardView(
                 agent: key.agent,
@@ -636,7 +650,8 @@ extension ConsoleView {
                 isPinned: key.isPinned,
                 qualifier: key.qualifier,
                 saved: key.saved,
-                precomputedPresentation: key.display.presentation)
+                precomputedPresentation: key.display.presentation,
+                messageMember: key.messageMember)
         }
         .listRowSeparator(.hidden)
         .modifier(ListRowVerticalInsets(4))

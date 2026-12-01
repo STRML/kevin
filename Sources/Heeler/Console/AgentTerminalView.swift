@@ -502,6 +502,7 @@ struct AgentTerminalView: View {
                 keyboardControl.requestKeyboard()
             })
         }
+        screen.inputController = attach.input
         screen.retention = retainedSurface
         #if DEBUG
         screen.onSurfaceAttached = {
