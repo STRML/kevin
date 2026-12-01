@@ -14,6 +14,8 @@ protocol TransportConnector: Sendable {
     /// nothing else, and connecting starts no server (ADR 0044).
     func connectTmux(settings: SSHTransportSettings) async throws -> any TmuxTransport
 
+    func connectCmux(settings: SSHTransportSettings, viewports: CmuxViewportLedger) async throws -> any CmuxTransport
+
     /// Dials a Rex Host: SSH, a channel to its server's socket, and the control
     /// link's hello, carrying `previous`'s reconnect token when there is one.
     /// With no socket in `settings` it looks for one first. It never runs
@@ -62,6 +64,10 @@ extension TransportConnector {
     /// A connector that serves only Herdr TUI Hosts says so.
     func connectCore(settings: SSHTransportSettings) async throws -> any HerdrCoreTransport {
         throw TransportError.hostFeatureUnavailable(feature: String(localized: "Herdr Core Hosts"))
+    }
+
+    func connectCmux(settings: SSHTransportSettings, viewports: CmuxViewportLedger) async throws -> any CmuxTransport {
+        throw TransportError.hostFeatureUnavailable(feature: String(localized: "cmux Hosts"))
     }
 
     func connectTmux(settings: SSHTransportSettings) async throws -> any TmuxTransport {
@@ -116,6 +122,10 @@ struct SSHTransportConnector: TransportConnector {
         HerdrCoreSSHTransport(
             connection: try await HeelerSSHTransport.connect(settings: settings),
             session: settings.coreSessionName)
+    }
+
+    func connectCmux(settings: SSHTransportSettings, viewports: CmuxViewportLedger) async throws -> any CmuxTransport {
+        CmuxSSHTransport(connection: try await HeelerSSHTransport.connect(settings: settings), viewports: viewports)
     }
 
     func connectTmux(settings: SSHTransportSettings) async throws -> any TmuxTransport {

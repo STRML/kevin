@@ -212,7 +212,7 @@ struct HostMachineDetailView: View {
         rows += found.filter { !listed.contains($0.key) }.map {
             ServerRow(id: .server($0.key), key: $0.key, record: nil, found: $0)
         }
-        let kinds: [ServerKind] = [.herdrTUI, .herdrCore, .tmux, .rex]
+        let kinds: [ServerKind] = [.herdrTUI, .herdrCore, .tmux, .rex, .cmux]
         return rows.sorted { lhs, rhs in
             let left = (
                 kinds.firstIndex(of: lhs.key.kind) ?? kinds.count, lhs.key.distinguishingName ?? "",
@@ -364,7 +364,7 @@ struct HostMachineDetailView: View {
 
     @ViewBuilder
     private func missingRow(_ missing: HostServerScan.Missing) -> some View {
-        if missing.kind == .rex {
+        if missing.kind == .rex || missing.kind == .cmux {
             // The Setup Guide sets up herdr. A Rex named missing runs already,
             // under an account this one cannot use (ADR 0049).
             missingLabel(title: missing.kind.displayName, note: missing.note)
@@ -539,11 +539,14 @@ private struct HostServerNameSheet: View {
                         Text(ServerKind.herdrTUI.displayName).tag(ServerKind.herdrTUI)
                         Text(ServerKind.herdrCore.displayName).tag(ServerKind.herdrCore)
                         Text(ServerKind.tmux.displayName).tag(ServerKind.tmux)
+                        if !isNativeWindows { Text(ServerKind.cmux.displayName).tag(ServerKind.cmux) }
                     }
-                    TextField(kind == .tmux ? "Socket (blank for default)" : "Session (blank for default)", text: $name)
+                    if kind != .cmux {
+                        TextField(kind == .tmux ? "Socket (blank for default)" : "Session (blank for default)", text: $name)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
-                        .accessibilityIdentifier("hosts.host.addByName.name")
+                            .accessibilityIdentifier("hosts.host.addByName.name")
+                    }
                 } footer: {
                     if let refusal {
                         Text(refusal)

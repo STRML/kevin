@@ -87,6 +87,8 @@ struct HostServerSwitch {
         case HostStoreError.catalogUnreadable where server.kind == .herdrCore && catalog.coreCatalogLoadError != nil:
             return String(
                 localized: "The saved Herdr Core Hosts could not be read, so no Herdr Core Host can be added.")
+        case HostStoreError.catalogUnreadable where server.kind == .cmux && catalog.cmuxCatalogLoadError != nil:
+            return String(localized: "The saved cmux Hosts could not be read.")
         case HostStoreError.catalogUnreadable where server.kind == .rex && catalog.rexCatalogLoadError != nil:
             return String(localized: "The saved Rex Hosts could not be read, so no Rex Host can be added.")
         default:
