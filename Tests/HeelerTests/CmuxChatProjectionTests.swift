@@ -22,15 +22,13 @@ struct CmuxChatProjectionTests {
         var held: CmuxAttachment { RecordingCmuxTransport.held(pane) }
 
         /// Paints `text` for every attach and settle from now on, as the loop does.
-        func answerAttaches(_ text: String = "ready") async throws {
-            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","grid":{"format":"cmux.render-grid.v1","columns":80,"rows":24,"modes":[{"code":2004,"on":true}],"row_spans":[{"row":0,"column":0,"text":"\#(text)"}]}}"#
-            let event = try #require(CmuxEvent(line: Data(line.utf8)))
-            await link.script { [events = link.eventsPipe.continuation] command in
-                switch command {
-                case .attach, .settle: events.yield(event)
-                default: break
-                }
-            }
+        func answerAttaches(_ text: String = "ready") async {
+            await link.paint { [pane] sequence in Self.grid(of: pane, showing: text, sequence: sequence) }
+        }
+
+        nonisolated static func grid(of pane: String, showing text: String, sequence: Int) -> CmuxEvent? {
+            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":\#(sequence),"grid":{"format":"cmux.render-grid.v1","columns":80,"rows":24,"modes":[{"code":2004,"on":true}],"row_spans":[{"row":0,"column":0,"text":"\#(text)"}]}}"#
+            return CmuxEvent(line: Data(line.utf8))
         }
 
         /// What reached the terminal, without the attaches around it.
@@ -64,7 +62,7 @@ struct CmuxChatProjectionTests {
         let cards = try #require(p.checkedChatTyping(at: f.pane) as? CmuxChatTyping)
         let send = p.checkedComposerSend(for: f.pane, keepingTo: TerminalCorePin(joined: p.inventoryCore), live: { p })
         #expect(cards === (send as? CmuxComposerSend)?.typing)
-        try await f.answerAttaches()
+        await f.answerAttaches()
         let lease = try await p.openChat(f.pane)
         let first = try await lease.read()
         #expect(first.holder.pid == 42 && first.bracketedPaste)
@@ -131,10 +129,10 @@ extension CmuxChatProjectionTests {
         let f = Fixture()
         let p = try await f.connect()
         defer { p.end() }
-        try await f.answerAttaches()
+        await f.answerAttaches()
         let lease = try await p.openChat(f.pane)
         let text = ["1": "1", "2": "2", "9": "9", "a": "a", "f": "f", "k": "k", "n": "n", "G": "G",
-                    "+": "+", "plus": "+", "space": " "]
+                    "+": "+", "plus": "+", "space": " ", "ctrl+i": "\t", "ctrl+m": "\r"]
         for (name, typed) in text {
             #expect(try await lease.write(.keys([name])) == .sent, "\(name)")
             #expect(await f.typed().last == .input(f.held, text: typed, paste: false), "\(name)")
@@ -142,11 +140,14 @@ extension CmuxChatProjectionTests {
         let control = try ["c", "e", "q", "r", "u"].map { letter in
             ("ctrl+\(letter)", try #require(CmuxKey.control(Character(letter))))
         }
+        let modified = try [("shift+left", "shift-left"), ("alt+e", "alt-e"), ("ctrl+]", "ctrl-]")].map { name, wire in
+            (name, try #require(CmuxKey(named: wire)))
+        }
         let named: [(String, CmuxKey)] = [
             ("esc", .escape), ("escape", .escape), ("enter", .enter), ("tab", .tab), ("shift+tab", .shiftTab),
             ("shift+enter", .shiftEnter), ("alt+enter", .altEnter), ("backspace", .backspace),
             ("up", .up), ("down", .down), ("left", .left), ("right", .right),
-        ] + control
+        ] + control + modified
         for (name, key) in named {
             #expect(try await lease.write(.keys([name])) == .sent, "\(name)")
             #expect(await f.typed().last == .key(f.held, key), "\(name)")
@@ -154,12 +155,12 @@ extension CmuxChatProjectionTests {
         await lease.close()
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["shift+left", "ctrl+]", "alt+e", "f1", "\r", "\t", "\u{1B}", "", "nope"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["f1", "f12", "shift+home", "hyper+a", "\r", "\t", "\u{1B}", "", "nope"])
     func aKeyCmuxCannotPressIsRefusedBeforeAnythingIsWritten(name: String) async throws {
         let f = Fixture()
         let p = try await f.connect()
         defer { p.end() }
-        try await f.answerAttaches()
+        await f.answerAttaches()
         let lease = try await p.openChat(f.pane)
         await #expect(throws: HerdrCoreChatTyping.Refusal.self) { try await lease.write(.keys(["1", name])) }
         #expect(await f.typed().isEmpty)
@@ -171,9 +172,9 @@ extension CmuxChatProjectionTests {
         let p = try await f.connect()
         defer { p.end() }
         await f.seed(start: "one")
-        try await f.answerAttaches()
+        await f.answerAttaches()
         await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
-            try await p.sendAgentKeys(["shift+left"], to: f.pane)
+            try await p.sendAgentKeys(["f1"], to: f.pane)
         }
         try await p.sendAgentKeys(["1"], to: f.pane)
         #expect(await f.typed() == [.input(f.held, text: "1", paste: false)])
@@ -183,7 +184,7 @@ extension CmuxChatProjectionTests {
         let f = Fixture()
         let p = try await f.connect()
         defer { p.end() }
-        try await f.answerAttaches()
+        await f.answerAttaches()
         let lease = try await p.openChat(f.pane)
         var pressed: Set<String> = []
         for stem in ["claude-02-c1-bash-blocked", "claude-08-c4-auq-q1", "claude-14-c4-review",
@@ -209,7 +210,7 @@ extension CmuxChatProjectionTests {
         let f = Fixture()
         let p = try await f.connect()
         defer { p.end() }
-        try await f.answerAttaches()
+        await f.answerAttaches()
         let lease = try await p.openChat(f.pane)
         for code in [CmuxCommandError.Code.expired, .superseded, .stale, .notAttached] {
             await f.link.script { _ in throw CmuxFailure.command(.init(code: code, message: "refused")) }
@@ -231,10 +232,10 @@ extension CmuxChatProjectionTests {
         let p = try await f.connect()
         defer { p.end() }
         await f.seed(start: "one")
-        try await f.answerAttaches("before")
+        await f.answerAttaches("before")
         let lease = try await p.openChat(f.pane)
         #expect(try await lease.read().screen.rows.first?.text.hasPrefix("before") == true)
-        try await f.answerAttaches("after")
+        await f.answerAttaches("after")
         #expect(try await lease.read().screen.rows.first?.text.hasPrefix("after") == true)
         // A second attach would replace the attachment and drop the pane's size.
         #expect(await f.link.commands.filter { if case .attach = $0.1 { true } else { false } }.count == 1)
@@ -251,6 +252,32 @@ extension CmuxChatProjectionTests {
         let lease = try await p.openChat(f.pane)
         try f.emit(#"{"t":"grid","gen":1,"surface_id":"\#(f.pane)","attachment":"an earlier one","grid":{"format":"cmux.render-grid.v1","columns":80,"rows":24,"row_spans":[]}}"#)
         await #expect(throws: AsyncDeadlineError.timedOut) { try await lease.read() }
+        await lease.close()
+    }
+}
+
+extension CmuxChatProjectionTests {
+    @Test(.timeLimit(.minutes(1))) func aScreenReadBeforeTheSettleDoesNotAnswerACheck() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.answerAttaches("before")
+        let lease = try await p.openChat(f.pane)
+        _ = try await lease.read()
+        await f.link.paint(nil)
+        let asked = await f.link.commands.count
+        let next = await f.link.nextScreen
+        let check = Task { try await lease.read() }
+        while await f.link.commands.count == asked { try await Task.sleep(for: .milliseconds(5)) }
+        func emit(_ text: String, sequence: Int) throws {
+            f.link.eventsPipe.continuation.yield(
+                try #require(Fixture.grid(of: f.pane, showing: text, sequence: sequence)))
+        }
+        try emit("still on its way", sequence: next - 1)
+        try await Task.sleep(for: .milliseconds(100))
+        try emit("current", sequence: next)
+        #expect(try await check.value.screen.rows.first?.text.hasPrefix("current") == true)
         await lease.close()
     }
 }

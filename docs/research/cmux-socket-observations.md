@@ -82,7 +82,10 @@ Not yet measured.
 | UTF-8 | `input` | unverified |
 | Kitty keyboard sequences from the phone's terminal | `input` | unverified. cmux's parser may split a `CSI u` sequence |
 
-The key names live in one table, `KEYS` in `CmuxHostLoop+Script.swift`.
+The key names live in `CmuxHostLoop+Script.swift`: `KEYS`, the modifiers over `MODIFIABLE`, and `TYPED_KEYS`. cmux
+can press a modifier with Enter, Escape, Tab, Space, Backspace, Delete, an arrow, a backslash or a letter. It names no
+function key and no modified Home, End or Page key, so the loop refuses those. It names no Ctrl-] either, and the loop
+types its byte instead (source for all three, unverified live).
 
 ## Screens
 

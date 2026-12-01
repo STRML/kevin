@@ -68,16 +68,23 @@ final class CmuxPaneAttach {
     }
 
     private func type(_ bytes: Data) async throws {
-        let inputs = try TmuxKeyReader.read(bytes).compactMap { item -> Input? in
+        var inputs: [Input] = []
+        var skippedAKey = false
+        for item in TmuxKeyReader.read(bytes) {
             switch item {
-            case .text(let text): return .text(text)
-            case .paste(let text): return .paste(text)
+            case .text(let text): inputs.append(.text(text))
+            case .paste(let text): inputs.append(.paste(text))
             case .key(let key):
-                guard let input = Input.keystroke(Self.keyName(key.name)) else { throw TerminalAttachInputError.notSent }
-                return input
-            case .reports: return nil
+                if let input = Input.keystroke(Self.keyName(key.name)) {
+                    inputs.append(input)
+                } else {
+                    skippedAKey = true
+                }
+            case .reports: continue
             }
         }
+        // `notSent` says none of the bytes left, so only a chunk with nothing to send throws it.
+        if inputs.isEmpty, skippedAKey { throw TerminalAttachInputError.notSent }
         for input in inputs { try await send(input) }
     }
 
@@ -93,6 +100,10 @@ final class CmuxPaneAttach {
               let modifier = ["C": "ctrl", "S": "shift", "M": "alt"][String(key[..<dash])] {
             modifiers.append(modifier)
             key = key[key.index(after: dash)...]
+        }
+        // tmux spells a shifted letter under Ctrl or Alt as its capital alone.
+        if !modifiers.isEmpty, !modifiers.contains("shift"), key.count == 1, key.first?.isUppercase == true {
+            modifiers.append("shift")
         }
         let names = ["BTab": "shift-tab", "BSpace": "backspace", "DC": "delete", "IC": "insert",
                      "PPage": "page-up", "NPage": "page-down"]
@@ -238,8 +249,14 @@ extension CmuxPaneAttach.Input {
         case "plus": return .text("+")
         default: break
         }
-        guard name.count == 1 else { return cmuxKey(name).map { .key($0.name) } }
-        return name.unicodeScalars.allSatisfy(isTypable) ? .text(name) : nil
+        if name.count == 1 { return name.unicodeScalars.allSatisfy(isTypable) ? .text(name) : nil }
+        switch name.lowercased().replacingOccurrences(of: "+", with: "-") {
+        // cmux presses these two as kitty sequences even to a program on a legacy keyboard.
+        case "ctrl-i": return .text("\t")
+        case "ctrl-m": return .text("\r")
+        case "esc": return .key(CmuxKey.escape.name)
+        case let wire: return CmuxKey(named: wire).map { .key($0.name) }
+        }
     }
 
     private static func isTypable(_ scalar: Unicode.Scalar) -> Bool {
@@ -256,21 +273,8 @@ extension CmuxPaneAttach.Input {
         case .viewport(let cols, let rows): return .viewport(attachment, columns: cols, rows: rows)
         case .clearViewport: return .clearViewport(attachment)
         case .key(let name):
-            guard let key = Self.cmuxKey(name) else { throw TerminalAttachInputError.notSent }
+            guard let key = CmuxKey(named: name) else { throw TerminalAttachInputError.notSent }
             return .key(attachment, key)
         }
     }
-
-    private static func cmuxKey(_ name: String) -> CmuxKey? {
-        cmuxKeys[name.lowercased().replacingOccurrences(of: "+", with: "-")]
-    }
-
-    private static let cmuxKeys: [String: CmuxKey] = {
-        let named: [CmuxKey] = [.enter, .escape, .tab, .shiftTab, .shiftEnter, .altEnter, .backspace, .delete,
-                                .up, .down, .left, .right, .home, .end, .pageUp, .pageDown]
-        let control = "abcdefghijklmnopqrstuvwxyz".compactMap(CmuxKey.control)
-        var keys = Dictionary((named + control).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-        keys["esc"] = .escape
-        return keys
-    }()
 }

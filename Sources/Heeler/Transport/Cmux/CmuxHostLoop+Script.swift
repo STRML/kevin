@@ -42,10 +42,12 @@ LAUNCH = "exec /bin/sh \"$KEVIN_LAUNCH\""
 
 UUID = re.compile(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\Z")
 
+# What the app calls a key, and what `surface.send_key` calls it.
 KEYS = {
     "enter": "enter",
     "escape": "escape",
     "tab": "tab",
+    "space": "space",
     "shift-tab": "shift+tab",
     "shift-enter": "shift+enter",
     "alt-enter": "alt+enter",
@@ -60,7 +62,13 @@ KEYS = {
     "page-up": "pageup",
     "page-down": "pagedown",
 }
-KEYS.update(("ctrl-" + letter, "ctrl+" + letter) for letter in "abcdefghijklmnopqrstuvwxyz")
+# cmux presses a modified key only for these and the letters: no Home, End, Page or function keys.
+MODIFIABLE = (
+    "enter", "escape", "tab", "space", "backspace", "delete", "up", "down", "left", "right", "\\",
+) + tuple("abcdefghijklmnopqrstuvwxyz")
+MODIFIERS = {"ctrl", "shift", "alt"}
+# cmux has no name for these, and writes the byte to the program as it is.
+TYPED_KEYS = {"ctrl-]": "\x1d"}
 
 # cmux advances these for every capture, whether or not the screen changed.
 CAPTURE_COUNTERS = (
@@ -327,6 +335,8 @@ class Attachment:
         self.poll_at = 0.0
         self.check_at = 0.0
         self.painted = None
+        # How many screens this attachment has been sent.
+        self.screens = 0
         # The size this viewer wants, whether it is renewing it, and whether cmux may hold it.
         self.size = None
         self.asserting = False
@@ -336,6 +346,16 @@ class Attachment:
 
 def participant_of(client, identifier):
     return "kevin-%s-%s" % (client, identifier)
+
+
+def cmux_key(name):
+    """cmux's name for a key, such as `ctrl-shift-up`, or None when it cannot press it."""
+    if name in KEYS:
+        return KEYS[name]
+    *held, key = name.split("-")
+    if held and key in MODIFIABLE and len(set(held)) == len(held) and set(held) <= MODIFIERS:
+        return "+".join(held + [key])
+    return None
 
 
 def uuid_of(command, key):
@@ -628,7 +648,9 @@ class Loop:
         content = json.dumps(content, sort_keys=True)
         if content != attachment.painted:
             attachment.painted = content
-            self.event("grid", surface_id=surface, attachment=attachment.identifier, grid=grid)
+            attachment.screens += 1
+            self.event(
+                "grid", surface_id=surface, attachment=attachment.identifier, seq=attachment.screens, grid=grid)
 
     def clear(self, surface, participant):
         try:
@@ -717,18 +739,24 @@ class Loop:
     def key(self, command):
         attachment = self.attachment(command)
         name = command.get("key")
-        if not isinstance(name, str) or name not in KEYS:
+        if not isinstance(name, str):
             raise Failure("invalid", "Unknown key")
-        return self.send(attachment, "surface.send_key", {"surface_id": attachment.surface, "key": KEYS[name]})
+        if name in TYPED_KEYS:
+            params = {"surface_id": attachment.surface, "client_id": attachment.participant, "text": TYPED_KEYS[name]}
+            return self.send(attachment, "mobile.terminal.input", params)
+        pressed = cmux_key(name)
+        if pressed is None:
+            raise Failure("invalid", "Unknown key")
+        return self.send(attachment, "surface.send_key", {"surface_id": attachment.surface, "key": pressed})
 
     def settle(self, command):
         """A receipt: every command before it has been answered, and the attachment stands.
-        The screen follows, changed or not."""
+        The screen follows, changed or not, and the reply names its number."""
         attachment = self.attachment(command)
         self.authorize(attachment)
         attachment.painted = None
         attachment.poll_at = 0.0
-        return {"surface_id": attachment.surface}
+        return {"surface_id": attachment.surface, "seq": attachment.screens + 1}
 
     def viewport(self, command):
         attachment = self.attachment(command)

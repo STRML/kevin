@@ -74,7 +74,7 @@ struct CmuxPaneAttachTests {
         #expect(writes.last == .clearViewport)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["\u{1B}b", "\u{1B}[1;5D", "\u{1B}OP"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["\u{1B}OP", "\u{1B}[15~", "\u{1B}[1;5H"])
     func aKeyCmuxCannotPressIsSkippedAndTheTerminalStaysOpen(bytes: String) async throws {
         var writes: [CmuxPaneAttach.Input] = []
         let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
@@ -84,6 +84,39 @@ struct CmuxPaneAttachTests {
         }
         try await session.sendAcknowledged(Data("a".utf8))
         #expect(writes == [.text("a")])
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func textTypedBesideAKeyCmuxCannotPressStillArrives() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
+        let session = attach.open()
+        try await session.sendAcknowledged(Data("ab\u{1B}OPcd".utf8))
+        #expect(writes == [.text("ab"), .text("cd")])
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        ("\u{1B}b", "alt-b"), ("\u{1B}E", "alt-shift-e"), ("\u{1B}[1;5D", "ctrl-left"), ("\u{1B}[1;2A", "shift-up"),
+    ])
+    func aModifiedKeyIsPressedByName(sent: String, key: String) async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
+        let session = attach.open()
+        try await session.sendAcknowledged(Data(sent.utf8))
+        #expect(writes == [.key(key)])
+        await session.end()
+    }
+
+    /// cmux presses these two as kitty sequences even to a legacy program, so
+    /// they go as the bytes themselves.
+    @Test(.timeLimit(.minutes(1)), arguments: [("\u{1B}[105;5u", "\t"), ("\u{1B}[109;5u", "\r")])
+    func controlIAndControlMArriveAsTheirBytes(sent: String, typed: String) async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
+        let session = attach.open()
+        try await session.sendAcknowledged(Data(sent.utf8))
+        #expect(writes == [.text(typed)])
         await session.end()
     }
 

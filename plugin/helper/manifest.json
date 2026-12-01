@@ -87,7 +87,7 @@
     },
     {
       "path": "main.js",
-      "sha256": "ea3cee06a8e58daa1c9ed6c0523e154a96a02377d722a3ba0425c843e2acd6dd"
+      "sha256": "dcc80ff915daaeb6bc17afb5d5af1c24d22dbb7fba37e1c089f9d926b2997397"
     },
     {
       "path": "notifications/activity.js",
@@ -143,15 +143,15 @@
     },
     {
       "path": "shared/delivery/apns-config.js",
-      "sha256": "fed77144411509fa477075756babd0dd46ecdb9890a51c36c0e1ad49e7fe5444"
+      "sha256": "12c1700f122e6d2892c0e87fb6826df326ca03a46fcfb46c44be512a32f16724"
     },
     {
       "path": "shared/delivery/apns-connections.js",
       "sha256": "4c0bc17be55f64bb90ab680406a5597f4acbc7815a8501d6e245e5079a52bfe1"
     },
     {
-      "path": "shared/delivery/apns-state.js",
-      "sha256": "45505dd85fca8733300c54858ce76597c98cc19d75e06f332ab5df9c7950987b"
+      "path": "shared/delivery/apns-status.js",
+      "sha256": "e0f8543be6101f02fe118aa241f531f9417b5d7a02b30c4e888fa8c7a3433fcd"
     },
     {
       "path": "shared/delivery/apns-token.js",
