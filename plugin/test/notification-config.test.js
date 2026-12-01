@@ -4,11 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import {
-  DEFAULT_RELAY_URL,
-  LEGACY_DEFAULT_RELAY_URLS,
-  readNotificationConfig,
-} from "../src/notification-config.js";
+import { RETIRED_RELAY_HOSTS, readNotificationConfig } from "../src/notification-config.js";
 
 let configDir;
 
@@ -24,10 +20,10 @@ function writeConfig(config) {
 }
 
 suite("notification config", () => {
-  test("uses the production relay when notify.json is absent", () => {
+  test("names no relay when notify.json is absent", () => {
     configDir = mkdtempSync(join(tmpdir(), "notification-config-"));
 
-    assert.equal(readNotificationConfig(configDir).relayUrl, DEFAULT_RELAY_URL);
+    assert.equal(readNotificationConfig(configDir).relayUrl, null);
   });
 
   test("preserves an explicit custom relay and normalizes trailing slashes", () => {
@@ -36,21 +32,25 @@ suite("notification config", () => {
     assert.equal(readNotificationConfig(configDir).relayUrl, "https://relay.example.com");
   });
 
-  // Driven by the endpoint list itself, so retiring another production
-  // endpoint cannot ship without its migration being covered.
-  for (const legacy of LEGACY_DEFAULT_RELAY_URLS) {
-    test(`migrates the retired ${legacy} endpoint to production`, () => {
-      writeConfig({ relay_url: `${legacy}/` });
+  test("the upstream relay is among the retired hosts", () => {
+    assert.ok(RETIRED_RELAY_HOSTS.has("heeler-apns.bybee.dev"));
+  });
 
-      assert.equal(readNotificationConfig(configDir).relayUrl, DEFAULT_RELAY_URL);
-    });
+  for (const host of RETIRED_RELAY_HOSTS) {
+    for (const url of [`https://${host}/`, `http://${host.toUpperCase()}:443/push`]) {
+      test(`reads ${url} as naming no relay`, () => {
+        writeConfig({ relay_url: url });
+
+        assert.equal(readNotificationConfig(configDir).relayUrl, null);
+      });
+    }
   }
 
   test("uses the documented debounce and retry defaults", () => {
     configDir = mkdtempSync(join(tmpdir(), "notification-config-"));
 
     assert.deepEqual(readNotificationConfig(configDir), {
-      relayUrl: DEFAULT_RELAY_URL,
+      relayUrl: null,
       debounceMs: 5000,
       activityDebounceMs: 1500,
       retryDelayMs: 1000,

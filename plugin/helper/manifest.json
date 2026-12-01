@@ -63,11 +63,11 @@
     },
     {
       "path": "notifications/activity.js",
-      "sha256": "0a89f18e7b285d39716fdc74a18e47ac499bc68dc36c37e89b07332d56c27e7a"
+      "sha256": "a12c9631b1a85b9dab5d715cc964f6eac9667b0da6da29f4e31b830e606e644f"
     },
     {
       "path": "notifications/notifier.js",
-      "sha256": "3667d0e51fdf8dd520fe15590897d1ef0f829836e3c225c0c22c7ac70bc6c36f"
+      "sha256": "95207ffaeb5410395ba9965357a375b29cd30457a1c3d8dd12764f808edad5ef"
     },
     {
       "path": "notifications/seen-marks.js",
@@ -110,12 +110,28 @@
       "sha256": "9e6fc10bacccd383edf55ccc2f4c64b39f52c2dad2fa2a462f0910e730944ae0"
     },
     {
-      "path": "shared/delivery/activity-seal.js",
-      "sha256": "07b26ef76df758b34822e6502d3a37636efd3981e286aec2daa72e0c1b4e5bc1"
+      "path": "shared/delivery/activity-fit.js",
+      "sha256": "ad5925799f73a3e040c9fc2af93ee4e036d9e7a7f4ddd2e81f0865943ec5b963"
     },
     {
-      "path": "shared/delivery/push.js",
-      "sha256": "9cbec4370b580eabf3a708264fd862fd2fc82d88c823a33fb00b14900399746b"
+      "path": "shared/delivery/apns-config.js",
+      "sha256": "2600a2b8a6737a78e20e2524b0d31f43d539115110b9a4b7cc9247109b689088"
+    },
+    {
+      "path": "shared/delivery/apns-connections.js",
+      "sha256": "4679f084f50ef4843156511c62708f4f7d72497b45e938a3758a5eba27bb7a6e"
+    },
+    {
+      "path": "shared/delivery/apns-token.js",
+      "sha256": "bfd0b01b0b37fc4f252bf658f126f031b45728670afbcb78da4b9d338a70e410"
+    },
+    {
+      "path": "shared/delivery/apns.js",
+      "sha256": "4cb0ad5cecf3e53aac6334a10af533ff1b70d0e66a1e2e7c585639f42989626e"
+    },
+    {
+      "path": "shared/delivery/collapse-key.js",
+      "sha256": "7db0b3be2587909a6b7e2a4be55bd12c02c2c1fb932168ea59084c8ec0618fc5"
     },
     {
       "path": "shared/delivery/registrations.js",
@@ -127,7 +143,7 @@
     },
     {
       "path": "shared/notification-config.js",
-      "sha256": "40fc8dfc11a344159c4146c48a33625da88b586e738b9010361e9ab7c68b3e93"
+      "sha256": "1a5f82ddf7dc1ab49d83c6fa6167249c94ff6c2010c0f281e16a1e38023d36d3"
     },
     {
       "path": "shared/notification-envelope.js",

@@ -846,3 +846,18 @@ suite("notify-hook: herdr sessions", () => {
     );
   });
 });
+
+suite("notify-hook: no relay of its own", () => {
+  for (const url of [undefined, "https://heeler-apns.bybee.dev"]) {
+    test(`sends nothing and says so with relay_url ${url}`, async () => {
+      writeHerdrStub({ status: "blocked" });
+      writeRegistration([device()]);
+      writeConfig({ relay_url: url });
+
+      const result = await runHook(statusEvent("blocked"));
+
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stderr, /no relay_url; sending nothing/);
+    });
+  }
+});

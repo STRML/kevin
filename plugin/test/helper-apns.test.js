@@ -2,9 +2,10 @@
 // APNs (ADR 0069). Reports are handed to the listeners directly, so no core,
 // tmux or Rex socket is needed.
 
-import { afterEach, beforeEach, suite, test } from "node:test";
+import { afterEach, beforeEach, mock, suite, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -115,6 +116,45 @@ suite("the Helper without apns.json", () => {
     notificationListener({ directory, log });
     assert.match(logs.join("\n"), /no apns\.json/);
     assert.equal(existsSync(join(directory, "apns.json")), false);
+  });
+});
+
+suite("the Helper's network use without apns.json", () => {
+  for (const [name, config, waitMs] of [
+    // No notify.json at all: the default 5 s notification debounce applies.
+    ["a fresh Host", null, 5600],
+    ["a Host that stored a relay URL", { relay_url: "https://heeler-apns.bybee.dev", debounce_ms: 10, activity_debounce_ms: 10 }, 120],
+  ]) {
+    test(`opens no connection on ${name}`, async () => {
+      rmSync(join(directory, "notify.json"));
+      if (config !== null) writeFileSync(join(directory, "notify.json"), JSON.stringify(config));
+      register();
+      const connect = mock.method(Socket.prototype, "connect");
+      const fetched = mock.method(globalThis, "fetch", async () => new Response("{}"));
+      try {
+        becomeBlocked(notificationListener({ directory, log }));
+        becomeBlocked(liveActivityListener({ directory, log }));
+        await new Promise((done) => setTimeout(done, waitMs));
+
+        assert.equal(connect.mock.callCount(), 0);
+        assert.equal(fetched.mock.callCount(), 0);
+      } finally {
+        mock.restoreAll();
+      }
+    });
+  }
+
+  test("the same listeners do connect once apns.json is there", async () => {
+    await apns();
+    register();
+    const connect = mock.method(Socket.prototype, "connect");
+    try {
+      becomeBlocked(notificationListener({ directory, log }));
+      await waitFor(() => alerts().length === 1, "the alert");
+      assert.ok(connect.mock.callCount() > 0);
+    } finally {
+      mock.restoreAll();
+    }
   });
 });
 

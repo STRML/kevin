@@ -97,13 +97,25 @@ export function generateApnsKey() {
 export function writeApnsConfig(directory, fake, { mode = 0o600, keyMode = 0o600, fields = {} } = {}) {
   const key = generateApnsKey();
   const keyPath = join(directory, "AuthKey_TEST.p8");
-  writeFileSync(keyPath, key.pem);
+  writeFileSync(keyPath, key.pem, { mode: 0o600 });
   chmodSync(keyPath, keyMode);
   const configPath = join(directory, "apns.json");
   const config = { key_path: keyPath, key_id: KEY_ID, team_id: TEAM_ID, topic: TOPIC, origins: fake?.origins, ...fields };
-  writeFileSync(configPath, JSON.stringify(config));
+  writeFileSync(configPath, JSON.stringify(config), { mode: 0o600 });
   chmodSync(configPath, mode);
   return { ...key, keyPath, configPath };
+}
+
+const NOTHING_LISTENS = { production: "http://127.0.0.1:9", sandbox: "http://127.0.0.1:9" };
+
+/** A fake APNs that the Helper `directory`'s `apns.json` points at. */
+export async function startApnsFor(directory, respond) {
+  const fake = await startFakeApns(respond);
+  writeApnsConfig(directory, fake);
+  return Object.assign(fake, {
+    unreachable: () => writeApnsConfig(directory, { origins: NOTHING_LISTENS }),
+    reachable: () => writeApnsConfig(directory, fake),
+  });
 }
 
 /** The claims of a request's provider token, once its signature verifies. */
