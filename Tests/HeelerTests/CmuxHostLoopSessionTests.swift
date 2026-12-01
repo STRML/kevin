@@ -8,12 +8,17 @@ actor ScriptedCmuxChannel: WindowsTerminalExecChannel {
     private(set) var written: [Data] = []
     private(set) var isClosed = false
     private var failsWrites = false
+    private var holdsWrites = false
+    private var held: [CheckedContinuation<Void, Never>] = []
     private var pending: [Data] = []
     private var ended = false
     private var reader: CheckedContinuation<Data?, any Error>?
     private var silence: Task<Void, Never>?
 
     func write(_ data: Data, timeout: Duration) async throws {
+        if holdsWrites {
+            await withCheckedContinuation { held.append($0) }
+        }
         if isClosed || failsWrites { throw TransportError.sshUnreachable(detail: "closed") }
         written.append(data)
     }
@@ -58,12 +63,23 @@ actor ScriptedCmuxChannel: WindowsTerminalExecChannel {
         }
     }
 
+    /// Whether the session has read everything emitted so far.
+    var isDrained: Bool { pending.isEmpty && reader != nil }
+
     func end() {
         ended = true
         deliver(nil)
     }
 
     func failWrites() { failsWrites = true }
+
+    func holdWrites() { holdsWrites = true }
+
+    func releaseWrites() {
+        holdsWrites = false
+        for write in held { write.resume() }
+        held = []
+    }
 
     /// The commands written after the script, without pings.
     func commands() -> [[String: String]] {
@@ -75,6 +91,10 @@ actor ScriptedCmuxChannel: WindowsTerminalExecChannel {
         }
     }
 
+    func script() -> String {
+        String(decoding: written.first ?? Data(), as: UTF8.self)
+    }
+
     func pings() -> Int {
         written.filter { $0 == CmuxCommand.ping }.count
     }
@@ -82,7 +102,6 @@ actor ScriptedCmuxChannel: WindowsTerminalExecChannel {
 
 actor ScriptedCmuxExec: CmuxHostExec {
     private var channels: [ScriptedCmuxChannel]
-    private(set) var opened = 0
 
     init(_ channels: [ScriptedCmuxChannel]) {
         self.channels = channels
@@ -94,7 +113,6 @@ actor ScriptedCmuxExec: CmuxHostExec {
 
     func openCmuxHostLoop(_ script: Data) async throws -> any WindowsTerminalExecChannel {
         guard !channels.isEmpty else { throw TransportError.sshUnreachable(detail: "no channel") }
-        opened += 1
         let channel = channels.removeFirst()
         try await channel.write(script, timeout: .seconds(1))
         return channel
@@ -103,7 +121,9 @@ actor ScriptedCmuxExec: CmuxHostExec {
 
 @Suite(.timeLimit(.minutes(1))) struct CmuxHostLoopSessionTests {
     private static let surface = CmuxWireVectors.surface
-    private static let connected = #"{"t":"connected","gen":1,"socket":"/s"}"#
+    private static let first = CmuxAttachment(surfaceID: surface, id: String(repeating: "a", count: 32))
+    private static let second = CmuxAttachment(surfaceID: surface, id: String(repeating: "b", count: 32))
+    private static let connected = #"{"t":"connected","gen":1,"socket":"/s","now":500}"#
 
     private final class Started {
         let session: CmuxHostLoopSession
@@ -126,13 +146,14 @@ actor ScriptedCmuxExec: CmuxHostExec {
 
     private func start(
         _ channel: ScriptedCmuxChannel = ScriptedCmuxChannel(),
+        viewports: CmuxViewportLedger = CmuxViewportLedger(),
         pingInterval: Duration = .seconds(60),
         silenceLimit: Duration = .seconds(30),
         replyLimit: Duration = .seconds(30)
     ) async throws -> Started {
         let session = CmuxHostLoopSession(
-            exec: ScriptedCmuxExec([channel]), pingInterval: pingInterval, silenceLimit: silenceLimit,
-            replyLimit: replyLimit)
+            exec: ScriptedCmuxExec([channel]), viewports: viewports, pingInterval: pingInterval,
+            silenceLimit: silenceLimit, replyLimit: replyLimit)
         return Started(session: session, channel: channel, events: try await session.events())
     }
 
@@ -148,12 +169,32 @@ actor ScriptedCmuxExec: CmuxHostExec {
         return await channel.commands()
     }
 
-    private func attach(_ started: Started, id: Int = 1) async throws {
+    private func drained(_ channel: ScriptedCmuxChannel) async throws {
+        while !(await channel.isDrained) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private func ok(_ id: Int, _ attachment: CmuxAttachment, extra: String = "") -> String {
+        #"{"t":"result","id":\#(id),"ok":true,"surface_id":"\#(attachment.surfaceID)""#
+            + #","attachment":"\#(attachment.id)","now":500\#(extra)}"#
+    }
+
+    private func refused(_ id: Int, _ code: String) -> String {
+        #"{"t":"result","id":\#(id),"ok":false,"now":500,"error":{"code":"\#(code)","message":"m"}}"#
+    }
+
+    private func detached(_ attachment: CmuxAttachment, _ reason: String) -> String {
+        #"{"t":"detached","gen":1,"surface_id":"\#(attachment.surfaceID)""#
+            + #","attachment":"\#(attachment.id)","reason":"\#(reason)"}"#
+    }
+
+    private func attach(_ started: Started, id: Int = 1, as attachment: CmuxAttachment = first) async throws {
         let session = started.session
-        async let reply = session.send(.attach(surfaceID: Self.surface))
+        async let reply = session.send(.attach(surfaceID: attachment.surfaceID))
         _ = try await written(id, to: started.channel)
-        await started.channel.emit(#"{"t":"result","id":\#(id),"ok":true,"surface_id":"\#(Self.surface)"}"#)
-        _ = try await reply
+        await started.channel.emit(ok(id, attachment))
+        #expect(try await reply.attachment == attachment)
     }
 
     private func failure(_ operation: () async throws -> CmuxReply) async -> CmuxFailure? {
@@ -166,7 +207,15 @@ actor ScriptedCmuxExec: CmuxHostExec {
     }
 
     private var input: CmuxCommand {
-        .input(surfaceID: Self.surface, text: "ls\r", paste: false)
+        .input(Self.first, text: "ls\r", paste: false)
+    }
+
+    private func everyCommand(of attachment: CmuxAttachment) -> [CmuxCommand] {
+        [
+            .input(attachment, text: "a", paste: false), .key(attachment, .enter),
+            .viewport(attachment, columns: 50, rows: 30), .settle(attachment),
+            .closeSurface(attachment, force: true), .detach(attachment),
+        ]
     }
 
     @Test func nothingIsSentBeforeCmuxAnswers() async throws {
@@ -181,10 +230,17 @@ actor ScriptedCmuxExec: CmuxHostExec {
         await started.channel.emit(#"{"t":"unavailable","reason":"not_running","detail":""}"#)
         _ = try await started.next()
         #expect(await failure { try await started.session.send(.attach(surfaceID: Self.surface)) } == .notConnected)
-        await started.channel.emit(#"{"t":"connected","gen":2,"socket":"/s"}"#)
+        await started.channel.emit(#"{"t":"connected","gen":2,"socket":"/s","now":501}"#)
         _ = try await started.next()
         try await Task.sleep(for: .milliseconds(50))
         #expect(await started.channel.commands().isEmpty)
+    }
+
+    @Test func theLoopIsStartedUnderTheLedgersName() async throws {
+        let ledger = CmuxViewportLedger(client: "phone-1")
+        let started = try await start(viewports: ledger)
+        #expect(await started.channel.script().hasSuffix("loop 'phone-1'\n}\n"))
+        #expect(CmuxViewportLedger().client != CmuxViewportLedger().client)
     }
 
     @Test func aReplyAnswersItsCommand() async throws {
@@ -197,8 +253,73 @@ actor ScriptedCmuxExec: CmuxHostExec {
         #expect(commands[1]["cmd"] == "input")
         #expect(commands[1]["gen"] == "1")
         #expect(commands[1]["id"] == "2")
-        await started.channel.emit(#"{"t":"result","id":2,"ok":true,"queued":true}"#)
+        #expect(commands[1]["attachment"] == Self.first.id)
+        await started.channel.emit(ok(2, Self.first, extra: #","queued":true"#))
         #expect(try await reply.queued)
+    }
+
+    @Test func aCommandExpiresOnTheHostsClockWhenTheCallerStopsWaiting() async throws {
+        let started = try await start(replyLimit: .seconds(20))
+        try await connect(started)
+        let session = started.session
+        async let outcome = failure { try await session.send(.createTerminal(workspaceID: nil)) }
+        let first = try #require(Double(try await written(1, to: started.channel)[0]["deadline"] ?? ""))
+        #expect(first > 519 && first <= 520.5)
+        await started.channel.emit(refused(1, "invalid"))
+        _ = await outcome
+        // A later, less delayed reading of the Host's clock wins.
+        await started.channel.emit(#"{"t":"alive","now":900}"#)
+        await started.channel.emit(#"{"t":"alive","now":700}"#)
+        try await drained(started.channel)
+        async let again = failure { try await session.send(.createTerminal(workspaceID: nil)) }
+        let second = try #require(Double(try await written(2, to: started.channel)[1]["deadline"] ?? ""))
+        #expect(second > 919 && second <= 920.5)
+        await started.channel.emit(refused(2, "invalid"))
+        _ = await again
+    }
+
+    @Test func aCommandStillWaitingToBeWrittenWhenItExpiresIsNeverWritten() async throws {
+        let started = try await start(replyLimit: .milliseconds(80))
+        try await connect(started)
+        try await attach(started)
+        await started.channel.holdWrites()
+        let (session, command) = (started.session, input)
+        let stuck = Task { await failure { try await session.send(command) } }
+        try await Task.sleep(for: .milliseconds(20))
+        let waiting = Task { await failure { try await session.send(command) } }
+        #expect(await stuck.value == .deliveryUnknown)
+        #expect(await waiting.value == .notConnected)
+        await started.channel.releaseWrites()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(await started.channel.commands().count == 2)
+    }
+
+    @Test func theCommandsWaitingAreBounded() async throws {
+        let started = try await start()
+        try await connect(started)
+        try await attach(started)
+        await started.channel.holdWrites()
+        let (session, command) = (started.session, input)
+        let sends = (0..<CmuxHostLoopSession.pendingLimit).map { _ in
+            Task { _ = try? await session.send(command) }
+        }
+        while await session.pendingCount < CmuxHostLoopSession.pendingLimit {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await failure { try await session.send(command) }?.code == .busy)
+        await started.channel.end()
+        await started.channel.releaseWrites()
+        for send in sends { await send.value }
+    }
+
+    @Test func aWriteTheHostCannotConfirmReadsAsUnknownNotAsRefused() async throws {
+        let started = try await start()
+        try await connect(started)
+        let session = started.session
+        async let outcome = failure { try await session.send(.createTerminal(workspaceID: nil)) }
+        _ = try await written(1, to: started.channel)
+        await started.channel.emit(refused(1, "unknown_delivery"))
+        #expect(await outcome == .deliveryUnknown)
     }
 
     @Test func anErrorReplyThrowsIt() async throws {
@@ -207,29 +328,65 @@ actor ScriptedCmuxExec: CmuxHostExec {
         let session = started.session
         async let outcome = failure { try await session.send(.attach(surfaceID: Self.surface)) }
         _ = try await written(1, to: started.channel)
-        await started.channel.emit(#"{"t":"result","id":1,"ok":false,"error":{"code":"not_found","message":"gone"}}"#)
-        #expect(await outcome == .command(CmuxCommandError(code: .notFound, message: "gone")))
-        #expect(await failure { try await started.session.send(input) }?.code == .notAttached)
+        await started.channel.emit(refused(1, "not_found"))
+        #expect(await outcome == .command(CmuxCommandError(code: .notFound, message: "m")))
+        #expect(await failure { try await session.send(input) }?.code == .notAttached)
     }
 
-    @Test func aDetachedTerminalReceivesNothingMore() async throws {
+    @Test func onlyTheCurrentAttachmentIsSentFor() async throws {
         let started = try await start()
         try await connect(started)
         try await attach(started)
-        await started.channel.emit(
-            #"{"t":"detached","gen":1,"surface_id":"\#(Self.surface)","reason":"closed"}"#)
+        try await attach(started, id: 2, as: Self.second)
+        for command in everyCommand(of: Self.first) {
+            #expect(await failure { try await started.session.send(command) }?.code == .notAttached, "\(command)")
+        }
+        #expect(await started.channel.commands().count == 2)
+        let session = started.session
+        async let reply = session.send(.settle(Self.second))
+        #expect(try await written(3, to: started.channel)[2]["cmd"] == "settle")
+        await started.channel.emit(ok(3, Self.second))
+        _ = try await reply
+        // A barrier leaves the attachment as it was.
+        let input = CmuxCommand.input(Self.second, text: "a", paste: false)
+        async let typed = session.send(input)
+        #expect(try await written(4, to: started.channel)[3]["attachment"] == Self.second.id)
+        await started.channel.emit(ok(4, Self.second))
+        _ = try await typed
+    }
+
+    @Test(arguments: ["closed", "revoked", "disconnected"])
+    func aDetachedTerminalReceivesNothingMore(reason: String) async throws {
+        let started = try await start()
+        try await connect(started)
+        try await attach(started)
+        await started.channel.emit(detached(Self.first, reason))
         _ = try await started.next()
-        for command in [input, .key(surfaceID: Self.surface, .enter)] {
+        for command in everyCommand(of: Self.first) {
             #expect(await failure { try await started.session.send(command) }?.code == .notAttached)
         }
         #expect(await started.channel.commands().count == 1)
+    }
+
+    @Test func theEndOfAReplacedAttachmentLeavesTheNewOne() async throws {
+        let started = try await start()
+        try await connect(started)
+        try await attach(started)
+        try await attach(started, id: 2, as: Self.second)
+        await started.channel.emit(detached(Self.first, "closed"))
+        _ = try await started.next()
+        let session = started.session
+        async let reply = session.send(.settle(Self.second))
+        _ = try await written(3, to: started.channel)
+        await started.channel.emit(ok(3, Self.second))
+        _ = try await reply
     }
 
     @Test func aCommandForAnEarlierConnectionIsRefused() async throws {
         let started = try await start()
         try await connect(started)
         try await attach(started)
-        await started.channel.emit(#"{"t":"connected","gen":2,"socket":"/s"}"#)
+        await started.channel.emit(#"{"t":"connected","gen":2,"socket":"/s","now":502}"#)
         _ = try await started.next()
         #expect(await failure { try await started.session.send(input, generation: 1) }?.code == .stale)
         #expect(await failure { try await started.session.send(input) }?.code == .notAttached)
@@ -272,21 +429,61 @@ actor ScriptedCmuxExec: CmuxHostExec {
     }
 
     @Test func commandsReachTheHostInTheOrderSent() async throws {
-        let started = try await start(replyLimit: .milliseconds(500))
+        let started = try await start()
         try await connect(started)
         try await attach(started)
+        await started.channel.holdWrites()
         let session = started.session
         var sends: [Task<Void, Never>] = []
         for index in 0..<20 {
-            sends.append(
-                Task {
-                    _ = try? await session.send(.input(surfaceID: Self.surface, text: "\(index)", paste: false))
-                })
-            _ = try await written(index + 2, to: started.channel)
+            let command = CmuxCommand.input(Self.first, text: "\(index)", paste: false)
+            sends.append(Task { _ = try? await session.send(command) })
+            while await session.pendingCount < index + 1 {
+                try await Task.sleep(for: .milliseconds(2))
+            }
         }
-        let texts = await started.channel.commands().dropFirst().compactMap { $0["text"] }
+        await started.channel.releaseWrites()
+        let texts = try await written(21, to: started.channel).dropFirst().compactMap { $0["text"] }
         #expect(texts == (0..<20).map(String.init))
-        for send in sends { send.cancel() }
+        await started.channel.end()
+        for send in sends { await send.value }
+    }
+
+    @Test func aSlowReaderGetsTheLatestScreenOfEachAttachmentAndEveryOtherEvent() async throws {
+        let other = CmuxAttachment(
+            surfaceID: "22222222-2222-4222-8222-222222222222", id: String(repeating: "c", count: 32))
+        let started = try await start()
+        try await connect(started)
+        func grid(_ attachment: CmuxAttachment, _ number: Int) -> String {
+            #"{"t":"grid","gen":1,"surface_id":"\#(attachment.surfaceID)","attachment":"\#(attachment.id)""#
+                + #","grid":{"columns":\#(number),"rows":1}}"#
+        }
+        func inventory(_ title: String) -> String {
+            #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"w","title":"\#(title)"}]}"#
+        }
+        await started.channel.emit(inventory("old"))
+        for number in 1...50 {
+            await started.channel.emit(grid(Self.first, number))
+            await started.channel.emit(grid(other, number))
+        }
+        await started.channel.emit(detached(other, "closed"))
+        await started.channel.emit(inventory("new"))
+        await started.channel.emit(grid(Self.first, 51))
+        await started.channel.end()
+        try await Task.sleep(for: .milliseconds(100))
+
+        struct Size: Decodable { let columns: Int }
+        var seen: [String] = []
+        while let event = try await started.next() {
+            switch event {
+            case .grid(let frame):
+                seen.append("grid \(frame.attachment.id.prefix(1)) \(try frame.decodeGrid(Size.self).columns)")
+            case .detached(_, let attachment, _): seen.append("detached \(attachment.id.prefix(1))")
+            case .inventory(_, let inventory): seen.append("inventory \(inventory.workspaces[0].title)")
+            default: seen.append("other")
+            }
+        }
+        #expect(seen == ["grid a 51", "grid c 50", "detached c", "inventory new"])
     }
 
     @Test func pingsKeepTheLoopAliveOnceItHasSpoken() async throws {
@@ -317,6 +514,21 @@ actor ScriptedCmuxExec: CmuxHostExec {
         #expect(await failure { try await session.send(input) } == .notConnected)
     }
 
+    @Test func cancellingTheReaderClosesTheExec() async throws {
+        let channel = ScriptedCmuxChannel()
+        let session = CmuxHostLoopSession(exec: ScriptedCmuxExec([channel]))
+        let events = try await session.events()
+        let reading = Task {
+            for try await _ in events {}
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        reading.cancel()
+        while !(await channel.isClosed) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        _ = await reading.result
+    }
+
     @Test func openingAgainClosesTheEarlierExec() async throws {
         let first = ScriptedCmuxChannel()
         let second = ScriptedCmuxChannel()
@@ -330,30 +542,74 @@ actor ScriptedCmuxExec: CmuxHostExec {
         _ = (earlier, later)
     }
 
-    @Test func aViewportLeftByADroppedExecIsClearedOnTheNextConnect() async throws {
+    @Test func aSizeLeftByADroppedExecIsClearedOnTheNextConnect() async throws {
         let ledger = CmuxViewportLedger()
-        let first = ScriptedCmuxChannel()
-        let session = CmuxHostLoopSession(exec: ScriptedCmuxExec([first]), viewports: ledger)
-        let started = Started(session: session, channel: first, events: try await session.events())
+        let started = try await start(viewports: ledger)
         try await connect(started)
         try await attach(started)
-        async let reply = session.send(.viewport(surfaceID: Self.surface, columns: 50, rows: 30))
-        _ = try await written(2, to: first)
-        await first.emit(#"{"t":"result","id":2,"ok":true}"#)
+        let session = started.session
+        async let reply = session.send(.viewport(Self.first, columns: 50, rows: 30))
+        _ = try await written(2, to: started.channel)
+        await started.channel.emit(ok(2, Self.first))
         _ = try await reply
-        await first.end()
+        await started.channel.end()
         #expect(try await started.next() == nil)
+        #expect(ledger.attachments == [Self.first])
 
-        let second = ScriptedCmuxChannel()
-        let next = CmuxHostLoopSession(exec: ScriptedCmuxExec([second]), viewports: ledger)
-        let again = Started(session: next, channel: second, events: try await next.events())
+        let again = try await start(viewports: ledger)
         try await connect(again)
-        let commands = try await written(1, to: second)
+        let commands = try await written(1, to: again.channel)
         #expect(commands[0]["cmd"] == "clear_viewport")
         #expect(commands[0]["surface_id"] == Self.surface)
-        await second.emit(#"{"t":"result","id":1,"ok":true}"#)
-        while !ledger.surfaces.isEmpty {
+        #expect(commands[0]["attachment"] == Self.first.id)
+        await again.channel.emit(ok(1, Self.first))
+        while !ledger.attachments.isEmpty {
             try await Task.sleep(for: .milliseconds(5))
         }
+    }
+
+    @Test(arguments: ["unknown_delivery", "disconnected", "expired"])
+    func aSizeIsKeptUntilItsClearIsKnownToHaveLanded(code: String) async throws {
+        let ledger = CmuxViewportLedger()
+        ledger.insert(Self.first)
+        let started = try await start(viewports: ledger)
+        try await connect(started)
+        _ = try await written(1, to: started.channel)
+        await started.channel.emit(refused(1, code))
+        await started.channel.emit(#"{"t":"connected","gen":2,"socket":"/s","now":502}"#)
+        _ = try await started.next()
+        _ = try await written(2, to: started.channel)
+        #expect(ledger.attachments == [Self.first])
+        await started.channel.emit(refused(2, "not_found"))
+        while !ledger.attachments.isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func aDetachForgetsTheSizeOnlyWhenTheHostReleasedIt(released: Bool) async throws {
+        let ledger = CmuxViewportLedger()
+        let started = try await start(viewports: ledger)
+        try await connect(started)
+        try await attach(started)
+        ledger.insert(Self.first)
+        let session = started.session
+        async let reply = session.send(.detach(Self.first))
+        _ = try await written(2, to: started.channel)
+        await started.channel.emit(ok(2, Self.first, extra: #","released":\#(released)"#))
+        _ = try await reply
+        #expect(ledger.attachments.isEmpty == released)
+    }
+
+    @Test(arguments: ["closed", "revoked"])
+    func aSizeCmuxHasDroppedNeedsNoClear(reason: String) async throws {
+        let ledger = CmuxViewportLedger()
+        let started = try await start(viewports: ledger)
+        try await connect(started)
+        try await attach(started)
+        ledger.insert(Self.first)
+        await started.channel.emit(detached(Self.first, reason))
+        _ = try await started.next()
+        #expect(ledger.attachments.isEmpty)
     }
 }

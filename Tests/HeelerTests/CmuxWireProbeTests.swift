@@ -14,7 +14,7 @@ import Testing
     }
 
     @Test func theProbeIsTheProgramAskedOnce() {
-        #expect(CmuxProbe.script() == CmuxHostLoop.script(.probe))
+        #expect(CmuxProbe.script() == CmuxHostLoop.script(.probe, client: "probe"))
     }
 
     @Test func aCmuxThatAnswersReportsItsSocketAndInventory() throws {
