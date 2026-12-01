@@ -106,7 +106,9 @@ const STEPS = {
   },
   startHelper: () => startHelper(),
   list: (step) => cmux.addPane(step.list),
-  program: (step, pane) => cmux.program(pane, step.program, step.record),
+  program: (step, pane) => {
+    for (const state of [step.program].flat()) cmux.program(pane, state, step.record);
+  },
 };
 const ORDER = ["gap", "prompt", "hook", "running", "notify", "remove", "watch", "frontmost", "present", "restartCmux", "stopHelper", "startHelper", "list", "program"];
 

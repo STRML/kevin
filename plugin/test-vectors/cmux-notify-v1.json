@@ -2,6 +2,17 @@
   "version": 1,
   "scenarios": [
     {
+      "name": "an OMP dialog that closes and reopens between two looks pushes again",
+      "agent": "omp",
+      "steps": [
+        {"prompt": true},
+        {"program": "blocked"},
+        {"expect": ["blocked"]},
+        {"program": ["working", "blocked"]},
+        {"expect": ["blocked"]}
+      ]
+    },
+    {
       "name": "a tool beside an open OMP dialog does not drop its pending push",
       "agent": "omp",
       "steps": [

@@ -39,6 +39,8 @@ export class CmuxTurnState {
   passedOver = 0;
   /** The latest question the episode accounts for. */
   asked = 0;
+  /** The episode a dialog the Agent reported belongs to. */
+  dialog = 0;
 
   noteSample(sample) {
     const { notice = null, strongAt = 0, weakAt = 0, requestAt = 0 } = sample;
@@ -46,7 +48,8 @@ export class CmuxTurnState {
     const held = holdsDialog(sample);
     if (excluded) {
       this.phase = null;
-      this.noticeId = notice?.id ?? null;
+      // A pane still to be judged keeps its notice for when it can be.
+      if (!sample.unsure) this.noticeId = notice?.id ?? null;
       return;
     }
     const isNew = notice !== null && notice.id !== this.noticeId;
@@ -70,7 +73,10 @@ export class CmuxTurnState {
   #noteProgram(state, at, since) {
     if (at <= this.since) return;
     if (state === "blocked") {
-      this.enterAttention("blocked");
+      // A report comes only on a change, so a later one is another dialog.
+      if (this.phase === "blocked" && this.dialog === this.episode) this.episode += 1;
+      else this.enterAttention("blocked");
+      this.dialog = this.episode;
       if (at <= since) this.predating = this.#attentionKey;
     } else if (this.phase === "blocked") {
       this.phase = state === "working" ? "working" : null;
@@ -168,14 +174,14 @@ export class CmuxTurnState {
   }
 
   toJSON() {
-    const { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver, asked } = this;
-    return { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver, asked };
+    const { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver, asked, dialog } = this;
+    return { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver, asked, dialog };
   }
 
   static restore(value) {
     const state = new CmuxTurnState();
     state.phase = PHASES.has(value?.phase) ? value.phase : null;
-    for (const field of ["since", "turn", "seen", "episode", "passedOver", "asked"]) {
+    for (const field of ["since", "turn", "seen", "episode", "passedOver", "asked", "dialog"]) {
       state[field] = wholeNumber(value?.[field]);
     }
     for (const field of ["announced", "predating", "noticeId"]) state[field] = textOrNull(value?.[field]);

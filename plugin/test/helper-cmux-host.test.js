@@ -245,6 +245,24 @@ suite("cmux turn order", () => {
   });
 });
 
+suite("cmux notice of a pane not yet judged", () => {
+  const notice = { id: "n", class: "completed", createdAt: 10_000, read: false };
+
+  test("is still there once the pane can be judged", () => {
+    const turns = new CmuxTurnState();
+    turns.noteSample({ notice, excluded: true, unsure: true });
+    turns.noteSample({ notice });
+    assert.equal(turns.isDoneFor(), true);
+  });
+
+  test("is used up on a pane judged to be a worker's", () => {
+    const turns = new CmuxTurnState();
+    turns.noteSample({ notice, excluded: true });
+    turns.noteSample({ notice });
+    assert.equal(turns.isDoneFor(), false);
+  });
+});
+
 suite("cmux process verdict memory", () => {
   const signal = { surface: "ABC", kind: "claude", pid: 700, lastingProcess: true, activity: null, at: 1 };
 
@@ -267,6 +285,34 @@ suite("cmux process verdict memory", () => {
     await book.note(signal);
     assert.equal(book.paneFor("ABC").excluded, false);
     rmSync(directory, { recursive: true, force: true });
+  });
+
+  const book = (inspectProcess, now) => {
+    const directory = mkdtempSync(join(tmpdir(), "hh-cmux-book-"));
+    return new PaneBook({ path: join(directory, "panes.json"), inspectProcess, isCoveredElsewhere: () => false, now });
+  };
+  const readable = { interactive: true, core: false, unreadable: false, tmux: null };
+  const unreadable = { interactive: true, core: true, unreadable: true, tmux: null };
+
+  test("keeps an earlier verdict when a later read of the environment fails", async () => {
+    let clock = 0;
+    let verdict = readable;
+    const panes = book(async () => verdict, () => clock);
+    await panes.note(signal);
+    verdict = unreadable;
+    clock = 61_000;
+    await panes.note(signal);
+    assert.equal(panes.paneFor("ABC").excluded, false);
+  });
+
+  test("looks again at once at a process whose environment could not be read", async () => {
+    let verdict = unreadable;
+    const panes = book(async () => verdict, () => 0);
+    await panes.note(signal);
+    assert.deepEqual([panes.paneFor("ABC").excluded, panes.paneFor("ABC").unsure], [true, true]);
+    verdict = readable;
+    await panes.note(signal);
+    assert.deepEqual([panes.paneFor("ABC").excluded, panes.paneFor("ABC").unsure], [false, false]);
   });
 
   test("keeps what it saw of a process that has since exited", async () => {
