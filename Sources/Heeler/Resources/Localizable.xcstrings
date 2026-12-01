@@ -4032,6 +4032,7 @@
         }
       }
     },
+    "%lld files left" : {},
     "%lld hidden" : {
       "comment" : "How many of a folder's items Files is not showing because their names start with a dot.",
       "localizations" : {
@@ -5389,29 +5390,6 @@
         }
       }
     },
-    "%lld. %@" : {
-      "comment" : "One numbered choice in an Agent notification",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$lld. %2$@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$lld. %2$@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$lld. %2$@"
-          }
-        }
-      }
-    },
     "%lld-day" : {
       "comment" : "Usage Limits window name: a 3-day window",
       "localizations" : {
@@ -5477,6 +5455,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld 分鐘"
+          }
+        }
+      }
+    },
+    "%lld. %@" : {
+      "comment" : "One numbered choice in an Agent notification",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld. %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld. %2$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld. %2$@"
           }
         }
       }
@@ -5823,6 +5824,7 @@
         }
       }
     },
+    "1 file left" : {},
     "1 image" : {
       "localizations" : {
         "ja" : {
@@ -35517,6 +35519,7 @@
       }
     },
     "Kevin could not read the Host Helper's install record at %@, so it removes nothing by it. Delete that file on the Host, or install or repair the Host Helper to write it again." : {},
+    "Kevin could not read the whole of the folder this install stages the Host Helper in, so it trusts none of it. Delete the staging folder on the Host, then install again." : {},
     "Kevin could not read this Agent's conversation in time. Open its Chat, then try again." : {
       "localizations" : {
         "ja" : {
@@ -44690,6 +44693,7 @@
         }
       }
     },
+    "Nothing from Kevin is waiting in the input box." : {},
     "Nothing is listening at %@" : {
       "localizations" : {
         "ja" : {
@@ -45905,9 +45909,7 @@
         }
       }
     },
-    "Only part of this question fits on the terminal screen." : {
-
-    },
+    "Only part of this question fits on the terminal screen." : {},
     "Only the Yes and No rows take a note." : {
       "localizations" : {
         "ja" : {
@@ -50736,6 +50738,7 @@
         }
       }
     },
+    "Presses Enter for the draft Kevin already pasted into the terminal" : {},
     "Presses Esc to interrupt the Agent" : {
       "localizations" : {
         "ja" : {
@@ -57683,6 +57686,7 @@
       }
     },
     "Send commands from the Antigravity terminal." : {},
+    "Send it" : {},
     "Send to Agent" : {
       "localizations" : {
         "ja" : {
@@ -69979,6 +69983,7 @@
         }
       }
     },
+    "The folder this install stages the Host Helper in holds %@, which is not one of its files. Delete the staging folder on the Host, then install again." : {},
     "The footer shows “%@”; Kevin only sends Claude's default keys." : {
       "localizations" : {
         "ja" : {
@@ -72766,6 +72771,7 @@
         }
       }
     },
+    "The terminal is no longer as the draft was pasted, so Kevin pressed nothing. Check the terminal." : {},
     "The terminal isn't connected, so Esc wasn't sent." : {
       "comment" : "Failure when the Esc key could not be sent because the terminal is disconnected.",
       "localizations" : {
@@ -73944,6 +73950,7 @@
         }
       }
     },
+    "This Host does not take an image into the terminal's input." : {},
     "This Host has Host Helper %@, newer than this app's. Update the app to change it." : {
       "localizations" : {
         "ja" : {
