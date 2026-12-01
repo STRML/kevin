@@ -90,6 +90,7 @@ final class CmuxPaneAttach {
 
     private func sendPaste(_ text: String) async throws {
         do { try await send(.paste(text)) }
+        catch TerminalAttachInputError.notSent { throw TerminalAttachInputError.notSent }
         catch { finish(throwing: error); throw error }
     }
 
@@ -131,14 +132,19 @@ final class CmuxPaneAttach {
         claimedSize = true
         report.owner = report.client
         reports.continuation.yield(report)
-        try await send(.viewport(columns, rows))
+        do {
+            try await send(.viewport(columns, rows))
+        } catch TerminalAttachInputError.notSent {
+            // The Host took no size, so the next typing asks again.
+            releaseSizeClaim()
+        }
     }
 
     private func takeSize() async -> TerminalSizeTake {
         guard !closed, let size else { return .notSent }
         do {
             try await input.performAcknowledged { try await self.claim(size) }
-            return .taken
+            return claimedSize ? .taken : .notSent
         } catch { return .unknown }
     }
 
@@ -153,11 +159,16 @@ final class CmuxPaneAttach {
         return claimedSize ? .taken : .notSent
     }
 
+    /// Another viewer took the size.
     func lostSize() {
+        report.takenAway += 1
+        releaseSizeClaim()
+    }
+
+    private func releaseSizeClaim() {
         lostSizeOwnership = true
         claimedSize = false
         report.owner = "other"
-        report.takenAway += 1
         reports.continuation.yield(report)
     }
 
