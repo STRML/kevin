@@ -12,6 +12,7 @@ image's, whose /bin/sh is dash); uses only Python's standard library.
 import json
 import os
 import pty
+import shlex
 import shutil
 import subprocess
 import sys
@@ -775,6 +776,43 @@ with subprocess.Popen(['/bin/cat'], stdin=subprocess.PIPE, start_new_session=Tru
             os.write(master, b"\n")
             os.waitpid(pid, 0)
             os.close(master)
+
+    @unittest.skipUnless(os.environ.get("HEELER_CMUX_CHAT_DEV_SOCKET"), "needs a tagged cmux DEV app")
+    def test_cmux_dev_surface_matches_its_foreground_process(self) -> None:
+        socket_path = Path(os.environ["HEELER_CMUX_CHAT_DEV_SOCKET"])
+        self.assertTrue(socket_path.is_absolute() and socket_path.is_socket())
+        self.assertRegex(socket_path.name, r"^cmux-(?:debug|dev)-[a-zA-Z0-9._-]+\.sock$")
+        receipt = self.proc / "foreground"
+        command = (
+            'printf "%s %s\\n" "$$" "$CMUX_SURFACE_ID" > ' + shlex.quote(str(receipt))
+            + " && exec " + shlex.quote(str(self.sleep)) + " 120"
+        )
+        env = {key: value for key, value in os.environ.items() if not key.startswith("CMUX_")}
+        env.update(CMUX_SOCKET_PATH=str(socket_path), CMUX_QUIET="1")
+        args = ["cmux", "new-workspace", "--name", "heeler-spike-" + self.proc.name,
+                "--focus", "false", "--cwd", str(self.proc), "--command", command]
+        created = subprocess.check_output(args, env=env, text=True, timeout=15).strip()
+        self.assertRegex(created, r"^OK workspace:[0-9]+$")
+        workspace = created.split()[1]
+        try:
+            deadline = time.monotonic() + 15
+            while (not receipt.exists() or not receipt.stat().st_size) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            pid, surface = receipt.read_text().split()
+            self.assertRegex(surface, r"^[0-9a-fA-F-]{36}$")
+            request = dict(pids=[pid], descendants=pid, values=["CMUX_SURFACE_ID"],
+                           names=["HC_SCOPE"], macOS=True, foregroundGroup=True)
+            while True:
+                facts = self.read(["/bin/sh"], **request)[pid]
+                if facts.get("name") == self.sleep.name or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(facts.get("name"), self.sleep.name)
+            self.assertEqual(facts["variables"]["CMUX_SURFACE_ID"], {"value": surface})
+            self.assertEqual(facts["names"], [])
+        finally:
+            subprocess.run(["cmux", "workspace", "close", "--workspace", workspace, "--force"],
+                           env=env, check=True, timeout=15)
 
     @classmethod
     def setUpClass(cls) -> None:
