@@ -172,11 +172,12 @@ struct HerdrCoreMacOSSessionBinderTests {
         }
         for index in rows.indices {
             rows[index].environment["HC_SCOPE"] = nil
+            rows[index].environment["HC_TERMINAL_ID"] = nil
             rows[index].environment["CMUX_SURFACE_ID"] = Self.surfaceID.uppercased()
         }
         let table = MacOSProcessTable(rows)
         binder.processes = { try await table.read($0) }
-        binder.processScope = .cmux(surfaceID: Self.surfaceID)
+        binder.processScope = .cmux(surfaceID: Self.surfaceID, tty: "ttys023")
         let foreground = try #require(record.foreground?.pid)
         let surface = HerdrCoreTerminalRecord(cmuxSurfaceID: Self.surfaceID, foregroundPID: foreground,
                                               kind: program.rawValue, cwd: record.cwd)
@@ -194,12 +195,17 @@ struct HerdrCoreMacOSSessionBinderTests {
         #expect(try await binder.check(core) == expected)
         let record = HerdrCoreTerminalRecord(cmuxSurfaceID: Self.surfaceID, foregroundPID: foreground.pid,
                                              kind: "claude", cwd: core.cwd)
-        binder.processScope = .cmux(surfaceID: Self.surfaceID)
+        binder.processScope = .cmux(surfaceID: Self.surfaceID, tty: "ttys023")
         #expect(try await binder.check(record) == Self.cannotTell(.claude))
         let connection = UUID()
         #expect(try await binder.cmuxChatHolder(of: record, connectionID: connection) == nil)
 
         foreground.environment["HC_SCOPE"] = nil
+        foreground.environment["HC_TERMINAL_ID"] = "inner"
+        await rig.table.add(foreground.process)
+        #expect(try await binder.cmuxChatHolder(of: record, connectionID: connection) == nil)
+        #expect(try await binder.check(record) == Self.cannotTell(.claude))
+        foreground.environment["HC_TERMINAL_ID"] = nil
         await rig.table.add(foreground.process)
         var worker = foreground
         worker.pid += 1
@@ -227,6 +233,22 @@ struct HerdrCoreMacOSSessionBinderTests {
         var unsampled = record
         unsampled.foreground = nil
         #expect(try await binder.check(unsampled) == Self.cannotTell(.claude))
+    }
+
+    @Test(arguments: [["/opt/bin/agy"], ["agy", "--conversation", "other"], ["agy", "unrecognized"], []])
+    func freshCmuxAgyRequiresTheKernelsBareArgumentCount(argv: [String]) async throws {
+        var (binder, original, _) = try await Self.agyBinder("at-prompt")
+        var row = try #require(HostEvidenceFixture.named("agy/presence-lock-1.5.3").scene("at-prompt").processes?.first)
+        row.environment = ["CMUX_SURFACE_ID": Self.surfaceID, "HOME": Self.home]
+        row.argv = argv
+        let table = ScriptedProcessTable()
+        await table.add(row.process)
+        binder.processes = { try await table.read($0) }
+        binder.processScope = .cmux(surfaceID: Self.surfaceID, tty: "ttys023")
+        let record = HerdrCoreTerminalRecord(cmuxSurfaceID: Self.surfaceID, foregroundPID: row.pid,
+                                             kind: "agy", cwd: original.cwd)
+        let expected: ChatSessionEvidence = argv.count == 1 ? .unavailable(.noConversationYet(.agy)) : Self.cannotTell(.agy)
+        #expect(try await binder.check(record) == expected)
     }
 
     @Test func aRegistryEntryFromAnotherStartBindsNothing() async throws {

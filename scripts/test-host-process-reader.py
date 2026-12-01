@@ -39,7 +39,7 @@ struct Input: Decodable {
     var ordered: Bool?
     var descendants: String?
     var darwinChildPIDs: Bool?
-    var foregroundGroup: Bool?
+    var foregroundTTY: String?
     var root: String?
     var macOS: Bool?
 }
@@ -59,7 +59,7 @@ let request = HostProcessReader.Request(
     preservesArgumentOrder: input.ordered ?? false,
     descendantsOf: input.descendants,
     prefersDarwinChildPIDs: input.darwinChildPIDs ?? false,
-    requiresDarwinForegroundGroup: input.foregroundGroup ?? false)
+    darwinForegroundTTY: input.foregroundTTY)
 let nonce = "0123456789abcdef01234567"
 
 func reading<Value>(_ reading: HostProcessReader.Reading<Value>) -> Any {
@@ -752,26 +752,34 @@ class MacOSReadTests(ReaderTestCase):
 
     def test_cmux_walk_requires_the_ttys_foreground_group_leader(self) -> None:
         program = """
-import subprocess, sys
-with subprocess.Popen(['/bin/cat'], stdin=subprocess.PIPE, start_new_session=True) as worker:
-    print(worker.pid, flush=True)
+import os, pty, sys
+worker, inner = pty.fork()
+if worker == 0:
+    print(os.ttyname(0), flush=True)
     sys.stdin.readline()
-    worker.stdin.close()
+    os._exit(0)
+try:
+    print(os.ttyname(0), worker, os.read(inner, 256).decode().strip(), flush=True)
+    sys.stdin.readline()
+finally:
+    os.write(inner, bytes([10]))
+    os.waitpid(worker, 0)
+    os.close(inner)
 """
         pid, master = pty.fork()
         if pid == 0:
             os.execve(sys.executable, [sys.executable, "-I", "-c", program], self.ENV)
         try:
-            worker = os.read(master, 256).decode().strip()
-            self.assertTrue(worker.isdecimal())
-            for root in (str(pid), worker):
-                facts = self.read(["/bin/sh"], pids=[root], descendants=root, macOS=True, foregroundGroup=True)
+            outer, worker, inner = os.read(master, 256).decode().split()
+            surface = Path(outer).name
+            self.assertNotEqual(inner, outer)
+            for root, tty, admitted in [(str(pid), surface, True), (worker, surface, False),
+                                        (worker, Path(inner).name, True)]:
+                facts = self.read(["/bin/sh"], pids=[root], descendants=root, macOS=True, foregroundTTY=tty)
+                self.assertEqual("name" in facts[root], admitted)
                 if root == str(pid):
-                    self.assertIn("name", facts[root])
                     self.assertEqual(facts[root]["descendants"], [])
                     self.assertNotIn(worker, facts)
-                else:
-                    self.assertNotIn("name", facts[root])
         finally:
             os.write(master, b"\n")
             os.waitpid(pid, 0)
@@ -784,7 +792,7 @@ with subprocess.Popen(['/bin/cat'], stdin=subprocess.PIPE, start_new_session=Tru
         self.assertRegex(socket_path.name, r"^cmux-(?:debug|dev)-[a-zA-Z0-9._-]+\.sock$")
         receipt = self.proc / "foreground"
         command = (
-            'printf "%s %s\\n" "$$" "$CMUX_SURFACE_ID" > ' + shlex.quote(str(receipt))
+            'printf "%s %s %s\\n" "$$" "$CMUX_SURFACE_ID" "$(tty)" > ' + shlex.quote(str(receipt))
             + " && exec " + shlex.quote(str(self.sleep)) + " 120"
         )
         env = {key: value for key, value in os.environ.items() if not key.startswith("CMUX_")}
@@ -798,10 +806,10 @@ with subprocess.Popen(['/bin/cat'], stdin=subprocess.PIPE, start_new_session=Tru
             deadline = time.monotonic() + 15
             while (not receipt.exists() or not receipt.stat().st_size) and time.monotonic() < deadline:
                 time.sleep(0.05)
-            pid, surface = receipt.read_text().split()
+            pid, surface, tty = receipt.read_text().split()
             self.assertRegex(surface, r"^[0-9a-fA-F-]{36}$")
             request = dict(pids=[pid], descendants=pid, values=["CMUX_SURFACE_ID"],
-                           names=["HC_SCOPE"], macOS=True, foregroundGroup=True)
+                           names=["HC_SCOPE", "HC_TERMINAL_ID"], macOS=True, foregroundTTY=Path(tty).name)
             while True:
                 facts = self.read(["/bin/sh"], **request)[pid]
                 if facts.get("name") == self.sleep.name or time.monotonic() >= deadline:
