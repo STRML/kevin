@@ -541,3 +541,29 @@ extension CmuxChatProjectionTests {
         #expect(await f.typed().isEmpty)
     }
 }
+
+extension CmuxChatProjectionTests {
+    @Test(.timeLimit(.minutes(1))) func aCheckedWriteIsRefusedOnceTheNewestScreenMayBeScrolledBack() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.answerAttaches()
+        let lease = try await p.openChat(f.pane)
+        let read = try await lease.read()
+        #expect(read.showsLiveRows)
+        let surface = try await p.openSurface(f.pane, user: UUID())
+        let sequence = await f.link.nextScreen
+        f.link.eventsPipe.continuation.yield(try #require(
+            Fixture.grid(of: f.pane, showing: "scrolled back", sequence: sequence, anchor: "viewport")))
+        while surface.grid?.showsLiveRows != false { try await Task.sleep(for: .milliseconds(5)) }
+        await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
+            try await lease.writeUnlessTyped(.keys(["1"]), read.localWrites)
+        }
+        #expect(await f.typed().isEmpty)
+        // A key the user presses rests on no screen.
+        #expect(try await lease.write(.keys(["esc"])) == .sent)
+        #expect(await f.typed().count == 1)
+        await lease.close()
+    }
+}
