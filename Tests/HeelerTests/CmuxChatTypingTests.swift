@@ -743,7 +743,7 @@ struct CmuxChatTypingTests {
         let typing = try await withheldPaste(pane)
         final class Current: @unchecked Sendable { var now = true }
         let current = Current()
-        let send = CmuxComposerSend(typing: typing, isCurrent: { current.now })
+        let send = CmuxComposerSend(typing: { typing }, isCurrent: { current.now })
         let ticket = try #require(send.withheldTicket)
         current.now = false
         guard case .failed = await send.submitWithheld(ticket: ticket, verifying: nil) else {
@@ -913,7 +913,7 @@ struct CmuxChatTypingTests {
                 sessionSawNewPid.append(pane.foregroundPID == 99)
                 return name != "binding refuses"
             })
-        let send = CmuxComposerSend(typing: typing, isCurrent: { flag.current })
+        let send = CmuxComposerSend(typing: { typing }, isCurrent: { flag.current })
         if name == "superseded" { pane.afterWrite = { pane.foregroundPID = 99; flag.current = false } }
         let outcome = await send.send("draft", route: .chat, attach: nil, verifying: proof)
         #expect((outcome == .submitted) == (name == "binding"), "\(name)")
