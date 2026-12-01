@@ -297,6 +297,9 @@ extension CmuxPaneAttach.Input {
         // cmux presses these two as kitty sequences even to a program on a legacy keyboard.
         case "ctrl-i": return .text("\t")
         case "ctrl-m": return .text("\r")
+        // cmux names neither byte's key, and passes the byte on as input.
+        case "ctrl-_", "ctrl-/": return .text("\u{1F}")
+        case "ctrl-^": return .text("\u{1E}")
         case "esc": return .key(CmuxKey.escape.name)
         case let wire: return CmuxKey(named: wire).map { .key($0.name) }
         }
