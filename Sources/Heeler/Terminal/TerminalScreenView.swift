@@ -2112,7 +2112,6 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             return !hasInlineSelection && abs(velocity.y) > abs(velocity.x)
         }
         if gestureRecognizer === inlineSelectionTap {
-            defer { touchStoppedMomentum = false }
             guard !touchStoppedMomentum else { return false }
             if hasInlineSelection {
                 return super.gestureRecognizerShouldBegin(gestureRecognizer)

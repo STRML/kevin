@@ -169,6 +169,15 @@ struct RowShiftMatcherTests {
         #expect(matcher.match(old: old, new: new) == .unmatched)
     }
 
+    @Test func aWinningShiftBeyondTheRangeIsNotReplacedByAWeakerNearOne() {
+        let narrow = RowShiftMatcher(maximumShift: 3)
+        let old = Self.screen(0..<30)
+        var new = (0..<30).map { "other \($0)" }
+        for index in 0..<5 { new[index + 4] = old[index] }
+        for index in 10..<12 { new[index + 1] = old[index] }
+        #expect(narrow.match(old: old, new: new) == .unmatched)
+    }
+
     @Test func blankRowsNeverVote() {
         let old = [""] + Self.screen(0..<5) + ["", ""]
         let new = ["", ""] + Self.screen(0..<5) + [""]
@@ -252,6 +261,24 @@ struct ScrollIntentLedgerTests {
         let id = ledger.dispatch(direction: .newer, target: -1, at: ms(0))
         ledger.reply(id, .unknown, afterSeq: nil, at: ms(100))
         #expect(!ledger.canDispatch(target: -2, at: ms(500)))
+    }
+
+    @Test func aCommandWithoutItsReplyKeepsTheSlotThroughTheWriteOffTime() {
+        var ledger = ScrollIntentLedger()
+        let id = ledger.dispatch(direction: .older, target: 1, at: ms(0))
+        ledger.expire(at: ms(800))
+        #expect(ledger.unresolved == 1)
+        #expect(!ledger.canDispatch(target: -1, at: ms(900)))
+        ledger.reply(id, .queued, afterSeq: 1, at: ms(1000))
+        #expect(!ledger.canDispatch(target: -1, at: ms(1100)))
+    }
+
+    @Test func aGridThatBeatsItsReplyCreditsNothing() {
+        var ledger = ScrollIntentLedger()
+        let id = ledger.dispatch(direction: .older, target: 1, at: ms(0))
+        #expect(!ledger.observe(shift: 3, seq: 9, at: ms(50)))
+        ledger.reply(id, .sent, afterSeq: 4, at: ms(60))
+        #expect(ledger.unresolved == 1)
     }
 
     @Test func aRefusedCommandCostsNoAttemptAndMovesNothing() {

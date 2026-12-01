@@ -487,14 +487,13 @@ struct RowShiftMatcher {
         var votes: [Int: Int] = [:]
         for (text, oldIndex) in oldUnique {
             guard let newIndex = newUnique[text] else { continue }
-            let shift = newIndex - oldIndex
-            guard abs(shift) <= maximumShift else { continue }
-            votes[shift, default: 0] += 1
+            votes[newIndex - oldIndex, default: 0] += 1
         }
         let ranked = votes.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
         guard let best = ranked.first, best.value >= minimumVotes else { return .unmatched }
         let runnerUp = ranked.dropFirst().first?.value ?? 0
-        return best.value - runnerUp >= minimumVotes ? .shift(best.key) : .ambiguous
+        guard best.value - runnerUp >= minimumVotes else { return .ambiguous }
+        return abs(best.key) <= maximumShift ? .shift(best.key) : .unmatched
     }
 
     private static func uniqueRows(_ rows: [String]) -> [String: Int] {
@@ -612,14 +611,18 @@ struct ScrollIntentLedger {
         hasSeenGrid = true
     }
 
+    /// Writes off sent commands no grid credited in time. A command whose
+    /// reply has not come keeps its place, and the RPC slot with it: its
+    /// answer, even a late queued or unknown one, still ends the gesture.
     mutating func expire(at now: Duration) {
-        for token in tokens where token.writeOffAt <= now {
+        let expired = tokens.filter { $0.state == .sent && $0.writeOffAt <= now }
+        for token in expired {
             attempts[token.target, default: 0] += 1
             if attempts[token.target, default: 0] >= Self.attemptsPerTarget {
                 pausedUntil = now + Self.pause
             }
         }
-        tokens.removeAll { $0.writeOffAt <= now }
+        tokens.removeAll { token in expired.contains { $0.id == token.id } }
     }
 
     /// A new touch: the stop, the attempt counts and the pause start over.
