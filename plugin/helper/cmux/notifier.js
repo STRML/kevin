@@ -9,7 +9,7 @@ import { createNotifier } from "../notifications/notifier.js";
 import { registeredSessions } from "../shared/delivery/registrations.js";
 import { forDisplay } from "../shared/display-text.js";
 import { tmuxKindLabel } from "../tmux/turn-state.js";
-import { holdsDialog } from "./signals.js";
+import { holdsDialog, isReadNotice } from "./signals.js";
 import { CmuxTurnState, cmuxDecisionSignature } from "./turn-state.js";
 
 export const CMUX_SESSION = "cmux";
@@ -45,7 +45,7 @@ export function cmuxNotifier({ directory, log, retryTimers, sendAlert }) {
         // A read notice says nothing of a dialog the Agent opened itself.
         attention: turns.announce({
           watched: pane.watched,
-          read: pane.notice?.read === true && !holdsDialog(pane),
+          read: isReadNotice(pane.notice) && !holdsDialog(pane),
         }),
         wireAttention: status,
         project: pane.cwd === null ? null : basename(pane.cwd),

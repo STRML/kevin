@@ -54,8 +54,9 @@ function hookSignal(event) {
     surface: surfaceNamed(payload.surface_id ?? event.surface_id),
     kind: agentKindNamed(payload._source),
     pid: processId(payload._ppid),
-    // cmux records no pid for Antigravity, so its hooks may name a passing shell.
-    lastingProcess: payload._source !== "antigravity",
+    // Only Claude Code's hooks are seen to name the Agent itself. Another's may
+    // name a shell that is gone at once.
+    lastingProcess: payload._source === "claude",
     activity: HOOK_ACTIVITY.get(payload.hook_event_name) ?? null,
   };
 }
@@ -117,21 +118,32 @@ export function paneSignal(event) {
   return { ...signal, at };
 }
 
-/** The newest notification cmux holds for each surface. The list comes newest first. */
+// One that is understood outranks one that is not, and otherwise the newer wins.
+const outranks = (notice, other) => {
+  if (other === undefined) return true;
+  const isClear = notice.class !== null;
+  if (isClear !== (other.class !== null)) return isClear;
+  return notice.createdAt > other.createdAt;
+};
+
+/** The notification that speaks for each surface. */
 export function noticesBySurface(notifications) {
   const notices = new Map();
   for (const entry of Array.isArray(notifications) ? notifications : []) {
     const surface = surfaceNamed(entry?.surface_id);
     const createdAt = instant(entry?.created_at);
     if (surface === null || createdAt === null || typeof entry.id !== "string") continue;
-    if ((notices.get(surface)?.createdAt ?? -Infinity) >= createdAt) continue;
-    notices.set(surface, {
+    const notice = {
       id: entry.id,
       class: noticeClass(entry.subtitle),
       createdAt,
       read: entry.is_read === true,
       body: typeof entry.body === "string" ? entry.body : null,
-    });
+    };
+    if (outranks(notice, notices.get(surface))) notices.set(surface, notice);
   }
   return notices;
 }
+
+/** Whether the user has read what the pane's notification says. One not understood says nothing. */
+export const isReadNotice = (notice) => notice !== null && notice.class !== null && notice.read;

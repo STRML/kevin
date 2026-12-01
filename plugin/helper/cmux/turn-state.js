@@ -2,11 +2,13 @@
 // cmux notification and its latest signs of work. A Blocked or Error episode
 // lasts until the Agent is seen to move on, however often cmux notifies in it.
 
-import { holdsDialog } from "./signals.js";
+import { holdsDialog, isReadNotice } from "./signals.js";
 
 const ATTENTION = new Set(["blocked", "error"]);
 const PHASES = new Set(["working", "blocked", "error", "done"]);
 const WHOLE_SECOND_SLACK_MS = 999;
+// cmux can say Completed twice of one turn, moments apart.
+const SAME_TURN_MS = 30_000;
 
 const wholeNumber = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
 const textOrNull = (value) => (typeof value === "string" ? value : null);
@@ -18,10 +20,12 @@ const precedes = (createdAt, since) =>
 const NOTICE_MOVES = {
   permission: (turns) => turns.enterAttention("blocked"),
   error: (turns) => turns.enterAttention("error"),
-  completed: (turns) => turns.finish(),
-  // cmux also says Waiting as the idle reminder after a finished turn.
-  waiting: (turns) => {
-    if (turns.phase !== "done" && !ATTENTION.has(turns.phase)) turns.enterAttention("blocked");
+  completed: (turns, { createdAt }) => turns.finish(createdAt),
+  // cmux also says Waiting as the idle reminder after a finished turn, where
+  // only a question asked since then makes it a prompt.
+  waiting: (turns, _notice, requestAt) => {
+    const isReminder = turns.phase === "done" && requestAt <= turns.since;
+    if (!isReminder && !ATTENTION.has(turns.phase)) turns.enterAttention("blocked");
   },
 };
 
@@ -57,13 +61,19 @@ export class CmuxTurnState {
     if (noticeFirst) this.#take(notice, since, requestAt);
     this.#noteWork(strongAt, weakAt, held || (notice !== null && !notice.read));
     if (isNew && !noticeFirst) this.#take(notice, since, requestAt);
+    // The question can be reported after the notice that shows it.
+    else if (!isNew && notice !== null && notice.createdAt > this.since) this.#openAnother(notice, requestAt);
     if (sample.kind === "omp") this.#noteProgram(sample.programState, sample.programAt ?? 0, since);
     if (notice === null && !held) this.#noteCleared();
-    if (this.phase === "done" && (watched || notice?.read)) this.seen = this.turn;
+    if (this.phase === "done" && (watched || isReadNotice(notice))) this.seen = this.turn;
   }
 
   #noteWork(strongAt, weakAt, isWaiting) {
-    if (strongAt > this.since) this.#move("working", strongAt);
+    // A submitted prompt outdates every notice before it, even mid-work.
+    if (strongAt > this.since) {
+      this.phase = "working";
+      this.since = strongAt;
+    }
     if (weakAt <= Math.max(this.since, this.passedOver)) return;
     // A tool can run beside a prompt nobody has read yet, or an open dialog.
     if (ATTENTION.has(this.phase) && isWaiting) this.passedOver = weakAt;
@@ -89,21 +99,31 @@ export class CmuxTurnState {
   #take(notice, since, requestAt) {
     this.noticeId = notice.id;
     if (precedes(notice.createdAt, this.since)) return;
-    const move = NOTICE_MOVES[notice.class];
-    if (move === undefined) return;
-    const before = this.episode;
-    const phase = this.phase;
-    if (this.#isAnotherPrompt(notice, requestAt)) this.episode += 1;
-    else move(this);
-    if (this.phase !== phase || this.episode !== before) {
-      this.since = Math.max(this.since, notice.createdAt);
-      this.asked = requestAt;
+    if (!this.#openAnother(notice, requestAt)) {
+      const move = NOTICE_MOVES[notice.class];
+      if (move === undefined) return;
+      const { phase, episode, turn } = this;
+      move(this, notice, requestAt);
+      if (this.phase !== phase || this.episode !== episode || this.turn !== turn) this.#begin(notice, requestAt);
     }
     // What stood before this cmux was first watched is old news.
-    if (notice.createdAt <= since) {
+    if (precedes(notice.createdAt, since)) {
       this.seen = this.turn;
       if (ATTENTION.has(this.phase)) this.predating = this.#attentionKey;
     }
+  }
+
+  #openAnother(notice, requestAt) {
+    if (!this.#isAnotherPrompt(notice, requestAt)) return false;
+    this.episode += 1;
+    this.#begin(notice, requestAt);
+    return true;
+  }
+
+  // What went before, work included, belongs to what this notice replaced.
+  #begin(notice, requestAt) {
+    this.since = Math.max(this.since, notice.createdAt, this.passedOver);
+    this.asked = requestAt;
   }
 
   // A prompt answered away from the Mac can stay unread. Work since then and a
@@ -137,8 +157,8 @@ export class CmuxTurnState {
     this.episode += 1;
   }
 
-  finish() {
-    if (this.phase === "done") return;
+  finish(at) {
+    if (this.phase === "done" && at - this.since < SAME_TURN_MS) return;
     this.phase = "done";
     this.turn += 1;
   }
