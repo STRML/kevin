@@ -90,6 +90,28 @@ struct CmuxPaneAttachTests {
         await session.end()
     }
 
+    @Test func disablingAndReenablingTheSameViewExpiresAnUnsentHypothesis() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let pane = CmuxPaneAttach(surfaceID: "P", write: { writes.append($0) }, release: {})
+        let session = pane.open()
+        let controller = TerminalInputController()
+        let gen = controller.beginSession(writer: { session.send($0) }, cmuxPane: pane)
+        controller.sessionDidBecomeLive(gen)
+        let view = TerminalScreenView.makeConfiguredTerminal()
+        view.inputController = controller
+        view.insertText("prefix old")
+        let original = try #require(view.textRange(from: view.beginningOfDocument, to: view.endOfDocument))
+        view.replace(original, withText: "prefix longer")
+        let pending = try #require(view.textRange(from: view.beginningOfDocument, to: view.endOfDocument))
+        controller.isEnabled = false
+        controller.isEnabled = true
+        view.replace(pending, withText: "guess")
+        try await session.sendAcknowledged(Data("x".utf8))
+        #expect(writes == [.text("x")])
+        #expect(view.offset(from: view.beginningOfDocument, to: view.endOfDocument) == 0)
+        await session.end()
+    }
+
     @Test func closingAnAttachDiscardsItsDictationHypothesis() async throws {
         var writes: [CmuxPaneAttach.Input] = []
         let pane = CmuxPaneAttach(surfaceID: "P", write: { writes.append($0) }, release: {})
