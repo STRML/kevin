@@ -276,19 +276,34 @@ final class BlockedCardStore {
         enum Evidence: Equatable {
             case absent
             case dialog(ClaudeDialogSample)
+            case viewport(ClaudeDialogSample)
         }
         var previous: Evidence?
         var confirmed: ClaudeDialogSample?
+        var viewportPreview: ClaudeDialogSample?
+        var displayed: ClaudeDialogSample? { confirmed ?? viewportPreview }
+
+        mutating func forgetOccupant() {
+            previous = nil
+            confirmed = nil
+            viewportPreview = nil
+        }
 
         mutating func saw(_ evidence: Evidence?, at time: ContinuousClock.Instant, interval: Duration) {
             if let evidence, evidence == previous {
                 switch evidence {
-                case .absent: confirmed = nil
-                case .dialog(let sample): confirmed = sample
+                case .absent:
+                    confirmed = nil
+                    viewportPreview = nil
+                case .dialog(let sample):
+                    confirmed = sample
+                    viewportPreview = nil
+                case .viewport(let sample):
+                    if confirmed == nil { viewportPreview = sample }
                 }
             }
             previous = evidence
-            let clearScreen = evidence == .absent && confirmed == nil
+            let clearScreen = evidence == .absent && displayed == nil
             nextRead = time + interval * (clearScreen ? 3 : 1)
         }
     }
@@ -978,7 +993,7 @@ final class BlockedCardStore {
         guard !Task.isCancelled, progress != .acting, readsScreen, claudeDialogWatch?.id == watchID else { return }
         if claudeDialogWatch != nil {
             sampleClaudeDialog(observation)
-            guard let observation, claudeDialogWatch?.confirmed == claudeDialogSample(observation) else { return }
+            guard let observation, claudeDialogWatch?.displayed == claudeDialogSample(observation) else { return }
         }
         guard let observation else {
             if activity == .blocked, content == .none, !isQuiet {
@@ -1728,18 +1743,18 @@ final class BlockedCardStore {
 
     /// A failed replay or an unanchored view of history cannot confirm a dialog's disappearance.
     private func sampleClaudeDialog(_ read: DialogObservation?) {
-        if let prior = claudeDialogWatch?.confirmed, let read, let stamp = read.screen.cmuxDialogRead,
+        if let prior = claudeDialogWatch?.displayed, let read, let stamp = read.screen.cmuxDialogRead,
            stamp.holder != prior.read?.holder || read.screen.claudeRun != prior.run {
             // A replacement process must qualify independently, even if it draws the same dialog.
-            claudeDialogWatch?.previous = nil
-            claudeDialogWatch?.confirmed = nil
+            claudeDialogWatch?.forgetOccupant()
             visibleClaudeRun = nil
             if progress != .acting { clear() }
         }
         let evidence: ClaudeDialogWatch.Evidence?
         if let read, let sample = claudeDialogSample(read) {
-            evidence = .dialog(sample)
-        } else if let stamp = read?.screen.cmuxDialogRead, stamp.showsLiveRows, stamp.holder.program == .claude {
+            evidence = sample.read?.showsLiveRows == true ? .dialog(sample) : .viewport(sample)
+        } else if let read, case .none = read.result, let stamp = read.screen.cmuxDialogRead,
+                  stamp.showsLiveRows, stamp.holder.program == .claude {
             evidence = .absent
         } else {
             evidence = nil
@@ -1747,12 +1762,18 @@ final class BlockedCardStore {
         claudeDialogWatch?.saw(evidence, at: clock.now(), interval: timing.watchInterval)
     }
 
-    private func present(_ observation: DialogObservation) {
+    private func present(_ read: DialogObservation) {
+        let observation: DialogObservation
         if checksCmuxClaude {
             // A tap always checks the actual screen. An inconclusive read leaves the last
             // confirmed card in place, but cannot authorize input to a different dialog.
-            guard let watch = claudeDialogWatch, watch.confirmed == claudeDialogSample(observation) else { return }
-            if observation.result.dialog != nil, watch.confirmed == nil { return }
+            guard let watch = claudeDialogWatch, watch.displayed == claudeDialogSample(read) else { return }
+            if read.result.dialog != nil, watch.displayed == nil { return }
+            // Keep the host's existing generic Blocked fallback. An unsolicited
+            // excerpt alone does not open a card for an idle or working agent.
+            observation = read.result.excerpt != nil && activity != .blocked ? read.withoutDialog : read
+        } else {
+            observation = read
         }
         let fingerprint = observation.result.fingerprint
         let request = observation.result.dialog.flatMap(matchingRequest)
