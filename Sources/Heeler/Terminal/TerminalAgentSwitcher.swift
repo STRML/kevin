@@ -480,6 +480,8 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
     }
     private static let maximumRevealPasses = 8
     private var userScrolled = false
+    private var handOffset: CGFloat?
+    private var lastWidth: CGFloat = 0
     private var lastReveal: RevealSignature?
     private var revealPasses = 0
     /// Counted for the churn test and for a trace of a runaway strip.
@@ -506,7 +508,7 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
     /// lands. A reorder jumps; it never slides. The first items apply at
     /// once, so the strip never draws empty.
     func scheduleUpdate(items: [TerminalAgentSwitcherItem], selectedID: ConsoleAgent.ID?) {
-        guard !chips.isEmpty || pendingUpdate != nil else {
+        guard appliedUpdateCount > 0 || pendingUpdate != nil else {
             throttle.didApply(at: .now)
             update(items: items, selectedID: selectedID)
             return
@@ -596,6 +598,7 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
 
         if selectionChanged {
             userScrolled = false
+            handOffset = nil
             scrollsToSelectionOnLayout = true
             lastReveal = nil
             revealPasses = 0
@@ -634,10 +637,17 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
         super.layoutSubviews()
         layoutPassCount += 1
         defer { updateEdgeFadeMask() }
+        if bounds.width != lastWidth {
+            lastWidth = bounds.width
+            rearmReveal()
+        }
         guard scrollsToSelectionOnLayout,
               let selectedID,
               let chip = chips.first(where: { $0.id == selectedID })
-        else { return }
+        else {
+            restoreHandOffset()
+            return
+        }
         // The chips lay out inside the row's own pass, and they have no frame
         // to scroll to until that has run.
         row.layoutIfNeeded()
@@ -684,12 +694,44 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
     /// A strip measured late (chips settle after fonts load) still reveals the
     /// open Agent, as long as the user has not taken the strip over.
     private func contentWidthChanged() {
-        if !userScrolled, selectedID != nil {
-            scrollsToSelectionOnLayout = true
-            lastReveal = nil
-            revealPasses = 0
-        }
+        rearmReveal()
         setNeedsLayout()
+    }
+
+    private func rearmReveal() {
+        guard !userScrolled, selectedID != nil else { return }
+        scrollsToSelectionOnLayout = true
+        lastReveal = nil
+        revealPasses = 0
+    }
+
+    /// Where the user left a hand-scrolled strip survives an empty inventory
+    /// and its return: UIKit clamps the offset to zero when the chips go, and
+    /// no reveal is armed to bring it back.
+    private func restoreHandOffset() {
+        guard let target = handOffset, !chips.isEmpty,
+              !scrollView.isDragging, !scrollView.isDecelerating
+        else { return }
+        let visibleWidth = scrollView.bounds.width
+        let contentWidth = scrollView.contentSize.width
+        guard visibleWidth > 0, contentWidth > 0 else { return }
+        let scale = max(traitCollection.displayScale, 1)
+        let offsetX = (min(max(target, 0), max(contentWidth - visibleWidth, 0)) * scale).rounded() / scale
+        guard abs(offsetX - scrollView.contentOffset.x) >= 0.5 / scale else { return }
+        isWritingOffset = true
+        scrollView.contentOffset.x = offsetX
+        isWritingOffset = false
+    }
+
+    var contentOffsetX: CGFloat { scrollView.contentOffset.x }
+
+    /// What a drag does to the strip, for tests that cannot drag.
+    func scrollByHand(to offsetX: CGFloat) {
+        userScrolled = true
+        scrollsToSelectionOnLayout = false
+        scrollView.contentOffset.x = offsetX
+        handOffset = offsetX
+        scroll?.offset = offsetX
     }
 
     /// Keeping the open Agent in view ends once two passes in a row agree on
@@ -737,7 +779,9 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
             // Where the user put the strip, for the next one to start from.
             // A strip not yet laid out still reads zero, which is nobody's
             // choice.
-            if !scrollsToSelectionOnLayout, restoredOffset == nil, window != nil {
+            let isByHand = scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating
+            if !scrollsToSelectionOnLayout, isByHand, window != nil {
+                handOffset = scrollView.contentOffset.x
                 scroll?.offset = scrollView.contentOffset.x
             }
             return

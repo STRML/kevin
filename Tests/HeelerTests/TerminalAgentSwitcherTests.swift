@@ -306,6 +306,55 @@ struct TerminalAgentSwitcherChurnTests {
         let settled = bar.layoutPassCount
         try await Task.sleep(for: .milliseconds(700))
         #expect(bar.layoutPassCount == settled)
+
+        bar.frame.size.width = 150
+        try await Task.sleep(for: .milliseconds(700))
+        let afterResize = bar.layoutPassCount
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(bar.layoutPassCount == afterResize)
+    }
+
+    @Test func anEmptyBatchDoesNotBuyThePopulatedOneAnEarlyApply() async throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let bar = TerminalAgentSwitcherBar(frame: CGRect(x: 0, y: 0, width: 402, height: 40))
+        window.addSubview(bar)
+        window.isHidden = false
+        let ids = Self.ids()
+        bar.scheduleUpdate(items: Self.items(ids, tick: 0), selectedID: ids[0])
+        try await Task.sleep(for: .milliseconds(300))
+        bar.scheduleUpdate(items: [], selectedID: nil)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(bar.chips.isEmpty)
+        try await Task.sleep(for: .milliseconds(200))
+        bar.scheduleUpdate(items: Self.items(ids, tick: 1), selectedID: ids[0])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(bar.chips.isEmpty)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(bar.chips.count == ids.count)
+    }
+
+    @Test func aHandScrolledStripStaysWhereItWasThroughAnEmptyInventory() async throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let bar = TerminalAgentSwitcherBar(frame: CGRect(x: 0, y: 0, width: 402, height: 40))
+        window.addSubview(bar)
+        window.isHidden = false
+        let ids = Self.ids()
+        bar.scheduleUpdate(items: Self.items(ids, tick: 0), selectedID: ids[0])
+        try await Task.sleep(for: .milliseconds(100))
+        bar.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        bar.layoutIfNeeded()
+        bar.scrollByHand(to: 120)
+        let handed = bar.contentOffsetX
+        #expect(handed > 0)
+        bar.scheduleUpdate(items: [], selectedID: ids[0])
+        try await Task.sleep(for: .milliseconds(400))
+        bar.layoutIfNeeded()
+        bar.scheduleUpdate(items: Self.items(ids, tick: 0), selectedID: ids[0])
+        try await Task.sleep(for: .milliseconds(400))
+        bar.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(abs(bar.contentOffsetX - handed) < 1)
     }
 
     @Test func aReorderNeverSlidesAndTheStripAppliesAtMostFourUpdatesASecond() async throws {
@@ -337,5 +386,7 @@ struct TerminalAgentSwitcherChurnTests {
         #expect(applied >= 3)
         #expect(bar.layoutPassCount - layoutsBefore <= applied * 3 + 10)
         #expect(bar.chips.map(\.id) == ids)
+        let chip = try #require(bar.chips.first { $0.id == ids[3] })
+        #expect(chip.accessibilityLabel?.contains("step \(tick - 1)") == true)
     }
 }
