@@ -17,13 +17,8 @@ struct SwarmRoomsEntry: View {
             }
         }
         .task {
-            do {
-                isAvailable = try await client.rooms() != nil
-            } catch is SwarmRoomsError {
-                if !Task.isCancelled { isAvailable = true }
-            } catch {
-                if !Task.isCancelled { isAvailable = false }
-            }
+            let available = await client.waitForAvailability()
+            if !Task.isCancelled { isAvailable = available }
         }
         .sheet(isPresented: $isPresented) {
             NavigationStack {
@@ -106,10 +101,13 @@ private struct SwarmRoomTimeline: View {
                 ForEach(messages) { message in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: message.sender).font(.headline)
-                        Text("To \(message.recipients)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(verbatim: message.body)
+                        HStack(spacing: 4) {
+                            Text("To")
+                            Text(verbatim: message.recipients)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        Text(message.plainBody)
                     }
                     Divider()
                 }

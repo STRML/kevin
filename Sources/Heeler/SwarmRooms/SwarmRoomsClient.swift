@@ -32,6 +32,13 @@ struct SwarmRoomMessage: Decodable, Identifiable, Sendable {
     let recipients: String
     let body: String
 
+    var plainBody: AttributedString {
+        let scalars = body.unicodeScalars
+        let end = scalars.index(scalars.startIndex, offsetBy: 16_384, limitedBy: scalars.endIndex)
+            ?? scalars.endIndex
+        return AttributedString(String(scalars[..<end]) + (end == scalars.endIndex ? "" : "…"))
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, body
         case sender = "from"
@@ -44,6 +51,7 @@ enum SwarmRoomsError: LocalizedError, Equatable {
     case invalidResponse
     case watchEnded
     case invalidPost
+    case roomUnavailable
     case postOutcomeUnknown
 
     var errorDescription: String? {
@@ -52,6 +60,7 @@ enum SwarmRoomsError: LocalizedError, Equatable {
         case .invalidResponse: String(localized: "Swarm returned unreadable data.")
         case .watchEnded: String(localized: "The live message feed disconnected.")
         case .invalidPost: String(localized: "Use a valid recipient and a regular message.")
+        case .roomUnavailable: String(localized: "This room is no longer listed.")
         case .postOutcomeUnknown: String(localized: "Swarm did not confirm delivery. Check the timeline before sending again.")
         }
     }
@@ -61,7 +70,6 @@ struct SwarmRoomsClient: Sendable {
     private let execute: @Sendable (String, Data) async throws -> SSHExecResult
     private let openWatch: @Sendable (String) async throws -> any WindowsTerminalExecChannel
 
-    private static let shell = #"/bin/sh -c 'export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"; exec "$@"' sh"#
     static let timelineLimit = 100
     private static let maximumRecordBytes = 1_048_576
 
@@ -80,23 +88,36 @@ struct SwarmRoomsClient: Sendable {
     }
 
     func rooms() async throws -> [SwarmRoom]? {
-        // Listing otherwise archives idle rooms as a side effect.
-        let result = try await execute("\(Self.shell) /usr/bin/env SWARM_ARCHIVE_IDLE_HOURS=0 swarm --json rooms", Data())
+        let result = try await execute(SwarmRoomsCommand.rooms(), Data())
         if result.reachedEOF && result.exitStatus == 127 { return nil }
         return try Self.decode([SwarmRoom].self, result: result)
     }
 
+    func waitForAvailability(
+        sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async -> Bool {
+        for delay in [Duration.zero, .seconds(2), .seconds(5)] {
+            do {
+                if delay > .zero { try await sleep(delay) }
+                return try await rooms() != nil
+            } catch {
+                if Task.isCancelled { return false }
+            }
+        }
+        return false
+    }
+
     func roster(room: String) async throws -> [SwarmRoomMember] {
-        let command = try Self.roomCommand(room)
-        let result = try await execute("\(command) --json roster", Data())
+        guard Self.isRoom(room) else { throw SwarmRoomsError.invalidResponse }
+        let result = try await execute(SwarmRoomsCommand.roster(room: room), Data())
         return try Self.decode([SwarmRoomMember].self, result: result)
     }
 
     func watch(
         room: String, receive: @Sendable (SwarmRoomMessage) async -> Void
     ) async throws {
-        let command = try Self.roomCommand(room)
-        let channel = try await openWatch("\(command) --json watch -n \(Self.timelineLimit)")
+        guard Self.isRoom(room) else { throw SwarmRoomsError.invalidResponse }
+        let channel = try await openWatch(SwarmRoomsCommand.watch(room: room, count: Self.timelineLimit))
         do {
             try await Self.readMessages(channel, receive: receive)
         } catch {
@@ -112,10 +133,13 @@ struct SwarmRoomsClient: Sendable {
         guard Self.isRoom(room), Self.isRecipients(recipients), !trimmed.isEmpty, trimmed != "__SHUTDOWN__" else {
             throw SwarmRoomsError.invalidPost
         }
-        let command = try Self.roomCommand(room)
+        try Task.checkCancellation()
+        guard try await rooms()?.contains(where: { $0.id == room }) == true else {
+            throw SwarmRoomsError.roomUnavailable
+        }
         try Task.checkCancellation()
         let result = try? await execute(
-            "\(command) send --from phone --to=\(HostHelperScript.quote(recipients)) -", Data(body.utf8))
+            SwarmRoomsCommand.post(room: room, recipients: recipients), Data(body.utf8))
         guard let result, result.reachedEOF, result.exitStatus == 0 else {
             throw SwarmRoomsError.postOutcomeUnknown
         }
@@ -140,11 +164,6 @@ struct SwarmRoomsClient: Sendable {
         }
     }
 
-    private static func roomCommand(_ room: String) throws -> String {
-        guard isRoom(room) else { throw SwarmRoomsError.invalidResponse }
-        return "\(shell) swarm --room=\(HostHelperScript.quote(room))"
-    }
-
     private static func decode<T: Decodable>(_ type: T.Type, result: SSHExecResult) throws -> T {
         guard result.reachedEOF, result.exitStatus == 0 else { throw SwarmRoomsError.commandFailed }
         guard let decoded = try? JSONDecoder().decode(type, from: result.stdout) else {
@@ -158,6 +177,7 @@ struct SwarmRoomsClient: Sendable {
         receive: @Sendable (SwarmRoomMessage) async -> Void
     ) async throws {
         var pending = Data()
+        var discardingRecord = false
         let decoder = JSONDecoder()
         while true {
             try Task.checkCancellation()
@@ -167,23 +187,28 @@ struct SwarmRoomsClient: Sendable {
             } catch SSHError.timedOut {
                 continue
             }
-            guard let bytes else {
-                guard pending.isEmpty else { throw SwarmRoomsError.invalidResponse }
-                return
+            guard let bytes else { return }
+            var remaining = bytes[...]
+            while let newline = remaining.firstIndex(of: 0x0A) {
+                let tail = remaining[..<newline]
+                if !discardingRecord, pending.count + tail.count <= maximumRecordBytes {
+                    pending.append(tail)
+                    if let message = try? decoder.decode(SwarmRoomMessage.self, from: pending) {
+                        try Task.checkCancellation()
+                        await receive(message)
+                    }
+                }
+                pending.removeAll(keepingCapacity: true)
+                discardingRecord = false
+                remaining = remaining[remaining.index(after: newline)...]
             }
-            pending.append(bytes)
-            var start = pending.startIndex
-            while let newline = pending[start...].firstIndex(of: 0x0A) {
-                let line = pending[start..<newline]
-                guard line.count <= maximumRecordBytes,
-                    let message = try? decoder.decode(SwarmRoomMessage.self, from: line)
-                else { throw SwarmRoomsError.invalidResponse }
-                try Task.checkCancellation()
-                await receive(message)
-                start = pending.index(after: newline)
+            guard !discardingRecord else { continue }
+            if pending.count + remaining.count > maximumRecordBytes {
+                pending.removeAll(keepingCapacity: true)
+                discardingRecord = true
+            } else {
+                pending.append(remaining)
             }
-            pending.removeSubrange(..<start)
-            guard pending.count <= maximumRecordBytes else { throw SwarmRoomsError.invalidResponse }
         }
     }
 }

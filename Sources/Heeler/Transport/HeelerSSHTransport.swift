@@ -3667,12 +3667,11 @@ actor HeelerSSHTransport: Transport {
 
     private func runExec(
         _ command: String,
-        input: Data = Data(),
         timeout: Duration? = nil,
         priority: SSHChannelAdmission.Priority = .normal
     ) async throws -> SSHExecResult {
         try await channelAdmission.withChannel(.ordinarySession, priority: priority) {
-            try await self.runAdmittedExec(command, input: input, timeout: timeout)
+            try await self.runAdmittedExec(command, input: Data(), timeout: timeout)
         }
     }
 
@@ -3688,13 +3687,25 @@ actor HeelerSSHTransport: Transport {
     nonisolated func swarmRoomsClient() -> SwarmRoomsClient? {
         SwarmRoomsClient(
             execute: { command, input in
-                try await self.runExec(command, input: input)
+                try await self.runSwarmRoomsExec(command, input: input)
             },
             openWatch: { command in
                 try await self.channelAdmission.admitSessionExec {
                     try await self.openStdioExec(command: command)
                 }
             })
+    }
+
+    private func runSwarmRoomsExec(_ command: String, input: Data) async throws -> SSHExecResult {
+        let timeout = max(requestTimeout, .seconds(SwarmRoomsCommand.execSeconds + 8))
+        return try await channelAdmission.withChannel(.ordinarySession, waitsForSlot: input.isEmpty) {
+            try Task.checkCancellation()
+            // The remote watchdog bounds the exec. Keep its lease while it drains.
+            let execution = Task.detached {
+                try await self.runAdmittedExec(command, input: input, timeout: timeout)
+            }
+            return try await execution.value
+        }
     }
 
     private func withRequestDeadline<T: Sendable>(

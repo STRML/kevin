@@ -5,6 +5,21 @@ import Testing
 
 @Suite("SSH channel admission")
 struct SSHChannelAdmissionTests {
+    @Test func immediateAdmissionDeclinesInsteadOfQueueingWhenAllSlotsAreTaken() async throws {
+        let admission = SSHChannelAdmission()
+        var leases: [SSHChannelAdmissionLease] = []
+        for _ in 0..<SSHChannelAdmission.Limits.production.ordinarySession {
+            leases.append(try await admission.acquire(.ordinarySession))
+        }
+        await #expect(throws: TransportError.self) {
+            try await AsyncDeadline.run(for: .seconds(1)) {
+                try await admission.acquire(.ordinarySession, waitsForSlot: false)
+            }
+        }
+        #expect(await admission.waitingRequests() == 0)
+        for lease in leases { await lease.release() }
+    }
+
     @Test func windowsExecBackendsShareNineSessionSlots() async throws {
         let admission = SSHChannelAdmission()
         await admission.useWindowsSessionBudget()

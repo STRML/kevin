@@ -6,8 +6,6 @@ import Testing
 
 @Suite("Swarm rooms over SSH")
 struct SwarmRoomsClientTests {
-    private let shell = #"/bin/sh -c 'export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"; exec "$@"' sh"#
-
     @Test func listingDisablesTheCLIsAutomaticArchive() async throws {
         let ssh = ScriptedSSH(stdout: """
             [{"room":"active","title":"","messages":4,"present":2},
@@ -18,7 +16,7 @@ struct SwarmRoomsClientTests {
 
         #expect(rooms.map(\.id) == ["active", "idle"])
         #expect(rooms.map(\.title) == ["", "Old Work"])
-        #expect(await ssh.calls == [.init("\(shell) /usr/bin/env SWARM_ARCHIVE_IDLE_HOURS=0 swarm --json rooms")])
+        #expect(await ssh.calls.first?.command.hasSuffix("SWARM_ARCHIVE_IDLE_HOURS=0 swarm --json rooms") == true)
     }
 
     @Test func onlyMissingCLIProducesAnUnavailableListing() async throws {
@@ -44,7 +42,7 @@ struct SwarmRoomsClientTests {
         #expect(members.map(\.present) == [false, true, true])
         #expect(members.map(\.state) == ["working", nil, "working"])
         #expect(members.last?.doing == "Checking tests")
-        #expect(await ssh.calls == [.init("\(shell) swarm --room='test.room' --json roster")])
+        #expect(await ssh.calls.first?.command.hasSuffix("swarm --room='test.room' --json roster") == true)
     }
 
     @Test func watchPreservesPlainBodyAcrossEveryByteBoundaryAfterAnIdleRead() async throws {
@@ -66,10 +64,10 @@ struct SwarmRoomsClientTests {
         }
     }
 
-    @Test func watchReportsATruncatedRecordAndClosesItsChannel() async throws {
+    @Test func watchDiscardsATruncatedRecordAndClosesItsChannel() async throws {
         let ssh = ScriptedSSH(chunks: [Data(#"{"id":"42-0"#.utf8)])
 
-        await #expect(throws: SwarmRoomsError.invalidResponse) {
+        await #expect(throws: SwarmRoomsError.watchEnded) {
             try await ssh.client.watch(room: "test-room") { await ssh.record($0) }
         }
 
@@ -77,15 +75,68 @@ struct SwarmRoomsClientTests {
         #expect(await ssh.channel.closed)
     }
 
+    @Test func watchSkipsNoiseAndAnOversizedRecordThenResumes() async {
+        let first = Data("shell banner\n".utf8)
+        let oversized = Data(repeating: 0x61, count: 16_384)
+        let last = Data("\n".utf8) + Data(#"{"id":"43-0","from":"phone","to":"@worker","body":"Reply"}"#.utf8) + Data("\n".utf8)
+        let ssh = ScriptedSSH(chunks: [first] + Array(repeating: oversized, count: 65) + [last])
+
+        await #expect(throws: SwarmRoomsError.watchEnded) {
+            try await ssh.client.watch(room: "test-room") { await ssh.record($0) }
+        }
+
+        #expect(await ssh.messages.map(\.id) == ["43-0"])
+        #expect(await ssh.channel.closed)
+    }
+
+    @Test func presentationKeepsLiteralMarkdownAndBoundsLongBodies() throws {
+        let literal = "[link](https://example.invalid) ![image](https://example.invalid/a)"
+        let raw = literal + "\n" + String(repeating: "\u{0301}", count: 25_000)
+        let data = try JSONSerialization.data(withJSONObject: [
+            "id": "42-0", "from": "worker", "to": literal, "body": raw,
+        ])
+        let message = try JSONDecoder().decode(SwarmRoomMessage.self, from: data)
+
+        let displayed = message.plainBody
+        let text = String(displayed.characters)
+        #expect(text.hasPrefix(literal))
+        #expect(text.hasSuffix("…"))
+        #expect(text.unicodeScalars.count < raw.unicodeScalars.count)
+        #expect(displayed.runs.allSatisfy { $0.link == nil })
+    }
+
+    @Test func capabilityRequiresAValidListingAndRetriesAnInitialFailure() async {
+        let failure = SSHExecResult(stdout: Data("rc noise".utf8), stderr: Data(), exitStatus: 0, reachedEOF: true)
+        let available = SSHExecResult(stdout: Data("[]".utf8), stderr: Data(), exitStatus: 0, reachedEOF: true)
+        let unavailable = ScriptedSSH(replies: [failure])
+        let transient = ScriptedSSH(replies: [failure, available])
+
+        #expect(await unavailable.client.waitForAvailability(sleep: { _ in }) == false)
+        #expect(await transient.client.waitForAvailability(sleep: { _ in }) == true)
+        #expect(await transient.calls.count == 2)
+    }
+
     @Test func postPassesTheOriginalMessageOnlyThroughStdin() async throws {
-        let ssh = ScriptedSSH()
+        let ssh = ScriptedSSH(replies: [Self.listing("-test-room")])
         let body = "A message with a quote ' and $(echo unsafe)\n🚲"
 
         try await ssh.client.post(room: "-test-room", recipients: "@worker,peer", body: body)
 
-        #expect(await ssh.calls == [
-            .init("\(shell) swarm --room='-test-room' send --from phone --to='@worker,peer' -", stdin: Data(body.utf8)),
-        ])
+        let calls = await ssh.calls
+        #expect(calls.count == 2)
+        #expect(calls.last?.command.hasSuffix("swarm --room='-test-room' send --from phone --to='@worker,peer' -") == true)
+        #expect(calls.last?.stdin == Data(body.utf8))
+    }
+
+    @Test func archivedRoomDoesNotReceiveAPost() async {
+        let ssh = ScriptedSSH(stdout: "[]")
+
+        await #expect(throws: SwarmRoomsError.roomUnavailable) {
+            try await ssh.client.post(room: "archived", recipients: "all", body: "Hello")
+        }
+
+        #expect(await ssh.calls.count == 1)
+        #expect(await ssh.calls.first?.command.hasSuffix("swarm --json rooms") == true)
     }
 
     @Test func lifecycleBodiesAndInvalidTargetsNeverReachSSH() async {
@@ -110,13 +161,18 @@ struct SwarmRoomsClientTests {
     }
 
     @Test func postAfterLostReceiptReportsUncertaintyAndNeverRetries() async {
-        let ssh = ScriptedSSH(execError: .timedOut)
+        let ssh = ScriptedSSH(replies: [Self.listing("test-room")], execError: .timedOut)
 
         await #expect(throws: SwarmRoomsError.postOutcomeUnknown) {
             try await ssh.client.post(room: "test-room", recipients: "@worker", body: "Hello")
         }
 
-        #expect(await ssh.calls.count == 1)
+        #expect(await ssh.calls.count == 2)
+    }
+
+    private static func listing(_ room: String) -> SSHExecResult {
+        let output = Data(#"[{"room":"\#(room)","title":"","present":1}]"#.utf8)
+        return SSHExecResult(stdout: output, stderr: Data(), exitStatus: 0, reachedEOF: true)
     }
 }
 
@@ -134,11 +190,16 @@ private actor ScriptedSSH {
     let channel: ScriptedWatchChannel
     private let result: SSHExecResult
     private let execError: SSHError?
+    private var replies: [SSHExecResult]
     private(set) var calls: [Call] = []
     private(set) var messages: [SwarmRoomMessage] = []
 
-    init(stdout: String = "", exitStatus: Int32 = 0, chunks: [Data] = [], idleFirst: Bool = false, execError: SSHError? = nil) {
+    init(
+        stdout: String = "", exitStatus: Int32 = 0, chunks: [Data] = [], idleFirst: Bool = false,
+        replies: [SSHExecResult] = [], execError: SSHError? = nil
+    ) {
         result = SSHExecResult(stdout: Data(stdout.utf8), stderr: Data(), exitStatus: exitStatus, reachedEOF: true)
+        self.replies = replies
         self.execError = execError
         channel = ScriptedWatchChannel(chunks: chunks, idleFirst: idleFirst)
     }
@@ -155,6 +216,7 @@ private actor ScriptedSSH {
 
     private func execute(_ command: String, _ input: Data) throws -> SSHExecResult {
         calls.append(Call(command, stdin: input))
+        if !replies.isEmpty { return replies.removeFirst() }
         if let execError { throw execError }
         return result
     }
