@@ -194,6 +194,8 @@ class FakeCmux:
         # Methods on which cmux drops the connection.
         self.cut: set = set()
         self.unnamed = False
+        # What a pane shows from the moment cmux next says `detached` of it.
+        self.screen_after_refusal = None
 
     def discard(self):
         self.state.cleanup()
@@ -340,6 +342,8 @@ class FakeCmux:
         if surface is None:
             return error("not_found", "Terminal surface not found")
         if (surface, params["client_id"]) in self.revoked:
+            if self.screen_after_refusal:
+                self.screens[surface] = self.screen_after_refusal
             return error("detached", "This device was disconnected from the terminal.")
         if params.get("clear"):
             reports = self.viewports.get(surface, {})
@@ -577,6 +581,19 @@ class InventoryTests(unittest.TestCase):
         loop = Loop(self)
         loop.expect("inventory")
         loop.expect("alive")
+
+    def test_a_pane_that_never_stops_repainting_still_carries_the_host_clock(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.attach()
+        loop.expect("grid")
+        before = len(loop.seen)
+        for number in range(60):
+            loop.fake.screens[ONE] = "frame %d" % number
+            time.sleep(0.02)
+        painted = [e["t"] for e in loop.seen[before:]]
+        self.assertGreater(painted.count("grid"), 20)
+        self.assertGreaterEqual(painted.count("alive"), 3)
 
 
 class ForegroundTests(unittest.TestCase):
@@ -1483,6 +1500,23 @@ class DisconnectedViewerTests(unittest.TestCase):
         self.assertEqual(self.revocations(loop), [loop.attachments[ONE]])
         until(lambda: current not in loop.fake.viewports[ONE], what="current size released")
         self.assert_refused(loop)
+
+    def test_no_screen_follows_a_disconnect_found_while_yielding_the_size(self):
+        loop = self.start(timing={"renew": 30, "list": 30})
+        loop.fake.screen_after_refusal = "after the disconnect"
+        self.disconnect(loop)
+        Path(loop.fake.state.name, "claim-" + ONE).write_text("another viewer")
+        loop.expect("detached", surface_id=ONE, reason="revoked")
+        loop.none("grid")
+
+    def test_an_attach_gives_back_and_forgets_what_a_killed_exec_left(self):
+        loop = self.start(timing=dict(self.QUIET, guard=[3.0]))
+        loop.process.kill()
+        loop.process.wait()
+        later = self.later(loop)
+        later.assert_ok(self.command(later, 3, cmd="attach"))
+        self.assertEqual(list(Path(loop.fake.state.name).glob("sized-*")), [])
+        self.assertIsNone(loop.fake.pane_size())
 
     def test_reopening_forgives_what_came_before_it(self):
         loop = self.start()

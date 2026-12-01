@@ -462,13 +462,11 @@ class Output:
         self.descriptor = descriptor
         self.buffer = bytearray()
         self.broken = False
-        self.written_at = time.monotonic()
         os.set_blocking(descriptor, False)
 
     def emit(self, event):
         line = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
         self.buffer += line.encode("utf-8", "replace") + b"\n"
-        self.written_at = time.monotonic()
         self.flush()
 
     def flush(self):
@@ -623,6 +621,7 @@ class Loop:
         self.failures = 0
         self.reported = None
         self.heard_at = time.monotonic()
+        self.alive_at = self.heard_at + timing["heartbeat"]
         self.pending = b""
         self.stopping = False
         self.deadline = 0.0
@@ -849,6 +848,8 @@ class Loop:
         now = time.monotonic()
         attachment.poll_at = now + self.timing["poll"]
         self.yield_if_claimed(attachment)
+        if self.attached.get(surface) is not attachment:
+            return
         if now >= attachment.check_at:
             attachment.check_at = now + self.timing["renew"]
             try:
@@ -997,6 +998,10 @@ class Loop:
                 if error.code != "detached":
                     raise
                 self.disconnected_size(surface, participant)
+            else:
+                if (surface, participant) not in self.held:
+                    # An earlier exec left it, and this is the moment someone looks.
+                    self.give_back((surface, participant))
         if self.state.revoked(self.client, surface):
             raise Failure("revoked", "This device was disconnected from the terminal on the Mac")
 
@@ -1203,8 +1208,6 @@ class Loop:
     def read(self, descriptor):
         try:
             data = os.read(descriptor, 65536)
-        except BlockingIOError:
-            return
         except OSError:
             data = b""
         if not data:
@@ -1242,9 +1245,11 @@ class Loop:
             attachment = self.attached.get(surface)
             if attachment and time.monotonic() >= attachment.poll_at:
                 self.poll(surface)
-        if time.monotonic() >= self.output.written_at + self.timing["heartbeat"]:
+        if time.monotonic() >= self.alive_at:
+            # Whatever else was written: screens carry no time, and the app times commands by ours.
+            self.alive_at = time.monotonic() + self.timing["heartbeat"]
             self.emit("alive", now=host_now())
-        due = [self.output.written_at + self.timing["heartbeat"]]
+        due = [self.alive_at]
         due.append(self.retry_at if self.cmux is None else self.list_at)
         due.extend(attachment.poll_at for attachment in self.attached.values())
         return min(due)

@@ -415,7 +415,7 @@ actor CmuxHostLoopSession {
         }
         let replaced = current.attached.removeValue(forKey: attachment.surfaceID)
         enqueue(.detach(attachment), id: current.nextID(), on: current, generation: generation)
-        return replaced.map { .detached(generation: generation, attachment: $0, reason: .disconnected) }
+        return replaced.map { .detached(generation: generation, attachment: $0, reason: .closed) }
     }
 
     private static func failure(_ error: CmuxCommandError) -> CmuxFailure {
