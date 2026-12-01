@@ -70,7 +70,6 @@ struct SettingsView: View {
     let appearance: AppAppearanceSettings
     let pushRegistration: PushRegistrationStore
     let notificationPreferences: NotificationPreferencesStore
-    let relaySettings: NotificationRelaySettings
     let liveActivities: HostLiveActivityCoordinator
     let console: ConsoleStore
     /// The Hosts Agents & Accounts reads (`HostStore.integratedHosts`).
@@ -96,8 +95,8 @@ struct SettingsView: View {
     static let agentListDestination = SettingsAgentListDestination.fields
     static let overlayNetworksDestination = SettingsOverlayNetworksDestination.networks
 
-    static let repositoryURL = URL(string: AppIdentity.repositoryURL)
-    static let documentationURL = URL(string: AppIdentity.documentationURL)
+    static let repositoryURL = AppIdentity.repositoryURL.flatMap { URL(string: $0) }
+    static let documentationURL = AppIdentity.documentationURL.flatMap { URL(string: $0) }
 
     /// Semantic identity of the About → Acknowledgements route.
     ///
@@ -195,7 +194,6 @@ struct SettingsView: View {
                     NotificationSettingsView(
                         pushRegistration: pushRegistration,
                         notificationPreferences: notificationPreferences,
-                        relaySettings: relaySettings,
                         liveActivities: liveActivities,
                         pluginStatuses: console.pluginStatuses,
                         refreshPluginStatuses: { [console] in

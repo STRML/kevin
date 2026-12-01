@@ -25,7 +25,7 @@ described below.
   app's shared container so Live Activities can be decrypted while the device
   is locked. The mirror is protected until first unlock and excluded from
   backups. Kevin copies the key over SSH to the corresponding Host so the
-  herdr plugin can encrypt notifications. No push service receives this
+  Host Helper can encrypt notifications. No push service receives this
   key.
 - **Host list and settings.** Your Hosts and Kevin settings are stored locally.
   Each Host stores its own notification registration and delivery preferences.
@@ -250,12 +250,9 @@ project issue tracker
 and ask for a private follow-up channel. Do not put credentials, tokens, Host
 details, or other sensitive information in a public issue.
 
-## Custom relay URL
+## Herdr plugin hosts
 
-Kevin and the Host Helper still accept a custom push relay base URL. It is empty
-by default and nothing is sent to a relay until you enter one. A relay you name
-receives the data a push carries (the push token and the encrypted envelope), so
-run only a relay you trust.
+Kevin sends notifications only from its own Host Helper. On a machine that runs the Herdr TUI plugin, Kevin offers no notifications and never writes the plugin's files, including its relay setting. An entry an earlier Kevin build left in the plugin's registration file is removed, and nothing else in that file changes.
 
 ## Contact
 

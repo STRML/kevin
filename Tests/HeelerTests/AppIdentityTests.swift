@@ -67,9 +67,11 @@ struct AppIdentityTests {
     }
 
     @Test func guideLinksOpenTheRepositoryNotAHostedDocsSite() throws {
-        let url = try #require(AppIdentity.guideURL(file: "updates.md", fragment: "when-an-update-fails"))
-        #expect(url.host == "github.com")
-        #expect(url.fragment == "when-an-update-fails")
-        #expect(!AppIdentity.documentationURL.contains("bybee"))
+        #expect(AppIdentity.guideURL(file: "updates.md", fragment: "when-an-update-fails") == nil)
+        #expect(AppIdentity.documentationURL == nil)
+        let upstream = try #require(
+            AppIdentity.upstreamGuideURL(file: "chat-troubleshooting.md", fragment: "cant-tell-the-conversation"))
+        #expect(upstream.host == "github.com")
+        #expect(upstream.fragment == "cant-tell-the-conversation")
     }
 }

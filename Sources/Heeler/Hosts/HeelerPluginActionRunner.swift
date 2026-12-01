@@ -23,9 +23,19 @@ struct HeelerPluginActionRunner: Sendable {
     var knownHosts: any KnownHostsStore = UserDefaultsKnownHostsStore.shared
     var credentials = HostCredentialsProvider()
     var overlays: OverlayNetworkRuntime = .shared
+    /// Kevin installs no plugin from another repository: with this off, nothing
+    /// dials the Host and nothing runs.
+    var offersPlugin = AppIdentity.offersHerdrPlugin
+
+    private var refusal: Outcome {
+        Outcome(
+            failure: HeelerPluginActionFailure(
+                message: String(localized: "Kevin does not install or update the Herdr plugin, so nothing changed.")))
+    }
 
     /// Runs `action`, which the user read on the notice's sheet.
     func run(_ action: HeelerPluginPresentation.Notice.Action) async -> Outcome {
+        guard offersPlugin else { return refusal }
         switch await connect() {
         case .failed(let failure):
             return Outcome(failure: failure)
@@ -41,6 +51,7 @@ struct HeelerPluginActionRunner: Sendable {
     /// offers: a plugin that is up to date, or that an update no longer
     /// fits, is read back untouched.
     func update() async -> Outcome {
+        guard offersPlugin else { return refusal }
         switch await connect() {
         case .failed(let failure):
             return Outcome(failure: failure)

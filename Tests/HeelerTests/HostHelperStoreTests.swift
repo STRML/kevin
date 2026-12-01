@@ -381,31 +381,22 @@ struct HostNotificationFilesRoutingTests {
         return (console, host, core)
     }
 
-    @Test func aCoreHostsRegistrationAndConfigAreRootedAtTheHelperDirectory() async throws {
+    @Test func aCoreHostsRegistrationIsRootedAtTheHelperDirectory() async throws {
         let helper = ScriptedHelperHost()
         await helper.seedFolder(directory)
         await helper.seedFile("\(directory)/notifications.json", Data("registered".utf8))
-        await helper.seedFile("\(directory)/notify.json", Data("config".utf8))
         let (console, host, _) = coreConsole(helper)
         defer { console.setHosts([]) }
 
         let registration = try await console.withNotificationFiles(for: host.id) {
             try await $0.readNotificationRegistration()
         }
-        let config = try await console.withNotificationFiles(for: host.id) {
-            try await $0.readNotificationConfig()
-        }
         try await console.withNotificationFiles(for: host.id) {
             try await $0.replaceNotificationRegistration(Data("changed".utf8))
         }
-        try await console.withNotificationFiles(for: host.id) {
-            try await $0.replaceNotificationConfig(Data("changed config".utf8))
-        }
 
         #expect(registration == Data("registered".utf8))
-        #expect(config == Data("config".utf8))
         #expect(await helper.files["\(directory)/notifications.json"]?.contents == Data("changed".utf8))
-        #expect(await helper.files["\(directory)/notify.json"]?.contents == Data("changed config".utf8))
         #expect(await helper.writes.allSatisfy { $0.privateDirectory == directory })
         #expect(await helper.reads.allSatisfy { $0.hasPrefix(directory) })
     }
@@ -444,7 +435,7 @@ struct HostNotificationFilesRoutingTests {
         await helper.seedFolder(directory)
         let (console, host, core) = coreConsole(helper)
         defer { console.setHosts([]) }
-        _ = try await console.withNotificationFiles(for: host.id) { try await $0.readNotificationConfig() }
+        _ = try await console.withNotificationFiles(for: host.id) { try await $0.readNotificationRegistration() }
         #expect(await core.log == ["close"])
     }
 

@@ -113,14 +113,6 @@ struct HostHelperFiles: HostNotificationFiles {
         }
     }
 
-    func readNotificationConfig() async throws -> Data? {
-        try await read(HeelerSSHTransport.notificationConfigFileName)
-    }
-
-    func replaceNotificationConfig(_ contents: Data) async throws {
-        try await replace(HeelerSSHTransport.notificationConfigFileName, contents)
-    }
-
     func readUsageAccountFile() async throws -> Data? {
         try await read(UsageAccountFile.fileName)
     }

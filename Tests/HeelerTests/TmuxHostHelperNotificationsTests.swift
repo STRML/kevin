@@ -14,7 +14,6 @@ struct TmuxHostHelperNotificationsTests {
     private static let directory = "\(ScriptedTmuxHost.home)/.local/share/kevin/host-helper"
     private static let registrationPath = "\(directory)/notifications.json"
     private static let configPath = "\(directory)/notify.json"
-    private static let relay = URL(string: "https://relay.example")
     private nonisolated static let stoppedServer = TransportError.tmuxServerNotRunning(socketName: "work")
 
     private let host = Host(
@@ -97,7 +96,7 @@ struct TmuxHostHelperNotificationsTests {
         try await waitUntil("the first tmux inventory") { !console.hostsAwaitingSnapshot.contains(host.id) }
         let token = self.token
         let preferences = NotificationPreferencesStore(
-            transports: console, deviceToken: { token }, relayBaseURL: { Self.relay },
+            transports: console, deviceToken: { token }, 
             ceremony: NotificationRegistrationCeremony(keys: keys))
         preferences.followSeenMarks(of: console)
         preferences.setHosts([host])
@@ -197,8 +196,7 @@ struct TmuxHostHelperNotificationsTests {
         let entry = try #require(entries.first)
         #expect(entry["session"] == .string("tmux/work"))
         #expect(entry["token"] == .string(token.hex))
-        let config = try NotificationConfigFile.decode(await rig.helper.files[Self.configPath]?.contents)
-        #expect(config.relayURL == "https://relay.example")
+        #expect(await rig.helper.files[Self.configPath] == nil)
         let storedPaths = try #require(await rig.helper.files[pathsFile]?.contents)
         #expect(String(decoding: storedPaths, as: UTF8.self).contains(ScriptedTmuxHost.socketPath("work")))
         await #expect(throws: HeelerPluginUnavailableError.self) {
@@ -245,7 +243,7 @@ struct TmuxHostHelperNotificationsTests {
 
         let token = self.token
         let preferences = NotificationPreferencesStore(
-            transports: console, deviceToken: { token }, relayBaseURL: { Self.relay },
+            transports: console, deviceToken: { token }, 
             ceremony: NotificationRegistrationCeremony(keys: keys))
         preferences.setHosts(allHosts)
         await preferences.refresh()
@@ -663,7 +661,7 @@ struct TmuxHostHelperNotificationsTests {
 
         let token = token
         let preferences = NotificationPreferencesStore(
-            transports: console, deviceToken: { token }, relayBaseURL: { Self.relay },
+            transports: console, deviceToken: { token }, 
             ceremony: NotificationRegistrationCeremony(keys: keys))
         preferences.setHosts([host])
         await preferences.refresh()
