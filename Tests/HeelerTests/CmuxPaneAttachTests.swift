@@ -74,7 +74,11 @@ struct CmuxPaneAttachTests {
         #expect(writes.last == .clearViewport)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["\u{1B}OP", "\u{1B}[15~", "\u{1B}[1;5H"])
+    /// cmux presses Escape for an escape sequence given as input and types the
+    /// rest as text, so none of these may go as its bytes.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        "\u{1B}OP", "\u{1B}[15~", "\u{1B}[1;5H", "\u{1B}[2~", "\u{1B}.", "\u{1B}1", "\u{1B}\u{1F}",
+    ])
     func aKeyCmuxCannotPressEndsTheViewWithNothingBehindItSent(bytes: String) async throws {
         var writes: [CmuxPaneAttach.Input] = []
         let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
@@ -115,10 +119,14 @@ struct CmuxPaneAttachTests {
         await session.end()
     }
 
-    /// cmux presses these two as kitty sequences even to a legacy program, so
-    /// they go as the bytes themselves.
-    @Test(.timeLimit(.minutes(1)), arguments: [("\u{1B}[105;5u", "\t"), ("\u{1B}[109;5u", "\r")])
-    func controlIAndControlMArriveAsTheirBytes(sent: String, typed: String) async throws {
+    /// cmux presses Ctrl+I and Ctrl+M as kitty sequences even to a legacy
+    /// program, and names no key for Ctrl+/, Ctrl+_ or Ctrl+^. Each goes as its
+    /// control byte.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        ("\u{1B}[105;5u", "\t"), ("\u{1B}[109;5u", "\r"), ("\u{1F}", "\u{1F}"), ("\u{1B}[47;5u", "\u{1F}"),
+        ("\u{1B}[95;5u", "\u{1F}"), ("\u{1E}", "\u{1E}"), ("\u{1B}[94;5u", "\u{1E}"),
+    ])
+    func aControlKeyCmuxCannotPressByNameArrivesAsItsByte(sent: String, typed: String) async throws {
         var writes: [CmuxPaneAttach.Input] = []
         let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
         let session = attach.open()

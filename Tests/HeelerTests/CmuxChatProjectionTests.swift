@@ -132,7 +132,8 @@ extension CmuxChatProjectionTests {
         await f.answerAttaches()
         let lease = try await p.openChat(f.pane)
         let text = ["1": "1", "2": "2", "9": "9", "a": "a", "f": "f", "k": "k", "n": "n", "G": "G",
-                    "+": "+", "plus": "+", "space": " ", "ctrl+i": "\t", "ctrl+m": "\r"]
+                    "+": "+", "plus": "+", "space": " ", "ctrl+i": "\t", "ctrl+m": "\r",
+                    "ctrl+_": "\u{1F}", "ctrl+/": "\u{1F}", "ctrl+^": "\u{1E}"]
         for (name, typed) in text {
             #expect(try await lease.write(.keys([name])) == .sent, "\(name)")
             #expect(await f.typed().last == .input(f.held, text: typed, paste: false), "\(name)")
@@ -155,7 +156,9 @@ extension CmuxChatProjectionTests {
         await lease.close()
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["f1", "f12", "shift+home", "hyper+a", "\r", "\t", "\u{1B}", "", "nope"])
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        "f1", "f12", "insert", "shift+home", "alt+.", "alt+1", "hyper+a", "\r", "\t", "\u{1B}", "", "nope",
+    ])
     func aKeyCmuxCannotPressIsRefusedBeforeAnythingIsWritten(name: String) async throws {
         let f = Fixture()
         let p = try await f.connect()
