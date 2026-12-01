@@ -45,6 +45,9 @@ OUTPUT_LIMIT = 64 * 1024
 # The most one command scrolls. A unit moves a pane's own view three rows, the Mac's view with
 # it, or sends a program that reads the mouse three wheel events.
 SCROLL_LIMIT = 10
+# The modes in which a program reads the mouse. Without one, cmux turns a wheel into arrow keys on
+# an alternate screen, and moves the Mac's view on a normal one.
+MOUSE_MODES = (1000, 1002, 1003)
 NAME = re.compile(r"[A-Za-z0-9-]{1,64}\Z")
 IDENTIFIER = re.compile(r"[0-9a-f]{32}\Z")
 SURFACE_VARIABLE = re.compile(
@@ -827,19 +830,22 @@ class Loop:
             return
         self.publish(listing)
 
+    def inquire(self, method, params):
+        """A request that changes nothing, so that losing it means nothing was done."""
+        try:
+            return self.call(method, params)
+        except Failure as error:
+            if error.code == "unknown_delivery":
+                raise Failure("disconnected", error.message)
+            raise
+
     def ask(self, surface, participant):
         """Asks cmux whether the Mac disconnected this viewer, by a request that changes nothing.
 
         The control socket refuses a disconnected viewer here and on a clear only: its input,
         keys and replays go through, so this runs before each of them.
         """
-        try:
-            self.call("mobile.terminal.viewport", {"surface_id": surface, "client_id": participant})
-        except Failure as error:
-            if error.code == "unknown_delivery":
-                # Only the question was lost; nothing was typed.
-                raise Failure("disconnected", error.message)
-            raise
+        self.inquire("mobile.terminal.viewport", {"surface_id": surface, "client_id": participant})
 
     def authorize(self, attachment):
         surface = attachment.surface
@@ -1052,8 +1058,10 @@ class Loop:
         released = (attachment.surface, attachment.participant) not in self.held
         return {"surface_id": attachment.surface, "released": released}
 
-    def send(self, attachment, method, params):
+    def send(self, attachment, method, params, check=None):
         self.authorize(attachment)
+        if check:
+            check()
         self.still_wanted()
         try:
             result = self.call(method, params)
@@ -1099,8 +1107,16 @@ class Loop:
         # Positive is toward older.
         lines = max(-SCROLL_LIMIT, min(SCROLL_LIMIT, lines))
         params = {"surface_id": attachment.surface, "delta_lines": lines, "col": column, "row": row}
-        self.send(attachment, "mobile.terminal.scroll", params)
+        self.send(attachment, "mobile.terminal.scroll", params, lambda: self.require_mouse(attachment.surface))
         return {"surface_id": attachment.surface}
+
+    def require_mouse(self, surface):
+        """Asks the pane as it is now: the app's last screen may be older than the program's modes."""
+        grid = self.inquire("mobile.terminal.replay", {"surface_id": surface}).get("render_grid") or {}
+        if not any(
+                mode.get("code") in MOUSE_MODES and mode.get("on") and not mode.get("ansi")
+                for mode in grid.get("modes") or []):
+            raise Failure("no_mouse", "The terminal's program is not reading the mouse")
 
     def settle(self, command):
         """A receipt: every command before it has been answered, and the attachment stands.

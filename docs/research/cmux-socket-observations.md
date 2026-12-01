@@ -105,8 +105,11 @@ cmux refuses a disconnected viewer for either is **unverified**.
 | the same on the normal screen | 1 unit moved the pane's own view 3 rows, the Mac's view with it, and -100 went back to the end |
 | `mobile.terminal.mouse` `{surface_id, col, row}` | one press and release at that cell, counted from 0 |
 
-The loop's `scroll` command asks about a disconnect first, as for input, and sends at most 10 units. It has no click
-command, since a click can choose an option.
+In cmux's source, a wheel on an alternate screen whose program reads no mouse becomes arrow keys when mode 1007 is on,
+which can move a selection in a dialog (source, read in a September build by another reviewer; **unverified**). The
+loop's `scroll` command asks about a disconnect first, as for input, then reads the pane's modes, and refuses with
+`no_mouse` unless 1000, 1002 or 1003 is on. It sends at most 10 units. It has no click command, since a click can
+choose an option.
 
 ## Screens
 

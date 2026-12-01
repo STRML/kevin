@@ -191,6 +191,8 @@ class FakeCmux:
         self.state = tempfile.TemporaryDirectory()
         self.discarded = False
         self.launched: list = []
+        # The terminal modes every pane reports; its program reads the mouse unless a test says not.
+        self.modes = [mode(1000), mode(1006)]
         # Methods on which cmux drops the connection.
         self.cut: set = set()
         self.unnamed = False
@@ -327,6 +329,7 @@ class FakeCmux:
         result["render_grid"] = {
             "format": "cmux.render-grid.v1", "surface_id": surface, "columns": columns, "rows": rows,
             "render_revision": self.revision, "terminal_theme_revision": 1000 + self.revision,
+            "modes": list(self.modes),
             "state_seq": self.revision, "render_epoch": "epoch",
             "row_spans": [{"row": 0, "column": 0, "style_id": 0, "text": text}],
         }
@@ -389,6 +392,10 @@ class FakeCmux:
 
     def _workspace_close(self, params):
         return ok({"workspace_id": params["workspace_id"]})
+
+
+def mode(code, on=True, ansi=False):
+    return {"code": code, "ansi": ansi, "on": on}
 
 
 def ok(result):
@@ -1494,6 +1501,36 @@ class ScrollTests(unittest.TestCase):
                {"row": None}, {"column": 1.0}]
         for number, fields in enumerate(bad, start=2):
             self.assertEqual(self.scroll(loop, number, **fields)["error"]["code"], "invalid", fields)
+        self.assertEqual(loop.fake.called("mobile.terminal.scroll"), [])
+
+    def test_scrolls_only_while_the_program_reads_the_mouse(self):
+        loop = self.start()
+        quiet = [
+            [], [mode(1049), mode(1007)], [mode(1000, on=False), mode(1002, on=False), mode(1003, on=False)],
+            [mode(1000, ansi=True)], [mode(9), mode(1006)],
+        ]
+        for number, modes in enumerate(quiet, start=2):
+            loop.fake.modes = modes
+            self.assertEqual(self.scroll(loop, number)["error"]["code"], "no_mouse", modes)
+        self.assertEqual(loop.fake.called("mobile.terminal.scroll"), [])
+        for number, code in enumerate((1000, 1002, 1003), start=20):
+            loop.fake.modes = [mode(code)]
+            loop.assert_ok(self.scroll(loop, number))
+        self.assertEqual(len(loop.fake.called("mobile.terminal.scroll")), 3)
+
+    def test_tracking_turned_off_after_the_app_last_saw_it_scrolls_nothing(self):
+        loop = Loop(self, timing={"poll": 30, "list": 30, "renew": 30})
+        loop.expect("inventory")
+        loop.attach()
+        self.assertIn(mode(1000), loop.expect("grid")["grid"]["modes"])
+        loop.fake.modes = [mode(1000, on=False)]
+        self.assertEqual(self.scroll(loop, 2)["error"]["code"], "no_mouse")
+        self.assertEqual(loop.fake.called("mobile.terminal.scroll"), [])
+
+    def test_a_pane_that_shows_no_screen_is_not_scrolled(self):
+        loop = self.start()
+        loop.fake.without_grid.add(ONE)
+        self.assertEqual(self.scroll(loop, 2)["error"]["code"], "no_mouse")
         self.assertEqual(loop.fake.called("mobile.terminal.scroll"), [])
 
     def test_a_scroll_needs_the_attachment_and_takes_no_size(self):
