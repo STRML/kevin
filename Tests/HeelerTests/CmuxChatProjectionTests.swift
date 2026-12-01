@@ -152,12 +152,22 @@ struct CmuxChatProjectionTests {
             // in the one it replaced. The list must drop the old run at once.
             let json = #"{"t":"inventory","gen":1,"workspaces":[{"id":"\#(f.workspace)","title":"Updated","terminals":[{"id":"\#(f.pane)","agent_source":"claude","agent_state":"working","foreground_pid":42}]}],"groups":[]}"#
             let previous = json.replacingOccurrences(of: #""foreground_pid":42"#, with: #""foreground_pid":99"#)
-            guard case .inventory(_, let old) = CmuxEvent(line: Data(previous.utf8)),
-                  case .inventory(let gen, let newest) = CmuxEvent(line: Data(json.utf8)) else {
-                Issue.record("Expected the foreground inventories")
+            let channel = ScriptedCmuxChannel()
+            let session = CmuxHostLoopSession(exec: ScriptedCmuxExec([channel]))
+            let events = try await session.events()
+            var pending = events.makeAsyncIterator()
+            await channel.emit(#"{"t":"connected","gen":1,"socket":"fixture.sock"}"#)
+            _ = try await pending.next()
+            await channel.emit(previous)
+            await channel.emit(json)
+            while !(await channel.isDrained) { try await Task.sleep(for: .milliseconds(5)) }
+            await channel.end()
+            guard let delivered = try await pending.next() else {
+                Issue.record("Expected the latest inventory from the host session")
                 return
             }
-            f.link.eventsPipe.continuation.yield(.inventory(generation: gen, newest.replacing(old)))
+            f.link.eventsPipe.continuation.yield(delivered)
+            #expect(try await pending.next() == nil)
         case "connection":
             try f.emit(#"{"t":"connected","gen":2,"socket":"fixture.sock"}"#)
             try f.list(2, program: "claude", state: "working", title: "Updated")

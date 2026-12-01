@@ -320,6 +320,33 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
 
     let groups: [Group]
     let workspaces: [Workspace]
+    /// For a queued replacement, the panes whose Agent reports agreed in every
+    /// inventory it replaced. Nil on a snapshot read directly from the wire.
+    private(set) var continuousAgentPanes: Set<String>?
+    private enum CodingKeys: String, CodingKey { case groups, workspaces }
+
+    func replacing(_ previous: CmuxInventory) -> CmuxInventory {
+        let prior = previous.uniqueTerminals
+        var next = self
+        next.continuousAgentPanes = Set(uniqueTerminals.compactMap { id, terminal -> String? in
+            guard previous.continuousAgentPanes?.contains(id) != false, let old = prior[id],
+                  terminal.foregroundPID == old.foregroundPID, terminal.agentState == old.agentState,
+                  terminal.agentSource == old.agentSource, terminal.foregroundExecutable == old.foregroundExecutable
+            else { return nil }
+            return id
+        })
+        return next
+    }
+
+    private var uniqueTerminals: [String: Terminal] {
+        var spaces: Set<UUID> = []
+        let listed = workspaces.filter { space in
+            guard let id = UUID(uuidString: space.id) else { return false }
+            return spaces.insert(id).inserted
+        }
+        return Dictionary(grouping: listed.lazy.flatMap(\.terminals), by: \.id)
+            .compactMapValues { $0.count == 1 ? $0.first : nil }
+    }
 }
 
 /// Why the Host's cmux cannot be followed.

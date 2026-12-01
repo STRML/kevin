@@ -820,7 +820,7 @@ final class SteppedClock: Sendable {
         }
         func inventory(_ first: String?, title: String) -> String {
             let panes = [first, terminal(other, pid: 74)].compactMap { $0 }.joined(separator: ",")
-            return #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"w","title":"\#(title)","terminals":[\#(panes)]}]}"#
+            return #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"00000000-0000-4000-8000-000000000001","title":"\#(title)","terminals":[\#(panes)]}]}"#
         }
         await started.channel.emit(inventory(terminal(pane), title: "first"))
         guard case .inventory = try await started.next() else {
@@ -837,6 +837,8 @@ final class SteppedClock: Sendable {
         // Leave the event reader parked outside next() while the session queues
         // the interruption, the return to PID 42, and a further identical report.
         await started.channel.emit(inventory(intermediate, title: "away"))
+        let stale = inventory(nil, title: "old connection").replacingOccurrences(of: #""gen":1"#, with: #""gen":0"#)
+        await started.channel.emit(stale)
         await started.channel.emit(inventory(terminal(pane), title: "back"))
         await started.channel.emit(inventory(terminal(pane), title: "latest"))
         try await drained(started.channel)

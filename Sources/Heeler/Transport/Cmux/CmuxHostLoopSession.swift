@@ -442,7 +442,9 @@ actor CmuxHostLoopSession {
             return nil
         case .alive:
             return nil
-        case .inventory, .grid, .viewportLost:
+        case .inventory(let generation, _):
+            guard generation == current.generation else { return nil }
+        case .grid, .viewportLost:
             break
         }
         return event
@@ -544,8 +546,13 @@ private actor CmuxEventQueue {
             waiting.removeAll { $0.screen?.attachment == attachment }
         case .connected, .unavailable:
             waiting.removeAll { $0.screen != nil }
-        case .inventory:
-            waiting.removeAll { if case .inventory = $0 { true } else { false } }
+        case .inventory(let generation, let inventory):
+            if let index = waiting.firstIndex(where: { if case .inventory = $0 { true } else { false } }),
+               case .inventory(let oldGeneration, let previous) = waiting.remove(at: index),
+               oldGeneration == generation {
+                waiting.append(.inventory(generation: generation, inventory.replacing(previous)))
+                return
+            }
         case .viewportLost, .result, .alive:
             break
         }

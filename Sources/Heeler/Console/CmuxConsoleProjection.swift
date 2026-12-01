@@ -254,7 +254,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         for terminal in inventory.workspaces.lazy.flatMap(\.terminals) {
             guard let agent = agentsByPane[terminal.id]?.agent, agent.kind == ChatProgram.claude.rawValue,
                   agent.status == .working, let pid = terminal.foregroundPID, pid > 0 else { continue }
-            if let current = workingClaudeRuns[terminal.id], current.pid == pid {
+            if let current = workingClaudeRuns[terminal.id], current.pid == pid,
+               inventory.continuousAgentPanes?.contains(terminal.id) != false {
                 runs[terminal.id] = current
             } else {
                 runs[terminal.id] = (pid, UUID())
