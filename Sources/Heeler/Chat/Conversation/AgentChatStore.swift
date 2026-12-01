@@ -1176,6 +1176,7 @@ final class AgentChatStore {
     /// connected are read once it is.
     func hostConnectionChanged(_ isConnected: Bool) {
         thumbnails.hostConnectionChanged(isConnected)
+        blocked.cmuxConnectionChanged(isConnected)
         guard isConnected != isHostConnected else { return }
         isHostConnected = isConnected
         refreshBackgroundWork()

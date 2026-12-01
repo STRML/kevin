@@ -127,8 +127,8 @@ struct CmuxChatProjectionTests {
         await #expect(throws: AsyncDeadlineError.timedOut) { try await p.openChat(f.pane) }
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["foreground", "coalesced foreground", "connection", "host idle", "same process", "hidden"])
-    func theListAndChatSwitcherUseTheDialogOnlyForTheSameWorkingProcess(change: String) async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: ["foreground", "coalesced foreground", "connection", "host idle", "host done", "same process", "hidden"])
+    func theListAndChatSwitcherUseTheDialogOnlyForTheSameProcess(change: String) async throws {
         let f = Fixture()
         let console = ConsoleStore(prefetchesProcessBoundChats: false, connectCmux: { _, _ in f.link })
         console.setHosts([f.host])
@@ -139,11 +139,11 @@ struct CmuxChatProjectionTests {
         while console.agents.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         let agent = try #require(console.agents.first)
         let chat = try #require(console.chatStore(for: agent, program: .claude))
-        let publish = try #require(chat.blocked.onWorkingClaudeDialogChange)
+        let publish = try #require(chat.blocked.onVisibleClaudeDialogChange)
         await f.link.files.setProcessEnvironment(["CMUX_SURFACE_ID": f.pane], forProcess: 42, name: "claude", start: "one")
         await f.answerAttaches()
         let screen = try await console.readAgentScreen(f.pane, on: f.host.id)
-        let run = try #require(screen.workingClaudeRun)
+        let run = try #require(screen.claudeRun)
         let commands = await f.link.commands.count
         publish(run)
         #expect(console.chatDisplayAgents.first?.agent.status == .blocked)
@@ -181,14 +181,15 @@ struct CmuxChatProjectionTests {
             try f.list(2, program: "claude", state: "working", title: "Updated")
         case "host idle":
             try f.list(1, program: "claude", state: "idle", title: "Updated")
+        case "host done":
+            try f.list(1, program: "claude", state: "done", title: "Updated")
         case "same process":
             try f.list(1, program: "claude", state: "working", title: "Updated")
         default:
             publish(nil)
         }
         let expected: AgentStatus = switch change {
-        case "host idle": .idle
-        case "same process": .blocked
+        case "host idle", "host done", "same process": .blocked
         default: .working
         }
         if change != "hidden" {

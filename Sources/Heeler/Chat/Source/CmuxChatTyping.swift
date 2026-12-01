@@ -109,7 +109,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     var blockedScreen: BlockedScreenIO {
         var io = BlockedScreenIO.unavailable
         io.readOpensAttach = true
-        io.checksWorkingClaudeDialogs = true
+        io.checksVisibleClaudeDialogs = true
         io.holdsDialogsWhileUnknown = true
         io.checksTrustWithStaleWorkingReport = true
         io.readScreen = { try await self.readScreen() }
@@ -255,12 +255,24 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 guard before.showsLiveRows else { return .refused(.inputNotReady(Self.notLive)) }
                 guard !before.blocked else { return .refused(.agentBlocked) }
                 guard before.bracketedPaste else { return .refused(.programNotAcceptingPaste) }
+                // The policy read the box a moment ago; this is the read the paste rests on.
+                if route == .chat, let hold = Self.hardHold(in: before.screen, program: before.holder.program) {
+                    return .refused(.inputNotReady(hold))
+                }
                 try Task.checkCancellation()
                 let pasted: CmuxChatDelivery
                 state.withheld = nil
                 do {
-                    let unmoved = Self.unmoved(
+                    let base = Self.unmoved(
                         since: before, needsPasteMode: true, screen: Self.sameDialog(as: before))
+                    let program = before.holder.program
+                    // The paste's own turn holds Chat to the same box the read did.
+                    let unmoved: CmuxChatCheck = { sight in
+                        try base(sight)
+                        if route == .chat, let hold = Self.hardHold(in: sight.screen, program: program) {
+                            throw Refusal(message: hold)
+                        }
+                    }
                     pasted = try await write(.paste(text), on: lease, restingOn: (before.localWrites, unmoved))
                 } catch is TypedElsewhere {
                     return .refused(.inputNotReady(Self.typedBeforePaste))
@@ -315,6 +327,17 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     /// How long after the paste was acknowledged the evidence for Enter may be
     /// read. A phone on 5G right after a photo upload is slow to read.
     static let enterWindow: Duration = .seconds(10)
+
+    /// Why Chat may not paste into the box as the fresh read shows it: a draft
+    /// or a command already in it, or no box taking messages. A paste would go
+    /// on top of it, or be taken for what it is not.
+    private static func hardHold(in screen: ANSIScreen, program: ChatProgram) -> String? {
+        let state = InputBoxStateDetector.detect(screen, program: program)
+        switch state {
+        case .text, .shellMode, .disabled, .noComposer: return state.holdReason(for: program)
+        case .empty, .overlay, .dialog, .unknown: return nil
+        }
+    }
 
     /// The same Agent holds the pane. A new process id passes only for the
     /// same kind of Agent, with the caller's own check of the bound session

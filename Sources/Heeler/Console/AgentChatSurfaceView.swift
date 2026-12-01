@@ -1130,7 +1130,7 @@ struct AgentChatSurfaceView: View {
             rules: sendRules, activity: agentActivity, readScreen: readAgentScreen, droidTarget: chat?.droidScreen.droidTarget,
             displayedDroidTarget: { [chat] in chat?.displayedDroidTarget }, confirmSession: confirmSession,
             heldSession: heldSession, sendConcern: sendConcern, willReadScreen: registerSends,
-            conversation: conversationStamp)
+            conversation: conversationStamp, cardShown: { [chat] in chat?.blocked.replacesComposer == true })
         policy.sessionWrite = chat?.composerWriteCheck(for: composer)
         if let chat, chat.tracksConversationDraft, !program.pinsComposerToSession {
             policy.shownDraftOwner = { chat.composerSessionID }

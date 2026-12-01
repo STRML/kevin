@@ -19,11 +19,13 @@ struct NotificationPayload: Sendable, Equatable {
     /// The Agent's terminal title, stripped of status glyphs: what the agent
     /// is working on. Nil under the same conditions as `project`.
     let title: String?
+    /// cmux marked this title as the pane's own name when sealing the alert.
+    let named: Bool
     let detail: AgentNotificationDetail?
 
     init(
         paneID: String, agentKind: String, status: AgentStatus, timestamp: Date,
-        project: String? = nil, title: String? = nil, detail: AgentNotificationDetail? = nil
+        project: String? = nil, title: String? = nil, named: Bool = false, detail: AgentNotificationDetail? = nil
     ) {
         self.paneID = paneID
         self.agentKind = agentKind
@@ -31,6 +33,7 @@ struct NotificationPayload: Sendable, Equatable {
         self.timestamp = timestamp
         self.project = project
         self.title = title
+        self.named = named
         self.detail = detail
     }
 }
@@ -138,7 +141,7 @@ enum NotificationEnvelope {
         return NotificationPayload(
             paneID: pane, agentKind: kind, status: AgentStatus(rawValue: status),
             timestamp: Date(timeIntervalSince1970: TimeInterval(timestamp)),
-            project: nonEmpty(wire.project), title: nonEmpty(wire.title),
+            project: nonEmpty(wire.project), title: nonEmpty(wire.title), named: wire.named?.value == true,
             detail: wire.detail?.value.flatMap { $0.kind.status == status ? $0 : nil })
     }
 
@@ -157,15 +160,16 @@ enum NotificationEnvelope {
         var ts: Double?
         var project: String?
         var title: String?
-        var detail: OptionalDetail?
+        var named: OptionalField<Bool>?
+        var detail: OptionalField<AgentNotificationDetail>?
     }
 
     /// Keep an additive field with an unsupported shape from failing the authenticated base payload.
-    private struct OptionalDetail: Decodable {
-        let value: AgentNotificationDetail?
+    private struct OptionalField<Value: Decodable>: Decodable {
+        let value: Value?
 
         init(from decoder: Decoder) throws {
-            value = try? AgentNotificationDetail(from: decoder)
+            value = try? decoder.singleValueContainer().decode(Value.self)
         }
     }
 }
@@ -196,12 +200,16 @@ struct AgentNotificationDetail: Decodable, Sendable, Equatable {
         let header = try fields.contains(.head) ? fields.decode(String.self, forKey: .head) : nil
         let body = try fields.contains(.text) ? fields.decode(String.self, forKey: .text) : nil
         let labels = try fields.contains(.opts) ? fields.decode([String].self, forKey: .opts) : []
-        head = header.flatMap { Self.display($0, characters: 100, bytes: 400) }
-        text = body.flatMap { Self.display($0, characters: .max, bytes: 700, multiline: true) }
-        options = Array(labels.lazy.compactMap { Self.display($0, characters: 60, bytes: 240) }.prefix(4))
+        head = NotificationDisplayText.clean(header, characters: 100, bytes: 400)
+        text = NotificationDisplayText.clean(body, bytes: 700, multiline: true)
+        options = Array(labels.lazy.compactMap { NotificationDisplayText.clean($0, characters: 60, bytes: 240) }.prefix(4))
     }
+}
 
-    private static func display(_ input: String, characters: Int, bytes: Int, multiline: Bool = false) -> String? {
+/// Plain text shown from an authenticated notification, clamped at grapheme boundaries.
+enum NotificationDisplayText {
+    static func clean(_ input: String?, characters: Int = .max, bytes: Int = .max, multiline: Bool = false) -> String? {
+        guard let input else { return nil }
         var clean = ""
         let normalized = input.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         for scalar in normalized.unicodeScalars {
@@ -218,6 +226,10 @@ struct AgentNotificationDetail: Decodable, Sendable, Equatable {
         }
         clean = clean.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return nil }
+        return fit(clean, characters: characters, bytes: bytes)
+    }
+
+    static func fit(_ clean: String, characters: Int, bytes: Int) -> String? {
         guard clean.count > characters || clean.utf8.count > bytes else { return clean }
         var result = ""
         var remaining = bytes - "…".utf8.count
