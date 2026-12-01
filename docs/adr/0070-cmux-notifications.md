@@ -46,7 +46,8 @@ carries no subagent marker.
   but Oh My Pi writes `blocked` in its root OSC 7501 record while a dialog,
   question, plan review or console waits (`run-status.ts`, 19.0.1), and cmux
   forwards program status as `program_status.changed`. For an `omp` pane only,
-  that record opens a Blocked episode, and its next state ends it. A tool running
+  that record opens a Blocked episode, and its next state ends it. A later
+  `blocked` report is another dialog and pushes again. A tool running
   beside the dialog, a cleared notification and an old read notification leave it
   open. Other agents' records are not read, because their permission prompts
   already arrive as notifications. After lost events the Helper forgets what was
@@ -66,7 +67,10 @@ carries no subagent marker.
   again after a minute, because the system reuses process ids.
 - **One sender per pane.** A process with a non-empty `HC_TERMINAL_ID` or
   `HC_SCOPE`, or whose environment cannot be read, belongs to the herdr-core
-  follower. The Helper logs the unreadable case once. A process under a tmux
+  follower. The
+  Helper logs the unreadable case once. It keeps what it read of that process
+  before. A process it has never read is looked at again at its next report, and
+  its notification waits for that. A process under a tmux
   server that a device is registered for belongs to the tmux follower.
 - **Restarts.** A notification older than the first look at this cmux process is
   old news. The Helper keeps the process's `boot_id`, last sequence number, pane
@@ -79,7 +83,9 @@ carries no subagent marker.
   label, trimmed to 80 characters. Workspace titles are never sent, because cmux
   writes them from the conversation.
 - **Cost.** A snapshot is taken every two seconds, and at once for a
-  notification, a focus change or a submitted prompt.
+  notification, a focus change, a submitted prompt or a `blocked` program status.
+  The stream subscribes to the whole `terminal` category, because cmux applies a
+  name filter to every category at once.
 - **Reuse.** The follower is a fourth listener of the existing notifier, so
   debounce, per-device retry, memory and pruning behave as on the other servers.
 
