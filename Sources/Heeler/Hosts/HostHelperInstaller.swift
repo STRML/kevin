@@ -222,7 +222,7 @@ struct HostHelperInstaller: Sendable {
     /// with the Node.js the Host has now, and returns what the Host then reads.
     func install(
         over reading: HostHelperReading, bundle: HostHelperBundle, tmuxPaths: TmuxPaths? = nil,
-        rexSocket: RexSocket? = nil
+        rexSocket: RexSocket? = nil, progress: @Sendable (HostHelperInstallProgress) -> Void = { _ in }
     ) async throws -> HostHelperReading {
         let plan = try HostHelperInstallPlan(
             reading: reading, bundle: bundle, tmuxPaths: tmuxPaths, rexSocket: rexSocket)
@@ -253,7 +253,7 @@ struct HostHelperInstaller: Sendable {
 
         if plan.replacesHelper {
             do {
-                try await placeHelper(bundle, plan: plan, over: reading)
+                try await placeHelper(bundle, plan: plan, over: reading, progress: progress)
             } catch {
                 // Nothing outside the Helper directory is written yet, so a first
                 // install takes back all it made, its record too. A link that has
@@ -435,42 +435,181 @@ struct HostHelperInstaller: Sendable {
         _ = try? await run(.removeEmptyFolders(folders.sorted(by: Self.deepestFirst)))
     }
 
-    /// Uploads into a staging directory, checks the manifest there, stops what is
-    /// running and renames into place, so a Host never runs a half-written Helper.
+    /// A file of the Helper on its way into staging.
+    private struct Pending {
+        let path: String
+        let sha256: String
+        let data: Data
+    }
+
+    /// Fills a staging directory named by the manifest, checks every file there,
+    /// stops what is running and renames into place, so a Host never runs a
+    /// half-written or mixed Helper. What an earlier try left in that directory
+    /// is hashed on the Host and kept when it matches; a file the Helper in place
+    /// already has is copied on the Host; the rest travels in a few scripts. A
+    /// try that stops keeps its staging for the next one.
     private func placeHelper(
-        _ bundle: HostHelperBundle, plan: HostHelperInstallPlan, over reading: HostHelperReading
+        _ bundle: HostHelperBundle, plan: HostHelperInstallPlan, over reading: HostHelperReading,
+        progress: @Sendable (HostHelperInstallProgress) -> Void
     ) async throws {
         let layout = plan.layout
-        let staging = "\(layout.directory)/\(HostHelperScript.stagingPrefix)\(nonce())"
+        let staging = "\(layout.directory)/\(bundle.stagingName)"
+        let wanted = try Self.pending(bundle)
+        let expected = Dictionary(wanted.map { ($0.path, $0.sha256) }) { first, _ in first }
         try await check(
             .prepareStaging(
-                directory: layout.directory, staging: staging,
-                folders: bundle.folders.map { "\(staging)/\($0)" }),
+                directory: layout.directory, staging: staging, folders: bundle.folders.map { "\(staging)/\($0)" }),
             step: String(localized: "Preparing the upload"))
-        do {
-            for file in bundle.manifest.files {
-                guard let contents = bundle.files[file.path] else { throw HostHelperError.bundleUnavailable }
-                try await write(contents, to: "\(staging)/\(file.path)", in: nil, step: String(localized: "Uploading the Host Helper"))
-            }
-            try await write(
-                bundle.manifestData, to: "\(staging)/\(HostHelperScript.manifestFileName)", in: nil,
-                step: String(localized: "Uploading the Host Helper"))
-            let script = HostHelperScript(.hashTree(root: staging), nonce: nonce())
-            let result = try await host.runHostHelperScript(script)
-            let hashes: [String: String]?
-            do {
-                hashes = try HostHelperProbe.parseHashes(stdout: result.stdout, nonce: script.nonce)
-            } catch {
-                throw HostHelperError.unreadableHost
-            }
-            guard let hashes else { throw HostHelperError.noHashTool }
-            guard bundle.manifest.matches(hashes) else { throw HostHelperError.verificationFailed }
-            try await stopRunningCopy(plan, over: reading)
-        } catch {
-            _ = try? await run(.removeTree(staging))
-            throw error
+
+        let staged = try await stagingTree(staging)
+        let extras = staged.hashes.keys.filter { expected[$0] == nil }.sorted()
+        if !extras.isEmpty {
+            try await check(
+                .removeFiles(extras.map { "\(staging)/\($0)" }), step: String(localized: "Preparing the upload"))
         }
+        let missing = wanted.filter { staged.hashes[$0.path] != $0.sha256 }
+        var filesLeft = missing.count
+        progress(HostHelperInstallProgress(filesLeft: filesLeft, total: wanted.count))
+
+        let installed = Self.installedHashes(reading)
+        let copies = missing.filter { installed[$0.path] == $0.sha256 }
+        var sends = missing.filter { installed[$0.path] != $0.sha256 }
+        if !copies.isEmpty {
+            let refused = try await stage(
+                copies.map { HostHelperScript.StagedFile(path: $0.path, sha256: $0.sha256, source: .installed) },
+                staging: staging, app: layout.app)
+            filesLeft -= copies.count - refused.count
+            progress(HostHelperInstallProgress(filesLeft: filesLeft, total: wanted.count))
+            sends += copies.filter { refused.contains($0.path) }
+        }
+        let scripted = sends.filter { HostHelperScript.StagedFile.canTravelInScript($0.data) }
+        for batch in Self.batches(scripted) {
+            let refused = try await stage(
+                batch.map { HostHelperScript.StagedFile(path: $0.path, sha256: $0.sha256, source: .inline($0.data)) },
+                staging: staging, app: layout.app)
+            guard refused.isEmpty else { throw HostHelperError.verificationFailed }
+            filesLeft -= batch.count
+            progress(HostHelperInstallProgress(filesLeft: filesLeft, total: wanted.count))
+        }
+        // Over SFTP they land beside their place and join the folder only once
+        // their hash has been read there.
+        let uploaded = sends.filter { !HostHelperScript.StagedFile.canTravelInScript($0.data) }
+        for file in uploaded {
+            try await write(
+                file.data, to: "\(staging)/\(file.path)\(HostHelperScript.uploadSuffix)", in: nil,
+                step: String(localized: "Uploading the Host Helper"))
+        }
+        if !uploaded.isEmpty {
+            let refused = try await stage(
+                uploaded.map { HostHelperScript.StagedFile(path: $0.path, sha256: $0.sha256, source: .uploaded) },
+                staging: staging, app: layout.app)
+            guard refused.isEmpty else { throw HostHelperError.verificationFailed }
+            filesLeft -= uploaded.count
+            progress(HostHelperInstallProgress(filesLeft: filesLeft, total: wanted.count))
+        }
+
+        let checked = try await stagingTree(staging)
+        guard checked.hashes == expected else {
+            _ = try? await run(.removeTree(staging))
+            throw HostHelperError.verificationFailed
+        }
+        try await stopRunningCopy(plan, over: reading)
         try await check(.promote(staging: staging, app: layout.app), step: String(localized: "Putting the Host Helper in place"))
+        _ = try? await run(.removeStaging(directory: layout.directory))
+    }
+
+    /// The Helper's files and its manifest, each with its hash. A path that
+    /// leaves the Helper's folder is not one this app wrote.
+    private static func pending(_ bundle: HostHelperBundle) throws -> [Pending] {
+        let files = try bundle.manifest.files.map { file -> Pending in
+            guard let data = bundle.files[file.path], isInside(file.path) else { throw HostHelperError.bundleUnavailable }
+            return Pending(path: file.path, sha256: file.sha256, data: data)
+        }
+        return files + [
+            Pending(
+                path: HostHelperScript.manifestFileName, sha256: HostHelperBundle.sha256(bundle.manifestData),
+                data: bundle.manifestData)
+        ]
+    }
+
+    private static func isInside(_ path: String) -> Bool {
+        !path.hasPrefix("/") && !path.split(separator: "/").contains("..")
+    }
+
+    /// What the Host last read of the Helper in place, by path: its files'
+    /// hashes, and its manifest's.
+    private static func installedHashes(_ reading: HostHelperReading) -> [String: String] {
+        guard let probe = reading.probe, !probe.hashToolMissing else { return [:] }
+        var hashes = probe.hashes
+        if let manifest = probe.manifest { hashes[HostHelperScript.manifestFileName] = HostHelperBundle.sha256(manifest) }
+        return hashes
+    }
+
+    /// Files for one script, up to about this many bytes of text each, and a
+    /// larger file alone. The shell reads a whole script before it runs any of it,
+    /// so a link lost while one is sent loses that script's files, and no more
+    /// than this is sent again.
+    private static let scriptBytes = 64 * 1_024
+
+    private static func batches(_ files: [Pending]) -> [[Pending]] {
+        var batches: [[Pending]] = []
+        var current: [Pending] = []
+        var size = 0
+        for file in files {
+            if !current.isEmpty, size + file.data.count > scriptBytes {
+                batches.append(current)
+                current = []
+                size = 0
+            }
+            current.append(file)
+            size += file.data.count
+        }
+        return current.isEmpty ? batches : batches + [current]
+    }
+
+    /// The paths among `files` that did not land: its hash was not the one asked
+    /// for, or a file to copy was not there.
+    private func stage(
+        _ files: [HostHelperScript.StagedFile], staging: String, app: String
+    ) async throws -> Set<String> {
+        let script = HostHelperScript(.stageFiles(staging: staging, app: app, files: files), nonce: nonce())
+        let step = String(localized: "Uploading the Host Helper")
+        let result: GitExecResult
+        do {
+            result = try await host.runHostHelperScript(script)
+        } catch let error as HostHelperError {
+            throw error
+        } catch {
+            throw HostHelperError.stepFailed(step: step, detail: Self.detail(of: error))
+        }
+        guard result.exitStatus == 0 else {
+            throw HostHelperError.stepFailed(step: step, detail: Self.detail(of: result))
+        }
+        let landed: HostHelperProbe.StagedFiles?
+        do {
+            landed = try HostHelperProbe.parseStagedFiles(stdout: result.stdout, nonce: script.nonce)
+        } catch {
+            throw HostHelperError.unreadableHost
+        }
+        guard let landed else { throw HostHelperError.noHashTool }
+        return Set(files.map(\.path)).subtracting(landed.staged)
+    }
+
+    /// Every regular file in staging with its hash. Anything there that is no
+    /// plain file or folder of the user's stops the install.
+    private func stagingTree(_ staging: String) async throws -> HostHelperProbe.StagingTree {
+        let script = HostHelperScript(.hashTree(root: staging, forInstall: true), nonce: nonce())
+        let result = try await host.runHostHelperScript(script)
+        let tree: HostHelperProbe.StagingTree?
+        do {
+            tree = try HostHelperProbe.parseStagingTree(stdout: result.stdout, nonce: script.nonce)
+        } catch {
+            throw HostHelperError.unreadableHost
+        }
+        guard let tree else { throw HostHelperError.noHashTool }
+        if let foreign = tree.foreign.first { throw HostHelperError.stagingForeign(path: foreign) }
+        guard tree.isComplete else { throw HostHelperError.stagingUnreadable }
+        return tree
     }
 
     /// A process goes on running the code it loaded, and the next read would call

@@ -88,6 +88,16 @@ actor ScriptedHelperHost: HostHelperHost {
     static let droppedLink = TransportError.sshUnreachable(detail: "The SSH connection is no longer reusable.")
     /// Fails the Node.js run that finds the extension folders, with this message.
     var extensionFoldersFailure: String?
+    /// Paths that are links on the Host and no regular file, as someone planting
+    /// one in a staging folder would leave them.
+    var linkPaths: Set<String> = []
+    /// What the install sent inside a script, and what it had the Host copy from
+    /// the Helper in place, as paths under the Helper's root, since the last
+    /// `clearLog()`.
+    private(set) var sentInline: [String] = []
+    private(set) var copiedLocally: [String] = []
+    /// A scan of staging that failed, as a folder it could not read would.
+    var stagingScanFails = false
 
     /// The Node.js the service names has gone. Setting the service up again with
     /// the Host's current Node.js clears it.
@@ -169,6 +179,8 @@ actor ScriptedHelperHost: HostHelperHost {
         writes = []
         reads = []
         journal = []
+        sentInline = []
+        copiedLocally = []
     }
 
     func removeFile(_ path: String) {
@@ -262,7 +274,8 @@ actor ScriptedHelperHost: HostHelperHost {
         writes.append((path, privateDirectory))
         journal.append("write \(path)")
         if linkDown { throw Self.droppedLink }
-        let name = (path as NSString).lastPathComponent
+        var name = (path as NSString).lastPathComponent
+        if name.hasSuffix(HostHelperScript.uploadSuffix) { name = String(name.dropLast(HostHelperScript.uploadSuffix.count)) }
         if name == failUploadsNamed { throw uploadError }
         guard folders[(path as NSString).deletingLastPathComponent] != nil else { throw Failure() }
         if name == dropsLinkAtUploadNamed {
@@ -308,8 +321,7 @@ actor ScriptedHelperHost: HostHelperHost {
             }
             if status == 0 { folders[privateFolder] = 0o700 }
         case .prepareStaging(let directory, let staging, let subfolders):
-            for path in Array(files.keys) + Array(folders.keys)
-            where path.hasPrefix("\(directory)/staging-") || path.hasPrefix("\(directory)/app.old-") {
+            for path in Array(files.keys) + Array(folders.keys) where path.hasPrefix("\(directory)/app.old-") {
                 files[path] = nil
                 folders[path] = nil
             }
@@ -321,8 +333,15 @@ actor ScriptedHelperHost: HostHelperHost {
                     folders[current] = 0o700
                 }
             }
-        case .hashTree(let root):
-            lines = hashLines(root: root)
+        case .hashTree(let root, let forInstall):
+            lines = hashLines(root: root, forInstall: forInstall)
+        case .stageFiles(let staging, let app, let items):
+            lines = try stage(items, staging: staging, app: app)
+        case .removeStaging(let directory):
+            for path in Array(files.keys) + Array(folders.keys) where path.hasPrefix("\(directory)/\(HostHelperScript.stagingPrefix)") {
+                files[path] = nil
+                folders[path] = nil
+            }
         case .promote(let staging, let app):
             removeTree(app)
             move(staging, to: app)
@@ -504,6 +523,7 @@ actor ScriptedHelperHost: HostHelperHost {
             !record.files.contains(where: { files[$0] != nil }),
             !(Array(files.keys) + Array(folders.keys)).contains(where: {
                 $0.hasPrefix(directory + "/") && $0 != recordPath && $0 != tmuxFolder && !$0.hasPrefix(tmuxFolder + "/")
+                    && !$0.hasPrefix("\(directory)/\(HostHelperScript.stagingPrefix)")
             })
         else { return [] }
         files[recordPath] = nil
@@ -513,7 +533,7 @@ actor ScriptedHelperHost: HostHelperHost {
 
     private static func leftoverPrefixes(in directory: String) -> [String] {
         [
-            "\(directory)/\(HostHelperScript.stagingPrefix)", "\(directory)/app.old-",
+            "\(directory)/app.old-",
             "\(directory)/\(HostHelperScript.recordFileName)\(HostHelperScript.temporarySuffix)",
         ]
     }
@@ -641,13 +661,70 @@ actor ScriptedHelperHost: HostHelperHost {
         ]
     }
 
-    private func hashLines(root: String) -> [String] {
+    private func hashLines(root: String, forInstall: Bool = false) -> [String] {
         if hashToolMissing { return ["hash-tool-missing"] }
-        return files.keys.filter { $0.hasPrefix(root + "/") && $0 != "\(root)/manifest.json" }.sorted().compactMap { path in
+        let foreign = forInstall
+            ? linkPaths.filter { $0.hasPrefix(root + "/") }.sorted().map { "foreign \($0.dropFirst(root.count + 1))" } : []
+        let hashes = files.keys.filter {
+            $0.hasPrefix(root + "/") && !linkPaths.contains($0) && (forInstall || $0 != "\(root)/manifest.json")
+        }.sorted().compactMap { path -> String? in
             guard let file = files[path] else { return nil }
-            let sum = SHA256.hash(data: file.contents).map { String(format: "%02x", $0) }.joined()
-            return "hash \(sum) \(path.dropFirst(root.count + 1))"
+            return "hash \(Self.sha256(file.contents)) \(path.dropFirst(root.count + 1))"
         }
+        let ends = forInstall ? Array(repeating: "scan-end \(stagingScanFails ? 1 : 0)", count: HostHelperScript.stagingScanCount) : []
+        return foreign + hashes + ends
+    }
+
+    /// As `stageFiles` does on the Host: each file is hashed where it lands and
+    /// renamed into place only when it matches. The shell reads a whole script
+    /// before it runs any of it, so a script that fails or whose link drops
+    /// stages nothing: files land together or not at all. A file named in
+    /// `corruptUploadNamed` arrives wrong, one in `failUploadsNamed` fails the
+    /// script, and one in `dropsLinkAtUploadNamed` takes the link down.
+    private func stage(_ items: [HostHelperScript.StagedFile], staging: String, app: String) throws -> [String] {
+        if hashToolMissing { return ["hash-tool-missing"] }
+        var lines: [String] = []
+        var landed: [String: File] = [:]
+        var sent: [String] = []
+        var copied: [String] = []
+        for item in items {
+            let target = "\(staging)/\(item.path)"
+            let name = (item.path as NSString).lastPathComponent
+            var contents: Data?
+            switch item.source {
+            case .installed:
+                contents = linkPaths.contains("\(app)/\(item.path)") ? nil : files["\(app)/\(item.path)"]?.contents
+                if contents != nil { copied.append(item.path) }
+            case .uploaded:
+                let upload = "\(target)\(HostHelperScript.uploadSuffix)"
+                contents = linkPaths.contains(upload) ? nil : files[upload]?.contents
+                files[upload] = nil
+            case .inline(let data):
+                if name == failUploadsNamed { throw uploadError }
+                if name == dropsLinkAtUploadNamed {
+                    linkDown = true
+                    throw NotificationRegistrationError.writeFailed(
+                        detail: "The incomplete temporary file could not be removed safely.")
+                }
+                sent.append(item.path)
+                contents = name == corruptUploadNamed ? Data("corrupt".utf8) : data
+            }
+            guard let contents, Self.sha256(contents) == item.sha256 else {
+                lines.append("mismatch \(item.path)")
+                continue
+            }
+            guard folders[(target as NSString).deletingLastPathComponent] != nil else { throw Failure() }
+            landed[target] = File(contents: contents, mode: 0o600)
+            lines.append("staged \(item.path)")
+        }
+        for (path, file) in landed { files[path] = file }
+        sentInline += sent
+        copiedLocally += copied
+        return lines
+    }
+
+    static func sha256(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     private func probeLines() -> [String] {
@@ -706,6 +783,8 @@ actor ScriptedHelperHost: HostHelperHost {
         case .makeFolders: "makeFolders"
         case .prepareStaging: "prepareStaging"
         case .hashTree: "hashTree"
+        case .stageFiles: "stageFiles"
+        case .removeStaging: "removeStaging"
         case .promote: "promote"
         case .systemctl(let arguments): "systemctl \(arguments.joined(separator: " "))"
         case .launchctl(let arguments): "launchctl \(arguments.joined(separator: " "))"
@@ -727,6 +806,11 @@ actor ScriptedHelperHost: HostHelperHost {
 
 /// A small Helper for install tests, with real hashes in its manifest.
 enum HostHelperFixture {
+    /// The staging folder an install of `bundle` uses, named by its manifest.
+    static func staging(_ bundle: HostHelperBundle, directory: String = ScriptedHelperHost.helperDirectory) -> String {
+        "\(directory)/\(HostHelperScript.stagingPrefix)\(ScriptedHelperHost.sha256(bundle.manifestData))"
+    }
+
     static func bundle(
         version: String = "\(HostHelperCompatibility.bundled)", extraFiles: [String: Data] = [:]
     ) -> HostHelperBundle {

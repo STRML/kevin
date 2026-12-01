@@ -61,8 +61,8 @@ struct HostHelperInstallTests {
     @Test func uploadsIntoStagingThenRenamesIntoPlaceAfterTheManifestCheck() async throws {
         _ = try await install()
         let steps = await host.journal
-        let upload = try #require(steps.firstIndex { $0.hasSuffix("/main.js") && $0.contains("/staging-") })
-        let check = try #require(steps.firstIndex(of: "hashTree"))
+        let upload = try #require(steps.firstIndex(of: "stageFiles"))
+        let check = try #require(steps.lastIndex(of: "hashTree"))
         let promote = try #require(steps.firstIndex(of: "promote"))
         #expect(upload < check)
         #expect(check < promote)
@@ -97,35 +97,40 @@ struct HostHelperInstallTests {
         await #expect(throws: HostHelperError.verificationFailed) { _ = try await install() }
         let files = await host.filePaths()
         #expect(!files.contains { $0.hasPrefix("\(app)/") })
-        #expect(!files.contains { $0.contains("/staging-") })
+        #expect(!files.contains("\(HostHelperFixture.staging(bundle))/main.js"))
         #expect(await !host.journal.contains("promote"))
         #expect(await !host.journal.contains { $0.hasPrefix("systemctl") })
     }
 
-    @Test func aFailedUploadCleansItsStaging() async throws {
+    @Test func aFailedUploadKeepsItsStagingFolderToResumeFrom() async throws {
         await host.configure { $0.failUploadsNamed = "version.json" }
         await #expect(throws: HostHelperError.self) { _ = try await install() }
-        #expect(await !host.filePaths().contains { $0.contains("/staging-") })
+        #expect(await host.folders[HostHelperFixture.staging(bundle)] != nil)
         #expect(await !host.journal.contains("promote"))
     }
 
-    @Test func aFirstInstallThatFailsTakesBackItsRecordAndFolders() async throws {
+    /// Only the staging folder is left, for the next try to resume from.
+    @Test func aFirstInstallThatFailsTakesBackItsRecordAndFoldersButKeepsItsStaging() async throws {
         let before = await (host.filePaths(), host.folders)
         await host.configure { $0.failUploadsNamed = "version.json" }
         await #expect(throws: HostHelperError.self) { _ = try await install() }
-        #expect(await host.filePaths() == before.0)
-        #expect(await host.folders == before.1)
-        #expect(await host.journal.last == "tidy")
+        await #expect(throws: Never.self) { _ = try await installer.check() }
+        let files = await host.filePaths()
+        #expect(files.filter { !$0.contains("/staging-") } == before.0)
+        #expect(await host.folders[HostHelperFixture.staging(bundle)] != nil)
+        let helper = ScriptedHelperHost.helperDirectory
+        let added = await host.folders.keys.filter { !$0.contains("/staging-") && before.1[$0] == nil }
+        #expect(added.allSatisfy { helper.hasPrefix($0) })
     }
 
     /// What the SSH forward's drop mid-upload left on hc-lab (2026-11-03): staging
     /// with a half-written file, the record, and empty extension folders.
-    @Test func anInstallCutOffByADroppedLinkLeavesNothingOnceTheHostIsReadAgain() async throws {
+    @Test func anInstallCutOffByADroppedLinkLeavesOnlyItsStagingOnceTheHostIsReadAgain() async throws {
         let before = await (host.filePaths(), host.folders)
         await host.configure { $0.dropsLinkAtUploadNamed = "push.js" }
         await #expect(throws: HostHelperError.self) { _ = try await install() }
         let left = await host.filePaths()
-        #expect(left.contains { $0.contains("/staging-") && $0.contains(HostHelperScript.temporarySuffix) })
+        #expect(await host.folders[HostHelperFixture.staging(bundle)] != nil)
         #expect(left.contains("\(ScriptedHelperHost.helperDirectory)/installed.json"))
         #expect(await host.folders["\(ScriptedHelperHost.home)/.pi/agent/extensions"] != nil)
 
@@ -133,8 +138,10 @@ struct HostHelperInstallTests {
         let reading = try await installer.check()
         #expect(reading.status == .notInstalled)
         #expect(!reading.offersRemoval)
-        #expect(await host.filePaths() == before.0)
-        #expect(await host.folders == before.1)
+        #expect(await host.filePaths().filter { !$0.contains("/staging-") } == before.0)
+        let helper = ScriptedHelperHost.helperDirectory
+        let added = await host.folders.keys.filter { !$0.contains("/staging-") && before.1[$0] == nil }
+        #expect(added.allSatisfy { helper.hasPrefix($0) })
     }
 
     @Test func leavesWhatAnotherInstallMayStillBeWriting() async throws {
@@ -597,16 +604,16 @@ struct HostHelperServiceTests {
         return try await installer.read()
     }
 
-    @Test func anUpdateCutOffByADroppedLinkLosesOnlyItsStaging() async throws {
+    @Test func anUpdateCutOffByADroppedLinkLeavesTheRunningHelperAndKeepsItsStaging() async throws {
         let older = try await olderHelper()
         let before = await (host.filePaths(), host.folders)
         await host.configure { $0.dropsLinkAtUploadNamed = "push.js" }
         await #expect(throws: HostHelperError.self) { _ = try await installer.install(over: older, bundle: bundle) }
-        #expect(await host.filePaths().contains { $0.contains("/staging-") })
+        #expect(await host.folders[HostHelperFixture.staging(bundle)] != nil)
         await host.restoreLink()
         #expect(try await installer.check().installAction == .update)
-        #expect(await host.filePaths() == before.0)
-        #expect(await host.folders == before.1)
+        #expect(await host.filePaths().filter { !$0.contains("/staging-") } == before.0)
+        #expect(await host.folders.filter { !$0.key.contains("/staging-") } == before.1)
     }
 
     /// The stopped service is a state the status shows and Repair can leave,
@@ -656,7 +663,7 @@ struct HostHelperServiceTests {
 
         #expect(await host.files[manifestPath] == manifest)
         #expect(await !host.journal.contains("promote"))
-        #expect(await !host.filePaths().contains { $0.contains("/staging-") })
+        #expect(await host.filePaths().contains("\(HostHelperFixture.staging(bundle))/main.js"))
     }
 
     @Test func aRunningServiceWhoseNodeHasGoneOffersARepairThatRestartsIt() async throws {
@@ -1733,5 +1740,300 @@ struct HostHelperRefusalTests {
             #expect(text.contains("-ef"), "\(step)")
             #expect(text.contains("heeler/host-helper"), "\(step)")
         }
+    }
+}
+
+/// A Helper install that stops partway picks up where it stopped (ADR 0033): the
+/// staging folder is named by the manifest, each file is hashed on the Host, and
+/// only what is not there already is sent.
+@Suite("Host Helper resumable install")
+struct HostHelperResumeTests {
+    private let host = ScriptedHelperHost()
+    private let bundle = HostHelperFixture.bundle()
+    /// Two 40 KB files first in the manifest, so the first script holds one of them
+    /// and the second the rest.
+    private let split = HostHelperFixture.bundle(extraFiles: [
+        "a/big1.js": Data((String(repeating: "a", count: 40_000) + "\n").utf8),
+        "b/big2.js": Data((String(repeating: "b", count: 40_000) + "\n").utf8),
+    ])
+    private let app = "\(ScriptedHelperHost.helperDirectory)/app"
+    private var installer: HostHelperInstaller { HostHelperInstaller(host: host) }
+    private var staging: String { HostHelperFixture.staging(bundle) }
+
+    private func install(
+        _ bundle: HostHelperBundle? = nil, progress: @escaping @Sendable (HostHelperInstallProgress) -> Void = { _ in }
+    ) async throws -> HostHelperReading {
+        try await installer.install(
+            over: try await installer.read(), bundle: bundle ?? self.bundle, progress: progress)
+    }
+
+    /// The link drops while the second script is sent. The shell reads a whole
+    /// script before it runs any of it, so that script's files are lost together
+    /// and the first script's one file has landed.
+    private func interrupted() async throws {
+        await host.configure { $0.dropsLinkAtUploadNamed = "push.js" }
+        await #expect(throws: HostHelperError.self) { _ = try await install(split) }
+        await host.configure {
+            $0.dropsLinkAtUploadNamed = nil
+            $0.restoreLink()
+            $0.clearLog()
+        }
+    }
+
+    private static let lost = [
+        "b/big2.js", "extensions/extension-folders.js", "extensions/kevin-session.js", "main.js", "package.json",
+        "shared/delivery/push.js", "version.json", "manifest.json",
+    ]
+
+    @Test func aStagingFolderIsNamedByTheManifestItWillInstall() async throws {
+        await #expect(throws: HostHelperError.self) {
+            await host.configure { $0.failUploadsNamed = "version.json" }
+            _ = try await install()
+        }
+        let folders = await host.folders.keys.filter { $0.contains("/staging-") }
+        #expect(folders.contains(staging))
+        #expect(Set(folders.map { ($0 as NSString).lastPathComponent }.filter { $0.hasPrefix("staging-") }) == [
+            (staging as NSString).lastPathComponent,
+        ])
+    }
+
+    @Test func anInstallInterruptedAfterSomeScriptsResumesWithOnlyTheRest() async throws {
+        await host.configure { $0.dropsLinkAtUploadNamed = "push.js" }
+        await #expect(throws: HostHelperError.self) { _ = try await install(split) }
+        let first = HostHelperFixture.staging(split)
+        #expect(await host.sentInline == ["a/big1.js"])
+        #expect(await host.files["\(first)/a/big1.js"] != nil)
+        #expect(await host.files["\(first)/main.js"] == nil)
+        await host.configure {
+            $0.dropsLinkAtUploadNamed = nil
+            $0.restoreLink()
+            $0.clearLog()
+        }
+
+        _ = try await install(split)
+
+        #expect(await host.sentInline == Self.lost)
+        for file in split.manifest.files {
+            #expect(await host.files["\(app)/\(file.path)"]?.contents == split.files[file.path], "\(file.path)")
+        }
+        #expect(await host.files["\(app)/manifest.json"]?.contents == split.manifestData)
+        #expect(await !host.filePaths().contains { $0.contains("/staging-") })
+    }
+
+    @Test func aScriptIsAllOrNothingSoTheScriptCutShortStagesNone() async throws {
+        await host.configure { $0.dropsLinkAtUploadNamed = "version.json" }
+        await #expect(throws: HostHelperError.self) { _ = try await install() }
+        #expect(await host.filePaths().filter { $0.contains("/staging-") }.isEmpty)
+    }
+
+    @Test func aStagedFileThatDoesNotMatchIsSentAgain() async throws {
+        try await interrupted()
+        await host.configure { $0.seedFile("\(HostHelperFixture.staging(split))/a/big1.js", Data("corrupt".utf8)) }
+
+        _ = try await install(split)
+
+        let sent = await host.sentInline
+        #expect(sent.contains("a/big1.js"))
+        #expect(await host.files["\(app)/a/big1.js"]?.contents == split.files["a/big1.js"])
+    }
+
+    @Test func aFileStagingHoldsThatNothingNamesDoesNotComeIntoPlace() async throws {
+        try await interrupted()
+        await host.configure {
+            $0.seedFile("\(HostHelperFixture.staging(split))/extra.js", Data("extra".utf8))
+            $0.seedFile("\(HostHelperFixture.staging(split))/main.js\(HostHelperScript.partSuffix)dead", Data("half".utf8))
+        }
+
+        _ = try await install(split)
+
+        #expect(await host.files["\(app)/extra.js"] == nil)
+        #expect(await host.files["\(app)/main.js\(HostHelperScript.partSuffix)dead"] == nil)
+        #expect(await host.files["\(app)/main.js"]?.contents == split.files["main.js"])
+    }
+
+    @Test func aLinkInStagingIsRefusedAndNothingIsSentOrReplaced() async throws {
+        try await interrupted()
+        await host.configure {
+            $0.removeFile("\(HostHelperFixture.staging(split))/a/big1.js")
+            $0.linkPaths.insert("\(HostHelperFixture.staging(split))/a/big1.js")
+        }
+
+        await #expect(throws: HostHelperError.stagingForeign(path: "a/big1.js")) { _ = try await install(split) }
+
+        #expect(await host.sentInline.isEmpty)
+        #expect(await !host.journal.contains("promote"))
+        #expect(await host.filePaths().filter { $0.hasPrefix("\(app)/") }.isEmpty)
+        #expect(await !host.journal.contains { $0.hasPrefix("systemctl") })
+    }
+
+    @Test func aStagingFolderThatCannotBeReadWholeIsNotTrusted() async throws {
+        try await interrupted()
+        await host.configure { $0.stagingScanFails = true }
+
+        await #expect(throws: HostHelperError.stagingUnreadable) { _ = try await install(split) }
+
+        #expect(await host.sentInline.isEmpty)
+        #expect(await !host.journal.contains("promote"))
+    }
+
+    @Test func aCompleteStagingLeftByAStopThatFailedIsSwitchedWithNothingSent() async throws {
+        _ = try await installer.install(
+            over: try await installer.read(), bundle: HostHelperFixture.bundle(version: "0.0.1"))
+        await host.configure {
+            $0.systemctlFailure = "Access denied"
+            $0.clearLog()
+        }
+        await #expect(throws: HostHelperError.stepFailed(step: "Stopping the service", detail: "Access denied")) {
+            _ = try await install()
+        }
+        await host.configure {
+            $0.systemctlFailure = nil
+            $0.clearLog()
+        }
+
+        _ = try await install()
+
+        #expect(await host.sentInline.isEmpty)
+        #expect(await host.copiedLocally.isEmpty)
+        #expect(await host.journal.contains("promote"))
+        #expect(await host.files["\(app)/version.json"]?.contents == bundle.files["version.json"])
+    }
+
+    @Test func anUpdateCopiesWhatIsUnchangedOnTheHostAndSendsTheRest() async throws {
+        _ = try await installer.install(
+            over: try await installer.read(), bundle: HostHelperFixture.bundle(version: "0.0.1"))
+        await host.configure { $0.clearLog() }
+
+        _ = try await install()
+
+        #expect(await host.sentInline == ["version.json", "manifest.json"])
+        #expect(
+            await host.copiedLocally == [
+                "extensions/extension-folders.js", "extensions/kevin-session.js", "main.js", "package.json",
+                "shared/delivery/push.js",
+            ])
+        #expect(await host.files["\(app)/main.js"]?.contents == bundle.files["main.js"])
+    }
+
+    @Test func aFileTheHelperInPlaceNoLongerHasIsSentAfterAll() async throws {
+        _ = try await installer.install(
+            over: try await installer.read(), bundle: HostHelperFixture.bundle(version: "0.0.1"))
+        let older = try await installer.read()
+        await host.removeFile("\(app)/main.js")
+        await host.configure { $0.clearLog() }
+
+        _ = try await installer.install(over: older, bundle: bundle)
+
+        #expect(await host.sentInline.contains("main.js"))
+        #expect(await host.files["\(app)/main.js"]?.contents == bundle.files["main.js"])
+    }
+
+    @Test func manyFilesGoInAHandfulOfExecsRatherThanOneEach() async throws {
+        let extra = Dictionary(uniqueKeysWithValues: (0..<90).map { ("pages/file\($0).js", Data("export const n = \($0);\n".utf8)) })
+        let big = HostHelperFixture.bundle(extraFiles: extra)
+
+        _ = try await install(big)
+
+        let stages = await host.steps.filter {
+            if case .stageFiles = $0 { true } else { false }
+        }
+        #expect(stages.count == 1)
+        #expect(await host.writes.filter { $0.path.contains("/staging-") }.isEmpty)
+        #expect(await host.files["\(app)/pages/file89.js"]?.contents == extra["pages/file89.js"])
+    }
+
+    @Test func aFileThatIsNotPlainTextGoesOverSFTPAndIsStillChecked() async throws {
+        let binary = Data([0x00, 0x01, 0xFE, 0xFF])
+        let mixed = HostHelperFixture.bundle(extraFiles: ["data.bin": binary])
+
+        _ = try await install(mixed)
+
+        #expect(
+            await host.writes.map(\.path).contains(
+                "\(HostHelperFixture.staging(mixed))/data.bin\(HostHelperScript.uploadSuffix)"))
+        #expect(await host.sentInline.contains("data.bin") == false)
+        #expect(await host.files["\(app)/data.bin"]?.contents == binary)
+        #expect(await host.files["\(HostHelperFixture.staging(mixed))/data.bin\(HostHelperScript.uploadSuffix)"] == nil)
+    }
+
+    @Test func aSFTPFileThatArrivesWrongIsNeverRenamedIntoTheStagingFolder() async throws {
+        let mixed = HostHelperFixture.bundle(extraFiles: ["data.bin": Data([0x00, 0x01, 0xFE, 0xFF])])
+        await host.configure { $0.corruptUploadNamed = "data.bin" }
+
+        await #expect(throws: HostHelperError.verificationFailed) { _ = try await install(mixed) }
+
+        let staged = HostHelperFixture.staging(mixed)
+        #expect(await host.files["\(staged)/data.bin"] == nil)
+        #expect(await host.files["\(staged)/data.bin\(HostHelperScript.uploadSuffix)"] == nil)
+        #expect(await !host.journal.contains("promote"))
+    }
+
+    @Test func stagingOfOtherManifestsGoesOnceTheSwitchHasHappened() async throws {
+        let stale = "\(ScriptedHelperHost.helperDirectory)/staging-0000"
+        await host.seedFile("\(stale)/main.js", Data("old".utf8))
+
+        _ = try await install()
+
+        #expect(await !host.filePaths().contains { $0.contains("/staging-") })
+        #expect(await host.files["\(app)/main.js"]?.contents == bundle.files["main.js"])
+    }
+
+    @Test func staleStagingStaysWhileTheInstallThatCouldUseItFails() async throws {
+        let stale = "\(ScriptedHelperHost.helperDirectory)/staging-0000"
+        await host.seedFile("\(stale)/main.js", Data("old".utf8))
+        await host.configure { $0.failUploadsNamed = "version.json" }
+
+        await #expect(throws: HostHelperError.self) { _ = try await install() }
+
+        #expect(await host.files["\(stale)/main.js"] != nil)
+    }
+
+    @Test func progressCountsFilesLeftDownToNone() async throws {
+        let seen = OSAllocatedUnfairLock<[HostHelperInstallProgress]>(initialState: [])
+
+        _ = try await install { progress in seen.withLock { $0.append(progress) } }
+
+        let left = seen.withLock { $0.map(\.filesLeft) }
+        #expect(left.first == bundle.manifest.files.count + 1)
+        #expect(left.last == 0)
+        #expect(left == left.sorted(by: >))
+        #expect(seen.withLock { Set($0.map(\.total)) } == [bundle.manifest.files.count + 1])
+    }
+
+    @Test func aResumedInstallStartsItsProgressWithOnlyTheFilesLeft() async throws {
+        try await interrupted()
+        let seen = OSAllocatedUnfairLock<[HostHelperInstallProgress]>(initialState: [])
+
+        _ = try await install(split) { progress in seen.withLock { $0.append(progress) } }
+
+        #expect(seen.withLock { $0.first?.filesLeft } == Self.lost.count)
+        #expect(seen.withLock { $0.first?.total } == split.manifest.files.count + 1)
+    }
+
+    @Test func aHostWithoutAHashToolSendsNothingAndSaysSo() async throws {
+        await host.configure { $0.hashToolMissing = true }
+
+        await #expect(throws: HostHelperError.noHashTool) { _ = try await install() }
+
+        #expect(await host.sentInline.isEmpty)
+        #expect(await !host.journal.contains("promote"))
+    }
+
+    @Test func theScriptsThatTouchStagingCheckForLinksAndOtherOwners() {
+        let text = HostHelperScript(.hashTree(root: "/h/staging-x", forInstall: true), nonce: "n").text
+        #expect(text.contains("! -type f ! -type d"))
+        #expect(text.contains("! -user"))
+        let inline = HostHelperScript.StagedFile(path: "main.js", sha256: "ab", source: .inline(Data("x\n".utf8)))
+        let copy = HostHelperScript.StagedFile(path: "sub/two.js", sha256: "cd", source: .installed)
+        let stage = HostHelperScript(
+            .stageFiles(staging: "/h/staging-x", app: "/h/app", files: [inline, copy]), nonce: "n"
+        ).text
+        #expect(stage.contains("head -c 2"))
+        // A copy refuses a link at the file, below it or at the folder itself,
+        // and a file that is not the user's own.
+        for link in ["/h/app", "/h/app/sub", "/h/app/sub/two.js"] {
+            #expect(stage.contains("[ ! -h '\(link)' ]"), "\(link)")
+        }
+        #expect(stage.contains("[ -O '/h/app/sub/two.js' ]"))
     }
 }

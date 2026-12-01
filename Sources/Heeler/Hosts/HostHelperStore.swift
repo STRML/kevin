@@ -27,6 +27,8 @@ final class HostHelperStore {
     private(set) var running: Action?
     /// Why the last action failed, in words the user can act on.
     private(set) var failure: String?
+    /// How far an install in flight has got, in files the Host still lacks.
+    private(set) var installProgress: HostHelperInstallProgress?
 
     /// What a removal had to leave of the edits that go with the Helper.
     @ObservationIgnored private var editsLeft: String?
@@ -186,23 +188,25 @@ final class HostHelperStore {
         }
         let readPaths = tmuxPaths
         let readSocket = rexSocket
+        let report = progressReporter()
         await perform(.install) { installer, reading, bundle, _ in
             let paths = await readPaths()
             let socket = await readSocket()
             _ = try await installer.install(
-                over: reading, bundle: try bundle(), tmuxPaths: paths, rexSocket: socket)
+                over: reading, bundle: try bundle(), tmuxPaths: paths, rexSocket: socket, progress: report)
         }
     }
 
     func updateInstalled(repairing: Bool = false) async {
         let readPaths = tmuxPaths
         let readSocket = rexSocket
+        let report = progressReporter()
         await perform(.install) { installer, reading, bundle, _ in
             guard reading.installAction == .update || (repairing && reading.installAction == .repair) else { return }
             let paths = await readPaths()
             let socket = await readSocket()
             _ = try await installer.install(
-                over: reading, bundle: try bundle(), tmuxPaths: paths, rexSocket: socket)
+                over: reading, bundle: try bundle(), tmuxPaths: paths, rexSocket: socket, progress: report)
         }
     }
 
@@ -299,7 +303,11 @@ final class HostHelperStore {
         guard running == nil else { return }
         running = action
         failure = nil
-        defer { running = nil }
+        installProgress = nil
+        defer {
+            running = nil
+            installProgress = nil
+        }
         let transport: any HostHelperConnection
         do {
             transport = try await connect()
@@ -317,6 +325,12 @@ final class HostHelperStore {
         await read(over: transport)
         try? await transport.close()
         onChanged?()
+    }
+
+    private func progressReporter() -> @Sendable (HostHelperInstallProgress) -> Void {
+        { [weak self] progress in
+            Task { @MainActor in self?.installProgress = progress }
+        }
     }
 
     private func installer(_ transport: any HostHelperConnection) -> HostHelperInstaller {
