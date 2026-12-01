@@ -21,20 +21,20 @@ export const APNS_ORIGINS = Object.freeze({
 });
 
 class Problem extends Error {
-  /** `state` is "missing" for no apns.json, else "unreadable". */
+  /** `state` is "missing" for a file that is not there, else "unreadable". */
   constructor(message, state = "unreadable") {
     super(message);
     this.state = state;
   }
 }
 
-function readOwnerOnly(path, what, absence = "unreadable") {
+function readOwnerOnly(path, what) {
   let descriptor;
   try {
     // A named pipe would otherwise hold the Helper until something wrote to it.
     descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch (error) {
-    if (error.code === "ENOENT") throw new Problem(`no ${what} at ${path}`, absence);
+    if (error.code === "ENOENT") throw new Problem(`no ${what} at ${path}`, "missing");
     throw new Problem(`cannot read ${path}: ${error.code}`);
   }
   try {
@@ -95,7 +95,7 @@ function digest(...parts) {
 
 function load(directory) {
   const path = join(directory, CONFIG_FILE);
-  const text = readOwnerOnly(path, CONFIG_FILE, "missing");
+  const text = readOwnerOnly(path, CONFIG_FILE);
   let file;
   try {
     file = JSON.parse(text);
@@ -122,7 +122,7 @@ function load(directory) {
 
 /**
  * `{config}`, or `{problem, state}` saying why nothing can be sent: `state` is
- * "missing" when there is no apns.json, else "unreadable".
+ * "missing" when apns.json or its key file is not there, else "unreadable".
  * Read afresh each time. Never throws: the Helper does more than push, and
  * must keep running.
  */
