@@ -68,9 +68,13 @@ struct NewHostSetupGuideTests {
 
     @Test func aFailedLookCarriesTheProblemItsErrorMeans() {
         let host = Host(name: "Studio", address: "studio.example", username: "dev")
-        #expect(HostServerScanner.Failure(TransportError.timedOut, host: host).reachProblem == .noAnswer)
         #expect(
-            HostServerScanner.Failure(TransportError.authenticationFailed, host: host).reachProblem == nil)
+            HostServerScanner.Failure(unableToConnect: TransportError.timedOut, host: host).reachProblem
+                == .noAnswer)
+        #expect(
+            HostServerScanner.Failure(unableToConnect: TransportError.authenticationFailed, host: host)
+                .reachProblem == nil)
+        #expect(HostServerScanner.Failure(TransportError.timedOut, host: host).reachProblem == nil)
     }
 
     @Test func tailscaleIsNamedForATailscaleAddressThatDidNotAnswer() throws {
@@ -90,6 +94,9 @@ struct NewHostSetupGuideTests {
         #expect(local.checkRemoteLogin)
         #expect(local.message.contains("Remote Login"))
         #expect(!local.message.contains("Tailscale"))
+        #expect(local.message.hasPrefix("Check that Remote Login"))
+        #expect(!local.message.contains("If it is"))
+        #expect(advice.message.contains("If it is, check that Remote Login"))
     }
 
     @Test func aNameThatIsNotTailscaleGetsNoTailscaleHintForSilence() {

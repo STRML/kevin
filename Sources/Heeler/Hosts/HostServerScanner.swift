@@ -170,7 +170,7 @@ final class HostServerScanner {
             if currentLook == look, !Task.isCancelled {
                 pendingHostKeyReplacement = HostKeyReplacement.offered(by: error, for: host)
             }
-            return .failure(Failure(error, host: host))
+            return .failure(Failure(unableToConnect: error, host: host))
         }
         let outcome: Result<HostServerScan, Failure>
         do {
@@ -239,7 +239,13 @@ extension HostServerScanner.Failure {
             summary: transportError.presentation.summary, message: hint,
             overlayLoginURL: transportError.overlayLoginURL)
         isDeclinedTrust = transportError.isDeclinedHostKey
-        reachProblem = transportError.reachProblem
+    }
+
+    /// A failure to connect. What the error says of reaching the Host belongs
+    /// here and not to a failure after login, such as detection timing out.
+    init(unableToConnect error: any Error, host: Host) {
+        self.init(error, host: host)
+        reachProblem = (error as? TransportError)?.reachProblem
     }
 }
 

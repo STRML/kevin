@@ -175,7 +175,10 @@ struct NewHostWizardView: View {
                         Label("Open Sign-In Link", systemImage: "person.badge.key")
                     }
                 }
-                NewHostFailureAdvice(problem: failure.reachProblem, address: wizard.address)
+                // Through a Jump Host the address typed is not the one that failed.
+                NewHostFailureAdvice(
+                    problem: wizard.draft.primaryRoute.usesJumpHost ? nil : failure.reachProblem,
+                    address: wizard.address)
             }
         }
         if NewHostSetupGuide.presentation(hostCount: catalog.hosts.count) == .inline {

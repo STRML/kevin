@@ -31,11 +31,11 @@ enum NewHostSetupGuide {
             case .remoteLogin:
                 String(localized: "Open System Settings, General, Sharing, and turn on Remote Login. Make sure Allow access for includes your user.")
             case .address:
-                String(localized: "Find the Mac's machine name in the Tailscale app on the Mac, or on the Machines page of the Tailscale admin console. Type that name, or the Mac's 100.x address, as the Address below. Either works from anywhere. A local address works only on the same Wi-Fi.")
+                String(localized: "Find the Mac's machine name in the Tailscale app on the Mac, or on the Machines page of the Tailscale admin console. Type that name, or the Mac's 100.x address, as the Address in Add Host. Either works from anywhere. A local address works only on the same Wi-Fi.")
             case .user:
                 String(localized: "In Terminal on the Mac, run whoami and type what it prints.")
             case .signIn:
-                String(localized: "Under Authentication below, tap Copy authorized_keys Line, then add that line to ~/.ssh/authorized_keys on the Mac. Create the folder first with mkdir -p ~/.ssh if it is missing. Or choose Password, if the Mac allows password login.")
+                String(localized: "In Add Host, under Authentication, tap Copy authorized_keys Line, then add that line to ~/.ssh/authorized_keys on the Mac. Create the folder first with mkdir -p ~/.ssh if it is missing. Or choose Password, if the Mac allows password login.")
             case .cmux:
                 String(localized: "In cmux, open Settings, Automation, and set Socket Control Mode to Automation mode. Until then, cmux accepts only processes started inside its own terminals, which Kevin is not.")
             case .afterServers:
@@ -107,7 +107,9 @@ enum NewHostSetupGuide {
             }
             if checkRemoteLogin {
                 sentences.append(
-                    String(localized: "If it is, check that Remote Login is on in System Settings, General, Sharing on the Mac."))
+                    checkTailscale
+                        ? String(localized: "If it is, check that Remote Login is on in System Settings, General, Sharing on the Mac.")
+                        : String(localized: "Check that Remote Login is on in System Settings, General, Sharing on the Mac."))
             }
             return sentences.joined(separator: " ")
         }
@@ -170,28 +172,39 @@ private struct NewHostSetupStepRow: View {
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.tint)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(step.title)
-                    .font(.subheadline.weight(.semibold))
-                Text(step.detail)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(step.title)
+                        .font(.subheadline.weight(.semibold))
+                    Text(step.detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(
+                    String(localized: "Step \(number) of \(NewHostSetupGuide.Step.allCases.count). \(step.title). \(step.detail)"))
+                .accessibilityIdentifier("hosts.wizard.setup.\(step.rawValue)")
                 if step == .tailscale {
-                    if let url = NewHostSetupGuide.tailscaleAppStoreURL {
-                        Link("Tailscale on the App Store", destination: url)
-                            .font(.footnote)
-                    }
-                    if let url = NewHostSetupGuide.tailscaleDownloadURL {
-                        Link("Tailscale for Mac", destination: url)
-                            .font(.footnote)
-                    }
+                    tailscaleLinks
                 }
             }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(
-            String(localized: "Step \(number) of \(NewHostSetupGuide.Step.allCases.count). \(step.title). \(step.detail)"))
-        .accessibilityIdentifier("hosts.wizard.setup.\(step.rawValue)")
+    }
+
+    /// Each link is a borderless button of its own, so a tap on the row opens
+    /// nothing and VoiceOver reaches both.
+    @ViewBuilder
+    private var tailscaleLinks: some View {
+        if let url = NewHostSetupGuide.tailscaleAppStoreURL {
+            Link("Tailscale on the App Store", destination: url)
+                .font(.footnote)
+                .buttonStyle(.borderless)
+        }
+        if let url = NewHostSetupGuide.tailscaleDownloadURL {
+            Link("Tailscale for Mac", destination: url)
+                .font(.footnote)
+                .buttonStyle(.borderless)
+        }
     }
 }
 
