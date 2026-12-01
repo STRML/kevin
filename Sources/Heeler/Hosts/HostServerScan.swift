@@ -166,9 +166,9 @@ struct HostServerNameKinds: Equatable, Sendable {
     let offered: [ServerKind]
     let initial: ServerKind
 
-    init(_ scan: HostServerScan?) {
+    init(_ scan: HostServerScan?, isCmuxOn: Bool = false) {
         offered = (scan?.isNativeWindows == true ? [] : [.cmux]) + [.herdrTUI, .herdrCore, .tmux]
-        initial = scan?.isMac == true ? .cmux : .herdrTUI
+        initial = scan?.isMac == true && !isCmuxOn ? .cmux : .herdrTUI
     }
 }
 

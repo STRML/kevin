@@ -510,7 +510,8 @@ private struct HostServerNameSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     init(machine: HostMachine, scan: HostServerScan?, onTurnOn: @escaping (HostServerKey) -> Void) {
-        let named = HostServerNameKinds(scan)
+        let named = HostServerNameKinds(
+            scan, isCmuxOn: machine.record(of: HostServerKey(kind: .cmux, name: "")) != nil)
         self.machine = machine
         isNativeWindows = scan?.isNativeWindows == true
         kinds = named.offered
@@ -533,8 +534,9 @@ private struct HostServerNameSheet: View {
             Form {
                 Section {
                     Picker("Kind", selection: $kind) {
-                        // Each row's tag is its id, the kind.
-                        ForEach(kinds, id: \.self) { @Sendable kind in Text(kind.displayName) }
+                        ForEach(kinds, id: \.self) { @Sendable option in
+                            Text(option.displayName).tag(option)
+                        }
                     }
                     if kind != .cmux {
                         TextField(kind == .tmux ? "Socket (blank for default)" : "Session (blank for default)", text: $name)
