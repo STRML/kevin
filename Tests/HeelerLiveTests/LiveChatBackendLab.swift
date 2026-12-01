@@ -83,7 +83,8 @@ extension LiveChatBackendLab {
             let link = EventsSession(subscriptions: [], connect: { try await HeelerSSHTransport.connect(settings: settings) }, keepalive: nil)
             projection = HostConsoleProjection(host: host, session: link, snapshotRetryDelay: .milliseconds(50), onChange: {})
             pane = try #require(self.panes[kind.rawValue])
-        case .unconfirmed: throw TransportError.cancelled
+        // The lab has no cmux; `CmuxLiveTests` reaches a DEV app instead.
+        case .cmux, .unconfirmed: throw TransportError.cancelled
         }
         return (projection, pane)
     }
