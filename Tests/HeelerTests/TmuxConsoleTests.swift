@@ -532,7 +532,7 @@ struct TmuxConsoleTests {
     @Test func resolvingMovedTmuxPathsUpdatesStoredHelperPathsOnlyWherePresent() async throws {
         let movedPaths = try #require(
             TmuxPaths(executable: "/usr/local/bin/tmux", socket: ScriptedTmuxHost.socketPath("default")))
-        let pathsFile = "\(ScriptedTmuxHost.home)/Library/Application Support/heeler/host-helper/tmux/default/paths.json"
+        let pathsFile = "\(ScriptedTmuxHost.home)/Library/Application Support/kevin/host-helper/tmux/default/paths.json"
 
         // Without the Helper or placed hooks, resolving moved paths writes nothing.
         let cleanTmux = ScriptedTmuxHost()

@@ -37,7 +37,7 @@ class DroidHookTests(unittest.TestCase):
             self.addCleanup(self.tmux_run, socket, "kill-server")
             self.sockets.append(socket)
             saved = self.home / ("Library/Application Support" if sys.platform == "darwin" else ".local/share")
-            saved = saved / "heeler/host-helper/tmux/same"
+            saved = saved / "kevin/host-helper/tmux/same"
             saved.mkdir(parents=True, exist_ok=True)
             executable = folder / "configured tmux"
             executable.symlink_to(self.tmux)

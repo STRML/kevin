@@ -10,7 +10,7 @@ struct AgentRoute: Codable, Hashable, Sendable {
 
     /// The user activity a Console row vends while dragged; dropping it at
     /// the screen edge asks the system for a new window on that Agent.
-    static let activityType = "dev.bybee.heeler.agent"
+    static let activityType = AppIdentity.qualified("agent")
 
     init(agentID: ConsoleAgent.ID) {
         self.agentID = agentID
@@ -81,7 +81,7 @@ struct AgentRoute: Codable, Hashable, Sendable {
     }
 
     /// Matched by a scene's external-event preferences. Deliberately not a
-    /// `heeler://` URL, which existing windows prefer, so a dropped row gets
+    /// `kevin://` URL, which existing windows prefer, so a dropped row gets
     /// the new window the user asked for.
     var targetContentIdentifier: String {
         "\(Self.activityType)/\(agentID.hostID.uuidString)/\(agentID.paneID)"

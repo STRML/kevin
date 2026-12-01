@@ -89,7 +89,7 @@ def stored_tmux(socket_path):
         data = Path(os.environ.get("XDG_DATA_HOME", ""))
         if not data.is_absolute():
             data = Path.home() / ".local/share"
-    directory = data / "heeler/host-helper/tmux" / Path(socket_path).name
+    directory = data / "kevin/host-helper/tmux" / Path(socket_path).name
     digest = hashlib.sha256(os.fsencode(socket_path)).hexdigest()
     # tmux can spell a symlinked parent differently (e.g. /private/tmp).
     for path in (directory / f"droid-{digest}.json", directory / "paths.json", *directory.glob("droid-*.json")):

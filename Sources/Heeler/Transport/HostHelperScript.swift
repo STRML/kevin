@@ -70,9 +70,9 @@ struct HostHelperScript: Sendable, Equatable {
     }
 
     /// The unit's name, one per SSH user.
-    static let unitName = "heeler-host-helper.service"
+    static let unitName = "kevin-host-helper.service"
     /// The Helper directory under the user's data home.
-    static let helperDirectorySuffix = "heeler/host-helper"
+    static let helperDirectorySuffix = "kevin/host-helper"
     /// Where the Helper's files sit in that directory, apart from the
     /// registrations and seen marks that outlive a replacement.
     static let appFolderName = "app"
@@ -833,7 +833,7 @@ struct HostHelperProbe: Sendable, Equatable {
 /// of macOS 26.5. There that domain refused a property list without
 /// `LimitLoadToSessionType`.
 enum HostHelperLaunchAgent {
-    static let label = "dev.bybee.heeler.host-helper"
+    static let label = AppIdentity.qualified("host-helper")
     static let fileName = "\(label).plist"
     /// Beside the Helper's other files, and not in the `app` folder an update replaces.
     static let logFileName = "helper.log"

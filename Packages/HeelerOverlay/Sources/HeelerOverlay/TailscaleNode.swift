@@ -303,7 +303,7 @@ actor TailscaleNode: OverlayNode {
     /// Status reads are frequent while starting; one serial queue per node
     /// keeps them off the cooperative pool without a thread per read.
     private let statusQueue = DispatchQueue(
-        label: "dev.bybee.heeler.overlay.tailscale.status", qos: .utility)
+        label: "com.samuelreed.kevin.overlay.tailscale.status", qos: .utility)
 
     private func readStatus(_ handle: Int32) async -> TailscaleStatus? {
         let native = native

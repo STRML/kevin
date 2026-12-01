@@ -173,7 +173,7 @@ final class EasyTierRuntime: Sendable {
     private func queue(_ instance: String) -> DispatchQueue {
         queues.withLock { queues in
             if let queue = queues[instance] { return queue }
-            let queue = DispatchQueue(label: "dev.bybee.heeler.easytier.instance", attributes: .concurrent)
+            let queue = DispatchQueue(label: "com.samuelreed.kevin.easytier.instance", attributes: .concurrent)
             queues[instance] = queue
             return queue
         }

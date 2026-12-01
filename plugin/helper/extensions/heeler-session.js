@@ -323,7 +323,7 @@ function storedTmux(env, socket) {
         : isAbsolute(env.XDG_DATA_HOME ?? "")
           ? env.XDG_DATA_HOME
           : join(home, ".local", "share");
-    const file = join(data, "heeler", "host-helper", "tmux", basename(socket), "paths.json");
+    const file = join(data, "kevin", "host-helper", "tmux", basename(socket), "paths.json");
     const { executable, socket: stored } = JSON.parse(readFileSync(file, "utf8"));
     if (typeof executable !== "string" || !isAbsolute(executable) || typeof stored !== "string") return null;
     const resolveSocketPath = (p) => join(realpathSync(dirname(p)), basename(p));

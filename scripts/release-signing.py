@@ -43,8 +43,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PBXPROJ = ROOT / "Heeler.xcodeproj" / "project.pbxproj"
 
-TEAM_ID = "9VM4RM39R3"
-APP_GROUP = "group.dev.bybee.heeler.shared"
+TEAM_ID = "HYBSCYDCMB"
+APP_GROUP = "group.com.samuelreed.kevin.shared"
 KEYCHAIN_NAME = "heeler-signing.keychain-db"
 PROFILE_DIRS = (
     # Xcode 16 and later read profiles here; older tools read the second path.
@@ -63,17 +63,17 @@ class Target:
 
 
 TARGETS = (
-    Target("Heeler", "dev.bybee.heeler", "PROFILE_APP_BASE64", "Heeler.app", True),
+    Target("Heeler", "com.samuelreed.kevin", "PROFILE_APP_BASE64", "Heeler.app", True),
     Target(
         "HeelerNotificationService",
-        "dev.bybee.heeler.NotificationService",
+        "com.samuelreed.kevin.NotificationService",
         "PROFILE_NOTIFICATION_SERVICE_BASE64",
         "Heeler.app/PlugIns/HeelerNotificationService.appex",
         False,
     ),
     Target(
         "HeelerWidgets",
-        "dev.bybee.heeler.Widgets",
+        "com.samuelreed.kevin.Widgets",
         "PROFILE_WIDGETS_BASE64",
         "Heeler.app/PlugIns/HeelerWidgets.appex",
         False,

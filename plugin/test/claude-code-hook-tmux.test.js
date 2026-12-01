@@ -207,7 +207,7 @@ suite("the script in a tmux Pane", { skip }, () => {
   function storePaths(name, paths) {
     const data =
       process.platform === "darwin" ? join(home, "Library", "Application Support") : join(home, ".local", "share");
-    const folder = join(data, "heeler", "host-helper", "tmux", name);
+    const folder = join(data, "kevin", "host-helper", "tmux", name);
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, "paths.json"), JSON.stringify(paths));
   }
@@ -512,7 +512,7 @@ suite("the script in a tmux Pane", { skip }, () => {
   test("a hook still writes after Helper removal deletes everything in host-helper except tmux/", async () => {
     const data =
       process.platform === "darwin" ? join(home, "Library", "Application Support") : join(home, ".local", "share");
-    const helperDir = join(data, "heeler", "host-helper");
+    const helperDir = join(data, "kevin", "host-helper");
     mkdirSync(join(helperDir, "app"), { recursive: true });
     writeFileSync(join(helperDir, "app", "main.js"), "// helper\n");
     writeFileSync(join(helperDir, "installed.json"), '{"version":1,"files":[],"folders":[]}\n');
@@ -734,7 +734,7 @@ suite("the script against tmux 3.4 output escaping", () => {
 
         const data =
           process.platform === "darwin" ? join(home, "Library", "Application Support") : join(home, ".local", "share");
-        const pathsFolder = join(data, "heeler", "host-helper", "tmux", "s");
+        const pathsFolder = join(data, "kevin", "host-helper", "tmux", "s");
         mkdirSync(pathsFolder, { recursive: true });
         writeFileSync(join(pathsFolder, "paths.json"), JSON.stringify({ executable: stubTmux, socket }));
 

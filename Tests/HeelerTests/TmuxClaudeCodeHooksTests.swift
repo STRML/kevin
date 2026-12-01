@@ -18,7 +18,7 @@ import Testing
             files.map(\.path) == [
                 "\(data)/heeler/claude-code/hook.sh",
                 "\(data)/heeler/claude-code/hooks.json",
-                "\(data)/heeler/host-helper/tmux/work/paths.json",
+                "\(data)/kevin/host-helper/tmux/work/paths.json",
             ])
         #expect(files[0].contents == Data("script\n".utf8))
         #expect(files[1].contents == ClaudeCodeHooks.launchSettings(script: "\(data)/heeler/claude-code/hook.sh"))
@@ -31,7 +31,7 @@ import Testing
         let script = String(decoding: try TmuxClaudeCodeHooks.bundledScript(), as: UTF8.self)
         #expect(script.hasPrefix("#!/bin/sh\n"))
         #expect(script.hasSuffix("\n"))
-        #expect(script.contains("heeler/host-helper/tmux/"))
+        #expect(script.contains("kevin/host-helper/tmux/"))
     }
 
     @Test func theRootIsTheLaunchsOwnOrTheDefault() {
