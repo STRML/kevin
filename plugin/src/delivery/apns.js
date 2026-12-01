@@ -30,13 +30,15 @@ const FALLBACK_ALERT = { title: "Kevin", body: "Agent update" };
 /**
  * `code` is "unconfigured", "bad_token", "bad_env", "too_large",
  * "unreachable", "rejected" or, for a send refused during a pause,
- * "backing_off".
+ * "backing_off". `retryInMs` is how long the pause that now holds a send back
+ * lasts, where there is one.
  */
 export class ApnsError extends Error {
-  constructor(code, message) {
+  constructor(code, message, retryInMs) {
     super(message);
     this.name = "ApnsError";
     this.code = code;
+    this.retryInMs = retryInMs;
   }
 }
 
@@ -129,8 +131,9 @@ export function createApnsSender({
     const failures = (pauses.get(scope)?.failures ?? 0) + 1;
     const growing = Math.max(delayMs, 1) * 4 * 2 ** failures;
     pauseCount += 1;
-    const until = now() + Math.min(Math.max(growing, atLeastMs), PAUSE_CEILING_MS);
-    pauses.set(scope, { failures, until, order: pauseCount });
+    const waitMs = Math.min(Math.max(growing, atLeastMs), PAUSE_CEILING_MS);
+    pauses.set(scope, { failures, until: now() + waitMs, order: pauseCount });
+    return waitMs;
   }
 
   /** A success ends the pauses it was sent after, and none set while it was on its way. */
@@ -150,9 +153,8 @@ export function createApnsSender({
     let hasSignedAgain = false;
 
     for (let attempt = 1; ; attempt += 1) {
-      if (Object.values(scopes).some((scope) => now() < (pauses.get(scope)?.until ?? 0))) {
-        throw new ApnsError("backing_off", `${who} held back after a failure`);
-      }
+      const heldMs = Math.max(...Object.values(scopes).map((scope) => (pauses.get(scope)?.until ?? 0) - now()));
+      if (heldMs > 0) throw new ApnsError("backing_off", `${who} held back after a failure`, heldMs);
       const jwt = tokens.for(config);
       const request = {
         ":path": `/3/device/${token}`,
@@ -191,8 +193,8 @@ export function createApnsSender({
         await sleep(delayMs * 2 ** (attempt - 1));
         continue;
       }
-      pause(scopes[failure.scope], delayMs, askedWaitMs ?? 0);
-      throw new ApnsError(failure.code, `${who} failed: ${failure.detail}`);
+      const waitMs = pause(scopes[failure.scope], delayMs, askedWaitMs ?? 0);
+      throw new ApnsError(failure.code, `${who} failed: ${failure.detail}`, waitMs);
     }
   }
 

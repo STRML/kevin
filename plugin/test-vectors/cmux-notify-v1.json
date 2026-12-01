@@ -2,6 +2,107 @@
   "version": 1,
   "scenarios": [
     {
+      "name": "an OMP dialog in view when events were lost is still pushed",
+      "agent": "omp",
+      "steps": [
+        {"watch": true},
+        {"prompt": true},
+        {"program": "blocked"},
+        {"expect": []},
+        {"gap": true},
+        {"present": false},
+        {"expect": ["blocked"]}
+      ]
+    },
+    {
+      "name": "a tool or a cleared notice does not end an OMP dialog whose word was lost",
+      "agent": "omp",
+      "steps": [
+        {"watch": true},
+        {"prompt": true},
+        {"notify": "Completed"},
+        {"program": "blocked"},
+        {"expect": []},
+        {"gap": true},
+        {"running": true},
+        {"remove": true},
+        {"present": false},
+        {"expect": ["blocked"]}
+      ]
+    },
+    {
+      "name": "a later report ends an OMP dialog whose word was lost",
+      "agent": "omp",
+      "steps": [
+        {"watch": true},
+        {"prompt": true},
+        {"program": "blocked"},
+        {"expect": []},
+        {"gap": true},
+        {"program": "working"},
+        {"present": false},
+        {"expect": []}
+      ]
+    },
+    {
+      "name": "a submitted prompt ends an OMP dialog whose word was lost",
+      "agent": "omp",
+      "steps": [
+        {"watch": true},
+        {"prompt": true},
+        {"program": "blocked"},
+        {"expect": []},
+        {"gap": true},
+        {"prompt": true},
+        {"present": false},
+        {"expect": []}
+      ]
+    },
+    {
+      "name": "a newer finished turn ends an OMP dialog whose word was lost",
+      "agent": "omp",
+      "steps": [
+        {"watch": true},
+        {"prompt": true},
+        {"program": "blocked"},
+        {"expect": []},
+        {"gap": true},
+        {"notify": "Completed"},
+        {"expect": []},
+        {"present": false},
+        {"expect": []}
+      ]
+    },
+    {
+      "name": "an OMP dialog still in view after lost events waits for the user to leave",
+      "agent": "omp",
+      "steps": [
+        {"watch": true},
+        {"prompt": true},
+        {"program": "blocked"},
+        {"expect": []},
+        {"gap": true},
+        {"running": true},
+        {"expect": []},
+        {"present": false},
+        {"expect": ["blocked"]}
+      ]
+    },
+    {
+      "name": "an unread prompt still holds an OMP pane blocked after a gap",
+      "agent": "omp",
+      "steps": [
+        {"watch": true},
+        {"prompt": true},
+        {"program": "blocked"},
+        {"notify": "Needs input"},
+        {"expect": []},
+        {"gap": true},
+        {"present": false},
+        {"expect": ["blocked"]}
+      ]
+    },
+    {
       "name": "an OMP dialog that closes and reopens between two looks pushes again",
       "agent": "omp",
       "steps": [

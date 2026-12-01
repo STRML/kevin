@@ -5,6 +5,8 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
+import { UNCONFIRMED_DIALOG, isDialog } from "./signals.js";
+
 const VERSION = 1;
 const VERDICT_LIFE_MS = 60_000;
 const ACTIVITY_FIELDS = { strong: "strongAt", weak: "weakAt", request: "requestAt" };
@@ -21,7 +23,7 @@ const emptyPane = () => ({
   programState: null,
   programAt: 0,
 });
-const emptyBook = () => ({ boot: null, since: 0, seq: null, panes: {} });
+const emptyBook = () => ({ boot: null, since: 0, seq: null, isNotified: false, panes: {} });
 
 const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -29,7 +31,7 @@ const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
 /** A saved book, or null for one that cannot be trusted whole. */
 function savedBook(path) {
   try {
-    const { v, boot, since, seq, panes } = JSON.parse(readFileSync(path, "utf8"));
+    const { v, boot, since, seq, isNotified = false, panes } = JSON.parse(readFileSync(path, "utf8"));
     const isSound =
       v === VERSION &&
       (boot === null || typeof boot === "string") &&
@@ -37,7 +39,7 @@ function savedBook(path) {
       (seq === null || isCount(seq)) &&
       isRecord(panes) &&
       Object.values(panes).every(isRecord);
-    return isSound ? { boot, since, seq, panes } : null;
+    return isSound ? { boot, since, seq, isNotified: isNotified === true, panes } : null;
   } catch {
     return null;
   }
@@ -81,20 +83,32 @@ export class PaneBook {
     this.#verdicts.clear();
   }
 
-  noteSequence(seq) {
-    if (isCount(seq)) this.#book.seq = seq;
+  noteSequence(seq, boot) {
+    if (boot === this.#book.boot && isCount(seq)) this.#book.seq = seq;
+  }
+
+  /** Whether the notifier has been given this cmux's panes before. */
+  get isNotified() {
+    return this.#book.isNotified;
+  }
+
+  noteNotified() {
+    this.#book.isNotified = true;
   }
 
   paneFor(surface) {
     return this.#book.panes[surface] ?? emptyPane();
   }
 
+  /** Learns from one signal, and nothing if cmux is replaced while its process is read. */
   async note({ surface, kind, pid, lastingProcess, activity, programState, at }) {
+    const { boot } = this.#book;
     const pane = { ...this.paneFor(surface) };
     if (pid !== null) {
       // A process gone by the time its old report is read proves nothing.
       const judged = await this.#judge(pid, lastingProcess && at >= this.since, at);
       if (judged?.eligible === false && (await this.#isNestedBeside(pane, judged.pid, at))) return;
+      if (boot !== this.#book.boot) return;
       if (judged !== null) {
         pane.excluded = !judged.eligible;
         pane.unsure = judged.unsure === true;
@@ -121,6 +135,7 @@ export class PaneBook {
     // An unjudged pid is only remembered for one that cannot be waited for.
     if (isFresh && (known.judged !== null || !lastingProcess)) return known.judged;
     const earlier = known?.judged ?? null;
+    const { boot } = this.#book;
     let verdict;
     try {
       verdict = await this.#inspect(pid, at);
@@ -133,7 +148,7 @@ export class PaneBook {
     // Never read: left to herdr-core for now, and looked at again next time.
     if (verdict?.unreadable) return { pid: verdict.pid ?? pid, eligible: false, unsure: true };
     const judged = verdict === null && !lastingProcess ? null : this.#verdictOn(pid, verdict);
-    this.#verdicts.set(pid, { judged, at: this.#now() });
+    if (boot === this.#book.boot) this.#verdicts.set(pid, { judged, at: this.#now() });
     return judged;
   }
 
@@ -153,9 +168,16 @@ export class PaneBook {
     }
   }
 
-  /** After lost events, what a program last said may no longer hold. */
-  forgetProgramStates() {
-    for (const pane of Object.values(this.#book.panes)) pane.programState = null;
+  /**
+   * After lost events, what a program last said may no longer hold. An open
+   * dialog stays, unconfirmed: a program reports only changes, so dropping it
+   * would leave one still open unannounced.
+   */
+  forgetProgramStates(boot) {
+    if (boot !== this.#book.boot) return;
+    for (const pane of Object.values(this.#book.panes)) {
+      pane.programState = isDialog(pane.programState) ? UNCONFIRMED_DIALOG : null;
+    }
   }
 
   keepOnly(surfaces) {

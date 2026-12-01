@@ -2,7 +2,7 @@
 // cmux notification and its latest signs of work. A Blocked or Error episode
 // lasts until the Agent is seen to move on, however often cmux notifies in it.
 
-import { holdsDialog, isReadNotice } from "./signals.js";
+import { holdsDialog, isDialog, isReadNotice } from "./signals.js";
 
 const ATTENTION = new Set(["blocked", "error"]);
 const PHASES = new Set(["working", "blocked", "error", "done"]);
@@ -61,8 +61,7 @@ export class CmuxTurnState {
     if (noticeFirst) this.#take(notice, since, requestAt);
     this.#noteWork(strongAt, weakAt, held || (notice !== null && !notice.read));
     if (isNew && !noticeFirst) this.#take(notice, since, requestAt);
-    // The question can be reported after the notice that shows it.
-    else if (!isNew && notice !== null && notice.createdAt > this.since) this.#openAnother(notice, requestAt);
+    else if (!isNew && notice !== null && notice.createdAt > this.since) this.#revisit(notice, since, requestAt);
     if (sample.kind === "omp") this.#noteProgram(sample.programState, sample.programAt ?? 0, since);
     if (notice === null && !held) this.#noteCleared();
     if (this.phase === "done" && (watched || isReadNotice(notice))) this.seen = this.turn;
@@ -82,7 +81,7 @@ export class CmuxTurnState {
 
   #noteProgram(state, at, since) {
     if (at <= this.since) return;
-    if (state === "blocked") {
+    if (isDialog(state)) {
       // A report comes only on a change, so a later one is another dialog.
       if (this.phase === "blocked" && this.dialog === this.episode) this.episode += 1;
       else this.enterAttention("blocked");
@@ -111,6 +110,13 @@ export class CmuxTurnState {
       this.seen = this.turn;
       if (ATTENTION.has(this.phase)) this.predating = this.#attentionKey;
     }
+  }
+
+  // Events can trail the snapshot: the prompt a notice answers, or the question
+  // it shows, may be reported only after the notice was read.
+  #revisit(notice, since, requestAt) {
+    if (this.phase === "working") this.#take(notice, since, requestAt);
+    else this.#openAnother(notice, requestAt);
   }
 
   #openAnother(notice, requestAt) {

@@ -337,6 +337,17 @@ suite("cmux episodes", () => {
     assert.equal(turns.agentStatus, "working");
   });
 
+  test("counts a Completed seen before the prompt it answers was reported", () => {
+    const turns = new CmuxTurnState();
+    turns.noteSample({ notice: notice("a", "completed", 1_000_500) });
+    turns.noteSample({ notice: notice("b", "completed", 1_020_500) });
+    assert.equal(turns.turn, 1);
+    turns.noteSample({ strongAt: 1_010_500, notice: notice("b", "completed", 1_020_500) });
+    assert.deepEqual([turns.turn, turns.agentStatus], [2, "idle"]);
+    turns.noteSample({ strongAt: 1_010_500, notice: notice("b", "completed", 1_020_500) });
+    assert.equal(turns.turn, 2);
+  });
+
   test("needs new work before another notice counts as another prompt", () => {
     const turns = new CmuxTurnState();
     turns.noteSample({ notice: notice("a", "permission", 29_500) });

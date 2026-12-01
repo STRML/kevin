@@ -21,10 +21,29 @@ carries no subagent marker.
   `~/.local/state/cmux/cmux.sock`) while a device is registered for the session
   `cmux`. It sends `events.stream`, `mobile.workspace.list`,
   `notification.list`, `window.list` and `system.identify`, all reads. It never
-  starts cmux or changes its socket mode. The event stream is read from the
-  last sequence number kept, and from the start for a cmux it has none for, so
-  panes are classified by hooks sent before the Helper connected. A missing or refusing socket is retried
+  starts cmux or changes its socket mode. A missing or refusing socket is retried
   with a delay that doubles up to one minute.
+- **The event stream may close.** cmux writes events to a non-blocking socket and
+  closes the stream as soon as that socket is full (`SocketTransport.writeAll`
+  in the Sept-24 source; on 0.65.2 replays were cut off). The Helper cannot
+  enlarge the buffer, so it asks for less and recovers. It subscribes by event
+  name, which cmux applies to replayed and live events: six agent hooks,
+  `sidebar.metadata.updated`, `program_status.changed` and
+  `notification.created`. A closed stream is subscribed again after 250 ms, from the last event
+  received or, once a replay is read through, the sequence it covered (a
+  heartbeat's counts events not yet written), and after 20 ms while a replay is being read through.
+  Only subscriptions that fail before their acknowledgement back off. A replay that delivers
+  nothing is tried again with a growing wait, and skipped only after a minute,
+  with a log line. The log says when the stream starts
+  dropping and when it has held for a minute.
+- **Snapshots outlive the stream.** They go on over the request connection while
+  the stream is down. A request connection that cmux closed is reopened, and is
+  trusted once a live stream shows which cmux it reaches. A notification older
+  than this cmux's first look is the only thing treated as old, so a turn that
+  finishes during a drop pushes once.
+- **The cursor.** The stream starts from the last sequence number kept, and from
+  the start for a cmux it has none for, so panes are classified by hooks sent
+  before the Helper connected.
 - **What decides.** Events only say when to look. Each look takes a snapshot, and
   one notification of each surface decides, by the start of its subtitle: the
   newest with a subtitle listed here, else the newest. An unlisted one marks
@@ -57,8 +76,11 @@ carries no subagent marker.
   `blocked` report is another dialog and pushes again. A tool running
   beside the dialog, a cleared notification and an old read notification leave it
   open. Other agents' records are not read, because their permission prompts
-  already arrive as notifications. After lost events the Helper forgets what was
-  last reported. Its `error` state is not read.
+  already arrive as notifications. After lost events an open dialog
+  stays, unconfirmed, because a dialog still open is never reported again: a
+  later report, a submitted prompt or a newer notification ends it. A dialog
+  that closed in the lost events can therefore push once, which costs less than
+  an Agent left waiting unannounced. Its `error` state is not read.
 - **Seen.** A read notification is seen. So is a pane that is focused in a
   frontmost cmux window while the user is at the Mac: its screen is unlocked and
   it had input in the last two minutes. A finished turn seen that way pushes
@@ -93,11 +115,10 @@ carries no subagent marker.
   `cmux-notify.json` in the Helper directory, the notification body replaces the
   label, trimmed to 80 characters. Workspace titles are never sent, because cmux
   writes them from the conversation.
-- **Cost.** One process table answers for every event sent before it was
-  taken. A snapshot is taken every two seconds, and at once for a
-  notification, a focus change, a submitted prompt or a `blocked` program status.
-  The stream subscribes to the whole `terminal` category, because cmux applies a
-  name filter to every category at once.
+- **Cost.** One process table answers for every event sent before it was taken. A
+  snapshot is taken every two seconds, and at once for a new notification, a
+  submitted prompt or a `blocked` program status. A change of focus waits for the
+  next one.
 - **Reuse.** The follower is a fourth listener of the existing notifier, so
   debounce, per-device retry, memory and pruning behave as on the other servers.
 

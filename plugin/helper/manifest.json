@@ -1,9 +1,9 @@
 {
-  "version": "0.5.16",
+  "version": "0.5.17",
   "files": [
     {
       "path": "cmux/follower.js",
-      "sha256": "e8bafacbfb5a2fd27506dc989b6d8f9f7efd9aa433db1b826fc3a442a5758ec9"
+      "sha256": "6534f4e47a0b062d21772f139d41faa023d8757506b574200e073612fece9f5f"
     },
     {
       "path": "cmux/host.js",
@@ -15,19 +15,19 @@
     },
     {
       "path": "cmux/panes.js",
-      "sha256": "ab5ab82f7fd9db9aae6b239e5b002213ac47ca83daf0a39b712070cbd8f04acc"
+      "sha256": "67a8a25f3c089e5ba708efaf6c423c30f4708bca115db7f2f94d16075c5ef1ea"
     },
     {
       "path": "cmux/signals.js",
-      "sha256": "2154b3b343e44f5c03517d8913251b448a403c816ba46d6d43684ebcaff0777f"
+      "sha256": "3dd5e88b73c1868f37f6fdc5b2b1b0ed1dc946ff10acff76b7382e563b7b18da"
     },
     {
       "path": "cmux/socket.js",
-      "sha256": "39d85af763ff92f1d8116d349836ea9f1b0ca84d7682c5f7e2f513dbf2e11fa6"
+      "sha256": "f0cd97299b25c234e2b18d1180acca62dabf5cd531711f6f2eca772490092d9f"
     },
     {
       "path": "cmux/turn-state.js",
-      "sha256": "9e19f3d0057346136c24f00ed8321f16be9beb68bc9d0b45dacf74d2517af3bd"
+      "sha256": "d1290e01cf9e3d052dccdb99223b6d77cf2cd4de5ccf120408307da4a55a8fa8"
     },
     {
       "path": "core/agent-rule.js",
@@ -95,7 +95,7 @@
     },
     {
       "path": "notifications/notifier.js",
-      "sha256": "291e346b2ea40dedc64fe9a72a820dc655b7bbb6d901c7583558c457299dbf5f"
+      "sha256": "c6a47ac0cfac5e58707a5857133c0f536565a3f40dd6c8eb6e1fe6f5d3f14ed5"
     },
     {
       "path": "notifications/seen-marks.js",
@@ -159,7 +159,7 @@
     },
     {
       "path": "shared/delivery/apns.js",
-      "sha256": "afa43adabd8c76198548bb3b13084271de3ddcbefd85f11e6639c065a40bedd5"
+      "sha256": "44d7f8d765f5a340f0bdb9b9eb1479169efbfb66daf1e5dee99bd2bb2a95b96e"
     },
     {
       "path": "shared/delivery/collapse-key.js",
@@ -359,7 +359,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "d0a1ad57dc76ddddd0f07db143dbf233e9e0deaa52528ec1507186d95610cb64"
+      "sha256": "eef1fdf0ff8b8c05abe6f524c9f07a2af35a7e5b625d648a27ab922b1f876d65"
     }
   ]
 }

@@ -46,6 +46,8 @@ const ATTENTION_STATUSES = new Set(["blocked", "error"]);
 const RETRY_FIRST_DELAY_MS = 30_000;
 const RETRY_DELAY_CEILING_MS = 5 * 60_000;
 const RETRY_ATTEMPT_LIMIT = 5;
+// The least a send refused during a pause waits, should the pause be all but over.
+const REFUSED_RETRY_FLOOR_MS = 1000;
 
 const realRetryTimers = {
   set(run, delayMs) {
@@ -55,6 +57,18 @@ const realRetryTimers = {
   },
   clear: clearTimeout,
 };
+
+const hasTriesLeft = (failure) => (failure?.retries ?? 0) < RETRY_ATTEMPT_LIMIT;
+
+/**
+ * How long after its failure one device's send is due again. A send refused
+ * during a pause asked nothing of APNs, so it only waits the pause out.
+ */
+function waitFor(failure) {
+  if (failure.isRefused) return Math.max(failure.waitMs, REFUSED_RETRY_FLOOR_MS);
+  const backoffMs = Math.min(RETRY_FIRST_DELAY_MS * 2 ** failure.retries, RETRY_DELAY_CEILING_MS);
+  return Math.max(backoffMs, failure.waitMs);
+}
 
 const sameMark = (left, right) => left?.turn === right?.turn && left?.word === right?.word;
 const tokensFrom = (value) => (Array.isArray(value) ? value.filter((token) => typeof token === "string") : []);
@@ -78,8 +92,11 @@ class Terminal {
   deciding = Promise.resolve();
   /** The wait before trying a failed send again, apart from the debounce. */
   retryTimer = null;
-  /** Waits armed since a send last reached everyone or the state changed. */
-  retryAttempts = 0;
+  /**
+   * Each device the current state has yet to reach, by token: the retries it has
+   * used, what held its last send back, and how much of its wait is left.
+   */
+  failures = new Map();
   /** A decision found nothing could be sent, so the next report decides again. */
   awaitsSender = false;
 
@@ -169,7 +186,7 @@ export function createNotifier({
   }
 
   /** Sends one notification to each device, and returns the tokens whose send failed. */
-  async function deliver(key, address, inspected, status, flag, wants = () => true) {
+  async function deliver(key, address, inspected, status, flag, { wants = () => true, isRetry = false } = {}) {
     const devices = readAlertDevices(directory, flag, registrationSession(key)).filter(wants);
     if (devices.length === 0) return [];
     const payload = {
@@ -180,15 +197,32 @@ export function createNotifier({
       project: forDisplay(inspected.project),
       title: forDisplay(inspected.title),
     };
+    const terminal = sessions.get(key)?.terminals.get(address);
+    const failures = terminal?.failures ?? new Map();
     const gone = [];
     const failed = [];
     for (const device of devices) {
+      // A retry sends to those due now: the rest keep their wait, or, out of
+      // tries, wait for a report.
+      const earlier = failures.get(device.token);
+      if (isRetry && earlier !== undefined && !(hasTriesLeft(earlier) && earlier.dueInMs === 0)) {
+        failed.push(device.token);
+        continue;
+      }
       try {
         const envelope = encryptNotificationEnvelope(payload, device.key);
         const outcome = await apns.sendAlert(device, envelope, collapseKeyFor(device.key, address));
         if (outcome !== "ok") gone.push(device);
+        failures.delete(device.token);
       } catch (error) {
         failed.push(device.token);
+        const isRefused = error.code === "backing_off";
+        // Only a retry that reached APNs uses up one of the device's tries.
+        const used = isRetry && !isRefused ? 1 : 0;
+        const failure = { retries: (earlier?.retries ?? 0) + used, waitMs: error.retryInMs ?? 0, isRefused };
+        // A try between retries leaves the wait under way as it was.
+        if (!isRetry && earlier !== undefined) Object.assign(earlier, failure);
+        else failures.set(device.token, { ...failure, dueInMs: null });
         if (error.code !== "backing_off") say(key, `could not notify about ${JSON.stringify(address)}: ${error.message}`);
       }
     }
@@ -204,24 +238,30 @@ export function createNotifier({
     return failed;
   }
 
-  async function decide(key, memory, address) {
+  async function decide(key, memory, address, isRetry) {
     const terminal = memory.terminals.get(address);
     const record = memory.inventory?.get(address);
     if (terminal === undefined || record === undefined) return;
     const { notified, notifiedTurn } = terminal;
-    await send(key, memory, address, terminal, record);
+    await send(key, memory, address, terminal, record, isRetry);
+    // With nothing to send through, the next report decides again: a wait would have nothing to wait for.
+    if (terminal.awaitsSender) return;
+    // A device due now that this retry did not reach starts its wait over, never at once.
+    if (isRetry) {
+      for (const failure of terminal.failures.values()) {
+        if (failure.dueInMs === 0) failure.dueInMs = null;
+      }
+    }
     const isNewState = terminal.notified !== notified || !sameMark(terminal.notifiedTurn, notifiedTurn);
     const hasUnsent = terminal.unsentStatus.length > 0 || terminal.unsentTurn.length > 0;
-    if (isNewState || !hasUnsent) {
-      clearRetry(terminal);
-      terminal.retryAttempts = 0;
-    }
+    if (isNewState || !hasUnsent) clearRetry(terminal);
+    if (!hasUnsent) terminal.failures.clear();
     // During the send the connection can have ended or the Terminal gone.
     if (!hasUnsent || memory.inventory === null || memory.terminals.get(address) !== terminal) return;
     if (terminal.retryTimer === null) retryLater(key, memory, address, terminal);
   }
 
-  async function send(key, memory, address, terminal, record) {
+  async function send(key, memory, address, terminal, record, isRetry) {
     // Nothing reads as notified while nothing can be sent.
     terminal.awaitsSender = !apns.ready();
     if (terminal.awaitsSender) return;
@@ -233,17 +273,15 @@ export function createNotifier({
     if (inspected?.status !== "idle") terminal.unsentTurn = [];
     if (inspected !== null && inspected.attention !== null) {
       if (terminal.notified !== inspected.attention) {
+        terminal.failures.clear();
         terminal.unsentStatus = await deliver(key, address, inspected, inspected.wireAttention, "blocked");
         terminal.notified = inspected.attention;
       } else if (terminal.unsentStatus.length > 0) {
-        terminal.unsentStatus = await deliver(
-          key,
-          address,
-          inspected,
-          inspected.wireAttention,
-          "blocked",
-          isUnsent(terminal.unsentStatus),
-        );
+        const wants = isUnsent(terminal.unsentStatus);
+        terminal.unsentStatus = await deliver(key, address, inspected, inspected.wireAttention, "blocked", {
+          wants,
+          isRetry,
+        });
       } else {
         return;
       }
@@ -255,18 +293,13 @@ export function createNotifier({
         const stillDone = (device) =>
           terminal.turns.isDoneFor(readSeenMark(directory, notificationKeyId(device.key), memory.core, address));
         if (!sameMark(terminal.notifiedTurn, ended)) {
-          terminal.unsentTurn = await deliver(key, address, inspected, "done", "done", stillDone);
+          terminal.failures.clear();
+          terminal.unsentTurn = await deliver(key, address, inspected, "done", "done", { wants: stillDone });
           terminal.notifiedTurn = ended;
         } else if (terminal.unsentTurn.length > 0) {
           const unsent = isUnsent(terminal.unsentTurn);
-          terminal.unsentTurn = await deliver(
-            key,
-            address,
-            inspected,
-            "done",
-            "done",
-            (device) => unsent(device) && stillDone(device),
-          );
+          const wants = (device) => unsent(device) && stillDone(device);
+          terminal.unsentTurn = await deliver(key, address, inspected, "done", "done", { wants, isRetry });
         }
       }
     }
@@ -275,9 +308,9 @@ export function createNotifier({
 
   // One at a time per Terminal: a send can take a while, and a decision made
   // during another's send must see what that send settled.
-  function decideNext(key, memory, address, terminal) {
+  function decideNext(key, memory, address, terminal, isRetry = false) {
     terminal.deciding = terminal.deciding
-      .then(() => decide(key, memory, address))
+      .then(() => decide(key, memory, address, isRetry))
       .catch((error) => say(key, `could not decide about ${JSON.stringify(address)}: ${error.message}`));
     return terminal.deciding;
   }
@@ -294,15 +327,25 @@ export function createNotifier({
     terminal.timer.unref?.();
   }
 
-  /** Decides again by itself, apart from the debounce and whatever it is waiting for. */
+  /**
+   * Decides again by itself, apart from the debounce and whatever it is waiting
+   * for, when the first unsent device is due.
+   */
   function retryLater(key, memory, address, terminal) {
-    if (terminal.retryAttempts >= RETRY_ATTEMPT_LIMIT) return;
-    const delayMs = Math.min(RETRY_FIRST_DELAY_MS * 2 ** terminal.retryAttempts, RETRY_DELAY_CEILING_MS);
-    terminal.retryAttempts += 1;
+    const unsent = new Set([...terminal.unsentStatus, ...terminal.unsentTurn]);
+    const waiting = [...terminal.failures]
+      .filter(([token, failure]) => unsent.has(token) && hasTriesLeft(failure))
+      .map(([, failure]) => failure);
+    if (waiting.length === 0) return;
+    for (const failure of waiting) failure.dueInMs ??= waitFor(failure);
+    const delayMs = Math.min(...waiting.map((failure) => failure.dueInMs));
     terminal.retryTimer = retryTimers.set(() => {
       terminal.retryTimer = null;
+      for (const failure of waiting) {
+        if (failure.dueInMs !== null) failure.dueInMs = Math.max(failure.dueInMs - delayMs, 0);
+      }
       // A debounce under way is about a change, and its decision tries this too.
-      return terminal.timer === null ? decideNext(key, memory, address, terminal) : undefined;
+      return terminal.timer === null ? decideNext(key, memory, address, terminal, true) : undefined;
     }, delayMs);
   }
 
