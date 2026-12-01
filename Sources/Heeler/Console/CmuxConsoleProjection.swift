@@ -467,6 +467,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             // view's take is refused by this check alone.
             guard previousOwner == user else { throw CmuxPaneAttach.SizeLost() }
         case .text, .paste, .key: surface.localWrites += 1
+        case .scroll: break
         }
         let command = try input.command(attachment(of: surface))
         do {
@@ -481,7 +482,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             case .viewport:
                 if surface.sizeOwner == user { surface.sizeOwner = previousOwner }
                 throw TerminalAttachInputError.notSent
-            case .clearViewport: throw TerminalAttachInputError.notSent
+            case .clearViewport, .scroll: throw TerminalAttachInputError.notSent
             case .text, .paste, .key: throw Self.inputTooLate
             }
         }
@@ -491,7 +492,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             if let previousOwner, previousOwner != user { surface.viewers[previousOwner]?.lostSize() }
         case .clearViewport:
             if surface.sizeOwner == user { surface.sizeOwner = nil }
-        case .text, .paste, .key: break
+        case .text, .paste, .key, .scroll: break
         }
     }
 

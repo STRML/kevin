@@ -9,6 +9,8 @@ final class CmuxPaneAttach {
         /// `take` claims the size; without it the owner's grid changes.
         case viewport(Int, Int, take: Bool = false)
         case clearViewport
+        /// The wheel over a 0-based cell of the pane; positive lines are older.
+        case scroll(lines: Int, column: Int, row: Int)
     }
 
     /// A resize from a view that no longer owns the size. Nothing was sent.
@@ -50,12 +52,17 @@ final class CmuxPaneAttach {
     private var sizeMayBeHeld = false
     private var sizesAsked = 0
     private var clearing: Task<Void, Never>?
+    private let now: @MainActor () -> ContinuousClock.Instant
+    private var wheel = CmuxWheel()
+    private var isScrolling = false
 
     init(surfaceID: String, sizeSettle: Duration = CmuxPaneAttach.defaultSizeSettle,
+         now: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now },
          write: @escaping @MainActor (Input) async throws -> Void,
          release: @escaping @MainActor () async -> Void) {
         self.surfaceID = surfaceID
         self.sizeSettle = sizeSettle
+        self.now = now
         self.write = write
         self.release = release
     }
@@ -95,18 +102,53 @@ final class CmuxPaneAttach {
     private func type(_ bytes: Data) async throws {
         for item in TmuxKeyReader.read(bytes) {
             switch item {
-            case .text(let text): try await send(.text(text))
-            case .paste(let text): try await send(.paste(text))
+            case .text(let text): try await typed(.text(text))
+            case .paste(let text): try await typed(.paste(text))
             case .key(let key):
                 // Ends the view, so nothing typed behind the key can run a line without it.
                 guard let input = Input.keystroke(Self.keyName(key.name)) else { throw Self.unpressableKey }
-                try await send(input)
-            case .reports: continue
+                try await typed(input)
+            case .reports(let reports): turnWheel(reports)
             }
         }
     }
 
+    private func typed(_ input: Input) async throws {
+        wheel.clear()
+        try await send(input)
+    }
+
+    /// A normal screen without a mouse mode scrolls the history the phone
+    /// holds; scrolling it on the Host would move the Mac's view too. Clicks
+    /// and motion are never sent: a click could choose an option.
+    private func turnWheel(_ reports: [TmuxReport]) {
+        guard let grid = lastGrid, grid.takesWheel else { return }
+        let top = size.map {
+            CmuxGridEncoder.firstRow(gridRows: grid.rows, localRows: $0.rows, cursorRow: grid.cursor?.row)
+        } ?? 0
+        for notch in reports.compactMap(\.wheel) {
+            wheel.turn(older: notch.button == .wheelUp,
+                       column: min(max(notch.column - 1, 0), grid.columns - 1),
+                       row: min(max(notch.row - 1 + top, 0), grid.rows - 1), at: now())
+        }
+        sendScroll()
+    }
+
+    /// One scroll is out at a time, beside the input queue so that typing never
+    /// waits for it. What turns meanwhile goes as one.
+    private func sendScroll() {
+        guard !closed, !isScrolling, let scroll = wheel.take(at: now()) else { return }
+        isScrolling = true
+        Task { [weak self] in
+            // A scroll the Host did not take is simply not repeated.
+            try? await self?.send(scroll)
+            self?.isScrolling = false
+            self?.sendScroll()
+        }
+    }
+
     private func sendPaste(_ text: String) async throws {
+        wheel.clear()
         do { try await send(.paste(text)) }
         catch { finish(throwing: error); throw error }
     }
@@ -234,6 +276,7 @@ final class CmuxPaneAttach {
     }
 
     private func leaveView() async {
+        wheel.clear()
         clearing?.cancel()
         if holdsSize { releaseSizeClaim() }
         guard sizeMayBeHeld else { return }
@@ -371,9 +414,55 @@ extension CmuxPaneAttach.Input {
         case .viewport(let cols, let rows, let take):
             return .viewport(attachment, columns: cols, rows: rows, take: take)
         case .clearViewport: return .clearViewport(attachment)
+        case .scroll(let lines, let column, let row):
+            return .scroll(attachment, lines: lines, column: column, row: row)
         case .key(let name):
             guard let key = CmuxKey(named: name) else { throw TerminalAttachInputError.notSent }
             return .key(attachment, key)
         }
+    }
+}
+
+/// Wheel notches not yet sent. cmux turns each line of scroll into three.
+private struct CmuxWheel {
+    private static let notchesPerLine = 3
+    private static let mostLines = 10
+    /// A finger that stops this long has lifted, and its part of a line goes.
+    private static let rest = Duration.seconds(1)
+    /// How old the newest notch of a waiting scroll may be when it goes.
+    private static let lifetime = Duration.milliseconds(200)
+
+    private var notches = 0
+    private var cell = (column: 0, row: 0)
+    private var last: ContinuousClock.Instant?
+
+    mutating func turn(older: Bool, column: Int, row: Int, at now: ContinuousClock.Instant) {
+        if let last, now - last > Self.rest { notches = 0 }
+        notches += older ? 1 : -1
+        cell = (column, row)
+        last = now
+    }
+
+    mutating func take(at now: ContinuousClock.Instant) -> CmuxPaneAttach.Input? {
+        let lines = min(max(notches / Self.notchesPerLine, -Self.mostLines), Self.mostLines)
+        guard lines != 0, let last else { return nil }
+        guard now - last <= Self.lifetime else {
+            clear()
+            return nil
+        }
+        // Past the most one scroll carries, the rest is dropped.
+        notches = (notches - lines * Self.notchesPerLine) % Self.notchesPerLine
+        return .scroll(lines: lines, column: cell.column, row: cell.row)
+    }
+
+    mutating func clear() {
+        notches = 0
+        last = nil
+    }
+}
+
+private extension CmuxGrid {
+    var takesWheel: Bool {
+        activeScreen == .alternate || modes.contains { !$0.ansi && [1000, 1002, 1003].contains($0.code) && $0.on }
     }
 }

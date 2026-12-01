@@ -24,6 +24,12 @@ struct TmuxReport: Equatable, Sendable {
         return Array(wheel.encoding.report(button: wheel.button, column: column, row: row))
     }
 
+    /// The wheel notch this report is, at its 1-based cell; nil for a click,
+    /// motion or any other report.
+    var wheel: (button: TerminalMouseEncoding.Button, column: Int, row: Int)? {
+        Wheel(bytes).map { ($0.button, $0.column, $0.row) }
+    }
+
     private struct Wheel {
         let encoding: TerminalMouseEncoding
         let button: TerminalMouseEncoding.Button
