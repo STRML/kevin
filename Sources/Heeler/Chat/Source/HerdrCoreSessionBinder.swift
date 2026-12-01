@@ -421,6 +421,14 @@ struct HerdrCoreSessionBinder: Sendable {
 
     // MARK: Process
 
+    func cmuxChatHolder(of record: HerdrCoreTerminalRecord, connectionID: UUID) async throws -> CmuxChatHolder? {
+        guard case .cmux(let surfaceID) = processScope,
+              let tree = try await readTerminalProcesses(of: record, ask: ProcessAsk()),
+              let pid = agentProcess(in: tree), let number = Int(pid),
+              case .value(let start)? = tree.facts[pid]?.start else { return nil }
+        return CmuxChatHolder(surfaceID: surfaceID, connectionID: connectionID, pid: number, program: program, start: start)
+    }
+
     /// One exec's facts about a Terminal: its own process and the foreground's
     /// descendants. Nil when it shows no scope to follow, which on macOS takes more:
     /// the Terminal's own process is usually `/bin/zsh`, whose environment a Mac with
