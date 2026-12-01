@@ -53,6 +53,8 @@ enum CmuxWireVectors {
         ("input", 3, .input(attachment, text: "echo héllo 漢字 👩‍💻\r", paste: false)),
         ("paste", 4, .input(attachment, text: "one\ntwo", paste: true)),
         ("viewport", 6, .viewport(attachment, columns: 50, rows: 30)),
+        ("viewportTake", 16, .viewport(attachment, columns: 50, rows: 30, take: true)),
+        ("scroll", 17, .scroll(attachment, lines: -3, column: 7, row: 4)),
         ("clearViewport", 7, .clearViewport(attachment)),
         ("settle", 12, .settle(attachment)),
         ("reopen", 13, .attach(surfaceID: surface, reopen: true)),

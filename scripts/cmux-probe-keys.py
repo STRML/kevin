@@ -80,6 +80,10 @@ MODIFIED_KEYS = [
     "ctrl+c", "ctrl+d", "ctrl+r", "ctrl+u", "ctrl+\\", "ctrl+enter", "shift+left", "ctrl+shift+up", "alt+e",
     "alt+backspace",
 ]
+# Typed with the kitty keyboard on, where an Escape key press reads differently from the byte.
+ESCAPED = [
+    "\x1b", "\x1b[A", "\x1b[1;5H", "\x1b[Z", "\x1b[2~", "\x1b[15~", "\x1bOP", "\x1b.", "\x1f", "\x1e",
+]
 KITTY_KEYS = ["enter", "shift+enter", "alt+enter", "ctrl+enter", "escape", "tab", "shift+tab", "ctrl+c"]
 
 
@@ -154,7 +158,8 @@ def measure_keys(pane) -> bool:
     if not pane.wait_for("KITTY"):
         print("The kitty keyboard pass did not start.")
         return False
-    table(pane, "Kitty keyboard flags 1", [pressed(key) for key in KITTY_KEYS] + [typed("\r")])
+    cases = [pressed(key) for key in KITTY_KEYS] + [typed(text) for text in ["\r"] + ESCAPED]
+    table(pane, "Kitty keyboard flags 1", cases)
     return True
 
 

@@ -8,6 +8,9 @@ import Testing
 actor ScriptedCmuxChannel: WindowsTerminalExecChannel {
     private(set) var written: [Data] = []
     private(set) var isClosed = false
+    private(set) var isClosing = false
+    private var holdsClose = false
+    private var closes: [CheckedContinuation<Void, Never>] = []
     private var failsWrites = false
     private var holdsWrites = false
     private var held: [UUID: CheckedContinuation<Void, any Error>] = [:]
@@ -78,8 +81,18 @@ actor ScriptedCmuxChannel: WindowsTerminalExecChannel {
     func exitStatus(timeout: Duration) async throws -> Int32 { 0 }
 
     func close(timeout: Duration) async throws {
+        isClosing = true
+        if holdsClose { await withCheckedContinuation { closes.append($0) } }
         isClosed = true
         deliver(nil)
+    }
+
+    func holdClose() { holdsClose = true }
+
+    func releaseClose() {
+        holdsClose = false
+        for close in closes { close.resume() }
+        closes = []
     }
 
     func emit(_ line: String) {
@@ -268,6 +281,7 @@ final class SteppedClock: Sendable {
         [
             .input(attachment, text: "a", paste: false), .key(attachment, .enter),
             .viewport(attachment, columns: 50, rows: 30), .settle(attachment),
+            .scroll(attachment, lines: 1, column: 0, row: 0),
             .closeSurface(attachment, force: true), .detach(attachment),
         ]
     }
@@ -916,6 +930,105 @@ final class SteppedClock: Sendable {
         await exec.releaseOpens()
         await #expect(throws: CancellationError.self) { _ = try await opening.value }
         #expect(await channel.isClosed)
+    }
+
+    /// A loop retires whichever of its client started before it, so an exec launched after its
+    /// replacement would end the replacement.
+    @Test func anOpenOvertakenWhileTheEarlierExecClosesLaunchesNothing() async throws {
+        let channels = [ScriptedCmuxChannel(), ScriptedCmuxChannel(), ScriptedCmuxChannel()]
+        let exec = ScriptedCmuxExec(channels)
+        let session = CmuxHostLoopSession(exec: exec)
+        let earlier = try await session.events()
+        await channels[0].holdClose()
+        let overtaken = Task { try await session.events() }
+        #expect(try await soon { await channels[0].isClosing })
+        let current = Task { try await session.events() }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await exec.opening == 1)
+        await channels[0].releaseClose()
+        await #expect(throws: CancellationError.self) { _ = try await overtaken.value }
+        let stream = try await current.value
+        #expect(await exec.opening == 2)
+        #expect(!(await channels[1].isClosed))
+        _ = (earlier, stream)
+    }
+
+    @Test func anOpenWaitsForTheOneBeforeItAndItsExecToClose() async throws {
+        let channels = [ScriptedCmuxChannel(), ScriptedCmuxChannel()]
+        let exec = ScriptedCmuxExec(channels)
+        await exec.holdOpens()
+        let session = CmuxHostLoopSession(exec: exec)
+        let earlier = Task { try await session.events() }
+        #expect(try await soon { await exec.opening == 1 })
+        let later = Task { try await session.events() }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await exec.opening == 1)
+        await channels[0].holdClose()
+        await exec.releaseOpens()
+        #expect(try await soon { await channels[0].isClosing })
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await exec.opening == 1)
+        await channels[0].releaseClose()
+        await #expect(throws: CancellationError.self) { _ = try await earlier.value }
+        let stream = try await later.value
+        #expect(await exec.opening == 2)
+        #expect(!(await channels[1].isClosed))
+        _ = stream
+    }
+
+    @Test func aScrollThatHasNotStartedOutByItsTimeIsDropped() async throws {
+        let clock = SteppedClock()
+        let started = try await start(replyLimit: .seconds(30), clock: clock)
+        try await connect(started)
+        try await attach(started)
+        let first = try await stalledSend(started)
+        let scroll = CmuxCommand.scroll(
+            Self.first, lines: 1, column: 0, row: 0, sendBy: clock.now.advanced(by: .milliseconds(200)))
+        let second = sending(scroll, on: started.session)
+        #expect(try await soon { await started.session.pendingCount == 2 })
+        clock.advance(.milliseconds(300))
+        await started.channel.releaseWrites()
+        #expect(try await soon { second.1.value != nil })
+        #expect(second.1.value == "notConnected")
+        #expect(await started.channel.commands().map { $0["cmd"] } == ["attach", "input"])
+        #expect(!(await started.channel.isClosed))
+        first.0.cancel()
+    }
+
+    @Test func aScrollsTimeShortensTheHostsDeadlineButNotItsWrite() async throws {
+        let clock = SteppedClock()
+        let started = try await start(replyLimit: .seconds(30), clock: clock)
+        try await connect(started)
+        try await attach(started)
+        let scroll = CmuxCommand.scroll(
+            Self.first, lines: 1, column: 0, row: 0, sendBy: clock.now.advanced(by: .milliseconds(200)))
+        let sent = sending(scroll, on: started.session)
+        let line = try await written(2, to: started.channel)[1]
+        let deadline = try #require(Double(line["deadline"] ?? ""))
+        #expect(deadline > 500.5 && deadline <= 501.3)
+        let timeout = try #require(await started.channel.timeouts.last)
+        #expect(timeout > .seconds(29))
+        sent.0.cancel()
+    }
+
+    @Test(arguments: ["not_owner", "no_mouse"])
+    func aRefusedResizeOrScrollLeavesTheAttachment(code: String) async throws {
+        let started = try await start()
+        try await connect(started)
+        try await attach(started)
+        let session = started.session
+        let command: CmuxCommand =
+            code == "not_owner"
+            ? .viewport(Self.first, columns: 50, rows: 30) : .scroll(Self.first, lines: 1, column: 0, row: 0)
+        async let outcome = failure { try await session.send(command) }
+        _ = try await written(2, to: started.channel)
+        await started.channel.emit(refused(2, code))
+        #expect(await outcome?.code == CmuxCommandError.Code(rawValue: code))
+        let next = input
+        async let typed = session.send(next)
+        #expect(try await written(3, to: started.channel)[2]["attachment"] == Self.first.id)
+        await started.channel.emit(ok(3, Self.first))
+        _ = try await typed
     }
 
     @Test func aCancelledOpenGivesNoStream() async throws {

@@ -42,6 +42,12 @@ DEFAULT_STATE = "~/.cache/kevin-cmux"
 COMMAND_LIMIT = 4 * 1024 * 1024
 # Past this much unread output no further command is taken, so replies are never dropped.
 OUTPUT_LIMIT = 64 * 1024
+# The most one command scrolls. A unit moves a pane's own view three rows, the Mac's view with
+# it, or sends a program that reads the mouse three wheel events.
+SCROLL_LIMIT = 10
+# The modes in which a program reads the mouse. Without one, cmux turns a wheel into arrow keys on
+# an alternate screen, and moves the Mac's view on a normal one.
+MOUSE_MODES = (1000, 1002, 1003)
 NAME = re.compile(r"[A-Za-z0-9-]{1,64}\Z")
 IDENTIFIER = re.compile(r"[0-9a-f]{32}\Z")
 SURFACE_VARIABLE = re.compile(
@@ -645,6 +651,7 @@ class Loop:
             "input": self.input,
             "key": self.key,
             "settle": self.settle,
+            "scroll": self.scroll,
             "viewport": self.viewport,
             "clear_viewport": self.clear_viewport,
             "create_terminal": self.create_terminal,
@@ -823,19 +830,22 @@ class Loop:
             return
         self.publish(listing)
 
+    def inquire(self, method, params):
+        """A request that changes nothing, so that losing it means nothing was done."""
+        try:
+            return self.call(method, params)
+        except Failure as error:
+            if error.code == "unknown_delivery":
+                raise Failure("disconnected", error.message)
+            raise
+
     def ask(self, surface, participant):
         """Asks cmux whether the Mac disconnected this viewer, by a request that changes nothing.
 
         The control socket refuses a disconnected viewer here and on a clear only: its input,
         keys and replays go through, so this runs before each of them.
         """
-        try:
-            self.call("mobile.terminal.viewport", {"surface_id": surface, "client_id": participant})
-        except Failure as error:
-            if error.code == "unknown_delivery":
-                # Only the question was lost; nothing was typed.
-                raise Failure("disconnected", error.message)
-            raise
+        self.inquire("mobile.terminal.viewport", {"surface_id": surface, "client_id": participant})
 
     def authorize(self, attachment):
         surface = attachment.surface
@@ -848,15 +858,6 @@ class Loop:
             if error.code == "not_found":
                 self.drop(surface, "closed")
             raise
-
-    def activate(self, attachment):
-        """Makes this the viewer used last, whose size the pane takes."""
-        if attachment.size is None:
-            return
-        self.state.write("claim-" + attachment.surface, attachment.participant)
-        attachment.asserting = True
-        attachment.renew_at = 0.0
-        attachment.poll_at = 0.0
 
     def yield_if_claimed(self, attachment):
         if attachment.asserting and self.state.read("claim-" + attachment.surface) != attachment.participant:
@@ -1057,8 +1058,10 @@ class Loop:
         released = (attachment.surface, attachment.participant) not in self.held
         return {"surface_id": attachment.surface, "released": released}
 
-    def send(self, attachment, method, params):
+    def send(self, attachment, method, params, check=None):
         self.authorize(attachment)
+        if check:
+            check()
         self.still_wanted()
         try:
             result = self.call(method, params)
@@ -1066,10 +1069,6 @@ class Loop:
             if error.code == "not_found":
                 self.drop(attachment.surface, "closed")
             raise
-        try:
-            self.activate(attachment)
-        except Failure:
-            pass  # What was typed arrived; only the size stays as it was.
         attachment.poll_at = 0.0
         reply = {"surface_id": attachment.surface}
         # Input answers `queued`; a paste says so in `delivery`.
@@ -1100,6 +1099,25 @@ class Loop:
             raise Failure("invalid", "Unknown key")
         return self.send(attachment, "surface.send_key", {"surface_id": attachment.surface, "key": pressed})
 
+    def scroll(self, command):
+        attachment = self.attachment(command)
+        lines, column, row = (command.get(key) for key in ("lines", "column", "row"))
+        if type(lines) is not int or lines == 0 or any(type(cell) is not int or cell < 0 for cell in (column, row)):
+            raise Failure("invalid", "lines must be a whole number other than 0, at a cell of the pane")
+        # Positive is toward older.
+        lines = max(-SCROLL_LIMIT, min(SCROLL_LIMIT, lines))
+        params = {"surface_id": attachment.surface, "delta_lines": lines, "col": column, "row": row}
+        self.send(attachment, "mobile.terminal.scroll", params, lambda: self.require_mouse(attachment.surface))
+        return {"surface_id": attachment.surface}
+
+    def require_mouse(self, surface):
+        """Asks the pane as it is now: the app's last screen may be older than the program's modes."""
+        grid = self.inquire("mobile.terminal.replay", {"surface_id": surface}).get("render_grid") or {}
+        if not any(
+                mode.get("code") in MOUSE_MODES and mode.get("on") and not mode.get("ansi")
+                for mode in grid.get("modes") or []):
+            raise Failure("no_mouse", "The terminal's program is not reading the mouse")
+
     def settle(self, command):
         """A receipt: every command before it has been answered, and the attachment stands.
         The screen follows, changed or not, and the reply names its number."""
@@ -1110,16 +1128,31 @@ class Loop:
         attachment.poll_at = 0.0
         return {"surface_id": attachment.surface, "seq": attachment.screens + 1}
 
+    def require_owner(self, attachment):
+        self.yield_if_claimed(attachment)
+        if not attachment.asserting:
+            raise Failure("not_owner", "This viewer does not hold the terminal's size")
+
     def viewport(self, command):
         attachment = self.attachment(command)
         columns, rows = command.get("columns"), command.get("rows")
         if type(columns) is not int or type(rows) is not int or columns <= 0 or rows <= 0:
             raise Failure("invalid", "columns and rows must be positive integers")
+        take = command.get("take") is True
+        if not take:
+            self.require_owner(attachment)
         self.authorize(attachment)
         self.still_wanted()
+        if take:
+            # The viewer who took last holds the pane's size, on this loop and every other.
+            self.state.write("claim-" + attachment.surface, attachment.participant)
+            attachment.asserting = True
+        else:
+            # Another may have taken it while cmux answered.
+            self.require_owner(attachment)
         # cmux's own limits.
         attachment.size = (min(max(columns, 20), 300), min(max(rows, 5), 120))
-        self.activate(attachment)
+        attachment.renew_at = attachment.poll_at = 0.0
         return {"surface_id": attachment.surface}
 
     def clear_viewport(self, command):
@@ -1198,9 +1231,7 @@ class Loop:
         self.require_cmux()
         if command.get("gen") != self.generation:
             raise Failure("stale", "The command was for an earlier cmux connection")
-        if self.superseded():
-            self.stopping = True
-            raise Failure("superseded", "A newer connection replaced this one")
+        self.require_current()
         deadline = command.get("deadline")
         if type(deadline) not in (int, float):
             raise Failure("invalid", "deadline must be a time on the Host's clock")
@@ -1208,8 +1239,15 @@ class Loop:
         if command.get("cmd") not in RELEASES:
             self.still_wanted()
 
+    def require_current(self):
+        if self.superseded():
+            self.stopping = True
+            raise Failure("superseded", "A newer connection replaced this one")
+
     def still_wanted(self):
-        """Asked again after any wait: past the deadline the app may have told the user it failed."""
+        """Asked again after any wait: a newer loop may have started, and past the deadline the
+        app may have told the user the command failed."""
+        self.require_current()
         if host_now() > self.deadline:
             raise Failure("expired", "The command came too late and was not carried out")
 

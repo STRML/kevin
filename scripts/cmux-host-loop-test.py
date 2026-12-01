@@ -41,7 +41,7 @@ WORKSPACE = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
 OTHER_WORKSPACE = "DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD"
 
 NOBODY = "0" * 32
-ATTACHED = {"detach", "input", "key", "viewport", "clear_viewport", "settle"}
+ATTACHED = {"detach", "input", "key", "viewport", "clear_viewport", "settle", "scroll"}
 REFUSAL = "ERROR: Access denied - only processes started inside cmux can connect"
 
 TIMING = {
@@ -191,6 +191,8 @@ class FakeCmux:
         self.state = tempfile.TemporaryDirectory()
         self.discarded = False
         self.launched: list = []
+        # The terminal modes every pane reports; its program reads the mouse unless a test says not.
+        self.modes = [mode(1000), mode(1006)]
         # Methods on which cmux drops the connection.
         self.cut: set = set()
         self.unnamed = False
@@ -327,6 +329,7 @@ class FakeCmux:
         result["render_grid"] = {
             "format": "cmux.render-grid.v1", "surface_id": surface, "columns": columns, "rows": rows,
             "render_revision": self.revision, "terminal_theme_revision": 1000 + self.revision,
+            "modes": list(self.modes),
             "state_seq": self.revision, "render_epoch": "epoch",
             "row_spans": [{"row": 0, "column": 0, "style_id": 0, "text": text}],
         }
@@ -368,6 +371,11 @@ class FakeCmux:
 
     _surface_send_key = _mobile_terminal_input
 
+    def _mobile_terminal_scroll(self, params):
+        if self._surface(params) is None:
+            return error("not_found", "Terminal surface not found")
+        return ok({"surface_id": params["surface_id"]})
+
     def _surface_create(self, params):
         if self.unnamed:
             return ok({})
@@ -384,6 +392,10 @@ class FakeCmux:
 
     def _workspace_close(self, params):
         return ok({"workspace_id": params["workspace_id"]})
+
+
+def mode(code, on=True, ansi=False):
+    return {"code": code, "ansi": ansi, "on": on}
 
 
 def ok(result):
@@ -471,6 +483,9 @@ class Loop:
             self.stderr.append(line.decode(errors="replace"))
 
     def send(self, **command):
+        # A viewport here is the user's take unless a test says it is a resize.
+        if command.get("cmd") == "viewport":
+            command.setdefault("take", True)
         if command.get("cmd") != "ping":
             command.setdefault("deadline", host_now() + 30)
         surface = command.get("surface_id")
@@ -1237,7 +1252,8 @@ class AttachmentTests(unittest.TestCase):
 
     def inputs(self, loop):
         return [m for m, _ in loop.fake.calls
-                if m in ("mobile.terminal.input", "mobile.terminal.paste", "surface.send_key", "surface.close")]
+                if m in ("mobile.terminal.input", "mobile.terminal.paste", "mobile.terminal.scroll",
+                         "surface.send_key", "surface.close")]
 
     def test_each_attach_has_its_own_identity(self):
         loop = Loop(self)
@@ -1319,6 +1335,9 @@ class AttachmentTests(unittest.TestCase):
     def test_a_disconnected_phone_presses_nothing(self):
         self.disconnected({"cmd": "key", "key": "ctrl-c"})
 
+    def test_a_disconnected_phone_scrolls_nothing(self):
+        self.disconnected({"cmd": "scroll", "lines": 1, "column": 0, "row": 0})
+
     def test_a_disconnected_phone_closes_nothing(self):
         self.disconnected({"cmd": "close"})
 
@@ -1353,6 +1372,19 @@ class AttachmentTests(unittest.TestCase):
         later.assert_ok(self.reattach(later, 4, reopen=True))
         later.assert_ok(self.reattach(later, 5))
 
+    def test_an_exec_replaced_while_cmux_answers_carries_nothing_out(self):
+        for fields in ({"cmd": "input", "text": "a"}, {"cmd": "key", "key": "enter"}, {"cmd": "close"},
+                       {"cmd": "viewport", "columns": 50, "rows": 30}, {"cmd": "settle"}, {"cmd": "scroll", "lines": 2, "column": 7, "row": 4}):
+            loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
+            loop.fake.slow = {"mobile.terminal.viewport": 0.3}
+            loop.send(id=2, gen=1, surface_id=ONE, **fields)
+            time.sleep(0.1)
+            Path(loop.fake.state.name, "exec-" + loop.client).write_text("a newer exec")
+            self.assertEqual(loop.result(2)["error"]["code"], "superseded", fields)
+            self.assertEqual(self.inputs(loop), [])
+            self.assertEqual(loop.wait_exit(), 0)
+            self.assertIsNone(loop.fake.pane_size())
+
     def test_a_size_or_an_attach_that_expires_while_cmux_answers_is_not_carried_out(self):
         loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
         loop.fake.slow = {"mobile.terminal.viewport": 0.3}
@@ -1365,7 +1397,8 @@ class AttachmentTests(unittest.TestCase):
 
     def test_a_command_that_expires_while_cmux_answers_is_not_carried_out(self):
         for number, fields in enumerate(
-                [{"cmd": "input", "text": "a"}, {"cmd": "key", "key": "enter"}, {"cmd": "close"}], start=2):
+                [{"cmd": "input", "text": "a"}, {"cmd": "key", "key": "enter"}, {"cmd": "close"},
+                 {"cmd": "scroll", "lines": 2, "column": 7, "row": 4}], start=2):
             loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
             loop.fake.slow = {"mobile.terminal.viewport": 0.3}
             loop.send(id=number, gen=1, surface_id=ONE, deadline=host_now() + 0.15, **fields)
@@ -1432,6 +1465,82 @@ class AttachmentTests(unittest.TestCase):
             self.assertTrue(before <= event["now"] <= host_now(), event)
         loop.attach()
         self.assertIn("now", loop.seen[[e["t"] for e in loop.seen].index("result")])
+
+
+class ScrollTests(unittest.TestCase):
+    def start(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.attach()
+        return loop
+
+    def scroll(self, loop, identifier, **fields):
+        command = dict({"lines": 1, "column": 7, "row": 4}, **fields)
+        loop.send(id=identifier, gen=1, cmd="scroll", surface_id=ONE, **command)
+        return loop.result(identifier)
+
+    def test_scrolls_where_asked_and_answers_with_the_surface_alone(self):
+        loop = self.start()
+        loop.fake.cold.add(ONE)
+        reply = self.scroll(loop, 2, lines=-2)
+        self.assertEqual(
+            {key: reply[key] for key in reply if key not in ("t", "id", "now")}, {"ok": True, "surface_id": ONE})
+        self.assertEqual(
+            loop.fake.called("mobile.terminal.scroll"),
+            [{"surface_id": ONE, "delta_lines": -2, "col": 7, "row": 4}])
+
+    def test_caps_what_one_command_scrolls(self):
+        loop = self.start()
+        for number, (asked, sent) in enumerate([(1000, 10), (-1000, -10), (10, 10)], start=2):
+            loop.assert_ok(self.scroll(loop, number, lines=asked))
+            self.assertEqual(loop.fake.called("mobile.terminal.scroll")[-1]["delta_lines"], sent)
+
+    def test_refuses_what_is_not_a_scroll(self):
+        loop = self.start()
+        bad = [{"lines": 0}, {"lines": 1.5}, {"lines": "2"}, {"lines": True}, {"column": -1},
+               {"row": None}, {"column": 1.0}]
+        for number, fields in enumerate(bad, start=2):
+            self.assertEqual(self.scroll(loop, number, **fields)["error"]["code"], "invalid", fields)
+        self.assertEqual(loop.fake.called("mobile.terminal.scroll"), [])
+
+    def test_scrolls_only_while_the_program_reads_the_mouse(self):
+        loop = self.start()
+        quiet = [
+            [], [mode(1049), mode(1007)], [mode(1000, on=False), mode(1002, on=False), mode(1003, on=False)],
+            [mode(1000, ansi=True)], [mode(9), mode(1006)],
+        ]
+        for number, modes in enumerate(quiet, start=2):
+            loop.fake.modes = modes
+            self.assertEqual(self.scroll(loop, number)["error"]["code"], "no_mouse", modes)
+        self.assertEqual(loop.fake.called("mobile.terminal.scroll"), [])
+        for number, code in enumerate((1000, 1002, 1003), start=20):
+            loop.fake.modes = [mode(code)]
+            loop.assert_ok(self.scroll(loop, number))
+        self.assertEqual(len(loop.fake.called("mobile.terminal.scroll")), 3)
+
+    def test_tracking_turned_off_after_the_app_last_saw_it_scrolls_nothing(self):
+        loop = Loop(self, timing={"poll": 30, "list": 30, "renew": 30})
+        loop.expect("inventory")
+        loop.attach()
+        self.assertIn(mode(1000), loop.expect("grid")["grid"]["modes"])
+        loop.fake.modes = [mode(1000, on=False)]
+        self.assertEqual(self.scroll(loop, 2)["error"]["code"], "no_mouse")
+        self.assertEqual(loop.fake.called("mobile.terminal.scroll"), [])
+
+    def test_a_pane_that_shows_no_screen_is_not_scrolled(self):
+        loop = self.start()
+        loop.fake.without_grid.add(ONE)
+        self.assertEqual(self.scroll(loop, 2)["error"]["code"], "no_mouse")
+        self.assertEqual(loop.fake.called("mobile.terminal.scroll"), [])
+
+    def test_a_scroll_needs_the_attachment_and_takes_no_size(self):
+        loop = self.start()
+        reply = self.scroll(loop, 2, attachment=NOBODY)
+        self.assertEqual(reply["error"]["code"], "not_attached")
+        loop.assert_ok(self.scroll(loop, 3))
+        time.sleep(0.3)
+        self.assertIsNone(loop.size_held())
+        self.assertEqual(list(Path(loop.fake.state.name).glob("claim-*")), [])
 
 
 class DisconnectedViewerTests(unittest.TestCase):
@@ -1641,7 +1750,7 @@ class ReplacedExecTests(unittest.TestCase):
     def sized(self):
         loop = self.start()
         identifier = loop.attach({"surface_id": ONE})["attachment"]
-        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 50, "rows": 30})
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 50, "rows": 30, "take": True})
         loop.poll(ONE)
         return loop, loop.attached[ONE]
 
@@ -1847,9 +1956,71 @@ class ViewportTests(unittest.TestCase):
             until(lambda: any(
                 e["t"] == "grid" and e["grid"]["row_spans"][0]["text"] == "both see this" for e in loop.seen),
                 what="shared output")
-        first.send(id=3, gen=1, cmd="input", surface_id=ONE, text="a")
+        first.send(id=3, gen=1, cmd="viewport", surface_id=ONE, columns=50, rows=30)
+        first.assert_ok(first.result(3))
         second.expect("viewport", surface_id=ONE, active=False, reason="taken_over")
         until(lambda: first.fake.viewports[ONE] == {first.participant(): (50, 30)}, what="first's size alone")
+
+    def test_typing_never_takes_the_size_back(self):
+        first = self.start()
+        second = self.second_phone(first, (90, 40))
+        first.expect("viewport", surface_id=ONE, active=False, reason="taken_over")
+        until(lambda: first.fake.viewports[ONE] == {second.participant(): (90, 40)}, what="second's size alone")
+        for number, fields in enumerate(
+                [{"cmd": "input", "text": "a"}, {"cmd": "input", "text": "a", "paste": True},
+                 {"cmd": "key", "key": "enter"}, {"cmd": "settle"}], start=3):
+            first.send(id=number, gen=1, surface_id=ONE, **fields)
+            first.assert_ok(first.result(number))
+        second.none("viewport", duration=0.5)
+        self.assertEqual(first.fake.viewports[ONE], {second.participant(): (90, 40)})
+
+    def resize(self, loop, identifier, columns=60, rows=25):
+        loop.send(id=identifier, gen=1, cmd="viewport", surface_id=ONE, columns=columns, rows=rows, take=False)
+        return loop.result(identifier)
+
+    def test_the_owner_resizes_its_size(self):
+        loop = self.start()
+        loop.assert_ok(self.resize(loop, 3))
+        until(lambda: loop.size_held() == (60, 25), what="resized")
+
+    def test_a_resize_that_arrives_after_a_takeover_changes_nothing(self):
+        first = self.start(timing={"poll": 30, "list": 30, "renew": 30})
+        second = self.second_phone(first, (90, 40))
+        until(lambda: second.size_held() == (90, 40), what="newer size")
+        # The first has not looked, so it does not know yet.
+        self.assertEqual(self.resize(first, 3)["error"]["code"], "not_owner")
+        self.assertEqual(
+            [e["t"] for e in first.seen if e["t"] == "viewport" or (e["t"] == "result" and e["id"] == 3)],
+            ["viewport", "result"])
+        time.sleep(0.3)
+        self.assertEqual(first.fake.viewports[ONE], {second.participant(): (90, 40)})
+        self.assertEqual(self.resize(first, 4)["error"]["code"], "not_owner")
+        second.none("viewport")
+
+    def test_a_resize_never_takes_a_size_nobody_asked_for(self):
+        # No periodic check, so every request about this viewer is the resize's own.
+        loop = Loop(self, timing={"renew": 30})
+        loop.expect("inventory")
+        loop.attach()
+        loop.expect("grid")
+        before = len(loop.fake.calls)
+        self.assertEqual(self.resize(loop, 2)["error"]["code"], "not_owner")
+        self.assertEqual(
+            [m for m, p in loop.fake.calls[before:] if p.get("client_id") == loop.participant()], [])
+        time.sleep(0.3)
+        self.assertIsNone(loop.size_held())
+        self.assertEqual(list(Path(loop.fake.state.name).glob("sized-*")), [])
+
+    def test_a_resize_after_the_size_was_given_back_waits_for_a_take(self):
+        loop = self.start()
+        loop.send(id=3, gen=1, cmd="clear_viewport", surface_id=ONE)
+        loop.assert_ok(loop.result(3))
+        self.assertEqual(self.resize(loop, 4)["error"]["code"], "not_owner")
+        time.sleep(0.3)
+        self.assertIsNone(loop.size_held())
+        loop.send(id=5, gen=1, cmd="viewport", surface_id=ONE, columns=60, rows=25)
+        loop.assert_ok(loop.result(5))
+        until(lambda: loop.size_held() == (60, 25), what="taken again")
 
     def test_two_phones_of_one_size_are_told_apart(self):
         first = self.start()

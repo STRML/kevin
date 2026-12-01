@@ -6,7 +6,7 @@ cmux.
 Each fact says how it is known:
 
 - **measured**: `scripts/cmux-probe-keys.py` on a tagged cmux DEV app of the same version, socket mode `allowAll`, or
-  the live suite where a section names it.
+  the live suite or `scripts/cmux-overlap-probe.py` where the text names it.
 - **captured**: a request and response against a live cmux, from the design spike.
 - **source**: read in cmux's source at `9d01f956c`, and not observed running.
 - **unverified**: none of these.
@@ -54,7 +54,7 @@ What a program with bracketed paste on and a legacy keyboard received (measured)
 | input `a`, `é漢👩‍💻é` | the same UTF-8 |
 | input `\r`, `\n`, `\r\n` | `0d` |
 | input tab, `\x1b`, `\x7f`, `\x03`, `\x12` | `09`, `1b`, `7f`, `03`, `12` |
-| input `\x1b[A`, `\x1b[Z` | unchanged |
+| input `\x1b[A`, `\x1b[Z` | the same bytes, which this reader cannot tell from other input: see below |
 | input `one\ntwo` | `one`, `0d`, `two` |
 | paste `one\ntwo`, `submit_key: "none"` | bracketed, with `0a` kept and nothing submitted |
 | `send_key` enter, escape, tab, shift+tab | `0d`, `1b`, `09`, `1b5b5a` |
@@ -67,6 +67,21 @@ With kitty keyboard flags 1 the same program received `CSI 13;2u`, `13;3u` and `
 `CSI 27u` for Escape, `CSI 9;2u` for Shift-Tab and `CSI 99;5u` for Ctrl-C. Enter, Tab and a typed `\r` stayed single
 bytes (measured).
 
+**Do not send an escape sequence as input text.** cmux reads the text and turns most of them into an Escape key press
+followed by literal characters. A legacy keyboard receives the same bytes either way, so the table above did not show
+it.
+
+| Input text holding ESC | cmux does | Known by |
+|---|---|---|
+| `ESC [` or `ESC O`, then `A`, `B`, `C`, `D`, `H` or `F` | presses that arrow, Home or End | source |
+| `ESC [ 1~`, `3~`, `4~`, `5~`, `6~` | presses Home, Delete, End, Page Up or Page Down | source |
+| `ESC`, then Backspace | presses Alt-Backspace | source |
+| A terminal report such as a cursor position, or a complete OSC, DCS, SOS, PM or APC string | passes the bytes | source |
+| F1, F5, F12, Shift-F5, Insert, Ctrl-Home, Shift-End, Ctrl-Page Up, Alt-period | presses Escape, then types the rest | measured with the kitty keyboard, reported by the coordinator |
+| Any other sequence | presses Escape, then types the rest | source |
+
+`0x1F` and `0x1E` (Ctrl-_ and Ctrl-^) arrive intact (measured, the same report).
+
 The method `mobile.terminal.paste` submits by default and turns Return into Ctrl-Return for a multi-line paste into
 Claude Code (source). Its reply says `delivery`, `delivered` or `queued`, where `input` says `queued` (source).
 
@@ -77,6 +92,24 @@ Ctrl-M as tab and CR, and Ctrl-] as its byte, because cmux names no Ctrl-]. Shif
 and the typed Ctrl-] are **unverified**.
 
 Without `surface_id`, a request acts on the focused terminal (source). The loop refuses anything but a UUID.
+
+## Scrolling and clicks
+
+The coordinator measured these on a DEV app of 0.65.2, both called without a `client_id` (measured, reported). Whether
+cmux refuses a disconnected viewer for either is **unverified**.
+
+| Request | What happened |
+|---|---|
+| `mobile.terminal.scroll` `{surface_id, delta_lines, col, row}` | `ok`. A positive `delta_lines` is toward older |
+| the same on the alternate screen with mouse reporting | each whole unit sent 3 wheel events at that cell. 0.1 and 1/3 sent 3 as well, and 1000 sent 3000 |
+| the same on the normal screen | 1 unit moved the pane's own view 3 rows, the Mac's view with it, and -100 went back to the end |
+| `mobile.terminal.mouse` `{surface_id, col, row}` | one press and release at that cell, counted from 0 |
+
+In cmux's source, a wheel on an alternate screen whose program reads no mouse becomes arrow keys when mode 1007 is on,
+which can move a selection in a dialog (source, read in a September build by another reviewer; **unverified**). The
+loop's `scroll` command asks about a disconnect first, as for input, then reads the pane's modes, and refuses with
+`no_mouse` unless 1000, 1002 or 1003 is on. It sends at most 10 units. It has no click command, since a click can
+choose an option.
 
 ## Screens
 
@@ -108,9 +141,11 @@ more than a third.
 | cmux keeps sizes per surface and per `client_id`, and closing a control socket releases nothing | source |
 | cmux clamps columns to 20–300 and rows to 5–120 | source |
 | The policy shown is `smallest` over the Mac and the phone | measured |
-| On the control socket, only `mobile.terminal.viewport` refuses a device the Mac disconnected, with `detached`, whether it sets a size, clears one or names none. Input, paste, replay and `send_key` are not gated there | source |
-| `terminal.participant.disconnect` with `participant_id` `mobile:<client_id>` disconnects a viewer from the control socket | source. The probe measures it |
-| cmux disconnects only a participant that is attached, which a viewer becomes by sizing the pane | source |
+| On the control socket, only `mobile.terminal.viewport` refuses a device the Mac disconnected, with `detached`, whether it sets a size, clears one or names none. Input, paste, replay and `send_key` are not gated there | source, and measured as the table of one run below shows |
+| `terminal.participant.disconnect` with `participant_id` `mobile:<client_id>` disconnects a viewer that has sized the pane | measured, overlap probe |
+| After that disconnect, `mobile.terminal.viewport` with that `client_id` and no size answers `detached`, `This device was disconnected from the terminal. Reattach to continue.` | measured, overlap probe |
+| For a `client_id` that never sized the pane, the disconnect answers `not_found`, `Participant not found`. The viewport request with no size answers `ok` with the pane's columns and rows, before and after | measured, overlap probe |
+| cmux disconnects only a participant that is attached, which a viewer becomes by sizing the pane | source, and the row above |
 | A disconnect lasts until `mobile.terminal.reattach` or until the terminal closes | source |
 | `mobile.terminal.viewport` with a `client_id` and no size changes nothing | source |
 
@@ -124,7 +159,52 @@ A loop that is killed cannot do any of that. With its first size it forks a watc
 none of the exec's pipes. The watcher reads the held sizes from the loop and, when that pipe closes, restores what is
 left, trying again for about 45 s while cmux does not answer. If a Mac ends the watcher with the SSH session, cmux's
 expiry and the next connection's ledger are what is left. The watcher over sshd is **unverified**: check it by running
-`kill -9` on the remote loop over real ssh, then again by killing the ssh client.
+`kill -9` on the remote loop over real ssh, then again by killing the ssh client. Locally, the overlap probe saw the
+pane back 0.6 s after `kill -9` of a loop, and 0.58 s after `SIGKILL` to its whole process group, which only stands in
+for sshd ending a session (measured, one run).
+
+Each attachment sizes the pane under its own client id, `kevin-<install>-<attachment>`, so one viewer can neither
+renew nor clear another's size. Under `smallest`, two live sizes would give the minimum. The loops on one Mac
+therefore name the viewer that took the size last in `~/.cache/kevin-cmux/claim-<surface>`, and every other one stops
+renewing and clears its own size. Only a viewport command with `take` takes it. A viewport command without `take`
+resizes the owner's size and is refused with `not_owner` from anybody else, and typing never takes it. Under `smallest`, a phone larger than the Mac window does not enlarge the pane.
+
+Because the socket does not gate input, the loop asks `mobile.terminal.viewport` with no size before every input,
+paste, key, close, settle and resize, and once a second. A `detached` answer ends the attachment, and the terminal
+stays refused to that install until the user reopens it. A disconnect that lands between the question and the key is
+not caught.
+
+The loop can leave before it hears of a disconnect. Before it names a size, it records
+`sized-<surface>-<name>` in the same directory, and removes the record once the size is known to be gone. A
+`detached` answer to a clear, from a loop or its watcher, refuses the terminal as above. An attach first asks cmux
+about every recorded name, and gives back the sizes an earlier exec left. Reopening removes the records, so an old
+disconnect cannot end the new attachment.
+
+The overlap probe ran the loop of `a77a91b16` on a DEV app. It stopped one loop, started a second, and disconnected the
+first loop's size. The second refused an attach, then attached with reopen, and the first revoked nothing when it
+resumed (measured, one run).
+
+The coordinator then disconnected a viewer that had sized a 111×37 pane, and sent each request below (measured, one
+run on a DEV app of 0.65.2).
+
+| Request after the disconnect | Answer |
+|---|---|
+| `mobile.terminal.input` with the viewer's `client_id` | `ok`, and the text appeared |
+| `mobile.terminal.paste` with it | `ok`, and the text appeared |
+| `surface.send_key` of `left`, which names no client | `ok` |
+| `mobile.terminal.replay` with no `client_id` | `ok` |
+| `mobile.terminal.replay` with the `client_id` and no size | `invalid_params` |
+| `mobile.terminal.replay` with the `client_id` and a size | `viewport_transition`. The viewer was not listed and the pane stayed 111×37. Not retried |
+| `mobile.terminal.viewport` with the `client_id` and a size | `detached` |
+
+Of what the loop sends, the viewport request with no size is therefore what stops typing after a disconnect. A
+disconnect can still land between that question and the key. What a clear answers after a disconnect is read in source
+only.
+
+The same directory holds `exec-<install>`, which retires an earlier loop of one install. A retired loop reads it before
+each poll, renews nothing and leaves. It gives its sizes back, and leaves any disconnect it hears of to its successor,
+since the user may have reopened the terminal meanwhile. In the overlap probe a replaced loop had exited 0.17 s after
+its successor was started, and a resumed one 0.89 s after it resumed (measured, one run).
 
 ### A silent link
 
@@ -146,28 +226,6 @@ every 5 s. Until the loop leaves, it renews the size every second, so cmux's own
 
 The pane would then return about 7 to 12 s after the link goes silent. A false release would cost two resizes of the
 Mac pane and no key, attachment or session. A phone in the background would get the same early return.
-
-Each attachment sizes the pane under its own client id, `kevin-<install>-<attachment>`, so one viewer can neither
-renew nor clear another's size. Under `smallest`, two live sizes would give the minimum. The loops on one Mac
-therefore name the viewer used last in `~/.cache/kevin-cmux/claim-<surface>`, and every other one stops renewing and
-clears its own size. Under `smallest`, a phone larger than the Mac window does not enlarge the pane.
-
-Because the socket does not gate input, the loop asks `mobile.terminal.viewport` with no size before every input,
-paste, key, close, settle and resize, and once a second. A `detached` answer ends the attachment, and the terminal
-stays refused to that install until the user reopens it. A disconnect that lands between the question and the key is
-not caught.
-
-The loop can leave before it hears of a disconnect. Before it names a size, it records
-`sized-<surface>-<name>` in the same directory, and removes the record once the size is known to be gone. A
-`detached` answer to a clear, from a loop or its watcher, refuses the terminal as above. An attach first asks cmux
-about every recorded name, and gives back the sizes an earlier exec left. Reopening removes the records, so an old
-disconnect cannot end the new attachment. The live suite under "A silent link" also saw a disconnect hold until the
-user reopened (measured, earlier loop). The records, and what a disconnect refuses on the control socket, are
-**unverified** live.
-
-The same directory holds `exec-<install>`, which retires an earlier loop of one install. A retired loop reads it before
-each poll, renews nothing and leaves. It gives its sizes back, and leaves any disconnect it hears of to its successor,
-since the user may have reopened the terminal meanwhile.
 
 ## Inventory
 
