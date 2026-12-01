@@ -20,6 +20,8 @@ export class FakeCmux {
   gapNext = false;
   refusal = null;
   failing = new Set();
+  failureCode = "method_not_found";
+  #retained = [];
   #sockets = new Set();
   #streams = new Map();
   #server = null;
@@ -130,6 +132,7 @@ export class FakeCmux {
       window_id: null,
       payload,
     };
+    this.#retained.push(frame);
     for (const [stream, categories] of this.#streams) {
       if (categories.includes(category)) stream.write(`${JSON.stringify(frame)}\n`);
     }
@@ -139,6 +142,7 @@ export class FakeCmux {
     await this.stop();
     this.bootId = randomUUID();
     this.seq = 0;
+    this.#retained = [];
     await this.start();
   }
 
@@ -198,7 +202,13 @@ export class FakeCmux {
           resume: { after_seq: params.after_seq ?? null, gap, latest_seq: this.seq, oldest_seq: 1, next_seq: this.seq + 1 },
         })}\n`,
       );
-      this.#streams.set(socket, params.categories ?? []);
+      const categories = params.categories ?? [];
+      // cmux replays what it still holds after the cursor; a gap has lost it.
+      const replayed = gap || params.after_seq === undefined ? [] : this.#retained;
+      for (const frame of replayed) {
+        if (frame.seq > params.after_seq && categories.includes(frame.category)) socket.write(`${JSON.stringify(frame)}\n`);
+      }
+      this.#streams.set(socket, categories);
       return;
     }
     const results = {
@@ -228,7 +238,7 @@ export class FakeCmux {
     const result = this.failing.has(method) ? undefined : results[method];
     socket.write(
       `${JSON.stringify(
-        result ? { id, ok: true, result: result() } : { id, ok: false, error: { code: "method_not_found" } },
+        result ? { id, ok: true, result: result() } : { id, ok: false, error: { code: this.failureCode } },
       )}\n`,
     );
   }
