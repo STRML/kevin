@@ -11,6 +11,8 @@ image's, whose /bin/sh is dash); uses only Python's standard library.
 
 import json
 import os
+import pty
+import shlex
 import shutil
 import subprocess
 import sys
@@ -37,6 +39,7 @@ struct Input: Decodable {
     var ordered: Bool?
     var descendants: String?
     var darwinChildPIDs: Bool?
+    var foregroundTTY: String?
     var root: String?
     var macOS: Bool?
 }
@@ -55,7 +58,8 @@ let request = HostProcessReader.Request(
     argumentsAmong: input.arguments ?? [],
     preservesArgumentOrder: input.ordered ?? false,
     descendantsOf: input.descendants,
-    prefersDarwinChildPIDs: input.darwinChildPIDs ?? false)
+    prefersDarwinChildPIDs: input.darwinChildPIDs ?? false,
+    darwinForegroundTTY: input.foregroundTTY)
 let nonce = "0123456789abcdef01234567"
 
 func reading<Value>(_ reading: HostProcessReader.Reading<Value>) -> Any {
@@ -745,6 +749,78 @@ class MacOSReadTests(ReaderTestCase):
         "HERDR_BLANK": "",
         "NOT_ASKED": "sekrit",
     }
+
+    def test_cmux_walk_requires_the_ttys_foreground_group_leader(self) -> None:
+        program = """
+import os, pty, sys
+worker, inner = pty.fork()
+if worker == 0:
+    print(os.ttyname(0), flush=True)
+    sys.stdin.readline()
+    os._exit(0)
+try:
+    print(os.ttyname(0), worker, os.read(inner, 256).decode().strip(), flush=True)
+    sys.stdin.readline()
+finally:
+    os.write(inner, bytes([10]))
+    os.waitpid(worker, 0)
+    os.close(inner)
+"""
+        pid, master = pty.fork()
+        if pid == 0:
+            os.execve(sys.executable, [sys.executable, "-I", "-c", program], self.ENV)
+        try:
+            outer, worker, inner = os.read(master, 256).decode().split()
+            surface = Path(outer).name
+            self.assertNotEqual(inner, outer)
+            for root, tty, admitted in [(str(pid), surface, True), (worker, surface, False),
+                                        (worker, Path(inner).name, True)]:
+                facts = self.read(["/bin/sh"], pids=[root], descendants=root, macOS=True, foregroundTTY=tty)
+                self.assertEqual("name" in facts[root], admitted)
+                if root == str(pid):
+                    self.assertEqual(facts[root]["descendants"], [])
+                    self.assertNotIn(worker, facts)
+        finally:
+            os.write(master, b"\n")
+            os.waitpid(pid, 0)
+            os.close(master)
+
+    @unittest.skipUnless(os.environ.get("HEELER_CMUX_CHAT_DEV_SOCKET"), "needs a tagged cmux DEV app")
+    def test_cmux_dev_surface_matches_its_foreground_process(self) -> None:
+        socket_path = Path(os.environ["HEELER_CMUX_CHAT_DEV_SOCKET"])
+        self.assertTrue(socket_path.is_absolute() and socket_path.is_socket())
+        self.assertRegex(socket_path.name, r"^cmux-(?:debug|dev)-[a-zA-Z0-9._-]+\.sock$")
+        receipt = self.proc / "foreground"
+        command = (
+            'printf "%s %s %s\\n" "$$" "$CMUX_SURFACE_ID" "$(tty)" > ' + shlex.quote(str(receipt))
+            + " && exec " + shlex.quote(str(self.sleep)) + " 120"
+        )
+        env = {key: value for key, value in os.environ.items() if not key.startswith("CMUX_")}
+        env.update(CMUX_SOCKET_PATH=str(socket_path), CMUX_QUIET="1")
+        args = ["cmux", "new-workspace", "--name", "heeler-spike-" + self.proc.name,
+                "--focus", "false", "--cwd", str(self.proc), "--command", command]
+        created = subprocess.check_output(args, env=env, text=True, timeout=15).strip()
+        self.assertRegex(created, r"^OK workspace:[0-9]+$")
+        workspace = created.split()[1]
+        try:
+            deadline = time.monotonic() + 15
+            while (not receipt.exists() or not receipt.stat().st_size) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            pid, surface, tty = receipt.read_text().split()
+            self.assertRegex(surface, r"^[0-9a-fA-F-]{36}$")
+            request = dict(pids=[pid], descendants=pid, values=["CMUX_SURFACE_ID"],
+                           names=["HC_SCOPE", "HC_TERMINAL_ID"], macOS=True, foregroundTTY=Path(tty).name)
+            while True:
+                facts = self.read(["/bin/sh"], **request)[pid]
+                if facts.get("name") == self.sleep.name or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(facts.get("name"), self.sleep.name)
+            self.assertEqual(facts["variables"]["CMUX_SURFACE_ID"], {"value": surface})
+            self.assertEqual(facts["names"], [])
+        finally:
+            subprocess.run(["cmux", "workspace", "close", "--workspace", workspace, "--force"],
+                           env=env, check=True, timeout=15)
 
     @classmethod
     def setUpClass(cls) -> None:
