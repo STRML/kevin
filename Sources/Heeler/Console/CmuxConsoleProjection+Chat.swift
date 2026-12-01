@@ -143,7 +143,8 @@ extension CmuxConsoleProjection {
               record == (try? chatRecord(pane, program: program)), let grid = surface.grid else { throw unavailable }
         try Task.checkCancellation()
         try require(surface, user: user)
-        let screen = grid.chatScreen
+        var screen = grid.chatScreen
+        screen.cmuxDialogRead = CmuxDialogRead(holder: holder, showsLiveRows: grid.showsLiveRows, localWrites: localWrites)
         let blocked = BlockedDialogParser.parse(screen, program: program).fingerprint != nil
         return CmuxChatSnapshot(holder: holder, screen: screen,
                                 bracketedPaste: grid.modes.contains { !$0.ansi && $0.code == 2004 && $0.on },

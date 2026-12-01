@@ -365,8 +365,33 @@ struct CmuxChatTypingTests {
         pane.blocked = true
         pane.paint = try ScreenFixture.text(fixture)
         let typing = CmuxChatTyping(open: { try pane.open() })
-        let store = BlockedCardStore(program: program, io: typing.blockedScreen)
+        let raw = typing.blockedScreen
+        let holder = CmuxChatHolder(surfaceID: "surface", connectionID: pane.connectionID, pid: pane.pid,
+                                    program: program, start: pane.start)
+        let stamp = CmuxDialogRead(holder: holder, showsLiveRows: true, localWrites: pane.localWrites)
+        let liveRows: @Sendable (ANSIScreen) -> ANSIScreen = { read in
+            var screen = read
+            screen.cmuxDialogRead = stamp
+            return screen
+        }
+        var io = raw
+        io.readScreen = { liveRows(try await raw.readScreen()) }
+        io.typeWhileShowing = { input, verify in
+            try await raw.type(input) { await verify(liveRows($0)) }
+        }
+        let store = BlockedCardStore(program: program, io: io)
+        if program == .claude {
+            let request = ChatPendingRequest(
+                entryID: ChatEntryID("call"), callID: "call", kind: kind == .claudeBash ? .command : .question,
+                toolName: kind == .claudeBash ? "Bash" : "AskUserQuestion",
+                summary: kind == .claudeBash ? "touch c1.txt" : "Which colors?")
+            store.captureSessionCheck = { ("session", { true }) }
+            store.readRexRequests = { [request] }
+            store.update(transcript: ChatTranscript(pendingRequests: [request]), recordEnd: 41)
+        }
         store.update(activity: .blocked)
+        store.show()
+        defer { store.end() }
         await store.refresh()
         guard case .card(let shown) = store.content else {
             Issue.record("Expected the captured \(kind) card")

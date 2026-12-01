@@ -74,6 +74,7 @@ struct ANSIScreen: Sendable {
     let columns: Int
     /// The width supplied by a terminal protocol that reports its grid.
     let reportedColumns: Int?
+    var cmuxDialogRead: CmuxDialogRead?
 
     init(rows: [ScreenRow], reportedColumns: Int? = nil) {
         self.rows = rows
