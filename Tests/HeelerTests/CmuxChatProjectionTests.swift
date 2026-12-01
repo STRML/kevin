@@ -95,7 +95,13 @@ struct CmuxChatProjectionTests {
         while p.generation != 2 || p.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
         #expect(cards !== (p.checkedChatTyping(at: f.pane) as? CmuxChatTyping))
         #expect(state === p.chatInputStates[f.pane])
-        #expect(await send?.send("stale", route: .terminal, attach: nil) == .failed(CmuxFailure.notConnected.localizedDescription))
+        // A Composer's sender follows the reconnect (below); a typing taken before it does not.
+        let stale = await cards.send("stale", route: .terminal, attach: nil)
+        guard case .failed = stale else {
+            Issue.record("A typing from before the reconnect sent: \(stale)")
+            return
+        }
+        #expect(await f.typed() == [.input(f.held, text: "one\ntwo", paste: true)])
     }
 
     @Test(.timeLimit(.minutes(1))) func aStalledReadOrWriteEndsAndOnlyDefiniteRefusalsAreSafeToRetry() async throws {

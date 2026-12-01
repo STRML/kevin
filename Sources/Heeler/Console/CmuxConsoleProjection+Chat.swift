@@ -95,7 +95,7 @@ extension CmuxConsoleProjection {
 
     func checkedComposerSend(for paneID: String, keepingTo corePin: TerminalCorePin,
                              live: @escaping @MainActor () -> (any ConsoleHostProjection)?) -> (any CheckedComposerSend)? {
-        CmuxComposerSend(typing: typing(paneID)) { [weak self] in
+        CmuxComposerSend(typing: { self.typing(paneID) }) { [weak self] in
             guard let self, live() === self, let current = self.inventoryCore else { return false }
             return corePin.admits(current)
         }
@@ -280,11 +280,13 @@ extension CmuxConsoleProjection {
 
 @MainActor
 final class CmuxComposerSend: CheckedComposerSend {
-    let typing: CmuxChatTyping
+    /// Read when it sends: a Composer outlives a reconnect, and its typing does not.
+    private let resolve: @MainActor () -> CmuxChatTyping
+    var typing: CmuxChatTyping { resolve() }
     private let isCurrent: @MainActor @Sendable () -> Bool
 
-    init(typing: CmuxChatTyping, isCurrent: @escaping @MainActor @Sendable () -> Bool) {
-        self.typing = typing
+    init(typing: @escaping @MainActor () -> CmuxChatTyping, isCurrent: @escaping @MainActor @Sendable () -> Bool) {
+        resolve = typing
         self.isCurrent = isCurrent
     }
 
