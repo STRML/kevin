@@ -284,3 +284,116 @@ struct ChatBackgroundWorkPresentationTests {
         #expect(rows[2].kindBadge == "Timer · */5 * * * *")
     }
 }
+
+/// What the strip over the Composer keeps of the work it lists: a swipe takes a
+/// row off it for good, and a finished row leaves by itself. The sheet lists
+/// everything either way, and nothing here stops work on the Host.
+@Suite("Chat background work dismissals")
+struct ChatBackgroundWorkDismissalsTests {
+    private static let start = Date(timeIntervalSince1970: 1_791_300_000)
+
+    private static func row(_ id: String, _ state: ChatBackgroundWorkItem.State = .running) -> ChatBackgroundWork.Row {
+        ChatBackgroundWork.Row(
+            item: ChatBackgroundWorkItem(
+                id: id, kind: .subagent, title: id, subtitle: nil, state: state, launchOffset: 0, launchedAt: start,
+                endedAt: state == .running ? nil : start, usage: nil))
+    }
+
+    private static func work(_ rows: [ChatBackgroundWork.Row]) -> ChatBackgroundWork {
+        var work = ChatBackgroundWork()
+        work.rows = rows
+        work.isLive = true
+        return work
+    }
+
+    private static func ids(_ work: ChatBackgroundWork) -> [String] { work.rows.map(\.id) }
+
+    @Test func aSwipeTakesThatTasksRowOffTheStripAndNoOtherRow() {
+        var dismissals = ChatBackgroundWorkDismissals()
+        let all = Self.work([Self.row("waiter"), Self.row("audit")])
+        dismissals.note(all, at: Self.start)
+
+        dismissals.dismiss("waiter")
+
+        #expect(Self.ids(dismissals.visible(all, at: Self.start)) == ["audit"])
+    }
+
+    @Test func aDismissedTaskStaysGoneWhateverItDoesNextAndANewTaskShows() {
+        var dismissals = ChatBackgroundWorkDismissals()
+        dismissals.dismiss("waiter")
+
+        let later = Self.work([Self.row("waiter", .completed), Self.row("review")])
+        dismissals.note(later, at: Self.start.addingTimeInterval(60))
+
+        #expect(Self.ids(dismissals.visible(later, at: Self.start.addingTimeInterval(61))) == ["review"])
+        let running = Self.work([Self.row("waiter"), Self.row("review")])
+        #expect(Self.ids(dismissals.visible(running, at: Self.start.addingTimeInterval(62))) == ["review"])
+    }
+
+    @Test func aFinishedRowLeavesFiveSecondsAfterTheStripFirstSawItFinished() {
+        var dismissals = ChatBackgroundWorkDismissals()
+        let done = Self.work([Self.row("waiter", .completed)])
+        dismissals.note(done, at: Self.start)
+
+        #expect(Self.ids(dismissals.visible(done, at: Self.start.addingTimeInterval(4.9))) == ["waiter"])
+        #expect(Self.ids(dismissals.visible(done, at: Self.start.addingTimeInterval(5))).isEmpty)
+        // Noting it again later does not start the five seconds over.
+        dismissals.note(done, at: Self.start.addingTimeInterval(30))
+        #expect(Self.ids(dismissals.visible(done, at: Self.start.addingTimeInterval(31))).isEmpty)
+    }
+
+    @Test func aRowThatFinishedLongBeforeTheChatOpenedStillGetsItsFiveSeconds() {
+        var dismissals = ChatBackgroundWorkDismissals()
+        let done = Self.work([Self.row("waiter", .completed)])
+        let opened = Self.start.addingTimeInterval(3_600)
+        dismissals.note(done, at: opened)
+
+        #expect(Self.ids(dismissals.visible(done, at: opened.addingTimeInterval(1))) == ["waiter"])
+        #expect(Self.ids(dismissals.visible(done, at: opened.addingTimeInterval(6))).isEmpty)
+    }
+
+    @Test func runningWorkAndAFailureNeverLeaveByThemselves() {
+        var dismissals = ChatBackgroundWorkDismissals()
+        let mixed = Self.work([Self.row("run"), Self.row("broke", .failed), Self.row("done", .completed)])
+        dismissals.note(mixed, at: Self.start)
+
+        let hour = Self.start.addingTimeInterval(3_600)
+        #expect(Self.ids(dismissals.visible(mixed, at: hour)) == ["run", "broke"])
+    }
+
+    @Test func aRowThatRunsAgainStartsItsFiveSecondsOverWhenItFinishesAgain() {
+        var dismissals = ChatBackgroundWorkDismissals()
+        dismissals.note(Self.work([Self.row("mate", .completed)]), at: Self.start)
+        dismissals.note(Self.work([Self.row("mate")]), at: Self.start.addingTimeInterval(10))
+        let again = Self.work([Self.row("mate", .completed)])
+        dismissals.note(again, at: Self.start.addingTimeInterval(20))
+
+        #expect(Self.ids(dismissals.visible(again, at: Self.start.addingTimeInterval(24))) == ["mate"])
+        #expect(Self.ids(dismissals.visible(again, at: Self.start.addingTimeInterval(25))).isEmpty)
+    }
+
+    @Test func theNextExpiryIsTheEarliestFinishedRowStillShownAndNilWithNone() {
+        var dismissals = ChatBackgroundWorkDismissals()
+        let first = Self.work([Self.row("a", .completed)])
+        dismissals.note(first, at: Self.start)
+        let both = Self.work([Self.row("a", .completed), Self.row("b", .stopped)])
+        dismissals.note(both, at: Self.start.addingTimeInterval(2))
+
+        #expect(dismissals.nextExpiry(in: both, at: Self.start.addingTimeInterval(3)) == Self.start.addingTimeInterval(5))
+        dismissals.dismiss("a")
+        #expect(dismissals.nextExpiry(in: both, at: Self.start.addingTimeInterval(3)) == Self.start.addingTimeInterval(7))
+        #expect(dismissals.nextExpiry(in: both, at: Self.start.addingTimeInterval(8)) == nil)
+        #expect(dismissals.nextExpiry(in: Self.work([Self.row("run")]), at: Self.start) == nil)
+    }
+
+    @Test func dismissingTouchesNothingButTheStripsOwnList() {
+        var dismissals = ChatBackgroundWorkDismissals()
+        let all = Self.work([Self.row("waiter"), Self.row("audit")])
+        dismissals.dismiss("waiter")
+
+        // The work itself, which the sheet lists, is the same value as before.
+        #expect(Self.ids(all) == ["waiter", "audit"])
+        #expect(all.hasUnfinished)
+        #expect(Self.ids(dismissals.visible(all, at: Self.start)) == ["audit"])
+    }
+}
