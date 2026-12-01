@@ -1,0 +1,328 @@
+import Foundation
+
+@MainActor
+final class CmuxConsoleProjection: ConsoleHostProjection {
+    typealias Connect = @Sendable () async throws -> any CmuxTransport
+
+    let host: Host
+    private let connect: Connect
+    private let onChange: @MainActor @Sendable () -> Void
+    private var run: Task<Void, Never>?
+    private var activation = UUID()
+    private var ended = false
+    private(set) var transport: (any CmuxTransport)?
+    private(set) var generation: Int?
+    private(set) var connectionID = UUID()
+    private(set) var inventory: CmuxInventory?
+    private(set) var transportGeneration: UInt64 = 0
+    private(set) var status: EventsSessionStatus?
+    private(set) var standingFailure: TransportError?
+    private(set) var workspaces: [ConsoleWorkspace] = []
+    private(set) var terminalsByPane: [String: ConsoleTerminal] = [:]
+    private(set) var agentsByPane: [String: ConsoleAgent] = [:]
+    private(set) var lastKnownAgentsByPane: [String: ConsoleAgent] = [:]
+    private(set) var sidebarRevision: UInt64 = 0
+    let latency: Duration? = nil
+    let syncError: String? = nil
+    let leakedEnvironmentNames: Set<String> = []
+    let removedWorktreesByAgent: [ConsoleAgent.ID: WorktreeRemovalReceipt] = [:]
+    let terminalLabelKeys: [String] = []
+    let usesProcessBoundChat = true
+    let kernel: String? = HerdrCoreLocator.macOSKernel
+    let keepsDetailsToInventory = false
+    var isAwaitingSnapshot: Bool { inventory == nil }
+    var routeID: UUID? { transport?.routeID }
+    var leftInventoryMessage: String { String(localized: "This cmux terminal has closed.") }
+    var leftInventoryError: TransportError { .channelFailed(detail: leftInventoryMessage) }
+    var unavailable: TransportError { .hostFeatureUnavailable(feature: String(localized: "This action on a cmux Host")) }
+
+    @MainActor
+    final class Surface {
+        let id: String
+        let generation: Int
+        let connectionID: UUID
+        let transport: any CmuxTransport
+        let opening: Task<CmuxReply, any Error>
+        var users: Set<UUID> = []
+        var viewers: [UUID: CmuxPaneAttach] = [:]
+        var sizeOwner: UUID?
+        var grid: CmuxGrid?
+
+        init(id: String, generation: Int, connectionID: UUID, transport: any CmuxTransport,
+             after prior: Task<Void, Never>?) {
+            self.id = id
+            self.generation = generation
+            self.connectionID = connectionID
+            self.transport = transport
+            opening = Task {
+                await prior?.value
+                try Task.checkCancellation()
+                return try await transport.send(.attach(surfaceID: id), generation: generation)
+            }
+        }
+    }
+
+    private var surfaces: [String: Surface] = [:]
+    private var detaching: [String: (UUID, Task<Void, Never>)] = [:]
+    var chatTypings: [String: CmuxChatTyping] = [:]
+
+    init(host: Host, connect: @escaping Connect, onChange: @escaping @MainActor @Sendable () -> Void) {
+        self.host = host
+        self.connect = connect
+        self.onChange = onChange
+    }
+
+    func start(isActive: Bool) {
+        guard isActive, !ended, run == nil else { return }
+        let token = UUID()
+        activation = token
+        status = .connecting
+        onChange()
+        run = Task { await follow(token) }
+    }
+
+    private func follow(_ token: UUID) async {
+        var attempt = 0
+        while activation == token && !Task.isCancelled {
+            var opened: (any CmuxTransport)?
+            let failure: TransportError
+            do {
+                let link = try await connect()
+                opened = link
+                guard activation == token, !Task.isCancelled else { try? await link.close(); return }
+                transport = link
+                let events = try await link.events()
+                for try await event in events {
+                    guard activation == token, !Task.isCancelled else { break }
+                    try consume(event)
+                    if case .inventory = event { attempt = 0 }
+                }
+                failure = .sshUnreachable(detail: String(localized: "The cmux connection closed."))
+            } catch {
+                failure = Self.transportError(error)
+            }
+            guard activation == token, !Task.isCancelled else { return }
+            transport = nil
+            invalidate(failure)
+            standingFailure = failure
+            attempt += 1
+            let delay = ReconnectPolicy.default.delay(beforeAttempt: attempt)
+            status = failure.isRetryable ? .reconnecting(attempt: attempt, delay: delay, failure: failure) : .failed(failure)
+            onChange()
+            if let opened { await opened.abandon() }
+            guard activation == token, !Task.isCancelled else { return }
+            guard failure.isRetryable else { run = nil; return }
+            do { try await Task.sleep(for: delay) } catch { return }
+        }
+    }
+
+    nonisolated static func transportError(_ error: any Error) -> TransportError {
+        if let error = error as? TransportError { return error }
+        if let error = error as? CmuxFailure, case .unavailable(let failure) = error {
+            switch failure.reason {
+            case .notRunning: return .cmuxNotRunning
+            case .refused, .authRequired: return .cmuxAccessRefused
+            default: return .malformedResponse(failure.message)
+            }
+        }
+        return .channelFailed(detail: error.localizedDescription)
+    }
+
+    private func consume(_ event: CmuxEvent) throws {
+        switch event {
+        case .connected(let next, _):
+            invalidate(CmuxFailure.notConnected)
+            generation = next
+            connectionID = UUID()
+            transportGeneration &+= 1
+            standingFailure = nil
+            status = .connecting
+        case .unavailable(let problem):
+            let failure = Self.transportError(CmuxFailure.unavailable(problem))
+            invalidate(failure)
+            standingFailure = failure
+            status = problem.reason == .notRunning
+                ? .reconnecting(attempt: 1, delay: ReconnectPolicy.default.initialDelay, failure: failure) : .failed(failure)
+        case .inventory(let gen, let inventory) where generation == gen:
+            self.inventory = inventory
+            let rows = ConsolePaneRowBuilder(host: host, inventory: CmuxOrganization.snapshot(inventory))
+            let agents = rows.agentRows(liveChange: { _ in nil })
+            terminalsByPane = rows.terminalRows(agents: agents, liveChange: { _ in nil })
+            agentsByPane = agents
+            lastKnownAgentsByPane = agents
+            let paths = Dictionary(inventory.workspaces.compactMap { space in
+                space.currentDirectory.map { (space.id, $0) }
+            }, uniquingKeysWith: { first, _ in first })
+            workspaces = rows.workspaceRows { paths[$0] }
+            for id in surfaces.keys.filter({ terminalsByPane[$0] == nil }) { drop(id, reason: TerminalProgramEnd.finished) }
+            chatTypings = chatTypings.filter { agents[$0.key] != nil }
+            sidebarRevision &+= 1
+            status = .connected
+        case .grid(let frame) where generation == frame.generation:
+            guard let surface = surfaces[frame.surfaceID] else { return }
+            var grid = try frame.decodeGrid(CmuxGrid.self)
+            if grid.surfaceID.isEmpty { grid.surfaceID = frame.surfaceID }
+            guard grid.isFull, grid.surfaceID.caseInsensitiveCompare(surface.id) == .orderedSame else { return }
+            surface.grid = grid
+            for viewer in surface.viewers.values { viewer.receive(grid) }
+            return
+        case .detached(let gen, let id, _) where gen == generation:
+            drop(id, reason: TerminalProgramEnd.finished)
+        case .viewportLost(let gen, let id, _) where gen == generation:
+            surfaces[id]?.sizeOwner = nil
+            return
+        default: return
+        }
+        onChange()
+    }
+
+    private func invalidate(_ reason: any Error) {
+        generation = nil
+        inventory = nil
+        for id in Array(surfaces.keys) { drop(id, reason: reason) }
+        detaching.removeAll()
+        chatTypings.removeAll()
+        agentsByPane.removeAll()
+        terminalsByPane.removeAll()
+        workspaces.removeAll()
+        sidebarRevision &+= 1
+    }
+
+    private func drop(_ id: String, reason: any Error) {
+        guard let surface = surfaces.removeValue(forKey: id) else { return }
+        surface.opening.cancel()
+        for viewer in surface.viewers.values { viewer.finish(throwing: reason) }
+        surface.viewers.removeAll()
+        surface.users.removeAll()
+        chatTypings[id] = nil
+    }
+
+    func resume() async { start(isActive: true) }
+    func revalidate() async { if status != .connected { await retry() } }
+    func suspend() async { await stop(.suspended) }
+    func cancelConnecting() async { await stop(.suspended) }
+    func retry() async { await stop(.suspended); start(isActive: true) }
+
+    private func stop(_ state: EventsSessionStatus) async {
+        let old = transport
+        activation = UUID()
+        run?.cancel()
+        run = nil
+        transport = nil
+        invalidate(CmuxFailure.notConnected)
+        standingFailure = nil
+        status = state
+        onChange()
+        try? await old?.close()
+    }
+
+    func end() {
+        ended = true
+        // Mark the projection retired before another main-actor call can type.
+        let old = transport
+        activation = UUID()
+        run?.cancel()
+        run = nil
+        transport = nil
+        invalidate(CmuxFailure.notConnected)
+        status = .ended
+        Task { try? await old?.close() }
+    }
+
+    func openSurface(_ id: String, user: UUID) async throws -> Surface {
+        guard let transport, let generation, status == .connected else { throw CmuxFailure.notConnected }
+        guard terminalsByPane[id] != nil else { throw TerminalProgramEnd.finished }
+        let surface = surfaces[id] ?? Surface(id: id, generation: generation, connectionID: connectionID,
+                                               transport: transport, after: detaching[id]?.1)
+        surfaces[id] = surface
+        surface.users.insert(user)
+        do {
+            _ = try await surface.opening.value
+            try Task.checkCancellation()
+            try require(surface, user: user)
+            return surface
+        } catch {
+            await release(surface, user: user)
+            throw error
+        }
+    }
+
+    func require(_ surface: Surface, user: UUID) throws {
+        guard status == .connected, generation == surface.generation,
+              surfaces[surface.id] === surface, surface.users.contains(user) else { throw CmuxFailure.notConnected }
+    }
+
+    func release(_ surface: Surface, user: UUID) async {
+        guard surfaces[surface.id] === surface, surface.users.remove(user) != nil else { return }
+        surface.viewers[user] = nil
+        guard surface.users.isEmpty else { return }
+        surfaces[surface.id] = nil
+        let task = Task {
+            _ = try? await surface.transport.send(.detach(surfaceID: surface.id), generation: surface.generation)
+        }
+        detaching[surface.id] = (user, task)
+        await task.value
+        if detaching[surface.id]?.0 == user { detaching[surface.id] = nil }
+    }
+
+    func terminalRunner() -> TerminalSessionRunner {
+        { [weak self] request, handler in
+            guard let self else { throw CmuxFailure.notConnected }
+            try await self.runTerminal(request, handler)
+        }
+    }
+
+    private func runTerminal(_ request: TerminalAttachRequest, _ handler: TerminalSessionHandler) async throws {
+        let user = UUID()
+        let surface = try await openSurface(request.target.identifier, user: user)
+        handler.transportDidBecomeReady(transportGeneration)
+        let viewer = CmuxPaneAttach(surfaceID: surface.id, write: { [weak self] input in
+            guard let self else { throw CmuxFailure.notConnected }
+            try self.require(surface, user: user)
+            switch input {
+            case .viewport:
+                surface.sizeOwner = user
+            case .clearViewport:
+                guard surface.sizeOwner == user else { return }
+                surface.sizeOwner = nil
+            default: break
+            }
+            try await surface.transport.send(input.command(surface.id), generation: surface.generation)
+        }, release: { [weak self] in await self?.release(surface, user: user) })
+        surface.viewers[user] = viewer
+        viewer.receive(surface.grid)
+        let session = viewer.open(columns: request.cols, rows: request.rows,
+                                  visible: request.isViewed && handler.takesSizeOnOpen())
+        try await handler.runEndingSession(session)
+    }
+
+    func refreshTerminalInventory() async {}
+    func refreshSidebarMetadata() async {}
+    func setShownAgents(_ paneIDs: Set<String>) {}
+    func focusAgent(_ paneID: String) async throws {}
+    func paneExists(_ paneID: String) async throws -> Bool {
+        guard !isAwaitingSnapshot else { throw CmuxFailure.notConnected }
+        return terminalsByPane[paneID] != nil
+    }
+}
+
+extension CmuxPaneAttach.Input {
+    func command(_ id: String) throws -> CmuxCommand {
+        switch self {
+        case .text(let text): .input(surfaceID: id, text: text, paste: false)
+        case .paste(let text): .input(surfaceID: id, text: text, paste: true)
+        case .viewport(let cols, let rows): .viewport(surfaceID: id, columns: cols, rows: rows)
+        case .clearViewport: .clearViewport(surfaceID: id)
+        case .key(let name): .key(surfaceID: id, try Self.key(name))
+        }
+    }
+
+    private static func key(_ name: String) throws -> CmuxKey {
+        let known: [CmuxKey] = [.enter, .escape, .tab, .shiftTab, .shiftEnter, .altEnter, .backspace, .delete,
+                                .up, .down, .left, .right, .home, .end, .pageUp, .pageDown]
+        if let key = known.first(where: { $0.name == name }) { return key }
+        if name.hasPrefix("ctrl-"), name.dropFirst(5).count == 1,
+           let letter = name.last, let key = CmuxKey.control(letter) { return key }
+        throw TransportError.hostFeatureUnavailable(feature: String(localized: "The cmux key \(name)"))
+    }
+}

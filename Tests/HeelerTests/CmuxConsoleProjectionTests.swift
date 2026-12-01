@@ -42,3 +42,57 @@ struct CmuxConsoleProjectionTests {
         }
     }
 }
+
+private actor RecordingCmuxTransport: CmuxTransport {
+    nonisolated let routeID: UUID? = nil
+    nonisolated let files = ScriptedTmuxHost()
+    nonisolated var hostHelperHost: any HostHelperHost { files }
+    nonisolated var hostServices: any HostServices { files }
+    let isConnected = true
+    nonisolated let eventsPipe = AsyncThrowingStream<CmuxEvent, any Error>.makeStream()
+    private(set) var commands: [(Int?, CmuxCommand)] = []
+    func status() throws -> CmuxStatus { throw CmuxFailure.notConnected }
+    func events() -> AsyncThrowingStream<CmuxEvent, any Error> { eventsPipe.stream }
+    func send(_ command: CmuxCommand, generation: Int?) -> CmuxReply {
+        commands.append((generation, command))
+        return CmuxReply()
+    }
+    func close() { eventsPipe.continuation.finish() }
+    func abandon() { close() }
+}
+
+extension CmuxConsoleProjectionTests {
+    @Test(.timeLimit(.minutes(1))) func aRestartInvalidatesEveryOldWriterEvenWhenTheUUIDShowsUpAgain() async throws {
+        let link = RecordingCmuxTransport()
+        let host = Host(address: "mac", username: "dev", serverKind: .cmux)
+        let project = CmuxConsoleProjection(host: host, connect: { link }, onChange: {})
+        defer { project.end() }
+        func emit(_ json: String) throws {
+            link.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(json.utf8))))
+        }
+        let pane = UUID().uuidString
+        let workspace = UUID().uuidString
+        func list(generation: Int) async throws {
+            try emit(#"{"t":"connected","gen":\#(generation),"socket":"test.sock"}"#)
+            try emit(#"{"t":"inventory","gen":\#(generation),"groups":[],"workspaces":[{"id":"\#(workspace)","title":"work","terminals":[{"id":"\#(pane)","title":"shell","is_ready":true}]}]}"#)
+            while project.generation != generation || project.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        project.start(isActive: true)
+        try await list(generation: 1)
+        #expect(await link.commands.isEmpty)
+        let reader = UUID()
+        let old = try await project.openSurface(pane, user: reader)
+        #expect(await link.commands.map(\.1) == [.attach(surfaceID: pane)])
+        try emit(#"{"t":"unavailable","reason":"not_running"}"#)
+        while !project.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+        await #expect(throws: CmuxFailure.notConnected) { try await project.closePane(pane) }
+        #expect(throws: CmuxFailure.notConnected) { try project.require(old, user: reader) }
+        try await list(generation: 2)
+        #expect(throws: CmuxFailure.notConnected) { try project.require(old, user: reader) }
+        await project.release(old, user: reader)
+        #expect(await link.commands.map(\.1) == [.attach(surfaceID: pane)])
+        try await project.closePane(pane)
+        #expect(await link.commands.last?.0 == 2)
+        #expect(await link.commands.last?.1 == .closeSurface(surfaceID: pane, force: true))
+    }
+}

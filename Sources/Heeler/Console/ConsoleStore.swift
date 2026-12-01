@@ -190,6 +190,7 @@ final class ConsoleStore {
         @Sendable (Host, [EventSubscription]) -> EventsSession
     @ObservationIgnored private let makeCoreSession: @Sendable (Host) -> HerdrCoreHostSession
     @ObservationIgnored private let makeTmuxSession: @Sendable (Host) -> TmuxHostSession
+    @ObservationIgnored private let connectCmux: @Sendable (Host, CmuxViewportLedger) async throws -> any CmuxTransport
     @ObservationIgnored private let makeRexSession: @Sendable (Host) -> RexHostSession
     /// Hears the paths a tmux Host's connection resolved again, for the catalog.
     @ObservationIgnored var onTmuxPathsResolved: (@MainActor (Host.ID, TmuxPaths) -> Void)?
@@ -355,6 +356,7 @@ final class ConsoleStore {
             ConsoleStore.coreSessionFactory(),
         makeTmuxSession: @escaping @Sendable (Host) -> TmuxHostSession =
             ConsoleStore.tmuxSessionFactory(),
+        connectCmux: @escaping @Sendable (Host, CmuxViewportLedger) async throws -> any CmuxTransport = ConsoleStore.sshCmuxConnector(),
         makeRexSession: @escaping @Sendable (Host) -> RexHostSession = ConsoleStore.rexSessionFactory(),
         makeProjection: (@MainActor (Host) -> any ConsoleHostProjection)? = nil,
         coreStopClock: BlockedCardClock = .live,
@@ -381,6 +383,7 @@ final class ConsoleStore {
         self.coreSendClock = coreSendClock
         self.makeCoreSession = makeCoreSession
         self.makeTmuxSession = makeTmuxSession
+        self.connectCmux = connectCmux
         self.makeRexSession = makeRexSession
         self.makeProjection = makeProjection
         self.coreStopClock = coreStopClock
@@ -2865,6 +2868,14 @@ final class ConsoleStore {
         await checkDesktopApp(on: hostID)
     }
 
+    func swarmRoomsClient(on hostID: Host.ID) async -> SwarmRoomsClient? {
+        guard let projection = projections[hostID], projection.status == .connected else { return nil }
+        if let rex = projection as? RexConsoleProjection {
+            return try? await rex.session.withConnection { $0.transport.hostServices?.swarmRoomsClient() }
+        }
+        return try? await projection.withHostServices { $0.swarmRoomsClient() }
+    }
+
     private func startProjection(for host: Host) {
         let onChange: @MainActor @Sendable () -> Void = { [weak self, id = host.id] in
             self?.scheduleRebuild(hostID: id)
@@ -2904,6 +2915,8 @@ final class ConsoleStore {
                         },
                         onLatencyChange: onLatencyChange,
                         onChange: onChange)
+                case .cmux:
+                    CmuxConsoleProjection(host: host, connect: { [connectCmux, viewports = CmuxViewportLedger()] in try await connectCmux(host, viewports) }, onChange: onChange)
                 case .rex:
                     RexConsoleProjection(
                         host: host, session: makeRexSession(host), memory: coreHostMemory, pins: pins,
@@ -2994,7 +3007,7 @@ final class ConsoleStore {
         for projection in targetProjections {
             let hostID = projection.host.id
             switch projection.host.serverKind {
-            case .tmux:
+            case .tmux, .cmux:
                 if hostPlatforms[hostID] != .posix {
                     hostPlatforms[hostID] = .posix
                 }
@@ -4773,6 +4786,20 @@ extension ConsoleStore: NotificationTransportProvider {
         for hostID: Host.ID,
         _ operation: @escaping @Sendable (any HostNotificationFiles) async throws -> Value
     ) async throws -> Value {
+        if let host = catalog.first(where: { $0.id == hostID && $0.serverKind == .cmux }) {
+            if let live = (projections[hostID] as? CmuxConsoleProjection)?.transport, await live.isConnected {
+                return try await operation(HostHelperFiles(host: live.hostHelperHost))
+            }
+            let link = try await connectCmux(host, CmuxViewportLedger())
+            do {
+                let value = try await operation(HostHelperFiles(host: link.hostHelperHost))
+                try? await link.close()
+                return value
+            } catch {
+                try? await link.close()
+                throw error
+            }
+        }
         if let host = coreHost(hostID) {
             return try await withCoreConnection(host) { transport in
                 try await operation(HostHelperFiles(host: transport.hostHelperHost, session: host.sessionName))
@@ -4848,6 +4875,7 @@ extension ConsoleStore: NotificationTransportProvider {
         switch hostStatuses[hostID] {
         case .connected: true
         case .reconnecting(_, _, .herdrCoreNotRunning): coreHost(hostID) != nil
+        case .reconnecting(_, _, .cmuxNotRunning): catalog.contains { $0.id == hostID && $0.serverKind == .cmux }
         case .reconnecting(_, _, .tmuxServerNotRunning): tmuxHost(hostID) != nil
         case .reconnecting(_, _, .rexServerNotRunning): rexHost(hostID) != nil
         default: false
@@ -5106,6 +5134,18 @@ extension ConsoleStore {
     /// The Rex Hosts' equivalent, with the same trust rules. Each connection
     /// starts from the socket the session holds: the catalog's, then the one
     /// a connection found.
+    static func sshCmuxConnector(
+        connector: any TransportConnector = SSHTransportConnector(),
+        knownHosts: any KnownHostsStore = UserDefaultsKnownHostsStore.shared,
+        credentials: HostCredentialsProvider = HostCredentialsProvider(),
+        overlays: OverlayNetworkRuntime = .shared
+    ) -> @Sendable (Host, CmuxViewportLedger) async throws -> any CmuxTransport {
+        { host, viewports in
+            try await connector.connectCmux(settings: consoleSettings(
+                for: host, knownHosts: knownHosts, credentials: credentials, overlays: overlays), viewports: viewports)
+        }
+    }
+
     static func rexSessionFactory(
         connector: any TransportConnector = SSHTransportConnector(),
         knownHosts: any KnownHostsStore = UserDefaultsKnownHostsStore.shared,
