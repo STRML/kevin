@@ -13,10 +13,6 @@ enum CmuxHostLoop {
         case probe
     }
 
-    /// Every phone reports its size under this one name, so cmux holds the size
-    /// of whichever was used last.
-    static let clientID = "kevin"
-
     /// Runs only once the developer tools are installed: without them it is a
     /// stub that raises an install dialog on the Mac.
     static let systemPython = "/usr/bin/python3"
@@ -25,8 +21,13 @@ enum CmuxHostLoop {
     /// A script for `/bin/sh -s`: one group that ends in `exec`, after which
     /// Python takes the input. Write nothing more until the program's first
     /// line, because dash reads past the group it is parsing.
+    ///
+    /// `client` names this install's loop for one Host. Starting a loop retires
+    /// every earlier one under the same name, and the sizes it sets are named
+    /// after it. Letters, digits and hyphens only.
     static func script(
         _ mode: Mode,
+        client: String,
         systemPython: String = systemPython,
         otherPythons: [String] = otherPythons
     ) -> String {
@@ -45,7 +46,7 @@ enum CmuxHostLoop {
             printf '%s\\n' '{"t":"unavailable","reason":"python_missing"}'
             exit 0
             fi
-            exec "$p" -I -u -c \(quoted(program)) \(mode.rawValue) \(quoted(clientID))
+            exec "$p" -I -u -c \(quoted(program)) \(mode.rawValue) \(quoted(client))
             }
 
             """
@@ -63,14 +64,32 @@ enum CmuxHostLoop {
 
         private var buffer = Data()
         private var discarding = false
+        private var hostTime: Double?
+
+        private struct Clock: Decodable {
+            let now: Double
+        }
+
+        /// The Host's clock as the lines read since the last call last gave it.
+        mutating func takeHostTime() -> Double? {
+            defer { hostTime = nil }
+            return hostTime
+        }
 
         mutating func read(_ bytes: Data) -> [CmuxEvent] {
             buffer.append(bytes)
             var events: [CmuxEvent] = []
             var start = buffer.startIndex
             while let newline = buffer[start...].firstIndex(of: UInt8(ascii: "\n")) {
-                if !discarding, let event = CmuxEvent(line: Data(buffer[start..<newline])) {
-                    events.append(event)
+                if !discarding {
+                    let line = Data(buffer[start..<newline])
+                    if let event = CmuxEvent(line: line) {
+                        events.append(event)
+                        // A screen carries no time, and is the one line worth not decoding again.
+                        if case .grid = event {} else if let clock = try? JSONDecoder().decode(Clock.self, from: line) {
+                            hostTime = clock.now
+                        }
+                    }
                 }
                 discarding = false
                 start = buffer.index(after: newline)

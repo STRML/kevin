@@ -2919,7 +2919,7 @@ final class ConsoleStore {
                         onChange: onChange)
                 case .cmux:
                     CmuxConsoleProjection(
-                        host: host, connect: { [connectCmux, viewports = CmuxViewportLedger()] in
+                        host: host, connect: { [connectCmux, viewports = CmuxViewportLedger.persisted(for: host.id)] in
                             try await connectCmux(host, viewports)
                         }, onChange: onChange)
                 case .rex:

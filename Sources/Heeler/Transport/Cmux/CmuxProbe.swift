@@ -10,8 +10,9 @@ struct CmuxStatus: Equatable, Sendable {
 /// The host loop's program asked once, in one bounded exec: whether cmux on the
 /// Host answers, and what it lists. It changes nothing there.
 enum CmuxProbe {
+    /// A probe sizes nothing and retires no loop, so every caller shares a name.
     static func script() -> String {
-        CmuxHostLoop.script(.probe)
+        CmuxHostLoop.script(.probe, client: "probe")
     }
 
     static func parse(stdout: Data) throws -> CmuxStatus {

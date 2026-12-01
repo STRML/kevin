@@ -51,6 +51,54 @@ struct CmuxGridDifferentialTests {
         follow(grids, names: ["q2", "q5", "q7", "q10 at 50x30"])
     }
 
+    @Test("the real cmux 0.65.2 replays: facts the encoder relies on")
+    func realReplayFacts() throws {
+        let replays = Dictionary(uniqueKeysWithValues: try CmuxGridFixture.dev().map { ($0.name, $0.grid) })
+        let window = try #require(replays["scrollback"])
+        let screen = try #require(replays["scrollback-screen"])
+        let wide = try #require(replays["wide"])
+        let alternate = try #require(replays["alternate"])
+        #expect((window.columns, window.rows) == (113, 40))
+        #expect(window.scrollbackRows == 240 && window.historyRows == 354)
+        #expect(screen.scrollbackRows == 354 && screen.historyRows == 354)
+        #expect(wide.scrollbackRows == 240 && wide.historyRows == 356)
+        #expect(alternate.activeScreen == .alternate && alternate.scrollbackRows == 0)
+        #expect(wide.rowSpans.contains { $0.text == "👩\u{200D}💻" && $0.cellWidth == 2 })
+        #expect(wide.rowSpans.contains { $0.text == "e\u{301}" && $0.cellWidth == 1 })
+    }
+
+    @Test("each real replay painted alone, and in every order")
+    func realReplays() throws {
+        let replays = try CmuxGridFixture.dev()
+        for replay in replays { follow([replay.grid], names: [replay.name]) }
+        follow(replays.map(\.grid), names: replays.map(\.name))
+        follow(replays.reversed().map(\.grid), names: replays.reversed().map(\.name))
+    }
+
+    @Test("two more lines in the real history are two lines pushed, as a diff")
+    func realScrollGrowth() throws {
+        let replays = Dictionary(uniqueKeysWithValues: try CmuxGridFixture.dev().map { ($0.name, $0.grid) })
+        let window = try #require(replays["scrollback"])
+        let wide = try #require(replays["wide"])
+        var encoder = CmuxGridEncoder()
+        let model = CmuxVTModel(columns: 113, rows: 40)
+        model.feed(encoder.encode(window).bytes)
+        #expect(model.history.count == 240)
+        let next = encoder.encode(wide)
+        model.feed(next.bytes)
+        #expect(next.kind == .diff)
+        #expect(model.history.count == 242)
+        #expect(model.differences(from: CmuxVTExpectation(wide)).isEmpty)
+    }
+
+    @Test("the real replays on a smaller and a larger terminal")
+    func realReplaysAtOtherSizes() throws {
+        let replays = try CmuxGridFixture.dev()
+        for size in [CmuxGrid.Size(columns: 50, rows: 20), .init(columns: 80, rows: 40), .init(columns: 200, rows: 60)] {
+            follow(replays.map(\.grid), names: replays.map { "\($0.name) at \(size)" }, local: size)
+        }
+    }
+
     @Test("every synthetic case, painted alone and after the one before it")
     func syntheticCases() throws {
         let cases = try CmuxGridFixture.synthetic()

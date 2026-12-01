@@ -45,13 +45,17 @@ enum CmuxWireVectors {
     private static let surface = CmuxWireVectors.surface
     private static let workspace = CmuxWireVectors.workspace
 
+    private static let attachment = CmuxAttachment(surfaceID: surface, id: "0123456789abcdef0123456789abcdef")
+
     private static let commands: [(String, Int, CmuxCommand)] = [
         ("attach", 1, .attach(surfaceID: surface)),
-        ("detach", 2, .detach(surfaceID: surface)),
-        ("input", 3, .input(surfaceID: surface, text: "echo héllo 漢字 👩‍💻\r", paste: false)),
-        ("paste", 4, .input(surfaceID: surface, text: "one\ntwo", paste: true)),
-        ("viewport", 6, .viewport(surfaceID: surface, columns: 50, rows: 30)),
-        ("clearViewport", 7, .clearViewport(surfaceID: surface)),
+        ("detach", 2, .detach(attachment)),
+        ("input", 3, .input(attachment, text: "echo héllo 漢字 👩‍💻\r", paste: false)),
+        ("paste", 4, .input(attachment, text: "one\ntwo", paste: true)),
+        ("viewport", 6, .viewport(attachment, columns: 50, rows: 30)),
+        ("clearViewport", 7, .clearViewport(attachment)),
+        ("settle", 12, .settle(attachment)),
+        ("reopen", 13, .attach(surfaceID: surface, reopen: true)),
         ("createTerminal", 8, .createTerminal(workspaceID: workspace)),
         (
             "launch", 11,
@@ -59,7 +63,7 @@ enum CmuxWireVectors {
                 workspaceID: workspace, cwd: "/Users/example/project", argv: ["claude", "--model", "it's"],
                 environment: ["CLAUDE_CONFIG_DIR": "/Users/example/two", "BLANK": ""])
         ),
-        ("closeSurface", 9, .closeSurface(surfaceID: surface, force: true)),
+        ("closeSurface", 9, .closeSurface(attachment, force: true)),
         ("closeWorkspace", 10, .closeWorkspace(workspaceID: workspace, force: false)),
     ]
 
@@ -72,11 +76,12 @@ enum CmuxWireVectors {
     @Test func commandsAreTheSharedLines() throws {
         for (name, id, command) in Self.commands {
             let expected = try CmuxWireVectors.line("commands", name) as NSDictionary
-            #expect(try object(command.line(id: id, generation: 1)) == expected, "\(name)")
+            #expect(try object(command.line(id: id, generation: 1, deadline: 1000.5)) == expected, "\(name)")
         }
         let key = try #require(CmuxKey.control("c"))
         let expected = try CmuxWireVectors.line("commands", "key") as NSDictionary
-        #expect(try object(CmuxCommand.key(surfaceID: Self.surface, key).line(id: 5, generation: 1)) == expected)
+        let line = try CmuxCommand.key(Self.attachment, key).line(id: 5, generation: 1, deadline: 1000.5)
+        #expect(try object(line) == expected)
         #expect(try object(CmuxCommand.ping) == CmuxWireVectors.line("commands", "ping") as NSDictionary)
     }
 
@@ -130,6 +135,7 @@ enum CmuxWireVectors {
             return
         }
         #expect(frame.surfaceID == Self.surface)
+        #expect(frame.attachment == Self.attachment)
         #expect(frame.generation == 1)
         struct Size: Decodable, Equatable {
             let columns: Int
@@ -141,10 +147,10 @@ enum CmuxWireVectors {
     @Test func attachmentEventsDecode() throws {
         #expect(
             try CmuxWireVectors.event("detached")
-                == .detached(generation: 1, surfaceID: Self.surface, reason: .closed))
+                == .detached(generation: 1, attachment: Self.attachment, reason: .closed))
         #expect(
             try CmuxWireVectors.event("viewportLost")
-                == .viewportLost(generation: 1, surfaceID: Self.surface, reason: .takenOver))
+                == .viewportLost(generation: 1, attachment: Self.attachment, reason: .takenOver))
         #expect(try CmuxWireVectors.event("alive") == .alive)
         #expect(
             try CmuxWireVectors.event("connected")
@@ -152,13 +158,23 @@ enum CmuxWireVectors {
     }
 
     @Test func resultsDecode() throws {
+        let attached = CmuxAttachment(surfaceID: CmuxWireVectors.created, id: Self.attachment.id)
         #expect(
             try CmuxWireVectors.event("resultOK")
-                == .result(id: 8, .success(CmuxReply(surfaceID: CmuxWireVectors.created))))
+                == .result(id: 8, .success(CmuxReply(surfaceID: CmuxWireVectors.created, attachment: attached))))
         #expect(
             try CmuxWireVectors.event("resultError")
                 == .result(
                     id: 3, .failure(CmuxCommandError(code: .disconnected, message: "cmux is not connected"))))
+    }
+
+    @Test func aRevokedAttachmentSaysTheMacDisconnectedIt() throws {
+        let line = Data(
+            #"{"t":"detached","gen":1,"surface_id":"s","attachment":"a","reason":"revoked"}"#.utf8)
+        let attachment = CmuxAttachment(surfaceID: "s", id: "a")
+        #expect(CmuxEvent(line: line) == .detached(generation: 1, attachment: attachment, reason: .revoked))
+        let failure = CmuxFailure.command(CmuxCommandError(code: .revoked, message: ""))
+        #expect(failure.errorDescription?.contains("on the Mac") == true)
     }
 
     @Test func aStoppedCmuxReadsAsNotRunning() throws {
