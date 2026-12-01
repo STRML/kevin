@@ -112,6 +112,29 @@ loop's `scroll` command asks about a disconnect first, as for input, then reads 
 same disconnect question and a fresh read of the modes, on either screen, and refuses with `no_mouse` unless 1000, 1002
 or 1003 is on. A click can choose an option, so the app decides when to send one.
 
+### Wheel events, pacing and the faster poll (build 47)
+
+Measured by the coordinator on DEV 0.65.2 with Claude Code 2.1.334, 52 x 37 (measured, reported): `scroll` of 1, 2, 3 and 5
+units moved 3, 8, 16 and about 29 rows, because Claude accelerates bunched wheel events. One SGR wheel event
+(`ESC[<64;col;rowM` up, `65` down, through `mobile.terminal.input`) moves at most one row, about two in three move one,
+and paints 38 to 139 ms later, a first one after idle up to 730 ms. Twelve events 8 ms apart moved 17 to 22 rows.
+
+| What the loop does | Why |
+|---|---|
+| `wheel` `{direction, column, row, wheel_seq?}` sends one SGR event, 1-based on the wire, through `mobile.terminal.input` | one event a command cannot be bunched |
+| it is **off** until cmux is known not to queue a wheel: the inventory carries `wheel: false`, and the command answers `unavailable` | an input call can answer `queued`, which a wheel must never be |
+| order: viewer check (`viewport` RPC), then a fresh replay with anchor `screen`, then the deadline, then the reservation, then the input | the gate reads the pane as the event leaves; the few ms left between replay and input are accepted: a stray mouse escape at a shell prompt |
+| gate: alternate screen, the echoed anchor `screen`, a mode of 1000, 1002 or 1003 on and not ANSI, the cell inside the replay's columns and rows; `no_mouse` otherwise, `no_sgr` if tracking is on but 1006 is not | `no_sgr` is the one refusal a legacy `scroll` may stand in for |
+| a reservation file per surface under an `flock` that is never waited for; a wheel less than 16 ms after the last, either direction, from any loop of the Mac, is `paced` | a lost answer still counts as an attempt; it bounds when wheels are dispatched, not the order they reach cmux in |
+| `scroll`, `click` and `wheel` answer `delivery` (`sent` or `queued`) and `after_seq`, the screens sent when the command was dispatched | a screen of that number or lower cannot show the command; a later one may, or may not |
+| after a `scroll` or `wheel` the attachment is replayed at once (the first time) and every 33 ms for 0.5 s, and sends a changed screen at most every 50 ms, holding the last change back rather than losing it; a `settle` is never held; one attachment is boosted at a time | Claude paints 38 to 139 ms later; a replay is 10 to 22 ms of the loop's one thread |
+| a turn of the loop dispatches at most 4 commands, reads what arrived meanwhile without waiting, and polls the most overdue attachment once | a key that arrives during a wheel is served before the next poll, under normal call and link times |
+
+`mobile.events.subscribe` and the pushed `terminal.render_grid` and `terminal.bytes` events are served by cmux's mobile
+host service to a paired phone after ticket authorization. The Unix control socket lists the method in its capabilities but
+answers `method_not_found` (captured on 0.65.2; no handler in the source read). `events.stream` carries lifecycle,
+agent-hook and command events, no terminal output. So the loop polls replays.
+
 ## Screens
 
 | Fact | Known by |

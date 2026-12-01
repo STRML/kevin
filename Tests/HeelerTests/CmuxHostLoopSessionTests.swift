@@ -282,7 +282,7 @@ final class SteppedClock: Sendable {
             .input(attachment, text: "a", paste: false), .key(attachment, .enter),
             .viewport(attachment, columns: 50, rows: 30), .settle(attachment),
             .scroll(attachment, lines: 1, column: 0, row: 0), .click(attachment, column: 0, row: 0),
-            .closeSurface(attachment, force: true), .detach(attachment),
+            .wheel(attachment, up: true, column: 0, row: 0), .closeSurface(attachment, force: true), .detach(attachment),
         ]
     }
 
@@ -1037,6 +1037,25 @@ final class SteppedClock: Sendable {
         #expect(second.1.value == "notConnected")
         #expect(await started.channel.commands().map { $0["cmd"] } == ["attach", "input"])
         #expect(!(await started.channel.isClosed))
+        first.0.cancel()
+    }
+
+    @Test func aWheelThatHasNotStartedOutByItsTimeIsDroppedAndOneThatHasCarriesTheHostsDeadline() async throws {
+        let clock = SteppedClock()
+        let started = try await start(replyLimit: .seconds(30), clock: clock)
+        try await connect(started)
+        try await attach(started)
+        let first = try await stalledSend(started)
+        let wheel = CmuxCommand.wheel(
+            Self.first, up: true, column: 0, row: 0, wheelSeq: 1,
+            sendBy: clock.now.advanced(by: .milliseconds(200)))
+        let second = sending(wheel, on: started.session)
+        #expect(try await soon { await started.session.pendingCount == 2 })
+        clock.advance(.milliseconds(300))
+        await started.channel.releaseWrites()
+        #expect(try await soon { second.1.value != nil })
+        #expect(second.1.value == "notConnected")
+        #expect(await started.channel.commands().map { $0["cmd"] } == ["attach", "input"])
         first.0.cancel()
     }
 

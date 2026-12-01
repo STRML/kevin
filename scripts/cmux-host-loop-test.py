@@ -392,7 +392,7 @@ class FakeCmux:
     def _mobile_terminal_scroll(self, params):
         if self._surface(params) is None:
             return error("not_found", "Terminal surface not found")
-        return ok({"surface_id": params["surface_id"]})
+        return ok({"surface_id": params["surface_id"], "queued": params["surface_id"] in self.cold})
 
     def _surface_create(self, params):
         if self.unnamed:
@@ -1588,7 +1588,8 @@ class ScrollTests(unittest.TestCase):
         loop.fake.cold.add(ONE)
         reply = self.scroll(loop, 2, lines=-2)
         self.assertEqual(
-            {key: reply[key] for key in reply if key not in ("t", "id", "now")}, {"ok": True, "surface_id": ONE})
+            {key: reply[key] for key in reply if key not in ("t", "id", "now", "after_seq")},
+            {"ok": True, "surface_id": ONE, "delivery": "queued", "queued": True})
         self.assertEqual(
             loop.fake.called("mobile.terminal.scroll"),
             [{"surface_id": ONE, "delta_lines": -2, "col": 7, "row": 4}])
@@ -1663,8 +1664,8 @@ class ScrollTests(unittest.TestCase):
             loop.fake.active_screen = screen
             reply = self.click(loop, number)
             self.assertEqual(
-                {key: reply[key] for key in reply if key not in ("t", "id", "now")},
-                {"ok": True, "surface_id": ONE}, screen)
+                {key: reply[key] for key in reply if key not in ("t", "id", "now", "after_seq")},
+                {"ok": True, "surface_id": ONE, "delivery": "queued", "queued": True}, screen)
         self.assertEqual(loop.fake.called("mobile.terminal.mouse"), [{"surface_id": ONE, "col": 12, "row": 8}] * 2)
 
     def test_clicks_only_while_the_program_reads_the_mouse(self):
@@ -1741,12 +1742,14 @@ class WheelTests(unittest.TestCase):
         self.assertEqual((up["delivery"], up["wheel_seq"], up["surface_id"]), ("sent", 5, ONE))
         self.assertIsInstance(up["after_seq"], int)
 
-    def test_stays_off_until_the_queuing_check_is_in(self):
+    def test_stays_off_until_the_queuing_check_is_in_and_says_so_before_any_gesture(self):
         loop = Loop(self)
-        loop.expect("inventory")
+        self.assertIs(loop.expect("inventory")["wheel"], False)
         loop.attach()
-        self.assertEqual(self.wheel(loop, 2)["error"]["code"], "no_sgr")
+        self.assertEqual(self.wheel(loop, 2)["error"]["code"], "unavailable")
         self.assertEqual(loop.fake.called("mobile.terminal.input"), [])
+        on = Loop(self, timing={"raw_wheel": True})
+        self.assertIs(on.expect("inventory")["wheel"], True)
 
     def test_refuses_what_is_not_a_wheel(self):
         loop = self.start(wheel_gap=0.0)
@@ -1807,12 +1810,15 @@ class WheelTests(unittest.TestCase):
         loop.assert_ok(self.wheel(loop, 4, direction="down"))
         self.assertEqual(len(loop.fake.called("mobile.terminal.input")), 2)
 
-    def test_an_attempt_whose_answer_was_lost_still_paces_the_next(self):
-        loop = self.start(wheel_gap=0.3)
+    def test_an_attempt_whose_answer_was_lost_still_paces_the_next_wheel_from_any_loop(self):
+        loop = self.start(wheel_gap=30.0)
         loop.fake.cut.add("mobile.terminal.input")
         self.assertEqual(self.wheel(loop, 2)["error"]["code"], "unknown_delivery")
         loop.fake.cut.clear()
-        self.assertEqual(self.wheel(loop, 3)["error"]["code"], "paced")
+        other = Loop(self, fake=loop.fake, timing={"raw_wheel": True, "wheel_gap": 30.0})
+        other.expect("inventory")
+        other.attach()
+        self.assertEqual(self.wheel(other, 2)["error"]["code"], "paced")
 
     def test_a_queued_answer_is_passed_on_and_still_paces(self):
         loop = self.start(wheel_gap=0.3)
@@ -1847,7 +1853,9 @@ class WheelTests(unittest.TestCase):
         self.assertEqual(loop.fake.called("mobile.terminal.input"), [])
 
     def test_a_viewer_the_mac_disconnected_during_the_gate_sends_nothing_and_the_loop_lives(self):
-        loop = self.start(wheel_gap=0.0)
+        # Slow polls, so it is the wheel's own viewer check that finds out.
+        loop = self.start(wheel_gap=0.0, poll=30.0, renew=30.0, list=30.0)
+        loop.expect("grid")
         loop.fake.revoked.add((ONE, loop.participant()))
         self.assertEqual(self.wheel(loop, 2)["error"]["code"], "revoked")
         self.assertEqual(loop.fake.called("mobile.terminal.input"), [])

@@ -93,6 +93,15 @@ enum CmuxCommand: Equatable, Sendable {
     /// alternate screen reads the mouse as the command arrives. A movement is stale soon, so one that has
     /// not started out by `sendBy` is dropped unsent.
     case scroll(CmuxAttachment, lines: Int, column: Int, row: Int, sendBy: ContinuousClock.Instant? = nil)
+    /// One SGR wheel event, `up` toward older output, at the pane's cell counted from 0. The Host
+    /// checks the pane in the command's own turn and sends it only to a program on the alternate
+    /// screen that reads the mouse in SGR, one event at a time, 16 ms apart at the least. Refused
+    /// `noMouse` (stop), `noSgr` (a legacy scroll may stand in), `unavailable` (off on this Host:
+    /// read the inventory's `wheel` first), `paced`, or `expired`. Dropped unsent once `sendBy` has
+    /// passed, like a scroll. `wheelSeq` is the app's own number, echoed back.
+    case wheel(
+        CmuxAttachment, up: Bool, column: Int, row: Int, wheelSeq: Int? = nil,
+        sendBy: ContinuousClock.Instant? = nil)
     /// One press and release at the pane's cell, counted from 0. Refused `noMouse`
     /// unless the program reads the mouse as the command arrives, on either screen.
     /// Dropped unsent once `sendBy` has passed, like a scroll.
@@ -124,6 +133,8 @@ enum CmuxCommand: Equatable, Sendable {
         var lines: Int?
         var column: Int?
         var row: Int?
+        var direction: String?
+        var wheelSeq: Int?
         var force: Bool?
         var reopen: Bool?
         var cwd: String?
@@ -132,7 +143,8 @@ enum CmuxCommand: Equatable, Sendable {
 
         enum CodingKeys: String, CodingKey {
             case id, gen, cmd, deadline, attachment, text, paste, key, columns, rows, take, lines, column, row
-            case force, reopen, cwd, argv, env
+            case direction, force, reopen, cwd, argv, env
+            case wheelSeq = "wheel_seq"
             case surfaceID = "surface_id"
             case workspaceID = "workspace_id"
         }
@@ -143,7 +155,8 @@ enum CmuxCommand: Equatable, Sendable {
         switch self {
         case .detach(let attachment), .input(let attachment, _, _), .key(let attachment, _),
             .viewport(let attachment, _, _, _), .clearViewport(let attachment), .settle(let attachment),
-            .scroll(let attachment, _, _, _, _), .click(let attachment, _, _, _), .closeSurface(let attachment, _):
+            .scroll(let attachment, _, _, _, _), .click(let attachment, _, _, _), .closeSurface(let attachment, _),
+            .wheel(let attachment, _, _, _, _, _):
             attachment
         case .attach, .createTerminal, .closeWorkspace:
             nil
@@ -179,6 +192,11 @@ enum CmuxCommand: Equatable, Sendable {
         case .click(_, let column, let row, _):
             line.column = column
             line.row = row
+        case .wheel(_, let up, let column, let row, let wheelSeq, _):
+            line.direction = up ? "up" : "down"
+            line.column = column
+            line.row = row
+            line.wheelSeq = wheelSeq
         case .createTerminal(let workspace, let cwd, let argv, let environment):
             line.workspaceID = workspace
             line.cwd = cwd
@@ -206,6 +224,7 @@ enum CmuxCommand: Equatable, Sendable {
         case .settle: "settle"
         case .scroll: "scroll"
         case .click: "click"
+        case .wheel: "wheel"
         case .createTerminal: "create_terminal"
         case .closeSurface, .closeWorkspace: "close"
         }
@@ -364,7 +383,16 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
     /// For a queued replacement, the panes whose Agent reports agreed in every
     /// inventory it replaced. Nil on a snapshot read directly from the wire.
     private(set) var continuousAgentPanes: Set<String>?
-    private enum CodingKeys: String, CodingKey { case groups, workspaces }
+    /// Whether this Host sends raw wheel events at all: read before a gesture. Absent is off.
+    private(set) var wheel = false
+    private enum CodingKeys: String, CodingKey { case groups, workspaces, wheel }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        groups = try values.decode([Group].self, forKey: .groups)
+        workspaces = try values.decode([Workspace].self, forKey: .workspaces)
+        wheel = try values.decodeIfPresent(Bool.self, forKey: .wheel) ?? false
+    }
 
     func replacing(_ previous: CmuxInventory) -> CmuxInventory {
         let prior = previous.uniqueTerminals
@@ -461,6 +489,11 @@ struct CmuxReply: Equatable, Sendable {
     var queued = false
     /// From a settle: screens of this `sequence` and later were read after it.
     var gridSequence: Int?
+    /// From a scroll, click or wheel: how many screens the Host had sent when it dispatched the
+    /// command. A screen of this number or lower cannot show it; a later one may.
+    var afterSeq: Int?
+    /// A wheel's own number, as the app gave it.
+    var wheelSeq: Int?
 }
 
 struct CmuxCommandError: Error, Equatable, Sendable {
@@ -486,6 +519,13 @@ struct CmuxCommandError: Error, Equatable, Sendable {
         static let notOwner = Code(rawValue: "not_owner")
         /// A scroll or a click while no program reads the mouse. Nothing was sent.
         static let noMouse = Code(rawValue: "no_mouse")
+        /// A wheel while the program reads the mouse but not in SGR. Nothing was sent; a legacy
+        /// scroll may stand in.
+        static let noSgr = Code(rawValue: "no_sgr")
+        /// A wheel less than the gap after another on the same terminal. Nothing was sent.
+        static let paced = Code(rawValue: "paced")
+        /// A wheel while this Host has them off. Nothing was sent.
+        static let unavailable = Code(rawValue: "unavailable")
     }
 
     let code: Code
@@ -599,11 +639,15 @@ enum CmuxEvent: Equatable, Sendable {
         let id: Int?
         let ok: Bool?
         let queued: Bool?
+        let afterSeq: Int?
+        let wheelSeq: Int?
         let error: Failure?
         let grid: Presence?
 
         enum CodingKeys: String, CodingKey {
             case t, gen, socket, reason, detail, attachment, released, seq, active, id, ok, queued, error, grid
+            case afterSeq = "after_seq"
+            case wheelSeq = "wheel_seq"
             case surfaceID = "surface_id"
             case workspaceID = "workspace_id"
         }
@@ -675,7 +719,8 @@ enum CmuxEvent: Equatable, Sendable {
         if ok {
             let reply = CmuxReply(
                 surfaceID: header.surfaceID, workspaceID: header.workspaceID, attachment: attachment(header),
-                sizeReleased: header.released ?? false, queued: header.queued ?? false, gridSequence: header.seq)
+                sizeReleased: header.released ?? false, queued: header.queued ?? false, gridSequence: header.seq,
+                afterSeq: header.afterSeq, wheelSeq: header.wheelSeq)
             return .result(id: id, .success(reply))
         }
         guard let error = header.error else { return nil }
