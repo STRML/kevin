@@ -68,16 +68,23 @@ final class CmuxPaneAttach {
     }
 
     private func type(_ bytes: Data) async throws {
-        let inputs = try TmuxKeyReader.read(bytes).compactMap { item -> Input? in
+        var inputs: [Input] = []
+        var skippedAKey = false
+        for item in TmuxKeyReader.read(bytes) {
             switch item {
-            case .text(let text): return .text(text)
-            case .paste(let text): return .paste(text)
+            case .text(let text): inputs.append(.text(text))
+            case .paste(let text): inputs.append(.paste(text))
             case .key(let key):
-                guard let input = Input.keystroke(Self.keyName(key.name)) else { throw TerminalAttachInputError.notSent }
-                return input
-            case .reports: return nil
+                if let input = Input.keystroke(Self.keyName(key.name)) {
+                    inputs.append(input)
+                } else {
+                    skippedAKey = true
+                }
+            case .reports: continue
             }
         }
+        // `notSent` says none of the bytes left, so only a chunk with nothing to send throws it.
+        if inputs.isEmpty, skippedAKey { throw TerminalAttachInputError.notSent }
         for input in inputs { try await send(input) }
     }
 
@@ -238,8 +245,13 @@ extension CmuxPaneAttach.Input {
         case "plus": return .text("+")
         default: break
         }
-        guard name.count == 1 else { return cmuxKey(name).map { .key($0.name) } }
-        return name.unicodeScalars.allSatisfy(isTypable) ? .text(name) : nil
+        if name.count == 1 { return name.unicodeScalars.allSatisfy(isTypable) ? .text(name) : nil }
+        // cmux presses these two as kitty sequences even to a program on a legacy keyboard.
+        switch wireName(name) {
+        case "ctrl-i": return .text("\t")
+        case "ctrl-m": return .text("\r")
+        default: return cmuxKey(name).map { .key($0.name) }
+        }
     }
 
     private static func isTypable(_ scalar: Unicode.Scalar) -> Bool {
@@ -261,8 +273,12 @@ extension CmuxPaneAttach.Input {
         }
     }
 
+    private static func wireName(_ name: String) -> String {
+        name.lowercased().replacingOccurrences(of: "+", with: "-")
+    }
+
     private static func cmuxKey(_ name: String) -> CmuxKey? {
-        cmuxKeys[name.lowercased().replacingOccurrences(of: "+", with: "-")]
+        cmuxKeys[wireName(name)]
     }
 
     private static let cmuxKeys: [String: CmuxKey] = {
