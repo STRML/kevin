@@ -68,6 +68,28 @@ struct CmuxPaneAttachTests {
         await session.end()
     }
 
+    @Test func anOldUIKitReplacementCannotEraseTextOnTheNextAttach() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let first = CmuxPaneAttach(surfaceID: "P", write: { _ in }, release: {})
+        let second = CmuxPaneAttach(surfaceID: "P", write: { writes.append($0) }, release: {})
+        let session = second.open()
+        let controller = TerminalInputController()
+        let old = controller.beginSession(writer: { _ in }, cmuxPane: first)
+        controller.sessionDidBecomeLive(old)
+        let view = TerminalScreenView.makeConfiguredTerminal()
+        view.inputController = controller
+        view.insertText("old line")
+        let range = try #require(view.textRange(from: view.beginningOfDocument, to: view.endOfDocument))
+        controller.endSession(old)
+        let new = controller.beginSession(writer: { session.send($0) }, cmuxPane: second)
+        controller.sessionDidBecomeLive(new)
+        view.replace(range, withText: "old correction")
+        try await session.sendAcknowledged(Data("n".utf8))
+        #expect(writes == [.text("n")])
+        #expect(view.offset(from: view.beginningOfDocument, to: view.endOfDocument) == 0)
+        await session.end()
+    }
+
     @Test func closingAnAttachDiscardsItsDictationHypothesis() async throws {
         var writes: [CmuxPaneAttach.Input] = []
         let pane = CmuxPaneAttach(surfaceID: "P", write: { writes.append($0) }, release: {})
