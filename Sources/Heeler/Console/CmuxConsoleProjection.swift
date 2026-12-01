@@ -57,11 +57,12 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         var viewers: [UUID: CmuxPaneAttach] = [:]
         var sizeOwner: UUID?
         var sizeWasSet = false
-        /// How many writes Terminal views have sent to the pane, the wheel's
-        /// included: it can move a list's selection.
-        var localWrites = 0
-        /// Typing and Chat's writes to the pane, one at a time.
-        let writes = CmuxWriteOrder()
+        let input: CmuxPaneInput
+        var localWrites: Int {
+            get { input.localWrites }
+            set { input.localWrites = newValue }
+        }
+        var writes: CmuxWriteOrder { input.writes }
         /// Takes of the size sent and not yet answered.
         var takesOut = 0
         var grid: CmuxGrid?
@@ -69,8 +70,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         var gridSequence = 0
 
         init(id: String, generation: Int, connectionID: UUID, transport: any CmuxTransport,
-             reopen: Bool, after prior: Task<Void, Never>?) {
+             input: CmuxPaneInput, reopen: Bool, after prior: Task<Void, Never>?) {
             self.id = id
+            self.input = input
             self.generation = generation
             self.connectionID = connectionID
             self.transport = transport
@@ -112,6 +114,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private var detaching: [String: (UUID, Task<Void, Never>)] = [:]
     var chatTypings: [String: CmuxChatTyping] = [:]
     var chatInputStates: [String: CmuxChatTyping.InputState] = [:]
+    private var paneInputs: [String: CmuxPaneInput] = [:]
 
     init(host: Host, connect: @escaping Connect, chatDeadline: Duration = .seconds(10),
          onChange: @escaping @MainActor @Sendable () -> Void) {
@@ -352,9 +355,11 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     func openSurface(_ id: String, user: UUID, reopen: Bool = false) async throws -> Surface {
         guard let transport, let generation, status == .connected else { throw CmuxFailure.notConnected }
         guard terminalsByPane[id] != nil else { throw TerminalProgramEnd.finished }
+        let input = paneInputs[id] ?? CmuxPaneInput()
+        paneInputs[id] = input
         let surface = surfaces[id] ?? Surface(id: id, generation: generation, connectionID: connectionID,
-                                               transport: transport, reopen: reopen && revoked.contains(id),
-                                               after: detaching[id]?.1)
+                                               transport: transport, input: input,
+                                               reopen: reopen && revoked.contains(id), after: detaching[id]?.1)
         surfaces[id] = surface
         surface.users.insert(user)
         do {
@@ -540,6 +545,16 @@ extension CmuxViewportLedger {
         defaults.set(client, forKey: key)
         return CmuxViewportLedger(client: client)
     }
+}
+
+/// What outlives a pane's attachments: how much Terminal views have typed into
+/// it, and the order its writes leave in.
+@MainActor
+final class CmuxPaneInput {
+    /// Writes Terminal views have sent, the wheel's included: it can move a
+    /// list's selection.
+    var localWrites = 0
+    let writes = CmuxWriteOrder()
 }
 
 /// Runs writes to one pane one after another, in the order they asked, each
