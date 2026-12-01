@@ -28,17 +28,19 @@ struct CmuxChatProjectionTests {
         var held: CmuxAttachment { RecordingCmuxTransport.held(pane) }
 
         /// Paints `text` for every attach and settle from now on, as the loop does.
-        func answerAttaches(_ text: String = "ready") async {
-            await link.paint { [pane] sequence in Self.grid(of: pane, showing: text, sequence: sequence) }
+        func answerAttaches(_ text: String = "ready", generation: Int = 1) async {
+            await link.paint { [pane] sequence in
+                Self.grid(of: pane, showing: text, sequence: sequence, generation: generation)
+            }
         }
 
         /// As the loop sends one: `anchor` is "viewport" where cmux did not say
         /// it read the live screen.
         nonisolated static func grid(
             of pane: String, showing text: String, sequence: Int, anchor: String = "screen",
-            bracketedPaste: Bool = true
+            bracketedPaste: Bool = true, generation: Int = 1
         ) -> CmuxEvent? {
-            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":\#(sequence),"grid":{"anchor":"\#(anchor)","format":"cmux.render-grid.v1","columns":80,"rows":24,"modes":[{"code":2004,"on":\#(bracketedPaste)}],"row_spans":[{"row":0,"column":0,"text":"\#(text)"}]}}"#
+            let line = #"{"t":"grid","gen":\#(generation),"surface_id":"\#(pane)","attachment":"held","seq":\#(sequence),"grid":{"anchor":"\#(anchor)","format":"cmux.render-grid.v1","columns":80,"rows":24,"modes":[{"code":2004,"on":\#(bracketedPaste)}],"row_spans":[{"row":0,"column":0,"text":"\#(text)"}]}}"#
             return CmuxEvent(line: Data(line.utf8))
         }
 
@@ -809,6 +811,8 @@ extension CmuxChatProjectionTests {
         if occupant == .another {
             await f.link.files.setProcessEnvironment(["CMUX_SURFACE_ID": f.pane], forProcess: 42, name: "codex", start: "one")
         }
+        // The loop numbers every screen it sends with the connection it is on.
+        await f.answerAttaches(generation: 2)
         try f.emit(#"{"t":"connected","gen":2,"socket":"fixture.sock"}"#)
         try f.list(2, program: occupant == .same ? "omp" : "codex")
         while p.generation != 2 || p.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
