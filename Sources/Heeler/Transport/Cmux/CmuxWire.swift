@@ -28,6 +28,32 @@ struct CmuxKey: Equatable, Sendable {
     static let pageUp = CmuxKey("page-up")
     static let pageDown = CmuxKey("page-down")
 
+    private static let unmodified: Set<String> = [
+        "enter", "escape", "tab", "space", "backspace", "delete", "up", "down", "left", "right", "home", "end",
+        "page-up", "page-down",
+        // Typed as its byte: cmux has no name for it.
+        "ctrl-]",
+    ]
+    private static let modifiers: Set<String> = ["ctrl", "shift", "alt"]
+    private static let modifiable: Set<String> = [
+        "enter", "escape", "tab", "space", "backspace", "delete", "up", "down", "left", "right", "\\",
+    ]
+
+    /// The key as the wire spells it, such as `shift-left`, `alt-e` or
+    /// `ctrl-shift-up`: modifiers first, a letter in lower case. Nil for one
+    /// cmux cannot press, which includes every function key and a modifier on
+    /// Home, End or a Page key.
+    init?(named name: String) {
+        var held = name.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+        guard let key = held.popLast() else { return nil }
+        let isLetter = key.count == 1 && key.allSatisfy { $0.isASCII && $0.isLowercase }
+        let isModified =
+            !held.isEmpty && Set(held).count == held.count && held.allSatisfy(Self.modifiers.contains)
+            && (isLetter || Self.modifiable.contains(key))
+        guard isModified || Self.unmodified.contains(name) else { return nil }
+        self.init(name)
+    }
+
     static func control(_ letter: Character) -> CmuxKey? {
         guard letter.isASCII, letter.isLetter else { return nil }
         return CmuxKey("ctrl-\(letter.lowercased())")
