@@ -217,8 +217,8 @@ struct CmuxPaneAttachTests {
         #expect(await secondSize.take() == .taken)
         try await two.sendAcknowledged(Data("界".utf8))
         await one.end()
-        #expect(first == [.viewport(40, 20), .key("ctrl-c"), .clearViewport])
-        #expect(second == [.viewport(90, 40), .text("界")])
+        #expect(first == [.viewport(40, 20, take: true), .key("ctrl-c"), .clearViewport])
+        #expect(second == [.viewport(90, 40, take: true), .text("界")])
         await two.end()
         #expect(second.last == .clearViewport)
     }
@@ -249,13 +249,13 @@ extension CmuxPaneAttachTests {
         let ownership = try #require(session.sizeOwnership)
         #expect(await ownership.opened() == .taken)
         #expect(await ownership.fit() == .taken)
-        #expect(host.writes == [.viewport(40, 20)])
+        #expect(host.writes == [.viewport(40, 20, take: true)])
         let reports = try #require(session.sizeReports)
         var sizes = reports.makeAsyncIterator()
         let report = try #require(await sizes.next())
         #expect(report.owner == report.client)
         await session.end()
-        #expect(host.writes == [.viewport(40, 20), .clearViewport])
+        #expect(host.writes == [.viewport(40, 20, take: true), .clearViewport])
     }
 
     /// Retained, prewarmed, or behind Chat: the Mac's pane keeps its size.
@@ -269,7 +269,7 @@ extension CmuxPaneAttachTests {
         try await quiet()
         #expect(host.writes == [.text("a")])
         #expect(await ownership.fit() == .taken)
-        #expect(host.writes == [.text("a"), .viewport(50, 20)])
+        #expect(host.writes == [.text("a"), .viewport(50, 20, take: true)])
         await session.end()
     }
 
@@ -278,7 +278,7 @@ extension CmuxPaneAttachTests {
         let session = host.view().open(columns: 40, rows: 20, fitting: true)
         let ownership = try #require(session.sizeOwnership)
         ownership.viewerLeft()
-        try await settles { host.writes == [.viewport(40, 20), .clearViewport] }
+        try await settles { host.writes == [.viewport(40, 20, take: true), .clearViewport] }
         await session.end()
         #expect(host.writes.count == 2)
     }
@@ -294,7 +294,7 @@ extension CmuxPaneAttachTests {
         session.resize(cols: 40, rows: 30)
         try await settles { host.writes.count == 2 }
         try await quiet()
-        #expect(host.writes == [.viewport(40, 20), .viewport(40, 30)])
+        #expect(host.writes == [.viewport(40, 20, take: true), .viewport(40, 30)])
         await session.end()
     }
 
@@ -307,7 +307,7 @@ extension CmuxPaneAttachTests {
         session.resize(cols: 39, rows: 20)
         session.resize(cols: 40, rows: 20)
         try await quiet()
-        #expect(host.writes == [.viewport(40, 20)])
+        #expect(host.writes == [.viewport(40, 20, take: true)])
         await session.end()
     }
 
@@ -319,7 +319,7 @@ extension CmuxPaneAttachTests {
         session.resize(cols: 50, rows: 20)
         ownership.viewerLeft()
         try await quiet()
-        #expect(host.writes == [.viewport(40, 20), .clearViewport])
+        #expect(host.writes == [.viewport(40, 20, take: true), .clearViewport])
         await session.end()
     }
 
@@ -333,9 +333,9 @@ extension CmuxPaneAttachTests {
         session.resize(cols: 42, rows: 21)
         try await session.sendAcknowledged(Data("a".utf8))
         try await quiet()
-        #expect(host.writes == [.viewport(40, 20), .text("a")])
+        #expect(host.writes == [.viewport(40, 20, take: true), .text("a")])
         #expect(await ownership.take() == .taken)
-        #expect(host.writes.last == .viewport(42, 21))
+        #expect(host.writes.last == .viewport(42, 21, take: true))
         await session.end()
         #expect(host.writes.last == .clearViewport)
     }
@@ -350,7 +350,7 @@ extension CmuxPaneAttachTests {
         #expect(await ownership.opened() == .refused)
         session.resize(cols: 50, rows: 20)
         try await quiet()
-        #expect(host.writes == [.viewport(40, 20)])
+        #expect(host.writes == [.viewport(40, 20, take: true)])
         await session.end()
     }
 
@@ -371,13 +371,13 @@ extension CmuxPaneAttachTests {
         }
         session.resize(cols: 50, rows: 20)
         try await quiet()
-        #expect(host.writes == [.viewport(40, 20)])
+        #expect(host.writes == [.viewport(40, 20, take: true)])
         let reports = try #require(session.sizeReports)
         var sizes = reports.makeAsyncIterator()
         let report = try #require(await sizes.next())
         #expect(report.owner != report.client)
         ownership.viewerLeft()
-        try await settles { host.writes == [.viewport(40, 20), .clearViewport] }
+        try await settles { host.writes == [.viewport(40, 20, take: true), .clearViewport] }
         await session.end()
     }
 
@@ -399,6 +399,28 @@ extension CmuxPaneAttachTests {
         #expect(host.writes.filter { $0 == .viewport(50, 20) }.count == 3)
         ownership.viewerLeft()
         try await settles { host.writes.last == .clearViewport }
+        await session.end()
+    }
+
+    /// Another phone took the size, and the Host says so where the view resizes.
+    @Test(.timeLimit(.minutes(1))) func aResizeFromAViewThatLostTheSizeIsNotRepeated() async throws {
+        let host = Recorder()
+        host.answer = { input in
+            if input == .viewport(50, 20) { throw CmuxPaneAttach.SizeLost() }
+        }
+        let session = host.view(settle: .milliseconds(20)).open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        session.resize(cols: 50, rows: 20)
+        try await settles { host.writes.count == 2 }
+        try await quiet()
+        let reports = try #require(session.sizeReports)
+        var sizes = reports.makeAsyncIterator()
+        let report = try #require(await sizes.next())
+        #expect(report.owner != report.client && report.takenAway == 1)
+        ownership.viewerLeft()
+        try await quiet()
+        #expect(host.writes == [.viewport(40, 20, take: true), .viewport(50, 20)])
         await session.end()
     }
 
