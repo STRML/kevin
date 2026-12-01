@@ -750,6 +750,13 @@ class MacOSReadTests(ReaderTestCase):
         "NOT_ASKED": "sekrit",
     }
 
+    def test_cmux_refuses_an_invalid_surface_tty(self) -> None:
+        for tty in ["", "??", "/dev/ttys001", "ttys001'", "tty" + "0" * 64]:
+            request = {"pids": ["1"], "descendants": "1", "foregroundTTY": tty, "macOS": True}
+            result = subprocess.run([str(self.binary), "script", json.dumps(request)], capture_output=True)
+            self.assertEqual(result.returncode, 65, tty)
+            self.assertEqual(result.stdout, b"")
+
     def test_cmux_walk_requires_the_ttys_foreground_group_leader(self) -> None:
         program = """
 import os, pty, sys

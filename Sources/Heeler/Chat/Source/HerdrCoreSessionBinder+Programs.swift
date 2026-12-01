@@ -446,8 +446,12 @@ extension HerdrCoreSessionBinder {
         else { return cannotTell }
         // The agy the launch's `exec` made of its shell, under the same pid.
         if launch != nil, pid == tree.root { return .launching }
-        guard let foreground = record.foreground, foreground.pid.map(String.init) == pid, foreground.argv.count == 1
-        else { return cannotTell }
+        guard let foreground = record.foreground, foreground.pid.map(String.init) == pid else { return cannotTell }
+        if case .cmux = processScope {
+            guard case .value(let argv) = process.argumentVector, argv.count == 1 else { return cannotTell }
+        } else if foreground.argv.count != 1 {
+            return cannotTell
+        }
         return .unavailable(.noConversationYet(program))
     }
 
@@ -521,7 +525,10 @@ extension HerdrCoreSessionBinder {
 
     /// `HOME`, for the data root a pick and the candidate list read under.
     var antigravityProcessAsk: ProcessAsk {
-        ProcessAsk(values: [Self.homeVariable], readsOpenFiles: true)
+        if case .cmux = processScope {
+            return ProcessAsk(values: [Self.homeVariable], arguments: ["agy"], preservesArgumentOrder: true, readsOpenFiles: true)
+        }
+        return ProcessAsk(values: [Self.homeVariable], readsOpenFiles: true)
     }
 
     /// `~/.gemini/antigravity-cli` under the Agent's own `HOME`. No variable is known
