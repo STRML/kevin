@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Controls over an Agent or terminal. On a horizontal screen separate glass
 /// pieces float over the terminal: Back at the leading end, the Agent's title
@@ -495,11 +496,20 @@ private struct AgentDetailHeaderVerticalBarControls: ToolbarContent {
     let surfaceSwitch: AgentDetailSurfaceSwitch?
     let onBack: (() -> Void)?
     var details: [AgentDetailHeaderDetails.Line] = []
+    var attentionCount = 0
 
     var body: some ToolbarContent {
         if let onBack {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Back", systemImage: "chevron.left", action: onBack)
+                Button(action: onBack) {
+                    Label {
+                        Text("Back")
+                    } icon: {
+                        Image(uiImage: AgentDetailHeaderBackGlyph.image(count: attentionCount))
+                    }
+                    .labelStyle(.iconOnly)
+                }
+                .accessibilityValue(AgentDetailHeaderAttention.spokenValue(attentionCount) ?? "")
             }
             .visibilityPriority(.high)
         }
@@ -642,8 +652,14 @@ enum AgentDetailHeaderAttention {
         }
     }
 
-    static func count(in agents: [ConsoleAgent], excluding open: ConsoleAgent.ID) -> Int {
-        agents.count { $0.id != open && wantsAttention($0.agent.status) }
+    /// `status` is how each Agent is shown, which the strip decides: the Host's
+    /// status, except that an Agent the Host calls idle can show as blocked from
+    /// a question seen only in Chat.
+    static func count(
+        in agents: [ConsoleAgent], excluding open: ConsoleAgent.ID,
+        status: (ConsoleAgent) -> AgentStatus = { $0.agent.status }
+    ) -> Int {
+        agents.count { $0.id != open && wantsAttention(status($0)) }
     }
 
     /// "3", or "9+" past nine; nil for none, which shows no count.
@@ -665,9 +681,48 @@ enum AgentDetailHeaderAttention {
 }
 
 extension ConsoleStore {
-    /// How many Agents other than `open` ask for the user.
-    func attentionCount(excluding open: ConsoleAgent.ID) -> Int {
-        AgentDetailHeaderAttention.count(in: agents, excluding: open)
+    /// How many Agents other than `open` ask for the user, by how `status` shows
+    /// each; the Host's own status where none is given.
+    func attentionCount(
+        excluding open: ConsoleAgent.ID, status: (ConsoleAgent) -> AgentStatus = { $0.agent.status }
+    ) -> Int {
+        AgentDetailHeaderAttention.count(in: agents, excluding: open, status: status)
+    }
+}
+
+/// The rail's Back as one template image, for a native toolbar item, which
+/// takes a symbol or an image and drops a view laid over it: the chevron, and
+/// with other Agents asking for the user a capsule beside it whose count is cut
+/// out of it.
+enum AgentDetailHeaderBackGlyph {
+    static func image(count: Int, pointSize: CGFloat = 17) -> UIImage {
+        let configuration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold, scale: .medium)
+        guard
+            let chevron = UIImage(systemName: "chevron.left", withConfiguration: configuration)?
+                .withTintColor(.black, renderingMode: .alwaysOriginal)
+        else { return UIImage() }
+        guard let badge = AgentDetailHeaderAttention.badge(count) else {
+            return chevron.withRenderingMode(.alwaysTemplate)
+        }
+        let text = NSAttributedString(
+            string: badge,
+            attributes: [.font: UIFont.systemFont(ofSize: 11, weight: .bold), .foregroundColor: UIColor.black])
+        let textSize = text.size()
+        let capsule = CGSize(width: max(16, ceil(textSize.width) + 8), height: 16)
+        let gap: CGFloat = 3
+        let size = CGSize(
+            width: chevron.size.width + gap + capsule.width, height: max(chevron.size.height, capsule.height))
+        let drawn = UIGraphicsImageRenderer(size: size).image { context in
+            chevron.draw(at: CGPoint(x: 0, y: (size.height - chevron.size.height) / 2))
+            let box = CGRect(
+                x: chevron.size.width + gap, y: (size.height - capsule.height) / 2, width: capsule.width,
+                height: capsule.height)
+            UIColor.black.setFill()
+            UIBezierPath(roundedRect: box, cornerRadius: capsule.height / 2).fill()
+            context.cgContext.setBlendMode(.clear)
+            text.draw(at: CGPoint(x: box.midX - textSize.width / 2, y: box.midY - textSize.height / 2))
+        }
+        return drawn.withRenderingMode(.alwaysTemplate)
     }
 }
 
@@ -731,14 +786,16 @@ extension View {
         actions: [AgentDetailHeaderAction],
         surfaceSwitch: AgentDetailSurfaceSwitch? = nil,
         onBack: (() -> Void)? = nil,
-        details: [AgentDetailHeaderDetails.Line] = []
+        details: [AgentDetailHeaderDetails.Line] = [],
+        attentionCount: Int = 0
     ) -> some View {
         toolbar {
             #if compiler(>=6.4)
             if #available(iOS 27.1, *), placement == .verticalToolbar {
                 AgentDetailHeaderVerticalBarControls(
                     isExpanded: isExpanded, actions: actions,
-                    surfaceSwitch: surfaceSwitch, onBack: onBack, details: details)
+                    surfaceSwitch: surfaceSwitch, onBack: onBack, details: details,
+                    attentionCount: attentionCount)
             } else if placement == .horizontalToolbar {
                 AgentDetailHeaderBarControls(
                     palette: palette, isExpanded: isExpanded, actions: actions,

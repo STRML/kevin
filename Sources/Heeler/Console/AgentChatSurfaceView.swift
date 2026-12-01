@@ -588,7 +588,8 @@ struct AgentChatSurfaceView: View {
             actions: backHeaderActions,
             surfaceSwitch: terminalSurfaceSwitch,
             onBack: showsBackButton && usesVerticalToolbar ? { dismiss() } : nil,
-            details: AgentDetailHeaderDetails.lines(title: AgentDetailHeaderTitle(agent), settings: sessionSettings))
+            details: AgentDetailHeaderDetails.lines(title: AgentDetailHeaderTitle(agent), settings: sessionSettings),
+            attentionCount: console.attentionCount(excluding: agent.id))
         .prioritizesVerticalDetailToolbar()
     }
 
