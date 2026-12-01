@@ -144,10 +144,10 @@ JSON text, and its `plan` is what is shown), else from the agent's
   A file there that is not JSON counts as off.
 - **One line per pane.** For the app's Agents list the Helper also keeps
   `cmux/summaries.json` (mode 0600, replaced by rename, under 256 KB), read by the
-  loop: `{v: 1, boot, wrote, panes: {<SURFACE>: {session, pid?, k, text, at}}}`.
+  loop: `{v: 1, boot, wrote, panes: {<SURFACE>: {session, k, text, at}}}`.
   `wrote` is when the file was last written, and it is written again every thirty
   seconds when nothing changed, so a reader can tell a Helper that is gone from one
-  with nothing new to say. `pid` is the process the Helper judged for that pane. `k` is `ask`
+  with nothing new to say. `k` is `ask`
   (a blocked pane's question, or the tool and command awaiting approval), `said`
   (the newest thing a working Agent said this turn, or an idle one's last message),
   `prompt` (a working Agent that has said nothing yet) or `error`. `text` is one line
@@ -156,7 +156,9 @@ JSON text, and its `plan` is what is shown), else from the agent's
   from the notification's generic words, and a pane the Helper excludes has none.
   A working pane is read again after five seconds, and only if its transcript's size
   or time changed. A pane that is idle, blocked or in error is read when a hook or
-  notification moves it on. The file is only written when its content changes, drops
+  notification moves it on, and all are read again after lost events. A line is
+  written only if the newest snapshot still says what it was read for, and the
+  owner's choice and the registration are asked again just before the write. The file is only written when its content changes, drops
   the oldest lines past 256 KB, and is removed when `include_text` is off, when no
   device is registered, and when the Helper stops.
 - **Cost.** One process table answers for every event sent before it was taken. A

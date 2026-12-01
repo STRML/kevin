@@ -318,6 +318,7 @@ async function watch({ directory, connect, book, notifier, summaries, userActive
         enqueue(() => {
           book.noteSequence(seq, boot);
           book.forgetProgramStates(boot);
+          summaries.forget();
         });
       },
     },
@@ -326,7 +327,12 @@ async function watch({ directory, connect, book, notifier, summaries, userActive
       complain(`connected to cmux ${ack.boot_id}`);
       book.enter(ack.boot_id);
       // In turn, so what an earlier event said cannot return after a gap.
-      if (ack.resume?.gap === true) enqueue(() => book.forgetProgramStates(ack.boot_id));
+      if (ack.resume?.gap === true) {
+        enqueue(() => {
+          book.forgetProgramStates(ack.boot_id);
+          summaries.forget();
+        });
+      }
       const isUsable = requests !== null && !requests.connection.isClosed;
       if (!isUsable || (requests.boot !== null && requests.boot !== ack.boot_id)) openConnection();
       requests.boot = ack.boot_id;

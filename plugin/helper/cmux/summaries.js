@@ -20,7 +20,7 @@ import {
   plain,
   textOf,
 } from "./detail.js";
-import { includesText } from "./notifier.js";
+import { includesText, wantsCmuxFollower } from "./notifier.js";
 import { claudeTail, codexTail } from "./transcript.js";
 
 const FILE = join("cmux", "summaries.json");
@@ -48,6 +48,8 @@ function hasMovedOn(pane) {
     (current.requestAt ?? 0) !== (pane.requestAt ?? 0)
   );
 }
+
+const NOT_TRIED = Symbol("not tried");
 
 const fresh = (key) => ({ key, tries: 0, readAt: -Infinity, words: undefined, stamp: null, path: null });
 
@@ -102,12 +104,16 @@ const assistantText = (entry) => {
   return blocks.map((block) => block?.text).filter((text) => typeof text === "string").join("\n");
 };
 
-const startsCodexTurn = ({ type, payload }) =>
-  type === "event_msg" && ["task_started", "turn_started", "user_message"].includes(payload?.type);
+const isEvent = (types) => ({ type, payload }) => type === "event_msg" && types.includes(payload?.type);
+const startsCodexTurn = isEvent(["task_started", "turn_started", "user_message"]);
+const opensCodexTurn = isEvent(["task_started", "turn_started"]);
 
-function codexWords({ status, entries }) {
+function codexWords({ status, entries, pane }) {
   const stamped = entries.map((entry) => ({ ...entry, at: instant(entry.timestamp) })).filter((entry) => entry.at !== null);
   const begun = stamped.findLastIndex(startsCodexTurn);
+  // A prompt a hook reported that the rollout does not hold yet: what it holds is an earlier turn's.
+  const start = pane.strongAt ?? 0;
+  if (start > 0 && begun >= 0 && stamped[begun].at + SAME_PROMPT_MS < start) return null;
   const after = stamped.slice(begun + 1);
   const completion = after.findLast((entry) => entry.type === "event_msg" && entry.payload?.type === "task_complete");
   if (status === "error") {
@@ -120,7 +126,9 @@ function codexWords({ status, entries }) {
   }
   const last = after.findLast((entry) => typeof assistantText(entry) === "string" && assistantText(entry).trim() !== "");
   if (last !== undefined) return wordsOf("said", plain(assistantText(last)), last.at);
-  const typed = stamped.findLast((entry) => entry.type === "event_msg" && entry.payload?.type === "user_message");
+  // Only a prompt that belongs to the turn that began last.
+  const opened = stamped.findLastIndex(opensCodexTurn);
+  const typed = stamped.slice(Math.max(opened, 0)).findLast(isEvent(["user_message"]));
   return status === "working" && typed !== undefined ? wordsOf("prompt", typed.payload.message, typed.at) : null;
 }
 
@@ -144,6 +152,8 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
   let epoch = 0;
   let running = null;
   let queued = null;
+  // What the newest snapshot says of each pane, so a read that began on an older one publishes nothing.
+  let latest = { boot: null, keys: new Map() };
 
   function remove() {
     rmSync(path, { force: true });
@@ -176,7 +186,8 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
   async function transcriptWords(item, state) {
     const { pane, status } = item;
     const reader = READERS[pane.kind];
-    if (reader === undefined || missing.get(pane.session.id) > now()) return null;
+    if (reader === undefined) return null;
+    if (missing.get(pane.session.id) > now()) return NOT_TRIED;
     const tail = await reader.tail(pane, home, { path: state.path, stamp: state.stamp });
     if (tail === null) {
       missing.set(pane.session.id, now() + MISSING_FOR_MS);
@@ -198,14 +209,17 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
   };
 
   const isDue = (state) =>
-    state.words === undefined
-      ? true
-      : now() - state.readAt >= WORKING_EVERY_MS && (state.words === null ? state.tries < TRIES_WHEN_EMPTY : state.isWorking);
+    state.words === undefined ||
+    (now() - state.readAt >= WORKING_EVERY_MS &&
+      (state.isWorking || (state.words === null && state.tries < TRIES_WHEN_EMPTY)));
+
+  const keyOf = ({ status, counters, pane }) =>
+    [pane.session.id, pane.session.workstream, status, pane.notice?.id, pane.strongAt, pane.requestAt, ...counters].join("\u0000");
 
   async function summarize(item) {
-    const { surface, status, counters, pane } = item;
+    const { surface, status, pane } = item;
     if (!pane.session?.id) return null;
-    const key = [pane.session.id, status, pane.notice?.id, pane.strongAt, pane.requestAt, ...counters].join("\u0000");
+    const key = keyOf(item);
     let state = memory.get(surface);
     if (state?.key !== key) {
       state = fresh(key);
@@ -213,8 +227,6 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     }
     state.isWorking = status === "working";
     if (!isDue(state)) return state.words;
-    state.readAt = now();
-    state.tries += 1;
     let words = null;
     if (!hasMovedOn(pane)) {
       try {
@@ -223,6 +235,9 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
         words = null;
       }
     }
+    if (words === NOT_TRIED) return state.words ?? null;
+    state.readAt = now();
+    state.tries += 1;
     if (hasMovedOn(pane)) words = null;
     state.words = words;
     return words;
@@ -230,7 +245,8 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
 
   async function run(next) {
     const mine = epoch;
-    if (!includesText(directory)) {
+    const isAllowed = () => includesText(directory) && wantsCmuxFollower(directory);
+    if (!isAllowed()) {
       remove();
       return;
     }
@@ -248,12 +264,15 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
       if (words !== null) found.push([item, words]);
     }
     for (const [item, words] of found) {
-      if (hasMovedOn(item.pane)) continue;
-      const { pid } = item.pane;
-      panes[item.surface] = { session: item.pane.session.id, ...(Number.isSafeInteger(pid) ? { pid } : {}), ...words };
+      // Not what a newer snapshot or a prompt since has moved on from.
+      const isCurrent = latest.boot === next.boot && latest.keys.get(item.surface) === keyOf(item);
+      if (isCurrent && !hasMovedOn(item.pane)) panes[item.surface] = { session: item.pane.session.id, ...words };
     }
     for (const surface of memory.keys()) if (!live.has(surface)) memory.delete(surface);
-    if (mine === epoch) publish(panes);
+    if (mine !== epoch) return;
+    // The owner may have turned text off, or removed the last device, during the reads.
+    if (isAllowed()) publish(panes);
+    else remove();
   }
 
   async function drain(first) {
@@ -272,6 +291,10 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
   return {
     refresh(newBoot, items) {
       const next = { boot: newBoot, items };
+      latest = {
+        boot: newBoot,
+        keys: new Map(items.filter((entry) => entry.pane.session?.id).map((entry) => [entry.surface, keyOf(entry)])),
+      };
       if (running !== null) {
         queued = next;
         return running;
@@ -280,6 +303,10 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
         running = null;
       });
       return running;
+    },
+    /** Reads everything again, after events were lost that may have moved panes on. */
+    forget() {
+      memory.clear();
     },
     clear() {
       epoch += 1;

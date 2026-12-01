@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { cmuxSummaries } from "../helper/cmux/summaries.js";
 
@@ -23,12 +24,30 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "hh-summary-dir-"));
   home = mkdtempSync(join(tmpdir(), "hh-summary-home-"));
   clock = START + 600_000;
+  register(true);
 });
 
 afterEach(() => {
   rmSync(directory, { recursive: true, force: true });
   rmSync(home, { recursive: true, force: true });
 });
+
+const register = (isOn) =>
+  writeFileSync(
+    join(directory, "notifications.json"),
+    JSON.stringify({
+      v: 1,
+      devices: isOn ? [{ token: "a0".repeat(32), key: Buffer.alloc(32, 1).toString("base64url"), env: "sandbox", session: "cmux", notify: { blocked: true, done: true } }] : [],
+    }),
+  );
+
+const gate = () => {
+  let release;
+  const opened = new Promise((resolve) => {
+    release = resolve;
+  });
+  return { opened, release };
+};
 
 const summaries = () => cmuxSummaries({ directory, home, now: () => clock });
 const file = () => join(directory, "cmux", "summaries.json");
@@ -348,15 +367,9 @@ suite("the summaries file", () => {
     assert.deepEqual(written().panes, first.panes);
   });
 
-  test("names the process the words belong to", async () => {
+  test("names no process, which the loop knows better", async () => {
     transcript([prompt(0, "go"), said(10, "hello")]);
     await summaries().refresh(BOOT, [item("working", { pid: 4242 })]);
-    assert.equal(written().panes.ABC.pid, 4242);
-  });
-
-  test("names no process it does not know", async () => {
-    transcript([prompt(0, "go"), said(10, "hello")]);
-    await summaries().refresh(BOOT, [item("working", { pid: null })]);
     assert.equal("pid" in written().panes.ABC, false);
   });
 
@@ -421,5 +434,136 @@ suite("the summaries file", () => {
     transcript([prompt(0, "go"), said(10, "safe‮text\u0007 here​")]);
     await summaries().refresh(BOOT, [item("idle")]);
     assert.equal(written().panes.ABC.text, "safetext here");
+  });
+});
+
+suite("a summary that must not outlive what it was read for", () => {
+  const notice = (id) => ({ id, class: "waiting", createdAt: START + 30_000, read: false, body: "x" });
+  const asking = (text, held) => async () => {
+    await held?.opened;
+    return {
+      items: [{ id: "r", workstream_id: workstream(SESSION), status: "pending", kind: "question", created_at: at(30).slice(0, 19) + "Z", questions: [{ prompt: text }] }],
+    };
+  };
+
+  test("is not written when the owner turns text off while it is read", async () => {
+    const held = gate();
+    const reading = summaries().refresh(BOOT, [item("blocked", { notice: notice("n1"), feed: asking("Which?", held) })]);
+    await sleep(5);
+    writeFileSync(join(directory, "cmux-notify.json"), '{"include_text": false}');
+    held.release();
+    await reading;
+    assert.equal(existsSync(file()), false);
+  });
+
+  test("is not written when the last device is removed while it is read", async () => {
+    const held = gate();
+    const reading = summaries().refresh(BOOT, [item("blocked", { notice: notice("n1"), feed: asking("Which?", held) })]);
+    await sleep(5);
+    register(false);
+    held.release();
+    await reading;
+    assert.equal(existsSync(file()), false);
+  });
+
+  test("is not written for a pane a newer snapshot has already moved on", async () => {
+    const writer = summaries();
+    const first = gate();
+    const second = gate();
+    const older = writer.refresh(BOOT, [item("blocked", { notice: notice("n1"), feed: asking("Old question?", first) }, [1, 1])]);
+    await sleep(5);
+    const newer = writer.refresh(BOOT, [item("blocked", { notice: notice("n2"), feed: asking("New question?", second) }, [1, 2])]);
+    first.release();
+    await sleep(20);
+    const seen = existsSync(file()) ? readFileSync(file(), "utf8") : "";
+    assert.ok(!seen.includes("Old question?"), seen);
+    second.release();
+    await Promise.all([older, newer]);
+    assert.equal(written().panes.ABC.text, "New question?");
+  });
+
+  test("is not written for a pane a newer snapshot no longer lists", async () => {
+    const writer = summaries();
+    const held = gate();
+    const older = writer.refresh(BOOT, [item("blocked", { notice: notice("n1"), feed: asking("Gone?", held) })]);
+    await sleep(5);
+    const newer = writer.refresh(BOOT, []);
+    held.release();
+    await Promise.all([older, newer]);
+    assert.deepEqual(written().panes, {});
+  });
+
+  test("is read again after a gap in cmux's events", async () => {
+    transcript([prompt(0, "go"), said(10, "first")]);
+    const writer = summaries();
+    await writer.refresh(BOOT, [item("idle")]);
+    transcript([prompt(0, "go"), said(10, "first"), said(11, "second")]);
+    writer.forget();
+    await writer.refresh(BOOT, [item("idle")]);
+    assert.equal(written().panes.ABC.text, "second");
+  });
+});
+
+suite("a working pane that starts with nothing to read", () => {
+  test("is read again on the five-second beat once its transcript exists", async () => {
+    const writer = summaries();
+    await writer.refresh(BOOT, [item("working")]);
+    for (let beat = 0; beat < 8; beat += 1) {
+      clock += 5000;
+      await writer.refresh(BOOT, [item("working")]);
+    }
+    transcript([prompt(0, "go"), said(10, "now it is there")]);
+    clock += 35_000;
+    await writer.refresh(BOOT, [item("working")]);
+    assert.equal(written().panes.ABC.text, "now it is there");
+  });
+
+  test("does not look for a missing transcript at every snapshot", async () => {
+    const writer = summaries();
+    await writer.refresh(BOOT, [item("working")]);
+    transcript([prompt(0, "go"), said(10, "appears")]);
+    clock += 6000;
+    await writer.refresh(BOOT, [item("working")]);
+    assert.deepEqual(written().panes, {});
+    clock += 30_000;
+    await writer.refresh(BOOT, [item("working")]);
+    assert.equal(written().panes.ABC.text, "appears");
+  });
+});
+
+suite("a Codex pane's second turn", () => {
+  const id = "019f6a3c-0c00-7000-8000-000000000001";
+  const rollout = (records) => {
+    const day = new Date(Number.parseInt(id.replaceAll("-", "").slice(0, 12), 16));
+    const two = (value) => String(value).padStart(2, "0");
+    const folder = join(home, ".codex", "sessions", String(day.getFullYear()), two(day.getMonth() + 1), two(day.getDate()));
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `rollout-2026-07-16T00-00-00-${id}.jsonl`), lines(records));
+  };
+  const event = (seconds, type, extra = {}) => ({ timestamp: at(seconds), type: "event_msg", payload: { type, ...extra } });
+  const answer = (seconds, text) => ({
+    timestamp: at(seconds),
+    type: "response_item",
+    payload: { type: "message", role: "assistant", content: [{ type: "output_text", text }] },
+  });
+  const firstTurn = [event(0, "task_started"), event(0, "user_message", { message: "first prompt" }), answer(9, "First answer."), event(20, "task_complete", { last_agent_message: "First answer." })];
+  const codex = (extra = {}) => ({ surface: "ABC", status: "working", counters: [2, 1], pane: paneOf({ kind: "codex", session: { id, workstream: workstream(id), cwd: "/work/api" }, strongAt: 0, ...extra }) });
+
+  test("shows nothing of the first turn once the second has started", async () => {
+    rollout([...firstTurn, event(60, "task_started")]);
+    await summaries().refresh(BOOT, [codex()]);
+    assert.deepEqual(written().panes, {});
+  });
+
+  test("shows the second turn's prompt once it is written", async () => {
+    rollout([...firstTurn, event(60, "task_started"), event(60, "user_message", { message: "second prompt" })]);
+    await summaries().refresh(BOOT, [codex()]);
+    assert.deepEqual(written().panes.ABC, { session: id, k: "prompt", text: "second prompt", at: START + 60_000 });
+  });
+
+  test("shows nothing when a hook reports a prompt the rollout does not hold yet", async () => {
+    rollout(firstTurn);
+    await summaries().refresh(BOOT, [codex({ strongAt: START + 120_000 })]);
+    assert.deepEqual(written().panes, {});
   });
 });
