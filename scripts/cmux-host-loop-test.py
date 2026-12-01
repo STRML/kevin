@@ -1905,12 +1905,18 @@ class ViewportTests(unittest.TestCase):
         second.none("viewport")
 
     def test_a_resize_never_takes_a_size_nobody_asked_for(self):
-        loop = Loop(self)
+        # No periodic check, so every request about this viewer is the resize's own.
+        loop = Loop(self, timing={"renew": 30})
         loop.expect("inventory")
         loop.attach()
+        loop.expect("grid")
+        before = len(loop.fake.calls)
         self.assertEqual(self.resize(loop, 2)["error"]["code"], "not_owner")
+        self.assertEqual(
+            [m for m, p in loop.fake.calls[before:] if p.get("client_id") == loop.participant()], [])
         time.sleep(0.3)
         self.assertIsNone(loop.size_held())
+        self.assertEqual(list(Path(loop.fake.state.name).glob("sized-*")), [])
 
     def test_a_resize_after_the_size_was_given_back_waits_for_a_take(self):
         loop = self.start()

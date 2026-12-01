@@ -1097,21 +1097,28 @@ class Loop:
         attachment.poll_at = 0.0
         return {"surface_id": attachment.surface, "seq": attachment.screens + 1}
 
+    def require_owner(self, attachment):
+        self.yield_if_claimed(attachment)
+        if not attachment.asserting:
+            raise Failure("not_owner", "This viewer does not hold the terminal's size")
+
     def viewport(self, command):
         attachment = self.attachment(command)
         columns, rows = command.get("columns"), command.get("rows")
         if type(columns) is not int or type(rows) is not int or columns <= 0 or rows <= 0:
             raise Failure("invalid", "columns and rows must be positive integers")
+        take = command.get("take") is True
+        if not take:
+            self.require_owner(attachment)
         self.authorize(attachment)
         self.still_wanted()
-        if command.get("take") is True:
+        if take:
             # The viewer who took last holds the pane's size, on this loop and every other.
             self.state.write("claim-" + attachment.surface, attachment.participant)
             attachment.asserting = True
         else:
-            self.yield_if_claimed(attachment)
-            if not attachment.asserting:
-                raise Failure("not_owner", "This viewer does not hold the terminal's size")
+            # Another may have taken it while cmux answered.
+            self.require_owner(attachment)
         # cmux's own limits.
         attachment.size = (min(max(columns, 20), 300), min(max(rows, 5), 120))
         attachment.renew_at = attachment.poll_at = 0.0
