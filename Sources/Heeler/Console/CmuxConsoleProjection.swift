@@ -232,10 +232,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             guard held == attachment else { return }
             end(surface, reason)
         case .viewportLost(let gen, let attachment, _) where gen == generation:
-            if let surface = surfaces[attachment.surfaceID], surface.attachment == attachment,
-               let owner = surface.sizeClaims.owner {
-                surface.viewers[owner]?.lostSize()
-                surface.sizeClaims.lose()
+            if let surface = surfaces[attachment.surfaceID], surface.attachment == attachment {
+                for loser in surface.sizeClaims.lose() { surface.viewers[loser]?.lostSize() }
             }
             return
         default: return
@@ -563,31 +561,37 @@ extension CmuxViewportLedger {
 
 /// Which view here holds a pane's size. The Host sees one attachment for all of
 /// them, so only this tells them apart. A view owns the size from the moment it
-/// asks, and a refused take leaves it with whoever the Host last gave it to.
+/// asks, and a refused take leaves it with whoever the Host last gave it to. The
+/// Host applies takes in the order asked, so one answered after a later one has
+/// nothing left to give.
 struct CmuxSizeClaims {
-    private var confirmed: (user: UUID, take: Int)?
+    private var holder: UUID?
     /// Takes sent and not yet answered, oldest first.
-    private var out: [(take: Int, user: UUID, isLost: Bool)] = []
+    private var out: [(take: Int, user: UUID)] = []
     private var asked = 0
+    /// The newest take the Host is known to have applied.
+    private var applied = 0
 
-    var owner: UUID? { out.last(where: { !$0.isLost })?.user ?? confirmed?.user }
-    var hasTakeOut: Bool { !out.isEmpty }
+    var owner: UUID? { out.last(where: { $0.take > applied })?.user ?? holder }
+    var hasTakeOut: Bool { out.contains { $0.take > applied } }
 
     mutating func ask(_ user: UUID) -> Int {
         asked += 1
-        out.append((asked, user, false))
+        out.append((asked, user))
         return asked
     }
 
-    /// The Host applied `take`, or may have. Returns the view that held the size
-    /// until now, if that was another one.
+    /// The Host applied `take`, or may have. Returns the view that has lost the
+    /// size by it: the one that held it, or this one where a later take already
+    /// passed it by.
     mutating func confirm(_ take: Int) -> UUID? {
         guard let index = out.firstIndex(where: { $0.take == take }) else { return nil }
-        let answered = out.remove(at: index)
-        guard !answered.isLost, take > confirmed?.take ?? 0 else { return nil }
-        let before = confirmed?.user
-        confirmed = (answered.user, take)
-        return before == answered.user ? nil : before
+        let user = out.remove(at: index).user
+        guard take > applied else { return user == owner ? nil : user }
+        applied = take
+        let before = holder
+        holder = user
+        return before == user ? nil : before
     }
 
     mutating func refuse(_ take: Int) {
@@ -595,13 +599,18 @@ struct CmuxSizeClaims {
     }
 
     mutating func giveUp(_ user: UUID) {
-        if confirmed?.user == user { confirmed = nil }
+        if holder == user { holder = nil }
     }
 
-    /// Another client of the Host took the size from all of them.
-    mutating func lose() {
-        confirmed = nil
-        for index in out.indices { out[index].isLost = true }
+    /// Another client of the Host took the size from all of them. Returns every
+    /// view that held it or had asked for it.
+    mutating func lose() -> Set<UUID> {
+        var losers = Set(out.map { $0.user })
+        if let holder { losers.insert(holder) }
+        holder = nil
+        out.removeAll()
+        applied = asked
+        return losers
     }
 }
 
