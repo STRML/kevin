@@ -9,6 +9,8 @@ struct CmuxChatTypingTests {
     private final class Pane {
         var connectionID = UUID()
         var pid = 42
+        var start = "before"
+        var program = ChatProgram.claude
         var connected = true
         var paint = "Allow this action?"
         var blocked = false
@@ -25,7 +27,7 @@ struct CmuxChatTypingTests {
                     guard self.connected else { throw TransportError.cancelled }
                     return CmuxChatSnapshot(
                         holder: CmuxChatHolder(surfaceID: "surface", connectionID: self.connectionID,
-                                               pid: self.pid, program: .claude),
+                                               pid: self.pid, program: self.program, start: self.start),
                         screen: ANSIScreenDecoder.decode(self.paint), bracketedPaste: self.bracketed, blocked: self.blocked)
                 },
                 write: { input in
@@ -41,12 +43,13 @@ struct CmuxChatTypingTests {
     }
 
     @Test func aSendPastesOnceAndSubmitsOnlyOnTheOriginalForegroundAndConnection() async throws {
-        for change in ["none", "process", "connection", "disconnect", "blocked", "lost acknowledgement"] {
+        for change in ["none", "process", "pid reuse", "connection", "disconnect", "blocked", "lost acknowledgement"] {
             let pane = Pane()
             let typing = CmuxChatTyping(open: { try pane.open() })
             pane.afterWrite = {
                 switch change {
                 case "process": pane.pid += 1
+                case "pid reuse": pane.start = "after"
                 case "connection": pane.connectionID = UUID()
                 case "disconnect": pane.connected = false
                 case "blocked": pane.blocked = true
@@ -76,6 +79,18 @@ struct CmuxChatTypingTests {
         #expect(pane.writes == ["online", "enter"])
     }
 
+    @Test func sendCannotTypeIntoTheReplacementForTheAgentChatLastRead() async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.pid += 1
+        guard case .refused = await typing.send("for the previous agent", route: .chat, attach: nil) else {
+            Issue.record("The former foreground changed before Send")
+            return
+        }
+        #expect(pane.writes.isEmpty)
+    }
+
     @Test func aCardAnswerRequiresTheSameDialogAndTheSameAgent() async throws {
         for change in ["none", "screen", "process", "connection"] {
             let pane = Pane()
@@ -98,5 +113,31 @@ struct CmuxChatTypingTests {
             }
             #expect(pane.writes == (change == "none" ? ["down", "enter"] : []))
         }
+    }
+
+    @Test(arguments: [
+        (ChatProgram.claude, "claude-02-c1-bash-blocked", BlockedDialogKind.claudeBash),
+        (.claude, "claude-14-c4-review", .claudeQuestionReview),
+        (.codex, "codex-01-x1-exec", .codexExec),
+        (.codex, "codex-05-x3-q2", .codexQuestion),
+    ])
+    func capturedCardsAnswerThroughTheCmuxAttach(program: ChatProgram, fixture: String, kind: BlockedDialogKind) async throws {
+        let pane = Pane()
+        pane.program = program
+        pane.blocked = true
+        pane.paint = try ScreenFixture.text(fixture)
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        let store = BlockedCardStore(program: program, io: typing.blockedScreen)
+        store.update(activity: .blocked)
+        await store.refresh()
+        guard case .card(let shown) = store.content else {
+            Issue.record("Expected the captured \(kind) card")
+            return
+        }
+        #expect(shown.dialog.kind == kind)
+        pane.afterWrite = { pane.paint = ""; pane.blocked = false }
+        await store.perform(.choose(ordinal: 1), shownCard: shown)
+        #expect(pane.writes == ["1"])
+        pane.afterWrite = nil
     }
 }

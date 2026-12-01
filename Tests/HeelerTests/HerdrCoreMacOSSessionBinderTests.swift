@@ -196,6 +196,8 @@ struct HerdrCoreMacOSSessionBinderTests {
                                              kind: "claude", cwd: core.cwd)
         binder.processScope = .cmux(surfaceID: Self.surfaceID)
         #expect(try await binder.check(record) == Self.cannotTell(.claude))
+        let connection = UUID()
+        #expect(try await binder.cmuxChatHolder(of: record, connectionID: connection) == nil)
 
         foreground.environment["HC_SCOPE"] = nil
         await rig.table.add(foreground.process)
@@ -210,6 +212,9 @@ struct HerdrCoreMacOSSessionBinderTests {
             .replacingOccurrences(of: "0d8ecfef-5bc7-4f7d-af22-2c185d16d85c", with: Self.surfaceID),
             at: "\(entry)/\(worker.pid).json")
         #expect(try await binder.check(record) == expected)
+        #expect(try await binder.cmuxChatHolder(of: record, connectionID: connection) ==
+            CmuxChatHolder(surfaceID: Self.surfaceID, connectionID: connection, pid: foreground.pid,
+                           program: .claude, start: foreground.start))
         foreground.environment["CMUX_SURFACE_ID"] = UUID().uuidString
         await rig.table.add(foreground.process)
         #expect(try await binder.check(record) == Self.cannotTell(.claude))

@@ -5,6 +5,7 @@ struct CmuxChatHolder: Equatable, Sendable {
     let connectionID: UUID
     let pid: Int
     let program: ChatProgram
+    let start: String
 }
 
 struct CmuxChatSnapshot: Sendable {
@@ -85,6 +86,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
             if case .paste(let text) = input, text.contains(where: \.isNewline), !sample.bracketedPaste {
                 throw Refusal(message: ComposerRefusal.programNotAcceptingPaste.message)
             }
+            try Task.checkCancellation()
             try await attach.write(input)
         }
     }
@@ -95,12 +97,15 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         guard !writing else { return .refused(.inputNotReady(Self.busy)) }
         writing = true
         defer { writing = false }
+        let expected = route == .chat ? screenHolder : nil
         do {
             return try await withAttach { lease in
                 if let refusal = await verifying?.refusal() { return .refused(refusal) }
                 let before = try await lease.read()
+                if let expected, expected != before.holder { return .refused(.inputNotReady(Self.agentChanged)) }
                 guard !before.blocked else { return .refused(.agentBlocked) }
                 guard before.bracketedPaste else { return .refused(.programNotAcceptingPaste) }
+                try Task.checkCancellation()
                 do {
                     try await lease.write(.paste(text))
                 } catch is TerminalAttachInputError {
@@ -110,7 +115,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 }
                 if let refusal = await verifying?.refusal(staged: text) { return .refused(refusal) }
                 guard let after = try? await lease.read(), after.holder == before.holder,
-                      !after.blocked, after.bracketedPaste else {
+                      !after.blocked, after.bracketedPaste, !Task.isCancelled else {
                     return .refused(.notSubmitted(Self.pastedOnly))
                 }
                 do {
@@ -128,6 +133,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     }
 
     private static let busy = String(localized: "Another input is still being sent to this terminal.")
+    private static let agentChanged = String(localized: "The foreground Agent changed. Reopen Chat before sending.")
     private static let disconnected = String(localized: "The cmux terminal is unavailable. Check the connection and try again.")
     private static let pastedOnly = String(localized: "The draft was pasted. Check the terminal before pressing Enter.")
 }
