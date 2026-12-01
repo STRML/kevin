@@ -46,7 +46,7 @@ struct RexInventoryLiveTests {
             case .status(let status):
                 statuses.append(status)
                 if case .failed(let failure) = status { Issue.record("The session failed: \(failure)") }
-            case .server, .inventoryRefreshFinished:
+            case .server, .inventoryRefreshFinished, .connectionHealthChanged:
                 break
             case .inventory(let next):
                 inventory = next
