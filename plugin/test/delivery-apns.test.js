@@ -683,7 +683,8 @@ suite("a connection that breaks under a push", () => {
     });
   }
 
-  test("a GOAWAY leaves the push APNs accepted to finish, and repeats only the refused one", async () => {
+  // Node closes the connection gracefully on code 0 and destroys it on any other.
+  for (const code of [0, 2]) test(`a GOAWAY with code ${code} sends the push APNs accepted once, and repeats only the refused one`, async () => {
     let accepted;
     let seen = 0;
     let arrived;
@@ -697,7 +698,7 @@ suite("a connection that breaks under a push", () => {
         return { status: 200 };
       }
       if (seen === 2) {
-        request.session.goaway(0, accepted);
+        request.session.goaway(code, accepted);
         return { hang: true };
       }
       return { status: 200 };

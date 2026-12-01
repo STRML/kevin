@@ -30,9 +30,11 @@ ciphertext, the counts and the Host's address. This decision supersedes ADR
 - **No fallback.** Without a usable `apns.json`, the Helper opens no
   connection, logs each distinct reason once, and leaves every registration in
   place. It ignores `relay_url` in `notify.json`.
-- **Nothing counts as sent while unconfigured.** The next report after
-  `apns.json` becomes usable sends what then holds: an Agent still Blocked, in
-  Error or with an unseen Done.
+- **Nothing counts as sent while unconfigured.** Once `apns.json` becomes
+  usable, the next report that covers an Agent sends what then holds: Blocked,
+  Error or an unseen Done. That report is the next poll on tmux, the next
+  update on Rex and the Agent's next event on herdr-core. A Helper restart
+  covers every Agent.
 - **One provider token.** The Helper reuses an ES256 JWT for 50 minutes: Apple
   refuses one older than an hour and throttles a key that signs more than once
   in 20 minutes. Only a different key, key id or team id signs sooner, so
