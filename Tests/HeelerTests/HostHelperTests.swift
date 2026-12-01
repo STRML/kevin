@@ -1460,7 +1460,7 @@ struct HostHelperForeignRecordTests {
 
     private static func canExist(_ path: String) -> Bool { path.hasPrefix("/") && !path.contains("..") }
 
-    @Test(arguments: cases)
+    @Test(arguments: HostHelperForeignRecordTests.cases)
     func removalDoesNothingButNameTheEntry(_ foreign: Foreign) async throws {
         let (host, installer, _) = try await installed(foreign)
         let reading = try await installer.read()
@@ -1479,7 +1479,7 @@ struct HostHelperForeignRecordTests {
         #expect(await host.folders == before.1)
     }
 
-    @Test(arguments: cases)
+    @Test(arguments: HostHelperForeignRecordTests.cases)
     func tidyingDoesNothing(_ foreign: Foreign) async throws {
         let (host, installer, directory) = try await installed(foreign)
         // An app folder gone with the record left reads as an interrupted install.
@@ -1493,7 +1493,7 @@ struct HostHelperForeignRecordTests {
         #expect(await host.folders == before.1)
     }
 
-    @Test(arguments: cases)
+    @Test(arguments: HostHelperForeignRecordTests.cases)
     func aRepairWritesOurOwnRecordAndLeavesTheirsAlone(_ foreign: Foreign) async throws {
         let (host, installer, _) = try await installed(foreign)
         let reading = try await installer.read()
