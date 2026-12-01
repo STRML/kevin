@@ -154,6 +154,9 @@ class FakeCmux:
         self.panes: dict = {}
         self.refuse_first_lease = False
         self.cold: set = set()
+        # cmux 0.65.2's source gives the pane back some seconds after the last name lapses.
+        self.lapse_restores = False
+        self.sized: list = []
         self.calls: list = []
         self.refusal = None
         self.auth_required = False
@@ -239,6 +242,8 @@ class FakeCmux:
                 surface, client = key
                 self.viewports.get(surface, {}).pop(client, None)
                 del self.renewed[key]
+                if self.lapse_restores and not self.viewports.get(surface):
+                    self.panes[surface] = None
 
     def pane_size(self, surface=ONE):
         """The size the Mac pane is held to; None once it is the Mac's own again."""
@@ -274,6 +279,7 @@ class FakeCmux:
             self.renewed[(surface, params["client_id"])] = time.monotonic()
             self.panes[surface] = (
                 min(size[0] for size in reports.values()), min(size[1] for size in reports.values()))
+            self.sized.append((surface, self.panes[surface]))
             if new and self.refuse_first_lease:
                 return error("viewport_transition", "Terminal viewport is still resizing")
         if self.resizing and "viewport_columns" in params:
@@ -283,8 +289,9 @@ class FakeCmux:
             return ok(result)
         self.revision += 1
         text = self.screens[surface]
+        columns, rows = self.panes.get(surface) or (80, 24)
         result["render_grid"] = {
-            "format": "cmux.render-grid.v1", "surface_id": surface, "columns": 80, "rows": 24,
+            "format": "cmux.render-grid.v1", "surface_id": surface, "columns": columns, "rows": rows,
             "render_revision": self.revision, "terminal_theme_revision": 1000 + self.revision,
             "state_seq": self.revision, "render_epoch": "epoch",
             "row_spans": [{"row": 0, "column": 0, "style_id": 0, "text": text}],
@@ -1481,6 +1488,19 @@ class RestoreTests(unittest.TestCase):
         loop.assert_ok(loop.result(1))
         self.restored(loop)
 
+    def test_a_pane_cmux_has_already_given_back_is_not_resized_to_an_old_size(self):
+        fake = FakeCmux()
+        fake.lapse_restores = True
+        loop = self.start(plan=("up", "up", "up"), lease=0.05, fake=fake, timing={"renew": 30})
+        time.sleep(0.3)
+        fake.sized.clear()
+        loop.fake.connections[0].shutdown(socket.SHUT_RDWR)
+        loop.expect("connected", gen=2)
+        until(lambda: fake.sized, what="restore")
+        time.sleep(0.2)
+        self.assertEqual({size for _, size in fake.sized}, {(80, 24)})
+        self.assertIsNone(fake.pane_size())
+
     def test_a_lost_cmux_link_gives_the_pane_back_on_the_next(self):
         loop = self.start(plan=("up", "up", "up"), lease=0.05, timing={"renew": 30, "poll": 0.02})
         time.sleep(0.2)
@@ -1509,21 +1529,48 @@ class RestoreTests(unittest.TestCase):
 
 
 class EnvironmentTtyTests(unittest.TestCase):
-    TABLE = (
-        "  300 ??       /usr/sbin/daemon CMUX_SURFACE_ID=%s X=1\n"
-        "  210 ttys009  node worker.js CMUX_SURFACE_ID=%s\n"
-        "  205 ttys007  claude HOME=/Users/x CMUX_SURFACE_ID=%s PATH=/bin\n" % (TWO, TWO, TWO))
+    """cmux's own tty first; else the tty of the processes whose parent is outside the pane."""
+
+    def table(self, *rows):
+        return "".join(
+            "%5d %5d %-8s %s%s\n" % (pid, parent, tty, command, " CMUX_SURFACE_ID=%s X=1" % owner if owner else "")
+            for pid, parent, tty, command, owner in rows)
 
     def foreground(self, event):
         found = next(t for w in event["workspaces"] for t in w["terminals"] if t["id"] == TWO)
         return found["tty"], found["foreground_pid"], found["foreground_executable"]
 
+    def tty_for(self, *rows, fake=None):
+        loop = Loop(self, fake=fake, environment=self.table(*rows))
+        inventory = loop.expect("inventory")
+        return self.foreground(inventory)[0]
+
     def test_a_pane_cmux_knows_no_tty_for_is_found_by_its_processes_environment(self):
-        loop = Loop(self, environment=self.TABLE)
+        loop = Loop(self, environment=self.table((205, 1, "ttys007", "claude", TWO)))
         loop.table.write_text("205 205 205 ttys007 /opt/homebrew/bin/claude\n", encoding="utf-8")
         until(lambda: any(
             e["t"] == "inventory" and self.foreground(e) == ("ttys007", 205, "/opt/homebrew/bin/claude")
             for e in loop.seen), what="environment tty")
+
+    def test_a_worker_on_a_tty_of_its_own_does_not_stand_for_the_pane(self):
+        self.assertEqual(self.tty_for(
+            (900, 40, "ttys007", "zsh", TWO),
+            (950, 900, "ttys007", "claude", TWO),
+            (100, 950, "ttys009", "node worker.js", TWO)), "ttys007")
+
+    def test_a_multiplexer_in_the_pane_does_not_stand_for_it(self):
+        self.assertEqual(self.tty_for(
+            (505, 40, "ttys007", "login", None),
+            (510, 505, "ttys007", "tmux attach", TWO),
+            (200, 1, "??", "tmux new", TWO),
+            (210, 200, "ttys010", "zsh", TWO)), "ttys007")
+
+    def test_a_pane_two_ttys_could_belong_to_gets_neither(self):
+        self.assertIsNone(self.tty_for(
+            (900, 40, "ttys007", "zsh", TWO), (100, 1, "ttys009", "node orphan.js", TWO)))
+
+    def test_a_tty_cmux_gives_another_pane_is_not_taken(self):
+        self.assertIsNone(self.tty_for((900, 40, "ttys001", "zsh", TWO)))
 
     def test_environments_are_read_only_while_a_pane_lacks_a_tty_and_not_every_second(self):
         loop = Loop(self, timing={"environments": 30})
@@ -1536,6 +1583,14 @@ class EnvironmentTtyTests(unittest.TestCase):
         known.expect("inventory")
         time.sleep(0.3)
         self.assertEqual(sum(line == "environments\n" for line in known.stderr), 0)
+
+    def test_a_terminal_that_has_not_started_is_not_looked_for(self):
+        fake = FakeCmux()
+        fake.workspaces[0]["terminals"][1]["is_ready"] = False
+        loop = Loop(self, fake=fake, timing={"environments": 0.05})
+        loop.expect("inventory")
+        time.sleep(0.3)
+        self.assertEqual(sum(line == "environments\n" for line in loop.stderr), 0)
 
     def test_a_host_that_hides_environments_still_lists_terminals(self):
         loop = Loop(self, environment="refused")

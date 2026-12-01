@@ -110,8 +110,8 @@ class ProbeKeysTests(unittest.TestCase):
             status = load().main(
                 list(argv), connect=lambda: (theirs, "/fake"),
                 processes=lambda: "9 9 9 ttys009 /usr/bin/python3\n",
-                environments=lambda: "9 ttys009 python3 CMUX_SURFACE_ID=%s\n" % MINE,
-                timing={"settle": 0.05, "ready": 0.5, "expiry": 0.05})
+                environments=lambda: "9 1 ttys009 python3 CMUX_SURFACE_ID=%s\n" % MINE,
+                timing={"settle": 0.05, "ready": 0.5, "expiry": 0.05, "linger": (0.05, 0.1, 0.15)})
         return status, output.getvalue()
 
     def targets(self, pane):
@@ -150,7 +150,10 @@ class ProbeKeysTests(unittest.TestCase):
         pane = FakePane()
         status, output = self.run_probe(pane)
         self.assertEqual(status, 0, output)
-        self.assertLess(output.index("| after a bare clear |"), output.index("| after the loop's restore |"))
+        steps = ["0.05s later, untouched", "0.1s later, untouched", "0.15s later, untouched",
+                 "after a bare clear", "after the loop's restore"]
+        positions = [output.index("| %s |" % step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
         self.assertEqual(
             [p["clear"] for m, p in pane.calls if m == "mobile.terminal.viewport"], [True, True])
 
