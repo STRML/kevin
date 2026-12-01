@@ -108,8 +108,9 @@ cmux refuses a disconnected viewer for either is **unverified**.
 In cmux's source, a wheel on an alternate screen whose program reads no mouse becomes arrow keys when mode 1007 is on,
 which can move a selection in a dialog (source, read in a September build by another reviewer; **unverified**). The
 loop's `scroll` command asks about a disconnect first, as for input, then reads the pane's modes, and refuses with
-`no_mouse` unless the alternate screen is active with 1000, 1002 or 1003 on. It sends at most 10 units. It has no click command, since a click can
-choose an option.
+`no_mouse` unless the alternate screen is active with 1000, 1002 or 1003 on. It sends at most 10 units. A `click` command presses and releases at one cell through `mobile.terminal.mouse`, after the
+same disconnect question and a fresh read of the modes, on either screen, and refuses with `no_mouse` unless 1000, 1002
+or 1003 is on. A click can choose an option, so the app decides when to send one.
 
 ## Screens
 

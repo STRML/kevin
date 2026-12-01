@@ -281,7 +281,7 @@ final class SteppedClock: Sendable {
         [
             .input(attachment, text: "a", paste: false), .key(attachment, .enter),
             .viewport(attachment, columns: 50, rows: 30), .settle(attachment),
-            .scroll(attachment, lines: 1, column: 0, row: 0),
+            .scroll(attachment, lines: 1, column: 0, row: 0), .click(attachment, column: 0, row: 0),
             .closeSurface(attachment, force: true), .detach(attachment),
         ]
     }

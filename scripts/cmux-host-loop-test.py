@@ -41,7 +41,7 @@ WORKSPACE = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
 OTHER_WORKSPACE = "DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD"
 
 NOBODY = "0" * 32
-ATTACHED = {"detach", "input", "key", "viewport", "clear_viewport", "settle", "scroll"}
+ATTACHED = {"detach", "input", "key", "viewport", "clear_viewport", "settle", "scroll", "click"}
 REFUSAL = "ERROR: Access denied - only processes started inside cmux can connect"
 
 TIMING = {
@@ -383,6 +383,11 @@ class FakeCmux:
         return ok({"surface_id": params["surface_id"], "delivery": delivery, "submitted": False})
 
     _surface_send_key = _mobile_terminal_input
+
+    def _mobile_terminal_mouse(self, params):
+        if self._surface(params) is None:
+            return error("not_found", "Terminal surface not found")
+        return ok({"surface_id": params["surface_id"], "queued": params["surface_id"] in self.cold})
 
     def _mobile_terminal_scroll(self, params):
         if self._surface(params) is None:
@@ -1299,7 +1304,7 @@ class AttachmentTests(unittest.TestCase):
     def inputs(self, loop):
         return [m for m, _ in loop.fake.calls
                 if m in ("mobile.terminal.input", "mobile.terminal.paste", "mobile.terminal.scroll",
-                         "surface.send_key", "surface.close")]
+                         "mobile.terminal.mouse", "surface.send_key", "surface.close")]
 
     def test_each_attach_has_its_own_identity(self):
         loop = Loop(self)
@@ -1383,6 +1388,9 @@ class AttachmentTests(unittest.TestCase):
 
     def test_a_disconnected_phone_scrolls_nothing(self):
         self.disconnected({"cmd": "scroll", "lines": 1, "column": 0, "row": 0})
+
+    def test_a_disconnected_phone_clicks_nothing(self):
+        self.disconnected({"cmd": "click", "column": 0, "row": 0})
 
     def test_a_disconnected_phone_closes_nothing(self):
         self.disconnected({"cmd": "close"})
@@ -1470,7 +1478,7 @@ class AttachmentTests(unittest.TestCase):
 
     def test_an_exec_replaced_while_cmux_answers_carries_nothing_out(self):
         for fields in ({"cmd": "input", "text": "a"}, {"cmd": "key", "key": "enter"}, {"cmd": "close"},
-                       {"cmd": "viewport", "columns": 50, "rows": 30}, {"cmd": "settle"}, {"cmd": "scroll", "lines": 2, "column": 7, "row": 4}):
+                       {"cmd": "viewport", "columns": 50, "rows": 30}, {"cmd": "settle"}, {"cmd": "scroll", "lines": 2, "column": 7, "row": 4}, {"cmd": "click", "column": 7, "row": 4}):
             loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
             loop.fake.slow = {"mobile.terminal.viewport": 0.3}
             loop.send(id=2, gen=1, surface_id=ONE, **fields)
@@ -1494,7 +1502,7 @@ class AttachmentTests(unittest.TestCase):
     def test_a_command_that_expires_while_cmux_answers_is_not_carried_out(self):
         for number, fields in enumerate(
                 [{"cmd": "input", "text": "a"}, {"cmd": "key", "key": "enter"}, {"cmd": "close"},
-                 {"cmd": "scroll", "lines": 2, "column": 7, "row": 4}], start=2):
+                 {"cmd": "scroll", "lines": 2, "column": 7, "row": 4}, {"cmd": "click", "column": 7, "row": 4}], start=2):
             loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
             loop.fake.slow = {"mobile.terminal.viewport": 0.3}
             loop.send(id=number, gen=1, surface_id=ONE, deadline=host_now() + 0.15, **fields)
@@ -1630,6 +1638,48 @@ class ScrollTests(unittest.TestCase):
         self.assertEqual(loop.fake.called("mobile.terminal.scroll"), [])
         loop.fake.active_screen = "alternate"
         loop.assert_ok(self.scroll(loop, 3))
+
+    def click(self, loop, identifier, **fields):
+        command = dict({"column": 12, "row": 8}, **fields)
+        loop.send(id=identifier, gen=1, cmd="click", surface_id=ONE, **command)
+        return loop.result(identifier)
+
+    def test_clicks_where_asked_on_either_screen(self):
+        loop = self.start()
+        loop.fake.cold.add(ONE)
+        for number, screen in enumerate(("primary", "alternate"), start=2):
+            loop.fake.active_screen = screen
+            reply = self.click(loop, number)
+            self.assertEqual(
+                {key: reply[key] for key in reply if key not in ("t", "id", "now")},
+                {"ok": True, "surface_id": ONE}, screen)
+        self.assertEqual(loop.fake.called("mobile.terminal.mouse"), [{"surface_id": ONE, "col": 12, "row": 8}] * 2)
+
+    def test_clicks_only_while_the_program_reads_the_mouse(self):
+        loop = self.start()
+        for number, modes in enumerate(
+                ([], [mode(1000, on=False)], [mode(1000, ansi=True)], [mode(1006), mode(9)]), start=2):
+            loop.fake.modes = modes
+            self.assertEqual(self.click(loop, number)["error"]["code"], "no_mouse", modes)
+        for number, code in enumerate((1000, 1002, 1003), start=20):
+            loop.fake.modes = [mode(code)]
+            loop.assert_ok(self.click(loop, number))
+        self.assertEqual(len(loop.fake.called("mobile.terminal.mouse")), 3)
+
+    def test_refuses_what_is_not_a_cell(self):
+        loop = self.start()
+        for number, fields in enumerate(
+                [{"column": -1}, {"row": -1}, {"column": 1.0}, {"row": "4"}, {"column": None}, {"row": True}], start=2):
+            self.assertEqual(self.click(loop, number, **fields)["error"]["code"], "invalid", fields)
+        self.assertEqual(loop.fake.called("mobile.terminal.mouse"), [])
+
+    def test_a_click_takes_no_size_and_needs_the_attachment(self):
+        loop = self.start()
+        self.assertEqual(self.click(loop, 2, attachment=NOBODY)["error"]["code"], "not_attached")
+        loop.assert_ok(self.click(loop, 3))
+        time.sleep(0.3)
+        self.assertIsNone(loop.size_held())
+        self.assertEqual(list(Path(loop.fake.state.name).glob("claim-*")), [])
 
     def test_a_pane_that_shows_no_screen_is_not_scrolled(self):
         loop = self.start()
@@ -2605,6 +2655,10 @@ class SummaryTests(unittest.TestCase):
         until(lambda: self.latest(loop)[ONE] is None, timeout=3.0, what="the old line withdrawn")
         # The Helper keeping its file is not news about the new program.
         write_summaries(fake, {ONE: dict(SAID, session="s1")})
+        time.sleep(0.5)
+        self.assertIsNone(self.latest(loop)[ONE])
+        # Other words on the same record do not release it.
+        write_summaries(fake, {ONE: dict(SAID, text="reworded", session="s1")})
         time.sleep(0.5)
         self.assertIsNone(self.latest(loop)[ONE])
         write_summaries(fake, {ONE: dict(SAID, text="new program", at=SAID["at"] + 1, session="s2")})

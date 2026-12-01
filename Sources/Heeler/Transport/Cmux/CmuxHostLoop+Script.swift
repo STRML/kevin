@@ -812,6 +812,7 @@ class Loop:
             "key": self.key,
             "settle": self.settle,
             "scroll": self.scroll,
+            "click": self.click,
             "viewport": self.viewport,
             "clear_viewport": self.clear_viewport,
             "create_terminal": self.create_terminal,
@@ -1008,7 +1009,7 @@ class Loop:
             self.occupants.pop(key, None)
             return None
         summary, session = found
-        content = (session, summary["k"], summary["text"], summary["at"])
+        content = (session, summary["at"])
         pid = terminal.get("foreground_pid")
         held = self.occupants.get(key)
         if held is None or held[1] != content:
@@ -1352,13 +1353,22 @@ class Loop:
         self.send(attachment, "mobile.terminal.scroll", params, lambda: self.require_mouse(attachment.surface))
         return {"surface_id": attachment.surface}
 
-    def require_mouse(self, surface):
+    def click(self, command):
+        attachment = self.attachment(command)
+        column, row = command.get("column"), command.get("row")
+        if any(type(cell) is not int or cell < 0 for cell in (column, row)):
+            raise Failure("invalid", "column and row must be a cell of the pane, counted from 0")
+        params = {"surface_id": attachment.surface, "col": column, "row": row}
+        self.send(attachment, "mobile.terminal.mouse", params, lambda: self.require_mouse(attachment.surface, False))
+        return {"surface_id": attachment.surface}
+
+    def require_mouse(self, surface, alternate_only=True):
         """Asks the pane as it is now: the app's last screen may be older than the program's modes."""
         grid = self.inquire("mobile.terminal.replay", replay_of(surface)).get("render_grid") or {}
-        if grid.get("active_screen") != "alternate" or not any(
+        if (alternate_only and grid.get("active_screen") != "alternate") or not any(
                 mode.get("code") in MOUSE_MODES and mode.get("on") and not mode.get("ansi")
                 for mode in grid.get("modes") or []):
-            raise Failure("no_mouse", "No full-screen program is reading the mouse")
+            raise Failure("no_mouse", "No program is reading the mouse")
 
     def settle(self, command):
         """A receipt: every command before it has been answered, and the attachment stands.
