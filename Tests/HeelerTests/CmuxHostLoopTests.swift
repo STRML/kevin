@@ -29,6 +29,14 @@ import Testing
         }
     }
 
+    @Test func keepsTheLatestReadingOfTheHostsClock() throws {
+        var reader = CmuxHostLoop.Reader()
+        #expect(reader.takeHostTime() == nil)
+        _ = reader.read(try lines(["connected", "alive", "inventory"]))
+        #expect(reader.takeHostTime() == 500.25)
+        #expect(reader.takeHostTime() == nil)
+    }
+
     @Test func skipsWhatAShellPrintsAroundTheEvents() throws {
         var reader = CmuxHostLoop.Reader()
         var output = Data("motd\n".utf8)
@@ -44,15 +52,15 @@ import Testing
     }
 
     @Test func theScriptHandsItsInputToPython() {
-        let script = CmuxHostLoop.script(.loop)
+        let script = CmuxHostLoop.script(.loop, client: "phone")
         #expect(script.hasPrefix("{\n"))
-        #expect(script.hasSuffix("loop 'kevin'\n}\n"))
+        #expect(script.hasSuffix("loop 'phone'\n}\n"))
         #expect(script.contains("exec \"$p\" -I -u -c '"))
-        #expect(CmuxHostLoop.script(.probe).hasSuffix("probe 'kevin'\n}\n"))
+        #expect(CmuxHostLoop.script(.probe, client: "p").hasSuffix("probe 'p'\n}\n"))
     }
 
     @Test func theSystemPythonRunsOnlyWithTheDeveloperTools() {
-        let script = CmuxHostLoop.script(.loop)
+        let script = CmuxHostLoop.script(.loop, client: "phone")
         #expect(script.contains("/usr/bin/xcode-select -p"))
         #expect(!CmuxHostLoop.otherPythons.contains(CmuxHostLoop.systemPython))
     }

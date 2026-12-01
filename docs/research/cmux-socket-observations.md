@@ -113,15 +113,24 @@ third.
 | cmux keeps sizes per surface and per `client_id`, and closing a control socket releases nothing | source |
 | cmux clamps columns to 20–300 and rows to 5–120 | source |
 | The reply showed the policy `smallest` over the Mac and the phone | captured |
-| A device that the Mac disconnected gets the error code `detached` | source |
+| On the control socket, only `mobile.terminal.viewport` refuses a device the Mac disconnected, with `detached`. Input, paste, replay and `send_key` are not gated there | source |
+| `mobile.terminal.viewport` with a `client_id` and no size changes nothing | source |
 
 The loop never sends the lasting form. It renews the 5 s form through replay, so cmux frees the pane even when the
 loop is killed or the link drops. The loop also clears its size on detach, exit, end of input and signals.
 
-Every phone uses the client id `kevin`, so cmux holds one phone size, the one written last. A phone renews only while
-it was the last one used. When a plain replay shows another size under `kevin`, it stops, and typing or resizing takes
-the size back. This depends on `size_state` listing the 5 s form on a plain replay, which is **unverified**. Under
-`smallest`, a phone larger than the Mac window does not enlarge the pane.
+Each attachment sizes the pane under its own client id, `kevin-<install>-<attachment>`, so one viewer can neither
+renew nor clear another's size. Under `smallest`, two live sizes would give the minimum. The loops on one Mac
+therefore name the viewer used last in `~/.cache/kevin-cmux/claim-<surface>`, and every other one stops renewing and
+clears its own size. Under `smallest`, a phone larger than the Mac window does not enlarge the pane.
+
+Because the socket does not gate input, the loop asks `mobile.terminal.viewport` with no size before every input,
+paste, key and close, and once a second. A `detached` answer ends the attachment, and the terminal stays refused to
+that install until the user reopens it. A disconnect that lands between the question and the key is not caught. cmux
+lists a device to disconnect only once it has sized the pane. Live behavior of the disconnect is **unverified**.
+
+The same directory holds `exec-<install>`, which retires an earlier loop of one install, and the 0600 file that
+carries a new terminal's environment until its program starts.
 
 ## Inventory
 
