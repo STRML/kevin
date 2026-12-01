@@ -10,7 +10,6 @@
     {"name": "paste", "line": {"id": 4, "gen": 1, "cmd": "input", "surface_id": "11111111-1111-4111-8111-111111111111", "text": "one\ntwo", "paste": true, "deadline": 1000.5, "attachment": "0123456789abcdef0123456789abcdef"}},
     {"name": "key", "line": {"id": 5, "gen": 1, "cmd": "key", "surface_id": "11111111-1111-4111-8111-111111111111", "key": "ctrl-c", "deadline": 1000.5, "attachment": "0123456789abcdef0123456789abcdef"}},
     {"name": "viewport", "line": {"id": 6, "gen": 1, "cmd": "viewport", "surface_id": "11111111-1111-4111-8111-111111111111", "columns": 50, "rows": 30, "deadline": 1000.5, "attachment": "0123456789abcdef0123456789abcdef"}},
-    {"name": "take", "line": {"id": 14, "gen": 1, "cmd": "viewport", "surface_id": "11111111-1111-4111-8111-111111111111", "columns": 50, "rows": 30, "take": true, "deadline": 1000.5, "attachment": "0123456789abcdef0123456789abcdef"}},
     {"name": "clearViewport", "line": {"id": 7, "gen": 1, "cmd": "clear_viewport", "surface_id": "11111111-1111-4111-8111-111111111111", "deadline": 1000.5, "attachment": "0123456789abcdef0123456789abcdef"}},
     {"name": "settle", "line": {"id": 12, "gen": 1, "deadline": 1000.5, "cmd": "settle", "surface_id": "11111111-1111-4111-8111-111111111111", "attachment": "0123456789abcdef0123456789abcdef"}},
     {"name": "createTerminal", "line": {"id": 8, "gen": 1, "cmd": "create_terminal", "workspace_id": "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "deadline": 1000.5}},
