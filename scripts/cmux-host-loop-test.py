@@ -544,6 +544,13 @@ class Loop:
         self.directory.cleanup()
 
 
+def record(fake, participant, surface=ONE):
+    """The note a loop keeps on its Host of a size it set."""
+    path = Path(fake.state.name, "sized-%s-%s" % (surface, participant))
+    path.write_text("")
+    return path
+
+
 def until(predicate, timeout=3.0, what="condition"):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -795,6 +802,19 @@ class ConnectionTests(unittest.TestCase):
         loop.send(id=3, gen=1, cmd="attach", surface_id=ONE, reopen=True)
         reply = loop.result(3)
         loop.fake.cut = set()
+        self.assertEqual(reply.get("error", {}).get("code"), "disconnected", reply)
+
+    def test_an_attach_that_loses_cmux_over_an_earlier_execs_size_attaches_nothing(self):
+        fake = FakeCmux()
+        loop = Loop(self, fake=fake, plan=("up", "up"), timing={"list": 30})
+        loop.expect("inventory")
+        left = "kevin-%s-%s" % (loop.client, "a" * 32)
+        fake.viewports[ONE] = {left: (50, 30)}
+        record(fake, left)
+        fake.cut = {"mobile.terminal.replay"}
+        loop.send(id=2, gen=1, cmd="attach", surface_id=ONE)
+        reply = loop.result(2)
+        fake.cut = set()
         self.assertEqual(reply.get("error", {}).get("code"), "disconnected", reply)
 
     def test_input_while_disconnected_is_refused_and_never_replayed(self):
@@ -1533,6 +1553,41 @@ class DisconnectedViewerTests(unittest.TestCase):
         self.assertEqual(list(Path(loop.fake.state.name).glob("sized-*")), [])
         self.assertIsNone(loop.fake.pane_size())
 
+    def test_a_disconnected_size_is_not_named_again_before_cmux_is_asked(self):
+        loop = self.start(timing=dict(self.QUIET, guard=[3.0]))
+        old, participant = loop.attachments[ONE], loop.participant()
+        self.disconnect(loop)
+        loop.process.kill()
+        loop.process.wait()
+        later = self.later(loop)
+        before = len(loop.fake.calls)
+        later.assert_ok(self.command(later, 3, cmd="clear_viewport", attachment=old))
+        self.assertEqual(
+            [p for _, p in loop.fake.calls[before:]
+             if p.get("client_id") == participant and "viewport_columns" in p], [])
+        self.assertTrue(self.revocation(loop).exists())
+
+    def test_clearing_a_size_known_to_be_gone_asks_nothing(self):
+        loop = self.start()
+        old, participant = loop.attachments[ONE], loop.participant()
+        loop.assert_ok(self.command(loop, 3, cmd="detach"))
+        before = len(loop.fake.calls)
+        loop.assert_ok(self.command(loop, 4, cmd="clear_viewport", attachment=old))
+        self.assertEqual([m for m, p in loop.fake.calls[before:] if p.get("client_id") == participant], [])
+
+    def test_one_clients_name_never_takes_in_anothers(self):
+        longer = Loop(self, client="phone-2", timing=self.QUIET)
+        longer.expect("inventory")
+        longer.attach()
+        longer.assert_ok(self.command(longer, 2, cmd="viewport", columns=50, rows=30))
+        until(lambda: longer.size_held() == (50, 30), what="size")
+        shorter = Loop(self, fake=longer.fake, client="phone", timing=self.QUIET)
+        shorter.expect("inventory")
+        for number, fields in ((3, {}), (4, {"reopen": True})):
+            shorter.assert_ok(self.command(shorter, number, cmd="attach", **fields))
+            self.assertEqual(longer.size_held(), (50, 30), fields)
+            self.assertEqual(len(list(Path(longer.fake.state.name).glob("sized-*"))), 1, fields)
+
     def test_reopening_forgives_what_came_before_it(self):
         loop = self.start()
         old = loop.attachments[ONE]
@@ -1554,6 +1609,89 @@ class DisconnectedViewerTests(unittest.TestCase):
         loop = self.start()
         loop.fake.errors["mobile.terminal.viewport"] = ("internal_error", "not now")
         self.assertEqual(self.command(loop, 3, cmd="attach")["error"]["code"], "internal_error")
+
+
+class ReplacedExecTests(unittest.TestCase):
+    """Two loops of one phone in this process, stepped by hand: the first has been replaced and
+    has not noticed yet."""
+
+    def setUp(self):
+        self.fake = FakeCmux()
+        self.addCleanup(self.fake.discard)
+        self.namespace = {"__name__": "cmux_host_loop"}
+        exec(compile(program(), "cmux_host_loop", "exec"), self.namespace)
+
+    def start(self):
+        ours, theirs = socket.socketpair()
+        self.fake.serve(ours)
+        readable, writable = os.pipe()
+        for descriptor in (readable, writable):
+            self.addCleanup(os.close, descriptor)
+        self.addCleanup(theirs.close)
+        namespace = self.namespace
+        loop = namespace["Loop"](
+            lambda: (theirs, "/fake"), lambda: "", lambda: "", "phone", dict(namespace["TIMING"], **TIMING),
+            namespace["Output"](writable), namespace["State"](self.fake.state.name), 0)
+        loop.start_guard = lambda: None
+        loop.deadline = float("inf")
+        loop.claim_execution()
+        loop.connect()
+        return loop
+
+    def sized(self):
+        loop = self.start()
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 50, "rows": 30})
+        loop.poll(ONE)
+        return loop, loop.attached[ONE]
+
+    def due(self, loop):
+        attachment = loop.attached[ONE]
+        attachment.check_at = attachment.renew_at = 0.0
+        loop.poll(ONE)
+
+    def renewals(self):
+        return sum("viewport_columns" in p for p in self.fake.called("mobile.terminal.replay"))
+
+    def test_it_renews_nothing_and_goes(self):
+        first, _ = self.sized()
+        self.start()
+        before = self.renewals()
+        self.due(first)
+        self.assertEqual((self.renewals() - before, first.stopping), (0, True))
+
+    def test_it_revokes_nothing_the_user_has_reopened(self):
+        first, attachment = self.sized()
+        self.fake.disconnect_on_mac(ONE, attachment.participant)
+        self.start().attach({"surface_id": ONE, "reopen": True})
+        self.due(first)
+        self.assertEqual(list(Path(self.fake.state.name).glob("revoked-*")), [])
+
+    def test_it_leaves_for_its_successor_a_disconnect_heard_as_it_was_replaced(self):
+        first, attachment = self.sized()
+        self.fake.disconnect_on_mac(ONE, attachment.participant)
+        second = self.start()
+        with self.assertRaises(self.namespace["Failure"]):
+            first.authorize(attachment)
+        with self.assertRaises(self.namespace["Failure"]) as refused:
+            second.attach({"surface_id": ONE})
+        self.assertEqual(refused.exception.code, "revoked")
+
+    def test_a_size_is_recorded_for_as_long_as_it_is_renewed(self):
+        loop, attachment = self.sized()
+        path = Path(self.fake.state.name, "sized-%s-%s" % (ONE, attachment.participant))
+        path.unlink()
+        self.due(loop)
+        self.assertTrue(path.exists())
+
+    def test_input_that_has_nothing_to_read_is_not_its_end(self):
+        loop = self.start()
+        readable, writable = os.pipe()
+        for descriptor in (readable, writable):
+            self.addCleanup(os.close, descriptor)
+        os.set_blocking(readable, False)
+        loop.read(readable)
+        self.assertFalse(loop.stopping)
 
 
 class ViewportTests(unittest.TestCase):
@@ -1640,6 +1778,7 @@ class ViewportTests(unittest.TestCase):
         loop = Loop(self, fake=fake)
         mine = "kevin-%s-%s" % (loop.client, left)
         fake.viewports[ONE] = {mine: (50, 30), "kevin-other-" + left: (90, 40)}
+        record(fake, mine)
         loop.expect("inventory")
         loop.send(id=1, gen=1, cmd="clear_viewport", surface_id=ONE, attachment=left)
         loop.assert_ok(loop.result(1))
@@ -1799,6 +1938,7 @@ class RestoreTests(unittest.TestCase):
         loop = Loop(self, fake=fake)
         loop.expect("inventory")
         fake.panes[ONE] = (50, 30)
+        record(fake, "kevin-%s-%s" % (loop.client, left))
         loop.send(id=1, gen=1, cmd="clear_viewport", surface_id=ONE, attachment=left)
         loop.assert_ok(loop.result(1))
         self.restored(loop)

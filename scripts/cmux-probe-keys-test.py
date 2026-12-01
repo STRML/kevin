@@ -161,7 +161,8 @@ class ProbeKeysTests(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
         self.assertEqual(
             [p["clear"] for m, p in pane.calls
-             if m == "mobile.terminal.viewport" and p["client_id"] == "heeler-spike-probe"], [True, True])
+             if m == "mobile.terminal.viewport" and p["client_id"] == "heeler-spike-probe" and "clear" in p],
+            [True, True])
 
     def test_measures_what_a_disconnect_of_its_own_viewer_stops(self):
         pane = FakePane()

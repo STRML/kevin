@@ -220,7 +220,10 @@ class State:
         """The names this client may still size `surface` under."""
         prefix = size_record(surface, participant_of(client, ""))
         start = len(size_record(surface, ""))
-        return [name[start:] for name in self.names() if name.startswith(prefix)]
+        # One client's name can begin another's, so what follows must be an attachment and no more.
+        return [
+            name[start:] for name in self.names()
+            if name.startswith(prefix) and IDENTIFIER.match(name[len(prefix):])]
 
     def disconnected(self, client, surface, participant):
         """The Mac disconnected a size this client made, which counts unless the user has
@@ -307,6 +310,8 @@ def restore(call, surface, participant, fresh=False):
     again first, at the size the pane has now: nothing moves if cmux already gave it back.
     """
     if not fresh:
+        # Refused for a viewer the Mac disconnected, which must not be sized again.
+        call("mobile.terminal.viewport", {"surface_id": surface, "client_id": participant})
         reply = call("mobile.terminal.replay", {"surface_id": surface})
         grid = reply.get("render_grid") or reply
         try:
@@ -706,9 +711,12 @@ class Loop:
         self.listed = {}
         self.back_off()
 
-    def call(self, method, params):
+    def require_cmux(self):
         if self.cmux is None:
             raise Failure("disconnected", "cmux is not connected")
+
+    def call(self, method, params):
+        self.require_cmux()
         try:
             return self.cmux.call(method, params)
         except Unavailable as error:
@@ -730,6 +738,12 @@ class Loop:
 
     def revoke(self, surface, participant):
         """Ends this client's hold on a terminal the Mac disconnected it from."""
+        if self.superseded():
+            # The user may have reopened since. The record stays for the loop that replaced
+            # this one, which asks cmux about it.
+            self.stopping = True
+            self.drop(surface, "revoked")
+            return
         try:
             self.state.write(revocation(self.client, surface), "revoked")
         except Failure:
@@ -853,6 +867,9 @@ class Loop:
             self.release(attachment)
 
     def poll(self, surface):
+        if self.superseded():
+            self.stopping = True
+            return
         attachment = self.attached[surface]
         now = time.monotonic()
         attachment.poll_at = now + self.timing["poll"]
@@ -898,7 +915,7 @@ class Loop:
     def hold(self, attachment):
         """Notes a size before cmux is told of it, here and with the watcher."""
         key = (attachment.surface, attachment.participant)
-        if key not in self.held:
+        if self.state.read(size_record(*key)) is None:
             self.state.note_size(*key)
         self.held[key] = time.monotonic()
         self.tell_guard({"hold": list(key)})
@@ -1020,13 +1037,14 @@ class Loop:
             raise Failure("not_found", "Terminal surface not found")
         if surface in self.attached:
             self.release(self.attached[surface])
-        if self.cmux is None:
-            raise Failure("disconnected", "cmux was lost while the earlier size was given back")
+        self.require_cmux()
         # A new attachment is a new name to cmux, so only the user may undo a disconnect.
         if command.get("reopen") is True:
             self.state.reopen(self.client, surface)
         else:
             self.refuse_a_disconnected_client(surface)
+        # Either may have lost cmux while it gave a size back.
+        self.require_cmux()
         self.still_wanted()
         attachment = self.attached[surface] = Attachment(surface, self.client)
         return {"surface_id": surface, "attachment": attachment.identifier}
@@ -1113,6 +1131,8 @@ class Loop:
             attachment.size = None
             attachment.asserting = False
         key = (surface, participant_of(self.client, identifier))
+        if key not in self.held and self.state.read(size_record(*key)) is None:
+            return {"surface_id": surface}  # Known to be gone, and naming it would size it anew.
         try:
             restore(self.call, key[0], key[1], self.fresh(key))
         except Failure as error:
@@ -1175,8 +1195,7 @@ class Loop:
         return {"surface_id": surface}
 
     def admit(self, command):
-        if self.cmux is None:
-            raise Failure("disconnected", "cmux is not connected")
+        self.require_cmux()
         if command.get("gen") != self.generation:
             raise Failure("stale", "The command was for an earlier cmux connection")
         if self.superseded():
@@ -1218,6 +1237,8 @@ class Loop:
     def read(self, descriptor):
         try:
             data = os.read(descriptor, 65536)
+        except BlockingIOError:
+            return
         except OSError:
             data = b""
         if not data:
@@ -1265,6 +1286,7 @@ class Loop:
         return min(due)
 
     def run(self, descriptor):
+        os.set_blocking(descriptor, False)
         try:
             while not self.stopping and not self.output.broken:
                 due = self.work()
