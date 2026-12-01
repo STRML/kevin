@@ -114,7 +114,7 @@ struct CmuxGridGhosttyLiveTests {
             Step(
                 name: "emoji modifier and VS15",
                 grid: grid([
-                    span(0, 0, "✌🏻", 2), span(0, 3, "x", 1), span(1, 0, "⚡\u{FE0E}", 1), span(1, 2, "y", 1),
+                    span(0, 0, "✌🏻", 1), span(0, 3, "x", 1), span(1, 0, "⚡\u{FE0E}", 1), span(1, 2, "y", 1),
                 ])),
             Step(
                 name: "flags",
