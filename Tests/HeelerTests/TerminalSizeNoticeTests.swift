@@ -387,6 +387,8 @@ struct TerminalSizeNoticeTests {
         #expect(remote.viewerLefts == 1)
         store.setViewed(true)
         try await waitUntil("the next showing's take") { remote.fits == 2 }
+        // A take that returned to a hidden store would be given back once more.
+        try await settleDown()
         store.didBecomeActive()
         store.sceneDidBecomeActive()
         store.sceneDidEnterBackground()
