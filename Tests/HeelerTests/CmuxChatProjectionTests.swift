@@ -281,3 +281,35 @@ extension CmuxChatProjectionTests {
         await lease.close()
     }
 }
+
+extension CmuxChatProjectionTests {
+    /// Chat's key bar queues keys, so a Return could follow a key that never left.
+    @Test(.timeLimit(.minutes(1))) func chatDropsEveryKeyQueuedBehindOneThatWasRefused() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.answerAttaches()
+        let pane = f.pane
+        let keys = ChatAgentKeysStore { [weak p] names in try await p?.sendAgentKeys(names, to: pane) }
+        let gate = ScriptedTransportCallGate()
+        await f.link.script { command in
+            guard case .input = command else { return }
+            await gate.waitUntilOpen()
+            throw CmuxFailure.command(.init(code: .expired, message: "late"))
+        }
+        let refused = Task { await keys.deliver(["x"]) }
+        await gate.waitForEntry()
+        let behind = Task { await keys.deliver(["enter"]) }
+        try await Task.sleep(for: .milliseconds(100))
+        await gate.open()
+        #expect(await refused.value == .failed)
+        #expect(await behind.value != .sent)
+        #expect(await f.typed() == [.input(f.held, text: "x", paste: false)])
+        #expect(keys.failure != nil)
+        await f.link.script(nil)
+        #expect(await keys.deliver(["1"]) == .sent)
+        #expect(await f.typed().last == .input(f.held, text: "1", paste: false))
+        #expect(keys.failure == nil)
+    }
+}
