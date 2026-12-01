@@ -175,3 +175,105 @@ struct RowShiftMatcherTests {
         #expect(matcher.match(old: old, new: new) == .shift(1))
     }
 }
+
+/// What the phone may still ask of the Host while earlier commands are
+/// unanswered or unseen. Replies say what was dispatched; only grids show
+/// movement.
+@Suite("Scroll intent ledger")
+struct ScrollIntentLedgerTests {
+    private func ms(_ value: Int) -> Duration { .milliseconds(value) }
+
+    @Test func oneRPCIsInFlightAtATime() {
+        var ledger = ScrollIntentLedger()
+        #expect(ledger.canDispatch(target: 1, at: ms(0)))
+        let id = ledger.dispatch(direction: .older, target: 1, at: ms(0))
+        #expect(!ledger.canDispatch(target: 2, at: ms(5)))
+        ledger.reply(id, .sent, afterSeq: 4, at: ms(30))
+        #expect(!ledger.canDispatch(target: 2, at: ms(40)))
+        #expect(ledger.canDispatch(target: 2, at: ms(46)))
+    }
+
+    @Test func twoUnobservedCommandsHoldBackAThird() {
+        var ledger = ScrollIntentLedger()
+        for step in 0..<2 {
+            let id = ledger.dispatch(direction: .older, target: step + 1, at: ms(step * 100))
+            ledger.reply(id, .sent, afterSeq: 1, at: ms(step * 100 + 20))
+        }
+        #expect(ledger.unresolved == 2)
+        #expect(!ledger.canDispatch(target: 3, at: ms(300)))
+    }
+
+    @Test func aMatchedShiftCreditsTheOldestCommandOnlyWhenItIsCompatible() {
+        var ledger = ScrollIntentLedger()
+        let id = ledger.dispatch(direction: .older, target: 1, at: ms(0))
+        ledger.reply(id, .sent, afterSeq: 4, at: ms(20))
+        #expect(!ledger.observe(shift: 3, seq: 4, at: ms(60)))
+        #expect(!ledger.observe(shift: -3, seq: 5, at: ms(60)))
+        #expect(!ledger.observe(shift: 7, seq: 5, at: ms(60)))
+        #expect(!ledger.observe(shift: 0, seq: 5, at: ms(60)))
+        #expect(ledger.unresolved == 1)
+        #expect(ledger.observe(shift: 3, seq: 5, at: ms(80)))
+        #expect(ledger.unresolved == 0)
+    }
+
+    @Test func aFirstCommandIsWrittenOffAfter800msFromDispatchOr300msAfterItsAck() {
+        var ledger = ScrollIntentLedger()
+        let id = ledger.dispatch(direction: .older, target: 1, at: ms(0))
+        ledger.reply(id, .sent, afterSeq: 1, at: ms(600))
+        ledger.expire(at: ms(899))
+        #expect(ledger.unresolved == 1)
+        ledger.expire(at: ms(900))
+        #expect(ledger.unresolved == 0)
+    }
+
+    @Test func afterAGridTheWriteOffIs300ms() {
+        var ledger = ScrollIntentLedger()
+        ledger.gridArrived()
+        let id = ledger.dispatch(direction: .older, target: 1, at: ms(0))
+        ledger.reply(id, .sent, afterSeq: 1, at: ms(20))
+        ledger.expire(at: ms(319))
+        #expect(ledger.unresolved == 1)
+        ledger.expire(at: ms(320))
+        #expect(ledger.unresolved == 0)
+    }
+
+    @Test func aLateQueuedReplyStopsTheRestOfTheGestureEvenAfterAReversal() {
+        var ledger = ScrollIntentLedger()
+        let id = ledger.dispatch(direction: .older, target: 1, at: ms(0))
+        #expect(!ledger.canDispatch(target: -1, at: ms(10)))
+        ledger.reply(id, .queued, afterSeq: 1, at: ms(200))
+        #expect(!ledger.canDispatch(target: -1, at: ms(300)))
+        ledger.beginGesture()
+        #expect(ledger.canDispatch(target: 1, at: ms(400)))
+    }
+
+    @Test func anUnknownDeliveryStopsTheGestureToo() {
+        var ledger = ScrollIntentLedger()
+        let id = ledger.dispatch(direction: .newer, target: -1, at: ms(0))
+        ledger.reply(id, .unknown, afterSeq: nil, at: ms(100))
+        #expect(!ledger.canDispatch(target: -2, at: ms(500)))
+    }
+
+    @Test func aRefusedCommandCostsNoAttemptAndMovesNothing() {
+        var ledger = ScrollIntentLedger()
+        let id = ledger.dispatch(direction: .older, target: 1, at: ms(0))
+        ledger.refused(id, at: ms(10))
+        #expect(ledger.unresolved == 0)
+        #expect(ledger.canDispatch(target: 1, at: ms(40)))
+    }
+
+    @Test func aTargetGetsTwoAttemptsAndAPauseDoesNotRefreshThem() {
+        var ledger = ScrollIntentLedger()
+        for round in 0..<2 {
+            let base = round * 1000
+            #expect(ledger.canDispatch(target: 4, at: ms(base)))
+            let id = ledger.dispatch(direction: .older, target: 4, at: ms(base))
+            ledger.reply(id, .sent, afterSeq: 1, at: ms(base + 20))
+            ledger.expire(at: ms(base + 900))
+        }
+        #expect(!ledger.canDispatch(target: 4, at: ms(1950)))
+        #expect(!ledger.canDispatch(target: 5, at: ms(1950)))
+        #expect(!ledger.canDispatch(target: 4, at: ms(3500)))
+        #expect(ledger.canDispatch(target: 5, at: ms(3500)))
+    }
+}
