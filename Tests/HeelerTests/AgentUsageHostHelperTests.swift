@@ -253,7 +253,7 @@ struct AgentUsageHostHelperTests {
 
         #expect(store.state == .hostHelper(.waitingForTmux))
         #expect(AgentUsageScope.exclusion(for: store.state) == .waitingForTmux)
-        let helperDir = "\(ScriptedTmuxHost.home)/Library/Application Support/heeler/host-helper"
+        let helperDir = "\(ScriptedTmuxHost.home)/Library/Application Support/kevin/host-helper"
         #expect(await tmux.helper.folders["\(helperDir)/sessions/work"] == nil)
         #expect(
             await tmux.helper.files["\(helperDir)/tmux/work/paths.json"]?.contents

@@ -1,6 +1,6 @@
 name: Heeler
 options:
-  bundleIdPrefix: dev.bybee
+  bundleIdPrefix: com.samuelreed
   deploymentTarget:
     iOS: "18.0"
   createIntermediateGroups: true
@@ -15,7 +15,7 @@ settings:
     # String Catalog at build time, so `Localizable.xcstrings` keeps its key
     # list current as code changes (String Catalog auto-extraction).
     SWIFT_EMIT_LOC_STRINGS: "YES"
-    DEVELOPMENT_TEAM: 9VM4RM39R3
+    DEVELOPMENT_TEAM: HYBSCYDCMB
     CODE_SIGN_STYLE: Automatic
 
 packages:
@@ -102,7 +102,7 @@ targets:
         # window from it only for a declared type. The generated scene
         # manifest already declares multiple-scene support.
         NSUserActivityTypes:
-          - dev.bybee.heeler.agent
+          - com.samuelreed.kevin.agent
         # Find on Local Network (LocalNetworkDiscovery) browses this type.
         NSBonjourServices:
           - _ssh._tcp
@@ -110,13 +110,13 @@ targets:
         UIBackgroundModes:
           - fetch
         BGTaskSchedulerPermittedIdentifiers:
-          - dev.bybee.heeler.usage-refresh
-        # `heeler://agent` links (AgentActivityLink). A Live Activity tap
+          - com.samuelreed.kevin.usage-refresh
+        # `kevin://agent` links (AgentActivityLink). A Live Activity tap
         # opens its own app without this; other apps' links need it.
         CFBundleURLTypes:
-          - CFBundleURLName: dev.bybee.heeler
+          - CFBundleURLName: com.samuelreed.kevin
             CFBundleURLSchemes:
-              - heeler
+              - kevin
     entitlements:
       path: Sources/Heeler/Heeler.entitlements
       properties:
@@ -127,20 +127,20 @@ targets:
         # Shared with the Notification Service Extension; doubles as the
         # Keychain access group holding the Notification Keys.
         com.apple.security.application-groups:
-          - group.dev.bybee.heeler.shared
+          - group.com.samuelreed.kevin.shared
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: dev.bybee.heeler
-        # Home-screen name; the App Store listing is "Heeler for herdr".
-        INFOPLIST_KEY_CFBundleDisplayName: Heeler
+        PRODUCT_BUNDLE_IDENTIFIER: com.samuelreed.kevin
+        # Home-screen name. The App Store Connect record may carry a longer name.
+        INFOPLIST_KEY_CFBundleDisplayName: Kevin
         MARKETING_VERSION: "0.1.18"
         CURRENT_PROJECT_VERSION: "43"
         # Scan to Pair (#62) reads the Pairing Code QR from the computer screen.
-        INFOPLIST_KEY_NSCameraUsageDescription: "Heeler uses the camera to scan the Pairing Code shown on your computer, so you can add that machine without typing anything."
+        INFOPLIST_KEY_NSCameraUsageDescription: "Kevin uses the camera to scan the Pairing Code shown on your computer, so you can add that machine without typing anything."
         # Voice Input (ADRs 0036 and 0043) records only after a tap on the
         # Composer's mic, and transcribes on device or with the user's service.
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Heeler records your voice when you tap the microphone in the Composer, and turns it into text on this device or with the speech service you chose in Settings."
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Kevin records your voice when you tap the microphone in the Composer, and turns it into text on this device or with the speech service you chose in Settings."
         # Only exempt encryption is used: standard, published algorithms in
         # SSH (the HeelerSSH package's libssh2/OpenSSL), OS-provided
         # CryptoKit, and the overlay networks' protocols (WireGuard in
@@ -158,7 +158,7 @@ targets:
         INFOPLIST_KEY_NSSupportsLiveActivities: YES
         # In-app overlay nodes (ADR 0021) find peers on the same LAN for direct
         # paths; iOS asks before the first local-network packet.
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Heeler uses your local network to connect directly to Hosts on your Tailscale, ZeroTier, or EasyTier network when they are nearby, and to find machines that offer SSH."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Kevin uses your local network to connect directly to Hosts on your Tailscale, ZeroTier, or EasyTier network when they are nearby, and to find machines that offer SSH."
         HEELER_SOURCE_REVISION: ""
         # Beside the vector icons and Agent marks, the catalogs hold the app
         # icon's pre-rendered 1024px images; space-optimized encoding stays
@@ -204,7 +204,7 @@ targets:
       path: Sources/HeelerNotificationService/HeelerNotificationService.entitlements
       properties:
         com.apple.security.application-groups:
-          - group.dev.bybee.heeler.shared
+          - group.com.samuelreed.kevin.shared
     info:
       path: Sources/HeelerNotificationService/Info.plist
       properties:
@@ -216,13 +216,13 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # App Store validation (code 90360) requires a display name on
         # every embedded appex; never user-visible for this extension.
-        CFBundleDisplayName: Heeler Notification Service
+        CFBundleDisplayName: Kevin Notification Service
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.bybee.heeler.NotificationService
+        PRODUCT_BUNDLE_IDENTIFIER: com.samuelreed.kevin.NotificationService
         MARKETING_VERSION: "0.1.18"
         CURRENT_PROJECT_VERSION: "43"
         # Match the containing app's iPhone and iPad device family.
@@ -259,7 +259,7 @@ targets:
       path: Sources/HeelerWidgets/HeelerWidgets.entitlements
       properties:
         com.apple.security.application-groups:
-          - group.dev.bybee.heeler.shared
+          - group.com.samuelreed.kevin.shared
     info:
       path: Sources/HeelerWidgets/Info.plist
       properties:
@@ -271,12 +271,12 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # App Store validation (code 90360) requires a display name on
         # every embedded appex. Also the counts-only lock-screen fallback.
-        CFBundleDisplayName: Heeler
+        CFBundleDisplayName: Kevin
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.bybee.heeler.Widgets
+        PRODUCT_BUNDLE_IDENTIFIER: com.samuelreed.kevin.Widgets
         MARKETING_VERSION: "0.1.18"
         CURRENT_PROJECT_VERSION: "43"
         # Match the containing app's iPhone and iPad device family.
@@ -360,7 +360,7 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: dev.bybee.heeler.tests
+        PRODUCT_BUNDLE_IDENTIFIER: com.samuelreed.kevin.tests
     dependencies:
       - target: Heeler
       - package: HeelerSSH
@@ -378,7 +378,7 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: dev.bybee.heeler.live-tests
+        PRODUCT_BUNDLE_IDENTIFIER: com.samuelreed.kevin.live-tests
     dependencies:
       - target: Heeler
       - package: HeelerSSH

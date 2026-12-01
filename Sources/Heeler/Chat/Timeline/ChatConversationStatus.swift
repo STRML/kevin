@@ -701,23 +701,19 @@ enum ChatTroubleshootingGuide {
     }
 
     /// Each fragment is a heading of `docs/guides/chat-troubleshooting.md` or
-    /// `docs/guides/zh/chat-troubleshooting.md` as GitHub slugs it, which the
-    /// docs site keeps.
+    /// `docs/guides/zh/chat-troubleshooting.md` as GitHub slugs it.
     static func url(
         for section: Section,
         localization: String = Bundle.main.preferredLocalizations.first ?? "en"
     ) -> URL? {
         let isChinese = localization == "zh-Hans"
-        var url = URLComponents()
-        url.scheme = "https"
-        url.host = "docs.heeler.bybee.dev"
-        url.path = isChinese ? "/zh/chat-troubleshooting" : "/chat-troubleshooting"
-        url.fragment =
+        let fragment =
             switch section {
             case .codexSharedServer: "codex-started-without---no-daemon"
             case .cannotTellConversation: "cant-tell-the-conversation"
             }
-        return url.url
+        return AppIdentity.guideURL(
+            file: isChinese ? "zh/chat-troubleshooting.md" : "chat-troubleshooting.md", fragment: fragment)
     }
 }
 

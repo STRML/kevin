@@ -11,7 +11,7 @@ import os
 @MainActor
 @Suite("Agent Notifications on a tmux Host through the Host Helper", .timeLimit(.minutes(1)))
 struct TmuxHostHelperNotificationsTests {
-    private static let directory = "\(ScriptedTmuxHost.home)/.local/share/heeler/host-helper"
+    private static let directory = "\(ScriptedTmuxHost.home)/.local/share/kevin/host-helper"
     private static let registrationPath = "\(directory)/notifications.json"
     private static let configPath = "\(directory)/notify.json"
     private static let relay = URL(string: "https://relay.example")

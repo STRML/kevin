@@ -133,7 +133,7 @@ struct AgyBackgroundTaskStop {
         let step: String
     }
 
-    private static let logger = Logger(subsystem: "dev.bybee.heeler", category: "ChatStop")
+    private static let logger = Logger(subsystem: AppIdentity.bundleID, category: "ChatStop")
 
     /// The turn's background commands, newest first as the panel lists them.
     private let listed: [ChatBackgroundCommand]

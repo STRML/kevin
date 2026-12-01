@@ -473,7 +473,7 @@ struct TmuxLaunchConsoleTests {
         let files = await tmux.hostFiles
         #expect(files[hookScript] == (try TmuxClaudeCodeHooks.bundledScript()))
         #expect(files[hookSettings] == ClaudeCodeHooks.launchSettings(script: hookScript))
-        #expect(storedPaths == "\(dataHome)/heeler/host-helper/tmux/default/paths.json")
+        #expect(storedPaths == "\(dataHome)/kevin/host-helper/tmux/default/paths.json")
         let stored = try #require(files[storedPaths])
         #expect(try JSONDecoder().decode(TmuxPaths.self, from: stored) == ScriptedTmuxHost.paths())
         // Heeler's own files and nothing else: the root's settings stay as they were.

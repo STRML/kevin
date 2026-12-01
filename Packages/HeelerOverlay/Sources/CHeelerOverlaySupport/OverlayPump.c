@@ -494,7 +494,7 @@ static void zt_locked_shutdown(heeler_overlay_pump *pump, int how) {
 
 static void *zt_down_thread(void *argument) {
     heeler_overlay_pump *pump = argument;
-    pthread_setname_np("dev.bybee.heeler.overlay-pump-zt-rx");
+    pthread_setname_np("com.samuelreed.kevin.overlay-pump-zt-rx");
 
     pump_buffer *buffer = calloc(1, sizeof(pump_buffer));
     if (buffer == NULL) {
@@ -751,7 +751,7 @@ static void zt_pump_run(heeler_overlay_pump *pump) {
 
 static void *pump_thread(void *argument) {
     heeler_overlay_pump *pump = argument;
-    pthread_setname_np("dev.bybee.heeler.overlay-pump");
+    pthread_setname_np("com.samuelreed.kevin.overlay-pump");
 
     if (pump->is_zt) {
         zt_pump_run(pump);

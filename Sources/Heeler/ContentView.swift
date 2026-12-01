@@ -22,7 +22,7 @@ struct ContentView: View {
     @State private var pendingRestoredAgentID: ConsoleAgent.ID?
     @State private var activation = SceneActivationTracker(isRestored: false)
     /// `AgentRoute.sceneStorageValue`; nil while the window shows the Console.
-    @SceneStorage("dev.bybee.heeler.agentRoute") private var storedRoute: String?
+    @SceneStorage(AppIdentity.qualified("agentRoute")) private var storedRoute: String?
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -150,7 +150,7 @@ struct ContentView: View {
         }
         // An existing window prefers Heeler's own links, so a Live Activity
         // tap lands in a window that is already open instead of spawning
-        // one. A dragged row's activity is not a `heeler://` link, so it
+        // one. A dragged row's activity is not a `kevin://` link, so it
         // still gets the new window it was dropped to create.
         .handlesExternalEvents(
             preferring: [Self.linkEventPrefix], allowing: ["*"])

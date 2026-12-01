@@ -46842,46 +46842,46 @@
         }
       }
     },
-    "Open Heeler to load Usage." : {
+    "Open Kevin to load Usage." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Heeler を開くと使用量を読み込めます。"
+            "value" : "Kevin を開くと使用量を読み込めます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开 Heeler 以加载用量。"
+            "value" : "打开 Kevin 以加载用量。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "開啟 Heeler 以載入用量。"
+            "value" : "開啟 Kevin 以載入用量。"
           }
         }
       }
     },
-    "Open Heeler to read Usage Limits." : {
+    "Open Kevin to read Usage Limits." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "使用量制限を読み取るには Heeler を開いてください。"
+            "value" : "使用量制限を読み取るには Kevin を開いてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开 Heeler 以读取用量限额。"
+            "value" : "打开 Kevin 以读取用量限额。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "開啟 Heeler 以讀取用量上限。"
+            "value" : "開啟 Kevin 以讀取用量上限。"
           }
         }
       }
@@ -48639,24 +48639,24 @@
       }
     },
     "Opens this Agent" : {},
-    "Opens this Agent in Heeler" : {
+    "Opens this Agent in Kevin" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Heeler でこのエージェントを開きます"
+            "value" : "Kevin でこのエージェントを開きます"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在 Heeler 中打开此 Agent"
+            "value" : "在 Kevin 中打开此 Agent"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在 Heeler 中開啟此 Agent"
+            "value" : "在 Kevin 中開啟此 Agent"
           }
         }
       }
@@ -80100,28 +80100,6 @@
         }
       }
     },
-    "Update Heeler" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Heeler を更新"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更新 Heeler"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更新 Heeler"
-          }
-        }
-      }
-    },
     "Update Heeler once a version for this Rex is available." : {},
     "Update Heeler to read this Host's Usage format." : {
       "localizations" : {
@@ -80195,6 +80173,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請更新主機上的 Herdr。"
+          }
+        }
+      }
+    },
+    "Update Kevin" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kevin を更新"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更新 Kevin"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更新 Kevin"
           }
         }
       }

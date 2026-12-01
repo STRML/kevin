@@ -35,7 +35,7 @@ final class HostStore {
     private static let catalogVersion = 1
     private static let catalogInitializedKey = "hostsCatalogInitialized"
     private static let sharedCatalogInitializedKey = "hostsSharedCatalogInitialized"
-    private static let log = Logger(subsystem: "dev.bybee.heeler", category: "HostStore")
+    private static let log = Logger(subsystem: AppIdentity.bundleID, category: "HostStore")
 
     /// A Server Kind whose confirmed Hosts live outside the shared catalog. The
     /// order is the one a Host found in several is read in, and the reverse of
@@ -208,7 +208,7 @@ final class HostStore {
 
     init(
         defaults: UserDefaults = .standard,
-        secrets: any SecretStore = KeychainSecretStore(service: "dev.bybee.heeler.ssh"),
+        secrets: any SecretStore = KeychainSecretStore(service: AppIdentity.qualified("ssh")),
         isProtectedDataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable }
     ) {
         self.defaults = defaults

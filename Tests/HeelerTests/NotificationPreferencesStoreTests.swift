@@ -387,16 +387,14 @@ struct NotificationPreferencesStoreTests {
         #expect(config.relayURL == "https://relay.example.com")
     }
 
-    @Test func enablingWithNoCustomRelayWritesTheProductionRelay() async throws {
+    @Test func enablingWithNoCustomRelayWritesNoRelay() async throws {
         let transport = ScriptedTransport()
         let store = makeStore(transport: transport, relayBaseURL: { nil })
         await store.refresh()
 
         await store.setNotificationsEnabled(true, for: host)
 
-        let written = try #require(await transport.notificationConfig)
-        let config = try NotificationConfigFile.decode(written)
-        #expect(config.relayURL == "https://heeler-apns.bybee.dev")
+        #expect(await transport.replacedNotificationConfigs.isEmpty)
     }
 
     // MARK: Done flag

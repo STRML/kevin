@@ -173,7 +173,7 @@ struct NotificationSettingsView: View {
     private var customRelaySection: some View {
         Section {
             TextField(
-                NotificationRelayEndpoint.productionBaseURLString,
+                "https://relay.example.com",
                 text: $relaySettings.rawValue)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -194,7 +194,7 @@ struct NotificationSettingsView: View {
             Text("Custom Push Relay")
         } footer: {
             Text(
-                "Leave blank to use \(NotificationRelayEndpoint.productionBaseURLString). \(NotificationPrivacyCopy.customRelayCaveat)")
+                "Leave blank to use no relay. \(NotificationPrivacyCopy.customRelayCaveat)")
         }
     }
 }

@@ -149,7 +149,7 @@ final class VoicePCMConverter: @unchecked Sendable {
 /// the device's own microphone, or a wired one, records instead.
 @MainActor
 final class SystemVoiceRecorder: VoiceRecorder {
-    private static let log = Logger(subsystem: "dev.bybee.heeler", category: "VoiceInput")
+    private static let log = Logger(subsystem: AppIdentity.bundleID, category: "VoiceInput")
 
     var onEnded: (@MainActor () -> Void)?
 
