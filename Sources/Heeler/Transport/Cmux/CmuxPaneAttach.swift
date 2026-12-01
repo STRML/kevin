@@ -10,6 +10,11 @@ final class CmuxPaneAttach {
         case clearViewport
     }
 
+    static var unpressableKey: TransportError {
+        .hostFeatureUnavailable(feature: String(
+            localized: "cmux can't press that key, so nothing after it was sent. Check the terminal, then tap Reattach."))
+    }
+
     let surfaceID: String
     private let write: @MainActor (Input) async throws -> Void
     private let release: @MainActor () async -> Void
@@ -73,24 +78,17 @@ final class CmuxPaneAttach {
     }
 
     private func type(_ bytes: Data) async throws {
-        var inputs: [Input] = []
-        var skippedAKey = false
         for item in TmuxKeyReader.read(bytes) {
             switch item {
-            case .text(let text): inputs.append(.text(text))
-            case .paste(let text): inputs.append(.paste(text))
+            case .text(let text): try await send(.text(text))
+            case .paste(let text): try await send(.paste(text))
             case .key(let key):
-                if let input = Input.keystroke(Self.keyName(key.name)) {
-                    inputs.append(input)
-                } else {
-                    skippedAKey = true
-                }
+                // Ends the view, so nothing typed behind the key can run a line without it.
+                guard let input = Input.keystroke(Self.keyName(key.name)) else { throw Self.unpressableKey }
+                try await send(input)
             case .reports: continue
             }
         }
-        // `notSent` says none of the bytes left, so only a chunk with nothing to send throws it.
-        if inputs.isEmpty, skippedAKey { throw TerminalAttachInputError.notSent }
-        for input in inputs { try await send(input) }
     }
 
     private func sendPaste(_ text: String) async throws {
@@ -210,7 +208,7 @@ final class CmuxPaneAttach {
 
     private func keepClearing() async {
         var delay = Duration.milliseconds(100)
-        while (try? await Task.sleep(for: delay)) != nil, !closed, !visible {
+        while (try? await Task.sleep(for: delay)) != nil, !closed, !visible, sizeMayBeHeld {
             if await clearsSize() { return }
             delay = min(delay * 2, .seconds(5))
         }
