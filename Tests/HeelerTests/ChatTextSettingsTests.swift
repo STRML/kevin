@@ -22,6 +22,18 @@ struct ChatTextSettingsTests {
         }
     }
 
+    @Test func compactIsTheSharedDefaultForRowsBubblesAndCode() {
+        let density = AgentDisplayDensity.defaultValue
+        #expect(density == .compact)
+        #expect(density.timelineGap(4) == 6)
+        #expect(density.timelineGap(24, startsTurn: true) == 10)
+        #expect(density.timelineGap(0) == 0)
+        #expect(density.toolHeight == 28)
+        #expect(density.bubbleHorizontal == 12 && density.bubbleVertical == 8)
+        #expect(density.codeInset == 8)
+        #expect(AgentDisplayDensity.comfortable.timelineGap(24, startsTurn: true) == 24)
+    }
+
     @Test func phoneComposerAndSwitcherFitAboveA460PointKeyboardFreeArea() {
         for density in AgentDisplayDensity.allCases {
             let height = density.composerHeight(editor: 36, switcher: 44)
@@ -32,6 +44,35 @@ struct ChatTextSettingsTests {
             < AgentDisplayDensity.comfortable.composerHeight(editor: 36, switcher: 44))
         #expect(AgentDisplayDensity.compact.composerHeight(editor: 76, switcher: 44)
             - AgentDisplayDensity.compact.composerHeight(editor: 44, switcher: 44) == 32)
+    }
+
+    @MainActor @Test func theHostedPhoneComposerFitsWithTheKeyboardUp() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let name = "chat-composer-layout-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = AgentComposerStore(target: "layout-test") { _ in throw CancellationError() }
+        let actions = AgentComposerActions(
+            canBegin: true, attachLinkCount: 0, addImage: {}, addFile: nil, showAttachLinks: {},
+            openTerminal: nil, isOpeningTerminal: false, showChanges: nil, startAgent: nil,
+            manageSnippets: {}, showSkills: nil, showWorktreeDetails: nil,
+            renameAgent: nil, renameWorkspace: nil, closeAgent: nil, backToConsole: {})
+        let composer = AgentComposerView(
+            store: store, status: .idle, hostTelemetry: nil, chromeColorScheme: .light,
+            switcher: TerminalAgentSwitcher(items: [], selectedID: nil, onSelect: { _ in }, onTogglePin: { _ in }),
+            keyboardHandoff: TerminalKeyboardHandoff(), keyboardHeight: 300, actions: actions,
+            attachLinksPopover: AttachLinksPopover(origin: .composerChip, presentedOrigin: .constant(nil),
+                links: [], open: { _ in }, copy: { _ in }), skills: nil, keyboardPresentation: .constant(.tools),
+            prepareKeyboardPresentation: { _ in }, collapsesWithoutKeyboard: true, floatsOverConversation: true)
+        for density in AgentDisplayDensity.allCases {
+            defaults.set(density.rawValue, forKey: AgentDisplayDensity.key)
+            let view = composer.defaultAppStorage(defaults).dynamicTypeSize(.large)
+                .fixedSize(horizontal: false, vertical: true)
+            let host = UIHostingController(rootView: view)
+            let size = host.sizeThatFits(in: CGSize(width: 390, height: 460))
+            let expected = density.composerHeight(editor: 36, switcher: 44)
+            #expect(abs(size.height - expected) <= 1)
+        }
     }
 
     @MainActor @Test func changingChatPercentRewrapsTheSameTimelineAtTheSameWidth() {
