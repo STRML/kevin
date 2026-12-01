@@ -9,7 +9,16 @@ const VERSION = 1;
 const VERDICT_LIFE_MS = 60_000;
 const ACTIVITY_FIELDS = { strong: "strongAt", weak: "weakAt", request: "requestAt" };
 
-const emptyPane = () => ({ kind: null, pid: null, excluded: false, strongAt: 0, weakAt: 0, requestAt: 0 });
+const emptyPane = () => ({
+  kind: null,
+  pid: null,
+  excluded: false,
+  strongAt: 0,
+  weakAt: 0,
+  requestAt: 0,
+  programState: null,
+  programAt: 0,
+});
 const emptyBook = () => ({ boot: null, since: 0, seq: null, panes: {} });
 
 export class PaneBook {
@@ -62,7 +71,7 @@ export class PaneBook {
     return this.#book.panes[surface] ?? emptyPane();
   }
 
-  async note({ surface, kind, pid, lastingProcess, activity, at }) {
+  async note({ surface, kind, pid, lastingProcess, activity, programState, at }) {
     const pane = { ...this.paneFor(surface) };
     if (pid !== null) {
       const eligible = await this.#isEligible(pid, lastingProcess);
@@ -72,7 +81,11 @@ export class PaneBook {
         if (eligible) pane.pid = pid;
       }
     }
-    pane.kind = kind;
+    pane.kind = kind ?? pane.kind;
+    if (programState !== undefined && programState !== pane.programState) {
+      pane.programState = programState;
+      pane.programAt = at;
+    }
     const field = ACTIVITY_FIELDS[activity];
     if (field !== undefined) pane[field] = Math.max(pane[field] ?? 0, at);
     this.#book.panes[surface] = pane;
@@ -105,6 +118,11 @@ export class PaneBook {
     } catch {
       return true;
     }
+  }
+
+  /** After lost events, what a program last said may no longer hold. */
+  forgetProgramStates() {
+    for (const pane of Object.values(this.#book.panes)) pane.programState = null;
   }
 
   keepOnly(surfaces) {

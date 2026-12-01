@@ -42,6 +42,15 @@ carries no subagent marker.
   new episode when work and then a new `PermissionRequest`, `AskUserQuestion` or
   `ExitPlanMode` hook came after the episode began. Each finished turn pushes at
   most once.
+- **Oh My Pi's dialogs.** cmux creates no permission notification for Oh My Pi,
+  but Oh My Pi writes `blocked` in its root OSC 7501 record while a dialog,
+  question, plan review or console waits (`run-status.ts`, 19.0.1), and cmux
+  forwards program status as `program_status.changed`. For an `omp` pane only,
+  that record opens a Blocked episode, and its next state ends it. A tool running
+  beside the dialog, a cleared notification and an old read notification leave it
+  open. Other agents' records are not read, because their permission prompts
+  already arrive as notifications. After lost events the Helper forgets what was
+  last reported. Its `error` state is not read.
 - **Seen.** A read notification is seen. So is a pane that is focused in a
   frontmost cmux window while the user is at the Mac: its screen is unlocked and
   it had input in the last two minutes. A finished turn seen that way pushes
@@ -55,9 +64,10 @@ carries no subagent marker.
   name a shell that has already exited, so a gone process judges nothing there. A
   nested worker leaves the interactive agent around it alone. A verdict is read
   again after a minute, because the system reuses process ids.
-- **One sender per pane.** A process with `HC_TERMINAL_ID` or `HC_SCOPE` belongs
-  to the herdr-core follower. A process under a tmux server that a device is
-  registered for belongs to the tmux follower.
+- **One sender per pane.** A process with a non-empty `HC_TERMINAL_ID` or
+  `HC_SCOPE`, or whose environment cannot be read, belongs to the herdr-core
+  follower. The Helper logs the unreadable case once. A process under a tmux
+  server that a device is registered for belongs to the tmux follower.
 - **Restarts.** A notification older than the first look at this cmux process is
   old news. The Helper keeps the process's `boot_id`, last sequence number, pane
   verdicts and what it sent under `cmux/`, so a restart of either side repeats
@@ -76,9 +86,9 @@ carries no subagent marker.
 ## Consequences
 
 - A push depends on cmux creating a notification. An agent for which cmux creates
-  none gets none. In the cmux source read, Oh My Pi reports a session start, a
-  prompt and a stop only, so it is expected to push Done and neither Blocked nor
-  Error.
+  none gets none. In the cmux source read, Oh My Pi's hooks report a session
+  start, a prompt and a stop only, so it is expected to push Done from cmux,
+  Blocked from its own program status, and no Error.
 - A subagent that asks for permission while an unread prompt already waits, with
   tools running between the two, pushes a second time.
 - cmux words subtitles for display. A localized or reworded subtitle sends
@@ -88,7 +98,9 @@ carries no subagent marker.
 - cmux has no Live Activity and writes no seen marks in the app.
 - A pane with no hook or sidebar report yet cannot be checked against the process
   rules, and pushes.
-- cmux status in `program_status.changed` is not read.
+- A push for an Oh My Pi dialog depends on the event stream. The Helper reads
+  program status from events only, so a dialog opened while events were lost
+  sends nothing.
 
 ## Not yet verified
 
@@ -97,6 +109,8 @@ On 0.65.2 the coordinator's capture showed the shape of `notification.list`, ISO
 `Completed`, `Error` and `Waiting` subtitles and the `Stop` and
 `PermissionRequest` hooks are unverified: they come from cmux source dated
 2026-09-24, and the one event sample holds no notification, `Stop` or permission
-event. Tests run against a fake socket. A live cmux 0.65.2, the real `ps` titles
-of Claude Code and Antigravity, `HIDIdleTime` as read by a launchd service, and
-an end-to-end push have not been exercised.
+event. That cmux 0.65.2 forwards a `blocked` program status is also unverified:
+the sample holds `working` and `clear` reports only, and the Sept-24 source has
+no OSC 7501 handling. Tests run against a fake socket. A live cmux 0.65.2, the
+real `ps` titles of Claude Code and Antigravity, `HIDIdleTime` as read by a
+launchd service, and an end-to-end push have not been exercised.
