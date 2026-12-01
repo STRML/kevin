@@ -123,7 +123,7 @@ more than a third.
 | cmux keeps sizes per surface and per `client_id`, and closing a control socket releases nothing | source |
 | cmux clamps columns to 20–300 and rows to 5–120 | source |
 | The policy shown is `smallest` over the Mac and the phone | measured |
-| On the control socket, only `mobile.terminal.viewport` refuses a device the Mac disconnected, with `detached`, whether it sets a size, clears one or names none. Input, paste, replay and `send_key` are not gated there | source |
+| On the control socket, only `mobile.terminal.viewport` refuses a device the Mac disconnected, with `detached`, whether it sets a size, clears one or names none. Input, paste, replay and `send_key` are not gated there | source, and measured as the table of one run below shows |
 | `terminal.participant.disconnect` with `participant_id` `mobile:<client_id>` disconnects a viewer that has sized the pane | measured, overlap probe |
 | After that disconnect, `mobile.terminal.viewport` with that `client_id` and no size answers `detached`, `This device was disconnected from the terminal. Reattach to continue.` | measured, overlap probe |
 | For a `client_id` that never sized the pane, the disconnect answers `not_found`, `Participant not found`. The viewport request with no size answers `ok` with the pane's columns and rows, before and after | measured, overlap probe |
@@ -163,8 +163,24 @@ disconnect cannot end the new attachment.
 
 The overlap probe ran the loop of `a77a91b16` on a DEV app. It stopped one loop, started a second, and disconnected the
 first loop's size. The second refused an attach, then attached with reopen, and the first revoked nothing when it
-resumed (measured, one run). What input, paste, replay and `send_key` answer after a disconnect is **unverified**
-live.
+resumed (measured, one run).
+
+The coordinator then disconnected a viewer that had sized a 111×37 pane, and sent each request below (measured, one
+run on a DEV app of 0.65.2).
+
+| Request after the disconnect | Answer |
+|---|---|
+| `mobile.terminal.input` with the viewer's `client_id` | `ok`, and the text appeared |
+| `mobile.terminal.paste` with it | `ok`, and the text appeared |
+| `surface.send_key` of `left`, which names no client | `ok` |
+| `mobile.terminal.replay` with no `client_id` | `ok` |
+| `mobile.terminal.replay` with the `client_id` and no size | `invalid_params` |
+| `mobile.terminal.replay` with the `client_id` and a size | `viewport_transition`. The viewer was not listed and the pane stayed 111×37. Not retried |
+| `mobile.terminal.viewport` with the `client_id` and a size | `detached` |
+
+Of what the loop sends, the viewport request with no size is therefore what stops typing after a disconnect. A
+disconnect can still land between that question and the key. What a clear answers after a disconnect is read in source
+only.
 
 The same directory holds `exec-<install>`, which retires an earlier loop of one install. A retired loop reads it before
 each poll, renews nothing and leaves. It gives its sizes back, and leaves any disconnect it hears of to its successor,
