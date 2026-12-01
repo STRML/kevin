@@ -78,8 +78,17 @@ final class CmuxVTModel {
     }
 
     func mode(_ code: Int, ansi: Bool = false) -> Bool {
-        modes[ModeKey(code: code, ansi: ansi)] ?? Self.defaultMode(code: code, ansi: ansi)
+        if !ansi, Self.mouseEvents.contains(code) { return mouseEvent == code }
+        if !ansi, Self.mouseFormats.contains(code) { return mouseFormat == code }
+        return modes[ModeKey(code: code, ansi: ansi)] ?? Self.defaultMode(code: code, ansi: ansi)
     }
+
+    /// Ghostty keeps one mouse event selector and one format. Setting a mode
+    /// selects it; resetting any member of the group clears the selector.
+    private static let mouseEvents: Set<Int> = [9, 1000, 1002, 1003]
+    private static let mouseFormats: Set<Int> = [1005, 1006, 1015, 1016]
+    private(set) var mouseEvent: Int?
+    private(set) var mouseFormat: Int?
 
     func paletteColor(_ index: Int) -> CmuxGrid.RGB {
         palette[index] ?? Self.defaultPalette(index)
@@ -111,6 +120,8 @@ final class CmuxVTModel {
         isAlternate = false
         cursor = CursorState()
         modes = [:]
+        mouseEvent = nil
+        mouseFormat = nil
         foreground = nil
         background = nil
         cursorColor = nil
@@ -404,6 +415,8 @@ final class CmuxVTModel {
                 continue
             }
             modes[ModeKey(code: code, ansi: ansi)] = on
+            if !ansi, Self.mouseEvents.contains(code) { mouseEvent = on ? code : nil }
+            if !ansi, Self.mouseFormats.contains(code) { mouseFormat = on ? code : nil }
             if !ansi, code == 25 { cursor.visible = on }
             if !ansi, code == 6 {
                 cursor.row = on ? regionTop : 0

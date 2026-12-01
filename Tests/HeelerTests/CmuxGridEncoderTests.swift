@@ -299,6 +299,123 @@ struct CmuxGridEncoderTests {
         #expect(text.components(separatedBy: "\(escape)[?2027l").count == 2)
     }
 
+    // MARK: Mouse modes, colors and repeated history
+
+    private func mouseGrid(event: Int?, format: Int?) -> CmuxGrid {
+        let events = [9, 1000, 1002, 1003].map { CmuxGrid.Mode(code: $0, on: $0 == event) }
+        let formats = [1005, 1006, 1015, 1016].map { CmuxGrid.Mode(code: $0, on: $0 == format) }
+        return CmuxGrid(
+            columns: 10, rows: 2, modes: events + formats, rowSpans: [.init(row: 0, column: 0, text: "m", cellWidth: 1)])
+    }
+
+    @Test("a full paint leaves the grid's mouse event and format selected")
+    func mouseSelectorsOnFullPaint() {
+        var encoder = CmuxGridEncoder()
+        let model = CmuxVTModel(columns: 10, rows: 2)
+        paint(mouseGrid(event: 1000, format: 1006), with: &encoder, on: model)
+        #expect(model.mouseEvent == 1000)
+        #expect(model.mouseFormat == 1006)
+        expectScreen(model, shows: mouseGrid(event: 1000, format: 1006))
+    }
+
+    @Test("a diff moves the mouse selectors and can clear them")
+    func mouseSelectorsOnDiff() {
+        var encoder = CmuxGridEncoder()
+        let model = CmuxVTModel(columns: 10, rows: 2)
+        paint(mouseGrid(event: 1000, format: 1006), with: &encoder, on: model)
+        paint(mouseGrid(event: 1002, format: 1006), with: &encoder, on: model)
+        #expect(model.mouseEvent == 1002)
+        #expect(model.mouseFormat == 1006)
+        paint(mouseGrid(event: 1002, format: 1015), with: &encoder, on: model)
+        #expect(model.mouseEvent == 1002)
+        #expect(model.mouseFormat == 1015)
+        paint(mouseGrid(event: nil, format: nil), with: &encoder, on: model)
+        #expect(model.mouseEvent == nil)
+        #expect(model.mouseFormat == nil)
+    }
+
+    private func themed(_ theme: CmuxGrid.Theme?) -> CmuxGrid {
+        CmuxGrid(columns: 10, rows: 2, theme: theme)
+    }
+
+    private func palette(count: Int, changing index: Int? = nil) -> [CmuxGrid.RGB] {
+        (0..<count).map { $0 == index ? .init(9, 9, 9) : $0 < 16 ? .init(UInt8($0), 0, 0) : CmuxGridGenerator.standardPalette($0) }
+    }
+
+    @Test("a color the Mac stops setting goes back to the terminal's own, one channel at a time")
+    func colorChannelsReset() {
+        let red = CmuxGrid.RGB(200, 0, 0)
+        let blue = CmuxGrid.RGB(0, 0, 200)
+        let full = CmuxGrid.Theme(foreground: red, background: blue, cursor: red, palette: palette(count: 256))
+        let steps: [(String, CmuxGrid.Theme?)] = [
+            ("cursor reset", .init(foreground: red, background: blue, cursor: nil, palette: palette(count: 256))),
+            ("cursor back", full),
+            ("foreground reset", .init(foreground: nil, background: blue, cursor: red, palette: palette(count: 256))),
+            ("background reset", .init(foreground: nil, background: nil, cursor: red, palette: palette(count: 256))),
+            ("palette shrinks", .init(foreground: nil, background: nil, cursor: nil, palette: palette(count: 16))),
+            ("palette grows with an override", .init(foreground: red, background: nil, cursor: nil, palette: palette(count: 256, changing: 40))),
+            ("theme gone", nil),
+        ]
+        var encoder = CmuxGridEncoder()
+        let model = CmuxVTModel(columns: 10, rows: 2)
+        paint(themed(full), with: &encoder, on: model)
+        for (name, theme) in steps {
+            paint(themed(theme), with: &encoder, on: model)
+            #expect(model.foreground == theme?.foreground, "\(name): foreground")
+            #expect(model.background == theme?.background, "\(name): background")
+            #expect(model.cursorColor == theme?.cursor, "\(name): cursor color")
+            if theme == nil || theme?.palette.count == 16 {
+                #expect(model.paletteColor(40) == CmuxGridGenerator.standardPalette(40), "\(name): palette 40")
+            }
+        }
+    }
+
+    @Test("repeated lines still grow history by the lines the producer pushed")
+    func repeatedHistory() {
+        func line(_ text: String) -> [CmuxGrid.Span] { [.init(row: 0, column: 0, text: text, cellWidth: text.count)] }
+        func grid(_ history: [String], total: UInt64, space: UInt64 = 1) -> CmuxGrid {
+            CmuxGrid(
+                columns: 10, rows: 2, scrollbackSpans: history.enumerated().flatMap { index, text in
+                    line(text).map { var placed = $0; placed.row = index; return placed }
+                }, scrollbackRows: history.count, historyRows: total, rowSpaceRevision: space)
+        }
+        var encoder = CmuxGridEncoder()
+        let model = CmuxVTModel(columns: 10, rows: 2)
+        paint(grid(["A", "A"], total: 10), with: &encoder, on: model)
+        #expect(model.history.count == 2)
+        let first = paint(grid(["A", "A"], total: 11), with: &encoder, on: model)
+        #expect(first.kind == .diff)
+        #expect(model.history.count == 3)
+        paint(grid(["A", "A"], total: 13), with: &encoder, on: model)
+        #expect(model.history.count == 5)
+        paint(grid(["A", ""], total: 14), with: &encoder, on: model)
+        #expect(model.history.count == 6)
+        paint(grid(["", ""], total: 15), with: &encoder, on: model)
+        #expect(model.history.count == 7)
+        paint(grid(["", ""], total: 16), with: &encoder, on: model)
+        #expect(model.history.count == 8)
+        let same = paint(grid(["", ""], total: 16), with: &encoder, on: model)
+        #expect(same.kind == .unchanged)
+        #expect(model.history.count == 8)
+    }
+
+    @Test("history that moved rows is matched by its content instead")
+    func movedRowsFallBack() {
+        func grid(_ history: [String], total: UInt64, space: UInt64) -> CmuxGrid {
+            CmuxGrid(
+                columns: 10, rows: 2, scrollbackSpans: history.enumerated().map { index, text in
+                    .init(row: index, column: 0, text: text, cellWidth: text.count)
+                }, scrollbackRows: history.count, historyRows: total, rowSpaceRevision: space)
+        }
+        var encoder = CmuxGridEncoder()
+        let model = CmuxVTModel(columns: 10, rows: 2)
+        paint(grid(["a", "b"], total: 2, space: 1), with: &encoder, on: model)
+        let moved = paint(grid(["b", "c"], total: 3, space: 2), with: &encoder, on: model)
+        #expect(moved.kind == .diff)
+        #expect(model.history.count == 3)
+        expectScreen(model, shows: grid(["b", "c"], total: 3, space: 2))
+    }
+
     // MARK: What a paint contains
 
     @Test("a full paint resets the terminal first")

@@ -45,7 +45,7 @@ struct CmuxGridEncoder: Sendable {
 
     @discardableResult
     mutating func encode(_ grid: CmuxGrid?) -> Paint {
-        guard let grid, grid.isFull else { return Paint(bytes: Data(), kind: .skipped) }
+        guard let grid, grid.isFull, grid.isPaintable else { return Paint(bytes: Data(), kind: .skipped) }
         let next = Painted(grid)
         defer { painted = next }
         guard let previous = painted, previous.canPatch(to: next) else {
@@ -92,8 +92,12 @@ extension CmuxGridEncoder {
         var modes: [ModeKey: Bool]
         var cursor: CmuxGrid.Cursor?
         var theme: CmuxGrid.Theme?
+        var historyTotal: UInt64?
+        var rowSpace: UInt64?
 
         init(_ grid: CmuxGrid) {
+            historyTotal = grid.historyRows
+            rowSpace = grid.rowSpaceRevision
             surfaceID = grid.surfaceID
             epoch = grid.renderEpoch
             columns = grid.columns
@@ -102,7 +106,8 @@ extension CmuxGridEncoder {
             lines = Self.lines(grid.rowSpans, count: grid.rows, columns: grid.columns)
             history = Self.lines(grid.scrollbackSpans, count: grid.scrollbackRows, columns: grid.columns)
             modes = Dictionary(
-                grid.modes.map { (ModeKey(code: $0.code, ansi: $0.ansi), $0.on) }, uniquingKeysWith: { _, last in last })
+                grid.modes.filter { (0...65_535).contains($0.code) }.map { (ModeKey(code: $0.code, ansi: $0.ansi), $0.on) },
+                uniquingKeysWith: { _, last in last })
             cursor = grid.cursor
             theme = grid.theme
         }
@@ -128,7 +133,7 @@ extension CmuxGridEncoder {
             for span in spans where !span.text.isEmpty {
                 guard lines.indices.contains(span.row), (0..<columns).contains(span.column) else { continue }
                 let width = span.cellWidth ?? span.text.reduce(0) { $0 + CmuxCellWidth.of($1) }
-                guard width > 0, span.column + width <= columns else { continue }
+                guard width > 0, width <= columns - span.column else { continue }
                 lines[span.row].append(Run(column: span.column, width: width, text: span.text, style: span.style))
             }
             for index in lines.indices where lines[index].count > 1 {
@@ -144,15 +149,32 @@ extension CmuxGridEncoder {
             guard surfaceID == next.surfaceID, epoch == next.epoch, columns == next.columns, rows == next.rows,
                 screen == next.screen
             else { return false }
-            return screen == .alternate ? history == next.history : Self.linesPushed(from: history, to: next.history) != nil
+            return screen == .alternate ? history == next.history : linesPushed(to: next) != nil
         }
 
-        /// How many lines `to` gained at its end over `from`, or nil when `to`
-        /// is not `from` grown. The Mac drops its oldest lines at a limit, so
-        /// `from` may have lost a head that `to` lacks.
-        static func linesPushed(from old: [Line], to new: [Line]) -> Int? {
+        /// How many lines `next` gained at its end over this history, or nil
+        /// when it is not this grown. The producer's own count of lines pushed
+        /// decides when it can: repeated or blank lines look the same before
+        /// and after. Without it, or when the producer's rows moved, the lines
+        /// are matched by content, and the Mac's dropped head is allowed for.
+        func linesPushed(to next: Painted) -> Int? {
+            counted(to: next) ?? Self.matched(from: history, to: next.history)
+        }
+
+        private func counted(to next: Painted) -> Int? {
+            guard let before = historyTotal, let after = next.historyTotal, rowSpace == next.rowSpace, after >= before
+            else { return nil }
+            let pushed = Int(clamping: after - before)
+            guard pushed > 0 else { return history == next.history ? 0 : nil }
+            let kept = next.history.count - pushed
+            guard kept > 0 else { return next.history.count }
+            guard history.count >= kept, history.suffix(kept) == next.history.prefix(kept) else { return nil }
+            return pushed
+        }
+
+        static func matched(from old: [Line], to new: [Line]) -> Int? {
             if old.isEmpty { return new.count }
-            guard let first = new.first else { return old.count == 0 ? 0 : nil }
+            guard let first = new.first else { return nil }
             for dropped in 0..<old.count where old[dropped] == first {
                 let overlap = old.count - dropped
                 if overlap <= new.count, old[dropped...] == new[..<overlap] { return new.count - overlap }
@@ -209,7 +231,7 @@ extension CmuxGridEncoder {
         }
 
         private mutating func pushHistory() {
-            let pushed = new.screen == .alternate ? 0 : (Painted.linesPushed(from: old.history, to: new.history) ?? 0)
+            let pushed = new.screen == .alternate ? 0 : (old.linesPushed(to: new) ?? 0)
             var lines = Array(new.history.suffix(pushed))
             if fresh, new.screen == .alternate { lines = new.history }
             var start = 0
@@ -295,12 +317,33 @@ extension CmuxGridEncoder {
             !key.ansi && beforePainting.contains(key.code)
         }
 
+        /// Mouse modes that select one setting between them. Ghostty keeps one
+        /// event selector (9, 1000, 1002, 1003) and one format (1005, 1006,
+        /// 1015, 1016), and resetting any member clears it, so a group is sent
+        /// as its resets first and its active member last.
+        private static let exclusiveGroups: [[Int]] = [[9, 1000, 1002, 1003], [1005, 1006, 1015, 1016]]
+
+        private static let grouped: Set<Int> = Set(exclusiveGroups.joined())
+
         private mutating func sendModes(early: Bool) {
             let keys = new.modes.keys.sorted { ($0.ansi ? 0 : 1, $0.code) < ($1.ansi ? 0 : 1, $1.code) }
-            for key in keys where Self.isEarly(key) == early && (key.ansi || !Self.handledApart.contains(key.code)) {
+            for key in keys where Self.isEarly(key) == early && Self.isPlain(key) {
                 guard let value = new.modes[key], fresh || old.modes[key] != value else { continue }
                 writer.privateMode(key.code, ansi: key.ansi, on: value)
             }
+            guard !early else { return }
+            for group in Self.exclusiveGroups { sendGroup(group) }
+        }
+
+        private static func isPlain(_ key: ModeKey) -> Bool {
+            key.ansi || !(handledApart.contains(key.code) || grouped.contains(key.code))
+        }
+
+        private mutating func sendGroup(_ group: [Int]) {
+            let keys = group.map { ModeKey(code: $0, ansi: false) }.filter { new.modes[$0] != nil }
+            guard fresh || keys.contains(where: { old.modes[$0] != new.modes[$0] }) else { return }
+            for key in keys where new.modes[key] == false { writer.privateMode(key.code, ansi: false, on: false) }
+            for key in keys where new.modes[key] == true { writer.privateMode(key.code, ansi: false, on: true) }
         }
 
         /// Autowrap and origin mode were turned off to paint; they return to
@@ -338,28 +381,36 @@ extension CmuxGridEncoder {
         }
 
         private mutating func sendTheme() {
+            let before = fresh ? nil : old.theme
             guard let theme = new.theme else {
-                if !fresh, old.theme != nil { writer.resetDynamicColors() }
+                if before != nil { writer.resetDynamicColors() }
                 return
             }
-            let before = fresh ? nil : old.theme
-            let colors: [(Int, CmuxGrid.RGB?, CmuxGrid.RGB?)] = [
-                (10, theme.foreground, before?.foreground), (11, theme.background, before?.background),
-                (12, theme.cursor, before?.cursor),
+            let colors: [(set: Int, reset: Int, now: CmuxGrid.RGB?, was: CmuxGrid.RGB?)] = [
+                (10, 110, theme.foreground, before?.foreground), (11, 111, theme.background, before?.background),
+                (12, 112, theme.cursor, before?.cursor),
             ]
-            for (code, color, previous) in colors {
-                if let color, color != previous { writer.dynamicColor(code, color) }
+            for color in colors where color.now != color.was {
+                if let now = color.now { writer.dynamicColor(color.set, now) } else { writer.resetDynamicColor(color.reset) }
             }
+            sendPalette(theme.palette, before: before?.palette)
+        }
+
+        /// Entries that differ from the last paint. With no last paint the
+        /// terminal is at its own colors: the first 16 are sent, and the rest
+        /// only where they are not the xterm cube and ramp.
+        private mutating func sendPalette(_ palette: [CmuxGrid.RGB], before: [CmuxGrid.RGB]?) {
             var entries: [(index: Int, color: CmuxGrid.RGB)] = []
-            for (index, color) in theme.palette.enumerated() {
-                let previous = before.flatMap { $0.palette.indices.contains(index) ? $0.palette[index] : nil }
-                let isStandard = index >= 16 && color == CmuxGridEncoder.standardPaletteColor(index)
-                guard previous.map({ $0 != color }) ?? !isStandard else { continue }
-                entries.append((index, color))
+            for (index, color) in palette.enumerated() {
+                if let before, before.indices.contains(index) {
+                    if before[index] != color { entries.append((index, color)) }
+                } else if index < 16 || color != CmuxGridEncoder.standardPaletteColor(index) {
+                    entries.append((index, color))
+                }
             }
             writer.palette(entries)
-            if let before, before.palette.count > theme.palette.count {
-                writer.resetPalette(Array(theme.palette.count..<before.palette.count))
+            if let before, before.count > palette.count {
+                writer.resetPalette(Array(palette.count..<before.count))
             }
         }
     }
