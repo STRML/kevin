@@ -318,3 +318,151 @@ extension CmuxConsoleProjectionTests {
         #expect(name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })
     }
 }
+
+extension CmuxConsoleProjectionTests {
+    /// One link per dial, as the app makes them.
+    private actor Dials {
+        private(set) var links: [RecordingCmuxTransport] = []
+        func next() -> RecordingCmuxTransport {
+            links.append(RecordingCmuxTransport())
+            return links[links.count - 1]
+        }
+    }
+
+    private func announce(_ pane: String, generation: Int, on link: RecordingCmuxTransport) throws {
+        for event in [#"{"t":"connected","gen":\#(generation),"socket":"test.sock"}"#,
+                      #"{"t":"inventory","gen":\#(generation),"groups":[],"workspaces":[{"id":"\#(UUID().uuidString)","title":"work","terminals":[{"id":"\#(pane)","title":"shell","is_ready":true}]}]}"#] {
+            link.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(event.utf8))))
+        }
+    }
+
+    /// A terminal view on `pane`: its session, and how its run ends.
+    private func watch(
+        _ project: CmuxConsoleProjection, _ pane: String
+    ) async throws -> (session: TerminalAttachSession, run: Task<Void, any Error>) {
+        let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
+        let handler = TerminalSessionHandler { session in
+            feed.yield(session)
+            for try await _ in session.output {}
+        }
+        let runner = project.terminalRunner()
+        let request = TerminalAttachRequest(target: .terminal(pane), cols: 80, rows: 24)
+        let run = Task {
+            defer { feed.finish() }
+            try await runner(request, handler)
+        }
+        var sessions = opened.makeAsyncIterator()
+        return (try #require(await sessions.next()), run)
+    }
+
+    enum StreamEnding: CaseIterable {
+        case quiet, channelError, cancelled
+    }
+
+    /// A write that fails, expires or is cancelled mid-line ends the loop's exec.
+    @Test(.timeLimit(.minutes(1)), arguments: StreamEnding.allCases)
+    func anEndedEventStreamOpensANewConnection(ending: StreamEnding) async throws {
+        let dials = Dials()
+        let pane = UUID().uuidString
+        let project = CmuxConsoleProjection(host: Host(address: "mac", username: "dev", serverKind: .cmux),
+                                            connect: { await dials.next() }, onChange: {})
+        defer { project.end() }
+        project.start(isActive: true)
+        while await dials.links.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let first = await dials.links[0]
+        try announce(pane, generation: 1, on: first)
+        while project.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+        let reader = UUID()
+        let old = try await project.openSurface(pane, user: reader)
+        switch ending {
+        case .quiet: first.eventsPipe.continuation.finish()
+        case .channelError: first.eventsPipe.continuation.finish(throwing: TransportError.channelFailed(detail: "closed"))
+        case .cancelled: first.eventsPipe.continuation.finish(throwing: CancellationError())
+        }
+        while await dials.links.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(throws: CmuxFailure.notConnected) { try project.require(old, user: reader) }
+        let second = await dials.links[1]
+        try announce(pane, generation: 2, on: second)
+        while project.status != .connected { try await Task.sleep(for: .milliseconds(5)) }
+        _ = try await project.openSurface(pane, user: UUID())
+        #expect(await second.commands.map(\.1) == [.attach(surfaceID: pane)])
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aClosedAttachmentOfAListedPaneIsAttachedAgain() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        await link.paint { _ in
+            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":1,"grid":{"format":"cmux.render-grid.v1","columns":80,"rows":24,"row_spans":[]}}"#
+            return CmuxEvent(line: Data(line.utf8))
+        }
+        let view = try await watch(project, pane)
+        let screen = try await project.openSurface(pane, user: UUID())
+        while screen.grid == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let line = #"{"t":"detached","gen":1,"surface_id":"\#(pane)","attachment":"held","reason":"closed"}"#
+        link.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(line.utf8))))
+        await #expect(throws: TerminalProgramEnd.restarted) { try await view.run.value }
+        // One that never painted ends for good, so a pane cmux lists but cannot
+        // show is not attached over and over.
+        await link.paint(nil)
+        let unpainted = try await watch(project, pane)
+        link.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(line.utf8))))
+        await #expect(throws: TerminalProgramEnd.finished) { try await unpainted.run.value }
+        // A pane that is gone answers the next attach so, and its terminal is over.
+        await link.script { _ in throw CmuxFailure.command(.init(code: .notFound, message: "gone")) }
+        await #expect(throws: TerminalProgramEnd.finished) { try await project.openSurface(pane, user: UUID()) }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func anAttachTheHostCannotMakeSaysWhy() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        await link.script { _ in throw CmuxFailure.command(.init(code: .expired, message: "late")) }
+        await #expect(throws: TransportError.timedOut) { try await project.openSurface(pane, user: UUID()) }
+        for code in [CmuxCommandError.Code.disconnected, .superseded, .stale] {
+            await link.script { _ in throw CmuxFailure.command(.init(code: code, message: "away")) }
+            do {
+                _ = try await project.openSurface(pane, user: UUID())
+                Issue.record("Attached through \(code.rawValue)")
+            } catch TransportError.sshUnreachable {}
+        }
+        await link.script { _ in throw CmuxFailure.command(.init(code: .init(rawValue: "viewport_transition"), message: "busy resizing")) }
+        do {
+            _ = try await project.openSurface(pane, user: UUID())
+            Issue.record("Attached through cmux's own refusal")
+        } catch TransportError.hostFeatureUnavailable(let detail) {
+            #expect(detail.contains("busy resizing"))
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [CmuxCommandError.Code.expired, .busy])
+    func aSizeOrKeyTheHostRefusesAsTooLateLeavesTheTerminalOpen(code: CmuxCommandError.Code) async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let view = try await watch(project, pane)
+        await link.script { command in
+            if case .viewport = command { throw CmuxFailure.command(.init(code: code, message: "refused")) }
+        }
+        let ownership = try #require(view.session.sizeOwnership)
+        #expect(await ownership.take() == .notSent)
+        try await view.session.sendAcknowledged(Data("a".utf8))
+        await link.script { command in
+            if case .input = command { throw CmuxFailure.command(.init(code: code, message: "refused")) }
+        }
+        await #expect(throws: TerminalAttachInputError.notSent) {
+            try await view.session.sendAcknowledged(Data("b".utf8))
+        }
+        await link.script(nil)
+        try await view.session.sendAcknowledged(Data("c".utf8))
+        let typed = await link.commands.map(\.1).compactMap { command -> String? in
+            if case .input(_, let text, _) = command { text } else { nil }
+        }
+        #expect(typed == ["a", "b", "c"])
+        await view.session.end()
+        try await view.run.value
+    }
+}
