@@ -2,6 +2,8 @@
 // cmux notification and its latest signs of work. A Blocked or Error episode
 // lasts until the Agent is seen to move on, however often cmux notifies in it.
 
+import { holdsDialog } from "./signals.js";
+
 const ATTENTION = new Set(["blocked", "error"]);
 const PHASES = new Set(["working", "blocked", "error", "done"]);
 const WHOLE_SECOND_SLACK_MS = 999;
@@ -41,6 +43,7 @@ export class CmuxTurnState {
   noteSample(sample) {
     const { notice = null, strongAt = 0, weakAt = 0, requestAt = 0 } = sample;
     const { watched = false, excluded = false, since = 0 } = sample;
+    const held = holdsDialog(sample);
     if (excluded) {
       this.phase = null;
       this.noticeId = notice?.id ?? null;
@@ -49,18 +52,32 @@ export class CmuxTurnState {
     const isNew = notice !== null && notice.id !== this.noticeId;
     const noticeFirst = isNew && precedes(notice.createdAt, Math.max(strongAt, weakAt));
     if (noticeFirst) this.#take(notice, since, requestAt);
-    this.#noteWork(strongAt, weakAt, notice);
+    this.#noteWork(strongAt, weakAt, held || (notice !== null && !notice.read));
     if (isNew && !noticeFirst) this.#take(notice, since, requestAt);
-    if (notice === null) this.#noteCleared();
+    if (sample.kind === "omp") this.#noteProgram(sample.programState, sample.programAt ?? 0, since);
+    if (notice === null && !held) this.#noteCleared();
     if (this.phase === "done" && (watched || notice?.read)) this.seen = this.turn;
   }
 
-  #noteWork(strongAt, weakAt, notice) {
+  #noteWork(strongAt, weakAt, isWaiting) {
     if (strongAt > this.since) this.#move("working", strongAt);
     if (weakAt <= Math.max(this.since, this.passedOver)) return;
-    // A tool can run beside a prompt nobody has read yet.
-    if (ATTENTION.has(this.phase) && notice !== null && !notice.read) this.passedOver = weakAt;
+    // A tool can run beside a prompt nobody has read yet, or an open dialog.
+    if (ATTENTION.has(this.phase) && isWaiting) this.passedOver = weakAt;
     else this.#move("working", weakAt);
+  }
+
+  #noteProgram(state, at, since) {
+    if (at <= this.since) return;
+    if (state === "blocked") {
+      this.enterAttention("blocked");
+      if (at <= since) this.predating = this.#attentionKey;
+    } else if (this.phase === "blocked") {
+      this.phase = state === "working" ? "working" : null;
+    } else {
+      return;
+    }
+    this.since = at;
   }
 
   #take(notice, since, requestAt) {
@@ -172,6 +189,8 @@ export function cmuxDecisionSignature(pane, turns) {
     pane.excluded,
     pane.watched,
     pane.notice?.read ?? null,
+    pane.programState,
+    pane.programAt,
     turns.noticeId,
     turns.phase,
     turns.episode,

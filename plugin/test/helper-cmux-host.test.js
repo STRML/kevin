@@ -105,6 +105,20 @@ suite("cmux process verdicts", () => {
     });
   }
 
+  test("leaves a process whose environment cannot be read to herdr-core", async () => {
+    const unreadable = processInspector({
+      ps: async () => `${SHELL}\n  400   300 ttys004 claude\n`,
+      readEnvironment: async () => null,
+    });
+    const verdict = await unreadable(400);
+    assert.deepEqual([verdict.core, verdict.unreadable], [true, true]);
+  });
+
+  test("reads empty herdr-core variables as not herdr-core's", async () => {
+    const verdict = await inspect([SHELL, "  400   300 ttys004 claude"], { HC_TERMINAL_ID: "", HC_SCOPE: "" });
+    assert.deepEqual([verdict.core, verdict.unreadable], [false, false]);
+  });
+
   test("names the tmux socket a process runs under", async () => {
     const verdict = await inspect([SHELL, "  400   300 ttys004 claude"], { TMUX: "/private/tmp/tmux-501/work,123,0" });
     assert.equal(verdict.tmux, "work");
