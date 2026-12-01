@@ -74,8 +74,7 @@ struct BlockedCardStoreTests {
         defer { store.end() }
         store.show()
         try #require(await chat.clock.parks(for: .seconds(1)))
-        #expect(await chat.pane.reads == 0)
-        try await chat.tick()
+        #expect(await chat.pane.reads == 1)
         #expect(store.content == .none)
         try await chat.tick()
         guard case .card(let card) = store.content else {
@@ -135,6 +134,7 @@ struct BlockedCardStoreTests {
         try await chat.tick()
         try await chat.tick()
         try await chat.tick()
+        try await chat.tick()
         #expect(chat.store.content == .none)
         try await chat.tick()
         guard case .card(let review) = chat.store.content else {
@@ -173,28 +173,47 @@ struct BlockedCardStoreTests {
         #expect(await chat.pane.keys == (change == "same live dialog" ? [["1"]] : []))
     }
 
-    @Test func scriptProbesBackOffResetOnNewRecordAndStopWhenHiddenOrResolved() async throws {
+    @Test func workingChatFindsAnUnrecordedQuestionAndRereadsWhenItsTranscriptAdvances() async throws {
         let chat = try ScriptChat("claude-01-ready")
         let store = chat.store
         defer { store.end() }
+        store.update(transcript: Self.transcript(), recordEnd: 41)
+        store.readRexRequests = { [] }
         await store.refresh()
         #expect(await chat.pane.reads == 0)
+
         store.show()
-        for count in [1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4] {
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        #expect(await chat.pane.reads == 1)
+        for count in [1, 1, 2, 2, 2, 3] {
             try await chat.tick()
             #expect(await chat.pane.reads == count)
         }
-        store.update(transcript: Self.transcript(pending: [chat.poll]), recordEnd: 42)
+
+        let question = try ScriptChat.screen("claude-39-c8-phone-question-titled-rule", stamp: chat.stamp)
+        await chat.pane.show(question)
+        store.update(transcript: Self.transcript(), recordEnd: 42)
+        for _ in 0..<300 where await chat.pane.reads == 3 { await Task.yield() }
+        #expect(await chat.pane.reads == 4)
+        #expect(store.content == .none)
         try await chat.tick()
-        #expect(await chat.pane.reads == 5)
+        guard case .card(let card) = store.content else {
+            Issue.record("Expected the live question despite an empty list of recorded calls")
+            return
+        }
+        #expect(card.request == nil)
+        #expect(card.rexRecordEnd == 42)
+        store.readRexRecordEnd = { 42 }
+        await chat.pane.react(to: ["1"], with: try ScreenFixture.screen("claude-01-ready"))
+        await store.perform(.choose(ordinal: 1), shownCard: card)
+        #expect(await chat.pane.keys == [["1"]])
+
         store.hide()
+        let reads = await chat.pane.reads
+        store.update(transcript: Self.transcript(), recordEnd: 43)
         chat.clock.advance(.seconds(10))
         await store.refresh()
-        #expect(await chat.pane.reads == 5)
-        store.update(transcript: Self.transcript(resolved: [chat.poll]), recordEnd: 57)
-        store.show()
-        await store.refresh()
-        #expect(await chat.pane.reads == 5)
+        #expect(await chat.pane.reads == reads)
     }
 
     @Test(arguments: ["hide", "suspend", "ready screen", "different question", "failed read", "host idle",
@@ -207,7 +226,7 @@ struct BlockedCardStoreTests {
         var reports: [UUID?] = []
         store.onWorkingClaudeDialogChange = { reports.append($0) }
         store.show()
-        try await chat.tick()
+        try #require(await chat.clock.parks(for: .seconds(1)))
         #expect(reports.isEmpty)
         try await chat.tick()
         if change == "stale viewport" {
