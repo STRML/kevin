@@ -99,6 +99,8 @@ def frame(name, columns, rows, spans, cursor=None, modes=None, scrollback=(), al
             "row_spans": spans,
             "scrollback_spans": [s for line, items in enumerate(scrollback) for s in [dict(i, row=line) for i in items]],
             "scrollback_rows": len(scrollback),
+            "history_rows": len(scrollback),
+            "row_space_revision": 1,
             "active_screen": "alternate" if alternate else "primary",
             "cursor": cursor or {"row": 0, "column": 0, "visible": True, "style": "block", "blinking": True},
         }

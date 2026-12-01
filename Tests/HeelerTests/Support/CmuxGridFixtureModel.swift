@@ -94,8 +94,8 @@ final class CmuxVTModel {
         palette[index] ?? Self.defaultPalette(index)
     }
 
-    private static func defaultMode(code: Int, ansi: Bool) -> Bool {
-        (!ansi && (code == 7 || code == 25)) || (ansi && code == 12)
+    static func defaultMode(code: Int, ansi: Bool) -> Bool {
+        (!ansi && [7, 25, 1007, 1035, 1036, 2027].contains(code)) || (ansi && code == 12)
     }
 
     private static func defaultPalette(_ index: Int) -> CmuxGrid.RGB {
@@ -142,6 +142,7 @@ final class CmuxVTModel {
         let scalars = Array(cluster.unicodeScalars)
         guard let first = scalars.first else { return 0 }
         if scalars.allSatisfy({ CmuxGridFixtureWidths.contains(CmuxGridFixtureWidths.zero, $0.value) }) { return 0 }
+        if first.properties.isEmoji, scalars.contains("\u{FE0E}"), !scalars.contains("\u{200D}") { return 1 }
         if CmuxGridFixtureWidths.contains(CmuxGridFixtureWidths.wide, first.value) { return 2 }
         if first.properties.isEmojiPresentation { return 2 }
         if scalars.contains("\u{FE0F}"), first.properties.isEmoji { return 2 }
