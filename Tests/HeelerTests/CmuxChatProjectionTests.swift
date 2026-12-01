@@ -5,7 +5,7 @@ import Testing
 
 @MainActor
 struct CmuxChatProjectionTests {
-    private struct Fixture {
+    @MainActor private struct Fixture {
         let host = Host(address: "test-mac", username: "dev", serverKind: .cmux)
         let pane = UUID().uuidString
         let link = RecordingCmuxTransport()
