@@ -29,11 +29,12 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     let terminalLabelKeys: [String] = []
     let usesProcessBoundChat = true
     let kernel: String? = HerdrCoreLocator.macOSKernel
-    let keepsDetailsToInventory = false
+    let keepsDetailsToInventory = true
+    var inventoryCore: String? { inventory == nil ? nil : connectionID.uuidString }
     var isAwaitingSnapshot: Bool { inventory == nil }
     var routeID: UUID? { transport?.routeID }
-    var leftInventoryMessage: String { String(localized: "This cmux terminal has closed.") }
-    var leftInventoryError: TransportError { .channelFailed(detail: leftInventoryMessage) }
+    var leftInventoryMessage: String { String(localized: "The cmux connection changed. Reopen the terminal from the list.") }
+    var leftInventoryError: TransportError { .hostFeatureUnavailable(feature: leftInventoryMessage) }
     var unavailable: TransportError { .hostFeatureUnavailable(feature: String(localized: "This action on a cmux Host")) }
 
     @MainActor
@@ -281,6 +282,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     }
 
     private func runTerminal(_ request: TerminalAttachRequest, _ handler: TerminalSessionHandler) async throws {
+        guard let inventoryCore else { throw CmuxFailure.notConnected }
+        guard handler.admitsCore(inventoryCore) else { throw TerminalProgramEnd.finished }
         let user = UUID()
         let surface = try await openSurface(request.target.identifier, user: user)
         handler.transportDidBecomeReady(transportGeneration)

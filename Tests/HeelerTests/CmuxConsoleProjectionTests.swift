@@ -99,6 +99,8 @@ extension CmuxConsoleProjectionTests {
         project.start(isActive: true)
         try await list(generation: 1)
         #expect(await link.commands.isEmpty)
+        let firstInstance = try #require(project.inventoryCore)
+        let pin = TerminalCorePin(joined: firstInstance)
         let reader = UUID()
         let old = try await project.openSurface(pane, user: reader)
         #expect(await link.commands.map(\.1) == [.attach(surfaceID: pane)])
@@ -107,6 +109,9 @@ extension CmuxConsoleProjectionTests {
         await #expect(throws: CmuxFailure.notConnected) { try await project.closePane(pane) }
         #expect(throws: CmuxFailure.notConnected) { try project.require(old, user: reader) }
         try await list(generation: 2)
+        let handler = TerminalSessionHandler { _ in Issue.record("A retired terminal detail reopened") }.keeping(to: pin)
+        let request = TerminalAttachRequest(target: .terminal(pane), cols: 80, rows: 24)
+        await #expect(throws: TerminalProgramEnd.finished) { try await project.terminalRunner()(request, handler) }
         #expect(throws: CmuxFailure.notConnected) { try project.require(old, user: reader) }
         await project.release(old, user: reader)
         #expect(await link.commands.map(\.1) == [.attach(surfaceID: pane)])
