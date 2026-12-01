@@ -16,6 +16,8 @@ enum ClaudeImagePaste {
     struct Paste: Equatable, Sendable {
         var imagePaths: [String]
         var recordedText: String
+        /// The lines that stay text, which the box shows after the chips.
+        var remainingLines: [String] = []
     }
 
     /// The image paths Claude Code extracts from a paste of `text` and the
@@ -23,7 +25,7 @@ enum ClaudeImagePaste {
     /// nil when no line gives up an image. It assumes Claude Code can read
     /// every image path, as it can a staged image; one it cannot read stays
     /// text where it was.
-    static func parse(_ text: String) -> Paste? {
+    static func parse(_ text: String, requiringPathSyntax: Bool = false) -> Paste? {
         var images: [String] = []
         var lines: [Substring] = []
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -33,7 +35,7 @@ enum ClaudeImagePaste {
                 continue
             }
             for part in parts {
-                if let path = imagePath(part) {
+                if let path = imagePath(part), !requiringPathSyntax || isPathLike(part) {
                     images.append(path)
                 } else {
                     lines.append(part)
@@ -43,7 +45,7 @@ enum ClaudeImagePaste {
         guard !images.isEmpty else { return nil }
         let recordedText = (images.joined(separator: " ") + lines.joined(separator: "\n"))
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return Paste(imagePaths: images, recordedText: recordedText)
+        return Paste(imagePaths: images, recordedText: recordedText, remainingLines: lines.map(String.init))
     }
 
     /// The prompt Claude Code records for a paste of `text`, with each
@@ -101,19 +103,32 @@ enum ClaudeImagePaste {
 /// a path pasted alone becomes a chip within two seconds, appended to what
 /// the box held; a path inside words stays text, hard-wrapped mid-word).
 enum ClaudePasteChips {
-    /// How many chips the box shows; nil when the screen has no box. The
-    /// box wraps anywhere, so rows are joined with their spaces removed
-    /// and a chip split across rows still counts.
-    static func images(in screen: ANSIScreen) -> Int? {
-        guard let box = ClaudeInputBox.locate(in: screen) else { return nil }
-        let squeezed = box.inputRows
-            .map { screen.rows[$0].trimmedText.filter { !$0.isWhitespace } }
-            .joined()
-        return squeezed.matches(of: #/\[Image#\d+\]/#).count
+    private static let chip = "[Image#]"
+
+    /// What the box holds as it settles: no spaces, since the box wraps
+    /// anywhere, and each chip without its number. Empty for an empty box;
+    /// nil where the screen shows no box that takes text.
+    static func settledBox(in screen: ANSIScreen, program: ChatProgram) -> String? {
+        let text: String
+        switch InputBoxStateDetector.detect(screen, program: program) {
+        case .empty: text = ""
+        case .text(let typed): text = typed
+        default: return nil
+        }
+        return squeezed(text).replacing(#/\[Image#\d+\]/#, with: chip)
     }
 
-    /// The chips Claude makes of a paste of `text`.
-    static func imagesMade(by text: String) -> Int {
-        ClaudeImagePaste.parse(text)?.imagePaths.count ?? 0
+    /// The box once Claude has rewritten a paste of `text` onto the box
+    /// `before`: what was there, one chip per image path, then the lines
+    /// that stay text. Nil when the paste holds no line that is an image
+    /// path as Claude reads one: absolute or quoted, and nothing else on it.
+    static func expectedBox(afterPasting text: String, onto before: String) -> String? {
+        guard let paste = ClaudeImagePaste.parse(text, requiringPathSyntax: true) else { return nil }
+        let rest = paste.remainingLines.map(squeezed).joined()
+        return before + String(repeating: chip, count: paste.imagePaths.count) + rest
+    }
+
+    private static func squeezed(_ text: String) -> String {
+        String(text.filter { !$0.isWhitespace })
     }
 }

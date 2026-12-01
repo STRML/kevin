@@ -80,6 +80,8 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         let holder: CmuxChatHolder
         let foreground: CmuxChatForeground
         let localWrites: Int
+        /// What the box must hold for Enter alone to send the draft.
+        let box: String
     }
 
     private let state: InputState
@@ -228,6 +230,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 guard before.bracketedPaste else { return .refused(.programNotAcceptingPaste) }
                 try Task.checkCancellation()
                 let pasted: CmuxChatDelivery
+                state.withheld = nil
                 do {
                     let unmoved = Self.unmoved(
                         since: before, needsPasteMode: true, screen: Self.sameDialog(as: before))
@@ -247,17 +250,19 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 // A session recheck rereads the evidence, so its age counts from there.
                 let evidenceStarted = clock.now()
                 if let refusal = await verifying?.refusal(staged: text) { return .refused(refusal) }
-                let chips = Self.chipsToMake(from: text, before: before)
-                guard let after = await readOnceChipped(lease, chips, since: evidenceStarted),
-                      after.holder == before.holder,
+                let program = before.holder.program
+                let want = Self.rewrittenBox(of: text, before: before)
+                let read = await readSettling(lease, want, program: program, since: evidenceStarted)
+                guard let after = read, after.holder == before.holder,
                       Self.sameAgent(before.foreground, after.foreground, sessionProven: verifying?.session != nil),
                       after.showsLiveRows, !after.blocked, after.bracketedPaste, !Task.isCancelled,
+                      want == nil || Self.settledBox(after, program) == want,
                       clock.now() - evidenceStarted < Self.enterWindow else {
-                    return withholding(before)
+                    return withholding(before, box: want ?? read.flatMap { $0.holder == before.holder ? Self.settledBox($0, program) : nil })
                 }
                 do {
                     // The screen with the draft on it, and the input counted before it.
-                    let unmoved = Self.unmoved(since: after, needsPasteMode: true, screen: Self.sameDialog(as: after))
+                    let unmoved = Self.unmoved(since: after, needsPasteMode: true, screen: Self.sameDraft(as: after))
                     try await write(.keys(["enter"]), on: lease, restingOn: (before.localWrites, unmoved))
                     state.withheld = nil
                     return .submitted
@@ -265,7 +270,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                     return .refused(.notSubmitted(Self.typedAfterPaste))
                 } catch let error
                     where error is TerminalAttachInputError || error is Refusal || error is ScreenChanged {
-                    return withholding(before)
+                    return withholding(before, box: Self.settledBox(after, program))
                 } catch {
                     return .outcomeUnknown
                 }
@@ -289,35 +294,50 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         before == after || (sessionProven && before.kind == after.kind)
     }
 
-    /// The chip count Claude's box shows once it has rewritten `text`, when
-    /// `text` holds image paths for it to rewrite. Chips that were there
-    /// before the paste are not the paste's.
-    private static func chipsToMake(from text: String, before: CmuxChatSnapshot) -> Int? {
-        guard before.holder.program == .claude else { return nil }
-        let made = ClaudePasteChips.imagesMade(by: text)
-        guard made > 0 else { return nil }
-        return (ClaudePasteChips.images(in: before.screen) ?? 0) + made
+    private static func settledBox(_ snapshot: CmuxChatSnapshot, _ program: ChatProgram) -> String? {
+        ClaudePasteChips.settledBox(in: snapshot.screen, program: program)
     }
 
-    /// The pane as it reads once the box shows `chips` chips, when it will
-    /// within the two seconds the pasted draft may wait for Enter; else the
-    /// last read, which the caller refuses on.
-    private func readOnceChipped(
-        _ lease: CmuxChatAttach, _ chips: Int?, since started: ContinuousClock.Instant
+    /// What Claude's box holds once it has rewritten a paste of `text` that
+    /// holds image paths, onto what it held before; nil for any other paste.
+    private static func rewrittenBox(of text: String, before: CmuxChatSnapshot) -> String? {
+        guard before.holder.program == .claude else { return nil }
+        return ClaudePasteChips.expectedBox(
+            afterPasting: text, onto: settledBox(before, .claude) ?? "")
+    }
+
+    /// The pane as it reads once the box holds exactly `want`, when it does
+    /// within the window the pasted draft may wait for Enter; else the last
+    /// read, which the caller refuses on.
+    private func readSettling(
+        _ lease: CmuxChatAttach, _ want: String?, program: ChatProgram, since started: ContinuousClock.Instant
     ) async -> CmuxChatSnapshot? {
         var read = try? await lease.read()
-        guard let chips else { return read }
-        while let current = read, ClaudePasteChips.images(in: current.screen) != chips,
+        guard let want else { return read }
+        while let current = read, Self.settledBox(current, program) != want,
               clock.now() - started < Self.enterWindow {
             do { try await clock.sleep(.milliseconds(100)) } catch { return nil }
             read = try? await lease.read()
         }
-        guard let read, ClaudePasteChips.images(in: read.screen) == chips else { return nil }
         return read
     }
 
-    private func withholding(_ before: CmuxChatSnapshot) -> CheckedSendOutcome {
-        state.withheld = Withheld(holder: before.holder, foreground: before.foreground, localWrites: before.localWrites)
+    /// Holds while the dialog is as in `sample` and the box still holds what
+    /// it held there, so a draft edited since is not the one checked.
+    private static func sameDraft(as sample: CmuxChatSnapshot) -> ScreenTest {
+        let program = sample.holder.program
+        let dialogHolds = sameDialog(as: sample)
+        let box = settledBox(sample, program)
+        return { dialogHolds($0) && ClaudePasteChips.settledBox(in: $0, program: program) == box }
+    }
+
+    /// Keeps the paste as one Send it may press Enter for, when the box is
+    /// known to hold, or soon to hold, a draft. Only where the paste went in
+    /// and Enter is known never to have left.
+    private func withholding(_ before: CmuxChatSnapshot, box: String?) -> CheckedSendOutcome {
+        state.withheld = box.flatMap { $0.isEmpty ? nil : $0 }.map {
+            Withheld(holder: before.holder, foreground: before.foreground, localWrites: before.localWrites, box: $0)
+        }
         return .refused(.notSubmitted(Self.pastedOnly))
     }
 
@@ -332,23 +352,25 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 guard now.holder == held.holder,
                       Self.sameAgent(held.foreground, now.foreground, sessionProven: verifying?.session != nil),
                       now.localWrites == held.localWrites, now.showsLiveRows, !now.blocked, now.bracketedPaste,
-                      case .text = InputBoxStateDetector.detect(now.screen, program: held.holder.program)
+                      Self.settledBox(now, held.holder.program) == held.box
                 else {
                     state.withheld = nil
                     return .refused(.inputNotReady(Self.draftMoved))
                 }
                 try Task.checkCancellation()
-                let unmoved = Self.unmoved(since: now, needsPasteMode: true, screen: Self.sameDialog(as: now))
+                let unmoved = Self.unmoved(since: now, needsPasteMode: true, screen: Self.sameDraft(as: now))
                 do {
                     try await write(.keys(["enter"]), on: lease, restingOn: (now.localWrites, unmoved))
                     state.withheld = nil
                     return .submitted
                 } catch is TypedElsewhere {
+                    state.withheld = nil
                     return .refused(.notSubmitted(Self.typedAfterPaste))
                 } catch let error
                     where error is TerminalAttachInputError || error is Refusal || error is ScreenChanged {
                     return .refused(.notSubmitted(Self.pastedOnly))
                 } catch {
+                    state.withheld = nil
                     return .outcomeUnknown
                 }
             }

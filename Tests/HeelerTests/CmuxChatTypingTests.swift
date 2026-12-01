@@ -590,7 +590,7 @@ struct CmuxChatTypingTests {
         pane.paint = Self.claudeBox("")
         let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
         _ = try await typing.readScreen()
-        Self.rewrites(pane, into: Self.claudeBox("look at this [Image", "#1]"), afterReads: 2)
+        Self.rewrites(pane, into: Self.claudeBox("[Image", "#1]"), afterReads: 2)
         #expect(await typing.send(Self.imagePath, route: .chat, attach: nil) == .submitted)
     }
 
@@ -662,7 +662,7 @@ struct CmuxChatTypingTests {
         #expect(pane.writes == ["draft", "enter"])
     }
 
-    @Test(arguments: ["typed since", "connection", "new process", "box empty", "dialog", "not live", "blocked", "session"])
+    @Test(arguments: ["typed since", "connection", "new process", "box empty", "other text", "dialog", "not live", "blocked", "session"])
     func sendItPressesNothingOnceWhatWasCheckedHasMoved(change: String) async throws {
         let pane = Pane()
         let typing = try await withheldPaste(pane)
@@ -671,6 +671,7 @@ struct CmuxChatTypingTests {
         case "connection": pane.connectionID = UUID()
         case "new process": pane.start = "after"
         case "box empty": pane.paint = Self.claudeBox("")
+        case "other text": pane.paint = Self.claudeBox("something else")
         case "dialog": pane.paint = try ScreenFixture.text("claude-02-c1-bash-blocked")
         case "not live": pane.live = false
         case "blocked": pane.blocked = true
@@ -765,5 +766,98 @@ struct CmuxChatTypingTests {
         let typing = CmuxChatTyping(open: { try pane.open() })
         await #expect(throws: (any Error).self) { try await typing.pasteIntoInput(Self.imagePath) }
         #expect(pane.writes.isEmpty, "\(state)")
+    }
+
+    // MARK: What the box must hold
+
+    @Test(arguments: ["Please inspect cat.png", "/Users/me/cat.png please", "see /Users/me/cat.png"])
+    func proseThatEndsInAnImageNameWaitsForNoChip(prose: String) async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        #expect(await typing.send(prose, route: .chat, attach: nil) == .submitted)
+        #expect(pane.writes == [prose, "enter"])
+        #expect(clock.sleeps.isEmpty)
+    }
+
+    @Test func aBoxWithTheRightChipCountButOtherTextIsNotTheDraft() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        Self.rewrites(pane, into: Self.claudeBox("stranger [Image #1]"), afterReads: 2)
+        guard case .refused(.notSubmitted) = await typing.send(Self.imagePath, route: .chat, attach: nil) else {
+            Issue.record("Enter went in on another draft")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath])
+    }
+
+    @Test func textAroundAPathStaysAfterTheChipInTheBox() async throws {
+        let text = "/Users/me/.heeler/staged/a.png\nwhat is this"
+        for (shown, submitted) in [("[Image #1]what is this", true), ("what is this [Image #1]", false)] {
+            let pane = Pane()
+            pane.paint = Self.claudeBox("")
+            let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+            _ = try await typing.readScreen()
+            Self.rewrites(pane, into: Self.claudeBox(shown), afterReads: 2)
+            let outcome = await typing.send(text, route: .chat, attach: nil)
+            #expect((outcome == .submitted) == submitted, "\(shown)")
+        }
+    }
+
+    @Test func aDraftChangedAfterTheSuccessfulPollGetsNoEnterAndNoSendIt() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        Self.rewrites(pane, into: Self.claudeBox("[Image #1]"), afterReads: 2)
+        var checked = 0
+        pane.beforeCheckedWrite = {
+            checked += 1
+            if checked == 2 { pane.paint = Self.claudeBox("[Image #1] edited on the Mac") }
+        }
+        guard case .refused(.notSubmitted) = await typing.send(Self.imagePath, route: .chat, attach: nil) else {
+            Issue.record("Enter went in on a changed draft")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath])
+        guard case .refused = await typing.submitWithheld(verifying: nil) else {
+            Issue.record("Send it pressed Enter on a changed draft")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath])
+    }
+
+    @Test func aChipThatCameAfterTheWindowCanStillBeSentAsTheDraftItWas() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        guard case .refused(.notSubmitted) = await typing.send(Self.imagePath, route: .chat, attach: nil) else {
+            Issue.record("Enter went in without the chip")
+            return
+        }
+        #expect(typing.hasWithheldDraft)
+        pane.paint = Self.claudeBox("[Image #1]")
+        #expect(await typing.submitWithheld(verifying: nil) == .submitted)
+        #expect(pane.writes == [Self.imagePath, "enter"])
+    }
+
+    @Test func noTicketRemainsWhereEnterMayHaveLeftOrAPasteMayHaveLeftSinceTheOne() async throws {
+        let pane = Pane()
+        let typing = try await withheldPaste(pane)
+        #expect(typing.hasWithheldDraft)
+        pane.afterWrite = { pane.loseAnswer = true }
+        #expect(await typing.submitWithheld(verifying: nil) == .outcomeUnknown)
+        #expect(!typing.hasWithheldDraft)
+
+        let second = Pane()
+        let again = try await withheldPaste(second)
+        second.afterWrite = { second.loseAnswer = true }
+        #expect(await again.send("newer", route: .chat, attach: nil) == .outcomeUnknown)
+        #expect(!again.hasWithheldDraft)
     }
 }
