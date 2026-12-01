@@ -35,18 +35,22 @@ export class CmuxTurnState {
   predating = null;
   noticeId = null;
   passedOver = 0;
+  /** The latest question the episode accounts for. */
+  asked = 0;
 
-  noteSample({ notice = null, strongAt = 0, weakAt = 0, watched = false, excluded = false, since = 0 }) {
+  noteSample(sample) {
+    const { notice = null, strongAt = 0, weakAt = 0, requestAt = 0 } = sample;
+    const { watched = false, excluded = false, since = 0 } = sample;
     if (excluded) {
       this.phase = null;
       this.noticeId = notice?.id ?? null;
       return;
     }
     const isNew = notice !== null && notice.id !== this.noticeId;
-    const noticeFirst = isNew && notice.createdAt <= Math.max(strongAt, weakAt);
-    if (noticeFirst) this.#take(notice, since);
+    const noticeFirst = isNew && precedes(notice.createdAt, Math.max(strongAt, weakAt));
+    if (noticeFirst) this.#take(notice, since, requestAt);
     this.#noteWork(strongAt, weakAt, notice);
-    if (isNew && !noticeFirst) this.#take(notice, since);
+    if (isNew && !noticeFirst) this.#take(notice, since, requestAt);
     if (notice === null) this.#noteCleared();
     if (this.phase === "done" && (watched || notice?.read)) this.seen = this.turn;
   }
@@ -59,19 +63,36 @@ export class CmuxTurnState {
     else this.#move("working", weakAt);
   }
 
-  #take(notice, since) {
+  #take(notice, since, requestAt) {
     this.noticeId = notice.id;
     if (precedes(notice.createdAt, this.since)) return;
     const move = NOTICE_MOVES[notice.class];
     if (move === undefined) return;
-    const before = this.phase;
-    move(this);
-    if (this.phase !== before) this.since = Math.max(this.since, notice.createdAt);
+    const before = this.episode;
+    const phase = this.phase;
+    if (this.#isAnotherPrompt(notice, requestAt)) this.episode += 1;
+    else move(this);
+    if (this.phase !== phase || this.episode !== before) {
+      this.since = Math.max(this.since, notice.createdAt);
+      this.asked = requestAt;
+    }
     // What stood before this cmux was first watched is old news.
     if (notice.createdAt <= since) {
       this.seen = this.turn;
       if (ATTENTION.has(this.phase)) this.predating = this.#attentionKey;
     }
+  }
+
+  // A prompt answered away from the Mac can stay unread. Work since then and a
+  // new question show that this notice is about another one.
+  #isAnotherPrompt(notice, requestAt) {
+    const asksAgain = notice.class === "permission" || notice.class === "waiting";
+    return (
+      asksAgain &&
+      this.phase === "blocked" &&
+      this.passedOver > this.since &&
+      requestAt > Math.max(this.asked, this.since)
+    );
   }
 
   #noteCleared() {
@@ -130,14 +151,16 @@ export class CmuxTurnState {
   }
 
   toJSON() {
-    const { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver } = this;
-    return { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver };
+    const { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver, asked } = this;
+    return { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver, asked };
   }
 
   static restore(value) {
     const state = new CmuxTurnState();
     state.phase = PHASES.has(value?.phase) ? value.phase : null;
-    for (const field of ["since", "turn", "seen", "episode", "passedOver"]) state[field] = wholeNumber(value?.[field]);
+    for (const field of ["since", "turn", "seen", "episode", "passedOver", "asked"]) {
+      state[field] = wholeNumber(value?.[field]);
+    }
     for (const field of ["announced", "predating", "noticeId"]) state[field] = textOrNull(value?.[field]);
     return state;
   }

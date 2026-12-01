@@ -37,17 +37,24 @@ carries no subagent marker.
 - **Episodes and turns.** A Blocked or Error episode lasts until a prompt is
   submitted, the notification is cleared, or the sidebar reads Running after the
   notification was read. A tool running beside an unread prompt ends nothing, so
-  a subagent cannot cause a second push. Each finished turn pushes at most once.
+  a subagent's tools cannot cause a second push. A prompt answered from the phone
+  can stay unread, so a new `Permission` or `Waiting` notification also opens a
+  new episode when work and then a new `PermissionRequest`, `AskUserQuestion` or
+  `ExitPlanMode` hook came after the episode began. Each finished turn pushes at
+  most once.
 - **Seen.** A read notification is seen. So is a pane that is focused in a
   frontmost cmux window while the user is at the Mac: its screen is unlocked and
   it had input in the last two minutes. A finished turn seen that way pushes
   nothing. A prompt seen that way waits, and pushes if it still stands after the
-  user leaves. An unreadable screen or idle time counts as away.
+  user leaves. An unreadable screen,
+  idle time or focus counts as away.
 - **Which processes count.** Hooks and sidebar reports name a process. It pushes
   nothing when it has no terminal, was started by another agent, runs a one-shot
   command (`-p`, `--print`, `--prompt`, `codex exec`), is marked by cmux as a
-  managed subagent, or was gone before the first look. A nested worker leaves the
-  interactive agent around it alone.
+  managed subagent, or was gone before the first look. Antigravity's hooks may
+  name a shell that has already exited, so a gone process judges nothing there. A
+  nested worker leaves the interactive agent around it alone. A verdict is read
+  again after a minute, because the system reuses process ids.
 - **One sender per pane.** A process with `HC_TERMINAL_ID` or `HC_SCOPE` belongs
   to the herdr-core follower. A process under a tmux server that a device is
   registered for belongs to the tmux follower.
@@ -61,13 +68,19 @@ carries no subagent marker.
   `cmux-notify.json` in the Helper directory, the notification body replaces the
   label, trimmed to 80 characters. Workspace titles are never sent, because cmux
   writes them from the conversation.
+- **Cost.** A snapshot is taken every two seconds, and at once for a
+  notification, a focus change or a submitted prompt.
 - **Reuse.** The follower is a fourth listener of the existing notifier, so
   debounce, per-device retry, memory and pruning behave as on the other servers.
 
 ## Consequences
 
 - A push depends on cmux creating a notification. An agent for which cmux creates
-  none gets none.
+  none gets none. In the cmux source read, Oh My Pi reports a session start, a
+  prompt and a stop only, so it is expected to push Done and neither Blocked nor
+  Error.
+- A subagent that asks for permission while an unread prompt already waits, with
+  tools running between the two, pushes a second time.
 - cmux words subtitles for display. A localized or reworded subtitle sends
   nothing.
 - The Helper now runs `/usr/sbin/ioreg`, and reads other processes with

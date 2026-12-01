@@ -11,7 +11,7 @@ import { processInspector, userActivityReader } from "./host.js";
 import { CMUX_SESSION, cmuxNotifier, wantsCmuxFollower } from "./notifier.js";
 import { PaneBook } from "./panes.js";
 import { agentKindNamed, noticesBySurface, paneSignal } from "./signals.js";
-import { CmuxRefusedError, openEventStream, openRequests, socketConnector } from "./socket.js";
+import { CmuxRefusedError, CmuxRequestError, openEventStream, openRequests, socketConnector } from "./socket.js";
 
 const TIMINGS = {
   pollMs: 2000,
@@ -29,12 +29,22 @@ const coveredByTmux = (directory) => (verdict) =>
     (name) => name.startsWith("tmux/") && normalizeTmuxSocketName(name.slice("tmux/".length)) === verdict.tmux,
   );
 
-async function snapshot(requests, userActive) {
+const wakesALook = (event, signal) =>
+  event.name?.startsWith("notification.") || event.name?.startsWith("surface.") || signal?.activity === "strong";
+
+async function snapshot(requests, userActive, complain) {
+  // Focus only holds a push back, so a cmux that will not say counts nothing as seen.
+  const focusRead = (method) =>
+    requests.request(method).catch((error) => {
+      if (!(error instanceof CmuxRequestError)) throw error;
+      complain(error.message);
+      return null;
+    });
   const [inventory, list, windows, identity] = await Promise.all([
     requests.request("mobile.workspace.list"),
     requests.request("notification.list"),
-    requests.request("window.list"),
-    requests.request("system.identify"),
+    focusRead("window.list"),
+    focusRead("system.identify"),
   ]);
   const frontmost = windows?.windows?.some((window) => window.key === true) === true;
   const focused = frontmost ? (identity?.focused?.surface_id?.toUpperCase() ?? null) : null;
@@ -66,7 +76,7 @@ function paneRecords({ terminals, notices, watched }, book) {
 }
 
 /** One connection to cmux, from its ack until either side drops it. */
-async function watch({ directory, connect, book, notifier, userActive, timings, signal, say, onSettled }) {
+async function watch({ directory, connect, book, notifier, userActive, timings, signal, say, complain, onSettled }) {
   const kicked = { wake: () => {} };
   let queue = Promise.resolve();
   const early = [];
@@ -96,7 +106,7 @@ async function watch({ directory, connect, book, notifier, userActive, timings, 
           const news = paneSignal(event);
           if (news !== null) await book.note(news);
           book.noteSequence(event.seq);
-          kicked.wake();
+          if (wakesALook(event, news)) kicked.wake();
         })
         .catch((error) => say(`could not read an event: ${error.message}`));
     };
@@ -110,7 +120,7 @@ async function watch({ directory, connect, book, notifier, userActive, timings, 
     let isFirst = true;
     while (!signal.aborted && ended === null && wantsCmuxFollower(directory)) {
       await queue;
-      const state = await snapshot(requests, userActive);
+      const state = await snapshot(requests, userActive, complain);
       await queue;
       if (signal.aborted) break;
       book.keepOnly(new Set(state.terminals.map((terminal) => terminal.id.toUpperCase())));
@@ -163,6 +173,12 @@ export function start({
     said = line;
     log(`cmux: ${line}`);
   };
+  const complained = new Set();
+  const complain = (line) => {
+    if (complained.has(line)) return;
+    complained.add(line);
+    log(`cmux: ${line}`);
+  };
   const book = new PaneBook({
     path: join(directory, "cmux", "panes.json"),
     inspectProcess,
@@ -195,6 +211,7 @@ export function start({
           timings: pace,
           signal,
           say,
+          complain,
           onSettled: () => {
             wait = pace.retryDelayMs;
           },
