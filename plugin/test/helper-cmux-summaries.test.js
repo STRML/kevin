@@ -375,9 +375,18 @@ suite("the summaries file", () => {
     assert.equal(written().panes.ABC.pid, 777);
   });
 
-  test("has no line for a session no known process reported", async () => {
+  test("names no process for a session none is known to have reported, and still shows its line", async () => {
     transcript([prompt(0, "go"), said(10, "hello")]);
     await summaries().refresh(BOOT, [item("working", { sessionPid: null })]);
+    assert.equal(written().panes.ABC.text, "hello");
+    assert.equal("pid" in written().panes.ABC, false);
+  });
+
+  test("drops the words when the process that reported the session changes while they are read", async () => {
+    transcript([prompt(0, "go"), said(10, "mine")]);
+    const pane = paneOf();
+    pane.current = () => ({ ...pane, sessionPid: 9999 });
+    await summaries().refresh(BOOT, [{ surface: "ABC", status: "working", counters: [1, 1], pane }]);
     assert.deepEqual(written().panes, {});
   });
 

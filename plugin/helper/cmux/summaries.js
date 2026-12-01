@@ -45,6 +45,7 @@ function hasMovedOn(pane) {
   return (
     current.session?.id !== pane.session.id ||
     current.session?.workstream !== pane.session.workstream ||
+    (current.sessionPid ?? null) !== (pane.sessionPid ?? null) ||
     (current.strongAt ?? 0) !== (pane.strongAt ?? 0) ||
     (current.requestAt ?? 0) !== (pane.requestAt ?? 0)
   );
@@ -226,12 +227,11 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     JSON.stringify([status, pane.session?.id, pane.sessionPid, pane.strongAt, pane.weakAt, pane.requestAt, pane.programAt]);
 
   const keyOf = ({ status, counters, pane }) =>
-    [pane.session.id, pane.session.workstream, status, pane.notice?.id, pane.strongAt, pane.requestAt, ...counters].join("\u0000");
+    [pane.session.id, pane.session.workstream, pane.sessionPid, status, pane.notice?.id, pane.strongAt, pane.requestAt, ...counters].join("\u0000");
 
   async function summarize(item) {
     const { surface, status, pane } = item;
-    // Which process named the session says whose line it is, and nothing else does.
-    if (!pane.session?.id || !Number.isSafeInteger(pane.sessionPid)) return null;
+    if (!pane.session?.id) return null;
     if (quarantined.has(surface)) {
       if (quarantined.get(surface) === newsOf(item)) return null;
       quarantined.delete(surface);
@@ -284,7 +284,9 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     for (const [item, words] of found) {
       // Not what a newer snapshot or a prompt since has moved on from.
       const isCurrent = latest.boot === next.boot && latest.keys.get(item.surface) === keyOf(item);
-      if (isCurrent && !hasMovedOn(item.pane)) panes[item.surface] = { session: item.pane.session.id, pid: item.pane.sessionPid, ...words };
+      if (!isCurrent || hasMovedOn(item.pane)) continue;
+      const { sessionPid } = item.pane;
+      panes[item.surface] = { session: item.pane.session.id, ...(Number.isSafeInteger(sessionPid) ? { pid: sessionPid } : {}), ...words };
     }
     for (const surface of memory.keys()) if (!live.has(surface)) memory.delete(surface);
     if (mine !== epoch) return;
@@ -311,7 +313,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
       const next = { boot: newBoot, items };
       latest = {
         boot: newBoot,
-        keys: new Map(items.filter((entry) => entry.pane.session?.id && Number.isSafeInteger(entry.pane.sessionPid)).map((entry) => [entry.surface, keyOf(entry)])),
+        keys: new Map(items.filter((entry) => entry.pane.session?.id).map((entry) => [entry.surface, keyOf(entry)])),
         panes: new Map(items.map((entry) => [entry.surface, newsOf(entry)])),
       };
       if (running !== null) {
