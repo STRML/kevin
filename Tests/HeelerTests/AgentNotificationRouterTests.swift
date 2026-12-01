@@ -34,6 +34,31 @@ struct AgentNotificationRouterTests {
         #expect(condition(), comment)
     }
 
+    @Test func richTapChecksOnceAndOnlyTheCurrentLandingMayShowChat() async throws {
+        let router = AgentNotificationRouter()
+        let agent = consoleAgent(hostID: UUID(), paneID: "%1")
+        let target = AgentNotificationTarget(hostID: agent.hostID, paneID: "%1", checksForCard: true)
+        router.agentsDidChange([agent])
+        for foundCard in [false, true] {
+            router.open(target)
+            let ticket = try #require(router.cardLanding)
+            var reads = 0
+            let show = await router.checkCard(ticket, for: agent.id) { reads += 1; return foundCard }
+            #expect(show == foundCard)
+            let repeated = await router.checkCard(ticket, for: agent.id) { reads += 1; return true }
+            #expect(!repeated)
+            #expect(reads == 1)
+        }
+        router.open(target)
+        let old = try #require(router.cardLanding)
+        let stale = await router.checkCard(old, for: agent.id) {
+            router.open(AgentNotificationTarget(hostID: agent.hostID, paneID: "%1"))
+            return true
+        }
+        #expect(!stale)
+        #expect(router.cardLanding == nil)
+    }
+
     @Test func tapOnAKnownAgentOpensItsDetail() {
         let router = AgentNotificationRouter()
         let hostID = UUID()
