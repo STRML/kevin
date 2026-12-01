@@ -1,0 +1,158 @@
+// One cmux pane's turns and prompts (ADR 0070), folded from the pane's latest
+// cmux notification and its latest signs of work. A Blocked or Error episode
+// lasts until the Agent is seen to move on, however often cmux notifies in it.
+
+const ATTENTION = new Set(["blocked", "error"]);
+const PHASES = new Set(["working", "blocked", "error", "done"]);
+const WHOLE_SECOND_SLACK_MS = 999;
+
+const wholeNumber = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
+const textOrNull = (value) => (typeof value === "string" ? value : null);
+
+// A time cmux wrote without a fraction can be up to a second early.
+const precedes = (createdAt, since) =>
+  createdAt + (createdAt % 1000 === 0 ? WHOLE_SECOND_SLACK_MS : 0) < since;
+
+const NOTICE_MOVES = {
+  permission: (turns) => turns.enterAttention("blocked"),
+  error: (turns) => turns.enterAttention("error"),
+  completed: (turns) => turns.finish(),
+  // cmux also says Waiting as the idle reminder after a finished turn.
+  waiting: (turns) => {
+    if (turns.phase !== "done" && !ATTENTION.has(turns.phase)) turns.enterAttention("blocked");
+  },
+};
+
+export class CmuxTurnState {
+  phase = null;
+  since = 0;
+  turn = 0;
+  seen = 0;
+  episode = 0;
+  /** The episode a push was decided for, which stays decided while it lasts. */
+  announced = null;
+  /** The episode that already stood when this cmux was first watched. */
+  predating = null;
+  noticeId = null;
+  passedOver = 0;
+
+  noteSample({ notice = null, strongAt = 0, weakAt = 0, watched = false, excluded = false, since = 0 }) {
+    if (excluded) {
+      this.phase = null;
+      this.noticeId = notice?.id ?? null;
+      return;
+    }
+    const isNew = notice !== null && notice.id !== this.noticeId;
+    const noticeFirst = isNew && notice.createdAt <= Math.max(strongAt, weakAt);
+    if (noticeFirst) this.#take(notice, since);
+    this.#noteWork(strongAt, weakAt, notice);
+    if (isNew && !noticeFirst) this.#take(notice, since);
+    if (notice === null) this.#noteCleared();
+    if (this.phase === "done" && (watched || notice?.read)) this.seen = this.turn;
+  }
+
+  #noteWork(strongAt, weakAt, notice) {
+    if (strongAt > this.since) this.#move("working", strongAt);
+    if (weakAt <= Math.max(this.since, this.passedOver)) return;
+    // A tool can run beside a prompt nobody has read yet.
+    if (ATTENTION.has(this.phase) && notice !== null && !notice.read) this.passedOver = weakAt;
+    else this.#move("working", weakAt);
+  }
+
+  #take(notice, since) {
+    this.noticeId = notice.id;
+    if (precedes(notice.createdAt, this.since)) return;
+    const move = NOTICE_MOVES[notice.class];
+    if (move === undefined) return;
+    const before = this.phase;
+    move(this);
+    if (this.phase !== before) this.since = Math.max(this.since, notice.createdAt);
+    // What stood before this cmux was first watched is old news.
+    if (notice.createdAt <= since) {
+      this.seen = this.turn;
+      if (ATTENTION.has(this.phase)) this.predating = this.#attentionKey;
+    }
+  }
+
+  #noteCleared() {
+    if (this.noticeId === null) return;
+    this.noticeId = null;
+    if (ATTENTION.has(this.phase)) this.phase = null;
+    this.seen = this.turn;
+  }
+
+  #move(phase, at) {
+    if (this.phase === phase) return;
+    this.phase = phase;
+    this.since = Math.max(this.since, at);
+  }
+
+  enterAttention(phase) {
+    if (this.phase === phase) return;
+    this.phase = phase;
+    this.episode += 1;
+  }
+
+  finish() {
+    if (this.phase === "done") return;
+    this.phase = "done";
+    this.turn += 1;
+  }
+
+  get #attentionKey() {
+    return `${this.phase}:${this.episode}`;
+  }
+
+  /**
+   * The episode to notify about, or null. While the user can see the prompt it
+   * waits, and once decided it stays, so looking at it cannot send it twice.
+   */
+  announce({ watched, read }) {
+    if (!ATTENTION.has(this.phase)) return null;
+    const key = this.#attentionKey;
+    if (this.announced === key) return key;
+    if (watched || read || this.predating === key) return null;
+    this.announced = key;
+    return key;
+  }
+
+  get agentStatus() {
+    if (this.phase === "done") return "idle";
+    return this.phase ?? "unknown";
+  }
+
+  get ended() {
+    return this.phase === "done" ? { turn: this.turn, word: "done" } : null;
+  }
+
+  isDoneFor() {
+    return this.ended !== null && this.seen < this.turn;
+  }
+
+  toJSON() {
+    const { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver } = this;
+    return { phase, since, turn, seen, episode, announced, predating, noticeId, passedOver };
+  }
+
+  static restore(value) {
+    const state = new CmuxTurnState();
+    state.phase = PHASES.has(value?.phase) ? value.phase : null;
+    for (const field of ["since", "turn", "seen", "episode", "passedOver"]) state[field] = wholeNumber(value?.[field]);
+    for (const field of ["announced", "predating", "noticeId"]) state[field] = textOrNull(value?.[field]);
+    return state;
+  }
+}
+
+export function cmuxDecisionSignature(pane, turns) {
+  return JSON.stringify([
+    pane.kind,
+    pane.excluded,
+    pane.watched,
+    pane.notice?.read ?? null,
+    turns.noticeId,
+    turns.phase,
+    turns.episode,
+    turns.turn,
+    turns.seen,
+  ]);
+}

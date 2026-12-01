@@ -90,15 +90,19 @@ suite("Host Helper closure", () => {
     }
   });
 
-  test("the service runs nothing but /bin/ps and the stored tmux with -N, so it can never start a core or a tmux server", () => {
+  test("the service runs nothing but /bin/ps, ioreg and the stored tmux with -N, so it can never start a core or a tmux server", () => {
     // The Usage environment's read on macOS, a Usage lock's owner check there,
     // and a tmux Pane's foreground group on macOS (ADR 0046).
     const mayRunPs = new Set(["shared/usage/process-environment.js", "shared/usage/cache.js", "tmux/foreground.js"]);
+    // A cmux pane's process check, and whether the user is at the Mac (ADR 0070).
+    const mayReadTheMac = new Set(["cmux/host.js"]);
     // The stored tmux, always with `-N` and `-S` (ADR 0046).
     const mayRunStoredTmux = new Set(["usage/tmux-environment.js", "tmux/client.js"]);
     for (const path of serviceModules()) {
       const source = readFileSync(join(HELPER, path), "utf8");
-      if (mayRunPs.has(path)) {
+      if (mayReadTheMac.has(path)) {
+        assert.deepEqual([...new Set(programsStarted(source))].sort(), ["\"/bin/ps\"", "\"/usr/sbin/ioreg\""], path);
+      } else if (mayRunPs.has(path)) {
         assert.deepEqual([...new Set(programsStarted(source))], ["\"/bin/ps\""], path);
       } else if (mayRunStoredTmux.has(path)) {
         assert.deepEqual([...new Set(programsStarted(source))], ["target.tmux"], path);
@@ -121,6 +125,7 @@ suite("Host Helper closure", () => {
     assert.deepEqual([...started].sort(), [
       '"/bin/launchctl"',
       '"/bin/ps"',
+      '"/usr/sbin/ioreg"',
       '"security"',
       "executable",
       "powerShell",

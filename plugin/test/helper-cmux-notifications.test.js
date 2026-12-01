@@ -1,0 +1,401 @@
+import { afterEach, beforeEach, suite, test } from "node:test";
+import assert from "node:assert/strict";
+import { createDecipheriv, randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { start } from "../helper/cmux/follower.js";
+import { startApnsFor } from "./support/fake-apns.js";
+import { FakeCmux, surfaceId } from "./support/fake-cmux.js";
+
+const vectors = JSON.parse(readFileSync(new URL("../test-vectors/cmux-notify-v1.json", import.meta.url), "utf8"));
+const KEY = randomBytes(32);
+const TOKEN = "a0".repeat(32);
+const DEBOUNCE_MS = 15;
+const TIMINGS = { pollMs: 10, reconcileMs: 20, retryDelayMs: 20, retryCeilingMs: 200, refreshGapMs: 5 };
+
+let directory;
+let cmux;
+let sent;
+let logs;
+let helper;
+let present;
+let processes;
+let sendResult;
+
+function open(envelope) {
+  const wire = JSON.parse(envelope);
+  const nonce = Buffer.from(wire.n, "base64url");
+  const sealed = Buffer.from(wire.ct, "base64url");
+  const decipher = createDecipheriv("aes-256-gcm", KEY, nonce);
+  decipher.setAAD(Buffer.from("HERDR-NOTIFY:1", "utf8"));
+  decipher.setAuthTag(sealed.subarray(sealed.length - 16));
+  return JSON.parse(Buffer.concat([decipher.update(sealed.subarray(0, sealed.length - 16)), decipher.final()]).toString("utf8"));
+}
+
+function register({ session = "cmux", notify = { blocked: true, done: true } } = {}) {
+  writeFileSync(
+    join(directory, "notifications.json"),
+    JSON.stringify({ v: 1, devices: [{ token: TOKEN, key: KEY.toString("base64url"), env: "sandbox", session, notify }] }),
+  );
+}
+
+const processVerdict = (pid) => {
+  const verdict = processes[pid] ?? "interactive";
+  if (verdict === "gone") return null;
+  return { interactive: verdict !== "headless", core: verdict === "core", tmux: null };
+};
+
+function startHelper() {
+  helper = start({
+    directory,
+    log: (line) => logs.push(line),
+    connect: cmux.connect,
+    inspectProcess: async (pid) => processVerdict(pid),
+    userActive: async () => present,
+    sendAlert: async (device, envelope) => {
+      sent.push({ device, payload: open(envelope) });
+      return sendResult(sent.length);
+    },
+    timings: TIMINGS,
+  });
+}
+
+async function waitFor(condition, what, limitMs = 3000) {
+  const deadline = Date.now() + limitMs;
+  while (!condition()) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for ${what}\n${logs.join("\n")}`);
+    await sleep(5);
+  }
+}
+
+async function settle() {
+  if (helper !== null) {
+    await waitFor(() => cmux.streaming, "the event stream");
+    const seen = cmux.snapshots;
+    await waitFor(() => cmux.snapshots >= seen + 3, "three snapshots");
+  }
+  await sleep(DEBOUNCE_MS * 4);
+}
+
+const STEPS = {
+  prompt: (step, pane) => cmux.hook(pane, "UserPromptSubmit", step.pid),
+  hook: (step, pane) => cmux.hook(pane, step.hook, step.pid),
+  running: (step, pane) => cmux.running(pane, step.pid),
+  notify: (step, pane) => cmux.notify(pane, step.notify, { read: step.read === true }),
+  remove: (_step, pane) => cmux.remove(pane),
+  watch: (step, pane) => {
+    cmux.focused = step.watch ? surfaceId(pane) : null;
+  },
+  frontmost: (step) => {
+    cmux.frontmost = step.frontmost;
+  },
+  present: (step) => {
+    present = step.present;
+  },
+  restartCmux: () => cmux.restart(),
+  gap: (step, pane) => {
+    cmux.dropStreams();
+    if (step.notify) cmux.notify(pane, step.notify);
+  },
+  stopHelper: async () => {
+    await helper.stop();
+    helper = null;
+  },
+  startHelper: () => startHelper(),
+  list: (step) => cmux.addPane(step.list),
+};
+const ORDER = ["gap", "prompt", "hook", "running", "notify", "remove", "watch", "frontmost", "present", "restartCmux", "stopHelper", "startHelper", "list"];
+
+async function apply(step) {
+  const kind = ORDER.find((name) => name in step);
+  assert.ok(kind, `unknown step ${JSON.stringify(step)}`);
+  await STEPS[kind](step, step.pane ?? "a");
+  await settle();
+}
+
+beforeEach(async () => {
+  directory = mkdtempSync(join(tmpdir(), "hh-cmux-"));
+  writeFileSync(join(directory, "notify.json"), JSON.stringify({ debounce_ms: DEBOUNCE_MS }));
+  cmux = new FakeCmux();
+  cmux.addPane("a");
+  cmux.addPane("b", { source: "codex" });
+  await cmux.start();
+  sent = [];
+  logs = [];
+  helper = null;
+  present = true;
+  processes = {};
+  sendResult = () => "ok";
+  register();
+});
+
+afterEach(async () => {
+  await helper?.stop();
+  await cmux.stop();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+suite("cmux notification vectors", () => {
+  for (const scenario of vectors.scenarios) {
+    test(scenario.name, async () => {
+      processes = scenario.processes ?? {};
+      if (scenario.agent === null) cmux.addPane("a", { source: null });
+      for (const step of scenario.before ?? []) STEPS.notify(step, step.pane ?? "a");
+      startHelper();
+      await settle();
+      let from = 0;
+      for (const step of scenario.steps) {
+        if (!("expect" in step)) {
+          await apply(step);
+          continue;
+        }
+        await settle();
+        assert.deepEqual(sent.slice(from).map(({ payload }) => payload.status), step.expect, logs.join("\n"));
+        from = sent.length;
+      }
+    });
+  }
+});
+
+suite("cmux push contents", () => {
+  const finishTurn = async () => {
+    await settle();
+    cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    cmux.notify("a", "Completed");
+    await settle();
+  };
+
+  test("carries the surface, kind and folder, and no cmux text", async () => {
+    startHelper();
+    await finishTurn();
+    assert.equal(sent.length, 1);
+    const { ts, ...payload } = sent[0].payload;
+    assert.ok(Number.isInteger(ts));
+    assert.deepEqual(payload, { pane: surfaceId("a"), kind: "claude", status: "done", project: "a", title: "Claude" });
+  });
+
+  for (const [source, kind] of [["codex", "codex"], ["omp", "omp"], ["antigravity", "agy"]]) {
+    test(`names a ${source} pane ${kind}`, async () => {
+      cmux.addPane("a", { source });
+      startHelper();
+      await finishTurn();
+      assert.deepEqual(sent.map(({ payload }) => payload.kind), [kind]);
+    });
+  }
+
+  test("takes the kind from hooks where cmux's list names none", async () => {
+    cmux.addPane("a", { source: null });
+    startHelper();
+    await settle();
+    cmux.hook("a", "UserPromptSubmit", 100, "omp");
+    await settle();
+    cmux.notify("a", "Completed");
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => payload.kind), ["omp"]);
+  });
+
+  test("includes the notification text only when the owner opts in", async () => {
+    writeFileSync(join(directory, "cmux-notify.json"), JSON.stringify({ include_text: true }));
+    startHelper();
+    await finishTurn();
+    assert.equal(sent[0].payload.title, "secret transcript text");
+  });
+
+  test("logs no notification text", async () => {
+    startHelper();
+    await finishTurn();
+    assert.ok(!logs.join("\n").includes("secret transcript text"));
+    assert.ok(!logs.join("\n").includes("private title"));
+  });
+
+  test("pushes for an Antigravity pane whose hook process is already gone", async () => {
+    cmux.addPane("a", { source: "antigravity" });
+    processes = { 700: "gone" };
+    startHelper();
+    await settle();
+    cmux.hook("a", "UserPromptSubmit", 700, "antigravity");
+    await settle();
+    cmux.notify("a", "Completed");
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => payload.kind), ["agy"]);
+  });
+
+  test("names the surface exactly as cmux's list does", async () => {
+    cmux.panes.set("ab12cd34-0000-4000-8000-000000000000", { source: "codex", cwd: "/w/api" });
+    startHelper();
+    await settle();
+    const surface = "ab12cd34-0000-4000-8000-000000000000";
+    cmux.notifications.unshift({
+      id: "n1",
+      surface_id: surface,
+      subtitle: "Permission",
+      body: "",
+      created_at: cmux.now(),
+      is_read: false,
+    });
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => payload.pane), [surface]);
+  });
+
+  test("sends through the Helper's configured APNs when none is injected", async (context) => {
+    const apns = await startApnsFor(directory);
+    context.after(() => apns.close());
+    helper = start({
+      directory,
+      connect: cmux.connect,
+      inspectProcess: async (pid) => processVerdict(pid),
+      userActive: async () => true,
+      timings: TIMINGS,
+    });
+    await finishTurn();
+    await waitFor(() => apns.requests.length > 0, "the APNs delivery");
+    assert.deepEqual(apns.requests.map(({ body }) => [body.token, open(body.envelope).status]), [[TOKEN, "done"]]);
+  });
+
+  test("asks whether the user is away only while an unread notice is in view", async () => {
+    let asked = 0;
+    helper = start({
+      directory,
+      connect: cmux.connect,
+      inspectProcess: async (pid) => processVerdict(pid),
+      userActive: async () => {
+        asked += 1;
+        return true;
+      },
+      sendAlert: async () => "ok",
+      timings: TIMINGS,
+    });
+    cmux.focused = surfaceId("a");
+    await settle();
+    assert.equal(asked, 0);
+    cmux.notify("a", "Permission");
+    await settle();
+    assert.ok(asked > 0);
+  });
+
+  test("honours a device that turned Done off", async () => {
+    register({ notify: { blocked: true, done: false } });
+    startHelper();
+    await finishTurn();
+    assert.deepEqual(sent, []);
+  });
+
+  test("drops the registration APNs says is gone, then leaves the socket", async () => {
+    sendResult = () => "pruned";
+    startHelper();
+    await settle();
+    cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    cmux.notify("a", "Completed");
+    await waitFor(() => !cmux.streaming && sent.length === 1, "the pruned device's stream to close");
+    assert.deepEqual(JSON.parse(readFileSync(join(directory, "notifications.json"), "utf8")).devices, []);
+  });
+
+  test("does not mark an episode sent when the send throws", async () => {
+    sendResult = (count) => {
+      if (count === 1) throw new Error("offline");
+      return "ok";
+    };
+    startHelper();
+    await finishTurn();
+    cmux.running("b");
+    await helper.stop();
+    startHelper();
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["done", "done"]);
+  });
+});
+
+suite("cmux connection", () => {
+  test("stays off the socket until a device registers for cmux", async () => {
+    register({ session: "tmux/work" });
+    startHelper();
+    await sleep(100);
+    assert.equal(cmux.connections, 0);
+    register();
+    await waitFor(() => cmux.streaming, "a connection after registering");
+  });
+
+  test("leaves the socket when the last cmux registration goes", async () => {
+    startHelper();
+    await waitFor(() => cmux.streaming, "a connection");
+    register({ session: "rex" });
+    await waitFor(() => !cmux.streaming, "the stream to close");
+  });
+
+  test("waits with a growing delay while cmux is not running, and says so once", async () => {
+    await cmux.stop();
+    let attempts = 0;
+    helper = start({
+      directory,
+      log: (line) => logs.push(line),
+      connect: () => {
+        attempts += 1;
+        return cmux.connect();
+      },
+      timings: TIMINGS,
+    });
+    await sleep(600);
+    assert.ok(attempts <= 8, `${attempts} attempts in 600 ms`);
+    assert.equal(logs.filter((line) => line.includes("waiting for cmux")).length, 1);
+    await cmux.start();
+    await waitFor(() => cmux.streaming, "a connection once cmux runs");
+  });
+
+  test("names the socket mode when cmux refuses it, without retrying hard", async () => {
+    cmux.refusal = "ERROR: Access denied - only processes started inside cmux can connect";
+    startHelper();
+    await sleep(600);
+    assert.equal(logs.filter((line) => line.includes("Automation")).length, 1);
+    assert.ok(cmux.connections <= 16, `${cmux.connections} connections in 600 ms`);
+  });
+
+  test("resumes the event stream after the last sequence it read", async () => {
+    startHelper();
+    await settle();
+    cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    const last = cmux.seq;
+    cmux.dropStreams();
+    await settle();
+    assert.equal(cmux.streamParams.at(-1).after_seq, last);
+  });
+
+  test("survives a line that is not JSON", async () => {
+    startHelper();
+    await settle();
+    cmux.sendRaw("{half\n");
+    await settle();
+    cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    cmux.notify("a", "Completed");
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["done"]);
+  });
+
+  test("asks cmux for nothing but reads", async () => {
+    startHelper();
+    await settle();
+    assert.deepEqual([...new Set(cmux.requests)].sort(), [
+      "events.stream",
+      "mobile.workspace.list",
+      "notification.list",
+      "system.identify",
+      "window.list",
+    ]);
+  });
+
+  test("stops cleanly", async () => {
+    startHelper();
+    await settle();
+    await helper.stop();
+    helper = null;
+    const seen = cmux.requests.length;
+    await sleep(60);
+    assert.equal(cmux.requests.length, seen);
+  });
+});
