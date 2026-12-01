@@ -64,7 +64,7 @@ struct CmuxChatProjectionTests {
         let first = try await lease.read()
         #expect(first.holder.pid == 42 && first.bracketedPaste)
         #expect(!first.blocked)
-        try await lease.write(.paste("one\ntwo"))
+        #expect(try await lease.write(.paste("one\ntwo")) == .sent)
         await f.seed(start: "two")
         let second = try await lease.read()
         #expect(second.holder.connectionID == first.holder.connectionID)
