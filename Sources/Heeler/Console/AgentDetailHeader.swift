@@ -60,12 +60,10 @@ struct AgentDetailHeader: View {
     /// no measured control, or with the header not measured yet, `fallback`.
     static func barSlots(frame: CGRect, band: NavigationBarBand?, fallback: CGFloat) -> Slots {
         guard frame.width > 0, let band else { return Slots(leading: fallback, trailing: fallback) }
-        func room(_ measured: CGFloat?) -> CGFloat {
-            measured.map { max(0, $0) } ?? fallback
-        }
-        return Slots(
-            leading: room(band.leadingMaxX.map { $0 - frame.minX + barGap }),
-            trailing: room(band.trailingMinX.map { frame.maxX - $0 + barGap }))
+        var slots = Slots(leading: fallback, trailing: fallback)
+        if let edge = band.leadingMaxX { slots.leading = max(0, edge - frame.minX + barGap) }
+        if let edge = band.trailingMinX { slots.trailing = max(0, frame.maxX - edge + barGap) }
+        return slots
     }
 
     /// The least width a title capsule is worth drawing in.
