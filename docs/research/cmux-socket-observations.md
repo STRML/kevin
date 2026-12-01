@@ -5,13 +5,15 @@ cmux.
 
 Each fact says how it is known:
 
-- **measured**: `scripts/cmux-probe-keys.py` on a tagged cmux DEV app of the same version, socket mode `allowAll`.
+- **measured**: `scripts/cmux-probe-keys.py` on a tagged cmux DEV app of the same version, socket mode `allowAll`, or
+  the live suite where a section names it.
 - **captured**: a request and response against a live cmux, from the design spike.
 - **source**: read in cmux's source at `9d01f956c`, and not observed running.
 - **unverified**: none of these.
 
-Nothing here has been measured over sshd or on the owner's everyday cmux. `--fixtures <directory>` makes the probe save
-replays for the grid encoder's tests.
+The probe has not run over sshd. The live suite reaches a DEV app through a loopback sshd. Nothing here has been
+measured on the owner's everyday cmux. `--fixtures <directory>` makes the probe save replays for the grid encoder's
+tests.
 
 ## Socket and access
 
@@ -24,7 +26,7 @@ replays for the grid encoder's tests.
 | Password mode answers each request with the error code `auth_required` | source |
 | One request per line, `{"id","method","params"}`. One reply per line, `{"id","ok","result"}` or `{"id","ok":false,"error":{"code","message"}}` | captured |
 | `mobile.events.subscribe` answers `method_not_found` | captured |
-| Access from sshd | unverified |
+| Access from sshd to a cmux in `automation` mode | unverified |
 
 A missing socket file, or one nothing listens on, reads as `not_running`. A refusal line reads as `refused`, and any
 other failure to connect as `socket_error` with the system's text.
@@ -121,8 +123,28 @@ A loop that is killed cannot do any of that. With its first size it forks a watc
 none of the exec's pipes. The watcher reads the held sizes from the loop and, when that pipe closes, restores what is
 left, trying again for about 45 s while cmux does not answer. If a Mac ends the watcher with the SSH session, cmux's
 expiry and the next connection's ledger are what is left. The watcher over sshd is **unverified**: check it by running
-`kill -9` on the remote loop over real ssh, then again by killing the ssh client. The restore against a live cmux is
-also unverified.
+`kill -9` on the remote loop over real ssh, then again by killing the ssh client.
+
+### A silent link
+
+The coordinator ran the live suite against a tagged cmux DEV app through a loopback sshd, with app `331d978be` and the
+suite from `9b7ae50bd`. Those builds carry an earlier loop than this text describes. After a reset connection the pane
+was back in 0.2 s. After a link that stayed open and passed nothing, it was back in 29.9 s (both measured, one reported
+run).
+
+The loop's silence limit accounts for the 29.9 s. The loop leaves 30 s after the last input it read, and the app pings
+every 5 s. Until the loop leaves, it renews the size every second, so cmux's own expiry does not start.
+
+**Deferred** and not built: give the size back sooner, in two stages.
+
+1. Make the loop read any waiting input before it judges silence. Today it judges first, and cmux calls of up to 5 s
+   each can delay the read, so unread pings would count as silence at 12 s.
+2. After 12 s without input (two missed pings and a margin), stop renewing and give the size back. Keep the loop and
+   its attachments, and keep the exit at 30 s. When input returns, size the pane again unless another viewer has
+   claimed it.
+
+The pane would then return about 7 to 12 s after the link goes silent. A false release would cost two resizes of the
+Mac pane and no key, attachment or session. A phone in the background would get the same early return.
 
 Each attachment sizes the pane under its own client id, `kevin-<install>-<attachment>`, so one viewer can neither
 renew nor clear another's size. Under `smallest`, two live sizes would give the minimum. The loops on one Mac
@@ -137,8 +159,10 @@ not caught.
 The loop can leave before it hears of a disconnect. Before it names a size, it records
 `sized-<surface>-<name>` in the same directory, and removes the record once the size is known to be gone. A
 `detached` answer to a clear, from a loop or its watcher, refuses the terminal as above. An attach first asks cmux
-about every recorded name, and gives back the sizes an earlier exec left. Reopening removes the records, so an old disconnect cannot end the new attachment. Live
-behavior of the disconnect is **unverified**.
+about every recorded name, and gives back the sizes an earlier exec left. Reopening removes the records, so an old
+disconnect cannot end the new attachment. The live suite under "A silent link" also saw a disconnect hold until the
+user reopened (measured, earlier loop). The records, and what a disconnect refuses on the control socket, are
+**unverified** live.
 
 The same directory holds `exec-<install>`, which retires an earlier loop of one install.
 
