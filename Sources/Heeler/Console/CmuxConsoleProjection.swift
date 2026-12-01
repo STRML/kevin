@@ -12,20 +12,27 @@ final class AgentListMessageCell {
 struct AgentListMessageMember: Equatable, Sendable {
     let cell: AgentListMessageCell
     let status: AgentStatus
+    let name: String
 
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.cell === rhs.cell && lhs.status == rhs.status }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.cell === rhs.cell && lhs.status == rhs.status && lhs.name == rhs.name
+    }
 
     @MainActor var message: CmuxAgentSummary? {
         guard let value = cell.value, value.kind != .ask || status == .blocked else { return nil }
         return value
     }
 
-    @MainActor static func latest(in members: [Self]) -> CmuxAgentSummary? {
-        var newest: CmuxAgentSummary?
+    @MainActor static func workspacePreview(in members: [Self], collapsed: Bool) -> (text: String, date: Date)? {
+        guard collapsed else { return nil }
+        var newest: (name: String, message: CmuxAgentSummary)?
         for member in members {
-            if let candidate = member.message, candidate.at > (newest?.at ?? 0) { newest = candidate }
+            if let message = member.message, message.at > (newest?.message.at ?? -1) {
+                newest = (member.name, message)
+            }
         }
-        return newest
+        guard let newest else { return nil }
+        return (String(localized: "\(newest.name): \(newest.message.displayText)"), newest.message.date)
     }
 }
 

@@ -821,7 +821,8 @@ final class ConsoleStore {
         guard savedChatEntries[agent.id] == nil,
               let cmux = projections[agent.hostID] as? CmuxConsoleProjection,
               let cell = cmux.summaryCells[agent.id.paneID] else { return nil }
-        return AgentListMessageMember(cell: cell, status: agent.agent.status)
+        let title = agent.agent.terminalTitleStripped?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return AgentListMessageMember(cell: cell, status: agent.agent.status, name: title.isEmpty ? agent.agent.displayName : title)
     }
 
     func tmuxProjection(on hostID: Host.ID) -> TmuxConsoleProjection? {
