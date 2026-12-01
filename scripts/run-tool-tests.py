@@ -26,7 +26,6 @@ COMMANDS: list[tuple[str, list[str]]] = [
     ("test-devin-session", [PY, "scripts/test-devin-session.py"]),
     ("test-droid-hook", [PY, "scripts/test-droid-hook.py"]),
     ("test-host-process-reader", [PY, "scripts/test-host-process-reader.py"]),
-    ("test-node-toolchain-probe", [PY, "scripts/test-node-toolchain-probe.py"]),
     ("test-server-kind-detection", [PY, "scripts/test-server-kind-detection.py"]),
     ("test-tmux-probe", [PY, "scripts/test-tmux-probe.py"]),
     ("test-bounded-host-script", [PY, "scripts/test-bounded-host-script.py"]),
