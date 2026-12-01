@@ -248,6 +248,26 @@ struct ScrollIntentLedgerTests {
         #expect(ledger.expire(at: ms(320)).isEmpty)
     }
 
+    @Test func onlyAGridNewerThanACommandsFenceMovesTheWriteOffTo300ms() {
+        var ledger = ScrollIntentLedger()
+        let first = ledger.dispatch(direction: .older, target: 1, at: ms(0))
+        ledger.reply(first, .sent, afterSeq: 5, at: ms(20))
+        ledger.gridArrived(seq: 5)
+        let second = ledger.dispatch(direction: .older, target: 2, at: ms(100))
+        ledger.reply(second, .sent, afterSeq: 5, at: ms(120))
+        ledger.expire(at: ms(420))
+        #expect(ledger.unresolved == 2, "the grid at the fence cannot show either command")
+
+        var seen = ScrollIntentLedger()
+        let early = seen.dispatch(direction: .older, target: 1, at: ms(0))
+        seen.reply(early, .sent, afterSeq: 5, at: ms(20))
+        seen.gridArrived(seq: 6)
+        let later = seen.dispatch(direction: .older, target: 2, at: ms(100))
+        seen.reply(later, .sent, afterSeq: 6, at: ms(120))
+        seen.expire(at: ms(420))
+        #expect(seen.unresolved == 1, "a newer grid has been seen, so the second is written off at 300 ms")
+    }
+
     @Test func afterAGridTheWriteOffIs300ms() {
         var ledger = ScrollIntentLedger()
         ledger.gridArrived()

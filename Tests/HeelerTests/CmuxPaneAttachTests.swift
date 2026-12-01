@@ -660,6 +660,8 @@ extension CmuxPaneAttachTests {
         var refusesScrolls = false
         /// What the Host answers each scroll with; nil answers with nothing.
         var receipt: (@MainActor (Int) -> CmuxReply?)?
+        /// Holds a scroll before it may be sent, as another write holds the pane's turn.
+        var turn: ScriptedTransportCallGate?
         private(set) var attach: CmuxPaneAttach?
 
         var scrolls: [CmuxPaneAttach.Input] {
@@ -690,7 +692,9 @@ extension CmuxPaneAttachTests {
         ) async throws -> TerminalAttachSession {
             let attach = CmuxPaneAttach(surfaceID: pane, now: { self.now }, write: { input in
                 try await self.record(input)
-            }, scroll: { input in
+            }, scroll: { input, admits in
+                await self.turn?.waitUntilOpen()
+                guard admits() else { throw TerminalAttachInputError.notSent }
                 try await self.record(input)
                 return self.receipt?(self.scrolls.count)
             }, release: {})
@@ -914,17 +918,90 @@ extension CmuxPaneAttachTests {
         await session.end()
     }
 
-    @Test(.timeLimit(.minutes(1))) func anUnseenUnitIsWrittenOffAndTriedOnceMoreThenTheTargetRests() async throws {
+    @Test(.timeLimit(.minutes(1))) func anUnseenUnitIsWrittenOffAndTriedOnceMoreOnlyOnFreshTravel() async throws {
         let wheel = Wheel()
         wheel.receipt = { _ in CmuxReply(afterSeq: 1) }
         let session = try await wheel.open()
         try await session.sendAcknowledged(reports(64, 3))
         try await settles { wheel.scrolls.count == 1 }
         wheel.now += .milliseconds(900)
+        try await quiet()
+        #expect(wheel.scrolls.count == 1, "no new finger travel, no second attempt")
+        try await session.sendAcknowledged(reports(64, 3))
         try await settles { wheel.scrolls.count == 2 }
         wheel.now += .milliseconds(900)
         try await quiet()
+        try await session.sendAcknowledged(reports(64, 3))
+        try await quiet()
         #expect(wheel.scrolls.count == 2, "two attempts at one target are all it gets")
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aGridOfAnotherShapeCreditsNothing() async throws {
+        let wheel = Wheel()
+        wheel.receipt = { _ in CmuxReply(afterSeq: 1) }
+        let session = try await wheel.open()
+        wheel.paintWindow(from: 10, sequence: 1)
+        try await session.sendAcknowledged(reports(64, 12))
+        try await settles { wheel.scrolls.count == 1 }
+        wheel.now += .milliseconds(20)
+        try await settles { wheel.scrolls.count == 2 }
+        wheel.paint(columns: 79, rows: 8, mouse: true, lines: (9..<17).map { "line \($0)" }, sequence: 2)
+        wheel.now += .milliseconds(20)
+        try await quiet()
+        #expect(wheel.scrolls.count == 2, "a resized screen shows no scroll")
+        await session.end()
+    }
+
+    @Test func rowTextsKeepTheColumnGapsBetweenSpans() {
+        func grid(_ spans: [CmuxGrid.Span]) -> CmuxGrid {
+            CmuxGrid(surfaceID: "s", columns: 10, rows: 1, activeScreen: .alternate, modes: [], rowSpans: spans)
+        }
+        let joined = grid([.init(row: 0, column: 0, text: "ab")])
+        let gapped = grid([.init(row: 0, column: 0, text: "a"), .init(row: 0, column: 2, text: "b")])
+        #expect(joined.rowTexts != gapped.rowTexts)
+        #expect(gapped.rowTexts == ["a b"])
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aUnitWaitingBehindAnotherWriteIsDroppedWhenTheDragIsCancelled() async throws {
+        let wheel = Wheel()
+        let gate = ScriptedTransportCallGate()
+        wheel.turn = gate
+        let session = try await wheel.open()
+        try await session.sendAcknowledged(reports(64, 3))
+        await gate.waitForEntry()
+        session.beginScrollDrag()
+        try await session.sendAcknowledged(reports(64, 1))
+        await gate.open()
+        try await quiet()
+        #expect(wheel.writes.isEmpty)
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aUnitWaitingBehindAnotherWriteIsDroppedWhenTheFingerReverses() async throws {
+        let wheel = Wheel()
+        let gate = ScriptedTransportCallGate()
+        wheel.turn = gate
+        let session = try await wheel.open()
+        try await session.sendAcknowledged(reports(64, 3))
+        await gate.waitForEntry()
+        try await session.sendAcknowledged(reports(65, 6))
+        await gate.open()
+        try await quiet()
+        #expect(wheel.writes.isEmpty)
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aQueuedStopSurvivesTheFingerMovingToAnotherCell() async throws {
+        let wheel = Wheel()
+        wheel.receipt = { _ in CmuxReply(queued: true, afterSeq: 1) }
+        let session = try await wheel.open()
+        try await session.sendAcknowledged(reports(64, 3))
+        try await settles { wheel.scrolls.count == 1 }
+        wheel.now += .milliseconds(20)
+        try await session.sendAcknowledged(reports(64, 6, column: 12))
+        try await quiet()
+        #expect(wheel.scrolls.count == 1)
         await session.end()
     }
 
