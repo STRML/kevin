@@ -115,6 +115,10 @@ extension CmuxConsoleProjection {
             try await AsyncDeadline.run(for: self.chatDeadline) {
                 try await self.writeChat(typing, to: surface, user: user)
             }
+        }, writeUnlessTyped: { typing, mark in
+            try await AsyncDeadline.run(for: self.chatDeadline) {
+                try await self.writeChat(typing, to: surface, user: user, unlessTypedSince: mark)
+            }
         }, settle: {
             try await AsyncDeadline.run(for: self.chatDeadline) {
                 try await self.settleChat(surface, user: user)
@@ -127,6 +131,8 @@ extension CmuxConsoleProjection {
     }
 
     private func readChat(_ surface: Surface, user: UUID) async throws -> CmuxChatSnapshot {
+        // Counted before the read, so typing during it counts as after it.
+        let localWrites = surface.localWrites
         try require(surface, user: user)
         try await awaitCurrentGrid(surface, user: user)
         let pane = surface.id
@@ -140,7 +146,7 @@ extension CmuxConsoleProjection {
         let blocked = BlockedDialogParser.parse(screen, program: program).fingerprint != nil
         return CmuxChatSnapshot(holder: holder, screen: screen,
                                 bracketedPaste: grid.modes.contains { !$0.ansi && $0.code == 2004 && $0.on },
-                                blocked: blocked)
+                                blocked: blocked, localWrites: localWrites)
     }
 
     /// The loop sends a screen only when it changes. A settle has it send the
@@ -173,10 +179,17 @@ extension CmuxConsoleProjection {
     }
 
     private func writeChat(_ typing: BlockedScreenIO.Typing, to surface: Surface,
-                           user: UUID) async throws -> CmuxChatDelivery {
+                           user: UUID, unlessTypedSince mark: Int? = nil) async throws -> CmuxChatDelivery {
         let commands = try Self.chatCommands(typing, to: attachment(of: surface))
+        let typed = mark ?? surface.localWrites
         var delivery = CmuxChatDelivery.sent
         for (index, command) in commands.enumerated() {
+            // No wait lies between this and the send, so a Terminal view's write
+            // is either seen here or goes behind this command.
+            guard surface.localWrites == typed else {
+                if index == 0 { throw CmuxChatTyping.TypedElsewhere() }
+                throw CmuxFailure.deliveryUnknown
+            }
             do {
                 try Task.checkCancellation()
                 try require(surface, user: user)

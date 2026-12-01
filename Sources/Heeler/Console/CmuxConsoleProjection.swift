@@ -57,6 +57,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         var viewers: [UUID: CmuxPaneAttach] = [:]
         var sizeOwner: UUID?
         var sizeWasSet = false
+        /// How many writes Terminal views have sent to the pane.
+        var localWrites = 0
         var grid: CmuxGrid?
         /// The loop's number for `grid`.
         var gridSequence = 0
@@ -460,7 +462,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             // The owner from the ask on: the Host may apply a size and never answer.
             surface.sizeOwner = user
             surface.sizeWasSet = true
-        case .text, .paste, .key: break
+        case .text, .paste, .key: surface.localWrites += 1
         }
         let command = try input.command(attachment(of: surface))
         do {

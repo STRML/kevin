@@ -13,6 +13,8 @@ struct CmuxChatSnapshot: Sendable {
     let screen: ANSIScreen
     let bracketedPaste: Bool
     let blocked: Bool
+    /// What Terminal views had typed into the pane when this was read.
+    var localWrites = 0
 }
 
 enum CmuxChatDelivery: Equatable, Sendable {
@@ -27,6 +29,10 @@ enum CmuxChatDelivery: Equatable, Sendable {
 struct CmuxChatAttach: Sendable {
     let read: @MainActor @Sendable () async throws -> CmuxChatSnapshot
     let write: @MainActor @Sendable (BlockedScreenIO.Typing) async throws -> CmuxChatDelivery
+    /// As `write`, for input that rests on a snapshot: throws
+    /// `CmuxChatTyping.TypedElsewhere`, with nothing sent, once a Terminal view
+    /// has typed since the one that counted this many `localWrites`.
+    let writeUnlessTyped: @MainActor @Sendable (BlockedScreenIO.Typing, Int) async throws -> CmuxChatDelivery
     let settle: @MainActor @Sendable () async throws -> Void
     let close: @MainActor @Sendable () async -> Void
 }
@@ -34,6 +40,7 @@ struct CmuxChatAttach: Sendable {
 @MainActor
 final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     private typealias Refusal = HerdrCoreChatTyping.Refusal
+    struct TypedElsewhere: Error, Equatable {}
     private let open: @MainActor () async throws -> CmuxChatAttach
     /// Lives with the pane, including while a reconnect replaces its typing lease.
     @MainActor final class InputState {
@@ -92,14 +99,22 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     }
 
     @discardableResult
-    private func write(_ input: BlockedScreenIO.Typing, on lease: CmuxChatAttach) async throws -> CmuxChatDelivery {
+    private func write(_ input: BlockedScreenIO.Typing, on lease: CmuxChatAttach,
+                       since mark: Int?) async throws -> CmuxChatDelivery {
         do {
-            let delivery = try await lease.write(input)
+            let delivery: CmuxChatDelivery
+            if let mark {
+                delivery = try await lease.writeUnlessTyped(input, mark)
+            } else {
+                delivery = try await lease.write(input)
+            }
             // A queued paste shows on no screen yet, so the next input waits until the user has looked.
             if delivery == .queued, case .paste = input { state.needsSettlement = true }
             return delivery
         } catch {
-            if !(error is TerminalAttachInputError || error is Refusal) { state.needsSettlement = true }
+            if !(error is TerminalAttachInputError || error is Refusal || error is TypedElsewhere) {
+                state.needsSettlement = true
+            }
             throw error
         }
     }
@@ -130,7 +145,11 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 throw Refusal(message: ComposerRefusal.programNotAcceptingPaste.message)
             }
             try Task.checkCancellation()
-            try await write(input, on: attach)
+            do {
+                try await write(input, on: attach, since: check == nil ? nil : sample.localWrites)
+            } catch is TypedElsewhere {
+                throw Refusal(message: BlockedCardStore.changedMessage)
+            }
         }
     }
 
@@ -151,7 +170,9 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 let pasteStarted = clock.now()
                 let pasted: CmuxChatDelivery
                 do {
-                    pasted = try await write(.paste(text), on: lease)
+                    pasted = try await write(.paste(text), on: lease, since: before.localWrites)
+                } catch is TypedElsewhere {
+                    return .refused(.inputNotReady(Self.typedBeforePaste))
                 } catch is TerminalAttachInputError {
                     return .failed(Self.disconnected)
                 } catch let refusal as Refusal {
@@ -169,8 +190,10 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                     return .refused(.notSubmitted(Self.pastedOnly))
                 }
                 do {
-                    try await write(.keys(["enter"]), on: lease)
+                    try await write(.keys(["enter"]), on: lease, since: before.localWrites)
                     return .submitted
+                } catch is TypedElsewhere {
+                    return .refused(.notSubmitted(Self.typedAfterPaste))
                 } catch let error where error is TerminalAttachInputError || error is Refusal {
                     return .refused(.notSubmitted(Self.pastedOnly))
                 } catch {
@@ -190,4 +213,6 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     private static let disconnected = String(localized: "The cmux terminal is unavailable. Check the connection and try again.")
     private static let queuedPaste = String(localized: "cmux queued the draft. Check the terminal before pressing Enter.")
     private static let pastedOnly = String(localized: "The draft was pasted. Check the terminal before pressing Enter.")
+    private static let typedBeforePaste = String(localized: "The terminal was typed into just now, so Kevin sent nothing. Check the terminal, then send again.")
+    private static let typedAfterPaste = String(localized: "The terminal was typed into after the draft was pasted, so Kevin did not press Enter. Check the draft in the terminal.")
 }
