@@ -879,7 +879,8 @@ final class TerminalAttachInputQueue: Sendable {
     /// the pump.
     func pump(
         write: (Data) async throws -> Void,
-        resize: (Int, Int) async throws -> Void
+        resize: (Int, Int) async throws -> Void,
+        scroll: (@Sendable (Data) async throws -> Void)? = nil
     ) async throws {
         defer { stopPumping() }
         while let payload = await nextPayload() {
@@ -897,7 +898,7 @@ final class TerminalAttachInputQueue: Sendable {
                 }
             case .input(.scroll(let data)):
                 do {
-                    try await write(data)
+                    if let scroll { try await scroll(data) } else { try await write(data) }
                 } catch TerminalAttachInputError.notSent {
                     continue
                 }

@@ -78,7 +78,8 @@ final class CmuxPaneAttach {
             do {
                 try await input.pump(
                     write: { @Sendable bytes in try await self.type(bytes) },
-                    resize: { @Sendable cols, rows in await self.resize(cols, rows) })
+                    resize: { @Sendable cols, rows in await self.resize(cols, rows) },
+                    scroll: { @Sendable bytes in await self.scrolled(bytes) })
             } catch {
                 finish(throwing: error)
             }
@@ -118,11 +119,18 @@ final class CmuxPaneAttach {
         try await send(input)
     }
 
-    /// A normal screen without a mouse mode scrolls the history the phone
-    /// holds; scrolling it on the Host would move the Mac's view too. Clicks
-    /// and motion are never sent: a click could choose an option.
+    /// A scroll gesture's bytes. The terminal view writes arrow keys for one
+    /// on an alternate screen, which must not move a menu's selection, so only
+    /// wheel reports count.
+    private func scrolled(_ bytes: Data) {
+        for case .reports(let reports) in TmuxKeyReader.read(bytes) { turnWheel(reports) }
+    }
+
+    /// Without mouse tracking cmux moves the Mac's view, or turns the wheel
+    /// into arrow keys. Clicks and motion are never sent: a click could choose
+    /// an option.
     private func turnWheel(_ reports: [TmuxReport]) {
-        guard let grid = lastGrid, grid.takesWheel else { return }
+        guard let grid = lastGrid, grid.tracksMouse else { return }
         let top = size.map {
             CmuxGridEncoder.firstRow(gridRows: grid.rows, localRows: $0.rows, cursorRow: grid.cursor?.row)
         } ?? 0
@@ -137,6 +145,7 @@ final class CmuxPaneAttach {
     /// One scroll is out at a time, beside the input queue so that typing never
     /// waits for it. What turns meanwhile goes as one.
     private func sendScroll() {
+        guard lastGrid?.tracksMouse == true else { return wheel.clear() }
         guard !closed, !isScrolling, let scroll = wheel.take(at: now()) else { return }
         isScrolling = true
         Task { [weak self] in
@@ -462,7 +471,7 @@ private struct CmuxWheel {
 }
 
 private extension CmuxGrid {
-    var takesWheel: Bool {
-        activeScreen == .alternate || modes.contains { !$0.ansi && [1000, 1002, 1003].contains($0.code) && $0.on }
+    var tracksMouse: Bool {
+        modes.contains { !$0.ansi && [1000, 1002, 1003].contains($0.code) && $0.on }
     }
 }
