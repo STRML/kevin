@@ -179,8 +179,14 @@ class FakeCmux:
 
     def disconnect_on_mac(self, surface, client):
         with self.lock:
+            # cmux's `disconnect` refuses a participant that is not sizing the pane.
+            reports = self.viewports.get(surface, {})
+            if reports.pop(client, None) is None:
+                raise AssertionError("cmux can only disconnect a viewer that has sized the pane")
+            self.renewed.pop((surface, client), None)
+            self.panes[surface] = (
+                (min(s[0] for s in reports.values()), min(s[1] for s in reports.values())) if reports else None)
             self.revoked.add((surface, client))
-            self.viewports.get(surface, {}).pop(client, None)
 
     def called(self, method: str) -> list:
         with self.lock:
@@ -1134,8 +1140,14 @@ class AttachmentTests(unittest.TestCase):
         loop.attach(identifier=3)
         self.assertEqual(loop.expect("grid")["seq"], 1)
 
+    def size(self, loop, identifier=90):
+        loop.send(id=identifier, gen=1, cmd="viewport", surface_id=ONE, columns=50, rows=30)
+        loop.assert_ok(loop.result(identifier))
+        until(lambda: loop.size_held() == (50, 30), what="size")
+
     def disconnected(self, command):
         loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
+        self.size(loop)
         loop.fake.disconnect_on_mac(ONE, loop.participant())
         loop.send(id=2, gen=1, surface_id=ONE, **command)
         loop.expect("detached", surface_id=ONE, reason="revoked", attachment=loop.attachments[ONE])
@@ -1161,6 +1173,7 @@ class AttachmentTests(unittest.TestCase):
 
     def test_a_disconnect_ends_the_attachment_without_any_input(self):
         loop = self.start()
+        self.size(loop)
         loop.fake.disconnect_on_mac(ONE, loop.participant())
         loop.expect("detached", surface_id=ONE, reason="revoked")
         replays = len(loop.fake.called("mobile.terminal.replay"))
@@ -1173,6 +1186,7 @@ class AttachmentTests(unittest.TestCase):
 
     def test_a_disconnected_terminal_is_attached_again_only_when_asked_to_be(self):
         loop = self.start()
+        self.size(loop)
         loop.fake.disconnect_on_mac(ONE, loop.participant())
         loop.expect("detached", surface_id=ONE, reason="revoked")
         self.assertEqual(self.reattach(loop, 2)["error"]["code"], "revoked")
@@ -1184,6 +1198,16 @@ class AttachmentTests(unittest.TestCase):
         other.attach()
         later.assert_ok(self.reattach(later, 4, reopen=True))
         later.assert_ok(self.reattach(later, 5))
+
+    def test_a_size_or_an_attach_that_expires_while_cmux_answers_is_not_carried_out(self):
+        loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
+        loop.fake.slow = {"mobile.terminal.viewport": 0.3}
+        loop.send(id=2, gen=1, cmd="viewport", surface_id=ONE, columns=50, rows=30, deadline=host_now() + 0.15)
+        self.assertEqual(loop.result(2)["error"]["code"], "expired")
+        loop.send(id=3, gen=1, cmd="settle", surface_id=ONE, deadline=host_now() + 0.15)
+        self.assertEqual(loop.result(3)["error"]["code"], "expired")
+        time.sleep(0.2)
+        self.assertIsNone(loop.size_held())
 
     def test_a_command_that_expires_while_cmux_answers_is_not_carried_out(self):
         for number, fields in enumerate(
@@ -1239,6 +1263,131 @@ class AttachmentTests(unittest.TestCase):
             self.assertTrue(before <= event["now"] <= host_now(), event)
         loop.attach()
         self.assertIn("now", loop.seen[[e["t"] for e in loop.seen].index("result")])
+
+
+class DisconnectedViewerTests(unittest.TestCase):
+    """A disconnect on the Mac stands until the user reopens, whoever hears of it first."""
+
+    QUIET = {"poll": 30, "list": 30, "renew": 30}
+
+    def start(self, **options):
+        options.setdefault("timing", self.QUIET)
+        options.setdefault("plan", ("up", "up"))
+        loop = Loop(self, **options)
+        loop.expect("inventory")
+        loop.attach()
+        loop.send(id=2, gen=1, cmd="viewport", surface_id=ONE, columns=50, rows=30)
+        loop.assert_ok(loop.result(2))
+        until(lambda: loop.size_held() == (50, 30), what="size")
+        return loop
+
+    def disconnect(self, loop, participant=None):
+        loop.fake.disconnect_on_mac(ONE, participant or loop.participant())
+
+    def command(self, loop, identifier, **fields):
+        loop.send(id=identifier, gen=1, surface_id=ONE, **fields)
+        return loop.result(identifier)
+
+    def assert_refused(self, loop, identifier=50):
+        reply = self.command(loop, identifier, cmd="attach")
+        self.assertEqual((reply["ok"], reply.get("error", {}).get("code")), (False, "revoked"), reply)
+
+    def revocation(self, loop):
+        return Path(loop.fake.state.name) / ("revoked-%s-%s" % (loop.client, ONE))
+
+    def revocations(self, loop):
+        return [e["attachment"] for e in loop.seen if e["t"] == "detached" and e["reason"] == "revoked"]
+
+    def later(self, loop):
+        later = Loop(self, fake=loop.fake, client=loop.client, timing=self.QUIET)
+        later.expect("inventory")
+        return later
+
+    def test_heard_of_while_detaching(self):
+        loop = self.start()
+        self.disconnect(loop)
+        loop.assert_ok(self.command(loop, 3, cmd="detach"))
+        self.assertTrue(self.revocation(loop).exists())
+        self.assert_refused(loop)
+
+    def test_heard_of_while_attaching_again(self):
+        loop = self.start()
+        self.disconnect(loop)
+        self.assert_refused(loop)
+        self.assertEqual(self.revocations(loop), [loop.attachments[ONE]])
+
+    def test_heard_of_while_leaving(self):
+        loop = self.start()
+        self.disconnect(loop)
+        loop.process.stdin.close()
+        self.assertEqual(loop.wait_exit(), 0)
+        self.assertTrue(self.revocation(loop).exists())
+        self.assert_refused(self.later(loop))
+
+    def test_heard_of_while_clearing_what_an_earlier_exec_left(self):
+        loop = self.start(timing=dict(self.QUIET, guard=[3.0]))
+        old = loop.attachments[ONE]
+        self.disconnect(loop)
+        loop.process.kill()
+        loop.process.wait()
+        later = self.later(loop)
+        later.assert_ok(self.command(later, 3, cmd="clear_viewport", attachment=old))
+        self.assertTrue(self.revocation(loop).exists())
+        self.assert_refused(later)
+
+    def test_nobody_heard_of_it_before_the_next_exec_attaches(self):
+        loop = self.start(timing=dict(self.QUIET, guard=[3.0]))
+        self.disconnect(loop)
+        loop.process.kill()
+        loop.process.wait()
+        self.assertFalse(self.revocation(loop).exists())
+        self.assert_refused(self.later(loop))
+
+    def test_heard_of_by_the_watcher(self):
+        loop = self.start(timing=dict(self.QUIET, guard=[0.2]))
+        self.disconnect(loop)
+        loop.process.kill()
+        loop.process.wait()
+        until(self.revocation(loop).exists, what="revocation")
+
+    def test_of_a_size_that_outlived_its_attachment_ends_the_one_that_replaced_it(self):
+        loop = self.start()
+        old, held = loop.attachments[ONE], loop.participant()
+        loop.fake.errors["mobile.terminal.viewport"] = ("internal_error", "not now")
+        self.assertIs(self.command(loop, 3, cmd="detach")["released"], False)
+        loop.fake.errors.clear()
+        loop.attach(identifier=4)
+        loop.send(id=5, gen=1, cmd="viewport", surface_id=ONE, columns=60, rows=20)
+        loop.assert_ok(loop.result(5))
+        until(lambda: loop.size_held() == (60, 20), what="new size")
+        current = loop.participant()
+        self.disconnect(loop, held)
+        loop.assert_ok(self.command(loop, 6, cmd="clear_viewport", attachment=old))
+        self.assertEqual(self.revocations(loop), [loop.attachments[ONE]])
+        until(lambda: current not in loop.fake.viewports[ONE], what="current size released")
+        self.assert_refused(loop)
+
+    def test_reopening_forgives_what_came_before_it(self):
+        loop = self.start()
+        old = loop.attachments[ONE]
+        self.disconnect(loop)
+        self.assert_refused(loop, 3)
+        reply = self.command(loop, 4, cmd="attach", reopen=True)
+        loop.assert_ok(reply)
+        loop.attachments[ONE] = reply["attachment"]
+        loop.assert_ok(self.command(loop, 5, cmd="clear_viewport", attachment=old))
+        loop.assert_ok(self.command(loop, 6, cmd="input", text="a"))
+        loop.assert_ok(self.command(loop, 7, cmd="attach"))
+
+    def test_a_size_cleared_in_time_cannot_be_held_against_the_next(self):
+        loop = self.start()
+        loop.assert_ok(self.command(loop, 3, cmd="detach"))
+        self.assertEqual(list(Path(loop.fake.state.name).glob("sized-*")), [])
+
+    def test_an_attach_that_cannot_ask_about_an_earlier_size_is_refused(self):
+        loop = self.start()
+        loop.fake.errors["mobile.terminal.viewport"] = ("internal_error", "not now")
+        self.assertEqual(self.command(loop, 3, cmd="attach")["error"]["code"], "internal_error")
 
 
 class ViewportTests(unittest.TestCase):
