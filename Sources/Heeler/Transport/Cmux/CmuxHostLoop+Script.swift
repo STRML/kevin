@@ -43,7 +43,7 @@ SURFACE_VARIABLE = re.compile(
     r"(?<!\S)CMUX_SURFACE_ID=([0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})(?!\S)")
 EXIT_FLUSH_SECONDS = 1.0
 PS = ("/bin/ps", "-axo", "pid=,pgid=,tpgid=,tty=,comm=")
-PS_ENVIRONMENTS = ("/bin/ps", "-axEww", "-o", "pid=,tty=,command=")
+PS_ENVIRONMENTS = ("/bin/ps", "-axEww", "-o", "pid=,ppid=,tty=,command=")
 VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 # One line that POSIX shells and fish read alike, so the login shell's PATH reaches the program.
 # The variable holds a file's path; the environment's values stay in the file.
@@ -214,34 +214,39 @@ def list_environments():
 
 
 def ttys_by_environment(table):
-    """The tty of the oldest process on one that was started inside each surface."""
-    found = {}
+    """The tty each surface's own processes are on: those whose parent is outside the surface.
+
+    A multiplexer, `script` or a worker with a pty of its own hands the surface's id on to
+    processes on other ttys. Where two ttys still qualify, the surface gets neither.
+    """
+    processes = {}
     for line in table.splitlines():
-        fields = line.split(None, 2)
-        if len(fields) != 3 or not fields[0].isdigit() or fields[1] == "??":
+        fields = line.split(None, 3)
+        if len(fields) == 4 and fields[0].isdigit() and fields[1].isdigit():
+            surfaces = frozenset(SURFACE_VARIABLE.findall(fields[3]))
+            processes[int(fields[0])] = (int(fields[1]), fields[2], surfaces)
+    found = {}
+    for parent, tty, surfaces in processes.values():
+        if tty == "??":
             continue
-        process = (int(fields[0]), fields[1])
-        for surface in SURFACE_VARIABLE.findall(fields[2]):
-            if surface not in found or process < found[surface]:
-                found[surface] = process
-    return {surface: tty for surface, (_, tty) in found.items()}
+        for surface in surfaces - processes.get(parent, (0, "", frozenset()))[2]:
+            found.setdefault(surface, set()).add(tty)
+    return {surface: ttys.pop() for surface, ttys in found.items() if len(ttys) == 1}
 
 
-def restore(call, surface, participant, size, fresh=False):
+def restore(call, surface, participant, fresh=False):
     """Gives a pane back the size cmux holds for `participant`, or held and let lapse.
 
-    A lapsed size stays on the pane, and clearing one cmux has forgotten changes nothing, so it
-    is named again before it is cleared.
+    Clearing a name cmux has forgotten changes nothing, so one not renewed lately is named
+    again first, at the size the pane has now: nothing moves if cmux already gave it back.
     """
     if not fresh:
-        if size is None:
-            reply = call("mobile.terminal.replay", {"surface_id": surface})
-            grid = reply.get("render_grid") or reply
-            size = (grid.get("columns") or 80, grid.get("rows") or 24)
+        reply = call("mobile.terminal.replay", {"surface_id": surface})
+        grid = reply.get("render_grid") or reply
         try:
             call("mobile.terminal.replay", {
                 "surface_id": surface, "client_id": participant,
-                "viewport_columns": size[0], "viewport_rows": size[1]})
+                "viewport_columns": grid.get("columns") or 80, "viewport_rows": grid.get("rows") or 24})
         except Failure as error:
             # Refused while the pane resizes, with the size taken all the same.
             if error.code != "viewport_transition":
@@ -252,17 +257,16 @@ def restore(call, surface, participant, size, fresh=False):
 def watch(lines, connect, timing):
     """Gives back the sizes a loop still held when its end of the pipe closed.
 
-    cmux keeps a lapsed size on the pane, so something has to outlive a loop that is killed or
-    cannot reach cmux as it leaves.
+    Something has to outlive a loop that is killed or cannot reach cmux as it leaves, rather
+    than leave the pane to cmux's own expiry.
     """
-    held = {}
+    held = set()
     for line in lines:
         entry = json.loads(line)
         if "hold" in entry:
-            surface, participant, columns, rows = entry["hold"]
-            held[(surface, participant)] = (columns, rows)
+            held.add(tuple(entry["hold"]))
         else:
-            held.pop(tuple(entry["drop"]), None)
+            held.discard(tuple(entry["drop"]))
     for delay in timing["guard"]:
         if not held:
             return
@@ -273,15 +277,15 @@ def watch(lines, connect, timing):
         except (OSError, Unavailable):
             continue
         cmux = Cmux(connection, timing["call"])
-        for key, size in list(held.items()):
+        for key in list(held):
             try:
-                restore(cmux.call, key[0], key[1], size)
+                restore(cmux.call, *key)
             except Failure as error:
                 if error.code not in GONE:
                     continue
             except (Lost, Unavailable):
                 break
-            del held[key]
+            held.discard(key)
         cmux.close()
 
 
@@ -521,8 +525,8 @@ class Loop:
         self.environments = environments
         self.environment_ttys = {}
         self.environments_at = 0.0
-        # The sizes cmux may still apply, as (surface, participant): (columns, rows, renewed at),
-        # and the pipe to the process that gives them back should this one not.
+        # The sizes cmux may still apply, as (surface, participant): when last renewed, and the
+        # pipe to the process that gives them back should this one not.
         self.held = {}
         self.guard = None
         self.client = client
@@ -636,8 +640,11 @@ class Loop:
                 self.unhold((surface, attachment.participant))
             self.event("detached", surface_id=surface, attachment=attachment.identifier, reason=reason)
 
-    def environment_ttys_for(self, missing):
-        """cmux learns a tty from a shell's prompt; any process in the pane shows it sooner."""
+    def environment_ttys_for(self, missing, claimed):
+        """cmux learns a tty from a shell's prompt; the pane's processes show it sooner.
+
+        This is an inference from their environments, and `claimed` ttys are another surface's.
+        """
         unresolved = [surface for surface in missing if surface not in self.environment_ttys]
         if unresolved and time.monotonic() >= self.environments_at:
             self.environments_at = time.monotonic() + self.timing["environments"]
@@ -646,9 +653,12 @@ class Loop:
             except (OSError, subprocess.SubprocessError):
                 found = {}
             self.environment_ttys.update((surface, found[surface]) for surface in unresolved if surface in found)
-        return {s: self.environment_ttys[s] for s in missing if s in self.environment_ttys}
+        guesses = {s: self.environment_ttys[s] for s in missing if s in self.environment_ttys}
+        return {
+            surface: tty for surface, tty in guesses.items()
+            if tty not in claimed and list(guesses.values()).count(tty) == 1}
 
-    def foregrounds(self, surfaces):
+    def foregrounds(self, surfaces, started):
         try:
             ttys = ttys_of(self.call("system.tree", {"all_windows": True}))
         except Failure:
@@ -656,7 +666,8 @@ class Loop:
                 return {}
             ttys = {}
         self.environment_ttys = {s: tty for s, tty in self.environment_ttys.items() if s in surfaces}
-        ttys.update(self.environment_ttys_for([s for s in surfaces if s not in ttys]))
+        missing = [s for s in started if s not in ttys]
+        ttys.update(self.environment_ttys_for(missing, set(ttys.values())))
         front = {}
         if ttys:
             try:
@@ -667,7 +678,8 @@ class Loop:
 
     def publish(self, listing):
         inventory = inventory_of(listing)
-        found = self.foregrounds(surfaces_of(inventory))
+        started = [t["id"] for w in inventory["workspaces"] for t in w["terminals"] if t["is_ready"]]
+        found = self.foregrounds(surfaces_of(inventory), started)
         if self.cmux is None:
             return
         for workspace in inventory["workspaces"]:
@@ -769,8 +781,8 @@ class Loop:
     def hold(self, attachment):
         """Notes a size before cmux is told of it, here and with the watcher."""
         key = (attachment.surface, attachment.participant)
-        self.held[key] = attachment.size + (time.monotonic(),)
-        self.tell_guard({"hold": list(key + attachment.size)})
+        self.held[key] = time.monotonic()
+        self.tell_guard({"hold": list(key)})
 
     def unhold(self, key):
         if self.held.pop(key, None) is not None and self.guard is not None:
@@ -780,7 +792,7 @@ class Loop:
         entries = [entry]
         if self.guard is None:
             self.guard = self.start_guard()
-            entries = [{"hold": list(key + size[:2])} for key, size in self.held.items()]
+            entries = [{"hold": list(key)} for key in self.held]
         if self.guard is None:
             return
         try:
@@ -816,18 +828,17 @@ class Loop:
         finally:
             os._exit(0)
 
+    def fresh(self, key):
+        """Whether cmux still knows the name, so that a bare clear restores the pane."""
+        return key in self.held and time.monotonic() - self.held[key] < self.timing["fresh"]
+
     def give_back(self, key):
-        """Restores one held size; True once nothing of it is left."""
-        columns, rows, renewed = self.held[key]
         try:
-            restore(
-                self.call, key[0], key[1], (columns, rows),
-                fresh=time.monotonic() - renewed < self.timing["fresh"])
+            restore(self.call, key[0], key[1], self.fresh(key))
         except Failure as error:
             if error.code not in GONE:
-                return False
+                return
         self.unhold(key)
-        return True
 
     def give_back_all(self, except_attached=False):
         current = {(a.surface, a.participant) for a in self.attached.values()} if except_attached else set()
@@ -953,11 +964,8 @@ class Loop:
             attachment.size = None
             attachment.asserting = False
         key = (surface, participant_of(self.client, identifier))
-        size = self.held.get(key)
         try:
-            restore(
-                self.call, key[0], key[1], size[:2] if size else None,
-                fresh=size is not None and time.monotonic() - size[2] < self.timing["fresh"])
+            restore(self.call, key[0], key[1], self.fresh(key))
         except Failure as error:
             if error.code in GONE:
                 self.unhold(key)

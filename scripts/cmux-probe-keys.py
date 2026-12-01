@@ -36,7 +36,7 @@ PROGRAM_FILE = ROOT / "Sources/Heeler/Transport/Cmux/CmuxHostLoop+Script.swift"
 PREFIX = "heeler-spike-"
 CLIENT = "heeler-spike-probe"
 KITTY = "~kitty~"
-TIMING = {"settle": 0.7, "ready": 15.0, "expiry": 7.0}
+TIMING = {"settle": 0.7, "ready": 15.0, "expiry": 7.0, "linger": (5.0, 15.0, 30.0)}
 RECEIVED = re.compile(r"RX (\d+) ([0-9a-f]+)")
 
 READER = r'''
@@ -229,10 +229,16 @@ def measure_viewport(pane):
     rows.append(("plain replay after a viewport replay", sizing(pane.replay())))
     time.sleep(pane.timing["expiry"])
     rows.append(("after %ss without renewal" % pane.timing["expiry"], sizing(pane.replay())))
+    # Whether cmux gives the pane back by itself, and how late.
+    waited = 0.0
+    for later in pane.timing["linger"]:
+        time.sleep(later - waited)
+        waited = later
+        rows.append(("%gs later, untouched" % later, sizing(pane.replay())))
     pane.cmux.call("mobile.terminal.viewport", {"surface_id": pane.surface, "client_id": CLIENT, "clear": True})
     time.sleep(pane.timing["settle"])
     rows.append(("after a bare clear", sizing(pane.replay())))
-    pane.host["restore"](pane.cmux.call, pane.surface, CLIENT, (50, 20))
+    pane.host["restore"](pane.cmux.call, pane.surface, CLIENT)
     time.sleep(pane.timing["settle"])
     rows.append(("after the loop's restore", sizing(pane.replay())))
     print("\n### Viewport lease\n\n| step | grid |\n|---|---|")

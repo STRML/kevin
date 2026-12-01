@@ -97,7 +97,8 @@ more than a third.
 |---|---|
 | `mobile.terminal.viewport` with `client_id` holds that client's size until it is cleared | captured (set and clear), source |
 | The same fields on `mobile.terminal.replay` name a participant that lapses 5 s after its last renewal | measured |
-| **The pane keeps the size after the participant lapses.** It returned from 50×20 to 113×40 only once the size was named again and cleared | measured |
+| The pane **had not returned 7 s after the last renewal**, with the participant already gone. It went from 50×20 back to 113×40 once the size was named again and cleared | measured, one reading |
+| An expired size is dropped about 6 s after the last renewal, and the pane is restored 3 s after that, through the governor that damps resizes. A clear restores at once | source. The probe watches for 30 more seconds |
 | Clearing a name cmux no longer knows changes nothing | source. The probe measures it |
 | cmux keeps sizes per surface and per `client_id`, and closing a control socket releases nothing | source |
 | cmux clamps columns to 20–300 and rows to 5–120 | source |
@@ -105,15 +106,17 @@ more than a third.
 | On the control socket, only `mobile.terminal.viewport` refuses a device the Mac disconnected, with `detached`. Input, paste, replay and `send_key` are not gated there | source |
 | `mobile.terminal.viewport` with a `client_id` and no size changes nothing | source |
 
-The lapse therefore restores nothing, and the loop gives each size back itself. It names the size again unless it
-renewed it in the last 4 s, then clears it. It does that on detach, takeover, exit, end of input and signals, on the
-next cmux connection after a lost one, and for each size the app's ledger asks it to clear.
+The loop does not rely on that expiry, and gives each size back itself. Unless it renewed the size in the last 4 s, it
+first names it again at the size the pane has then, so a pane cmux already restored does not move. It then clears it.
+It does that on detach, takeover, exit, end of input and signals, on the next cmux connection after a lost one, and for
+each size the app's ledger asks it to clear.
 
 A loop that is killed cannot do any of that. With its first size it forks a watcher into a session of its own, holding
 none of the exec's pipes. The watcher reads the held sizes from the loop and, when that pipe closes, restores what is
-left, trying again for about 45 s while cmux does not answer. If a Mac ends the watcher with the SSH session, the next
-connection's ledger is the only repair left. The watcher over sshd and the restore against a live cmux are
-**unverified**.
+left, trying again for about 45 s while cmux does not answer. If a Mac ends the watcher with the SSH session, cmux's
+expiry and the next connection's ledger are what is left. The watcher over sshd is **unverified**: check it by running
+`kill -9` on the remote loop over real ssh, then again by killing the ssh client. The restore against a live cmux is
+also unverified.
 
 Each attachment sizes the pane under its own client id, `kevin-<install>-<attachment>`, so one viewer can neither
 renew nor clear another's size. Under `smallest`, two live sizes would give the minimum. The loops on one Mac
@@ -157,10 +160,12 @@ exits, whether the wrappers take effect and whether the tty report arrives.
 ## Foreground process
 
 `system.tree` with `all_windows: true` names a surface's `tty` once cmux has learned it. A pane started with an initial
-command had none (measured), and only some shell surfaces in one reading did (measured: 6 of 31). For a surface
-without one, the loop reads `ps -axEww -o pid=,tty=,command=` at most every 5 s and takes the tty of the oldest process
-whose environment carries that `CMUX_SURFACE_ID`. It keeps the answer while the surface is listed. The environments
-stay on the Mac, and only the tty leaves it.
+command had none (measured), and only some shell surfaces in one reading did (measured: 6 of 31). For a started
+terminal without one, the loop reads `ps -axEww -o pid=,ppid=,tty=,command=` at most every 5 s. It takes the tty of the
+processes that carry the surface's `CMUX_SURFACE_ID` while their parent does not, which leaves out a multiplexer,
+`script` or a worker with a pty of its own. A surface that two ttys qualify for, or whose tty cmux gives another
+surface, gets none. The answer is **an inference** that a reader should not treat as proof of which terminal a process
+is on. The loop keeps it while the surface is listed. The environments stay on the Mac, and only the tty leaves it.
 
 The loop then runs `ps -axo pid=,pgid=,tpgid=,tty=,comm=` once a second and gives each terminal the leader of its tty's
 foreground process group, or the lowest surviving member. `comm` is the name `ps` shows, so an agent that runs under
