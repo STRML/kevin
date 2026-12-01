@@ -3,7 +3,7 @@
   "files": [
     {
       "path": "cmux/follower.js",
-      "sha256": "98cfd5056b9d35267cd003f10ea2dce0a249a748d91771bc84eca75c1cea70bc"
+      "sha256": "9b1b48426552bcccecba93a8e5221e2e4e406332dafeb6d65f81bcbcffee35e3"
     },
     {
       "path": "cmux/host.js",

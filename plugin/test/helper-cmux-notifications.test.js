@@ -570,6 +570,7 @@ suite("cmux event stream drops", () => {
     launch({ timings: TIMINGS });
     await sleep(600);
     assert.ok(cmux.streamParams.length <= 8, `${cmux.streamParams.length} subscriptions in 600 ms`);
+    assert.equal(lines("cannot subscribe"), 1);
   });
 
   test("works through a replay cmux keeps cutting off, from where it got to", async () => {

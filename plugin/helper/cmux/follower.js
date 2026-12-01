@@ -165,6 +165,7 @@ async function keepSubscribed({ connect, book, timings, signal, onAck, onEvent, 
     if (isOutdated) continue;
     if (!isAcknowledged) {
       if (isRefusal(reason) || NO_SERVER_CODES.has(reason.code)) throw reason;
+      health.failed(reason);
       await pause(failureWait);
       failureWait = Math.min(failureWait * 2, timings.retryCeilingMs);
       continue;
@@ -244,6 +245,7 @@ async function watch({ directory, connect, book, notifier, userActive, timings, 
     health: {
       opened: health.opened,
       dropped: health.dropped,
+      failed: (reason) => complain(`cannot subscribe to cmux's events: ${reason.message}`),
       skipped(seq) {
         complain("some events could not be replayed and were skipped");
         enqueue(() => {
