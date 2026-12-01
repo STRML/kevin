@@ -40,6 +40,24 @@ struct TerminalDialogTapTests {
         #expect(descriptionOnly.targets.isEmpty)
     }
 
+    @Test func trackedClaudeOptionsLeaveTheTapToThePaneAndKeepAnAccessibleLabelCell() throws {
+        let screen = try question()
+        let dialog = try #require(BlockedDialogParser.parse(screen, program: .claude).dialog)
+        let viewport = screen.rows.map(\.text)
+        func layout(tracksMouse: Bool) -> TerminalDialogLayout {
+            TerminalDialogLayout(dialog: dialog, screen: screen, viewport: viewport, columns: 80,
+                                 firstRow: 0, live: true, tracksMouse: tracksMouse)
+        }
+        let tracked = layout(tracksMouse: true)
+        #expect(tracked.keyTargets.isEmpty)
+        let large = try #require(tracked.targets.first { $0.choice == .option(2) })
+        #expect(large.row == 33)
+        #expect((5..<10).contains(large.activationColumn))
+
+        let untracked = layout(tracksMouse: false)
+        #expect(untracked.keyTargets.contains { $0.choice == .option(2) && $0.row == 33 })
+    }
+
     @Test func wideCellsAndHorizontalClippingUseTheDisplayedColumns() throws {
         let ansi = try ScreenFixture.text("claude-39-c8-phone-question-titled-rule")
         let screen = ANSIScreenDecoder.decode(ansi.replacingOccurrences(of: "Large", with: "青色"))
