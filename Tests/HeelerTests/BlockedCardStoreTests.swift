@@ -158,6 +158,47 @@ struct BlockedCardStoreTests {
         #expect(await chat.pane.keys.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func inconclusiveScreensCannotWithdrawOrAnswerAConfirmedQuestion(fromHistory: Bool) async throws {
+        let fixture = "claude-39-c8-phone-question-titled-rule"
+        let chat = try ScriptChat(fixture)
+        defer { chat.store.end() }
+        var badges: [UUID?] = []
+        chat.store.onVisibleClaudeDialogChange = { badges.append($0) }
+        chat.store.show()
+        try await chat.tick()
+        guard case .card(let saved) = chat.store.content else {
+            Issue.record("Expected a confirmed question")
+            return
+        }
+
+        let ready = try ScriptChat.screen("claude-01-ready", stamp: chat.stamp)
+        await chat.pane.show(ready)
+        try await chat.tick() // one clean miss
+        var undecided = try ScriptChat.screen(fixture, stamp: chat.stamp, live: false)
+        if !fromHistory {
+            undecided = ScreenFixture.synthetic(Self.genericClaudeRows(title: "Which database?", options: ["A", "B"]))
+            try #require(ClaudeDialogParser.parse(undecided).excerpt != nil)
+            undecided.cmuxDialogRead = chat.stamp
+            undecided.claudeRun = chat.stamp.holder.connectionID
+        }
+        await chat.pane.show(undecided)
+        try await chat.tick()
+        try await chat.tick()
+        #expect(chat.store.content == .card(saved))
+        #expect(badges == [chat.stamp.holder.connectionID])
+        await chat.store.perform(.choose(ordinal: 1), shownCard: saved)
+        #expect(await chat.pane.keys.isEmpty)
+        #expect(chat.store.content == .card(saved))
+
+        await chat.pane.show(ready)
+        try await chat.tick()
+        #expect(chat.store.content == .card(saved))
+        try await chat.tick()
+        #expect(chat.store.content == .none)
+        #expect(badges == [chat.stamp.holder.connectionID, nil])
+    }
+
     @Test func aDifferentOrFailedReadRestartsTheTwoReadCheck() async throws {
         let chat = try ScriptChat("claude-31-par-second")
         defer { chat.store.end() }
