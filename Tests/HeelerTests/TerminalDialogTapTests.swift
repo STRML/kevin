@@ -85,13 +85,19 @@ struct TerminalDialogTapTests {
     @Test func armExpiresAndConfirmationConsumesIt() {
         var arm = TerminalDialogArm()
         let now = ContinuousClock.now
-        #expect(!arm.tap(.option(1), now: now))
-        #expect(!arm.tap(.option(2), now: now))
-        #expect(!arm.tap(.option(2), now: now + .seconds(5)))
-        #expect(arm.tap(.option(2), now: now + .seconds(6)))
-        #expect(!arm.tap(.option(2), now: now + .seconds(6)))
+        let firstTap = arm.tap(.option(1), now: now)
+        #expect(!firstTap)
+        let switchedOption = arm.tap(.option(2), now: now)
+        #expect(!switchedOption)
+        let afterExpiry = arm.tap(.option(2), now: now + .seconds(5))
+        #expect(!afterExpiry)
+        let confirmation = arm.tap(.option(2), now: now + .seconds(6))
+        #expect(confirmation)
+        let afterConfirmation = arm.tap(.option(2), now: now + .seconds(6))
+        #expect(!afterConfirmation)
         arm.clear()
-        #expect(!arm.tap(.option(2), now: now + .seconds(6)))
+        let afterClear = arm.tap(.option(2), now: now + .seconds(6))
+        #expect(!afterClear)
     }
 
     @Test func guardedWriterChecksTheScreenAtDelivery() async throws {
