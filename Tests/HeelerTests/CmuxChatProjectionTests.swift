@@ -423,3 +423,41 @@ extension CmuxChatProjectionTests {
         try await run.value
     }
 }
+
+extension CmuxChatProjectionTests {
+    /// A Terminal answer still on its way can close the dialog Chat is looking
+    /// at and open the next one.
+    @Test(.timeLimit(.minutes(1))) func chatAnswersNothingReadWhileATerminalWriteWasStillOnItsWay() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.answerAttaches()
+        let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
+        let handler = TerminalSessionHandler { session in
+            feed.yield(session)
+            for try await _ in session.output {}
+        }
+        let runner = p.terminalRunner()
+        let request = TerminalAttachRequest(target: .terminal(f.pane), cols: 80, rows: 24)
+        let run = Task { try await runner(request, handler) }
+        var sessions = opened.makeAsyncIterator()
+        let terminal = try #require(await sessions.next())
+        let gate = ScriptedTransportCallGate()
+        await f.link.script { command in
+            guard case .input = command else { return }
+            await gate.waitUntilOpen()
+        }
+        terminal.send(Data("1".utf8))
+        await gate.waitForEntry()
+        let chat = try #require(p.checkedChatTyping(at: f.pane) as? CmuxChatTyping)
+        _ = try await chat.readScreen()
+        let answer = Task { try await chat.blockedScreen.typeWhileShowing(.keys(["2"]), { _ in true }) }
+        try await Task.sleep(for: .milliseconds(300))
+        await gate.open()
+        await #expect(throws: HerdrCoreChatTyping.Refusal.self) { try await answer.value }
+        #expect(await f.typed() == [.input(f.held, text: "1", paste: false)])
+        await terminal.end()
+        try await run.value
+    }
+}
