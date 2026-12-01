@@ -846,3 +846,96 @@ extension CmuxConsoleProjectionTests {
         await lease.close()
     }
 }
+
+extension CmuxConsoleProjectionTests {
+    /// A view on a pane whose program takes the wheel, once a screen is up.
+    private func wheelView(
+        _ project: CmuxConsoleProjection, _ pane: String, on link: RecordingCmuxTransport
+    ) async throws -> (session: TerminalAttachSession, run: Task<Void, any Error>) {
+        await link.paint { sequence in
+            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":\#(sequence),"grid":{"format":"cmux.render-grid.v1","columns":80,"rows":24,"active_screen":"alternate","modes":[{"code":1000,"on":true}],"row_spans":[]}}"#
+            return CmuxEvent(line: Data(line.utf8))
+        }
+        let view = try await watch(project, pane)
+        let screen = try await project.openSurface(pane, user: UUID())
+        while screen.grid == nil { try await Task.sleep(for: .milliseconds(5)) }
+        return view
+    }
+
+    private var threeNotches: Data { Data(String(repeating: "\u{1B}[<64;8;5M", count: 3).utf8) }
+
+    private func scrolls(_ link: RecordingCmuxTransport) async -> Int {
+        await link.commands.filter { if case .scroll = $0.1 { true } else { false } }.count
+    }
+
+    /// A scroll answered late holds typing no longer than it could still leave.
+    @Test(.timeLimit(.minutes(1))) func aKeyDoesNotWaitForAScrollsSlowAnswer() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let view = try await wheelView(project, pane, on: link)
+        let second = try await watch(project, pane)
+        let gate = ScriptedTransportCallGate()
+        await link.script { command in
+            if case .scroll = command { await gate.waitUntilOpen() }
+        }
+        let surface = try await project.openSurface(pane, user: UUID())
+        let read = surface.localWrites
+        try await view.session.sendAcknowledged(threeNotches)
+        await gate.waitForEntry()
+        let held = RecordingCmuxTransport.held(pane)
+        let own = Task { try await view.session.sendAcknowledged(Data("a".utf8)) }
+        let other = Task { try await second.session.sendAcknowledged(Data("b".utf8)) }
+        try await Task.sleep(for: .milliseconds(800))
+        let sent = await link.commands.map(\.1).filter {
+            switch $0 {
+            case .scroll, .input: true
+            default: false
+            }
+        }
+        #expect(sent.count == 3)
+        if case .scroll = sent.first {} else { Issue.record("The key went ahead of the scroll") }
+        #expect(sent.contains(.input(held, text: "a", paste: false)))
+        #expect(sent.contains(.input(held, text: "b", paste: false)))
+        // The scroll is still out, so nothing checked may leave.
+        let lease = try await project.openChat(pane)
+        await #expect(throws: CmuxChatTyping.TypedElsewhere.self) {
+            try await lease.writeUnlessTyped(.keys(["1"]), read, { _ in })
+        }
+        await lease.close()
+        await gate.open()
+        try await own.value
+        try await other.value
+        await view.session.end()
+        await second.session.end()
+        try await view.run.value
+        try await second.run.value
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aScrollBehindASlowKeyIsDroppedRatherThanSentLate() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let view = try await wheelView(project, pane, on: link)
+        let second = try await watch(project, pane)
+        let gate = ScriptedTransportCallGate()
+        await link.script { command in
+            if case .input = command { await gate.waitUntilOpen() }
+        }
+        let key = Task { try await second.session.sendAcknowledged(Data("a".utf8)) }
+        await gate.waitForEntry()
+        try await view.session.sendAcknowledged(threeNotches)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(await scrolls(link) == 0)
+        await gate.open()
+        try await key.value
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await scrolls(link) == 0)
+        await view.session.end()
+        await second.session.end()
+        try await view.run.value
+        try await second.run.value
+    }
+}
