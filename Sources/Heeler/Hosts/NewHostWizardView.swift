@@ -66,6 +66,11 @@ struct NewHostWizardView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { leadingButton }
+                    if wizard.step == .connect,
+                        NewHostSetupGuide.presentation(hostCount: catalog.hosts.count) == .helpButton
+                    {
+                        ToolbarItem(placement: .primaryAction) { NewHostSetupHelpButton() }
+                    }
                 }
                 .navigationDestination(for: HostRoutePage.self) { page in
                     if case .route(let routeID) = page {
@@ -170,7 +175,11 @@ struct NewHostWizardView: View {
                         Label("Open Sign-In Link", systemImage: "person.badge.key")
                     }
                 }
+                NewHostFailureAdvice(problem: failure.reachProblem, address: wizard.address)
             }
+        }
+        if NewHostSetupGuide.presentation(hostCount: catalog.hosts.count) == .inline {
+            NewHostSetupGuideSection()
         }
         Section {
             HStack {
@@ -214,7 +223,7 @@ struct NewHostWizardView: View {
         } header: {
             Text("Address")
         } footer: {
-            Text(moreOptionsHint)
+            NewHostAddressFooter(moreOptions: moreOptionsHint)
         }
         .disabled(wizard.isConnecting)
 

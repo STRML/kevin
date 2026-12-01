@@ -25,6 +25,8 @@ final class HostServerScanner {
         var overlayLoginURL: URL?
         /// The user declined the key, which is an answer and not a fault.
         var isDeclinedTrust = false
+        /// What the error says of a connection that never got as far as login.
+        var reachProblem: NewHostSetupGuide.ReachProblem?
     }
 
     private(set) var phase: Phase = .idle
@@ -237,6 +239,7 @@ extension HostServerScanner.Failure {
             summary: transportError.presentation.summary, message: hint,
             overlayLoginURL: transportError.overlayLoginURL)
         isDeclinedTrust = transportError.isDeclinedHostKey
+        reachProblem = transportError.reachProblem
     }
 }
 
