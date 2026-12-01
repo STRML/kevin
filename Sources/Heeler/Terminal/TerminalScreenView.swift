@@ -694,8 +694,10 @@ final class TerminalSessionCallbackBridge {
 
 private final class TerminalInputTextPosition: UITextPosition {
     let index: Int
+    let epoch: UInt64
 
-    init(index: Int) {
+    init(index: Int, epoch: UInt64) {
+        self.epoch = epoch
         self.index = index
         super.init()
     }
@@ -711,9 +713,11 @@ private final class TerminalInputTextRange: UITextRange {
     var location: Int { startPosition.index }
     var length: Int { endPosition.index - startPosition.index }
 
-    init(location: Int, length: Int) {
-        startPosition = TerminalInputTextPosition(index: location)
-        endPosition = TerminalInputTextPosition(index: location + length)
+    var epoch: UInt64 { startPosition.epoch }
+
+    init(location: Int, length: Int, epoch: UInt64) {
+        startPosition = TerminalInputTextPosition(index: location, epoch: epoch)
+        endPosition = TerminalInputTextPosition(index: location + length, epoch: epoch)
         super.init()
     }
 }
@@ -769,7 +773,18 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private let clipboard: TerminalClipboard
     private var dialogInteraction: TerminalDialogInteraction?
     private var dialogScrollbar: TerminalScrollbar?
-    weak var inputController: TerminalInputController?
+    weak var inputController: TerminalInputController? {
+        didSet { synchronizeTextSession() }
+    }
+    private var documentEpoch: UInt64 = 0
+    private var documentPane: ObjectIdentifier?
+
+    private func synchronizeTextSession() {
+        let current = inputController?.liveCmuxPane.map(ObjectIdentifier.init)
+        guard current != documentPane else { return }
+        documentPane = current
+        forgetTypedLine()
+    }
     private weak var touchedPane: CmuxPaneAttach?
     private var touchedCell: CmuxPaneAttach.MouseTarget?
     private var touchedHistory = false
@@ -978,14 +993,14 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         guard super.markedTextRange == nil else {
             return super.beginningOfDocument
         }
-        return TerminalInputTextPosition(index: 0)
+        return TerminalInputTextPosition(index: 0, epoch: documentEpoch)
     }
 
     override var endOfDocument: UITextPosition {
         guard super.markedTextRange == nil else {
             return super.endOfDocument
         }
-        return TerminalInputTextPosition(index: textInputStorage.utf16.count)
+        return TerminalInputTextPosition(index: textInputStorage.utf16.count, epoch: documentEpoch)
     }
 
     override var selectedTextRange: UITextRange? {
@@ -995,7 +1010,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             }
             return TerminalInputTextRange(
                 location: textInputSelection.location,
-                length: textInputSelection.length)
+                length: textInputSelection.length, epoch: documentEpoch)
         }
         set {
             guard super.markedTextRange == nil,
@@ -1004,6 +1019,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                 super.selectedTextRange = newValue
                 return
             }
+            synchronizeTextSession()
+            guard range.epoch == documentEpoch else { return }
             let length = textInputStorage.utf16.count
             let location = min(max(range.location, 0), length)
             let end = min(max(range.location + range.length, location), length)
@@ -1021,9 +1038,10 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         else {
             return super.textRange(from: fromPosition, to: toPosition)
         }
+        guard from.epoch == documentEpoch, to.epoch == documentEpoch else { return nil }
         return TerminalInputTextRange(
             location: min(from.index, to.index),
-            length: abs(to.index - from.index))
+            length: abs(to.index - from.index), epoch: documentEpoch)
     }
 
     override func position(
@@ -1035,9 +1053,10 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         else {
             return super.position(from: position, offset: offset)
         }
+        guard position.epoch == documentEpoch else { return nil }
         let index = position.index + offset
         guard index >= 0, index <= textInputStorage.utf16.count else { return nil }
-        return TerminalInputTextPosition(index: index)
+        return TerminalInputTextPosition(index: index, epoch: documentEpoch)
     }
 
     override func position(
@@ -1084,7 +1103,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             return super.text(in: range)
         }
         let text = textInputStorage as NSString
-        guard range.location >= 0, range.length >= 0,
+        guard range.epoch == documentEpoch, range.location >= 0, range.length >= 0,
               range.location + range.length <= text.length
         else { return nil }
         return text.substring(
@@ -1578,6 +1597,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// and Shell treat Enter as PTY CR (`0x0D`), matching shortcut Enter and
     /// `AgentQuickKey.enter` — not LF.
     override func insertText(_ text: String) {
+        synchronizeTextSession()
         dialogInteraction?.clear()
         guard isLocalInputEnabled else { return }
         if consumeMatchingInsertEcho(text) {
@@ -1606,8 +1626,11 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// is what a remote line editor understands.
     override func replace(_ range: UITextRange, withText text: String) {
         guard isLocalInputEnabled else { return }
-        if let edit = range as? TerminalInputTextRange,
-           replaceCmuxSuffix(NSRange(location: edit.location, length: edit.length), with: text, starting: true) { return }
+        synchronizeTextSession()
+        if let edit = range as? TerminalInputTextRange {
+            guard edit.epoch == documentEpoch else { return }
+            if replaceCmuxSuffix(NSRange(location: edit.location, length: edit.length), with: text, starting: true) { return }
+        }
         guard markedTextRange == nil,
               let range = range as? TerminalInputTextRange,
               range.location >= 0, range.length >= 0, range.location <= textInputStorage.utf16.count,
@@ -1650,6 +1673,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
 
     override func deleteBackward() {
+        synchronizeTextSession()
         dialogInteraction?.clear()
         if consumeMatchingBackspaceEcho() {
             return
@@ -1812,6 +1836,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// line the keyboard knew about no longer describes what precedes the
     /// remote cursor.
     func forgetTypedLine() {
+        documentEpoch &+= 1
         koreanResyllabification.reset()
         guard !textInputStorage.isEmpty else { return }
         inputDelegate?.textWillChange(self)
@@ -2722,6 +2747,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             }
             if let touchedCell, let current = mouseCell(at: point, in: pane), current.sameCell(as: touchedCell) {
                 pane.click(current)
+                forgetTypedLine()
             }
             if tapAction(at: point) == .report(raisesKeyboard: true), !isLocalInputEnabled {
                 dialogInteraction?.source?.focusInput()
