@@ -44,31 +44,43 @@ export function parseProcessTable(output) {
   return table;
 }
 
-// cmux's wrappers pass their hooks as inline JSON, whose own commands carry flags.
+// cmux's wrappers pass their hooks as inline JSON, whose own commands carry
+// flags. A brace without a partner is somebody's text and stays.
 function withoutInlineJson(command) {
-  let depth = 0;
-  let kept = "";
-  for (const character of command) {
-    if (character === "{") depth += 1;
-    else if (character === "}" && depth > 0) depth -= 1;
-    else if (depth === 0) kept += character;
-  }
-  return kept;
+  const stripped = command.replace(/\{[^{}]*\}/g, "");
+  return stripped === command ? command : withoutInlineJson(stripped);
 }
 
 function programOf(command) {
   const words = withoutInlineJson(command).split(/\s+/).filter(Boolean);
-  const first = basename(words[0] ?? "");
-  const startsAt = RUNTIMES.has(first) ? 1 : 0;
-  return { name: basename(words[startsAt] ?? "").replace(/\.[cm]?js$/, ""), args: words.slice(startsAt + 1) };
+  const isRuntime = RUNTIMES.has(basename(words[0] ?? ""));
+  let startsAt = isRuntime ? 1 : 0;
+  while (isRuntime && words[startsAt]?.startsWith("-")) startsAt += 1;
+  const name = basename(words[startsAt] ?? "").replace(/\.[cm]?js$/, "");
+  return { name, isRuntime, args: words.slice(startsAt + 1) };
+}
+
+// Options, their values, and the first free word. What follows that word is the
+// prompt, which `ps` shows unquoted and which may say anything.
+function leadingWords(args) {
+  const words = [];
+  let previous = "";
+  for (const word of args) {
+    if (word === "--") break;
+    words.push(word);
+    const isValue = previous.startsWith("-") && !previous.includes("=");
+    if (!word.startsWith("-") && !isValue) break;
+    previous = word;
+  }
+  return words;
 }
 
 function runsOneShot(command) {
   const { name, args } = programOf(command);
+  const words = leadingWords(args);
   // `-p` selects a profile in Codex.
-  if (name === "codex") return args.includes("exec");
-  const end = args.indexOf("--");
-  return args.slice(0, end < 0 ? args.length : end).some((word) => PRINT_FLAGS.has(word));
+  if (name === "codex") return words.includes("exec");
+  return words.some((word) => PRINT_FLAGS.has(word.split("=")[0]));
 }
 
 const parentOf = (table, row) => table.get(row.parent);
@@ -76,17 +88,26 @@ const parentOf = (table, row) => table.get(row.parent);
 const isAgent = (row) => row !== undefined && AGENT_PROGRAMS.has(programOf(row.command).name);
 
 // Without a recorded pid of its own, a hook reports the shell that ran it.
-function agentBehind(table, row) {
+function agentBehind(table, pid) {
+  const row = table.get(pid);
   const isHookShell = SHELLS.has(programOf(row.command).name) && row.command.includes(" -c ");
-  const parent = parentOf(table, row);
-  return isHookShell && isAgent(parent) ? parent : row;
+  return isHookShell && isAgent(parentOf(table, row)) ? row.parent : pid;
+}
+
+// A script a runtime runs, starting the binary of the same name, is one Agent.
+function isLauncherOf(parent, child) {
+  const outer = programOf(parent.command);
+  const inner = programOf(child.command);
+  return outer.isRuntime && !inner.isRuntime && outer.name === inner.name;
 }
 
 function runsUnderAnAgent(table, agent) {
-  const { name } = programOf(agent.command);
-  let row = parentOf(table, agent);
-  // A launcher and the binary of the same name it runs are one Agent.
-  while (row !== undefined && programOf(row.command).name === name) row = parentOf(table, row);
+  let child = agent;
+  let row = parentOf(table, child);
+  while (row !== undefined && isLauncherOf(row, child)) {
+    child = row;
+    row = parentOf(table, row);
+  }
   for (let depth = 0; depth < ANCESTOR_LIMIT && row !== undefined; depth += 1) {
     if (isAgent(row)) return true;
     row = parentOf(table, row);
@@ -97,19 +118,30 @@ function runsUnderAnAgent(table, agent) {
 const tmuxSocketIn = (value) => (value ? basename(value.split(",")[0]) : null);
 
 /**
- * `inspect(pid)` resolves to null for a process that is gone, otherwise
- * `{interactive, core, unreadable, tmux}`. A failed `ps` rejects, which judges
- * nothing. A process whose environment cannot be read may be herdr-core's.
+ * `inspect(pid, since)` resolves to null for a process that is gone, otherwise
+ * `{pid, interactive, core, unreadable, tmux}`, naming the Agent's own process.
+ * A failed `ps` rejects, which judges nothing. A process whose environment
+ * cannot be read may be herdr-core's. One process table answers every question
+ * about a moment before it was taken.
  */
-export function processInspector({ ps = runPs, readEnvironment = readProcessEnvironment } = {}) {
-  return async (pid) => {
+export function processInspector({ ps = runPs, readEnvironment = readProcessEnvironment, now = Date.now } = {}) {
+  let taken = null;
+  const tableAfter = async (since) => {
+    if (taken !== null && taken.at > since) return taken.table;
+    const at = now();
     const table = parseProcessTable(await ps(["-axww", "-o", "pid=,ppid=,tty=,command="]));
-    const started = table.get(pid);
-    if (started === undefined) return null;
-    const row = agentBehind(table, started);
-    const read = await readEnvironment(pid, ENVIRONMENT, Date.now() + TIMEOUT_MS);
+    taken = { at, table };
+    return table;
+  };
+  return async (pid, since) => {
+    const table = await tableAfter(since);
+    if (!table.has(pid)) return null;
+    const agent = agentBehind(table, pid);
+    const row = table.get(agent);
+    const read = await readEnvironment(agent, ENVIRONMENT, Date.now() + TIMEOUT_MS);
     const environment = read ?? {};
     return {
+      pid: agent,
       interactive:
         !row.tty.startsWith("?") &&
         !runsOneShot(row.command) &&
