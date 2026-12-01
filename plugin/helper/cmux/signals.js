@@ -18,6 +18,13 @@ const AGENT_KINDS = new Map([
 ]);
 
 const SIDEBAR_WORKING = "running";
+// The hooks by which an Agent asks the user something.
+const HOOK_ACTIVITY = new Map([
+  ["UserPromptSubmit", "strong"],
+  ["PermissionRequest", "request"],
+  ["AskUserQuestion", "request"],
+  ["ExitPlanMode", "request"],
+]);
 
 export const agentKindNamed = (name) => AGENT_KINDS.get(name) ?? null;
 
@@ -39,7 +46,7 @@ const processId = (value) => {
 const surfaceNamed = (value) => (typeof value === "string" && value !== "" ? value.toUpperCase() : null);
 
 // Only a submitted prompt proves the Agent moved on. A subagent's tools run
-// beside a prompt that still waits, so no other hook counts as activity.
+// beside a prompt that still waits, so no tool hook counts as work.
 function hookSignal(event) {
   const payload = event.payload;
   if (payload.phase !== undefined && payload.phase !== "received") return null;
@@ -49,7 +56,7 @@ function hookSignal(event) {
     pid: processId(payload._ppid),
     // cmux records no pid for Antigravity, so its hooks may name a passing shell.
     lastingProcess: payload._source !== "antigravity",
-    activity: payload.hook_event_name === "UserPromptSubmit" ? "strong" : null,
+    activity: HOOK_ACTIVITY.get(payload.hook_event_name) ?? null,
   };
 }
 

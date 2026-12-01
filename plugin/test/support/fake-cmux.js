@@ -19,6 +19,7 @@ export class FakeCmux {
   streamParams = [];
   gapNext = false;
   refusal = null;
+  failing = new Set();
   #sockets = new Set();
   #streams = new Set();
   #server = null;
@@ -206,7 +207,7 @@ export class FakeCmux {
       "window.list": () => ({ windows: [{ id: surfaceId("x"), key: this.frontmost, visible: true }] }),
       "system.identify": () => ({ focused: this.focused === null ? null : { surface_id: this.focused } }),
     };
-    const result = results[method];
+    const result = this.failing.has(method) ? undefined : results[method];
     socket.write(
       `${JSON.stringify(
         result ? { id, ok: true, result: result() } : { id, ok: false, error: { code: "method_not_found" } },
