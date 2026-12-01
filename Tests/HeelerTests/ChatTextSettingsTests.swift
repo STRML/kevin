@@ -1,5 +1,6 @@
 import SwiftUI
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -31,6 +32,21 @@ struct ChatTextSettingsTests {
             < AgentDisplayDensity.comfortable.composerHeight(editor: 36, switcher: 44))
         #expect(AgentDisplayDensity.compact.composerHeight(editor: 76, switcher: 44)
             - AgentDisplayDensity.compact.composerHeight(editor: 44, switcher: 44) == 32)
+    }
+
+    @MainActor @Test func changingChatPercentRewrapsTheSameTimelineAtTheSameWidth() {
+        let layout = ChatTimelineLayout()
+        let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 390, height: 460),
+                                          collectionViewLayout: layout)
+        layout.itemIDs = { [.liveTurn] }
+        layout.rowInfo = { _ in (.assistant, ChatRowExtent(textBytes: 2_000, blocks: 2), 0) }
+        collection.traitOverrides.preferredContentSizeCategory = .large
+        collection.traitOverrides[ChatPercentTrait.self] = 70
+        layout.prepare()
+        let small = layout.geometry.height(at: 0)
+        collection.traitOverrides[ChatPercentTrait.self] = 160
+        layout.prepare()
+        #expect(layout.geometry.height(at: 0) > small)
     }
 
     @Test func theOffsetStepsFromTheSystemSize() {
