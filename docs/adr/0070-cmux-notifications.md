@@ -158,30 +158,62 @@ JSON text, and its `plan` is what is shown), else from the agent's
 - **One line per pane.** For the app's Agents list the Helper also keeps
   `cmux/summaries.json` (mode 0600, replaced by rename, under 240 KB), read by the
   loop: `{v: 1, boot, wrote, panes: {<SURFACE>: {session, pid, k, text, at}}}`.
-  `pid` is the process whose hook named `session`, so the loop can show a line only
-  while that process still holds the pane. A session no known process named has no line.
+  `pid` is the process that holds `session` (a hook's, or a live hook-file entry's,
+  below), so the loop can show a line only while that process still holds the pane.
+  A session no known process named has no line.
   `wrote` is when the file was last written, and it is written again every thirty
   seconds when nothing changed, so a reader can tell a Helper that is gone from one
   with nothing new to say. `k` is `ask`
   (a blocked pane's question, or the tool and command awaiting approval), `said`
   (the newest thing a working Agent said this turn, or an idle one's last message),
-  `prompt` (a working Agent that has said nothing yet) or `error`. `text` is one line
+  `prompt` (an Agent that has said nothing yet) or `error`. `text` is one line
   of at most 240 graphemes and 700 bytes, stripped as a detail is. It is read by the same
-  transcript readers and under the same session and turn rules as a detail, never
-  from the notification's generic words, and a pane the Helper excludes has none.
+  transcript readers and under the same session and turn rules as a detail, and a
+  pane the Helper excludes has none. A prompt is one a person typed: its `origin.kind`
+  is `human`, or it has no origin and is not shaped like what the harness writes
+  there (a task notification, a queued `<event`, a `<cross-session-message`, an
+  interruption, a continued session's summary). A turn the harness began leaves the
+  person's turn where it was: a working pane shows the newest words since the last
+  person's prompt, else that prompt, else the newest words in the tail. An idle pane
+  shows its last message wherever the tail holds it, and when the last 512 KB hold
+  none, the read steps back through 1, 2 and 4 MB once for that change of the pane (a
+  working pane is never read that far). A blocked pane with no request or open
+  question found shows its last message the same way, an idle one with no words its
+  prompt, and an idle Claude pane whose transcript has none, or none newer than the
+  entry, the body cmux kept with its `Completed` notification. Antigravity's
+  words are the `PLANNER_RESPONSE` the model wrote and its prompt is `USER_INPUT`;
+  `GENERIC` and `SYSTEM_MESSAGE` records are no words. OMP and Pi have no hook file
+  naming a session, so they get no line.
   A working pane is read again after five seconds, and only if its transcript's size
   or time changed. A pane that is idle, blocked or in error is read when a hook or
   notification moves it on. After lost events every line is withdrawn, and a pane
-  shows one again only after a hook names its session, because any other report can
-  come from a replacement process. A line is
+  shows one again only after news of its session: a hook that names it, or a
+  hook-file entry proven alive after the loss. A line is
   written only if the newest snapshot still says what it was read for, and the
   owner's choice and the registration are asked again just before the write. The file is only written when its content changes, drops
   the oldest lines past 240 KB, and is removed when `include_text` is off, when no
   device is registered, and when the Helper stops.
+- **A pane's session without a hook.** cmux keeps `~/.cmuxterm/{claude,codex,
+  antigravity}-hook-sessions.json`, each entry naming a surface, the Agent's `pid`
+  and `pidStartSeconds`, its session, its transcript and when it last changed. The
+  Helper takes, for each pane of one of those Agents, the newest of the surface's
+  eight newest entries whose process is alive and began when the entry says (one
+  `ps -o pid=,lstart= -p` for them all, taken again after ten seconds, and after lost
+  events), so a pane is known at once after the Helper starts. The process is judged
+  as a hook's would be (one-shot, nested, herdr-core), and its environment gives the
+  Agent's own config folder. A hook that came after the entry still wins. A pane no
+  signal has been seen for takes its status from the entry's lifecycle (`idle`,
+  `running`, `needsInput`, `backgroundWorkPending`). The seed gives alert details the
+  same session, though not the feed's workstream, so a request comes from the transcript.
+  A process that ends takes the line away. The file is read whole (at most 8 MB, a
+  regular file the user owns, no link), only when its size or time changed, and not
+  at all while `include_text` is off. An entry's own `transcriptPath` is never opened:
+  each transcript is found from the session id inside the Agent's folder.
 - **Cost.** One process table answers for every event sent before it was taken. A
   snapshot is taken every two seconds, and at once for a new notification, a
   submitted prompt or a `blocked` program status. A change of focus waits for the
-  next one.
+  next one. Seeding a pane stats cmux's hook files at every snapshot and runs one
+  `ps -p` for the entries it needs every ten seconds, while a pane of those Agents exists.
 - **Reuse.** The follower is a fourth listener of the existing notifier, so
   debounce, per-device retry, memory and pruning behave as on the other servers.
 

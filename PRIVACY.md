@@ -227,6 +227,17 @@ no device is registered for cmux, and when the Helper stops. The app shows the
 line in its own row and does not put it in Spotlight, widgets, Live Activities or
 logs. The app's "Show last message" setting hides it.
 
+To know which conversation a pane holds without waiting for a hook, the Host
+Helper also reads cmux's own session files on your Mac
+(`~/.cmuxterm/claude-hook-sessions.json`, `codex-hook-sessions.json` and
+`antigravity-hook-sessions.json`), and, for an agent that is finishing, the last
+200 characters cmux kept of its final message. It reads Antigravity's step log for
+its lines the way it reads Claude Code's and Codex's transcripts, and it steps back
+through up to 4 MB of an idle agent's transcript to find its last message. It asks
+the system when the agent's process began, to be sure the entry is still its own.
+All of this stays on your Mac and is read only while `include_text` is on; it is
+never logged or sent anywhere but, as the line above, to your device.
+
 ### Data sent to APNs
 
 For every notification, the Host sends Apple:
