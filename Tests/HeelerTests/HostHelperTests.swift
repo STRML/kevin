@@ -1969,7 +1969,7 @@ struct HostHelperResumeTests {
     }
 
     @Test func stagingOfOtherManifestsGoesOnceTheSwitchHasHappened() async throws {
-        let stale = "\(ScriptedHelperHost.helperDirectory)/staging-0000"
+        let stale = "\(ScriptedHelperHost.helperDirectory)/staging-\(String(repeating: "0", count: 64))"
         await host.seedFile("\(stale)/main.js", Data("old".utf8))
 
         _ = try await install()
@@ -1979,7 +1979,7 @@ struct HostHelperResumeTests {
     }
 
     @Test func staleStagingStaysWhileTheInstallThatCouldUseItFails() async throws {
-        let stale = "\(ScriptedHelperHost.helperDirectory)/staging-0000"
+        let stale = "\(ScriptedHelperHost.helperDirectory)/staging-\(String(repeating: "0", count: 64))"
         await host.seedFile("\(stale)/main.js", Data("old".utf8))
         await host.configure { $0.failUploadsNamed = "version.json" }
 
@@ -1998,6 +1998,17 @@ struct HostHelperResumeTests {
         #expect(left.last == 0)
         #expect(left == left.sorted(by: >))
         #expect(seen.withLock { Set($0.map(\.total)) } == [bundle.manifest.files.count + 1])
+    }
+
+    @Test func aReadClearsStagingAnEarlierAppNamedAtRandomButKeepsOneNamedByAManifest() async throws {
+        let directory = ScriptedHelperHost.helperDirectory
+        await host.seedFile("\(directory)/staging-8D99F76C/main.js", Data("old".utf8))
+        await host.seedFile("\(HostHelperFixture.staging(bundle))/main.js", Data("staged".utf8))
+
+        _ = try await installer.check()
+
+        #expect(await host.files["\(directory)/staging-8D99F76C/main.js"] == nil)
+        #expect(await host.files["\(HostHelperFixture.staging(bundle))/main.js"] != nil)
     }
 
     @Test func aResumedInstallStartsItsProgressWithOnlyTheFilesLeft() async throws {

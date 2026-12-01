@@ -512,7 +512,7 @@ actor ScriptedHelperHost: HostHelperHost {
         guard folders[directory] != nil else { return [] }
         if waitsForQuiet, installWritesAreRecent { return [HostHelperScript.busyLine] }
         let isLeftover = { (path: String) in
-            Self.leftoverPrefixes(in: directory).contains { path.hasPrefix($0) }
+            Self.isLeftover(path, in: directory)
                 || (record?.files ?? []).contains { path.hasPrefix($0 + HostHelperScript.temporarySuffix) }
         }
         for path in Array(files.keys) where isLeftover(path) { files[path] = nil }
@@ -523,7 +523,7 @@ actor ScriptedHelperHost: HostHelperHost {
             !record.files.contains(where: { files[$0] != nil }),
             !(Array(files.keys) + Array(folders.keys)).contains(where: {
                 $0.hasPrefix(directory + "/") && $0 != recordPath && $0 != tmuxFolder && !$0.hasPrefix(tmuxFolder + "/")
-                    && !$0.hasPrefix("\(directory)/\(HostHelperScript.stagingPrefix)")
+                    && !Self.isResumableStaging($0, in: directory)
             })
         else { return [] }
         files[recordPath] = nil
@@ -536,6 +536,25 @@ actor ScriptedHelperHost: HostHelperHost {
             "\(directory)/app.old-",
             "\(directory)/\(HostHelperScript.recordFileName)\(HostHelperScript.temporarySuffix)",
         ]
+    }
+
+    /// What an install stopped partway leaves that nothing will resume: a
+    /// previous `app`, a record's temporary file, or a staging folder not named
+    /// by a manifest's hash, as an earlier app version named it.
+    private static func isLeftover(_ path: String, in directory: String) -> Bool {
+        leftoverPrefixes(in: directory).contains { path.hasPrefix($0) }
+            || (path.hasPrefix("\(directory)/\(HostHelperScript.stagingPrefix)")
+                && !isResumableStaging(path, in: directory))
+    }
+
+    /// Whether the folder under `directory` that `path` is, or is in, is named
+    /// `staging-` and the 64 hex digits of a manifest's hash.
+    static func isResumableStaging(_ path: String, in directory: String) -> Bool {
+        guard path.hasPrefix("\(directory)/") else { return false }
+        let name = path.dropFirst(directory.count + 1).split(separator: "/").first.map(String.init) ?? ""
+        guard name.hasPrefix(HostHelperScript.stagingPrefix) else { return false }
+        let hex = name.dropFirst(HostHelperScript.stagingPrefix.count)
+        return hex.count == 64 && hex.allSatisfy { $0.isHexDigit && !$0.isUppercase }
     }
 
     private func isEmpty(_ folder: String) -> Bool {
@@ -758,8 +777,7 @@ actor ScriptedHelperHost: HostHelperHost {
         if let record = files["\(directory)/installed.json"] {
             lines.append("record \(recordUnreadable ? "" : Self.hex(record.contents))")
         }
-        let prefixes = Self.leftoverPrefixes(in: directory)
-        if (Array(files.keys) + Array(folders.keys)).contains(where: { path in prefixes.contains { path.hasPrefix($0) } }) {
+        if (Array(files.keys) + Array(folders.keys)).contains(where: { Self.isLeftover($0, in: directory) }) {
             lines.append(HostHelperScript.leftoverLine)
         }
         let app = "\(directory)/app"

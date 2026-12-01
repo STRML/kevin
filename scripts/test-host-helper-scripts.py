@@ -347,10 +347,12 @@ class HelperScriptCase(unittest.TestCase):
         return node
 
     def script(self, **step) -> str:
+        # Bytes, decoded without universal newlines, which would turn a file's
+        # CR LF into LF before the shell ever saw it.
         return subprocess.run(
             [str(self.binary), "script", json.dumps(step)],
-            check=True, capture_output=True, text=True,
-        ).stdout
+            check=True, capture_output=True,
+        ).stdout.decode()
 
     def run_script(self, shell: str = "/bin/sh", **step) -> subprocess.CompletedProcess:
         # A shell function overrides BusyBox's built-in uname; a PATH shim does not.
@@ -821,6 +823,7 @@ class InstallStepTests(HelperScriptCase):
         body = "const a = `$HOME \\n ${x}`;\n  indented\\\n\u00e9\r\n"
         result = self.stage(staging, [{"path": "odd.js", "sha256": self.sha(body), "text": body}])
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("staged odd.js", result.stdout, result.stdout + result.stderr)
         self.assertEqual((staging / "odd.js").read_bytes(), body.encode())
 
     def test_stage_files_copies_from_the_helper_in_place_and_never_through_a_link(self) -> None:
@@ -1239,17 +1242,10 @@ class TidyStepTests(HelperScriptCase):
                 self.age()
                 result = self.tidy(shell)
                 self.assertIn("record-removed", result.stdout)
-                # Its staging stays for the next install to resume from, and the
-                # folders that lead to it with it.
-                self.assertEqual(sorted(path.name for path in self.home.iterdir()), [".config", ".local"])
-                self.assertEqual(
-                    sorted(path.name for path in self.helper_dir.iterdir()), ["staging-8D99F76C"])
+                self.assertEqual(sorted(path.name for path in self.home.iterdir()), [".config"])
                 self.assertEqual(list(self.config.iterdir()), [])
-                self.assertFalse(self.extensions[0].exists())
 
-    def test_the_probe_says_leftovers_are_there_and_then_gone_but_not_for_a_staging_folder(self) -> None:
-        self.assertFalse(self.probe()["leftovers"])
-        (self.helper_dir / "app.old-1").mkdir()
+    def test_the_probe_says_leftovers_are_there_and_then_gone(self) -> None:
         self.assertTrue(self.probe()["leftovers"])
         self.age()
         self.tidy()
@@ -1304,13 +1300,37 @@ class TidyStepTests(HelperScriptCase):
         self.assertEqual(sorted(path.name for path in self.helper_dir.iterdir()), ["tmux"])
         self.assertTrue(paths.is_file())
 
-    def test_a_helper_in_place_keeps_its_record_and_its_staging_and_loses_a_previous_app(self) -> None:
+    def test_a_helper_in_place_keeps_its_record_and_loses_its_staging(self) -> None:
         self.install_tree({"main.js": "one\n"})
         (self.helper_dir / "app.old-1").mkdir()
         self.age()
         self.tidy()
-        self.assertEqual(
-            sorted(path.name for path in self.helper_dir.iterdir()), ["app", "installed.json", "staging-8D99F76C"])
+        self.assertEqual(sorted(path.name for path in self.helper_dir.iterdir()), ["app", "installed.json"])
+
+    RESUMABLE = "staging-" + hashlib.sha256(b"manifest").hexdigest()
+
+    def test_a_staging_folder_named_by_a_manifest_stays_for_the_next_install(self) -> None:
+        resumable = self.helper_dir / self.RESUMABLE
+        (resumable / "shared").mkdir(parents=True)
+        (resumable / "shared/main.js").write_text("staged")
+        self.age()
+        result = self.tidy()
+        self.assertEqual((resumable / "shared/main.js").read_text(), "staged")
+        # The record goes: only a folder the next install resumes is left beside it.
+        self.assertIn("record-removed", result.stdout)
+        self.assertFalse((self.helper_dir / "installed.json").exists())
+        self.assertFalse((self.helper_dir / "staging-8D99F76C").exists())
+
+    def test_the_probe_does_not_call_a_manifest_named_staging_folder_a_leftover(self) -> None:
+        shutil.rmtree(self.helper_dir / "staging-8D99F76C")
+        (self.helper_dir / self.RESUMABLE).mkdir()
+        self.assertFalse(self.probe()["leftovers"])
+        (self.helper_dir / (self.RESUMABLE + "x")).mkdir()
+        self.assertTrue(self.probe()["leftovers"])
+        self.age()
+        self.tidy()
+        self.assertTrue((self.helper_dir / self.RESUMABLE).is_dir())
+        self.assertFalse((self.helper_dir / (self.RESUMABLE + "x")).exists())
 
     def test_without_a_record_only_the_leftovers_go(self) -> None:
         (self.helper_dir / "installed.json.tmp-9").write_text("half")
