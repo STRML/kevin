@@ -9,11 +9,12 @@ import { claudeEntries, codexEntries } from "./transcript.js";
 
 // A request and the notification that shows it are made about together.
 const REQUEST_LEAD_MS = 10_000;
-// How far after the notification its own records may be stamped. A prompt after
-// it, by any amount, begins another turn.
-const NOTICE_LAG_MS = 1000;
 // cmux writes some times to the second.
 const SECOND_MS = 1000;
+
+// The latest moment a time may stand for. A notification timed to the second was
+// made somewhere within it, so nothing in that second can be put before or after.
+const latestOf = (at) => at + (at % SECOND_MS === 0 ? SECOND_MS - 1 : 0);
 // With no turn start known, only what was said just before the notification counts.
 const RECENT_MS = 120_000;
 // A hook and the transcript time one prompt this closely.
@@ -95,7 +96,7 @@ async function fromFeed({ feed, pane, turn }) {
       Object.hasOwn(FEED_KINDS, item.kind) &&
       at !== null &&
       at + SECOND_MS > Math.max(turn.start, turn.end - REQUEST_LEAD_MS) &&
-      at <= turn.end + NOTICE_LAG_MS
+      at <= turn.latest
     );
   });
   // Two that fit leave no telling which the notification is about.
@@ -120,7 +121,7 @@ function claudeConversation(entries, sessionId, turn) {
   const own = entries
     .filter((entry) => !entry.isSidechain && !entry.isMeta && (entry.sessionId ?? sessionId) === sessionId)
     .map((entry) => ({ ...entry, at: instant(entry.timestamp) }))
-    .filter((entry) => entry.at !== null && entry.at <= turn.end + NOTICE_LAG_MS);
+    .filter((entry) => entry.at !== null && entry.at <= turn.latest);
   return beforeNextTurn(own, turn, isPrompt);
 }
 
@@ -225,7 +226,7 @@ async function fromTranscript({ status, pane, notice, turn, home }) {
   const earliest = turn.start > 0 ? turn.start - SECOND_MS : turn.end - RECENT_MS;
   const within = entries
     .map((entry) => ({ ...entry, at: instant(entry.timestamp) }))
-    .filter((entry) => entry.at !== null && entry.at >= earliest && entry.at <= turn.end + NOTICE_LAG_MS);
+    .filter((entry) => entry.at !== null && entry.at >= earliest && entry.at <= turn.latest);
   return CODEX_READERS[status](beforeNextTurn(within, turn, beginsCodexTurn));
 }
 
@@ -273,13 +274,13 @@ const attempt = async (source) => {
 export async function cmuxDetail({ status, pane, notice, feed, current = () => pane, home = homedir() }) {
   if (!NOTICE_CLASSES[status]?.includes(notice?.class)) return null;
   const start = pane.strongAt <= notice.createdAt ? (pane.strongAt ?? 0) : 0;
-  const turn = { start, end: notice.createdAt };
+  const turn = { start, end: notice.createdAt, latest: latestOf(notice.createdAt) };
   // Another session, a prompt since the notification or a later question has
   // moved the pane on.
   const hasMovedOn = () => {
     const { session, strongAt = 0, requestAt = 0 } = current();
-    if (session?.id !== pane.session?.id) return true;
-    return strongAt > turn.end || (status === "blocked" && requestAt > turn.end + NOTICE_LAG_MS);
+    if (session?.id !== pane.session?.id || session?.workstream !== pane.session?.workstream) return true;
+    return strongAt > turn.end || (status === "blocked" && requestAt > turn.latest);
   };
   if (hasMovedOn()) return null;
   const sources = [

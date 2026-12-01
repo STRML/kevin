@@ -245,6 +245,28 @@ suite("a blocked pane's detail", () => {
     assert.equal(during, null);
   });
 
+  // cmux writes a notification's time to the second, so only that second is its own.
+  for (const [name, noticeAt, recordAt] of [
+    ["400 ms after a notice timed to the millisecond", 30.2, 30.6],
+    ["in the second after a notice timed to the second", 30, 31],
+  ]) {
+    test(`takes no question stamped ${name}`, async () => {
+      claudeTranscript([prompt(0, "a"), used(recordAt, "t9", "AskUserQuestion", { questions: [{ question: "Another?" }] })]);
+      const found = await blocked([], { notice: notice("permission", noticeAt) });
+      assert.deepEqual(found, { k: "permission", text: "Claude needs your attention" });
+    });
+  }
+
+  test("takes a question stamped within the second its notice is timed to", async () => {
+    claudeTranscript([prompt(0, "a"), used(30.4, "t1", "AskUserQuestion", { questions: [{ question: "Mine?" }] })]);
+    assert.equal((await blocked([])).text, "Mine?");
+  });
+
+  test("says nothing once the pane's session goes by another workstream", async () => {
+    const renamed = { ...pane().session, workstream: workstream("other") };
+    assert.equal(await blocked([], { current: () => ({ ...pane(), session: renamed }) }), null);
+  });
+
   test("calls a waiting notice a question", async () => {
     const found = await blocked([], { notice: notice("waiting", 30, "Pick one") });
     assert.deepEqual(found, { k: "question", text: "Pick one" });
