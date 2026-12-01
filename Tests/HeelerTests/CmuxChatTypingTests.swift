@@ -29,6 +29,9 @@ struct CmuxChatTypingTests {
         var beforeCheckedWrite: (() -> Void)?
         /// Whether the screen read is the live one, not the Mac's scrolled view.
         var live = true
+        /// The pane's foreground process as the Host lists it.
+        var foregroundPID = 42
+        var foreground: CmuxChatForeground { CmuxChatForeground(pid: foregroundPID, kind: program.rawValue) }
 
         private func type(_ input: BlockedScreenIO.Typing) async throws -> CmuxChatDelivery {
             let sent: [String] =
@@ -56,13 +59,14 @@ struct CmuxChatTypingTests {
                         holder: CmuxChatHolder(surfaceID: "surface", connectionID: self.connectionID,
                                                pid: self.pid, program: self.program, start: self.start),
                         screen: ANSIScreenDecoder.decode(self.paint), bracketedPaste: self.bracketed, blocked: self.blocked,
-                        localWrites: self.localWrites, showsLiveRows: self.live)
+                        localWrites: self.localWrites, showsLiveRows: self.live, foreground: self.foreground)
                 },
                 write: { input in try await self.type(input) },
                 writeUnlessTyped: { input, mark, stillShows in
                     self.beforeCheckedWrite?()
                     guard mark == self.localWrites else { throw CmuxChatTyping.TypedElsewhere() }
-                    guard stillShows(ANSIScreenDecoder.decode(self.paint)) else { throw CmuxChatTyping.ScreenChanged() }
+                    try stillShows(CmuxChatSight(screen: ANSIScreenDecoder.decode(self.paint),
+                                                 bracketedPaste: self.bracketed, foreground: self.foreground))
                     return try await self.type(input)
                 },
                 settle: {
@@ -140,6 +144,20 @@ struct CmuxChatTypingTests {
         case .refused(.notSubmitted) where afterThePaste: break
         default: Issue.record("Reported as \(outcome)")
         }
+        #expect(pane.settles == 0)
+    }
+
+    @Test(arguments: ["foreground", "paste mode"])
+    func aSendStopsWhenThePaneMovesOnAsItsPasteLeaves(moved: String) async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.beforeCheckedWrite = {
+            if moved == "foreground" { pane.foregroundPID = 99 } else { pane.bracketed = false }
+        }
+        let outcome = await typing.send("one", route: .chat, attach: nil)
+        if case .refused(.inputNotReady) = outcome {} else { Issue.record("Reported as \(outcome)") }
+        #expect(pane.writes.isEmpty)
         #expect(pane.settles == 0)
     }
 

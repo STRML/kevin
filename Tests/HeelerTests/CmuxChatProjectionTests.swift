@@ -12,7 +12,11 @@ struct CmuxChatProjectionTests {
 
         func inventory(_ generation: Int = 1) throws {
             try emit(#"{"t":"connected","gen":\#(generation),"socket":"fixture.sock"}"#)
-            try emit(#"{"t":"inventory","gen":\#(generation),"workspaces":[{"id":"\#(UUID().uuidString)","title":"Build","terminals":[{"id":"\#(pane)","agent_source":"omp","agent_state":"blocked","tty":"ttys013","foreground_pid":42,"current_directory":"/work"}]}],"groups":[]}"#)
+            try list(generation)
+        }
+
+        func list(_ generation: Int, foreground: Int = 42) throws {
+            try emit(#"{"t":"inventory","gen":\#(generation),"workspaces":[{"id":"\#(UUID().uuidString)","title":"Build","terminals":[{"id":"\#(pane)","agent_source":"omp","agent_state":"blocked","tty":"ttys013","foreground_pid":\#(foreground),"current_directory":"/work"}]}],"groups":[]}"#)
         }
 
         func emit(_ json: String) throws {
@@ -29,9 +33,10 @@ struct CmuxChatProjectionTests {
         /// As the loop sends one: `anchor` is "viewport" where cmux did not say
         /// it read the live screen.
         nonisolated static func grid(
-            of pane: String, showing text: String, sequence: Int, anchor: String = "screen"
+            of pane: String, showing text: String, sequence: Int, anchor: String = "screen",
+            bracketedPaste: Bool = true
         ) -> CmuxEvent? {
-            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":\#(sequence),"grid":{"anchor":"\#(anchor)","format":"cmux.render-grid.v1","columns":80,"rows":24,"modes":[{"code":2004,"on":true}],"row_spans":[{"row":0,"column":0,"text":"\#(text)"}]}}"#
+            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":\#(sequence),"grid":{"anchor":"\#(anchor)","format":"cmux.render-grid.v1","columns":80,"rows":24,"modes":[{"code":2004,"on":\#(bracketedPaste)}],"row_spans":[{"row":0,"column":0,"text":"\#(text)"}]}}"#
             return CmuxEvent(line: Data(line.utf8))
         }
 
@@ -561,7 +566,7 @@ extension CmuxChatProjectionTests {
             Fixture.grid(of: f.pane, showing: "scrolled back", sequence: sequence, anchor: "viewport")))
         while surface.grid?.showsLiveRows != false { try await Task.sleep(for: .milliseconds(5)) }
         await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
-            try await lease.writeUnlessTyped(.keys(["1"]), read.localWrites, { _ in true })
+            try await lease.writeUnlessTyped(.keys(["1"]), read.localWrites, { _ in })
         }
         #expect(await f.typed().isEmpty)
         // A key the user presses rests on no screen.
@@ -572,10 +577,14 @@ extension CmuxChatProjectionTests {
 }
 
 extension CmuxChatProjectionTests {
-    /// Checking an answer reads the transcript, and the program can ask its next
-    /// question meanwhile. The same screen sent again is still that question.
-    @Test(.timeLimit(.minutes(1)), arguments: ["first question", "second question"])
-    func aCardAnswerGoesOnlyOverTheScreenItWasCheckedOn(newest: String) async throws {
+    enum Moved: CaseIterable {
+        case nothing, screen, foreground, pasteMode
+    }
+
+    /// Checking an answer reads the transcript, and the pane can move on
+    /// meanwhile. The same screen sent again is still what was checked.
+    @Test(.timeLimit(.minutes(1)), arguments: Moved.allCases)
+    func aCardAnswerGoesOnlyOverWhatItWasCheckedOn(moved: Moved) async throws {
         let f = Fixture()
         let p = try await f.connect()
         defer { p.end() }
@@ -585,19 +594,26 @@ extension CmuxChatProjectionTests {
         _ = try await chat.readScreen()
         let gate = ScriptedTransportCallGate()
         let answer = Task {
-            try await chat.blockedScreen.type(.keys(["1"]), whileShowing: { _ in
+            try await chat.blockedScreen.type(.paste("one\ntwo"), whileShowing: { _ in
                 await gate.waitUntilOpen()
                 return true
             })
         }
         await gate.waitForEntry()
         let surface = try await p.openSurface(f.pane, user: UUID())
+        if moved == .foreground {
+            try f.list(1, foreground: 99)
+            while p.inventory?.workspaces.first?.terminals.first?.foregroundPID != 99 {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
         let sequence = await f.link.nextScreen
-        f.link.eventsPipe.continuation.yield(try #require(
-            Fixture.grid(of: f.pane, showing: newest, sequence: sequence)))
+        f.link.eventsPipe.continuation.yield(try #require(Fixture.grid(
+            of: f.pane, showing: moved == .screen ? "second question" : "first question", sequence: sequence,
+            bracketedPaste: moved != .pasteMode)))
         while surface.gridSequence < sequence { try await Task.sleep(for: .milliseconds(5)) }
         await gate.open()
-        if newest == "first question" {
+        if moved == .nothing {
             try await answer.value
             #expect(await f.typed().count == 1)
         } else {
