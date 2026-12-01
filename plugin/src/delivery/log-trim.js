@@ -9,7 +9,7 @@ const LOG_FILE = "helper.log";
 const LIMITS = { maxBytes: 1024 * 1024, keepBytes: 256 * 1024 };
 const EVERY_MS = 60 * 60 * 1000;
 
-export function trimLog(path, { maxBytes, keepBytes } = LIMITS) {
+export function trimLog(path, { maxBytes = LIMITS.maxBytes, keepBytes = LIMITS.keepBytes } = {}) {
   let descriptor;
   try {
     descriptor = openSync(path, "r+");
@@ -19,13 +19,16 @@ export function trimLog(path, { maxBytes, keepBytes } = LIMITS) {
   }
   try {
     const { size } = fstatSync(descriptor);
-    if (size <= maxBytes) return;
-    const buffer = Buffer.alloc(keepBytes);
-    const read = readSync(descriptor, buffer, 0, keepBytes, size - keepBytes);
+    const from = Math.max(0, size - keepBytes);
+    if (size <= maxBytes || from === 0) return;
+    const buffer = Buffer.alloc(size - from);
+    const read = readSync(descriptor, buffer, 0, buffer.length, from);
     const tail = buffer.subarray(0, read);
-    const wholeLines = tail.subarray(tail.indexOf("\n") + 1);
+    // The first line is cut short, unless it is all there is.
+    const newline = tail.indexOf("\n");
+    const kept = newline === -1 || newline === tail.length - 1 ? tail : tail.subarray(newline + 1);
     ftruncateSync(descriptor, 0);
-    writeSync(descriptor, wholeLines, 0, wholeLines.length, 0);
+    writeSync(descriptor, kept, 0, kept.length, 0);
   } finally {
     closeSync(descriptor);
   }
@@ -33,12 +36,16 @@ export function trimLog(path, { maxBytes, keepBytes } = LIMITS) {
 
 /** Trims the Helper `directory`'s log now and every hour. Returns what stops it. */
 export function keepLogBounded(directory, { everyMs = EVERY_MS, ...limits } = {}) {
-  const bounds = { ...LIMITS, ...limits };
+  // Said once for each reason: under launchd this line lands in the log itself.
+  let said = null;
   const trim = () => {
     try {
-      trimLog(join(directory, LOG_FILE), bounds);
+      trimLog(join(directory, LOG_FILE), limits);
+      said = null;
     } catch (error) {
-      console.log(`could not trim ${LOG_FILE}: ${error.code ?? error.message}`);
+      const reason = error.code ?? error.message;
+      if (reason !== said) console.log(`could not trim ${LOG_FILE}: ${reason}`);
+      said = reason;
     }
   };
   trim();
