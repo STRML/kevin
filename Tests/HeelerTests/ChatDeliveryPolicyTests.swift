@@ -90,6 +90,31 @@ struct ChatDeliveryPolicyTests {
         #expect(reads.count == 1)
     }
 
+    /// A card shown for the open dialog takes the Composer's place, and until
+    /// it is gone no message goes toward the dialog whatever the Host reports,
+    /// the screen is read as, or the Agent's status says.
+    @Test(arguments: [ChatAgentActivity.idle, .working, .blocked])
+    func aShownBlockedCardRefusesTheSendUnreadWhateverTheActivity(activity: ChatAgentActivity) async throws {
+        let ready = try ScreenFixture.screen(try #require(Self.readyScreens[.claude]))
+        let reads = Reads()
+        var shown = true
+        let preflight = try #require(
+            ComposerDeliveryPolicy.chat(
+                rules: ChatSendRules(
+                    program: .claude, commands: ChatCommandMenu.commands(skills: [], agentIsIdle: true, program: .claude)),
+                activity: { activity },
+                readScreen: {
+                    reads.count += 1
+                    return ready
+                },
+                cardShown: { shown }
+            ).preflight)
+        #expect(await preflight("hello") == .agentBlocked)
+        #expect(reads.count == 0)
+        shown = false
+        #expect(await preflight("hello") == (activity == .blocked ? .agentBlocked : nil))
+    }
+
     @MainActor
     private final class Calls {
         var names: [String] = []

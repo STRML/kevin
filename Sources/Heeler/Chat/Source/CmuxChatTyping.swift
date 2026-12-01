@@ -255,6 +255,8 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 guard before.showsLiveRows else { return .refused(.inputNotReady(Self.notLive)) }
                 guard !before.blocked else { return .refused(.agentBlocked) }
                 guard before.bracketedPaste else { return .refused(.programNotAcceptingPaste) }
+                // The policy read the box a moment ago; this is the read the paste rests on.
+                if route == .chat, let hold = Self.hardHold(in: before) { return .refused(.inputNotReady(hold)) }
                 try Task.checkCancellation()
                 let pasted: CmuxChatDelivery
                 state.withheld = nil
@@ -315,6 +317,18 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     /// How long after the paste was acknowledged the evidence for Enter may be
     /// read. A phone on 5G right after a photo upload is slow to read.
     static let enterWindow: Duration = .seconds(10)
+
+    /// Why Chat may not paste into the box as the fresh read shows it: a draft
+    /// or a command already in it, or no box taking messages. A paste would go
+    /// on top of it, or be taken for what it is not.
+    private static func hardHold(in snapshot: CmuxChatSnapshot) -> String? {
+        let program = snapshot.holder.program
+        let state = InputBoxStateDetector.detect(snapshot.screen, program: program)
+        switch state {
+        case .text, .shellMode, .disabled, .noComposer: return state.holdReason(for: program)
+        case .empty, .overlay, .dialog, .unknown: return nil
+        }
+    }
 
     /// The same Agent holds the pane. A new process id passes only for the
     /// same kind of Agent, with the caller's own check of the bound session
