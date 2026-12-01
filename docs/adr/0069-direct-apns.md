@@ -58,13 +58,19 @@ ciphertext, the counts and the Host's address. This decision supersedes ADR
   `Retry-After`, up to that ceiling. A send during a pause fails without a
   request. A changed `apns.json` or key ends every pause, and a success ends
   only the pauses that began before it was sent.
-- **At most once through a GOAWAY.** Apple closes a connection with a GOAWAY
-  that names the last stream it may have acted on. The Helper opens a new
-  connection for what follows and lets the old one's pushes finish. It sends
-  again what the GOAWAY refused. A push inside the named range that never gets
-  an answer counts as sent, with a log line, because sending it again could
-  show it twice. A 200 counts as sent however its stream ends, and a refusal
-  whose reason is cut off is tried again rather than guessed at.
+- **An alert APNs may have taken is not sent again.** A GOAWAY names the last
+  stream APNs may have acted on. The Helper opens a new connection for what
+  follows, lets the old one's pushes finish and closes it. It sends again what
+  the GOAWAY refused. An alert inside the named range that then gets no answer
+  counts as sent, with a log line, because sending it again could show it twice.
+  That holds whatever the GOAWAY's error code, since RFC 9113 gives the last
+  stream id the same meaning for all of them. It does not hold for a GOAWAY
+  naming the largest stream id, which a server sends before it knows the last
+  one, nor for a push APNs resets on its own: both are tried again. An
+  unanswered Live Activity push is always tried again: the retry carries the same
+  bytes, so it shows the same state, and a lost end would leave the activity on
+  screen. A 200 counts as sent however its stream ends, and a refusal whose
+  reason is cut off is tried again rather than guessed at.
 - **A bad `apns.json` stops pushes only.** A directory, a named pipe, an open
   file mode or a malformed field is logged and leaves the rest of the Helper
   running.
