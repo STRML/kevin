@@ -183,6 +183,17 @@ enum CmuxGridFixture {
 
     /// The frames of `cmux-grid-synthetic.json`, each with the case it covers.
     static func synthetic() throws -> [(name: String, grid: CmuxGrid)] {
+        try named("cmux-grid-synthetic.json")
+    }
+
+    /// Four replays from a cmux 0.65.2 DEV app: scrollback (viewport anchor, a
+    /// 240-line window of 354), scrollback-screen (screen anchor, all 354),
+    /// alternate, and wide (CJK, ZWJ emoji and a combining mark, two lines on).
+    static func dev() throws -> [(name: String, grid: CmuxGrid)] {
+        try named("cmux-grid-dev.json")
+    }
+
+    private static func named(_ file: String) throws -> [(name: String, grid: CmuxGrid)] {
         struct Entry: Decodable {
             var name: String
             var result: CmuxReplayResult
@@ -194,7 +205,7 @@ enum CmuxGridFixture {
 
             private enum Keys: String, CodingKey { case name }
         }
-        return try JSONDecoder().decode([Entry].self, from: data("cmux-grid-synthetic.json"))
+        return try JSONDecoder().decode([Entry].self, from: data(file))
             .compactMap { entry in entry.result.renderGrid.map { (entry.name, $0) } }
     }
 }
