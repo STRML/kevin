@@ -99,7 +99,7 @@ enum ClaudeTranscriptProjection {
             }
             // A scheduled fire settles its enqueue, but nobody sent it.
             if record.kind == .system("scheduled_task_fire") {
-                if let prompt = record.system?.scheduledPrompt.flatMap(promptText) {
+                if let prompt = record.system?.scheduledPrompt.flatMap { promptText($0) } {
                     fires.append((record.byteOffset, ClaudeTranscriptReducer.echoKey(prompt)))
                 }
                 continue
@@ -304,7 +304,7 @@ enum ClaudeTranscriptProjection {
             return (record.system?.commandRun ?? typed).displayText
         case .system("scheduled_task_fire"):
             // Delivers the enqueue Claude Code wrote for the task's prompt.
-            return record.system?.scheduledPrompt.flatMap(promptText)
+            return record.system?.scheduledPrompt.flatMap { promptText($0) }
         default:
             return nil
         }

@@ -200,7 +200,8 @@ struct ClaudeToolSummary: Sendable, Equatable {
             guard let open = segment.firstIndex(of: ">") else { return nil }
             let body = segment[segment.index(after: open)...]
             let inside = body.range(of: "</event>").map { String(body[..<$0.lowerBound]) } ?? String(body)
-            return ClaudeText.joinedContent(ofTags: ["log", "result"], in: inside).nonEmpty
+            let text = ClaudeText.joinedContent(ofTags: ["log", "result"], in: inside)
+            return text.isEmpty ? nil : text
         }
         guard !bodies.isEmpty else { return nil }
         var preview = ChatToolPreview(capping: bodies.joined(separator: "\n"))
