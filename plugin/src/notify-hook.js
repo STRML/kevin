@@ -212,6 +212,11 @@ async function main() {
   // Re-read both after the sleep: a concurrent invocation may have delivered,
   // and the app may have rewritten the registration file meanwhile.
   if (readLastNotified(stateDir, event.paneId) === event.status) return;
+  const relayUrl = readNotificationConfig(configDir).relayUrl;
+  if (relayUrl === null) {
+    console.error("notify-hook: notify.json names no relay_url any more; sending nothing");
+    return;
+  }
   const devices = readAlertDevices(configDir, NOTIFY_FLAG_BY_STATUS[event.status], session);
   if (devices.length === 0) return;
 
@@ -234,7 +239,7 @@ async function main() {
     const envelope = encryptNotificationEnvelope(payload, device.key);
     const collapse = collapseKeyFor(device.key, event.paneId);
     try {
-      const outcome = await sendAlertPush(config.relayUrl, device, envelope, collapse, config.retryDelayMs);
+      const outcome = await sendAlertPush(relayUrl, device, envelope, collapse, config.retryDelayMs);
       if (outcome === "ok") delivered = true;
       else pruned.add(device.token);
     } catch (error) {

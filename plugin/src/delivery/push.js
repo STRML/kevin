@@ -41,6 +41,9 @@ function isRelayOrigin413(detail) {
  * a delivery that conclusively failed.
  */
 async function postPush(relayUrl, body, retryDelayMs, { canResendSmaller }) {
+  if (typeof relayUrl !== "string" || relayUrl.length === 0) {
+    throw new Error("no relay is configured; nothing was sent");
+  }
   const payload = JSON.stringify(body);
   let lastFailure = "";
   for (let attempt = 1; attempt <= SEND_ATTEMPTS; attempt += 1) {

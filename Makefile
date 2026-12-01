@@ -12,7 +12,8 @@ EXPORT_OPTIONS := scripts/kevin-export-options.plist
 IPA := $(EXPORT_DIR)/Heeler.ipa
 ASC_APP_ID ?=
 ASC_GROUP ?= Internal Testers
-ASC_XCODE_AUTH = $(if $(ASC_KEY_ID),-authenticationKeyPath '$(ASC_PRIVATE_KEY_PATH)' -authenticationKeyID '$(ASC_KEY_ID)' -authenticationKeyIssuerID '$(ASC_ISSUER_ID)')
+ASC_KEY_FILE = $(patsubst ~/%,$(HOME)/%,$(ASC_PRIVATE_KEY_PATH))
+ASC_XCODE_AUTH = $(if $(and $(ASC_KEY_ID),$(ASC_ISSUER_ID),$(ASC_PRIVATE_KEY_PATH)),-authenticationKeyPath '$(ASC_KEY_FILE)' -authenticationKeyID '$(ASC_KEY_ID)' -authenticationKeyIssuerID '$(ASC_ISSUER_ID)')
 DERIVED_DEVICE ?= build/DerivedData-device
 DERIVED_SIMULATOR ?= build/DerivedData-simulator
 DERIVED ?= $(DERIVED_DEVICE)
@@ -237,7 +238,11 @@ kevin-upload: ## Upload the IPA with asc and add it to the internal group ASC_GR
 	@test -n "$(ASC_APP_ID)" || { echo "ASC_APP_ID is required: asc apps list --bundle-id $(APP_ID)"; exit 1; }
 	asc publish testflight --app '$(ASC_APP_ID)' --ipa '$(IPA)' --group '$(ASC_GROUP)' --wait
 
-kevin-testflight: archive kevin-export kevin-upload ## Archive, export, upload to internal testers (BUILD=N ASC_APP_ID=<id>)
+kevin-testflight: ## Archive, export, upload to internal testers, in that order (BUILD=N ASC_APP_ID=<id>)
+	@test -n "$(ASC_APP_ID)" || { echo "ASC_APP_ID is required: asc apps list --bundle-id $(APP_ID)"; exit 1; }
+	$(MAKE) archive
+	$(MAKE) kevin-export
+	$(MAKE) kevin-upload
 
 # Options are make variables, not flags: make eats `--dry-run` as its own -n and
 # rejects unknown long options, so a flag would never reach the recipe.
