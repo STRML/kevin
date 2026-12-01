@@ -424,6 +424,36 @@ struct ClaudeSyntheticTranscriptTests {
         #expect(cut?.preview?.text.hasPrefix("xxxx") == true)
     }
 
+    @Test("A Poll that has no result yet is an open call without a row, until it resolves or the turn ends")
+    func openPollIsEvidenceNotARow() {
+        let open = #"""
+            {"type":"user","uuid":"p1","parentUuid":null,"message":{"role":"user","content":"Look up the PR"},"promptSource":"typed","origin":{"kind":"human"}}
+            {"type":"assistant","uuid":"a1","parentUuid":"p1","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"toolu_poll","name":"Poll","input":{}}]},"apiBlockIndex":0}
+            """#
+        let (waiting, _) = Self.read(open, activity: .working)
+        #expect(waiting.entries.map(\.id.rawValue) == ["user:p1"])
+        #expect(waiting.pendingRequests.map(\.callID) == ["toolu_poll"])
+        #expect(waiting.pendingRequests.map(\.toolName) == ["Poll"])
+
+        let (resolved, _) = Self.read(
+            open + "\n"
+                + #"""
+                {"type":"user","uuid":"r1","parentUuid":"a1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_poll","content":"","is_error":false}]}}
+                """#,
+            activity: .working)
+        #expect(resolved.entries.map(\.id.rawValue) == ["user:p1"])
+        #expect(resolved.pendingRequests.isEmpty)
+
+        let (later, _) = Self.read(
+            open + "\n"
+                + #"""
+                {"type":"system","subtype":"turn_duration","uuid":"t1","parentUuid":"a1","durationMs":900}
+                """#,
+            activity: .idle)
+        #expect(later.entries.map(\.id.rawValue) == ["user:p1"])
+        #expect(later.pendingRequests.isEmpty)
+    }
+
     private static let replTurn = #"""
         {"type":"user","uuid":"p1","parentUuid":null,"message":{"role":"user","content":"Look up the PR"},"promptSource":"typed","origin":{"kind":"human"}}
         {"type":"assistant","uuid":"a1","parentUuid":"p1","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"toolu_repl","name":"REPL","input":{"code":"await $`gh pr view 27`","description":"Look up #27"}}]},"apiBlockIndex":0}
