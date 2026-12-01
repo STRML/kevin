@@ -157,7 +157,9 @@ extension CmuxChatProjectionTests {
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: [
-        "f1", "f12", "insert", "shift+home", "alt+.", "alt+1", "hyper+a", "\r", "\t", "\u{1B}", "", "nope",
+        "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "insert",
+        "shift+home", "ctrl+home", "shift+end", "ctrl+end", "ctrl+page-up", "alt+page-down",
+        "alt+.", "alt+-", "alt+1", "alt+9", "hyper+a", "\r", "\t", "\u{1B}", "", "nope",
     ])
     func aKeyCmuxCannotPressIsRefusedBeforeAnythingIsWritten(name: String) async throws {
         let f = Fixture()

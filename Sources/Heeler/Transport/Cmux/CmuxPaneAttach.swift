@@ -96,7 +96,7 @@ final class CmuxPaneAttach {
         catch { finish(throwing: error); throw error }
     }
 
-    private static func keyName(_ name: String) -> String {
+    static func keyName(_ name: String) -> String {
         var key = name[...]
         var modifiers: [String] = []
         while let dash = key.firstIndex(of: "-"),
