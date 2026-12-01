@@ -1081,3 +1081,55 @@ extension CmuxConsoleProjectionTests {
         try await second.run.value
     }
 }
+
+extension CmuxConsoleProjectionTests {
+    /// A take out while the loss is heard may have been applied before it or
+    /// after it, and both look the same here. Either way no view claims the size,
+    /// so the Host is asked to hold none, unless a take asked since may hold it.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aTakeAnsweredAfterALossLeavesNoSizeUnclaimed(takenAgainMeanwhile: Bool) async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let first = try await watch(project, pane)
+        let second = try await watch(project, pane)
+        let third = try await watch(project, pane)
+        let firstSize = try #require(first.session.sizeOwnership)
+        let secondSize = try #require(second.session.sizeOwnership)
+        let thirdSize = try #require(third.session.sizeOwnership)
+        #expect(await firstSize.take() == .taken)
+        let held = RecordingCmuxTransport.held(pane)
+        let secondTake = CmuxCommand.viewport(held, columns: 60, rows: 20, take: true)
+        let gate = ScriptedTransportCallGate()
+        await link.script { command in
+            if command == secondTake { await gate.waitUntilOpen() }
+        }
+        second.session.resize(cols: 60, rows: 20)
+        let secondTaken = Task { await secondSize.take() }
+        await gate.waitForEntry()
+        let lost = #"{"t":"viewport","gen":1,"surface_id":"\#(pane)","attachment":"held","active":false,"reason":"taken_over"}"#
+        link.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(lost.utf8))))
+        try await Task.sleep(for: .milliseconds(300))
+        if takenAgainMeanwhile {
+            third.session.resize(cols: 50, rows: 20)
+            #expect(await thirdSize.take() == .taken)
+        }
+        await gate.open()
+        #expect(await secondTaken.value == .refused)
+        let clears = await sizing(link).filter { $0 == .clearViewport(held) }
+        #expect(clears.count == (takenAgainMeanwhile ? 0 : 1))
+        if takenAgainMeanwhile {
+            third.session.resize(cols: 70, rows: 20)
+            try await waitsFor(.viewport(held, columns: 70, rows: 20), on: link)
+        } else {
+            #expect(await secondSize.take() == .taken)
+        }
+        await first.session.end()
+        await second.session.end()
+        await third.session.end()
+        try await first.run.value
+        try await second.run.value
+        try await third.run.value
+    }
+}
