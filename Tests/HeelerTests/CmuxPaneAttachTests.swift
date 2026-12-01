@@ -120,6 +120,70 @@ struct CmuxPaneAttachTests {
         await session.end()
     }
 
+    /// Waits for what the input queue and its retries write on their own.
+    private func settles(_ condition: () -> Bool) async throws {
+        while !condition() { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aSizeHeldFromBeforeARefusedResizeIsStillGivenBack() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        var refusesSizes = false
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { input in
+            writes.append(input)
+            if refusesSizes, case .viewport = input { throw TerminalAttachInputError.notSent }
+        }, release: {})
+        let session = attach.open(columns: 40, rows: 20)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.take() == .taken)
+        refusesSizes = true
+        session.resize(cols: 50, rows: 20)
+        try await settles { writes.last == .viewport(50, 20) }
+        ownership.viewerLeft()
+        try await settles { writes.last == .clearViewport }
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aRefusedClearIsAskedAgainUntilItIsAnswered() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        var refusals = 2
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { input in
+            writes.append(input)
+            if input == .clearViewport, refusals > 0 {
+                refusals -= 1
+                throw TerminalAttachInputError.notSent
+            }
+        }, release: {})
+        let session = attach.open(columns: 40, rows: 20)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.take() == .taken)
+        ownership.viewerLeft()
+        try await settles { writes.filter { $0 == .clearViewport }.count == 3 }
+        try await Task.sleep(for: .milliseconds(500))
+        await session.end()
+        #expect(writes.filter { $0 == .clearViewport }.count == 3)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func takingTheSizeAgainStopsAskingForAClear() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        var refusesClears = true
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { input in
+            writes.append(input)
+            if refusesClears, input == .clearViewport { throw TerminalAttachInputError.notSent }
+        }, release: {})
+        let session = attach.open(columns: 40, rows: 20)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.take() == .taken)
+        ownership.viewerLeft()
+        try await settles { writes.contains(.clearViewport) }
+        #expect(await ownership.take() == .taken)
+        let asked = writes.count
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(writes.count == asked)
+        refusesClears = false
+        await session.end()
+        #expect(writes.last == .clearViewport)
+    }
+
     @Test func viewportsAndInputStayWithTheirOwnAttach() async throws {
         let pane = UUID().uuidString
         var first: [CmuxPaneAttach.Input] = []
