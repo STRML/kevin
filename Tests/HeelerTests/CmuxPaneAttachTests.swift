@@ -74,6 +74,19 @@ struct CmuxPaneAttachTests {
         #expect(writes.last == .clearViewport)
     }
 
+    @Test(.timeLimit(.minutes(1)), arguments: ["\u{1B}b", "\u{1B}[1;5D", "\u{1B}OP"])
+    func aKeyCmuxCannotPressIsSkippedAndTheTerminalStaysOpen(bytes: String) async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
+        let session = attach.open()
+        await #expect(throws: TerminalAttachInputError.notSent) {
+            try await session.sendAcknowledged(Data(bytes.utf8))
+        }
+        try await session.sendAcknowledged(Data("a".utf8))
+        #expect(writes == [.text("a")])
+        await session.end()
+    }
+
     @Test func viewportsAndInputStayWithTheirOwnAttach() async throws {
         let pane = UUID().uuidString
         var first: [CmuxPaneAttach.Input] = []
