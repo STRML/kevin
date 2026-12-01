@@ -23,7 +23,10 @@ struct CmuxPaneAttachTests {
         try await session.sendAcknowledged(Data("hello\r".utf8))
         #expect(writes == [.text("hello"), .key("enter")])
         attach.finish(throwing: TerminalProgramEnd.finished)
-        await #expect(throws: (any Error).self) { try await output.next() }
+        do {
+            _ = try await output.next()
+            Issue.record("The closed pane still supplied output")
+        } catch TerminalProgramEnd.finished {}
         await #expect(throws: (any Error).self) { try await session.sendAcknowledged(Data("late".utf8)) }
         #expect(writes == [.text("hello"), .key("enter")])
         await session.end()
