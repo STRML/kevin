@@ -20,7 +20,13 @@ export const APNS_ORIGINS = Object.freeze({
   sandbox: "https://api.sandbox.push.apple.com",
 });
 
-class Problem extends Error {}
+class Problem extends Error {
+  /** `state` is "missing" for a file that is not there, else "unreadable". */
+  constructor(message, state = "unreadable") {
+    super(message);
+    this.state = state;
+  }
+}
 
 function readOwnerOnly(path, what) {
   let descriptor;
@@ -28,7 +34,7 @@ function readOwnerOnly(path, what) {
     // A named pipe would otherwise hold the Helper until something wrote to it.
     descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch (error) {
-    if (error.code === "ENOENT") throw new Problem(`no ${what} at ${path}`);
+    if (error.code === "ENOENT") throw new Problem(`no ${what} at ${path}`, "missing");
     throw new Problem(`cannot read ${path}: ${error.code}`);
   }
   try {
@@ -114,14 +120,16 @@ function load(directory) {
 }
 
 /**
- * `{config}`, or `{problem}` saying why nothing can be sent. Read afresh each
- * time. Never throws: the Helper does more than push, and must keep running.
+ * `{config}`, or `{problem, state}` saying why nothing can be sent: `state` is
+ * "missing" when apns.json or its key file is not there, else "unreadable".
+ * Read afresh each time. Never throws: the Helper does more than push, and
+ * must keep running.
  */
 export function readApnsConfig(directory) {
   try {
     return { config: load(directory) };
   } catch (error) {
-    if (error instanceof Problem) return { problem: error.message };
-    return { problem: `cannot read ${CONFIG_FILE} or its key: ${error.code ?? error.name}` };
+    if (error instanceof Problem) return { problem: error.message, state: error.state };
+    return { problem: `cannot read ${CONFIG_FILE} or its key: ${error.code ?? error.name}`, state: "unreadable" };
   }
 }
