@@ -2,13 +2,15 @@
 // Events only say when to look: what is sent comes from cmux's own list of
 // unread notifications, so a restart or a lost event replays nothing.
 
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { registeredSessions } from "../shared/delivery/registrations.js";
 import { normalizeTmuxSocketName } from "../tmux/socket-name.js";
-import { processInspector, userActivityReader } from "./host.js";
-import { CMUX_SESSION, cmuxNotifier, wantsCmuxFollower } from "./notifier.js";
+import { hookSessions, withSeed } from "./hook-sessions.js";
+import { processInspector, processStarts, userActivityReader } from "./host.js";
+import { CMUX_SESSION, cmuxNotifier, includesText, wantsCmuxFollower } from "./notifier.js";
 import { PaneBook } from "./panes.js";
 import { agentKindNamed, isDialog, noticesBySurface, paneSignal } from "./signals.js";
 import { CmuxRequestError, isRefusal, openEventStream, openRequests, socketConnector } from "./socket.js";
@@ -76,13 +78,34 @@ async function snapshot(requests, { userActive, complain, book }) {
   return { terminals, notices, watched };
 }
 
-function paneRecords({ terminals, notices, watched }, book, requests) {
+/**
+ * The session each wanted pane holds by cmux's own hook files, with each process
+ * the book has not judged yet judged as a report of it would be.
+ */
+async function seedsFor(terminals, book, { directory, seeder, judged }) {
+  if (!includesText(directory)) return new Map();
+  const wanted = terminals
+    .map((terminal) => ({ surface: terminal.id.toUpperCase(), kind: agentKindNamed(terminal.agent_source) ?? book.paneFor(terminal.id.toUpperCase()).kind }))
+    .filter(({ kind }) => kind !== null);
+  const seeds = await seeder.read(wanted);
+  const boot = book.boot;
+  for (const { surface, kind } of wanted) {
+    const seed = seeds.get(surface);
+    const key = `${boot}\u0000${seed?.pid}`;
+    if (seed === undefined || judged.get(surface) === key) continue;
+    judged.set(surface, key);
+    await book.note({ surface, kind, pid: seed.pid, lastingProcess: true, activity: null, session: null, at: seed.updatedAt });
+  }
+  return seeds;
+}
+
+function paneRecords({ terminals, notices, watched }, book, requests, seedOf) {
   // A detail is worth no more than the alert's one second, and no connection.
   const feed = () => requests.request("feed.list", { pending_only: true }, { giveUpMs: 1000 });
   const records = new Map();
   for (const terminal of terminals) {
     const surface = terminal.id.toUpperCase();
-    const pane = book.paneFor(surface);
+    const pane = withSeed(book.paneFor(surface), seedOf(surface));
     records.set(terminal.id, {
       ...pane,
       kind: agentKindNamed(terminal.agent_source) ?? pane.kind,
@@ -93,11 +116,14 @@ function paneRecords({ terminals, notices, watched }, book, requests) {
       since: book.since,
       surface,
       feed,
-      current: () => book.paneFor(surface),
+      current: () => withSeed(book.paneFor(surface), seedOf(surface)),
     });
   }
   return records;
 }
+
+// What cmux's own record says a pane is doing, for a pane none of whose signals the Helper has seen.
+const LIFECYCLE_STATUS = { idle: "idle", running: "working", backgroundWorkPending: "idle", needsInput: "blocked" };
 
 /** The panes whose one-line summary is kept: the ones this Helper follows, with where their turn stands. */
 function summaryItems(notifier, records) {
@@ -105,7 +131,8 @@ function summaryItems(notifier, records) {
   return [...records].flatMap(([address, pane]) => {
     const turns = terminals.get(address)?.turns;
     if (turns === undefined || pane.kind === null || pane.excluded || pane.unsure) return [];
-    return [{ surface: pane.surface, status: turns.agentStatus, counters: [turns.turn, turns.episode], pane }];
+    const status = turns.agentStatus === "unknown" ? (LIFECYCLE_STATUS[pane.entry?.lifecycle] ?? "unknown") : turns.agentStatus;
+    return [{ surface: pane.surface, status, counters: [turns.turn, turns.episode], pane }];
   });
 }
 
@@ -274,8 +301,14 @@ function streamHealth({ steadyMs, log }) {
  * One cmux, for as long as it answers: snapshots on a request connection, woken
  * by an event stream that may close and reopen under them without ending this.
  */
-async function watch({ directory, connect, book, notifier, summaries, userActive, timings, signal, say, complain, health, onSettled }) {
+async function watch({ directory, connect, book, notifier, summaries, seeder, userActive, timings, signal, say, complain, health, onSettled }) {
   const due = alarm();
+  let seeds = new Map();
+  const judged = new Map();
+  const forget = () => {
+    summaries.forget();
+    seeder.invalidate();
+  };
   const ending = new AbortController();
   const end = () => ending.abort();
   signal.addEventListener("abort", end, { once: true });
@@ -319,7 +352,7 @@ async function watch({ directory, connect, book, notifier, summaries, userActive
         enqueue(() => {
           book.noteSequence(seq, boot);
           book.forgetProgramStates(boot);
-          summaries.forget();
+          forget();
         });
       },
     },
@@ -331,7 +364,7 @@ async function watch({ directory, connect, book, notifier, summaries, userActive
       if (ack.resume?.gap === true) {
         enqueue(() => {
           book.forgetProgramStates(ack.boot_id);
-          summaries.forget();
+          forget();
         });
       }
       const isUsable = requests !== null && !requests.connection.isClosed;
@@ -388,7 +421,9 @@ async function watch({ directory, connect, book, notifier, summaries, userActive
       if (ending.signal.aborted) break;
       if (book.boot !== boot) continue;
       book.keepOnly(new Set(state.terminals.map((terminal) => terminal.id.toUpperCase())));
-      const records = paneRecords(state, book, connection);
+      seeds = await seedsFor(state.terminals, book, { directory, seeder, judged }).catch(() => new Map());
+      if (book.boot !== boot) continue;
+      const records = paneRecords(state, book, connection, (surface) => seeds.get(surface));
       report(notifier, book, records, isFirst);
       // Off the path of an alert: it is read when it is read.
       summaries.refresh(book.boot, summaryItems(notifier, records));
@@ -436,7 +471,8 @@ export function start({
   userActive = userActivityReader(),
   sendAlert,
   retryTimers,
-  home,
+  home = homedir(),
+  startsOf = processStarts(),
   timings = {},
 }) {
   const pace = { ...TIMINGS, ...timings };
@@ -465,6 +501,7 @@ export function start({
   });
   const notifier = cmuxNotifier({ directory, log, retryTimers, sendAlert });
   const summaries = cmuxSummaries({ directory, home });
+  const seeder = hookSessions({ home, starts: startsOf });
   const health = streamHealth({ steadyMs: pace.steadyMs, log });
 
   const describe = (error) => {
@@ -490,6 +527,7 @@ export function start({
           book,
           notifier,
           summaries,
+          seeder,
           userActive,
           timings: pace,
           signal,

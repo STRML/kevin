@@ -212,6 +212,13 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     return null;
   }
 
+  // What cmux kept of a finished turn's message, for a transcript that has none to show.
+  function keptWords({ pane, status }, mtimeMs) {
+    const kept = pane.entry;
+    if (status !== "idle" || pane.kind !== "claude" || kept === undefined || !kept.lastSubtitle.startsWith("Completed")) return null;
+    return kept.updatedAt + SECOND_MS < mtimeMs ? null : wordsOf("said", plain(kept.lastBody), kept.updatedAt);
+  }
+
   async function transcriptWords(item, state) {
     const { pane, status } = item;
     const reader = READERS[pane.kind];
@@ -220,7 +227,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     const tail = await reader.tail(pane, home, { path: state.path, stamp: state.stamp });
     if (tail === null) {
       missing.set(pane.session.id, now() + MISSING_FOR_MS);
-      return null;
+      return keptWords(item, 0);
     }
     missing.delete(pane.session.id);
     state.path = tail.path;
@@ -228,7 +235,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     if (tail.unchanged) return state.words;
     const words = reader.words({ status, entries: tail.entries, pane });
     if (words !== null || status === "working") return words;
-    return wordsFurtherBack(item, state, reader, tail);
+    return (await wordsFurtherBack(item, state, reader, tail)) ?? keptWords(item, tail.mtimeMs);
   }
 
   const wordsFor = async (item, state) => {

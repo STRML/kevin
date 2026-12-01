@@ -30,6 +30,7 @@ let home;
 let cmux;
 let helper;
 let headless;
+let running;
 
 const file = () => join(directory, "cmux", "summaries.json");
 
@@ -37,6 +38,7 @@ beforeEach(async () => {
   directory = mkdtempSync(join(tmpdir(), "hh-summary-follow-"));
   home = mkdtempSync(join(tmpdir(), "hh-summary-follow-home-"));
   headless = new Set();
+  running = new Map();
   cmux = new FakeCmux();
   await cmux.start();
   writeFileSync(
@@ -64,6 +66,7 @@ function startHelper() {
     inspectProcess: async (pid) => ({ interactive: !headless.has(pid), core: false, tmux: null }),
     userActive: async () => false,
     sendAlert: async () => ({ ok: true }),
+    startsOf: async (pids) => new Map([...running].filter(([pid]) => pids.includes(pid))),
     timings: TIMINGS,
   });
 }
@@ -145,5 +148,87 @@ suite("the follower's summaries", () => {
     await waitFor(() => existsSync(file()), "the summaries file");
     writeFileSync(join(directory, "notifications.json"), JSON.stringify({ v: 1, devices: [] }));
     await waitFor(() => !existsSync(file()), "the file to go");
+  });
+});
+
+suite("a pane known from cmux's own hook file", () => {
+  const STARTED = 1_796_100_000;
+  const entry = (name, extra = {}) => ({
+    surfaceId: surfaceId(name),
+    sessionId: SESSION,
+    pid: 4242,
+    pidStartSeconds: STARTED,
+    updatedAt: Date.now() / 1000,
+    cwd: "/work/api",
+    agentLifecycle: "idle",
+    ...extra,
+  });
+  const keep = (entries) => {
+    mkdirSync(join(home, ".cmuxterm"), { recursive: true });
+    writeFileSync(join(home, ".cmuxterm", "claude-hook-sessions.json"), JSON.stringify({ version: 1, sessions: Object.fromEntries(entries.map((e, i) => [`s${i}`, e])) }));
+  };
+  const words = (text) => {
+    const now = Date.now();
+    transcript(SESSION, [
+      { type: "user", origin: { kind: "human" }, timestamp: new Date(now - 5000).toISOString(), message: { role: "user", content: "go" } },
+      { type: "assistant", timestamp: new Date(now - 4000).toISOString(), message: { id: "m", role: "assistant", content: [{ type: "text", text }] } },
+    ]);
+  };
+
+  test("shows its line with no hook reported since the Helper started", async () => {
+    cmux.addPane("work");
+    keep([entry("work")]);
+    running.set(4242, STARTED);
+    words("The importer is ready.");
+    startHelper();
+    await waitFor(() => existsSync(file()) && Object.keys(JSON.parse(readFileSync(file(), "utf8")).panes).length > 0, "a line");
+    const line = JSON.parse(readFileSync(file(), "utf8")).panes[surfaceId("work")];
+    assert.equal(line.text, "The importer is ready.");
+    assert.equal(line.session, SESSION);
+    assert.equal(line.pid, 4242);
+  });
+
+  test("shows no line when the entry's process is gone", async () => {
+    cmux.addPane("work");
+    keep([entry("work")]);
+    words("Old words.");
+    startHelper();
+    await waitFor(() => existsSync(file()), "the summaries file");
+    await sleep(80);
+    assert.deepEqual(JSON.parse(readFileSync(file(), "utf8")).panes, {});
+  });
+
+  test("takes the line away when the process ends", async () => {
+    cmux.addPane("work");
+    keep([entry("work")]);
+    running.set(4242, STARTED);
+    words("Still here.");
+    startHelper();
+    await waitFor(() => existsSync(file()) && Object.keys(JSON.parse(readFileSync(file(), "utf8")).panes).length > 0, "a line");
+    running.clear();
+    await waitFor(() => Object.keys(JSON.parse(readFileSync(file(), "utf8")).panes).length === 0, "the line to go", 15_000);
+  });
+
+  test("is not read at all while the owner has text turned off", async () => {
+    cmux.addPane("work");
+    keep([entry("work")]);
+    running.set(4242, STARTED);
+    words("Private.");
+    writeFileSync(join(directory, "cmux-notify.json"), JSON.stringify({ include_text: false }));
+    startHelper();
+    await sleep(120);
+    assert.equal(existsSync(file()), false);
+  });
+
+  test("leaves out a pane whose process is a one-shot run", async () => {
+    cmux.addPane("batch");
+    keep([entry("batch", { pid: 300 })]);
+    running.set(300, STARTED);
+    headless.add(300);
+    words("A one-shot run.");
+    startHelper();
+    await waitFor(() => existsSync(file()), "the summaries file");
+    await sleep(80);
+    assert.deepEqual(JSON.parse(readFileSync(file(), "utf8")).panes, {});
   });
 });

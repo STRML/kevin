@@ -4,7 +4,7 @@
 
 import { afterEach, beforeEach, suite, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -185,6 +185,45 @@ suite("a blocked pane with no question or request found", () => {
   test("shows nothing when the transcript has no words either", async () => {
     transcript([human(0, "go")]);
     await summaries().refresh(BOOT, [item("blocked", { notice })]);
+    assert.deepEqual(written().panes, {});
+  });
+});
+
+suite("a last resort for an idle pane whose transcript holds no words", () => {
+  const deep = () => [human(0, "go"), said(5, "Too deep."), ...padding(10, 45)];
+  const entry = (extra = {}) => ({ lastBody: "The final message, as cmux kept it.", lastSubtitle: "Completed in api", updatedAt: Date.now() + 60_000, ...extra });
+
+  test("is the body cmux kept with its completed notification", async () => {
+    const kept = entry();
+    const line = await lineOf("idle", deep(), { entry: kept });
+    assert.deepEqual(line, { session: SESSION, pid: PID, k: "said", text: "The final message, as cmux kept it.", at: kept.updatedAt });
+  });
+
+  test("is not used when the transcript was written after the entry", async () => {
+    const path = transcript(deep());
+    utimesSync(path, new Date(), new Date(Date.now() + 120_000));
+    await summaries().refresh(BOOT, [item("idle", { entry: entry({ updatedAt: Date.now() }) })]);
+    assert.deepEqual(written().panes, {});
+  });
+
+  test("is not used for words that are not a finished turn's", async () => {
+    const line = await lineOf("idle", deep(), { entry: entry({ lastSubtitle: "Permission" }) });
+    assert.equal(line, undefined);
+  });
+
+  test("is not used for an Agent whose body is only a word", async () => {
+    const line = await lineOf("idle", deep(), { kind: "codex", entry: entry() });
+    assert.equal(line, undefined);
+  });
+
+  test("is not used when the transcript has the words", async () => {
+    const line = await lineOf("idle", [human(0, "go"), said(5, "From the file.")], { entry: entry() });
+    assert.equal(line.text, "From the file.");
+  });
+
+  test("is not used for a pane that is working", async () => {
+    transcript(deep());
+    await summaries().refresh(BOOT, [item("working", { entry: entry() })]);
     assert.deepEqual(written().panes, {});
   });
 });
