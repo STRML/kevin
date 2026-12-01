@@ -1,0 +1,251 @@
+{
+  "version": 1,
+  "scenarios": [
+    {
+      "name": "a permission prompt pushes Blocked once, however often cmux re-notifies",
+      "steps": [
+        { "prompt": true },
+        { "notify": "Permission" },
+        { "expect": ["blocked"] },
+        { "notify": "Permission" },
+        { "notify": "Waiting" },
+        { "expect": [] }
+      ]
+    },
+    {
+      "name": "an answered prompt followed by another is a second episode",
+      "steps": [
+        { "prompt": true },
+        { "notify": "Permission" },
+        { "expect": ["blocked"] },
+        { "remove": true },
+        { "running": true },
+        { "expect": [] },
+        { "notify": "Permission" },
+        { "expect": ["blocked"] }
+      ]
+    },
+    {
+      "name": "a cleared prompt ends the episode even when no sign of work follows",
+      "steps": [
+        { "prompt": true },
+        { "notify": "Permission" },
+        { "expect": ["blocked"] },
+        { "remove": true },
+        { "notify": "Permission" },
+        { "expect": ["blocked"] }
+      ]
+    },
+    {
+      "name": "a pane cmux lists late does not announce its old prompt",
+      "listedLate": ["c"],
+      "before": [{ "notify": "Permission", "pane": "c" }],
+      "steps": [{ "list": "c" }, { "expect": [] }]
+    },
+    {
+      "name": "a tool running beside an unread prompt does not end the episode",
+      "steps": [
+        { "prompt": true },
+        { "notify": "Permission" },
+        { "expect": ["blocked"] },
+        { "running": true },
+        { "notify": "Permission" },
+        { "expect": [] }
+      ]
+    },
+    {
+      "name": "a finished turn pushes Done once and the idle reminder adds nothing",
+      "steps": [
+        { "prompt": true },
+        { "notify": "Completed" },
+        { "expect": ["done"] },
+        { "notify": "Waiting" },
+        { "expect": [] },
+        { "notify": "Completed" },
+        { "expect": [] }
+      ]
+    },
+    {
+      "name": "each new turn pushes its own Done",
+      "steps": [
+        { "prompt": true },
+        { "notify": "Completed in api" },
+        { "expect": ["done"] },
+        { "prompt": true },
+        { "expect": [] },
+        { "notify": "Completed" },
+        { "expect": ["done"] }
+      ]
+    },
+    {
+      "name": "an error pushes Error once",
+      "steps": [
+        { "prompt": true },
+        { "notify": "Error" },
+        { "expect": ["error"] },
+        { "notify": "Error" },
+        { "expect": [] }
+      ]
+    },
+    {
+      "name": "a question asked mid-turn is Blocked",
+      "steps": [
+        { "prompt": true },
+        { "notify": "Waiting" },
+        { "expect": ["blocked"] }
+      ]
+    },
+    {
+      "name": "an unknown notification subtitle pushes nothing",
+      "steps": [
+        { "prompt": true },
+        { "notify": "Build finished" },
+        { "expect": [] }
+      ]
+    },
+    {
+      "name": "raw Stop and SubagentStop hooks never push by themselves",
+      "steps": [
+        { "prompt": true },
+        { "hook": "SubagentStop" },
+        { "hook": "Stop" },
+        { "expect": [] }
+      ]
+    },
+    {
+      "name": "a turn finished in the focused pane of an active user is seen",
+      "steps": [
+        { "watch": true },
+        { "prompt": true },
+        { "notify": "Completed" },
+        { "expect": [] },
+        { "watch": false },
+        { "expect": [] }
+      ]
+    },
+    {
+      "name": "a prompt in a watched pane pushes when the user walks away, once",
+      "steps": [
+        { "watch": true },
+        { "prompt": true },
+        { "notify": "Permission" },
+        { "expect": [] },
+        { "present": false },
+        { "expect": ["blocked"] },
+        { "present": true },
+        { "present": false },
+        { "expect": [] }
+      ]
+    },
+    {
+      "name": "a focused pane does not hold back a push while cmux is behind another app",
+      "steps": [
+        { "watch": true },
+        { "frontmost": false },
+        { "prompt": true },
+        { "notify": "Completed" },
+        { "expect": ["done"] }
+      ]
+    },
+    {
+      "name": "a notification already read on the Mac pushes nothing",
+      "steps": [
+        { "prompt": true },
+        { "notify": "Completed", "read": true },
+        { "expect": [] },
+        { "prompt": true },
+        { "notify": "Permission", "read": true },
+        { "expect": [] }
+      ]
+    },
+    {
+      "name": "state that predates the watcher is not announced",
+      "before": [{ "notify": "Permission" }, { "notify": "Completed", "pane": "b" }],
+      "steps": [{ "expect": [] }]
+    },
+    {
+      "name": "a cmux restart announces nothing old, and the next turn pushes",
+      "steps": [
+        { "prompt": true },
+        { "notify": "Permission" },
+        { "expect": ["blocked"] },
+        { "restartCmux": true },
+        { "expect": [] },
+        { "prompt": true },
+        { "notify": "Completed" },
+        { "expect": ["done"] }
+      ]
+    },
+    {
+      "name": "events lost to a sequence gap push only what stands now, once",
+      "steps": [
+        { "prompt": true },
+        { "notify": "Permission" },
+        { "expect": ["blocked"] },
+        { "gap": true },
+        { "expect": [] },
+        { "gap": true, "notify": "Completed", "pane": "b" },
+        { "expect": ["done"] }
+      ]
+    },
+    {
+      "name": "a Helper restart repeats nothing and sends what happened meanwhile",
+      "steps": [
+        { "prompt": true },
+        { "notify": "Permission" },
+        { "expect": ["blocked"] },
+        { "stopHelper": true },
+        { "notify": "Completed", "pane": "b" },
+        { "startHelper": true },
+        { "expect": ["done"] }
+      ]
+    },
+    {
+      "name": "a headless worker in a pane never pushes",
+      "processes": { "700": "headless" },
+      "steps": [
+        { "prompt": true, "pid": 700 },
+        { "notify": "Completed" },
+        { "expect": [] }
+      ]
+    },
+    {
+      "name": "a one-shot process already gone when first seen never pushes",
+      "processes": { "700": "gone" },
+      "steps": [
+        { "prompt": true, "pid": 700 },
+        { "notify": "Completed" },
+        { "expect": [] }
+      ]
+    },
+    {
+      "name": "a nested worker does not silence the interactive agent around it",
+      "processes": { "700": "headless" },
+      "steps": [
+        { "prompt": true, "pid": 100 },
+        { "prompt": true, "pid": 700 },
+        { "notify": "Completed" },
+        { "expect": ["done"] }
+      ]
+    },
+    {
+      "name": "a pane under herdr-core is left to the core follower",
+      "processes": { "100": "core" },
+      "steps": [
+        { "prompt": true, "pid": 100 },
+        { "notify": "Permission" },
+        { "expect": [] },
+        { "notify": "Completed" },
+        { "expect": [] }
+      ]
+    },
+    {
+      "name": "a pane with no known agent never pushes",
+      "agent": null,
+      "steps": [
+        { "notify": "Completed" },
+        { "expect": [] }
+      ]
+    }
+  ]
+}

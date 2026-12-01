@@ -1,0 +1,216 @@
+// A cmux socket over loopback TCP, with the request, response and event shapes
+// measured on cmux 0.65.2.
+
+import { createConnection, createServer } from "node:net";
+import { randomUUID } from "node:crypto";
+
+export const surfaceId = (name) => `00000000-0000-4000-8000-0000000000${name.charCodeAt(0).toString(16)}`;
+
+export class FakeCmux {
+  bootId = randomUUID();
+  seq = 100;
+  notifications = [];
+  panes = new Map();
+  focused = null;
+  frontmost = true;
+  snapshots = 0;
+  connections = 0;
+  requests = [];
+  streamParams = [];
+  gapNext = false;
+  refusal = null;
+  #sockets = new Set();
+  #streams = new Set();
+  #server = null;
+  #clock = Date.now();
+  port = null;
+
+  addPane(name, { source = "claude_code", cwd = `/Users/someone/work/${name}` } = {}) {
+    this.panes.set(surfaceId(name), { source, cwd });
+  }
+
+  async start() {
+    this.#server = createServer((socket) => this.#serve(socket));
+    await new Promise((done) => this.#server.listen(this.port ?? 0, "127.0.0.1", done));
+    this.port = this.#server.address().port;
+  }
+
+  async stop() {
+    for (const socket of this.#sockets) socket.destroy();
+    this.#sockets.clear();
+    this.#streams.clear();
+    await new Promise((done) => this.#server.close(done));
+  }
+
+  connect = () => createConnection({ port: this.port, host: "127.0.0.1" });
+
+  now() {
+    this.#clock = Math.max(Date.now(), this.#clock + 1);
+    return new Date(this.#clock).toISOString();
+  }
+
+  notify(pane, subtitle, { read = false, body = "secret transcript text" } = {}) {
+    const surface = surfaceId(pane);
+    const created = this.now();
+    this.remove(pane);
+    const entry = {
+      id: randomUUID(),
+      workspace_id: surfaceId("w"),
+      surface_id: surface,
+      title: "private title",
+      subtitle,
+      body,
+      created_at: created,
+      is_read: read,
+    };
+    this.notifications.unshift(entry);
+    this.event("notification.created", "notification", surface, { notification_id: entry.id });
+  }
+
+  read(pane) {
+    for (const entry of this.notifications) {
+      if (entry.surface_id === surfaceId(pane)) entry.is_read = true;
+    }
+  }
+
+  remove(pane) {
+    this.notifications = this.notifications.filter((entry) => entry.surface_id !== surfaceId(pane));
+  }
+
+  hook(pane, name, pid = 100, source = "claude") {
+    this.event(`agent.hook.${name}`, "agent", surfaceId(pane), {
+      _source: source,
+      _ppid: pid,
+      hook_event_name: name,
+      surface_id: surfaceId(pane),
+      phase: "received",
+    });
+  }
+
+  running(pane, pid = 100) {
+    this.event("sidebar.metadata.updated", "sidebar", null, {
+      command: "set_status",
+      args: `claude_code Running --icon=bolt.fill --tab=${surfaceId("w")} --panel=${surfaceId(pane)} --pid=${pid} --work=running`,
+    });
+  }
+
+  event(name, category, surface, payload) {
+    this.seq += 1;
+    const frame = {
+      type: "event",
+      protocol: "cmux-events",
+      version: 1,
+      boot_id: this.bootId,
+      seq: this.seq,
+      id: `${this.bootId}-${this.seq}`,
+      name,
+      category,
+      source: "test",
+      occurred_at: this.now(),
+      surface_id: surface,
+      workspace_id: surfaceId("w"),
+      pane_id: null,
+      window_id: null,
+      payload,
+    };
+    for (const stream of this.#streams) stream.write(`${JSON.stringify(frame)}\n`);
+  }
+
+  async restart() {
+    await this.stop();
+    this.bootId = randomUUID();
+    this.seq = 0;
+    await this.start();
+  }
+
+  dropStreams() {
+    this.gapNext = true;
+    for (const stream of this.#streams) stream.destroy();
+    this.#streams.clear();
+  }
+
+  sendRaw(line) {
+    for (const stream of this.#streams) stream.write(line);
+  }
+
+  get streaming() {
+    return this.#streams.size > 0;
+  }
+
+  #serve(socket) {
+    this.connections += 1;
+    this.#sockets.add(socket);
+    socket.on("error", () => {});
+    socket.on("close", () => {
+      this.#sockets.delete(socket);
+      this.#streams.delete(socket);
+    });
+    let buffer = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => {
+      buffer += chunk;
+      let end;
+      while ((end = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        this.#answer(socket, JSON.parse(line));
+      }
+    });
+  }
+
+  #answer(socket, { id, method, params }) {
+    this.requests.push(method);
+    if (this.refusal !== null) {
+      socket.write(`${this.refusal}\n`);
+      return;
+    }
+    if (method === "events.stream") {
+      this.streamParams.push(params);
+      const gap = this.gapNext;
+      this.gapNext = false;
+      socket.write(
+        `${JSON.stringify({
+          type: "ack",
+          protocol: "cmux-events",
+          version: 1,
+          boot_id: this.bootId,
+          replay_count: 0,
+          heartbeat_interval_seconds: 15,
+          resume: { after_seq: params.after_seq ?? null, gap, latest_seq: this.seq, oldest_seq: 1, next_seq: this.seq + 1 },
+        })}\n`,
+      );
+      this.#streams.add(socket);
+      return;
+    }
+    const results = {
+      "mobile.workspace.list": () => {
+        this.snapshots += 1;
+        return {
+          groups: [],
+          workspaces: [
+            {
+              id: surfaceId("w"),
+              terminals: [...this.panes].map(([surface, pane]) => ({
+                id: surface,
+                agent_source: pane.source,
+                agent_state: null,
+                current_directory: pane.cwd,
+                title: "private title",
+                is_focused: this.focused === surface,
+              })),
+            },
+          ],
+        };
+      },
+      "notification.list": () => ({ notifications: this.notifications }),
+      "window.list": () => ({ windows: [{ id: surfaceId("x"), key: this.frontmost, visible: true }] }),
+      "system.identify": () => ({ focused: this.focused === null ? null : { surface_id: this.focused } }),
+    };
+    const result = results[method];
+    socket.write(
+      `${JSON.stringify(
+        result ? { id, ok: true, result: result() } : { id, ok: false, error: { code: "method_not_found" } },
+      )}\n`,
+    );
+  }
+}

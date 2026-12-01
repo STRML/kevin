@@ -1,0 +1,236 @@
+// What the cmux watcher reads from the Mac. `ps` and `ioreg` are stood in for,
+// with output in the shape macOS writes.
+
+import { suite, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { followRegisteredSessions } from "../helper/core/follower.js";
+import { processInspector, userActivityReader } from "../helper/cmux/host.js";
+import { resolveCmuxSocket } from "../helper/cmux/socket.js";
+import { noticeClass, noticesBySurface, paneSignal } from "../helper/cmux/signals.js";
+
+const SHELL = "  300     1 ttys004 -fish";
+const SETTINGS = `--settings {"hooks":{"Stop":[{"command":"test -p /tmp/x && cmux hooks claude stop"}]}}`;
+
+const inspect = (rows, environment = {}) =>
+  processInspector({
+    ps: async () => `${rows.join("\n")}\n`,
+    readEnvironment: async () => environment,
+  })(400);
+
+suite("cmux process verdicts", () => {
+  const interactive = [
+    ["Claude Code started by cmux's wrapper", `claude ${SETTINGS} --resume abc`],
+    ["Claude Code that renamed its process", "claude"],
+    ["Codex with a profile", "/opt/homebrew/bin/codex -p work"],
+    ["Codex run by node", "node /opt/homebrew/bin/codex"],
+    ["OMP", "bun /Users/someone/.bun/bin/omp"],
+    ["Antigravity", "/usr/local/bin/agy"],
+    ["a prompt after the end of options", "claude -- explain the -p flag"],
+  ];
+  for (const [name, command] of interactive) {
+    test(`counts ${name} as the user's Agent`, async () => {
+      const verdict = await inspect([SHELL, `  400   300 ttys004 ${command}`]);
+      assert.equal(verdict.interactive, true);
+    });
+  }
+
+  const oneShot = [
+    ["claude -p", "claude -p summarise"],
+    ["claude --print behind the wrapper's settings", `claude ${SETTINGS} --print hello`],
+    ["codex exec", "node /opt/homebrew/bin/codex exec --json do-it"],
+    ["omp -p", "bun /Users/someone/.bun/bin/omp -p go"],
+    ["agy --prompt", "agy --prompt go"],
+  ];
+  for (const [name, command] of oneShot) {
+    test(`counts ${name} as a worker`, async () => {
+      const verdict = await inspect([SHELL, `  400   300 ttys004 ${command}`]);
+      assert.equal(verdict.interactive, false);
+    });
+  }
+
+  test("counts an Agent with no terminal as a worker", async () => {
+    const verdict = await inspect([SHELL, "  400   300 ??      claude"]);
+    assert.equal(verdict.interactive, false);
+  });
+
+  test("counts an Agent another Agent started as a worker", async () => {
+    const verdict = await inspect([
+      SHELL,
+      "  350   300 ttys004 claude",
+      "  360   350 ttys004 /bin/bash -c run",
+      "  400   360 ttys004 codex",
+    ]);
+    assert.equal(verdict.interactive, false);
+  });
+
+  test("counts a launcher and the program of the same name it runs as one Agent", async () => {
+    const verdict = await inspect([
+      SHELL,
+      "  350   300 ttys004 node /opt/homebrew/bin/codex",
+      "  400   350 ttys004 /opt/homebrew/lib/codex/bin/codex",
+    ]);
+    assert.equal(verdict.interactive, true);
+  });
+
+  test("counts codex exec behind its launcher as a worker", async () => {
+    const verdict = await inspect([
+      SHELL,
+      "  350   300 ttys004 node /opt/homebrew/bin/codex exec go",
+      "  400   350 ttys004 /opt/homebrew/lib/codex/bin/codex exec go",
+    ]);
+    assert.equal(verdict.interactive, false);
+  });
+
+  test("judges the Agent behind the shell that ran its hook", async () => {
+    const worker = await inspect([SHELL, "  350   300 ttys004 agy --prompt go", "  400   350 ttys004 sh -c cmux hooks"]);
+    const user = await inspect([SHELL, "  350   300 ttys004 agy", "  400   350 ttys004 /bin/sh -c cmux hooks"]);
+    assert.deepEqual([worker.interactive, user.interactive], [false, true]);
+  });
+
+  test("counts a subagent cmux manages as a worker", async () => {
+    const verdict = await inspect([SHELL, "  400   300 ttys004 claude"], { CMUX_AGENT_MANAGED_SUBAGENT: "1" });
+    assert.equal(verdict.interactive, false);
+  });
+
+  for (const name of ["HC_TERMINAL_ID", "HC_SCOPE"]) {
+    test(`marks a process with ${name} as herdr-core's`, async () => {
+      const verdict = await inspect([SHELL, "  400   300 ttys004 claude"], { [name]: "t1" });
+      assert.equal(verdict.core, true);
+    });
+  }
+
+  test("names the tmux socket a process runs under", async () => {
+    const verdict = await inspect([SHELL, "  400   300 ttys004 claude"], { TMUX: "/private/tmp/tmux-501/work,123,0" });
+    assert.equal(verdict.tmux, "work");
+  });
+
+  test("is null for a process that is gone", async () => {
+    assert.equal(await inspect([SHELL]), null);
+  });
+
+  test("rejects when ps fails, which judges nothing", async () => {
+    const failing = processInspector({ ps: async () => Promise.reject(new Error("no ps")) });
+    await assert.rejects(failing(400));
+  });
+});
+
+suite("cmux user activity", () => {
+  const read = ({ locked = false, idleNs = 1_000_000_000 } = {}) =>
+    userActivityReader({
+      ioreg: async (args) =>
+        args.includes("Root")
+          ? `  "IOConsoleLocked" = No\n  "IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes${locked ? ',"CGSSessionScreenIsLocked"=Yes' : ""}})\n`
+          : idleNs === null
+            ? "+-o IOHIDSystem\n"
+            : `    | |   "HIDIdleTime" = ${idleNs}\n`,
+    })();
+
+  test("is active with recent input and an unlocked screen", async () => {
+    assert.equal(await read(), true);
+  });
+
+  test("is away once idle for two minutes", async () => {
+    assert.equal(await read({ idleNs: 121_000_000_000 }), false);
+  });
+
+  test("is away with the screen locked", async () => {
+    assert.equal(await read({ locked: true }), false);
+  });
+
+  test("is away when idle time cannot be read, so a push is sent", async () => {
+    assert.equal(await read({ idleNs: null }), false);
+    assert.equal(await userActivityReader({ ioreg: async () => Promise.reject(new Error("no")) })(), false);
+  });
+});
+
+suite("cmux wire words", () => {
+  const cases = [
+    ["Permission", "permission"],
+    ["Error", "error"],
+    ["Completed", "completed"],
+    ["Completed in api", "completed"],
+    ["Waiting", "waiting"],
+    ["Needs input", "waiting"],
+    ["Attention", null],
+    ["", null],
+    [null, null],
+  ];
+  for (const [subtitle, expected] of cases) {
+    test(`reads the subtitle ${JSON.stringify(subtitle)} as ${expected}`, () => {
+      assert.equal(noticeClass(subtitle), expected);
+    });
+  }
+
+  const sidebar = (args) =>
+    paneSignal({ name: "sidebar.metadata.updated", occurred_at: "2026-12-01T00:00:00.500Z", payload: { command: "set_status", args } });
+
+  test("reads a running sidebar status as weak activity with its process", () => {
+    assert.deepEqual(sidebar("claude_code Running --icon=bolt.fill --panel=abc --pid=42 --work=running"), {
+      surface: "ABC",
+      kind: "claude",
+      pid: 42,
+      activity: "weak",
+      lastingProcess: true,
+      at: Date.parse("2026-12-01T00:00:00.500Z"),
+    });
+  });
+
+  test("reads Needs input as no activity", () => {
+    assert.equal(sidebar("claude_code Needs input --icon=bell.fill --panel=abc").activity, null);
+  });
+
+  test("trusts a hook's process id to outlive it, except Antigravity's", () => {
+    const hook = (source) =>
+      paneSignal({
+        name: "agent.hook.UserPromptSubmit",
+        occurred_at: "2026-12-01T00:00:00Z",
+        payload: { _source: source, _ppid: 42, surface_id: "abc", hook_event_name: "UserPromptSubmit" },
+      });
+    assert.deepEqual([hook("claude").lastingProcess, hook("antigravity").lastingProcess], [true, false]);
+  });
+
+  test("ignores a status of something that is no Agent", () => {
+    assert.equal(sidebar("build Running --panel=abc"), null);
+  });
+
+  test("ignores a hook's completed phase", () => {
+    assert.equal(
+      paneSignal({
+        name: "agent.hook.UserPromptSubmit",
+        occurred_at: "2026-12-01T00:00:00Z",
+        payload: { _source: "claude", surface_id: "abc", phase: "completed", hook_event_name: "UserPromptSubmit" },
+      }),
+      null,
+    );
+  });
+
+  test("keeps the newest notice of each surface", () => {
+    const entry = (id, created_at) => ({ id, surface_id: "abc", subtitle: "Completed", created_at, is_read: false });
+    const notices = noticesBySurface([entry("new", "2026-12-01T00:00:02Z"), entry("old", "2026-12-01T00:00:01Z")]);
+    assert.equal(notices.get("ABC").id, "new");
+  });
+});
+
+suite("cmux socket path", () => {
+  test("takes CMUX_SOCKET_PATH over the default", () => {
+    assert.equal(resolveCmuxSocket({ CMUX_SOCKET_PATH: "/x.sock" }, "/home/a"), "/x.sock");
+    assert.equal(resolveCmuxSocket({}, "/home/a"), "/home/a/.local/state/cmux/cmux.sock");
+  });
+});
+
+suite("a cmux registration", () => {
+  test("starts no core follower", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "hh-cmux-core-"));
+    const logs = [];
+    writeFileSync(join(directory, "notifications.json"), JSON.stringify({ v: 1, devices: [{ session: "cmux" }] }));
+    const follower = followRegisteredSessions({ directory, log: (line) => logs.push(line), pollMs: 10 });
+    await new Promise((done) => setTimeout(done, 60));
+    await follower.stop();
+    rmSync(directory, { recursive: true, force: true });
+    assert.deepEqual(logs.filter((line) => line.includes('"cmux"')), []);
+  });
+});

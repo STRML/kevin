@@ -102,7 +102,7 @@ class Terminal {
   }
 }
 
-function createNotifier({
+export function createNotifier({
   directory,
   log,
   say,
@@ -113,10 +113,11 @@ function createNotifier({
   foldItem,
   signatureOf,
   inspectItem,
-  retryTimers,
+  retryTimers = realRetryTimers,
+  sendAlert,
 }) {
   const sessions = new Map();
-  const apns = apnsSender({ directory, log });
+  const apns = sendAlert ? { ready: () => true, sendAlert } : apnsSender({ directory, log });
   // Says at once why nothing would be sent, not at the first Agent that blocks.
   apns.ready();
 
