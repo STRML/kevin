@@ -98,8 +98,11 @@ struct HostHelperLayout: Sendable, Equatable {
     let manager: HostHelperServiceManager
     let unitDirectory: String
     let launchAgentDirectory: String
+    /// The Host's own clock when its locations were read, if it said.
+    let hostNow: Date?
 
     init(locations: HostHelperProbe.Locations, manager: HostHelperServiceManager = .systemd) {
+        hostNow = locations.macEpoch.map { Date(timeIntervalSince1970: TimeInterval($0)) }
         directory = "\(locations.dataHome)/\(HostHelperScript.helperDirectorySuffix)"
         self.manager = manager
         unitDirectory = "\(locations.configHome)/systemd/user"
