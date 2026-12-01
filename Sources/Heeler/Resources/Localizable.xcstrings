@@ -108,7 +108,7 @@
       "shouldTranslate" : false
     },
     "%@ %@ keeps working on %@." : {
-      "comment" : "Under a failed update. Arguments: Heeler Plugin or Host Helper, the version the Host holds, the Host's name.",
+      "comment" : "Under a failed update. Arguments: Host Helper, the version the Host holds, the Host's name.",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -1706,7 +1706,6 @@
         }
       }
     },
-    "%@ not found" : {},
     "%@ now shows another conversation. Chat is switching to it; check it, then send again." : {
       "localizations" : {
         "ja" : {
@@ -2498,7 +2497,7 @@
       }
     },
     "%@ was not updated." : {
-      "comment" : "Argument: Heeler Plugin or Host Helper.",
+      "comment" : "Argument: Host Helper.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3266,7 +3265,7 @@
       }
     },
     "%lld Hosts have older ones." : {
-      "comment" : "Closes the Updates prompt's opening line. Argument: how many Hosts hold an older Plugin or Helper.",
+      "comment" : "Closes the Updates prompt's opening line. Argument: how many Hosts hold an older Helper.",
       "localizations" : {
         "en" : {
           "variations" : {
@@ -3351,7 +3350,7 @@
       }
     },
     "%lld Updates" : {
-      "comment" : "Tag after a Host's name on the Hosts list. Argument: how many Plugin and Helper updates wait there.",
+      "comment" : "Tag after a Host's name on the Hosts list. Argument: how many Helper updates wait there.",
       "localizations" : {
         "en" : {
           "variations" : {
@@ -3392,7 +3391,7 @@
       }
     },
     "%lld Updates Available" : {
-      "comment" : "Title of the card over the Hosts list. Argument: how many Plugin and Helper updates wait.",
+      "comment" : "Title of the card over the Hosts list. Argument: how many Helper updates wait.",
       "localizations" : {
         "en" : {
           "variations" : {
@@ -8653,28 +8652,6 @@
         }
       }
     },
-    "Add the Host" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ホストを追加"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "添加主机"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新增主機"
-          }
-        }
-      }
-    },
     "Add the address Kevin connects to: directly, over an overlay network, or through a Jump Host." : {
       "localizations" : {
         "ja" : {
@@ -9094,28 +9071,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "錄完再辨識"
-          }
-        }
-      }
-    },
-    "After running the commands on the Host." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ホストでコマンドを実行した後に有効になります。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在主机上运行上述命令后。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在主機上執行這些指令之後。"
           }
         }
       }
@@ -10510,52 +10465,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "管理員必須在網路上授權此裝置。"
-          }
-        }
-      }
-    },
-    "An old copy of the Heeler plugin is still installed under its former name and may send duplicate notifications. Remove it and update the plugin:" : {
-      "comment" : "Plugin notice, followed by commands",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Heeler プラグインの古いコピーが旧名でまだインストールされており、通知が重複する可能性があります。削除してプラグインを更新してください:"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仍安装有使用旧名称的旧版 Heeler 插件副本，可能会发送重复通知。请将其移除并更新插件："
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "舊版的 Heeler 外掛仍以原名稱安裝著，可能會重複傳送通知。請移除它並更新外掛："
-          }
-        }
-      }
-    },
-    "An old copy of the Heeler plugin is still installed under its former name and may send duplicate notifications. Remove it:" : {
-      "comment" : "Plugin notice, followed by commands",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Heeler プラグインの古いコピーが旧名でまだインストールされており、通知が重複する可能性があります。削除してください:"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仍安装有使用旧名称的旧版 Heeler 插件副本，可能会发送重复通知。请将其移除："
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "舊版的 Heeler 外掛仍以原名稱安裝著，可能會重複傳送通知。請移除它："
           }
         }
       }
@@ -14492,29 +14401,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "變更：%@"
-          }
-        }
-      }
-    },
-    "Changing the Heeler plugin" : {
-      "comment" : "Name of a feature that is unavailable, shown under \"This feature is unavailable on the Host\".",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Heeler プラグインの変更"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更改 Heeler 插件"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "變更 Heeler 外掛"
           }
         }
       }
@@ -27586,28 +27472,6 @@
         }
       }
     },
-    "Full Guide on GitHub" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "GitHub の完全ガイド"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "GitHub 上的完整指南"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "GitHub 上的完整指南"
-          }
-        }
-      }
-    },
     "Function key layer" : {
       "localizations" : {
         "ja" : {
@@ -29828,47 +29692,6 @@
         }
       }
     },
-    "Heeler Plugin on %lld Hosts" : {
-      "comment" : "Under the updates card's title: only plugins have updates. Argument: on how many Hosts.",
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Heeler Plugin on %lld Host"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Heeler Plugin on %lld Hosts"
-                }
-              }
-            }
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 台のホストの Heeler プラグイン"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 台主机上的 Heeler 插件"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 台主機上的 Heeler 外掛"
-          }
-        }
-      }
-    },
     "Herdr %@ · protocol %lld" : {
       "localizations" : {
         "en" : {
@@ -30673,28 +30496,6 @@
         }
       }
     },
-    "Herdr Install Guide" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr インストールガイド"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr 安装指南"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr 安裝指南"
-          }
-        }
-      }
-    },
     "Herdr Launcher" : {
       "localizations" : {
         "ja" : {
@@ -30808,138 +30609,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Herdr 有回應，但拒絕了這項檢查：%@（%@）"
-          }
-        }
-      }
-    },
-    "Herdr could not download the plugin. Check that the Host can reach github.com." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr はプラグインをダウンロードできませんでした。ホストが github.com に到達できるか確認してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr 无法下载插件。请确认主机能够访问 github.com。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr 無法下載外掛。請確認主機能連到 github.com。"
-          }
-        }
-      }
-    },
-    "Herdr could not install the plugin." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr はプラグインをインストールできませんでした。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr 无法安装插件。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr 無法安裝外掛。"
-          }
-        }
-      }
-    },
-    "Herdr could not read the plugin's manifest, so its version may be out of date. Check the linked checkout." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr はプラグインのマニフェストを読み取れなかったため、バージョンが古い可能性があります。リンクされたチェックアウトを確認してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr 无法读取插件清单，因此插件版本可能已过旧。请检查所链接的检出。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr 無法讀取外掛的 manifest，因此其版本可能已過時。請檢查所連結的資料夾。"
-          }
-        }
-      }
-    },
-    "Herdr could not read the plugin's manifest, so its version may be out of date. Reinstall it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr はプラグインのマニフェストを読み取れなかったため、バージョンが古い可能性があります。再インストールしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr 无法读取插件清单，因此插件版本可能已过旧。请重新安装插件。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr 無法讀取外掛的 manifest，因此其版本可能已過時。請重新安裝。"
-          }
-        }
-      }
-    },
-    "Herdr could not remove the old copy of the plugin." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr はプラグインの古いコピーを削除できませんでした。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr 无法移除插件的旧副本。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr 無法移除外掛的舊版副本。"
-          }
-        }
-      }
-    },
-    "Herdr could not turn the plugin on." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr はプラグインをオンにできませんでした。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr 无法开启插件。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr 無法啟用外掛。"
           }
         }
       }
@@ -31346,34 +31015,6 @@
         }
       }
     },
-    "Herdr installed plugin %@, the newest published, but this app expects %@." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Herdr installed plugin %1$@, the newest published, but this app expects %2$@."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr は公開版で最新のプラグイン %@ をインストールしましたが、このアプリは %@ を想定しています。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr 已安装最新发布的插件 %@，但此 App 需要 %@。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr 安裝了外掛 %@（已發布的最新版本），但此 App 預期的是 %@。"
-          }
-        }
-      }
-    },
     "Herdr is not on this Host's SSH PATH" : {
       "localizations" : {
         "ja" : {
@@ -31458,28 +31099,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Herdr 現在回報這個 Agent 有另一段 %@ 對話。對話檢視正在切換到該對話；請確認後再重新傳送。"
-          }
-        }
-      }
-    },
-    "Herdr on the Host is newer than its running server. Restart the Herdr server, then try again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ホスト上の Herdr は実行中のサーバーより新しいバージョンです。Herdr サーバーを再起動してから、再試行してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主机上的 Herdr 版本比正在运行的服务器更新。请重启 Herdr 服务器，然后重试。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主機上的 Herdr 比其正在執行的伺服器更新。請重新啟動 Herdr 伺服器，然後再試一次。"
           }
         }
       }
@@ -32523,7 +32142,7 @@
       }
     },
     "Host Helper on %lld Hosts" : {
-      "comment" : "Under the updates card's title: only Helpers have updates. Argument: on how many Hosts.",
+      "comment" : "Under the updates card's title: Helpers have updates. Argument: on how many Hosts.",
       "localizations" : {
         "en" : {
           "variations" : {
@@ -33507,28 +33126,6 @@
         }
       }
     },
-    "In Hosts, tap Scan to Pair and point the camera at the code, then choose the machine's servers." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「ホスト」で「スキャンしてペアリング」をタップし、カメラでコードをかざしてから、マシンのサーバーを選んでください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在“主机”中，轻点“扫码配对”并将相机对准二维码，然后选择这台机器上的服务器。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在「主機」頁面中點一下「掃描以配對」，將相機對準代碼，然後選擇這台機器上的伺服器。"
-          }
-        }
-      }
-    },
     "In This App" : {
       "localizations" : {
         "ja" : {
@@ -33995,28 +33592,6 @@
     },
     "Install Droid Hook" : {},
     "Install Droid Hook…" : {},
-    "Install Herdr" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr をインストール"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安装 Herdr"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安裝 Herdr"
-          }
-        }
-      }
-    },
     "Install Herdr Core on the Host, then check again." : {
       "localizations" : {
         "ja" : {
@@ -34041,28 +33616,6 @@
     },
     "Install Kevin’s Droid hook, then restart or resume Droid in this terminal so Chat can follow its conversation." : {},
     "Install Kevin’s plugin on the Host to read the thread open in this Amp terminal." : {},
-    "Install Plugin" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プラグインをインストール"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安装插件"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安裝外掛"
-          }
-        }
-      }
-    },
     "Install Rex and start it, then check again." : {},
     "Install Tailscale on your Mac and sign in with the same account. It appears here, ready to add as a Host." : {
       "localizations" : {
@@ -34158,28 +33711,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請在主機上安裝或啟動其中一種，然後重新掃描。"
-          }
-        }
-      }
-    },
-    "Install the Heeler plugin for notifications, Live Activity updates, and Herdr's sidebar fields." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "通知、ライブアクティビティの更新、Herdr のサイドバーフィールドのために Heeler プラグインをインストールしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安装 Heeler 插件以支持通知、实时活动更新以及 Herdr 侧边栏字段。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安裝 Heeler 外掛以使用通知、即時動態更新與 Herdr 的側邊欄欄位。"
           }
         }
       }
@@ -35280,64 +34811,6 @@
         }
       }
     },
-    "Kevin %@ carries Heeler Plugin %@ and Host Helper %@." : {
-      "comment" : "Opens the Updates prompt. Arguments: the app's version, then the Plugin and Helper versions it carries.",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Kevin %1$@ carries Heeler Plugin %2$@ and Host Helper %3$@."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin %1$@ には Heeler プラグイン %2$@ と Host Helper %3$@ が含まれています。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin %1$@ 附带 Heeler 插件 %2$@ 和 Host Helper %3$@。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin %1$@ 內附 Heeler 外掛 %2$@ 和 Host Helper %3$@。"
-          }
-        }
-      }
-    },
-    "Kevin %@ carries Heeler Plugin %@." : {
-      "comment" : "Opens the Updates prompt. Arguments: the app's version, then the Plugin version it carries.",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Kevin %1$@ carries Heeler Plugin %2$@."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin %1$@ には Heeler プラグイン %2$@ が含まれています。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin %1$@ 附带 Heeler 插件 %2$@。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin %1$@ 內附 Heeler 外掛 %2$@。"
-          }
-        }
-      }
-    },
     "Kevin %@ carries Host Helper %@." : {
       "comment" : "Opens the Updates prompt. Arguments: the app's version, then the Helper version it carries.",
       "localizations" : {
@@ -35885,72 +35358,6 @@
         }
       }
     },
-    "Kevin connects over SSH to a machine that runs Herdr, Tmux or Rex." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin は Herdr、Tmux、または Rex を実行するマシンへ SSH 経由で接続します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin 通过 SSH 连接到运行 Herdr、Tmux 或 Rex 的机器。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin 透過 SSH 連線到執行 Herdr、Tmux 或 Rex 的機器。"
-          }
-        }
-      }
-    },
-    "Kevin could not check which plugin version the Host would install, so nothing changed. Check that the Host can reach github.com." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin はホストがインストールするプラグインのバージョンを確認できなかったため、変更は行われていません。ホストが github.com に到達できるか確認してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin 无法检查主机将安装的插件版本，因此未做任何更改。请检查主机是否能访问 github.com。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin 無法檢查主機將安裝哪個外掛版本，因此未做任何變更。請確認主機可以連線到 github.com。"
-          }
-        }
-      }
-    },
-    "Kevin could not connect to the Host, so nothing changed." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin はホストに接続できなかったため、変更は行われていません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin 无法连接到主机，因此未做任何更改。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin 無法連線到主機，因此未做任何變更。"
-          }
-        }
-      }
-    },
     "Kevin could not connect to the Host, so nothing changed. %@" : {
       "comment" : "Argument: the connection error message.",
       "localizations" : {
@@ -35970,28 +35377,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Kevin 無法連線到主機，因此未做任何變更。%@"
-          }
-        }
-      }
-    },
-    "Kevin could not find Node.js %lld or newer on the Host, so nothing changed. Install it, or make it the default version in your version manager, then try again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin はホスト上で Node.js %lld 以上を見つけられなかったため、変更は行われていません。インストールするか、バージョンマネージャーで既定のバージョンに設定してから、再試行してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin 在主机上未找到 Node.js %lld 或更高版本，因此未做任何更改。请安装该版本，或在版本管理器中将其设为默认版本，然后重试。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin 在主機上找不到 Node.js %lld 或更新版本，因此未做任何變更。請安裝它，或在你的版本管理工具中將它設為預設版本，然後再試一次。"
           }
         }
       }
@@ -36123,50 +35508,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Kevin 無法先重新讀取它，因此沒有執行任何動作。%@"
-          }
-        }
-      }
-    },
-    "Kevin could not read the Host's plugin before changing it, so nothing changed. Run the checks again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin は変更前にホストのプラグインを読み取れなかったため、変更は行われていません。再チェックを実行してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin 在更改前无法读取主机的插件，因此未做任何更改。请重新运行检查。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin 在變更前無法讀取主機的外掛，因此未做任何變更。請重新執行檢查。"
-          }
-        }
-      }
-    },
-    "Kevin could not read the Host's plugin, so nothing changed." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin はホストのプラグインを読み取れなかったため、変更は行われていません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin 无法读取主机的插件，因此未做任何更改。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin 無法讀取主機的外掛，因此未做任何變更。"
           }
         }
       }
@@ -39866,29 +39207,6 @@
         }
       }
     },
-    "Looked in %@." : {
-      "comment" : "Plugin action failure detail; %@ lists where Heeler looked for Node.js",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "検索した場所: %@。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已查找位置：%@。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已搜尋 %@。"
-          }
-        }
-      }
-    },
     "Looking for machines…" : {
       "localizations" : {
         "ja" : {
@@ -41366,28 +40684,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "原生 Windows 連線需要 Herdr 0.9.3 以上版本並搭配 remote-api-bridge"
-          }
-        }
-      }
-    },
-    "Native Windows needs Herdr 0.9.3 or newer and OpenSSH Server." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ネイティブ Windows には Herdr 0.9.3 以降と OpenSSH サーバーが必要です。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原生 Windows 需要 Herdr 0.9.3 或更高版本以及 OpenSSH Server。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原生 Windows 需要 Herdr 0.9.3 以上版本與 OpenSSH Server。"
           }
         }
       }
@@ -46235,50 +45531,6 @@
         }
       }
     },
-    "On a Mac, turn on Remote Login in System Settings › General › Sharing. On Linux, run the OpenSSH server." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac では「システム設定 › 一般 › 共有」でリモートログインをオンにしてください。Linux では OpenSSH サーバーを動作させてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在 Mac 上，前往“系统设置”>“通用”>“共享”开启“远程登录”。在 Linux 上，运行 OpenSSH 服务器。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在 Mac 上，請到「系統設定」›「一般」›「共享」開啟「遠端登入」。在 Linux 上，請執行 OpenSSH 伺服器。"
-          }
-        }
-      }
-    },
-    "On a machine that runs Herdr Core or Tmux without Herdr, run this one instead." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herdr がなく Herdr Core または Tmux を実行しているマシンでは、代わりにこのコマンドを実行してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "机器上没有 Herdr、只运行 Herdr Core 或 Tmux 时，改为运行这条命令。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "機器上沒有 Herdr、只執行 Herdr Core 或 Tmux 時，請改為執行這個指令。"
-          }
-        }
-      }
-    },
     "On a private network, an admin authorizes this node ID before it can join." : {
       "localizations" : {
         "ja" : {
@@ -50648,28 +49900,6 @@
         }
       }
     },
-    "Platform" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プラットフォーム"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "平台"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "平台"
-          }
-        }
-      }
-    },
     "Plays a preview of the video" : {
       "comment" : "Accessibility hint on a Composer video pill.",
       "localizations" : {
@@ -50737,50 +49967,6 @@
         }
       }
     },
-    "Plugin %@ is available. This plugin is linked from a local checkout; update that checkout to %@ or newer." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プラグイン %@ が利用可能です。このプラグインはローカルのチェックアウトからリンクされています。そのチェックアウトを %@ 以上へ更新してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "插件 %@ 已可用。此插件链接自本地检出，请将该检出更新到 %@ 或更高版本。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "外掛 %@ 已推出。此外掛連結自本機的 checkout；請將該 checkout 更新到 %@ 以上版本。"
-          }
-        }
-      }
-    },
-    "Plugin & Helper" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プラグインと Helper"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "插件与 Helper"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "外掛與 Helper"
-          }
-        }
-      }
-    },
     "Plugin Directory" : {
       "localizations" : {
         "zh-Hans" : {
@@ -50807,47 +49993,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "插件已更新到主机"
-          }
-        }
-      }
-    },
-    "Plugin and Helper on %lld Hosts" : {
-      "comment" : "Under the updates card's title: plugins and Helpers have updates. Argument: on how many Hosts.",
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Plugin and Helper on %lld Host"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Plugin and Helper on %lld Hosts"
-                }
-              }
-            }
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 台のホストのプラグインと Helper"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 台主机上的插件和 Helper"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 台主機上的外掛和 Helper"
           }
         }
       }
@@ -50915,28 +50060,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請將相機對準電腦上顯示的配對碼。"
-          }
-        }
-      }
-    },
-    "Point the camera at the code, then choose the machine's servers. The machine is added as a Host." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "カメラでコードをかざしてから、マシンのサーバーを選んでください。マシンがホストとして追加されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "将相机对准二维码，然后选择这台机器上的服务器，即可将该机器添加为主机。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "請將相機對準代碼，然後選擇這台機器上的伺服器，這台機器會被加入為主機。"
           }
         }
       }
@@ -54444,29 +53567,6 @@
       }
     },
     "Remove Note" : {},
-    "Remove Old Copy" : {
-      "comment" : "Plugin notice action button",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "古いコピーを削除"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "移除旧副本"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "移除舊副本"
-          }
-        }
-      }
-    },
     "Remove Saved Chat" : {
       "localizations" : {
         "ja" : {
@@ -57062,28 +56162,6 @@
         }
       }
     },
-    "Run these on the machine. The second command shows a QR code." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このマシンでこれらのコマンドを実行してください。2 つ目のコマンドは QR コードを表示します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在机器上运行以下命令。第二条命令会显示二维码。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "請在機器上執行這些指令。第二個指令會顯示 QR Code。"
-          }
-        }
-      }
-    },
     "Running" : {
       "comment" : "Background work that is still running",
       "localizations" : {
@@ -57103,28 +56181,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "執行中"
-          }
-        }
-      }
-    },
-    "Running on Host…" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ホストで実行中…"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在主机上运行…"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在主機上執行…"
           }
         }
       }
@@ -57709,28 +56765,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重新掃描"
-          }
-        }
-      }
-    },
-    "Scan It" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "スキャン"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "扫码"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "掃描"
           }
         }
       }
@@ -59127,28 +58161,6 @@
         }
       }
     },
-    "Set Up Herdr on Windows" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Windows で Herdr をセットアップ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在 Windows 上配置 Herdr"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在 Windows 上設定 Herdr"
-          }
-        }
-      }
-    },
     "Set in the Agent’s shell. ~ and $HOME are each Host’s home folder. A variable here wins over the Account’s." : {
       "localizations" : {
         "ja" : {
@@ -59343,28 +58355,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在整理最後幾個字…"
-          }
-        }
-      }
-    },
-    "Setup Guide" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "セットアップガイド"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "设置指南"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "設定指南"
           }
         }
       }
@@ -60028,28 +59018,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "顯示終端機"
-          }
-        }
-      }
-    },
-    "Show a Pairing Code" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ペアリングコードを表示"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "显示配对码"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "顯示配對碼"
           }
         }
       }
@@ -66593,50 +65561,6 @@
         }
       }
     },
-    "The Heeler plugin is disabled and out of date: %@ → %@. Update it, then turn it on:" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Heeler プラグインはオフで旧版です: %@ → %@。更新してからオンにしてください:"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Heeler 插件已停用且版本过旧：%@ → %@。请先更新再将其开启："
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Heeler 外掛已停用且版本過舊：%@ → %@。請更新後再啟用："
-          }
-        }
-      }
-    },
-    "The Heeler plugin is disabled, so this Host sends no notifications or Live Activity updates." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Heeler プラグインがオフのため、このホストは通知もライブアクティビティの更新も送信しません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Heeler 插件已停用，因此此主机不会发送通知或实时活动更新。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Heeler 外掛已停用，因此此主機不會傳送通知或即時動態更新。"
-          }
-        }
-      }
-    },
     "The Heeler plugin is missing or turned off on this Host. See this Host's page in Hosts, then check again." : {
       "localizations" : {
         "ja" : {
@@ -68023,28 +66947,6 @@
         }
       }
     },
-    "The Host did not finish in time. The change may still complete there, so run the checks again in a minute." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ホストが時間内に完了しませんでした。変更はホスト側で完了している可能性があるため、1分後に再チェックを実行してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主机未及时完成操作。更改可能仍会在主机上完成，请稍等一分钟后重新检查。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主機未及時完成。該變更可能仍會在那裡完成，請一分鐘後再次執行檢查。"
-          }
-        }
-      }
-    },
     "The Host did not finish its Usage response." : {
       "localizations" : {
         "ja" : {
@@ -68156,28 +67058,6 @@
         }
       }
     },
-    "The Host has Node.js %@ but no npm, so nothing changed. Install npm (a separate package on Debian and Ubuntu), then try again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ホストには Node.js %@ はありますが npm がないため、変更は行われていません。npm（Debian と Ubuntu では別パッケージ）をインストールしてから、再試行してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主机已安装 Node.js %@，但缺少 npm，因此未做任何更改。请先安装 npm（在 Debian 和 Ubuntu 上为独立软件包），然后重试。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主機有 Node.js %@，但沒有 npm，因此沒有任何變更。請安裝 npm（在 Debian 和 Ubuntu 上是獨立套件），然後再試一次。"
-          }
-        }
-      }
-    },
     "The Host has Tmux %@, and Kevin needs %@ or newer" : {
       "localizations" : {
         "en" : {
@@ -68247,28 +67127,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "主機尚未回應上一次的設定變更。"
-          }
-        }
-      }
-    },
-    "The Host has plugin %@, newer than the published %@, so Kevin did not update it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ホストのプラグイン %@ は公開版 %@ より新しいため、Kevin は更新しませんでした。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主机上的插件版本为 %@，比已发布的 %@ 更新，因此 Kevin 未对其进行更新。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主機的外掛為 %@，比已發布的 %@ 更新，因此 Kevin 沒有更新它。"
           }
         }
       }
@@ -69434,28 +68292,6 @@
         }
       }
     },
-    "The Node.js Kevin found on the Host is %@, and the plugin needs %lld or newer, so nothing changed. Install a newer version or make it the default, then try again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin が見つけたホストの Node.js は %@ で、プラグインは %lld 以上を必要とするため、変更は行われていません。新しいバージョンをインストールするか既定に設定してから、再試行してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin 在主机上找到的 Node.js 版本为 %@，而插件需要 %lld 或更高版本，因此未做任何更改。请安装更高版本或将其设为默认版本，然后重试。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kevin 在主機上找到的 Node.js 為 %@，而外掛需要 %lld 或更新版本，因此沒有任何變更。請安裝較新的版本或將其設為預設，然後再試一次。"
-          }
-        }
-      }
-    },
     "The Node.js the Host Helper was set up with has gone from this Host. Repair it from this Host's details." : {
       "localizations" : {
         "ja" : {
@@ -70061,72 +68897,6 @@
         }
       }
     },
-    "The change failed unexpectedly. (%@)" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "変更に予期せず失敗しました。(%@)"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更改意外失败。（%@）"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "變更意外失敗。（%@）"
-          }
-        }
-      }
-    },
-    "The change finished, but the plugin could not be read back. Run the checks again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "変更は完了しましたが、プラグインを読み戻せませんでした。再チェックを実行してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更改已完成，但无法重新读取插件状态。请重新运行检查。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "變更已完成，但無法回讀外掛。請再次執行檢查。"
-          }
-        }
-      }
-    },
-    "The change finished, but the plugin still needs the attention described above." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "変更は完了しましたが、プラグインは前述の対処を必要としています。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更改已完成，但插件仍需按上述说明处理。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "變更已完成，但外掛仍需要上述事項的處理。"
-          }
-        }
-      }
-    },
     "The changes could not be saved." : {},
     "The check was cancelled before it finished." : {
       "localizations" : {
@@ -70446,28 +69216,6 @@
         }
       }
     },
-    "The connection ended during the change, which may still finish on the Host. Run the checks again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "変更の途中で接続が終わりました。処理はホスト側で完了している可能性があります。再チェックを実行してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "连接在更改过程中断开，操作可能仍会在主机上完成。请重新运行检查。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "變更期間連線已中斷，該變更可能仍會在主機上完成。請再次執行檢查。"
-          }
-        }
-      }
-    },
     "The connection ended or the Host took too long, and Kevin could not read what is installed there now. Try again once the Host is connected." : {
       "localizations" : {
         "ja" : {
@@ -70491,7 +69239,7 @@
       }
     },
     "The connection ended or the Host took too long, and it still has %@ %@. The update may still finish there, so check again in a minute." : {
-      "comment" : "Arguments: Heeler Plugin or Host Helper, then the version the Host holds.",
+      "comment" : "Arguments: Host Helper, then the version the Host holds.",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -70737,28 +69485,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "協調伺服器傳來的登入連結不是 https"
-          }
-        }
-      }
-    },
-    "The current plugin keeps its own registrations, so turn Notifications back on for this Host in Settings › Notifications afterwards." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "現在のプラグインは自身の登録を保持するため、あとで「設定 › 通知」でこのホストの通知を再びオンにしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "当前插件会保留其自身的注册信息，请稍后前往“设置”>“通知”重新开启此主机的通知。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "目前的外掛會保留自己的註冊，因此之後請在「設定 › 通知」中重新為此主機開啟通知。"
           }
         }
       }
@@ -72410,50 +71136,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "外掛清單的回應無效。"
-          }
-        }
-      }
-    },
-    "The plugin on the Host changed since the checks, so nothing changed. Run the checks again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "チェック以降にホストのプラグインが変更されていたため、変更は行われていません。再チェックを実行してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自上次检查以来主机上的插件已发生变化，因此未做任何更改。请重新运行检查。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "檢查後主機上的外掛已變更，因此沒有任何變更。請再次執行檢查。"
-          }
-        }
-      }
-    },
-    "The plugin's build step (npm ci) failed on the Host. Check that SSH commands there find Node.js 20 or newer and npm." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プラグインのビルド手順（npm ci）がホストで失敗しました。SSH コマンドがそこで Node.js 20 以降と npm を見つけられているか確認してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "插件在主机上的构建步骤（npm ci）失败。请确认主机上的 SSH 命令能够找到 Node.js 20 或更高版本以及 npm。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主機上外掛的建置步驟（npm ci）失敗。請確認該處的 SSH 指令能找到 Node.js 20 或更新版本以及 npm。"
           }
         }
       }
@@ -75300,74 +73982,6 @@
       }
     },
     "This Host is no longer in the catalog." : {},
-    "This Host runs an old Heeler plugin under its former name, and the current plugin is disabled. Remove the old copy, then install the current plugin and turn it on." : {
-      "comment" : "Plugin notice",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このホストは Heeler プラグインの旧版を旧名で動かしており、現在のプラグインはオフです。旧版を削除してから、現在のプラグインをインストールしてオンにしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此主机正在运行使用旧名称的旧版 Heeler 插件，且当前插件已停用。请移除旧副本，然后安装并开启当前插件。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此主機上執行的是以舊名稱安裝的舊版 Heeler 外掛，而目前的外掛已停用。請移除舊版，再安裝目前的外掛並啟用。"
-          }
-        }
-      }
-    },
-    "This Host runs an old Heeler plugin under its former name, and the current plugin is disabled. Remove the old copy, then turn the current plugin on." : {
-      "comment" : "Plugin notice",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このホストは Heeler プラグインの旧版を旧名で動かしており、現在のプラグインはオフです。旧版を削除してから、現在のプラグインをオンにしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此主机正在运行使用旧名称的旧版 Heeler 插件，且当前插件已停用。请移除旧副本，然后开启当前插件。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此主機上執行的是以舊名稱安裝的舊版 Heeler 外掛，而目前的外掛已停用。請移除舊版，再啟用目前的外掛。"
-          }
-        }
-      }
-    },
-    "This Host runs an old Heeler plugin under its former name. Remove it, then install the current plugin." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このホストは Heeler プラグインの旧版を旧名で動かしています。削除してから現在のプラグインをインストールしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此主机正在运行使用旧名称的旧版 Heeler 插件。请将其移除，然后安装当前插件。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此主機上執行的是以舊名稱安裝的舊版 Heeler 外掛。請移除它，再安裝目前的外掛。"
-          }
-        }
-      }
-    },
     "This Host uses an overlay network that no longer exists. Edit the Host and choose another network, or Direct." : {
       "localizations" : {
         "ja" : {
@@ -78897,29 +77511,6 @@
         }
       }
     },
-    "Turn On Plugin" : {
-      "comment" : "Plugin notice action button",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プラグインをオンにする"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "开启插件"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "啟用外掛"
-          }
-        }
-      }
-    },
     "Turn failed" : {
       "localizations" : {
         "ja" : {
@@ -78992,28 +77583,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "關閉後，此裝置會停止從 %@ 讀取 Token 用量與用量上限，它也不再出現在「用量」分頁和小工具中。"
-          }
-        }
-      }
-    },
-    "Turn on SSH" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SSH をオンにする"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "开启 SSH"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "開啟 SSH"
           }
         }
       }
@@ -79954,29 +78523,6 @@
         }
       }
     },
-    "Update Plugin" : {
-      "comment" : "Plugin notice action button",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プラグインを更新"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更新插件"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更新外掛"
-          }
-        }
-      }
-    },
     "Update Rex on the Host." : {},
     "Update Tmux on the Host, then check again." : {
       "localizations" : {
@@ -80000,29 +78546,6 @@
         }
       }
     },
-    "Update and Turn On" : {
-      "comment" : "Plugin notice action button",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更新してオンにする"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更新并开启"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更新並啟用"
-          }
-        }
-      }
-    },
     "Update available" : {
       "localizations" : {
         "ja" : {
@@ -80041,28 +78564,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "有可用更新"
-          }
-        }
-      }
-    },
-    "Update available: %@ → %@. Run this on the Host:" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更新があります: %@ → %@。ホストで次を実行してください:"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "有可用更新：%@ → %@。请在主机上运行以下命令："
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "有可用更新：%@ → %@。請在主機上執行："
           }
         }
       }
@@ -80236,7 +78737,7 @@
       }
     },
     "Update waiting its turn" : {
-      "comment" : "On a Plugin or Helper row: its update starts after another on the same Host.",
+      "comment" : "On a Helper row: its update starts after another on the same Host.",
       "extractionState" : "extracted_with_value",
       "localizations" : {
         "en" : {
@@ -81887,28 +80388,6 @@
         }
       }
     },
-    "Version 0.7.5 or newer, with Node 20 or newer." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "バージョン 0.7.5 以降で、Node 20 以降が必要です。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "0.7.5 或更高版本，且需 Node 20 或更高版本。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "版本 0.7.5 或更新，並搭配 Node 20 或更新版本。"
-          }
-        }
-      }
-    },
     "Video" : {
       "localizations" : {
         "ja" : {
@@ -82930,7 +81409,7 @@
       }
     },
     "What Kevin installed on %@. Newer versions arrive with updates to the app." : {
-      "comment" : "Under Host detail's Plugin & Helper section. Argument: the Host's name.",
+      "comment" : "Under Host detail's Host Helper section. Argument: the Host's name.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -83169,72 +81648,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Windows"
-          }
-        }
-      }
-    },
-    "Windows Hosts are added by hand with their address and login." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Windows のホストは、アドレスとログイン情報で手動追加します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Windows 主机需使用地址和登录信息手动添加。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Windows 主機需以位址和登入資訊手動新增。"
-          }
-        }
-      }
-    },
-    "Windows Hosts are added by hand: in Hosts, tap Add Host and enter the address and login." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Windows のホストは手動で追加します。「ホスト」で「ホストを追加」をタップし、アドレスとログイン情報を入力してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Windows 主机需手动添加：在“主机”中，轻点“添加主机”并输入地址和登录信息。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Windows 主機需手動新增：在「主機」中點「新增主機」，並輸入位址和登入資訊。"
-          }
-        }
-      }
-    },
-    "Windows Setup Guide" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Windows セットアップガイド"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Windows 设置指南"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Windows 設定指南"
           }
         }
       }
@@ -85778,50 +84191,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "launchd 尚未載入此服務。%@"
-          }
-        }
-      }
-    },
-    "macOS / Linux" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "macOS / Linux"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "macOS / Linux"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "macOS / Linux"
-          }
-        }
-      }
-    },
-    "mise, Volta, fnm, nvm, asdf, nodenv, nvs, nodebrew, n, proto, pnpm, Homebrew, the SSH PATH, Nix, snap, MacPorts and the login shell" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "mise、Volta、fnm、nvm、asdf、nodenv、nvs、nodebrew、n、proto、pnpm、Homebrew、SSH PATH、Nix、snap、MacPorts、ログインシェル"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "mise、Volta、fnm、nvm、asdf、nodenv、nvs、nodebrew、n、proto、pnpm、Homebrew、SSH PATH、Nix、snap、MacPorts 以及登录 shell"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "mise、Volta、fnm、nvm、asdf、nodenv、nvs、nodebrew、n、proto、pnpm、Homebrew、SSH PATH、Nix、snap、MacPorts 與登入 Shell"
           }
         }
       }

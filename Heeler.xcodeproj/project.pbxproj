@@ -1334,7 +1334,6 @@
 		ED24AA39EBC4BC6B7341EEFB /* TransportError+Presentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8133B7654CEFC5533DCDCC5A /* TransportError+Presentation.swift */; };
 		ED57E9F12593EED3D77348D5 /* HerdrCoreWindowsExtensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CB2268FB48A0927294C6D9F /* HerdrCoreWindowsExtensions.swift */; };
 		ED78C30BC1FC7F679D392EDF /* ConsoleHostSectionHeaderPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C85214981DECFA178F08F06F /* ConsoleHostSectionHeaderPresentation.swift */; };
-		EDCA9C0852CF19844BC45B5C /* HeelerPluginActionRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C7DA4EBAE92027FE62DD769 /* HeelerPluginActionRunner.swift */; };
 		EE4C4556B4E0C0756197ACB4 /* OpenCodeStopGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D805E9B00D2AD2F488D8686 /* OpenCodeStopGuard.swift */; };
 		EE7B32B6B28FC299AF4E6780 /* HostHelperStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6F76BD3446176C286DADD49 /* HostHelperStoreTests.swift */; };
 		EF35E377AB6581F87CB8B3C7 /* HarnessConfigEditViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7111A42C63E70C891B72315A /* HarnessConfigEditViews.swift */; };
@@ -1836,7 +1835,6 @@
 		3C41D50DA424B38BB4ADD64E /* TmuxStatusWrite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TmuxStatusWrite.swift; sourceTree = "<group>"; };
 		3C4EC4891D805C617F78CF27 /* HerdrCoreConsolePlacementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreConsolePlacementTests.swift; sourceTree = "<group>"; };
 		3C5A5FB02303833EDA1ABFEA /* HostHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostHelper.swift; sourceTree = "<group>"; };
-		3C7DA4EBAE92027FE62DD769 /* HeelerPluginActionRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeelerPluginActionRunner.swift; sourceTree = "<group>"; };
 		3C89BC31B4F07D5241B092FA /* OverlayNetworkFormView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverlayNetworkFormView.swift; sourceTree = "<group>"; };
 		3C9CA9CA8DEAB0711D3B5045 /* AgentUsagePageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentUsagePageTests.swift; sourceTree = "<group>"; };
 		3CB2268FB48A0927294C6D9F /* HerdrCoreWindowsExtensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreWindowsExtensions.swift; sourceTree = "<group>"; };
@@ -3747,7 +3745,6 @@
 			isa = PBXGroup;
 			children = (
 				2217DB299295885EF47ABFD5 /* HeelerPlugin.swift */,
-				3C7DA4EBAE92027FE62DD769 /* HeelerPluginActionRunner.swift */,
 				855761259C91663F64F7218C /* HeelerPluginViews.swift */,
 				8812FD48BD249696F36EAAFB /* HerdrCommandLine.swift */,
 				528102CE857A3E15E5C215F8 /* HerdrCoreEnvironmentSection.swift */,
@@ -5613,7 +5610,6 @@
 				6C33AC12CE7ACC5730240A75 /* HeelerApp.swift in Sources */,
 				774DA9A1D528F1354DB777A8 /* HeelerAppModel.swift in Sources */,
 				849BECE4DCE9A6C51C86EB65 /* HeelerPlugin.swift in Sources */,
-				EDCA9C0852CF19844BC45B5C /* HeelerPluginActionRunner.swift in Sources */,
 				3D21AAD999AE7ADD02E84634 /* HeelerPluginInstallation.swift in Sources */,
 				72A8E55DBF189B769BDB2FA7 /* HeelerPluginStatusStore.swift in Sources */,
 				1881DE90266966B3C081DA97 /* HeelerPluginViews.swift in Sources */,
