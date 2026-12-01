@@ -11,17 +11,19 @@ import { dirname, join } from "node:path";
 import { fitLine } from "../shared/notification-detail.js";
 import {
   SAME_PROMPT_MS,
-  blocksOf,
   claudeConversation,
   cmuxDetail,
   instant,
+  isHarnessText,
+  isHumanPrompt,
   isPrompt,
   lastWords,
+  promptText,
   plain,
   textOf,
 } from "./detail.js";
 import { includesText, wantsCmuxFollower } from "./notifier.js";
-import { claudeTail, codexTail } from "./transcript.js";
+import { DEEPEST_TAIL_BYTES, agyTail, claudeTail, codexTail } from "./transcript.js";
 
 const FILE = join("cmux", "summaries.json");
 // Under the 256 KB the loop reads at most, which it drops whole when over.
@@ -35,9 +37,9 @@ const WORKING_EVERY_MS = 5000;
 const MISSING_FOR_MS = 30_000;
 // A message may not be written yet when the pane first reads as finished.
 const TRIES_WHEN_EMPTY = 4;
+// How far back an idle pane's transcript is read, in turn, for the last thing it said.
+const STEPS_BACK = [1024 * 1024, 2 * 1024 * 1024, DEEPEST_TAIL_BYTES];
 const SECOND_MS = 1000;
-// What the CLI writes into a prompt that no one typed.
-const NOT_TYPED = /^(<(command-|local-command|system-reminder|user-prompt-submit-hook|bash-)|\[Request interrupted)/;
 
 /** Whether the pane holds another session, or has had a prompt or request since `pane` was taken. */
 function hasMovedOn(pane) {
@@ -60,15 +62,10 @@ const wordsOf = (k, text, at) => {
   return line === "" || at === null || at === undefined ? null : { k, text: line, at };
 };
 
-function promptText(entry) {
-  const { content } = entry.message;
-  return typeof content === "string" ? content : blocksOf(entry).filter((block) => block.type === "text").map((block) => block.text).join("\n");
-}
-
 /** A prompt a person typed, which is shown as it was. */
 function typedPrompt(entry) {
   const text = promptText(entry);
-  return NOT_TYPED.test(text.trimStart()) ? null : wordsOf("prompt", text, entry.at);
+  return isHarnessText(text) ? null : wordsOf("prompt", text, entry.at);
 }
 
 // The notification's own generic words are no summary, so only a request or
@@ -80,22 +77,27 @@ function askedWords(detail, notice) {
   return wordsOf("ask", text, notice.createdAt);
 }
 
+// A pane that is busy or at rest shows the prompt it was given when it has said nothing at all.
+const isAtWork = (status) => status === "working" || status === "idle";
+
 function claudeWords({ status, entries, pane }) {
   const conversation = claudeConversation(entries, pane.session.id, { end: Infinity, latest: Infinity });
-  const promptAt = conversation.findLastIndex(isPrompt);
-  const prompt = promptAt < 0 ? null : conversation[promptAt];
+  const humanAt = conversation.findLastIndex(isHumanPrompt);
+  const prompt = humanAt < 0 ? null : conversation[humanAt];
   const start = pane.strongAt ?? 0;
-  // A prompt a hook reported that the transcript does not hold yet: what it holds is an earlier turn's.
-  if (start > 0 && prompt !== null && prompt.at + SAME_PROMPT_MS < start) return null;
-  if (status === "working" && prompt === null && start === 0) return null;
-  const after = conversation.slice(promptAt + 1).filter((entry) => start === 0 || entry.at + SECOND_MS > start);
+  // A prompt of any kind that a hook reported and the transcript does not hold yet: what it holds is an earlier turn's.
+  const newest = conversation.findLast(isPrompt);
+  if (start > 0 && newest !== undefined && newest.at + SAME_PROMPT_MS < start) return null;
+  // A turn the harness began leaves the person's turn where it was.
+  const after = conversation.slice(humanAt + 1).filter((entry) => prompt !== null || start === 0 || entry.at + SECOND_MS > start);
   if (status === "error") {
     const last = lastWords(after, (entry) => entry.isApiErrorMessage === true);
     return last === undefined ? null : wordsOf("error", textOf(last), last.at);
   }
-  const last = lastWords(after, (entry) => !entry.isApiErrorMessage);
+  const isSaid = (entry) => !entry.isApiErrorMessage;
+  const last = lastWords(after, isSaid) ?? (status === "working" ? undefined : lastWords(conversation, isSaid));
   if (last !== undefined) return wordsOf("said", plain(textOf(last)), last.at);
-  return status === "working" && prompt !== null ? typedPrompt(prompt) : null;
+  return isAtWork(status) && prompt !== null ? typedPrompt(prompt) : null;
 }
 
 const assistantText = (entry) => {
@@ -139,12 +141,32 @@ function codexWords({ status, entries, pane }) {
     .slice(Math.max(opened, 0))
     .filter((entry) => start === 0 || entry.at + SECOND_MS > start)
     .findLast(isEvent(["user_message"]));
-  return status === "working" && typed !== undefined ? wordsOf("prompt", typed.payload.message, typed.at) : null;
+  return isAtWork(status) && typed !== undefined ? wordsOf("prompt", typed.payload.message, typed.at) : null;
+}
+
+// Antigravity's step log: what the model said is a PLANNER_RESPONSE it wrote, a prompt is the user's own input.
+const isAgy = (type, source) => (entry) => entry.type === type && entry.source === source;
+const isAgyPrompt = isAgy("USER_INPUT", "USER_EXPLICIT");
+const isAgyReply = (entry) => isAgy("PLANNER_RESPONSE", "MODEL")(entry) && typeof entry.content === "string" && entry.content.trim() !== "";
+
+function agyWords({ status, entries }) {
+  const stamped = entries.map((entry) => ({ ...entry, at: instant(entry.created_at) })).filter((entry) => entry.at !== null);
+  const promptAt = stamped.findLastIndex(isAgyPrompt);
+  const after = stamped.slice(promptAt + 1);
+  if (status === "error") {
+    const failed = after.findLast(isAgy("ERROR_MESSAGE", "SYSTEM"));
+    return failed === undefined ? null : wordsOf("error", failed.content, failed.at);
+  }
+  const said = after.findLast(isAgyReply) ?? (status === "working" ? undefined : stamped.findLast(isAgyReply));
+  if (said !== undefined) return wordsOf("said", plain(said.content), said.at);
+  return isAtWork(status) && promptAt >= 0 ? wordsOf("prompt", stamped[promptAt].content, stamped[promptAt].at) : null;
 }
 
 const READERS = {
-  claude: { tail: (pane, home, known) => claudeTail({ configDir: pane.homes?.claude || join(home, ".claude"), sessionId: pane.session.id, cwd: pane.session.cwd, known }), words: claudeWords },
-  codex: { tail: (pane, home, known) => codexTail({ codexHome: pane.homes?.codex || join(home, ".codex"), sessionId: pane.session.id, known }), words: codexWords },
+  // Antigravity's step log is small, so a working pane's is read back as an idle one's is.
+  agy: { stepsBackWhenWorking: true, tail: (pane, home, known, bytes) => agyTail({ agyHome: join(home, ".gemini", "antigravity-cli", "brain"), sessionId: pane.session.id, known, bytes }), words: agyWords },
+  claude: { tail: (pane, home, known, bytes) => claudeTail({ configDir: pane.homes?.claude || join(home, ".claude"), sessionId: pane.session.id, cwd: pane.session.cwd, known, bytes }), words: claudeWords },
+  codex: { tail: (pane, home, known, bytes) => codexTail({ codexHome: pane.homes?.codex || join(home, ".codex"), sessionId: pane.session.id, known, bytes }), words: codexWords },
 };
 
 /**
@@ -198,6 +220,31 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     writtenAt = now();
   }
 
+  // An idle pane's last message may lie before the end of a large transcript, past tool output.
+  async function wordsFurtherBack(item, state, reader, tail) {
+    let readTo = tail.size - (tail.from ?? 0);
+    let prompted = null;
+    for (const bytes of STEPS_BACK) {
+      if (tail.from === 0 || readTo >= tail.size) break;
+      const wider = await reader.tail(item.pane, home, { path: state.path, stamp: null }, bytes);
+      if (wider === null) break;
+      const words = reader.words({ status: item.status, entries: wider.entries, pane: item.pane });
+      if (words !== null && words.k !== "prompt") return words;
+      prompted ??= words;
+      readTo = wider.size - (wider.from ?? 0);
+      if (wider.from === 0) break;
+    }
+    // A prompt is the last resort: the words may lie further back than the prompt was found.
+    return prompted;
+  }
+
+  // What cmux kept of a finished turn's message, for a transcript that has none to show.
+  function keptWords({ pane, status }, mtimeMs) {
+    const kept = pane.entry;
+    if (status !== "idle" || pane.kind !== "claude" || kept === undefined || !kept.lastSubtitle.startsWith("Completed")) return null;
+    return kept.updatedAt + SECOND_MS < mtimeMs ? null : wordsOf("said", plain(kept.lastBody), kept.updatedAt);
+  }
+
   async function transcriptWords(item, state) {
     const { pane, status } = item;
     const reader = READERS[pane.kind];
@@ -211,22 +258,32 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     missing.delete(pane.session.id);
     state.path = tail.path;
     state.stamp = tail.stamp;
-    return tail.unchanged ? state.words : reader.words({ status, entries: tail.entries, pane });
+    if (tail.unchanged) return state.words;
+    const words = reader.words({ status, entries: tail.entries, pane });
+    // A prompt stands only until the last message is found, and what cmux kept is better than it.
+    if ((words !== null && words.k !== "prompt") || (status === "working" && !reader.stepsBackWhenWorking)) return words;
+    const deeper = await wordsFurtherBack(item, state, reader, tail);
+    if (deeper !== null && deeper.k !== "prompt") return deeper;
+    return keptWords(item, tail.mtimeMs) ?? deeper ?? words;
   }
 
   const wordsFor = async (item, state) => {
     const { pane, status } = item;
     if (status === "blocked") {
       const detail = await cmuxDetail({ status, pane, notice: pane.notice, feed: pane.feed, current: pane.current, home, noticeWords: false });
-      return askedWords(detail, pane.notice);
+      // No request or open question found: the last thing it said, which is what it waits on.
+      return askedWords(detail, pane.notice) ?? transcriptWords(item, state);
     }
     return ["working", "idle", "error"].includes(status) ? transcriptWords(item, state) : null;
   };
 
+  // An idle pane's message may not be written yet: until then it shows its prompt, or nothing.
+  const isProvisional = (words) => words === null || words.k === "prompt";
+
   const isDue = (state) =>
     state.words === undefined ||
     (now() - state.readAt >= WORKING_EVERY_MS &&
-      (state.isWorking || (state.words === null && state.tries < TRIES_WHEN_EMPTY)));
+      (state.isWorking || (isProvisional(state.words) && state.tries < TRIES_WHEN_EMPTY)));
 
   // Only a report that names a session says the pane still holds it: any other can come from a replacement process.
   const newsOf = ({ pane }) => JSON.stringify([pane.session?.id, pane.sessionPid, pane.sessionAt]);

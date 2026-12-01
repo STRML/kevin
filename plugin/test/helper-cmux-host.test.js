@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { followRegisteredSessions } from "../helper/core/follower.js";
-import { processInspector, userActivityReader } from "../helper/cmux/host.js";
+import { parseProcessStarts, processInspector, processStarts, processSurface, userActivityReader } from "../helper/cmux/host.js";
 import { PaneBook } from "../helper/cmux/panes.js";
 import { CmuxTurnState } from "../helper/cmux/turn-state.js";
 import { openRequests, resolveCmuxSocket } from "../helper/cmux/socket.js";
@@ -537,5 +537,54 @@ suite("a cmux registration", () => {
     await follower.stop();
     rmSync(directory, { recursive: true, force: true });
     assert.deepEqual(logs.filter((line) => line.includes('"cmux"')), []);
+  });
+});
+
+suite("when processes began, and whether they hold their terminal", () => {
+  const listing = "  4242  4242  4242 Tue Dec  1 17:47:47 2026\n    77    70    90 Mon Nov  2 08:05:09 2026\n   310   310    -1 Mon Nov  2 08:05:09 2026\n";
+
+  test("reads each process's start in whole seconds, and whether its group is its terminal's foreground", () => {
+    const starts = parseProcessStarts(listing);
+    assert.deepEqual(starts.get(4242), { start: Date.parse("2026-12-01T17:47:47") / 1000, isForeground: true });
+    assert.deepEqual(starts.get(77), { start: Date.parse("2026-11-02T08:05:09") / 1000, isForeground: false });
+    assert.equal(starts.get(310).isForeground, false);
+  });
+
+  test("leaves out a line that is not a pid, its groups and a start", () => {
+    assert.equal(parseProcessStarts("garbage\n  12 not a date\n  12 3 4 not a date\n").size, 0);
+  });
+
+  test("asks ps for only the pids it is given, once", async () => {
+    const asked = [];
+    const starts = await processStarts({ ps: async (args) => (asked.push(args), listing) })([4242, 77, 1, 0, -3, 2.5]);
+    assert.deepEqual(asked, [["-o", "pid=,pgid=,tpgid=,lstart=", "-p", "4242,77"]]);
+    assert.equal(starts.size, 3);
+  });
+
+  test("asks nothing for no pids", async () => {
+    let calls = 0;
+    await processStarts({ ps: async () => (calls += 1, "") })([]);
+    assert.equal(calls, 0);
+  });
+
+  test("takes ps's failure to find any process as none alive, and any other failure as a failure", async () => {
+    const none = Object.assign(new Error("exit 1"), { code: 1, stdout: "" });
+    assert.equal((await processStarts({ ps: async () => Promise.reject(none) })([4242])).size, 0);
+    await assert.rejects(processStarts({ ps: async () => Promise.reject(new Error("timed out")) })([4242]));
+  });
+});
+
+suite("which surface a process was started in", () => {
+  const surface = "0BB6A771-1111-4222-8333-444455556666";
+
+  test("is the upper-cased CMUX_SURFACE_ID of its environment", async () => {
+    const of = processSurface({ readEnvironment: async (pid, names) => (assert.deepEqual(names, ["CMUX_SURFACE_ID"]), { CMUX_SURFACE_ID: surface.toLowerCase() }) });
+    assert.equal(await of(4242), surface);
+  });
+
+  test("is null for a process that does not carry one, or whose environment cannot be read", async () => {
+    assert.equal(await processSurface({ readEnvironment: async () => ({}) })(4242), null);
+    assert.equal(await processSurface({ readEnvironment: async () => null })(4242), null);
+    assert.equal(await processSurface({ readEnvironment: async () => Promise.reject(new Error("no")) })(4242), null);
   });
 });

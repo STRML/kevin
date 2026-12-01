@@ -3,15 +3,19 @@
   "files": [
     {
       "path": "cmux/detail.js",
-      "sha256": "282c0baeff1c9c10ce0dc6cd3bf9056e4cc9d712fc9ec72fdeb375ec634cec2e"
+      "sha256": "2eb46621eee50ceb9e8476f1d251e43e76ac06c19abb228a59cc8ba221cd3f4f"
     },
     {
       "path": "cmux/follower.js",
-      "sha256": "b9b8e61b0249a1dcbeecd52888df66b49b7076a71d38a5649a78619853eb9013"
+      "sha256": "914cd04f1bed8dfa48c51ee522ce2f0abf78467b4017e2c752ddcd3070f7e63a"
+    },
+    {
+      "path": "cmux/hook-sessions.js",
+      "sha256": "c5fe6ea820d60e69c9608e4d79be45e1d8e38c2aac7835052c032466bc043798"
     },
     {
       "path": "cmux/host.js",
-      "sha256": "99785eeee72fd650f45841a8c02cf1c3acea29275d4ee6fc54f9c602ea9255cb"
+      "sha256": "6f93833cd212fa66ce634fab013128e35ebb3e86c57b96f5804bb94cb5fe1fe9"
     },
     {
       "path": "cmux/notifier.js",
@@ -31,7 +35,7 @@
     },
     {
       "path": "cmux/summaries.js",
-      "sha256": "da86988c95920884ef0e4c21667999d06c02bb67ec0d2c0be55571b25a3df7f9"
+      "sha256": "2dbbf5384b3d62e351f2b3a9b21019a292b587bf0e26374e9b2a24fc6e01d8be"
     },
     {
       "path": "cmux/title.js",
@@ -39,7 +43,7 @@
     },
     {
       "path": "cmux/transcript.js",
-      "sha256": "f51a006e80db2b1af2c1a71518f10a6ca799c1612adcd1c17bdb71100a680700"
+      "sha256": "82d87492700f68dd208f6d921438018cc85633cb0be2bd11950b3b358791bcbe"
     },
     {
       "path": "cmux/turn-state.js",

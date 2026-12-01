@@ -7,6 +7,8 @@ import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 
 const TAIL_BYTES = 512 * 1024;
+/** How far back a read may go for the last words of an idle pane. */
+export const DEEPEST_TAIL_BYTES = 4 * 1024 * 1024;
 const PROJECT_LIMIT = 2000;
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -14,7 +16,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const isSessionId = (value) => typeof value === "string" && SESSION_ID.test(value) && !value.includes("..");
 
 /** What stands at `path` under `root`, or null where any step to it is a link or leaves `root`. */
-async function reached(root, path) {
+export async function reached(root, path) {
   let step = root;
   let status = null;
   for (const name of relative(root, path).split(sep)) {
@@ -33,7 +35,7 @@ const stampOf = (status) => `${status.size}:${status.mtimeMs}`;
  * for a file that may not be read. With `known` equal to the file's stamp the
  * lines are left unread and `unchanged` is set.
  */
-export async function readTail(root, path, { beforeOpen = () => {}, known = null } = {}) {
+export async function readTail(root, path, { beforeOpen = () => {}, known = null, bytes = TAIL_BYTES } = {}) {
   let file;
   try {
     // The root may itself be a link: the user's own choice of folder.
@@ -49,8 +51,8 @@ export async function readTail(root, path, { beforeOpen = () => {}, known = null
     if (now === null || now.ino !== status.ino || now.dev !== status.dev) return null;
     if (!status.isFile() || status.uid !== process.getuid()) return null;
     const stamp = stampOf(status);
-    if (stamp === known) return { stamp, unchanged: true, entries: null };
-    const from = Math.max(0, status.size - TAIL_BYTES);
+    if (stamp === known) return { stamp, unchanged: true, entries: null, size: status.size, mtimeMs: status.mtimeMs };
+    const from = Math.max(0, status.size - Math.min(bytes, DEEPEST_TAIL_BYTES));
     const buffer = Buffer.alloc(status.size - from);
     const { bytesRead } = await file.read(buffer, 0, buffer.length, from);
     // The first line may be cut short, and the last still being written.
@@ -62,7 +64,7 @@ export async function readTail(root, path, { beforeOpen = () => {}, known = null
         return [];
       }
     });
-    return { stamp, unchanged: false, entries };
+    return { stamp, unchanged: false, entries, size: status.size, mtimeMs: status.mtimeMs, from };
   } catch {
     return null;
   } finally {
@@ -88,11 +90,11 @@ const folderNames = async (path) => {
  * Claude Code's transcript: the working folder's project first, then the rest.
  * `known` is what an earlier read of this session returned (`path` and `stamp`).
  */
-export async function claudeTail({ configDir, sessionId, cwd, known = null }) {
+export async function claudeTail({ configDir, sessionId, cwd, known = null, bytes }) {
   if (!isSessionId(sessionId)) return null;
   const projects = join(configDir, "projects");
   const read = async (path, stamp) => {
-    const tail = await readTail(projects, path, { known: stamp });
+    const tail = await readTail(projects, path, { known: stamp, bytes });
     return tail === null ? null : { ...tail, path };
   };
   if (known?.path) {
@@ -126,11 +128,11 @@ function rolloutDays(sessionId) {
   });
 }
 
-export async function codexTail({ codexHome, sessionId, known = null }) {
+export async function codexTail({ codexHome, sessionId, known = null, bytes }) {
   if (!isSessionId(sessionId)) return null;
   const sessions = join(codexHome, "sessions");
   const read = async (path, stamp) => {
-    const tail = await readTail(sessions, path, { known: stamp });
+    const tail = await readTail(sessions, path, { known: stamp, bytes });
     return tail === null ? null : { ...tail, path };
   };
   if (known?.path) {
@@ -151,6 +153,14 @@ export async function codexTail({ codexHome, sessionId, known = null }) {
     if (name !== undefined) return read(join(sessions, day, name), null);
   }
   return null;
+}
+
+/** Antigravity's step log: `brain/<session>/.system_generated/logs/transcript_full.jsonl`, found by the session alone. */
+export async function agyTail({ agyHome, sessionId, known = null, bytes }) {
+  if (!isSessionId(sessionId)) return null;
+  const path = join(agyHome, sessionId, ".system_generated", "logs", "transcript_full.jsonl");
+  const tail = await readTail(agyHome, path, { known: known?.stamp ?? null, bytes });
+  return tail === null ? null : { ...tail, path };
 }
 
 export async function codexEntries(options) {

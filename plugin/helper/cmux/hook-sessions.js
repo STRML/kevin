@@ -1,0 +1,198 @@
+// Which Agent session a cmux pane holds, read from the files cmux keeps for its
+// hooks (`~/.cmuxterm/{claude,codex,antigravity}-hook-sessions.json`), so that a
+// pane is known right after the Helper starts and does not wait for a hook. An
+// entry counts only while its process is alive and began when the entry says it
+// did, which a reused process id cannot fake, and its process group is the
+// foreground group of its terminal, which an older Agent put in the background
+// of a pane another now holds is not. Read only; nothing is logged.
+
+import { constants } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
+import { join } from "node:path";
+
+import { isSessionId, reached } from "./transcript.js";
+
+const FILES = { claude: "claude-hook-sessions.json", codex: "codex-hook-sessions.json", agy: "antigravity-hook-sessions.json" };
+// The largest file read whole, far over what cmux keeps.
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+// A process shown alive or gone is taken as so for this long.
+const PROOF_LIFE_MS = 10_000;
+// A surface's newest entries that are asked about: older ones are not worth a process each.
+const PER_SURFACE = 8;
+// The process table's start time is whole seconds, floored.
+const START_SLACK_S = 1;
+
+// What cmux's own record says a pane is doing, for a pane none of whose signals the Helper has seen.
+const LIFECYCLE_STATUS = { idle: "idle", running: "working", backgroundWorkPending: "idle", needsInput: "blocked" };
+
+/** The status cmux's record of a pane's session implies, or "unknown". */
+export const statusOfEntry = (entry) => LIFECYCLE_STATUS[entry?.lifecycle] ?? "unknown";
+
+const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+const isPid = (value) => Number.isSafeInteger(value) && value > 1;
+
+function entryFrom(value) {
+  if (!isRecord(value)) return null;
+  const { surfaceId, sessionId, pid, pidStartSeconds, updatedAt, cwd, transcriptPath, lastBody, lastSubtitle, agentLifecycle } = value;
+  const isSound =
+    typeof surfaceId === "string" &&
+    surfaceId !== "" &&
+    isSessionId(sessionId) &&
+    isPid(pid) &&
+    Number.isFinite(pidStartSeconds) &&
+    Number.isFinite(updatedAt);
+  if (!isSound) return null;
+  return {
+    surface: surfaceId.toUpperCase(),
+    id: sessionId,
+    pid,
+    startedAt: pidStartSeconds,
+    updatedAt: Math.round(updatedAt * 1000),
+    cwd: typeof cwd === "string" ? cwd : null,
+    transcript: typeof transcriptPath === "string" ? transcriptPath : null,
+    lastBody: typeof lastBody === "string" ? lastBody : "",
+    lastSubtitle: typeof lastSubtitle === "string" ? lastSubtitle : "",
+    lifecycle: typeof agentLifecycle === "string" ? agentLifecycle : "",
+  };
+}
+
+/**
+ * The entries of cmux's file, newest first per surface, or null for a file that
+ * may not be read: reached through no link from `root`, a regular file the user
+ * owns, read to at most its cap, and told apart from a replacement by its inode.
+ */
+async function readEntries(root, name, known) {
+  let file;
+  try {
+    const inside = await realpath(root);
+    const path = join(inside, ".cmuxterm", name);
+    if ((await reached(inside, path)) === null) return null;
+    // No link at the end, and no wait on a pipe put where the file should be.
+    file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const status = await file.stat();
+    const now = await reached(inside, path);
+    if (now === null || now.ino !== status.ino || now.dev !== status.dev) return null;
+    if (!status.isFile() || status.uid !== process.getuid() || status.size > MAX_FILE_BYTES) return null;
+    const stamp = `${status.dev}:${status.ino}:${status.size}:${status.mtimeMs}`;
+    if (stamp === known?.stamp) return known;
+    // The file may have grown since it was looked at.
+    const buffer = Buffer.alloc(MAX_FILE_BYTES + 1);
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+    if (bytesRead > MAX_FILE_BYTES) return null;
+    const document = JSON.parse(buffer.toString("utf8", 0, bytesRead));
+    const sessions = Array.isArray(document?.sessions) ? document.sessions : Object.values(document?.sessions ?? {});
+    const bySurface = new Map();
+    for (const entry of sessions.map(entryFrom).filter((candidate) => candidate !== null)) {
+      const list = bySurface.get(entry.surface) ?? [];
+      list.push(entry);
+      bySurface.set(entry.surface, list);
+    }
+    return { stamp, bySurface };
+  } catch {
+    return null;
+  } finally {
+    await file?.close().catch(() => {});
+  }
+}
+
+/**
+ * `read(surfaces)` resolves to a Map of surface to the session its newest live
+ * entry names, across all of cmux's files: `{kind, id, pid, cwd, transcript,
+ * updatedAt, provenAt, lastBody, lastSubtitle, lifecycle}`, times in ms, `kind`
+ * being the Agent whose file holds it. An entry is live when `starts(pids)`,
+ * which resolves to a Map of the pids alive to `{start, isForeground}`, shows its
+ * process began when it says and holds its terminal's foreground, and
+ * `surfaceOf(pid)` says that terminal is the entry's own surface: a process in the
+ * foreground of another pane proves nothing of this one.
+ */
+export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
+  const files = new Map();
+  const proofs = new Map();
+
+  async function proven(entries) {
+    const wanted = [...new Set(entries.map((entry) => entry.pid))].filter((pid) => !(now() - (proofs.get(pid)?.at ?? -Infinity) < PROOF_LIFE_MS));
+    if (wanted.length > 0) {
+      let alive = new Map();
+      try {
+        alive = await starts(wanted);
+      } catch {
+        // A failed look at the process table proves nothing, either way.
+        return null;
+      }
+      const at = now();
+      for (const pid of wanted) {
+        const alone = alive.get(pid) ?? { start: null, isForeground: false };
+        // Only a process that holds its terminal is asked where that terminal is.
+        const surface = alone.isForeground ? ((await surfaceOf(pid).catch(() => null)) ?? null)?.toUpperCase() ?? null : null;
+        proofs.set(pid, { at, ...alone, surface });
+      }
+    }
+    return (entry) => {
+      const proof = proofs.get(entry.pid);
+      const isHeld =
+        proof?.start != null && Math.abs(proof.start - entry.startedAt) <= START_SLACK_S && proof.isForeground && proof.surface === entry.surface;
+      return isHeld ? proof.at : null;
+    };
+  }
+
+  async function readFiles() {
+    for (const kind of Object.keys(FILES)) {
+      const read = await readEntries(home, FILES[kind], files.get(kind));
+      if (read === null) files.delete(kind);
+      else files.set(kind, read);
+    }
+  }
+
+  return {
+    async read(surfaces) {
+      const seeds = new Map();
+      if (surfaces.length === 0) return seeds;
+      await readFiles();
+      const candidates = surfaces.map((surface) =>
+        [...files].flatMap(([kind, { bySurface }]) => (bySurface.get(surface) ?? []).map((entry) => ({ kind, entry })))
+          .sort((a, b) => b.entry.updatedAt - a.entry.updatedAt)
+          .slice(0, PER_SURFACE),
+      );
+      const proofOf = await proven(candidates.flat().map(({ entry }) => entry));
+      if (proofOf === null) return seeds;
+      for (const list of candidates) {
+        for (const { kind, entry } of list) {
+          const provenAt = proofOf(entry);
+          if (provenAt === null) continue;
+          const { surface, startedAt, ...seed } = entry;
+          seeds.set(surface, { kind, ...seed, provenAt });
+          break;
+        }
+      }
+      return seeds;
+    },
+    /** Every surface the files list, whether or not anything proves its process. */
+    async listed() {
+      await readFiles();
+      return [...new Set([...files.values()].flatMap(({ bySurface }) => [...bySurface.keys()]))];
+    },
+    /** Takes what was proven for nothing: the next read asks the process table again. */
+    invalidate() {
+      proofs.clear();
+    },
+  };
+}
+
+/** Whether a seed names the pane's session: no hook has named one since the entry last changed. */
+export const takesSeed = (pane, seed) => !(pane.session && pane.sessionAt >= seed.updatedAt);
+
+/**
+ * `pane` as the book holds it, with the session of a live hook entry in place of
+ * an older or missing one. A session a hook named more recently stands, and then
+ * the entry says nothing of the pane unless it names that same session. Where the
+ * entry names the same session, the pane keeps what the hook carried (its
+ * workstream) and takes the entry's process and the time it was proven. A pane
+ * that takes the entry's session takes its Agent too.
+ */
+export function withSeed(pane, seed) {
+  if (seed === undefined) return pane;
+  const entry = { lastBody: seed.lastBody, lastSubtitle: seed.lastSubtitle, lifecycle: seed.lifecycle, updatedAt: seed.updatedAt };
+  if (!takesSeed(pane, seed)) return pane.session.id === seed.id ? { ...pane, entry } : pane;
+  const session = pane.session?.id === seed.id ? pane.session : { id: seed.id, workstream: null, cwd: seed.cwd };
+  return { ...pane, kind: seed.kind, entry, session, sessionPid: seed.pid, sessionAt: seed.provenAt };
+}

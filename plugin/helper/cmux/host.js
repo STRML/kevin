@@ -131,6 +131,51 @@ function runsUnderAnAgent(table, agent) {
 const tmuxSocketIn = (value) => (value ? basename(value.split(",")[0]) : null);
 
 /**
+ * What `ps -o pid=,pgid=,tpgid=,lstart=` lists: when each process began, in whole
+ * seconds, and whether its process group is the foreground group of its terminal.
+ */
+export function parseProcessStarts(output) {
+  const starts = new Map();
+  for (const line of output.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(-?\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s*$/.exec(line);
+    const at = match === null ? NaN : Date.parse(match[4]);
+    if (Number.isFinite(at)) starts.set(Number(match[1]), { start: Math.floor(at / 1000), isForeground: Number(match[3]) > 0 && match[2] === match[3] });
+  }
+  return starts;
+}
+
+/**
+ * `starts(pids)` resolves to a Map of those processes that are alive to
+ * `{start, isForeground}`. A process gone is left out; a failed `ps` rejects,
+ * which proves nothing.
+ */
+export function processStarts({ ps = runPs } = {}) {
+  return async (pids) => {
+    const wanted = pids.filter((pid) => Number.isSafeInteger(pid) && pid > 1);
+    if (wanted.length === 0) return new Map();
+    // `ps -p` exits non-zero when none of them is alive, which is an answer.
+    const output = await ps(["-o", "pid=,pgid=,tpgid=,lstart=", "-p", wanted.join(",")]).catch((error) => (error?.code === 1 ? (error.stdout ?? "") : Promise.reject(error)));
+    return parseProcessStarts(output);
+  };
+}
+
+/**
+ * `surfaceOf(pid)` resolves to the cmux surface the process was started in, which
+ * is its `CMUX_SURFACE_ID` (upper-cased), or null when it carries none or its
+ * environment cannot be read. A process keeps the terminal it was started under.
+ */
+export function processSurface({ readEnvironment = readProcessEnvironment } = {}) {
+  return async (pid) => {
+    try {
+      const value = (await readEnvironment(pid, ["CMUX_SURFACE_ID"], Date.now() + TIMEOUT_MS))?.CMUX_SURFACE_ID;
+      return typeof value === "string" && value !== "" ? value.toUpperCase() : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
+/**
  * `inspect(pid, since)` resolves to null for a process that is gone, otherwise
  * `{pid, interactive, core, unreadable, tmux}`, naming the Agent's own process.
  * A failed `ps` rejects, which judges nothing. A process whose environment

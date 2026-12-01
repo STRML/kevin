@@ -147,8 +147,14 @@ suite("an idle pane's summary", () => {
     assert.ok(entry.text.endsWith("…"));
   });
 
-  test("is nothing for a pane that has not said anything", async () => {
+  test("is the prompt for a pane that has not said anything", async () => {
     transcript([prompt(0, "go")]);
+    await summaries().refresh(BOOT, [item("idle")]);
+    assert.deepEqual(written().panes.ABC, { session: SESSION, pid: PID, k: "prompt", text: "go", at: START });
+  });
+
+  test("is nothing for a pane with neither a prompt nor words", async () => {
+    transcript([prompt(0, "<command-name>/clear</command-name>")]);
     await summaries().refresh(BOOT, [item("idle")]);
     assert.deepEqual(written().panes, {});
   });
