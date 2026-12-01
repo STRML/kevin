@@ -22,6 +22,9 @@ enum TerminalProgramEnd: Error, Equatable {
 @MainActor
 final class TerminalCorePin {
     private(set) var joined: String?
+    /// The agent each pane held when this detail first looked, for a Server
+    /// Kind whose panes can hold another agent after a reconnect.
+    private var agents: [String: String] = [:]
 
     init(joined: String? = nil) {
         self.joined = joined
@@ -35,6 +38,20 @@ final class TerminalCorePin {
         return joined == coreID
     }
 
+    /// Whether `kind` is the agent this detail found at `pane`. The first look
+    /// decides, and `replacing` is the user asking for whatever is there now.
+    func admits(agent kind: String?, at pane: String, replacing: Bool = false) -> Bool {
+        if replacing {
+            agents[pane] = kind
+            return true
+        }
+        guard let held = agents[pane] else {
+            agents[pane] = kind
+            return true
+        }
+        return held == kind
+    }
+
     func keepsToSameCore(as other: TerminalCorePin) -> Bool {
         joined == other.joined
     }
@@ -45,6 +62,7 @@ struct TerminalSessionHandler: Sendable {
     private let transportReady: @MainActor @Sendable (UInt64) -> Void
     private let programLost: @MainActor @Sendable () -> Void
     private var coreAdmission: @MainActor @Sendable (String) -> Bool = { _ in true }
+    private var agentAdmission: @MainActor @Sendable (String?, String, Bool) -> Bool = { _, _, _ in true }
     private var sizeFitOnOpen: @MainActor @Sendable () -> Bool = { false }
     #if DEBUG
     private let traceEvents: AttachRestorationTraceEvents?
@@ -89,10 +107,17 @@ struct TerminalSessionHandler: Sendable {
         coreAdmission(coreID)
     }
 
+    /// Whether the agent `kind` at `pane` is the one this pipeline opened on.
+    @MainActor
+    func admitsAgent(_ kind: String?, at pane: String, askedAgain: Bool) -> Bool {
+        agentAdmission(kind, pane, askedAgain)
+    }
+
     /// This handler, for a pipeline `pin` keeps to the one core it first joined.
     func keeping(to pin: TerminalCorePin) -> TerminalSessionHandler {
         var handler = self
         handler.coreAdmission = { pin.admits($0) }
+        handler.agentAdmission = { pin.admits(agent: $0, at: $1, replacing: $2) }
         return handler
     }
 

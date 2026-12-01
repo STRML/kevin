@@ -95,9 +95,10 @@ extension CmuxConsoleProjection {
 
     func checkedComposerSend(for paneID: String, keepingTo corePin: TerminalCorePin,
                              live: @escaping @MainActor () -> (any ConsoleHostProjection)?) -> (any CheckedComposerSend)? {
-        CmuxComposerSend(typing: { self.typing(paneID) }) { [weak self] in
+        _ = corePin.admits(agent: agentsByPane[paneID]?.agent.kind, at: paneID)
+        return CmuxComposerSend(typing: { self.typing(paneID) }) { [weak self] in
             guard let self, live() === self, let current = self.inventoryCore else { return false }
-            return corePin.admits(current)
+            return corePin.admits(current) && corePin.admits(agent: self.agentsByPane[paneID]?.agent.kind, at: paneID)
         }
     }
 

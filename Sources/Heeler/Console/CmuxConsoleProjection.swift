@@ -115,10 +115,6 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private static let inventoryWait = Duration.seconds(60)
 
     private var reattaches: [String: [ContinuousClock.Instant]] = [:]
-    /// The agent in each pane a view was attached to when the connection was lost.
-    private var kindsBeforeReconnect: [String: String] = [:]
-    /// Panes that came back holding another agent, or none: each one's retry ends.
-    private var replacedPanes: Set<String> = []
     private var surfaces: [String: Surface] = [:]
     /// Terminals the Mac disconnected this device from. The Host refuses them
     /// until an attach says the user asked again.
@@ -221,8 +217,6 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             }, uniquingKeysWith: { first, _ in first })
             workspaces = rows.workspaceRows { paths[$0] }
             for id in surfaces.keys.filter({ terminalsByPane[$0] == nil }) { drop(id, reason: TerminalProgramEnd.finished) }
-            for (pane, kind) in kindsBeforeReconnect where agents[pane]?.agent.kind != kind { replacedPanes.insert(pane) }
-            kindsBeforeReconnect.removeAll()
             sidebarRevision &+= 1
             status = .connected
         case .grid(let frame) where generation == frame.generation:
@@ -338,12 +332,6 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     }
 
     private func invalidate(_ reason: any Error) {
-        for (id, surface) in surfaces where !surface.viewers.isEmpty {
-            if let kind = agentsByPane[id]?.agent.kind, kindsBeforeReconnect[id] == nil {
-                kindsBeforeReconnect[id] = kind
-            }
-        }
-        replacedPanes.removeAll()
         generation = nil
         inventory = nil
         workingClaudeRuns.removeAll()
@@ -499,7 +487,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         try await untilInventory()
         guard let inventoryCore else { throw CmuxFailure.notConnected }
         guard handler.admitsCore(inventoryCore) else { throw TerminalProgramEnd.finished }
-        if replacedPanes.remove(request.target.identifier) != nil, !request.userAskedAgain {
+        let pane = request.target.identifier
+        guard handler.admitsAgent(agentsByPane[pane]?.agent.kind, at: pane, askedAgain: request.userAskedAgain) else {
             throw TerminalProgramEnd.finished
         }
         let user = UUID()
