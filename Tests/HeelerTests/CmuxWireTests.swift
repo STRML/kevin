@@ -47,6 +47,12 @@ enum CmuxWireVectors {
         ("viewport", 6, .viewport(surfaceID: surface, columns: 50, rows: 30)),
         ("clearViewport", 7, .clearViewport(surfaceID: surface)),
         ("createTerminal", 8, .createTerminal(workspaceID: workspace)),
+        (
+            "launch", 11,
+            .createTerminal(
+                workspaceID: workspace, cwd: "/Users/example/project", argv: ["claude", "--model", "it's"],
+                environment: ["CLAUDE_CONFIG_DIR": "/Users/example/two", "BLANK": ""])
+        ),
         ("closeSurface", 9, .closeSurface(surfaceID: surface, force: true)),
         ("closeWorkspace", 10, .closeWorkspace(workspaceID: workspace, force: false)),
     ]

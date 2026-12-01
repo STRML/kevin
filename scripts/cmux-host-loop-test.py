@@ -13,7 +13,9 @@ from __future__ import annotations
 import copy
 import json
 import os
+import pwd
 import queue
+import shlex
 import shutil
 import signal
 import socket
@@ -247,10 +249,10 @@ class FakeCmux:
     _mobile_terminal_paste = _mobile_terminal_input
     _surface_send_key = _mobile_terminal_input
 
-    def _mobile_terminal_create(self, params):
+    def _surface_create(self, params):
         self.screens[NEW] = ""
         self.workspaces[0]["terminals"].append(terminal(NEW, "new"))
-        return ok({"workspaces": copy.deepcopy(self.workspaces), "groups": [], "created_terminal_id": NEW})
+        return ok({"workspace_id": params.get("workspace_id", WORKSPACE), "surface_id": NEW})
 
     def _surface_close(self, params):
         surface = self._surface(params)
@@ -731,10 +733,60 @@ class LifecycleTests(unittest.TestCase):
         loop.expect("inventory")
         loop.send(id=1, gen=1, cmd="create_terminal", workspace_id=WORKSPACE)
         created = loop.result(1)
-        self.assertEqual(created["surface_id"], NEW)
-        self.assertEqual(loop.fake.called("mobile.terminal.create"), [{"workspace_id": WORKSPACE}])
+        self.assertEqual((created["surface_id"], created["workspace_id"]), (NEW, WORKSPACE))
+        self.assertEqual(loop.fake.called("surface.create"), [{"workspace_id": WORKSPACE}])
         loop.attach(NEW, identifier=2)
         loop.expect("grid", surface_id=NEW)
+
+    def launch(self, **fields):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.send(id=1, gen=1, cmd="create_terminal", workspace_id=WORKSPACE, **fields)
+        loop.assert_ok(loop.result(1))
+        calls = loop.fake.called("surface.create")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(loop.fake.called("mobile.terminal.input"), [])
+        return calls[0]
+
+    def test_a_directory_alone_runs_no_command(self):
+        self.assertEqual(
+            self.launch(cwd="/tmp/a b"), {"workspace_id": WORKSPACE, "working_directory": "/tmp/a b"})
+
+    def test_a_program_starts_with_its_terminal_with_exact_arguments_and_environment(self):
+        report = (
+            "import json,os,sys;print(json.dumps([sys.argv[1:],os.environ.get('A'),"
+            "os.environ.get('BLANK'),'KEVIN_LAUNCH' in os.environ]))")
+        arguments = ["it's $HOME \\ `id` ;x", "two words", "", "line\nbreak", "漢字"]
+        call = self.launch(
+            cwd="/tmp", argv=[SYSTEM_PYTHON, "-c", report, *arguments], env={"A": "x 'y' $z", "BLANK": ""})
+        self.assertEqual(set(call), {"workspace_id", "working_directory", "initial_command", "startup_environment"})
+        login = pwd.getpwuid(os.getuid()).pw_shell
+        shells = [s for s in ("/bin/zsh", "/bin/bash", "/bin/sh", shutil.which("fish")) if s]
+        with tempfile.TemporaryDirectory() as home:
+            for shell in shells:
+                command = call["initial_command"].replace(shlex.quote(login), shell, 1)
+                self.assertTrue(command.startswith(shell + " "), command)
+                # cmux runs a surface's command as bash would `exec -l <command>`.
+                completed = subprocess.run(
+                    ["/bin/bash", "--noprofile", "--norc", "-c", "exec -l " + command],
+                    env=dict(call["startup_environment"], HOME=home, PATH="/usr/bin:/bin"),
+                    stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+                printed = completed.stdout.decode().strip().splitlines()
+                self.assertTrue(printed, (shell, completed.stderr))
+                self.assertEqual(
+                    json.loads(printed[-1]), [arguments, "x 'y' $z", "", False], (shell, completed.stderr))
+
+    def test_a_launch_that_cannot_be_exact_creates_nothing(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        bad = [
+            {"argv": "claude"}, {"argv": [1]}, {"argv": ["a\u0000b"]}, {"env": {"A=B": "x"}},
+            {"env": {"A": 1}}, {"env": ["A"]}, {"cwd": 7}, {"cwd": ""},
+        ]
+        for number, fields in enumerate(bad, start=1):
+            loop.send(id=number, gen=1, cmd="create_terminal", **fields)
+            self.assertEqual(loop.result(number)["error"]["code"], "invalid", fields)
+        self.assertEqual(loop.fake.called("surface.create"), [])
 
     def test_closes_a_listed_surface(self):
         loop = Loop(self)

@@ -45,8 +45,11 @@ enum CmuxCommand: Equatable, Sendable {
     case key(surfaceID: String, CmuxKey)
     case viewport(surfaceID: String, columns: Int, rows: Int)
     case clearViewport(surfaceID: String)
-    /// Nil opens it in the workspace selected on the Mac.
-    case createTerminal(workspaceID: String?)
+    /// Nil opens it in the workspace selected on the Mac. cmux starts `argv`
+    /// as the terminal's own program under the login shell, so nothing is ever
+    /// typed into a shell to launch it. No `argv` opens a shell.
+    case createTerminal(
+        workspaceID: String?, cwd: String? = nil, argv: [String] = [], environment: [String: String] = [:])
     case closeSurface(surfaceID: String, force: Bool)
     case closeWorkspace(workspaceID: String, force: Bool)
 
@@ -64,9 +67,12 @@ enum CmuxCommand: Equatable, Sendable {
         var columns: Int?
         var rows: Int?
         var force: Bool?
+        var cwd: String?
+        var argv: [String]?
+        var env: [String: String]?
 
         enum CodingKeys: String, CodingKey {
-            case id, gen, cmd, text, paste, key, columns, rows, force
+            case id, gen, cmd, text, paste, key, columns, rows, force, cwd, argv, env
             case surfaceID = "surface_id"
             case workspaceID = "workspace_id"
         }
@@ -90,8 +96,11 @@ enum CmuxCommand: Equatable, Sendable {
             line.surfaceID = surface
             line.columns = columns
             line.rows = rows
-        case .createTerminal(let workspace):
+        case .createTerminal(let workspace, let cwd, let argv, let environment):
             line.workspaceID = workspace
+            line.cwd = cwd
+            line.argv = argv.isEmpty ? nil : argv
+            line.env = environment.isEmpty ? nil : environment
         case .closeSurface(let surface, let force):
             line.surfaceID = surface
             line.force = force
