@@ -98,6 +98,14 @@ struct HostServerScanTests {
         #expect(HostServerNameKinds(nil).initial == .herdrTUI)
     }
 
+    /// A Host has one cmux Server, so starting on it would open on a refusal.
+    @Test func addByNameStartsElsewhereOnAMacWhoseCmuxIsOn() async throws {
+        let found = try await scan(tmux: ScriptedCoreHost.tmuxLines(kernel: "Darwin"))
+
+        #expect(HostServerNameKinds(found, isCmuxOn: true).initial == .herdrTUI)
+        #expect(HostServerNameKinds(found, isCmuxOn: true).offered.first == .cmux)
+    }
+
     // MARK: herdr-core
 
     /// The locator finds the core installed whether or not it runs: turned on,
