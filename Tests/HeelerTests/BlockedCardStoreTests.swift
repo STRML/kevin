@@ -101,6 +101,7 @@ struct BlockedCardStoreTests {
         chat.store.update(transcript: Self.transcript(pending: [chat.poll]), recordEnd: 41)
         #expect(!chat.store.offersNotificationCard(on: screen, reported: .working))
         chat.store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
         try await chat.tick()
         try await chat.tick()
         #expect(chat.store.offersNotificationCard(on: screen, reported: .working))

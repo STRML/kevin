@@ -1200,6 +1200,16 @@ final class ConsoleStore {
         return try await projection(for: hostID).readAgentScreen(paneID)
     }
 
+    /// A remembered or cached detail can mount before the new inventory arrives. The scene
+    /// observes these published values so opening that detail does not spend the tap's single read.
+    func notificationCardReady(for agent: ConsoleAgent, keepingTo pin: TerminalCorePin?) -> Bool {
+        guard hostStatuses[agent.hostID] == .connected, !hostsAwaitingSnapshot.contains(agent.hostID),
+              let row = agents.first(where: { $0.id == agent.id }), row.agent.kind == agent.agent.kind,
+              row.agent.terminalID == agent.agent.terminalID, row.agent.agentSession == agent.agent.agentSession,
+              !hasLeftCore(pin, on: agent.hostID), let origin = projections[agent.hostID] else { return false }
+        return origin.status == .connected && !origin.isAwaitingFreshSnapshot && origin.agentsByPane[agent.id.paneID] != nil
+    }
+
     /// A push may outlive its prompt. Inspect this pane once for navigation alone; Chat's
     /// normal card confirmation and pre-answer checks still own everything it shows and sends.
     func hasNotificationCard(for agent: ConsoleAgent, program: ChatProgram, keepingTo pin: TerminalCorePin?) async -> Bool {
@@ -1223,7 +1233,8 @@ final class ConsoleStore {
                   read.holder.connectionID == cmux.connectionID, let foreground,
                   cmux.chatForeground(id.paneID) == foreground else { return false }
         }
-        return BlockedDialogParser.parse(screen, program: program).dialog != nil
+        guard let chat = chatStore(for: agent, program: program) else { return false }
+        return chat.blocked.offersNotificationCard(on: screen, reported: ChatAgentActivity(current.status))
     }
 
     /// Presses keys in the Agent's program (`agent.send_keys`): a Blocked

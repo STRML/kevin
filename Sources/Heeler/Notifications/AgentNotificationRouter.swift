@@ -31,13 +31,14 @@ final class AgentNotificationRouter {
     /// The scene may build multiple details for its tabs. Only the visible recipient takes the read;
     /// a second tap, navigation away, or a surface selected during it cancels the first landing.
     func checkCard(_ ticket: CardLanding, for agentID: ConsoleAgent.ID,
+                   stillHere: @MainActor () -> Bool = { true },
                    read: @MainActor () async -> Bool) async -> Bool {
         guard cardLanding == ticket, ticket.agentID == agentID, path.last == agentID,
               checkedCard != ticket.id else { return false }
         // Keep the ticket stable through the caller's UI update: it is also SwiftUI's task ID.
         checkedCard = ticket.id
         let found = await read()
-        return found && !Task.isCancelled && cardLanding == ticket && path.last == agentID
+        return found && !Task.isCancelled && cardLanding == ticket && path.last == agentID && stillHere()
     }
 
     func cancelCardLanding(for agentID: ConsoleAgent.ID) {

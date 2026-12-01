@@ -1659,6 +1659,26 @@ final class BlockedCardStore {
 
     // MARK: Presenting
 
+    /// A rich push can open Chat at a read-only card when the Host still reports Blocked.
+    /// Otherwise a single navigation probe can corroborate a card Chat already confirmed.
+    /// It never starts a watcher or changes the evidence an answer is checked against.
+    func offersNotificationCard(on screen: ANSIScreen, reported: ChatAgentActivity) -> Bool {
+        guard activity == reported, !isSuspended, progress == .ready else { return false }
+        let read = DialogObservation(screen: screen, program: program, activity: activity)
+        guard let dialog = read.result.dialog else { return false }
+        if reported == .blocked { return true }
+        guard reported == .working || reported == .idle, readsScreen, case .card(let shown) = content,
+              shown.dialog.fingerprint.matches(dialog.fingerprint),
+              !checksCmuxClaude || shown.cmuxRead == screen.cmuxDialogRead else { return false }
+        if readsWorkingClaude {
+            guard let sample = workingClaudeSample(read), workingClaudeWatch?.confirmed == sample else { return false }
+        }
+        if readRexRequests != nil {
+            guard canAnswerRex(Self.rexKey(of: shown), in: captureSessionCheck?()) else { return false }
+        }
+        return true
+    }
+
     private func workingClaudeSample(_ observation: DialogObservation) -> ClaudeDialogSample? {
         guard let dialog = observation.result.dialog, dialog.kind != .claudeWorkspaceTrust,
               observation.screen.cmuxDialogRead?.holder.program == .claude else { return nil }
