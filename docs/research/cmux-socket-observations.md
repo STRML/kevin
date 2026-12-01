@@ -137,7 +137,7 @@ not caught.
 The loop can leave before it hears of a disconnect. Before it names a size, it records
 `sized-<surface>-<name>` in the same directory, and removes the record once the size is known to be gone. A
 `detached` answer to a clear, from a loop or its watcher, refuses the terminal as above. An attach first asks cmux
-about every recorded name. Reopening removes the records, so an old disconnect cannot end the new attachment. Live
+about every recorded name, and gives back the sizes an earlier exec left. Reopening removes the records, so an old disconnect cannot end the new attachment. Live
 behavior of the disconnect is **unverified**.
 
 The same directory holds `exec-<install>`, which retires an earlier loop of one install.

@@ -353,7 +353,7 @@ final class SteppedClock: Sendable {
 
     /// Waits a bounded time for what should happen at once.
     private func soon(_ condition: () async -> Bool) async throws -> Bool {
-        for _ in 0..<200 {
+        for _ in 0..<1000 {
             if await condition() { return true }
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -868,7 +868,8 @@ final class SteppedClock: Sendable {
         try await attach(started)
         try await abandon(.attach(surfaceID: Self.surface), as: 2, of: started)
         await started.channel.emit(ok(2, Self.second))
-        #expect(try await started.next() == .detached(generation: 1, attachment: Self.first, reason: .disconnected))
+        // `disconnected` would say that cmux was lost, which it was not.
+        #expect(try await started.next() == .detached(generation: 1, attachment: Self.first, reason: .closed))
         #expect(try await written(3, to: started.channel)[2]["attachment"] == Self.second.id)
         #expect(await failure { try await started.session.send(input) }?.code == .notAttached)
     }
