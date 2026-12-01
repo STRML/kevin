@@ -258,6 +258,24 @@ enum TerminalAgentSwitcherUpdateDiff {
     }
 }
 
+/// How often the strip takes new items: at most four a second, the latest
+/// always, so a stream of status and title changes costs a bounded number of
+/// layout passes.
+struct TerminalAgentSwitcherUpdateThrottle {
+    static let interval: Duration = .milliseconds(250)
+
+    private var lastApplied: ContinuousClock.Instant?
+
+    func delay(at now: ContinuousClock.Instant) -> Duration {
+        guard let lastApplied else { return .zero }
+        return max(.zero, Self.interval - (now - lastApplied))
+    }
+
+    mutating func didApply(at now: ContinuousClock.Instant) {
+        lastApplied = now
+    }
+}
+
 /// What an Agent surface hands its switcher: the Agents to offer, the one
 /// currently on screen, where a tap goes, and where a Pin / Unpin goes.
 struct TerminalAgentSwitcher {
@@ -413,7 +431,6 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
     UIContextMenuInteractionDelegate
 {
     static let preferredHeight: CGFloat = 40
-    private static let reorderDuration: TimeInterval = 0.35
 
     static func preferredHeight(for traits: UITraitCollection) -> CGFloat {
         let chipHeight = TerminalAgentChip.scaledHeight(for: traits)
@@ -457,6 +474,12 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
         didSet { restoredOffset = scroll?.offset }
     }
     private var pendingUpdate: (items: [TerminalAgentSwitcherItem], selectedID: ConsoleAgent.ID?)?
+    private var throttle = TerminalAgentSwitcherUpdateThrottle()
+    private var isFlushScheduled = false
+    private var isWritingOffset = false
+    /// Counted for the churn test and for a trace of a runaway strip.
+    private(set) var appliedUpdateCount = 0
+    private(set) var layoutPassCount = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -469,14 +492,17 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
     }
 
     /// Takes SwiftUI's latest items from `updateUIView`, which runs inside
-    /// SwiftUI's own graph update. A reorder slides by laying out inside
-    /// `UIView.animate`; that layout can reach the hosting view above, which
-    /// then renders the same graph from inside its update, and AttributeGraph
-    /// spins on the cycle forever (the app hangs at 100% CPU). So the latest
-    /// items apply on the next main-queue turn instead, outside the update.
-    /// The first items apply at once, so the strip never draws empty.
+    /// SwiftUI's own graph update. Laying the strip out from inside that
+    /// update can reach the hosting view above, which then renders the same
+    /// graph from inside its update, and AttributeGraph spins on the cycle
+    /// (the app hangs at 100% CPU). So the latest items apply on a later
+    /// main-queue turn, outside the update, and no more than four times a
+    /// second (`TerminalAgentSwitcherUpdateThrottle`): the last one always
+    /// lands. A reorder jumps; it never slides. The first items apply at
+    /// once, so the strip never draws empty.
     func scheduleUpdate(items: [TerminalAgentSwitcherItem], selectedID: ConsoleAgent.ID?) {
         guard !chips.isEmpty || pendingUpdate != nil else {
+            throttle.didApply(at: .now)
             update(items: items, selectedID: selectedID)
             return
         }
@@ -490,18 +516,35 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
         {
             return
         }
-        let isScheduled = pendingUpdate != nil
         pendingUpdate = (items, selectedID)
-        guard !isScheduled else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let pending = self.pendingUpdate else { return }
-            self.pendingUpdate = nil
-            self.update(items: pending.items, selectedID: pending.selectedID)
+        scheduleFlush()
+    }
+
+    private func scheduleFlush() {
+        guard !isFlushScheduled else { return }
+        isFlushScheduled = true
+        let delay = throttle.delay(at: .now)
+        let seconds = Double(delay.components.seconds) + Double(delay.components.attoseconds) / 1e18
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            self?.flush()
         }
+    }
+
+    private func flush() {
+        isFlushScheduled = false
+        guard let pending = pendingUpdate else { return }
+        guard throttle.delay(at: .now) == .zero else {
+            scheduleFlush()
+            return
+        }
+        pendingUpdate = nil
+        throttle.didApply(at: .now)
+        update(items: pending.items, selectedID: pending.selectedID)
     }
 
     func update(items: [TerminalAgentSwitcherItem], selectedID: ConsoleAgent.ID?) {
         guard items != self.items || selectedID != self.selectedID else { return }
+        appliedUpdateCount += 1
         let span = PerfTrace.begin("switcher.update")
         defer { PerfTrace.end(span) }
         let selectionChanged = selectedID != self.selectedID
@@ -531,59 +574,18 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
         let layoutChanged =
             orderChanged
             || items.contains { previousPinByID[$0.id] != $0.isPinned }
-        // Same membership only: an added chip still has a zero frame, and
-        // inserting it inside the animation is the documented grow-in.
-        let shouldAnimate =
-            layoutChanged
-            && Set(ordered.map(\.id)) == Set(previousIDs)
-            && window != nil
-            && bounds.width > 0
-            && !previousIDs.isEmpty
-            && !UIAccessibility.isReduceMotionEnabled
-
-        let applyLayout = {
-            for (item, chip) in zip(items, ordered) {
-                chip.apply(item, selected: item.id == selectedID)
-            }
-            if !stale.isEmpty || orderChanged {
-                self.syncArrangedSubviews(ordered, removing: stale)
-            }
-            // A reorder moves chips inside a row whose width stays the same,
-            // so nothing lays the strip out again on its own, and the open
-            // Agent's chip can slide off screen: an Agent restarted in its
-            // pane arrives last, then moves to its sorted place. Inside the
-            // slide this pass scrolls along with it.
-            if layoutChanged, self.scrollsToSelectionOnLayout {
-                self.setNeedsLayout()
-            }
+        for (item, chip) in zip(items, ordered) {
+            chip.apply(item, selected: item.id == selectedID)
         }
-
-        if shouldAnimate {
-            // Flush pending layout so the slide interpolates from the frames
-            // already on screen. Context-menu dismissal has a transaction
-            // open; without the flush, layout still pending from an earlier
-            // update gets swept into this animation and the slide starts from
-            // frames the user never saw.
-            UIView.performWithoutAnimation {
-                self.layoutIfNeeded()
-            }
-            UIView.animate(
-                withDuration: Self.reorderDuration,
-                delay: 0,
-                usingSpringWithDamping: 1,
-                initialSpringVelocity: 0,
-                options: [
-                    .allowUserInteraction,
-                    .beginFromCurrentState,
-                    .overrideInheritedCurve,
-                    .overrideInheritedDuration,
-                ]
-            ) {
-                applyLayout()
-                self.layoutIfNeeded()
-            }
-        } else {
-            applyLayout()
+        if !stale.isEmpty || orderChanged {
+            syncArrangedSubviews(ordered, removing: stale)
+        }
+        // A reorder moves chips inside a row whose width stays the same, so
+        // nothing lays the strip out again on its own, and the open Agent's
+        // chip can land off screen: an Agent restarted in its pane arrives
+        // last, then moves to its sorted place.
+        if layoutChanged, scrollsToSelectionOnLayout {
+            setNeedsLayout()
         }
 
         if selectionChanged {
@@ -594,9 +596,7 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
 
     /// `insertArrangedSubview` of an already-arranged view moves it
     /// (UIKit's contract). Remove then reinsert is the same move, written
-    /// so the destination index is obvious. The slide still has to wrap
-    /// this in `UIView.animate`: an un-animated layout pass is what used
-    /// to land the new frames after the context menu ended.
+    /// so the destination index is obvious.
     private func syncArrangedSubviews(
         _ ordered: [TerminalAgentChip], removing stale: [TerminalAgentChip]
     ) {
@@ -623,6 +623,7 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
     /// view on every layout until the user scrolls it themselves.
     override func layoutSubviews() {
         super.layoutSubviews()
+        layoutPassCount += 1
         defer { updateEdgeFadeMask() }
         guard scrollsToSelectionOnLayout,
               let selectedID,
@@ -664,7 +665,9 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
             scroll?.offset = offsetX
         }
         guard offsetX != scrollView.contentOffset.x else { return }
+        isWritingOffset = true
         scrollView.contentOffset.x = offsetX
+        isWritingOffset = false
     }
 
     /// An Agent switch rebuilds the screen around the strip, which comes back
@@ -689,6 +692,7 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
     /// off screen.
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         updateEdgeFadeMask()
+        guard !isWritingOffset else { return }
         guard scrollsToSelectionOnLayout,
               !scrollView.isDragging, !scrollView.isDecelerating
         else {
