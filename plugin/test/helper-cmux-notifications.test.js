@@ -600,6 +600,18 @@ suite("cmux event stream drops", () => {
     assert.equal(lines("could not be replayed"), 1);
   });
 
+  test("gives a new cmux's replay its own time before skipping it", async () => {
+    for (let prompt = 0; prompt < 5; prompt += 1) cmux.hook("a", "UserPromptSubmit");
+    cmux.replayLimit = 0;
+    launch();
+    await sleep(300);
+    cmux.reboot();
+    for (let prompt = 0; prompt < 5; prompt += 1) cmux.hook("a", "UserPromptSubmit");
+    await sleep(250);
+    assert.equal(lines("could not be replayed"), 0);
+    assert.equal(cmux.streamParams.at(-1).after_seq, 0);
+  });
+
   test("waits longer between tries at a replay that gets nowhere", async () => {
     for (let prompt = 0; prompt < 5; prompt += 1) cmux.hook("a", "UserPromptSubmit");
     cmux.replayLimit = 0;

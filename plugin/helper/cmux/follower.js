@@ -122,20 +122,25 @@ function alarm() {
  * dialog only an event reports, so it is given up only after a long while.
  */
 function replayStall({ timings }) {
+  let cmuxBoot = null;
   let since = null;
   let tries = 0;
+  const startOver = () => {
+    since = null;
+    tries = 0;
+  };
   return {
-    /** The wait before the next try, or "skip" once the replay has been stuck too long. */
-    note(isStuck) {
+    /** The wait before the next try, or "skip" once this cmux's replay has been stuck too long. */
+    note(isStuck, boot) {
+      if (boot !== cmuxBoot) startOver();
+      cmuxBoot = boot;
       if (!isStuck) {
-        since = null;
-        tries = 0;
+        startOver();
         return null;
       }
       since ??= Date.now();
       if (Date.now() - since >= timings.stallSkipMs) {
-        since = null;
-        tries = 0;
+        startOver();
         return "skip";
       }
       tries += 1;
@@ -212,7 +217,7 @@ async function keepSubscribed({ connect, book, timings, signal, onAck, onEvent, 
     failureWait = timings.retryDelayMs;
     health.dropped();
     const replayCount = ack.replay_count ?? 0;
-    const stuck = stall.note(delivered === 0 && replayCount > 0);
+    const stuck = stall.note(delivered === 0 && replayCount > 0, ack.boot_id);
     if (stuck === "skip") {
       received.seq = ack.resume?.latest_seq ?? received.seq;
       health.skipped(received.seq);

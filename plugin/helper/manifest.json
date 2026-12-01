@@ -1,9 +1,9 @@
 {
-  "version": "0.5.17",
+  "version": "0.5.18",
   "files": [
     {
       "path": "cmux/follower.js",
-      "sha256": "6534f4e47a0b062d21772f139d41faa023d8757506b574200e073612fece9f5f"
+      "sha256": "281fc0ddb4e00c3d7dc54f6fd77789dce821c9bb021728c5ed14f14a1fa9dc8e"
     },
     {
       "path": "cmux/host.js",
@@ -95,7 +95,7 @@
     },
     {
       "path": "notifications/notifier.js",
-      "sha256": "c6a47ac0cfac5e58707a5857133c0f536565a3f40dd6c8eb6e1fe6f5d3f14ed5"
+      "sha256": "6401987fce14641d4d504c10380fe7b5d56fede21625b3c36189ec878afedf66"
     },
     {
       "path": "notifications/seen-marks.js",
@@ -359,7 +359,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "eef1fdf0ff8b8c05abe6f524c9f07a2af35a7e5b625d648a27ab922b1f876d65"
+      "sha256": "22cebb4dffc1d456b85857effe6875f8c5ab3cf09136bc4fb4d48e2dba076b46"
     }
   ]
 }

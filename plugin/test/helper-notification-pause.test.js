@@ -20,12 +20,16 @@ const TIMINGS = { pollMs: 10, reconcileMs: 20, retryDelayMs: 20, refreshGapMs: 5
 function stoodInClock() {
   let now = Date.now();
   const waits = new Set();
+  const delays = [];
   const nextDue = (limit) =>
     [...waits].filter((wait) => wait.at <= limit).sort((left, right) => left.at - right.at)[0];
   return {
     now: () => now,
+    delays,
     retryTimers: {
+      now: () => now,
       set(run, delayMs) {
+        delays.push(delayMs);
         const wait = { at: now + delayMs, run };
         waits.add(wait);
         return wait;
@@ -225,6 +229,36 @@ suite("an alert APNs puts off for fifteen minutes", () => {
     assert.equal(apns.requests.length, 1);
     apns.reachable();
     await waitFor(() => delivered().length === 1, "the delivery once the key is back");
+  });
+
+  test("keeps its deadline through a reconnect to the same cmux", async () => {
+    cmux.notify("a", "Completed");
+    await waitFor(() => apns.requests.length === 1, "the first send");
+    await sleep(30);
+    await clock.advance(899_000);
+    await cmux.stop();
+    await sleep(60);
+    await cmux.start();
+    await settle();
+    await clock.advance(2_000);
+    await waitFor(() => delivered().length === 1, "the delivery after the pause");
+    assert.equal(apns.requests.length, 2);
+  });
+
+  test("follows a debounce's try, made when a retry was due, with a wait and not with another try", async () => {
+    answers.push({ status: 429, headers: { "retry-after": "5" } });
+    writeFileSync(join(directory, "notify.json"), JSON.stringify({ debounce_ms: 150, retry_delay_ms: 1 }));
+    cmux.notify("a", "Permission");
+    await waitFor(() => apns.requests.length === 1, "the first send");
+    await sleep(30);
+    cmux.focused = surfaceId("a");
+    await sleep(40);
+    // The retry comes due while the change's debounce is still running.
+    await clock.advance(900_001);
+    await waitFor(() => apns.requests.length === 2, "the debounce's try");
+    await sleep(30);
+    assert.ok(!clock.delays.includes(0), `waits ${clock.delays.join(", ")}`);
+    assert.ok(clock.delays.at(-1) >= 5000, `waits ${clock.delays.join(", ")}`);
   });
 
   test("still gives up after five sends that APNs refused", async () => {
