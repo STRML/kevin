@@ -106,8 +106,6 @@ final class NotificationPreferencesStore {
     /// Whether a Herdr TUI Host's plugin takes this device's registration. Off in
     /// Kevin, which writes nothing into another project's plugin files.
     private let registersHerdrPlugin: Bool
-    /// The clock the Helper's push-key report is judged against.
-    private let now: @MainActor () -> Date
     private let transports: any NotificationTransportProvider
     private let deviceToken: @MainActor () -> APNSDeviceToken?
     private let ceremony: NotificationRegistrationCeremony
@@ -117,14 +115,12 @@ final class NotificationPreferencesStore {
 
     init(
         registersHerdrPlugin: Bool = AppIdentity.offersHerdrPlugin,
-        now: @escaping @MainActor () -> Date = { Date() },
         transports: any NotificationTransportProvider,
         deviceToken: @escaping @MainActor () -> APNSDeviceToken?,
         ceremony: NotificationRegistrationCeremony = NotificationRegistrationCeremony(),
         rexBannerDefaults: UserDefaults? = nil
     ) {
         self.registersHerdrPlugin = registersHerdrPlugin
-        self.now = now
         self.transports = transports
         self.deviceToken = deviceToken
         self.ceremony = ceremony
@@ -259,7 +255,6 @@ final class NotificationPreferencesStore {
         guard let settings = confirmedSettings(for: host.id),
             settings.isRegistered != enabled
         else { return }
-        let clock = now
         await write(for: host, from: settings, registers: enabled) { ceremony, token, files in
             if enabled {
                 // The Helper may have gone since this screen last read it, or its key.
@@ -268,8 +263,8 @@ final class NotificationPreferencesStore {
                     if !standing.canRegister {
                         throw HostHelperRequirementError(message: standing.requirement ?? "")
                     }
-                    let report = HostHelperApnsReport.decode(try? await files.readHelperApnsStatus())
-                    if let requirement = HostHelperApnsReport.requirement(of: report, at: await clock()) {
+                    let reading = try? await files.readHelperApnsStatus()
+                    if let requirement = HostHelperApnsReport.requirement(of: reading) {
                         throw HostHelperRequirementError(message: requirement)
                     }
                 }
@@ -418,7 +413,7 @@ final class NotificationPreferencesStore {
             }
             // A Mac with no usable Apple push key cannot send, so the row never reads on.
             if read.asksHelper,
-                let requirement = HostHelperApnsReport.requirement(of: read.apns, at: now())
+                let requirement = HostHelperApnsReport.requirement(of: read.apns)
             {
                 states[host.id] = .unavailable(message: requirement)
                 return
@@ -461,7 +456,7 @@ final class NotificationPreferencesStore {
             return RegistrationRead(
                 registration: reading.offersRemoval ? try await files.readNotificationRegistration() : nil,
                 standing: reading.notificationStanding(for: host.serverKind), helper: reading.presentation,
-                apns: HostHelperApnsReport.decode(try? await files.readHelperApnsStatus()), asksHelper: true)
+                apns: try? await files.readHelperApnsStatus(), asksHelper: true)
         }
     }
 
@@ -707,7 +702,7 @@ private struct RegistrationRead: Sendable {
     let standing: HostHelperNotificationStanding?
     let helper: HostHelperPresentation?
     /// What the Helper says of its Apple push key; nil on a Host without a Helper.
-    var apns: HostHelperApnsReport? = nil
+    var apns: HostHelperApnsReading? = nil
     /// Whether this Host has a Helper to ask.
     var asksHelper = false
 }

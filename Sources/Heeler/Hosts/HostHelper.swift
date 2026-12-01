@@ -402,6 +402,13 @@ struct HostHelperReading: Sendable, Equatable {
     }
 }
 
+/// The Helper's `apns-status.json` as read, with the Mac's own clock from the
+/// same exec, which is what its age is judged against (the phone's clock may differ).
+struct HostHelperApnsReading: Sendable, Equatable {
+    var data: Data?
+    var macNow: Date?
+}
+
 /// What a Helper says of its Mac's Apple push key in `apns-status.json`: one
 /// word and the time it last looked, never the key, its id, team or path. The
 /// Helper looks at start and every 30 seconds.
@@ -423,6 +430,7 @@ struct HostHelperApnsReport: Sendable, Equatable {
     static func decode(_ data: Data?) -> HostHelperApnsReport? {
         guard let data,
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            object["v"] as? Int == 1,
             let word = object["apns"] as? String, let state = State(rawValue: word),
             let seconds = object["updated_at"] as? Double
         else { return nil }
@@ -433,8 +441,10 @@ struct HostHelperApnsReport: Sendable, Equatable {
     /// help. Nil when the Mac reported that it can send, a short while ago.
     /// A missing, old or unreadable report reads as neither on nor a key
     /// message: the Helper has not said.
-    static func requirement(of report: HostHelperApnsReport?, at now: Date) -> String? {
-        guard let report, now.timeIntervalSince(report.updatedAt) <= freshFor else {
+    static func requirement(of reading: HostHelperApnsReading?) -> String? {
+        guard let report = decode(reading?.data), let now = reading?.macNow,
+            now.timeIntervalSince(report.updatedAt) <= freshFor
+        else {
             return String(localized: "Waiting for the Host Helper to report its Apple push key. If this stays, check that the Host Helper is running and up to date.")
         }
         switch report.state {

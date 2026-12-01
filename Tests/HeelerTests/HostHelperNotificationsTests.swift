@@ -109,7 +109,7 @@ struct HostHelperNotificationsTests {
     // MARK: The Mac's Apple push key
 
     private func status(_ word: String, ageSeconds: Int = 0) -> String {
-        #"{"apns":"\#(word)","updated_at":\#(Int(Date().timeIntervalSince1970) - ageSeconds)}"#
+        #"{"v":1,"apns":"\#(word)","updated_at":\#(Int(Date().timeIntervalSince1970) - ageSeconds)}"#
     }
 
     /// `nil` leaves the Helper reporting nothing at all.
@@ -158,7 +158,7 @@ struct HostHelperNotificationsTests {
     }
 
     @Test(arguments: [
-        "stale", "garbage", "no time", "unknown word", "absent",
+        "stale", "garbage", "no time", "unknown word", "wrong version", "absent",
     ])
     func aHelperThatHasNotSaidShowsNeitherOnNorTheKeyMessage(kind: String) async throws {
         let report: String? = switch kind {
@@ -166,6 +166,7 @@ struct HostHelperNotificationsTests {
         case "garbage": "not json"
         case "no time": #"{"apns":"ready"}"#
         case "unknown word": status("maybe")
+        case "wrong version": #"{"v":2,"apns":"ready","updated_at":\#(Int(Date().timeIntervalSince1970))}"#
         default: nil
         }
         let rig = try await rigWithApns(report)
@@ -175,6 +176,20 @@ struct HostHelperNotificationsTests {
         #expect(message.hasPrefix("Waiting for the Host Helper to report its Apple push key"))
         #expect(!message.contains("Add an Apple push key"))
         #expect(!isRegistered(rig))
+    }
+
+    @Test func ageIsJudgedOnTheMacsClockNotThePhones() async throws {
+        let helper = try await installedHelper()
+        await helper.configure { $0.macClockOffset = -3600 }
+        let macNow = Int(Date().timeIntervalSince1970) - 3600
+        await helper.seedFile(
+            "\(Self.directory)/apns-status.json",
+            Data(#"{"v":1,"apns":"ready","updated_at":\#(macNow - 30)}"#.utf8))
+        let rig = try await rig(helper)
+        defer { rig.console.setHosts([]) }
+        await rig.preferences.refresh()
+
+        #expect(unavailableMessage(rig) == nil)
     }
 
     @Test func enablingIsRefusedWhenTheKeyWentAwayAfterTheScreenLoaded() async throws {
