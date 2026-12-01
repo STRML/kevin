@@ -166,3 +166,71 @@ struct AgentDetailHeaderLayoutTests {
         #expect(height > AgentDetailHeader.contentClearance(top: top))
     }
 }
+
+/// The name-only title pill: what it leaves to the menus, and what the back button counts.
+@MainActor
+@Suite("Agent detail header pill")
+struct AgentDetailHeaderPillTests {
+    private func agent(_ pane: String, _ status: AgentStatus, host: Host = Host.fixture(name: "studio")) -> ConsoleAgent {
+        let agent = Agent(
+            terminalID: "term_w1:\(pane)", kind: "claude", title: "task \(pane)", status: status,
+            workspaceID: "w1", tabID: "w1:t1", paneID: pane, cwd: "/Users/bee/git/demo-repo", revision: 1, name: nil)
+        return ConsoleAgent(
+            hostID: host.id, hostName: "studio", agent: agent, workspaceLabel: nil, repositoryCheckout: nil,
+            hostUsername: "bee")
+    }
+
+    @Test func theBackButtonCountsTheOtherAgentsThatAskForTheUser() {
+        let open = agent("p1", .working)
+        let others = [
+            open, agent("p2", .blocked), agent("p3", .error), agent("p4", .done), agent("p5", .working),
+            agent("p6", .idle),
+        ]
+
+        #expect(AgentDetailHeaderAttention.count(in: others, excluding: open.id) == 3)
+        // The open agent never counts itself, whatever it is doing.
+        let blocked = agent("p9", .blocked)
+        #expect(AgentDetailHeaderAttention.count(in: [blocked], excluding: blocked.id) == 0)
+        #expect(AgentDetailHeaderAttention.count(in: [], excluding: open.id) == 0)
+    }
+
+    @Test func theCountShowsAsADigitUpToNineAndNineWithAPlusAfter() {
+        #expect(AgentDetailHeaderAttention.badge(0) == nil)
+        #expect(AgentDetailHeaderAttention.badge(1) == "1")
+        #expect(AgentDetailHeaderAttention.badge(9) == "9")
+        #expect(AgentDetailHeaderAttention.badge(10) == "9+")
+        #expect(AgentDetailHeaderAttention.badge(40) == "9+")
+    }
+
+    @Test func theBackButtonSaysHowManyAgentsWantAttention() {
+        #expect(AgentDetailHeaderAttention.spokenValue(0) == nil)
+        #expect(AgentDetailHeaderAttention.spokenValue(1) == "1 other agent needs attention")
+        #expect(AgentDetailHeaderAttention.spokenValue(3) == "3 other agents need attention")
+    }
+
+    @Test func theFolderModelAndEffortLeaveThePillForItsMenu() {
+        let title = AgentDetailHeaderTitle(title: "kevin", kind: "claude", directory: "/Users/bee/git/demo-repo")
+        let settings = AgentSessionSettings(model: "claude-opus-5-5", permissionMode: nil, effort: "medium")
+
+        let lines = AgentDetailHeaderDetails.lines(title: title, settings: settings)
+
+        #expect(lines.map(\.text) == [AgentKindMark(kind: "claude").label, "demo-repo", "Opus 5.5", "medium"])
+        #expect(lines.map(\.symbol) == ["terminal", "folder", "cpu", "gauge.with.dots.needle.33percent"])
+    }
+
+    @Test func aLineWithNothingToSayIsLeftOut() {
+        let title = AgentDetailHeaderTitle(title: "kevin", kind: "claude", directory: nil)
+        let lines = AgentDetailHeaderDetails.lines(title: title, settings: nil)
+        #expect(lines.map(\.text) == [AgentKindMark(kind: "claude").label])
+        let withModelOnly = AgentDetailHeaderDetails.lines(
+            title: title, settings: AgentSessionSettings(model: "claude-opus-5-5", permissionMode: nil))
+        #expect(withModelOnly.map(\.text) == [AgentKindMark(kind: "claude").label, "Opus 5.5"])
+    }
+
+    @Test func aHostsTitleNamesTheConnection() {
+        let title = AgentDetailHeaderTitle(hostName: "studio", serverKind: nil)
+        let lines = AgentDetailHeaderDetails.lines(title: title, settings: nil)
+        #expect(lines.map(\.symbol) == ["desktopcomputer"])
+        #expect(lines.count == 1)
+    }
+}
