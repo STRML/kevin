@@ -1200,6 +1200,32 @@ final class ConsoleStore {
         return try await projection(for: hostID).readAgentScreen(paneID)
     }
 
+    /// A push may outlive its prompt. Inspect this pane once for navigation alone; Chat's
+    /// normal card confirmation and pre-answer checks still own everything it shows and sends.
+    func hasNotificationCard(for agent: ConsoleAgent, program: ChatProgram, keepingTo pin: TerminalCorePin?) async -> Bool {
+        let id = agent.id
+        guard !hasLeftCore(pin, on: id.hostID), let origin = projections[id.hostID],
+              origin.status == .connected, !origin.isAwaitingFreshSnapshot,
+              let row = origin.agentsByPane[id.paneID]?.agent, row.kind == program.rawValue,
+              row.terminalID == agent.agent.terminalID, row.agentSession == agent.agent.agentSession else { return false }
+        let generation = origin.transportGeneration
+        let core = origin.inventoryCore
+        let cmux = origin as? CmuxConsoleProjection
+        let foreground = cmux?.chatForeground(id.paneID)
+        guard let screen = try? await AsyncDeadline.run(for: .seconds(2), operation: {
+            try await origin.readAgentScreen(id.paneID)
+        }), !Task.isCancelled, projections[id.hostID] === origin, origin.transportGeneration == generation,
+              origin.status == .connected, !origin.isAwaitingFreshSnapshot, origin.inventoryCore == core,
+              let current = origin.agentsByPane[id.paneID]?.agent, current.kind == row.kind,
+              current.terminalID == row.terminalID, current.agentSession == row.agentSession else { return false }
+        if let cmux {
+            guard let read = screen.cmuxDialogRead, read.showsLiveRows, read.holder.program == program,
+                  read.holder.connectionID == cmux.connectionID, let foreground,
+                  cmux.chatForeground(id.paneID) == foreground else { return false }
+        }
+        return BlockedDialogParser.parse(screen, program: program).dialog != nil
+    }
+
     /// Presses keys in the Agent's program (`agent.send_keys`): a Blocked
     /// card's answers and the Agent controls, never through the Attach PTY.
     func sendAgentKeys(

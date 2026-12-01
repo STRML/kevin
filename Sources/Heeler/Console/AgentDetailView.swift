@@ -29,6 +29,7 @@ struct AgentDetailView: View {
     /// Bumped when a notification lands on this Agent while it is already
     /// on the path: a pushed Shell Terminal steps back to it.
     private let repeatLandings: Int
+    private let notificationRouter: AgentNotificationRouter?
     /// This detail's own copy of the remembered surface, taken when it
     /// opens: a choice made in another window leaves this one alone.
     @State private var surface: AgentDetailSurface
@@ -104,6 +105,7 @@ struct AgentDetailView: View {
         onShowsChanges: ((Bool) -> Void)? = nil,
         onShowsChat: ((Bool) -> Void)? = nil,
         repeatLandings: Int = 0,
+        notificationRouter: AgentNotificationRouter? = nil,
         shellRoute: Binding<WorkspaceTerminalRoute?>? = nil,
         composerSession: AgentComposerSession? = nil,
         attachStore: AgentAttachStore? = nil,
@@ -131,6 +133,7 @@ struct AgentDetailView: View {
         self.onShowsChanges = onShowsChanges
         self.onShowsChat = onShowsChat
         self.repeatLandings = repeatLandings
+        self.notificationRouter = notificationRouter
         heldShellRoute = shellRoute
         let session = composerSession ?? console.composerSession(for: agent)
         _session = State(initialValue: session)
@@ -373,6 +376,7 @@ struct AgentDetailView: View {
     /// Swaps Chat and the Agent terminal in place. A surface whose keyboard
     /// is up arms the handoff before calling this; only it knows.
     private func selectSurface(_ next: AgentDetailSurface) {
+        notificationRouter?.cancelCardLanding(for: agent.id)
         guard next != effectiveSurface, next == .terminal || chatProgram != nil else { return }
         if let window = sceneWindow?.window { detailCrossfade?.beginSwap(in: window) }
         surface = next
@@ -382,6 +386,27 @@ struct AgentDetailView: View {
         // holds it, so the first build uses the retained Attach.
         sceneRouting?.chatSurfaceDidChange(agent: next == .chat ? agent.id : nil)
         if next == .terminal { applyTerminalAccess() }
+    }
+
+    private var pendingCardLanding: AgentNotificationRouter.CardLanding? {
+        guard let ticket = notificationRouter?.cardLanding, ticket.agentID == agent.id,
+              scenePhase == .active, isVisible(), chatProgram != nil else { return nil }
+        return ticket
+    }
+
+    private func openNotificationCard(_ ticket: AgentNotificationRouter.CardLanding?) async {
+        guard let ticket, let notificationRouter, let program = chatProgram else { return }
+        let pin = session.corePin
+        let found = await notificationRouter.checkCard(ticket, for: agent.id) {
+            await console.hasNotificationCard(for: agent, program: program, keepingTo: pin)
+        }
+        guard found, !Task.isCancelled, isVisible(), chatProgram == program,
+              let chat = console.chatStore(for: agent, program: program) else { return }
+        chat.blocked.isCollapsed = false
+        changes.close()
+        shellRoute = nil
+        surface = .chat
+        if openTerminal.shell != nil { await openTerminal.returnToAgent() }
     }
 
     private func applyTerminalAccess() {
@@ -636,6 +661,9 @@ struct AgentDetailView: View {
             session.detailDidAppear(presenceKey)
             prepareRetainedAgent()
             updateFocus()
+        }
+        .task(id: pendingCardLanding) { [ticket = pendingCardLanding] in
+            await openNotificationCard(ticket)
         }
         .task(id: visibleAntigravityPane) {
             guard visibleAntigravityPane != nil else { return }

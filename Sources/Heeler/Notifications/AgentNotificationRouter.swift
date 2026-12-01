@@ -14,7 +14,38 @@ import Observation
 final class AgentNotificationRouter {
     /// The Console's NavigationStack path; ConsoleView binds to it, so user
     /// navigation and deep links share one source of truth.
-    var path: [ConsoleAgent.ID] = []
+    var path: [ConsoleAgent.ID] = [] {
+        didSet {
+            if let cardLanding, path.last != cardLanding.agentID { self.cardLanding = nil }
+        }
+    }
+
+    struct CardLanding: Equatable {
+        let agentID: ConsoleAgent.ID
+        let id = UUID()
+    }
+
+    private(set) var cardLanding: CardLanding?
+    @ObservationIgnored private var readingCard: UUID?
+
+    /// The scene may build multiple details for its tabs. Only the visible recipient takes the read;
+    /// a second tap, navigation away, or a surface selected during it cancels the first landing.
+    func checkCard(_ ticket: CardLanding, for agentID: ConsoleAgent.ID,
+                   read: @MainActor () async -> Bool) async -> Bool {
+        guard cardLanding == ticket, ticket.agentID == agentID, path.last == agentID,
+              readingCard != ticket.id else { return false }
+        readingCard = ticket.id
+        defer {
+            if readingCard == ticket.id { readingCard = nil }
+            if cardLanding == ticket { cardLanding = nil }
+        }
+        let found = await read()
+        return found && !Task.isCancelled && cardLanding == ticket && path.last == agentID
+    }
+
+    func cancelCardLanding(for agentID: ConsoleAgent.ID) {
+        if cardLanding?.agentID == agentID { cardLanding = nil }
+    }
 
     /// A tap still waiting for its pane to appear in the Console.
     private(set) var pendingTarget: AgentNotificationTarget?
@@ -60,6 +91,7 @@ final class AgentNotificationRouter {
             guard let target, isKnownAgent(target.agentID) else { return false }
         }
         cancelPending()
+        cardLanding = nil
         guard let target else {
             path = []
             return true
@@ -70,6 +102,7 @@ final class AgentNotificationRouter {
             } else {
                 path = [target.agentID]
             }
+            if target.checksForCard { cardLanding = CardLanding(agentID: target.agentID) }
         } else {
             path = []
             pendingTarget = target
@@ -88,6 +121,7 @@ final class AgentNotificationRouter {
         cancelPending()
         if path.isEmpty {
             path = [pending.agentID]
+            if pending.checksForCard { cardLanding = CardLanding(agentID: pending.agentID) }
         }
     }
 

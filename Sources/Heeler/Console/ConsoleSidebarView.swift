@@ -701,6 +701,7 @@ extension ConsoleView {
                             }
                         },
                         repeatLandings: repeatLandings,
+                        notificationRouter: notificationRouter,
                         shellRoute: shellRoute(over: id),
                         composerSession: session
                     )

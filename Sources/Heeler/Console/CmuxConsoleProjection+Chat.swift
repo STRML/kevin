@@ -15,7 +15,7 @@ extension CmuxConsoleProjection {
         grid.modes.contains { !$0.ansi && $0.code == 2004 && $0.on }
     }
 
-    private func chatForeground(_ id: String) -> CmuxChatForeground? {
+    func chatForeground(_ id: String) -> CmuxChatForeground? {
         guard let kind = agentsByPane[id]?.agent.kind,
               let pid = inventory?.workspaces.lazy.flatMap(\.terminals).first(where: { $0.id == id })?.foregroundPID
         else { return nil }
