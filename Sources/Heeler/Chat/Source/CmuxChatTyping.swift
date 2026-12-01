@@ -203,7 +203,6 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 guard !before.blocked else { return .refused(.agentBlocked) }
                 guard before.bracketedPaste else { return .refused(.programNotAcceptingPaste) }
                 try Task.checkCancellation()
-                let pasteStarted = clock.now()
                 let pasted: CmuxChatDelivery
                 do {
                     let unmoved = Self.unmoved(
@@ -222,13 +221,14 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 }
                 guard pasted == .sent else { return .refused(.notSubmitted(Self.queuedPaste)) }
                 // A session recheck rereads the evidence, so its age counts from there.
-                let evidenceStarted = verifying == nil ? pasteStarted : clock.now()
+                let evidenceStarted = clock.now()
                 if let refusal = await verifying?.refusal(staged: text) { return .refused(refusal) }
                 let chips = Self.chipsToMake(from: text, before: before)
                 guard let after = await readOnceChipped(lease, chips, since: evidenceStarted),
                       after.holder == before.holder,
-                      after.foreground == before.foreground, after.showsLiveRows, !after.blocked, after.bracketedPaste, !Task.isCancelled,
-                      clock.now() - evidenceStarted < .seconds(2) else {
+                      Self.sameAgent(before.foreground, after.foreground, sessionProven: verifying?.session != nil),
+                      after.showsLiveRows, !after.blocked, after.bracketedPaste, !Task.isCancelled,
+                      clock.now() - evidenceStarted < Self.enterWindow else {
                     return .refused(.notSubmitted(Self.pastedOnly))
                 }
                 do {
@@ -252,6 +252,18 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         }
     }
 
+    /// How long after the paste was acknowledged the evidence for Enter may be
+    /// read. A phone on 5G right after a photo upload is slow to read.
+    static let enterWindow: Duration = .seconds(10)
+
+    /// The same Agent holds the pane. A new process id passes only for the
+    /// same kind of Agent with the bound session proven unchanged.
+    private static func sameAgent(
+        _ before: CmuxChatForeground, _ after: CmuxChatForeground, sessionProven: Bool
+    ) -> Bool {
+        before == after || (sessionProven && before.kind == after.kind)
+    }
+
     /// The chip count Claude's box shows once it has rewritten `text`, when
     /// `text` holds image paths for it to rewrite. Chips that were there
     /// before the paste are not the paste's.
@@ -271,7 +283,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         var read = try? await lease.read()
         guard let chips else { return read }
         while let current = read, ClaudePasteChips.images(in: current.screen) != chips,
-              clock.now() - started < .seconds(2) {
+              clock.now() - started < Self.enterWindow {
             do { try await clock.sleep(.milliseconds(100)) } catch { return nil }
             read = try? await lease.read()
         }

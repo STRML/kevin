@@ -31,7 +31,10 @@ struct CmuxChatTypingTests {
         var live = true
         /// The pane's foreground process as the Host lists it.
         var foregroundPID = 42
-        var foreground: CmuxChatForeground { CmuxChatForeground(pid: foregroundPID, kind: program.rawValue) }
+        var foregroundKind: String?
+        var foreground: CmuxChatForeground {
+            CmuxChatForeground(pid: foregroundPID, kind: foregroundKind ?? program.rawValue)
+        }
 
         private func type(_ input: BlockedScreenIO.Typing) async throws -> CmuxChatDelivery {
             let sent: [String] =
@@ -328,12 +331,42 @@ struct CmuxChatTypingTests {
         let clock = ManualClock()
         let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
         _ = try await typing.readScreen()
-        pane.afterWrite = { clock.advance(.seconds(3)) }
+        pane.readDelay = { if !pane.writes.isEmpty { clock.advance(.seconds(11)) } }
         guard case .refused(.notSubmitted) = await typing.send("late", route: .chat, attach: nil) else {
             Issue.record("Submitted beyond the verification window")
             return
         }
         #expect(pane.writes == ["late"])
+        pane.readDelay = nil
+    }
+
+    @Test func theWindowCountsFromThePasteAcknowledgementAndHoldsTenSeconds() async throws {
+        for (slowPaste, slowRead, submitted) in [(8, 0, true), (0, 8, true), (11, 0, true), (0, 11, false)] {
+            let pane = Pane()
+            let clock = ManualClock()
+            let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+            _ = try await typing.readScreen()
+            pane.afterWrite = { clock.advance(.seconds(slowPaste)) }
+            pane.readDelay = { if !pane.writes.isEmpty { clock.advance(.seconds(slowRead)) } }
+            let outcome = await typing.send("draft", route: .chat, attach: nil)
+            #expect((outcome == .submitted) == submitted, "paste \(slowPaste) read \(slowRead)")
+        }
+    }
+
+    @Test(arguments: ["same kind", "other kind", "no session proof"])
+    func aChangedForegroundPidPassesOnlyForTheSameAgentKindWithTheSessionProven(change: String) async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.afterWrite = {
+            pane.foregroundPID = 99
+            if change == "other kind" { pane.foregroundKind = "codex" }
+        }
+        let proof = ComposerWriteVerification(session: { _ in true })
+        let outcome = await typing.send(
+            "draft", route: .chat, attach: nil, verifying: change == "no session proof" ? nil : proof)
+        #expect((outcome == .submitted) == (change == "same kind"), "\(change)")
+        #expect(pane.writes == (change == "same kind" ? ["draft", "enter"] : ["draft"]), "\(change)")
         pane.afterWrite = nil
     }
 
@@ -383,9 +416,9 @@ struct CmuxChatTypingTests {
             let clock = ManualClock()
             let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
             _ = try await typing.readScreen()
-            if slow == "paste" { pane.afterWrite = { clock.advance(.seconds(3)); pane.afterWrite = nil } }
+            if slow == "paste" { pane.afterWrite = { clock.advance(.seconds(11)); pane.afterWrite = nil } }
             let recheck = ComposerWriteVerification(session: { _ in
-                if slow != "paste" { pane.readDelay = { clock.advance(.seconds(3)) } }
+                if slow != "paste" { pane.readDelay = { clock.advance(.seconds(11)) } }
                 return true
             })
             let outcome = await typing.send("draft", route: .chat, attach: nil, verifying: recheck)
