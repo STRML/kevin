@@ -89,7 +89,17 @@ extension CmuxConsoleProjection {
     }
 
     func readAgentScreen(_ paneID: String) async throws -> ANSIScreen { try await typing(paneID).readScreen() }
-    func sendAgentKeys(_ keys: [String], to paneID: String) async throws { try await typing(paneID).press(keys) }
+    /// Any key that fails takes the keys queued behind it with it.
+    func sendAgentKeys(_ keys: [String], to paneID: String) async throws {
+        do {
+            try await typing(paneID).press(keys)
+        } catch let refusal as HerdrCoreChatTyping.Refusal {
+            throw ChatKeysDropped(message: refusal.message)
+        } catch {
+            throw ChatKeysDropped(message: String(
+                localized: "The key may not have reached the Agent, so nothing after it was sent."))
+        }
+    }
     func pasteIntoAgent(_ text: String, paneID: String) async throws { try await typing(paneID).paste(text) }
 
     func openChat(_ paneID: String) async throws -> CmuxChatAttach {
