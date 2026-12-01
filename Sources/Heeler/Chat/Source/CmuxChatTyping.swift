@@ -64,6 +64,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     var blockedScreen: BlockedScreenIO {
         var io = BlockedScreenIO.unavailable
         io.readOpensAttach = true
+        io.checksWorkingClaudeDialogs = true
         io.holdsDialogsWhileUnknown = true
         io.checksTrustWithStaleWorkingReport = true
         io.readScreen = { try await self.readScreen() }

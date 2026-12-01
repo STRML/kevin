@@ -20,7 +20,7 @@ struct BlockedCardStoreTests {
         let stamp = CmuxDialogRead(holder: .init(surfaceID: "pane", connectionID: UUID(), pid: 42,
                                                 program: .claude, start: "birth"), showsLiveRows: true, localWrites: 0)
 
-        init(_ fixture: String, live: Bool = true) throws {
+        init(_ fixture: String, live: Bool = true, terminalTypesBeforeWrite: Bool = false) throws {
             let pane = FakePane(try Self.screen(fixture, stamp: stamp, live: live))
             self.pane = pane
             let clock = self.clock
@@ -28,8 +28,13 @@ struct BlockedCardStoreTests {
             io.checksWorkingClaudeDialogs = true
             io.readScreen = { try await pane.read() }
             io.typeWhileShowing = { input, check in
-                guard try await check(pane.read()) else {
-                    throw HerdrCoreChatTyping.Refusal(message: BlockedCardStore.changedMessage)
+                var screen = try await pane.read()
+                if terminalTypesBeforeWrite, let read = screen.cmuxDialogRead {
+                    screen.cmuxDialogRead = CmuxDialogRead(holder: read.holder, showsLiveRows: read.showsLiveRows,
+                                                          localWrites: read.localWrites + 1)
+                }
+                guard await check(screen) else {
+                    throw TransportError.cancelled
                 }
                 switch input {
                 case .keys(let keys): await pane.send(keys)
@@ -96,10 +101,35 @@ struct BlockedCardStoreTests {
         #expect(await chat.pane.keys.isEmpty)
     }
 
-    @Test(arguments: ["different dialog", "different write count", "viewport", "same live dialog"])
+    @Test func aDifferentOrFailedReadRestartsTheTwoReadCheck() async throws {
+        let chat = try ScriptChat("claude-31-par-second")
+        defer { chat.store.end() }
+        chat.store.show()
+        try await chat.tick()
+        await chat.pane.show(try ScriptChat.screen("claude-14-c4-review", stamp: chat.stamp))
+        try await chat.tick()
+        #expect(chat.store.content == .none)
+        await chat.pane.failNextReads(1)
+        try await chat.tick()
+        try await chat.tick()
+        try await chat.tick()
+        #expect(chat.store.content == .none)
+        try await chat.tick()
+        guard case .card(let review) = chat.store.content else {
+            Issue.record("Expected the independently confirmed review page")
+            return
+        }
+        let submit = try #require(review.dialog.options.first { $0.role == .submit })
+        await chat.pane.react(to: ["1"], with: try ScreenFixture.screen("claude-01-ready"))
+        await chat.store.perform(.choose(ordinal: submit.ordinal), shownCard: review)
+        #expect(await chat.pane.keys == [["1"]])
+    }
+
+    @Test(arguments: ["different dialog", "different write count", "write in input lane", "different record end",
+                      "different session", "viewport", "same live dialog"])
     func theScriptCardRechecksItsDisplayedReadAtTheTap(change: String) async throws {
         let fixture = "claude-02-c1-bash-blocked"
-        let chat = try ScriptChat(fixture)
+        let chat = try ScriptChat(fixture, terminalTypesBeforeWrite: change == "write in input lane")
         defer { chat.store.end() }
         chat.store.show()
         try await chat.tick()
@@ -112,6 +142,10 @@ struct BlockedCardStoreTests {
                                            stamp: chat.stamp, live: change != "viewport",
                                            writes: change == "different write count" ? 1 : 0)
         await chat.pane.show(tapped)
+        if change == "different record end" { chat.store.readRexRecordEnd = { 42 } }
+        if change == "different session" {
+            chat.store.displayedInputSessionChanged()
+        }
         await chat.pane.react(to: ["1"], with: try ScreenFixture.screen("claude-01-ready"))
         await chat.store.perform(.choose(ordinal: 1), shownCard: shown)
         #expect(await chat.pane.keys == (change == "same live dialog" ? [["1"]] : []))
