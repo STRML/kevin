@@ -175,7 +175,7 @@ extension ServerKind {
     /// Herdr TUI Server has its plugin.
     var usesHostHelper: Bool {
         switch self {
-        case .herdrCore, .tmux, .rex: true
+        case .herdrCore, .tmux, .rex, .cmux: true
         case .herdrTUI, .unconfirmed: false
         }
     }

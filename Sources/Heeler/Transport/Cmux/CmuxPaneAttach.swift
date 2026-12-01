@@ -1,0 +1,223 @@
+import Foundation
+
+@MainActor
+final class CmuxPaneAttach {
+    enum Input: Equatable, Sendable {
+        case text(String)
+        case paste(String)
+        case key(String)
+        case viewport(Int, Int)
+        case clearViewport
+    }
+
+    let surfaceID: String
+    private let write: @MainActor (Input) async throws -> Void
+    private let release: @MainActor () async -> Void
+    private let input = TerminalAttachInputQueue()
+    private var encoder = CmuxGridEncoder()
+    private var pendingGrid: CmuxGrid?
+    private var reader: CheckedContinuation<Data?, any Error>?
+    private var readID: UUID?
+    private let reports = AsyncStream<TerminalSizeReport>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    private var report = TerminalSizeReport(client: "local")
+    private var lostSizeOwnership = false
+    private var inputTask: Task<Void, Never>?
+    private var closed = false
+    private var failure: (any Error)?
+    private var released = false
+    private var visible = true
+    private var size: (Int, Int)?
+    private var claimedSize = false
+
+    init(surfaceID: String, write: @escaping @MainActor (Input) async throws -> Void,
+         release: @escaping @MainActor () async -> Void) {
+        self.surfaceID = surfaceID
+        self.write = write
+        self.release = release
+    }
+
+    func open(columns: Int? = nil, rows: Int? = nil, visible: Bool = true) -> TerminalAttachSession {
+        self.visible = visible
+        let takesOpeningSize = visible && columns != nil && rows != nil
+        if let columns, let rows {
+            size = (columns, rows)
+            if visible { input.resize(cols: columns, rows: rows) }
+        }
+        inputTask = Task {
+            do {
+                try await input.pump(
+                    write: { @Sendable bytes in try await self.type(bytes) },
+                    resize: { @Sendable cols, rows in try await self.resize(cols, rows) })
+            } catch {
+                finish(throwing: error)
+            }
+        }
+        return TerminalAttachSession(
+            output: { AsyncThrowingStream(unfolding: { try await self.next() }) },
+            input: input, inputBeginsWithOutput: true,
+            paster: TerminalAttachPaster(refusal: { _ in nil }, paste: { [input] text in
+                input.perform { try await self.sendPaste(text) }
+            }),
+            sizeReports: reports.stream,
+            sizeOwnership: TerminalSizeOwnership(
+                take: { await self.takeSize() }, fit: { await self.takeSize() },
+                opened: { takesOpeningSize ? await self.openingSize() : nil },
+                viewerLeft: { [input] in input.perform { try await self.leaveView() } }),
+            ender: { await self.end() })
+    }
+
+    private func type(_ bytes: Data) async throws {
+        for item in TmuxKeyReader.read(bytes) {
+            switch item {
+            case .text(let text): try await send(.text(text))
+            case .paste(let text): try await send(.paste(text))
+            case .key(let key): try await send(.key(Self.keyName(key.name)))
+            case .reports: continue
+            }
+        }
+    }
+
+    private func sendPaste(_ text: String) async throws {
+        do { try await send(.paste(text)) }
+        catch { finish(throwing: error); throw error }
+    }
+
+    private static func keyName(_ name: String) -> String {
+        var key = name[...]
+        var modifiers: [String] = []
+        while let dash = key.firstIndex(of: "-"),
+              let modifier = ["C": "ctrl", "S": "shift", "M": "alt"][String(key[..<dash])] {
+            modifiers.append(modifier)
+            key = key[key.index(after: dash)...]
+        }
+        let names = ["BTab": "shift-tab", "BSpace": "backspace", "DC": "delete", "IC": "insert",
+                     "PPage": "page-up", "NPage": "page-down"]
+        return (modifiers + [names[String(key)] ?? key.lowercased()]).joined(separator: "-")
+    }
+
+    private func send(_ intent: Input) async throws {
+        guard !closed else { throw TerminalAttachInputError.sessionEnded }
+        switch intent {
+        case .text, .paste, .key:
+            if visible, lostSizeOwnership, let size { try await claim(size) }
+        case .viewport, .clearViewport: break
+        }
+        try await write(intent)
+    }
+
+    private func resize(_ columns: Int, _ rows: Int) async throws {
+        guard columns > 0, rows > 0 else { return }
+        size = (columns, rows)
+        report.local = .init(columns: columns, rows: rows)
+        reports.continuation.yield(report)
+        guard visible, !lostSizeOwnership else { return }
+        claimedSize = true
+        report.owner = report.client
+        reports.continuation.yield(report)
+        try await send(.viewport(columns, rows))
+    }
+
+    private func takeSize() async -> TerminalSizeTake {
+        guard !closed, let size else { return .notSent }
+        do {
+            try await input.performAcknowledged { try await self.claim(size) }
+            return .taken
+        } catch { return .unknown }
+    }
+
+    private func claim(_ size: (Int, Int)) async throws {
+        visible = true
+        lostSizeOwnership = false
+        try await resize(size.0, size.1)
+    }
+
+    private func openingSize() async -> TerminalSizeTake {
+        do {
+            try await input.performAcknowledged {}
+            return claimedSize ? .taken : .refused
+        } catch { return .unknown }
+    }
+
+    func lostSize() {
+        lostSizeOwnership = true
+        claimedSize = false
+        report.owner = "other"
+        report.takenAway += 1
+        reports.continuation.yield(report)
+    }
+
+    private func leaveView() async throws {
+        visible = false
+        guard claimedSize else { return }
+        claimedSize = false
+        report.owner = nil
+        reports.continuation.yield(report)
+        try await write(.clearViewport)
+    }
+
+    func receive(_ grid: CmuxGrid?) {
+        guard !closed, let grid, grid.surfaceID.caseInsensitiveCompare(surfaceID) == .orderedSame else { return }
+        let dimensions = TerminalSizeReport.Grid(columns: grid.columns, rows: grid.rows)
+        if dimensions != report.server {
+            report.server = dimensions
+            reports.continuation.yield(report)
+        }
+        pendingGrid = grid
+        guard let reader, let paint = paint() else { return }
+        self.reader = nil
+        readID = nil
+        reader.resume(returning: paint)
+    }
+
+    // Only the newest full grid waits for a slow renderer. Each diff is computed
+    // against the last grid the renderer actually read.
+    private func paint() -> Data? {
+        guard let grid = pendingGrid else { return nil }
+        pendingGrid = nil
+        let bytes = encoder.encode(grid).bytes
+        return bytes.isEmpty ? nil : bytes
+    }
+
+    private func next() async throws -> Data? {
+        try Task.checkCancellation()
+        if let failure { throw failure }
+        if closed { return nil }
+        if let bytes = paint() { return bytes }
+        guard reader == nil else { throw CancellationError() }
+        let id = UUID()
+        readID = id
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { reader = $0 }
+        } onCancel: {
+            Task { @MainActor in
+                guard self.readID == id else { return }
+                self.readID = nil
+                self.reader?.resume(throwing: CancellationError())
+                self.reader = nil
+            }
+        }
+    }
+
+    func finish(throwing error: (any Error)? = nil) {
+        guard !closed else { return }
+        closed = true
+        failure = error
+        readID = nil
+        reports.continuation.finish()
+        input.abandon()
+        inputTask?.cancel()
+        inputTask = nil
+        let waiting = reader
+        reader = nil
+        pendingGrid = nil
+        if let error { waiting?.resume(throwing: error) } else { waiting?.resume(returning: nil) }
+    }
+
+    private func end() async {
+        finish()
+        guard !released else { return }
+        released = true
+        try? await leaveView()
+        await release()
+    }
+}

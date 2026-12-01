@@ -21,6 +21,16 @@ struct HostMachineDetailView: View {
     @State private var scanner: HostServerScanner
     /// What this visit's last look found.
     @State private var scan: HostServerScan?
+    private struct RoomsConnection: Hashable {
+        let hostID: Host.ID
+        let generation: UInt64
+    }
+    @State private var rooms: (RoomsConnection, SwarmRoomsClient)?
+    private var roomsConnection: RoomsConnection? {
+        guard let record = machine?.servers.first(where: { console.statuses[$0.id] == .connected }),
+              let generation = console.generations[record.id] else { return nil }
+        return RoomsConnection(hostID: record.id, generation: generation)
+    }
     /// Counts the looks that reached the Host, each of which may bring its
     /// connection back (ADR 0058).
     @State private var looksThatReached = 0
@@ -74,6 +84,12 @@ struct HostMachineDetailView: View {
                 ContentUnavailableView("Host removed", systemImage: "server.rack")
             }
         }
+        .task(id: roomsConnection) {
+            rooms = nil
+            guard let connection = roomsConnection, let client = await console.roomsClient?(connection.hostID),
+                  !Task.isCancelled else { return }
+            rooms = (connection, client)
+        }
         .onChange(of: catalog.hosts) { follow() }
         // A Host reached another way is another Host to look at.
         .task(id: connection) { await look() }
@@ -116,6 +132,9 @@ struct HostMachineDetailView: View {
         List {
             serversSection(machine)
             routesSection(machine)
+            if let (key, client) = rooms, key == roomsConnection {
+                SwarmRoomsEntry(client: client).id(key)
+            }
             if let replacement = scanner.pendingHostKeyReplacement {
                 HostKeyReplacementSection(replacement: replacement) {
                     isConfirmingHostKeyReplacement = true
@@ -212,7 +231,7 @@ struct HostMachineDetailView: View {
         rows += found.filter { !listed.contains($0.key) }.map {
             ServerRow(id: .server($0.key), key: $0.key, record: nil, found: $0)
         }
-        let kinds: [ServerKind] = [.herdrTUI, .herdrCore, .tmux, .rex]
+        let kinds: [ServerKind] = [.herdrTUI, .herdrCore, .tmux, .rex, .cmux]
         return rows.sorted { lhs, rhs in
             let left = (
                 kinds.firstIndex(of: lhs.key.kind) ?? kinds.count, lhs.key.distinguishingName ?? "",
@@ -364,7 +383,7 @@ struct HostMachineDetailView: View {
 
     @ViewBuilder
     private func missingRow(_ missing: HostServerScan.Missing) -> some View {
-        if missing.kind == .rex {
+        if missing.kind == .rex || missing.kind == .cmux {
             // The Setup Guide sets up herdr. A Rex named missing runs already,
             // under an account this one cannot use (ADR 0049).
             missingLabel(title: missing.kind.displayName, note: missing.note)
@@ -539,15 +558,20 @@ private struct HostServerNameSheet: View {
                         Text(ServerKind.herdrTUI.displayName).tag(ServerKind.herdrTUI)
                         Text(ServerKind.herdrCore.displayName).tag(ServerKind.herdrCore)
                         Text(ServerKind.tmux.displayName).tag(ServerKind.tmux)
+                        if !isNativeWindows { Text(ServerKind.cmux.displayName).tag(ServerKind.cmux) }
                     }
-                    TextField(kind == .tmux ? "Socket (blank for default)" : "Session (blank for default)", text: $name)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .accessibilityIdentifier("hosts.host.addByName.name")
+                    if kind != .cmux {
+                        TextField(kind == .tmux ? "Socket (blank for default)" : "Session (blank for default)", text: $name)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .accessibilityIdentifier("hosts.host.addByName.name")
+                    }
                 } footer: {
                     if let refusal {
                         Text(refusal)
                             .foregroundStyle(.errorInk)
+                    } else if kind == .cmux {
+                        Text("Uses this account’s cmux socket on the Mac.")
                     } else {
                         Text(
                             "For a session or socket that Scan Again does not list. Kevin connects to it by this name once it runs on \(machine.name).")
