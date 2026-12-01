@@ -36,7 +36,7 @@ PROGRAM_FILE = ROOT / "Sources/Heeler/Transport/Cmux/CmuxHostLoop+Script.swift"
 PREFIX = "heeler-spike-"
 CLIENT = "heeler-spike-probe"
 KITTY = "~kitty~"
-TIMING = {"settle": 0.7, "ready": 15.0, "expiry": 7.0}
+TIMING = {"settle": 0.7, "ready": 15.0, "expiry": 7.0, "linger": (5.0, 15.0, 30.0)}
 RECEIVED = re.compile(r"RX (\d+) ([0-9a-f]+)")
 
 READER = r'''
@@ -187,10 +187,13 @@ def measure_idle(pane):
     print("Of those, not ignored by the loop: %s" % (", ".join(extra) or "none"))
 
 
-def measure_foreground(pane, processes):
+def measure_foreground(pane, processes, environments):
     tty = pane.host["ttys_of"](pane.cmux.call("system.tree", {"all_windows": True})).get(pane.surface)
     pid, command = pane.host["foreground_by_tty"](processes()).get(tty, (None, None))
     print("\nsystem.tree tty %s, foreground pid %s %s" % (tty, pid, command))
+    found = pane.host["ttys_by_environment"](environments()).get(pane.surface)
+    pid, command = pane.host["foreground_by_tty"](processes()).get(found, (None, None))
+    print("environment tty %s, foreground pid %s %s" % (found, pid, command))
 
 
 def save_fixtures(pane, directory) -> bool:
@@ -226,13 +229,18 @@ def measure_viewport(pane):
     rows.append(("plain replay after a viewport replay", sizing(pane.replay())))
     time.sleep(pane.timing["expiry"])
     rows.append(("after %ss without renewal" % pane.timing["expiry"], sizing(pane.replay())))
-    try:
-        pane.replay(**lease)
-    except pane.host["Failure"]:
-        pass
+    # Whether cmux gives the pane back by itself, and how late.
+    waited = 0.0
+    for later in pane.timing["linger"]:
+        time.sleep(later - waited)
+        waited = later
+        rows.append(("%gs later, untouched" % later, sizing(pane.replay())))
     pane.cmux.call("mobile.terminal.viewport", {"surface_id": pane.surface, "client_id": CLIENT, "clear": True})
     time.sleep(pane.timing["settle"])
-    rows.append(("after clear", sizing(pane.replay())))
+    rows.append(("after a bare clear", sizing(pane.replay())))
+    pane.host["restore"](pane.cmux.call, pane.surface, CLIENT)
+    time.sleep(pane.timing["settle"])
+    rows.append(("after the loop's restore", sizing(pane.replay())))
     print("\n### Viewport lease\n\n| step | grid |\n|---|---|")
     for step, found in rows:
         print("| %s | %s |" % (step, found))
@@ -255,7 +263,7 @@ def owned(cmux, workspace, surface) -> bool:
     return False
 
 
-def main(argv, connect=None, timing=None, processes=None) -> int:
+def main(argv, connect=None, timing=None, processes=None, environments=None) -> int:
     if argv == ["--program"]:
         sys.stdout.write(program())
         return 0
@@ -293,7 +301,8 @@ def main(argv, connect=None, timing=None, processes=None) -> int:
             sections = [
                 ("keys", lambda: measure_keys(pane)),
                 ("idle pane", lambda: measure_idle(pane)),
-                ("foreground process", lambda: measure_foreground(pane, processes or host["list_processes"])),
+                ("foreground process", lambda: measure_foreground(
+                    pane, processes or host["list_processes"], environments or host["list_environments"])),
                 ("fixtures", lambda: save_fixtures(pane, fixtures) if fixtures else True),
                 ("viewport", lambda: measure_viewport(pane)),
                 ("replay timing", lambda: measure_replay(pane)),

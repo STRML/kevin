@@ -5,13 +5,13 @@ cmux.
 
 Each fact says how it is known:
 
+- **measured**: `scripts/cmux-probe-keys.py` on a tagged cmux DEV app of the same version, socket mode `allowAll`.
 - **captured**: a request and response against a live cmux, from the design spike.
 - **source**: read in cmux's source at `9d01f956c`, and not observed running.
-- **unverified**: neither.
+- **unverified**: none of these.
 
-No key class and no sshd path has been measured live, because the sandbox of the agent that wrote this file refused
-access to the socket. Run `scripts/cmux-probe-keys.py` and paste its output under
-[Key measurements](#key-measurements). `--fixtures <directory>` also saves replays for the grid encoder's tests.
+Nothing here has been measured over sshd or on the owner's everyday cmux. `--fixtures <directory>` makes the probe save
+replays for the grid encoder's tests.
 
 ## Socket and access
 
@@ -38,54 +38,40 @@ The loop names the mode to set and never changes it. cmux's Settings call it **S
 
 ## Typing
 
-`mobile.terminal.input` takes `text` only. `{bytes}` answers `invalid_params`, `Missing text` (captured). cmux parses
-the text before the program receives it (source):
+`mobile.terminal.input` takes `text` only, and `{bytes}` answers `invalid_params`, `Missing text` (measured). cmux
+parses the text before the program receives it. A line break becomes one CR, so a trailing `\r` runs the line (measured,
+five times). One capture in the design spike's table did not run it, and the measurement did not reproduce that.
 
-| In `text` | What cmux does |
+What a program with bracketed paste on and a legacy keyboard received (measured):
+
+| Sent | Received (hex) |
 |---|---|
-| `\r`, `\n`, `\r\n` | writes one CR byte |
-| tab | presses Tab |
-| `0x08`, `0x7f` | presses Backspace |
-| ESC that starts a recognized CSI or SS3 navigation sequence | presses that key |
-| other complete CSI, OSC and DCS sequences | passes the bytes through |
-| a lone ESC | presses Escape |
-| anything else | writes it |
+| input `a`, `é漢👩‍💻é` | the same UTF-8 |
+| input `\r`, `\n`, `\r\n` | `0d` |
+| input tab, `\x1b`, `\x7f`, `\x03`, `\x12` | `09`, `1b`, `7f`, `03`, `12` |
+| input `\x1b[A`, `\x1b[Z` | unchanged |
+| input `one\ntwo` | `one`, `0d`, `two` |
+| paste `one\ntwo`, `submit_key: "none"` | bracketed, with `0a` kept and nothing submitted |
+| `send_key` enter, escape, tab, shift+tab | `0d`, `1b`, `09`, `1b5b5a` |
+| `send_key` shift+enter, alt+enter, ctrl+enter | `CSI 27;2;13~`, `1b0d`, `CSI 27;5;13~` |
+| `send_key` backspace, delete, arrows, home, end, page keys | `7f` and the usual CSI sequences |
+| `send_key` ctrl+a to ctrl+z, except i and m | the control byte |
+| `send_key` ctrl+i, ctrl+m | `CSI 105;5u`, `CSI 109;5u`, even on a legacy keyboard |
 
-Two observations of a trailing `\r` conflict. The design spike's table records a capture where it did not run the
-line. A second capture the same day shows `printf "spike"\r` running in fish, with `spike⏎` and a new prompt before
-anyone sent an Enter key. The source writes a CR. The probe sends `x\r` five times.
+With kitty keyboard flags 1 the same program received `CSI 13;2u`, `13;3u` and `13;5u` for the modified Enters,
+`CSI 27u` for Escape, `CSI 9;2u` for Shift-Tab and `CSI 99;5u` for Ctrl-C. Enter, Tab and a typed `\r` stayed single
+bytes (measured).
 
-A line break in `input` submits. Multi-line paste goes through `mobile.terminal.paste` with `submit_key: "none"`,
-which brackets the text when the program turned on mode 2004 (source). The method's default submits, and it turns
-Return into Ctrl-Return for a multi-line paste into Claude Code.
-
-`surface.send_key` takes a name (source): `enter`, `escape`, `tab`, `shift+tab`, `backspace`, `delete`, `up`, `down`,
-`left`, `right`, `home`, `end`, `pageup`, `pagedown`, and modifier forms such as `ctrl+r`, `shift+enter` or
-`alt+enter` over letters and editing keys. An unknown name answers `invalid_params`, `Unknown key`. `send_key` with
-`enter` returned ok in a live shell (captured).
-
-Without `surface_id`, a request acts on the focused terminal (source). The loop refuses anything but a UUID.
-
-## Key measurements
-
-Not yet measured.
-
-| Class | The loop sends | The program receives |
-|---|---|---|
-| Enter | `send_key enter`, or `\r` in `input` | unverified |
-| Escape | `send_key escape` | unverified |
-| Tab, Shift-Tab | `send_key tab`, `shift+tab` | unverified |
-| Arrows, Home, End, Page | `send_key` | unverified |
-| Ctrl-letter | `send_key ctrl+<letter>` | unverified |
-| Shift-Enter | `send_key shift+enter` | unverified, including whether it differs from Enter without the kitty keyboard protocol |
-| Paste with newlines | `mobile.terminal.paste` with `submit_key: "none"` | unverified |
-| UTF-8 | `input` | unverified |
-| Kitty keyboard sequences from the phone's terminal | `input` | unverified. cmux's parser may split a `CSI u` sequence |
+The method `mobile.terminal.paste` submits by default and turns Return into Ctrl-Return for a multi-line paste into
+Claude Code (source). Its reply says `delivery`, `delivered` or `queued`, where `input` says `queued` (source).
 
 The key names live in `CmuxHostLoop+Script.swift`: `KEYS`, the modifiers over `MODIFIABLE`, and `TYPED_KEYS`. cmux
 can press a modifier with Enter, Escape, Tab, Space, Backspace, Delete, an arrow, a backslash or a letter. It names no
-function key and no modified Home, End or Page key, so the loop refuses those. It names no Ctrl-] either, and the loop
-types its byte instead (source for all three, unverified live).
+function key and no modified Home, End or Page key (source), so the loop refuses those. The loop types Ctrl-I and
+Ctrl-M as tab and CR, and Ctrl-] as its byte, because cmux names no Ctrl-]. Shift-Left, Alt-letters, modified arrows
+and the typed Ctrl-] are **unverified**.
+
+Without `surface_id`, a request acts on the focused terminal (source). The loop refuses anything but a UUID.
 
 ## Screens
 
@@ -93,34 +79,44 @@ types its byte instead (source for all three, unverified live).
 |---|---|
 | A new pane's replay can be `ok` with no `render_grid` | captured |
 | Without a grid, cmux can send `snapshot_data_b64` or `data_b64` instead | source |
-| Replay during a resize can answer `viewport_transition` | source |
+| The first replay that names a size can answer `viewport_transition`, with the size taken all the same | measured |
 | A closed or unknown surface answers `not_found`, `Terminal surface not found` | captured for an unknown id |
-| `render_revision` advances on every capture | source |
+| Between replays of an idle pane only `render_revision` and `terminal_theme_revision` differ | measured |
+| A replay averaged 16 ms and 30 KB of JSON | measured |
 | Resolving a terminal that was never shown on the Mac starts it | source |
-| Which other grid fields change while a pane is idle | unverified. The probe reports them |
 | Replaying a hibernated agent's terminal resumes the agent | source |
 
-The loop emits a grid when it differs from the last one in anything but `render_revision`,
-`terminal_theme_revision`, `state_seq` and the other capture counters.
-
-A 111×37 grid is 12.5 to 15.3 KB of compact JSON, and the two themes are 5.5 KB of that (captured). The loop sends
-grids verbatim. A busy pane at 15 Hz could reach about 230 KB/s. Omitting unchanged themes would save more than a
-third.
+The loop emits a grid when it differs from the last one in anything but those two fields, `state_seq` and the other
+capture counters. It sends grids verbatim. A 111×37 grid is 12.5 to 15.3 KB of compact JSON, and the two themes are
+5.5 KB of that (captured), so a busy pane at 15 Hz could reach about 230 KB/s. Omitting unchanged themes would save
+more than a third.
 
 ## Pane size
 
 | Fact | Known by |
 |---|---|
 | `mobile.terminal.viewport` with `client_id` holds that client's size until it is cleared | captured (set and clear), source |
-| The same fields on `mobile.terminal.replay` set a size that expires 5 s after its last renewal | source |
+| The same fields on `mobile.terminal.replay` name a participant that lapses 5 s after its last renewal | measured |
+| The pane **had not returned 7 s after the last renewal**, with the participant already gone. It went from 50×20 back to 113×40 once the size was named again and cleared | measured, one reading |
+| An expired size is dropped about 6 s after the last renewal, and the pane is restored 3 s after that, through the governor that damps resizes. A clear restores at once | source. The probe watches for 30 more seconds |
+| Clearing a name cmux no longer knows changes nothing | source. The probe measures it |
 | cmux keeps sizes per surface and per `client_id`, and closing a control socket releases nothing | source |
 | cmux clamps columns to 20–300 and rows to 5–120 | source |
-| The reply showed the policy `smallest` over the Mac and the phone | captured |
+| The policy shown is `smallest` over the Mac and the phone | measured |
 | On the control socket, only `mobile.terminal.viewport` refuses a device the Mac disconnected, with `detached`. Input, paste, replay and `send_key` are not gated there | source |
 | `mobile.terminal.viewport` with a `client_id` and no size changes nothing | source |
 
-The loop never sends the lasting form. It renews the 5 s form through replay, so cmux frees the pane even when the
-loop is killed or the link drops. The loop also clears its size on detach, exit, end of input and signals.
+The loop does not rely on that expiry, and gives each size back itself. Unless it renewed the size in the last 4 s, it
+first names it again at the size the pane has then, so a pane cmux already restored does not move. It then clears it.
+It does that on detach, takeover, exit, end of input and signals, on the next cmux connection after a lost one, and for
+each size the app's ledger asks it to clear.
+
+A loop that is killed cannot do any of that. With its first size it forks a watcher into a session of its own, holding
+none of the exec's pipes. The watcher reads the held sizes from the loop and, when that pipe closes, restores what is
+left, trying again for about 45 s while cmux does not answer. If a Mac ends the watcher with the SSH session, cmux's
+expiry and the next connection's ledger are what is left. The watcher over sshd is **unverified**: check it by running
+`kill -9` on the remote loop over real ssh, then again by killing the ssh client. The restore against a live cmux is
+also unverified.
 
 Each attachment sizes the pane under its own client id, `kevin-<install>-<attachment>`, so one viewer can neither
 renew nor clear another's size. Under `smallest`, two live sizes would give the minimum. The loops on one Mac
@@ -155,7 +151,7 @@ A program started this way misses two things that a cmux shell does, so the scri
   `CMUX_AGENT_COMMAND_SHIM_ROOT`, and a profile can push them behind Homebrew. The script puts them first again. It
   trusts a directory that the user owns and nobody else can write, a simpler check than cmux's own.
 - cmux learns a pane's tty when the shell integration sends `report_tty` from a prompt hook. The script sends the same
-  line, so `system.tree` can name the tty.
+  line.
 
 The tests run the command under zsh, bash, sh and fish, with stand-ins for `tty` and `nc`. A live launch is
 **unverified**: whether cmux starts it before the terminal is shown or read, what the pane does when the program
@@ -163,11 +159,18 @@ exits, whether the wrappers take effect and whether the tty report arrives.
 
 ## Foreground process
 
-`system.tree` with `all_windows: true` names each surface's `tty`, which cmux knows only after the pane's shell
-integration reports it (source). The loop then runs `ps -axo pid=,pgid=,tpgid=,tty=,comm=` once a second and gives
-each terminal the leader of its tty's foreground process group, or the lowest surviving member. `comm` is the name
-`ps` shows, so an agent that runs under Node reads as `node`. Both the tty and the `ps` output are **unverified**
-live. A terminal without them lists with null fields.
+`system.tree` with `all_windows: true` names a surface's `tty` once cmux has learned it. A pane started with an initial
+command had none (measured), and only some shell surfaces in one reading did (measured: 6 of 31). For a started
+terminal without one, the loop reads `ps -axEww -o pid=,ppid=,tty=,command=` at most every 5 s. It takes the tty of the
+processes that carry the surface's `CMUX_SURFACE_ID` while their parent does not, which leaves out a multiplexer,
+`script` or a worker with a pty of its own. A surface that two ttys qualify for, or whose tty cmux gives another
+surface, gets none. The answer is **an inference** that a reader should not treat as proof of which terminal a process
+is on. The loop keeps it while the surface is listed. The environments stay on the Mac, and only the tty leaves it.
+
+The loop then runs `ps -axo pid=,pgid=,tpgid=,tty=,comm=` once a second and gives each terminal the leader of its tty's
+foreground process group, or the lowest surviving member. `comm` is the name `ps` shows, so an agent that runs under
+Node reads as `node`. Both `ps` readings are **unverified** on a live Host: macOS hides the environment of some
+protected binaries.
 
 ## Python on the Host
 
