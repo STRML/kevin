@@ -18,21 +18,37 @@ enum AppIdentity {
         "\(bundleID).\(suffix)"
     }
 
-    /// The GitHub repository the app's links and the Herdr plugin install point
-    /// at. Today it is Heeler's, the only public home of this code; set it to
-    /// the fork's own once that exists, and publish the plugin branch from it
-    /// first (`make plugin`), because the plugin branch of another repository
-    /// carries that repository's defaults.
-    static let repositorySlug = "ZingerLittleBee/Heeler"
-    static let repositoryURL = "https://github.com/\(repositorySlug)"
+    /// Kevin's own GitHub repository, nil until it has one. Every link that would
+    /// present a repository as Kevin's own (Documentation, Star on GitHub, the
+    /// Privacy Policy, the update guide) is hidden while this is nil.
+    static let repositorySlug: String? = nil
+
+    static var repositoryURL: String? {
+        repositorySlug.map { "https://github.com/\($0)" }
+    }
 
     /// The guides folder the Documentation row opens.
-    static let documentationURL = "\(repositoryURL)/tree/main/docs/guides"
+    static var documentationURL: String? {
+        repositoryURL.map { "\($0)/tree/main/docs/guides" }
+    }
 
-    /// A guide the app links to by heading. Each fragment is a heading of the
-    /// Markdown file as GitHub slugs it.
+    /// A guide of Kevin's own, by heading. Each fragment is a heading of the
+    /// Markdown file as GitHub slugs it. Nil while Kevin has no repository.
     static func guideURL(file: String, fragment: String) -> URL? {
-        var components = URLComponents(string: "\(repositoryURL)/blob/main/docs/guides/\(file)")
+        repositoryURL.flatMap { guideURL(in: $0, file: file, fragment: fragment) }
+    }
+
+    /// Where this code came from. It names the source for attribution and
+    /// opens generic guides that hold for Kevin as they do there, never as
+    /// Kevin's own pages.
+    static let upstreamRepositoryURL = "https://github.com/ZingerLittleBee/Heeler"
+
+    static func upstreamGuideURL(file: String, fragment: String) -> URL? {
+        guideURL(in: upstreamRepositoryURL, file: file, fragment: fragment)
+    }
+
+    private static func guideURL(in repository: String, file: String, fragment: String) -> URL? {
+        var components = URLComponents(string: "\(repository)/blob/main/docs/guides/\(file)")
         components?.fragment = fragment
         return components?.url
     }

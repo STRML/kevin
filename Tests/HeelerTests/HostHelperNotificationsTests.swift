@@ -13,7 +13,6 @@ struct HostHelperNotificationsTests {
     private static let directory = ScriptedHelperHost.helperDirectory
     private static let registrationPath = "\(directory)/notifications.json"
     private static let configPath = "\(directory)/notify.json"
-    private static let relay = URL(string: "https://relay.example")
 
     private let host = Host(address: "box.example", username: "dev", serverKind: .herdrCore, sessionName: "  work ")
     private let token = APNSDeviceToken(hex: "0a1b2c3d", environment: .sandbox)
@@ -85,7 +84,7 @@ struct HostHelperNotificationsTests {
         try await waitUntil("the first snapshot") { !console.hostsAwaitingSnapshot.contains(host.id) }
         let token = self.token
         let preferences = NotificationPreferencesStore(
-            transports: console, deviceToken: { token }, relayBaseURL: { Self.relay },
+            transports: console, deviceToken: { token }, 
             ceremony: NotificationRegistrationCeremony(keys: keys))
         preferences.followSeenMarks(of: console)
         preferences.setHosts([host])
@@ -173,8 +172,7 @@ struct HostHelperNotificationsTests {
         }
         #expect(entry["session"] == .string("work"))
         #expect(entry["token"] == .string(token.hex))
-        let config = try NotificationConfigFile.decode(await rig.helper.files[Self.configPath]?.contents)
-        #expect(config.relayURL == "https://relay.example")
+        #expect(await rig.helper.files[Self.configPath] == nil)
         // Nothing the plugin reads: everything landed in the Helper's directory.
         #expect(await rig.helper.writes.map(\.path).allSatisfy { $0.hasPrefix(Self.directory + "/") })
         #expect(await rig.helper.reads.allSatisfy { $0.hasPrefix(Self.directory + "/") })
@@ -363,7 +361,7 @@ struct HostHelperNotificationsTests {
         let token = token
         return NotificationPreferencesStore(
             transports: HeldNotificationFiles(provider: provider, hold: hold), deviceToken: { token },
-            relayBaseURL: { Self.relay }, ceremony: NotificationRegistrationCeremony(keys: keys))
+             ceremony: NotificationRegistrationCeremony(keys: keys))
     }
 
     @Test func aReReadKeepsShowingWhatTheHostLastSettledOn() async throws {
@@ -891,7 +889,7 @@ struct HostHelperNotificationsTests {
         await rig.preferences.refresh()
         await rig.preferences.setNotificationsEnabled(true, for: host)
         let reopened = NotificationPreferencesStore(
-            transports: rig.console, deviceToken: { [token] in token }, relayBaseURL: { Self.relay },
+            transports: rig.console, deviceToken: { [token] in token }, 
             ceremony: NotificationRegistrationCeremony(keys: keys))
         reopened.followSeenMarks(of: rig.console)
         reopened.setHosts([host])
@@ -1093,7 +1091,7 @@ struct HostHelperNotificationsTests {
         defer { console.setHosts([]) }
         let token = token
         let preferences = NotificationPreferencesStore(
-            transports: console, deviceToken: { token }, relayBaseURL: { Self.relay },
+            transports: console, deviceToken: { token }, 
             ceremony: NotificationRegistrationCeremony(keys: keys))
         preferences.setHosts([host])
         await preferences.refresh()

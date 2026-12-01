@@ -60,7 +60,6 @@
         @State private var detailSurface: AgentDetailSurfaceSettings
         @State private var pushRegistration: PushRegistrationStore
         @State private var notificationPreferences: NotificationPreferencesStore
-        @State private var relaySettings: NotificationRelaySettings
         @State private var notificationRouter: AgentNotificationRouter
         @State private var bannerStore: AgentNotificationBannerStore
         @State private var liveActivities: HostLiveActivityCoordinator
@@ -87,7 +86,6 @@
             _detailSurface = State(initialValue: composition.detailSurface)
             _pushRegistration = State(initialValue: composition.pushRegistration)
             _notificationPreferences = State(initialValue: composition.notificationPreferences)
-            _relaySettings = State(initialValue: composition.relaySettings)
             _notificationRouter = State(initialValue: composition.notificationRouter)
             _bannerStore = State(initialValue: composition.bannerStore)
             _liveActivities = State(initialValue: composition.liveActivities)
@@ -116,7 +114,6 @@
                 appearance: appearance,
                 pushRegistration: pushRegistration,
                 notificationPreferences: notificationPreferences,
-                relaySettings: relaySettings,
                 notificationRouter: notificationRouter,
                 bannerStore: bannerStore,
                 liveActivities: liveActivities,
@@ -157,7 +154,6 @@
         let detailSurface: AgentDetailSurfaceSettings
         let pushRegistration: PushRegistrationStore
         let notificationPreferences: NotificationPreferencesStore
-        let relaySettings: NotificationRelaySettings
         let notificationRouter: AgentNotificationRouter
         let bannerStore: AgentNotificationBannerStore
         let liveActivities: HostLiveActivityCoordinator
@@ -181,12 +177,10 @@
             if showsPluginStates {
                 pushRegistration.deviceTokenDidArrive(Data(repeating: 0x5A, count: 32))
             }
-            let relaySettings = NotificationRelaySettings(defaults: defaults)
             let notificationRouter = AgentNotificationRouter()
             let notificationPreferences = NotificationPreferencesStore(
                 transports: console,
                 deviceToken: { showsPluginStates ? pushRegistration.deviceToken : nil },
-                relayBaseURL: { nil },
                 ceremony: NotificationRegistrationCeremony(
                     keys: NotificationKeyStore(secrets: VolatileSecretStore(), mirror: nil)))
             let liveActivityPreferences = LiveActivityPreferences(defaults: defaults)
@@ -221,7 +215,6 @@
                 detailSurface: detailSurface,
                 pushRegistration: pushRegistration,
                 notificationPreferences: notificationPreferences,
-                relaySettings: relaySettings,
                 notificationRouter: notificationRouter,
                 bannerStore: AgentNotificationBannerStore(
                     presentedAgent: { notificationRouter.path.last },
@@ -1720,16 +1713,6 @@
         func replaceNotificationRegistration(_ contents: Data) async throws {
             try requireEnabledPlugin()
             await DemoPluginFiles.shared.write(contents, to: "notifications.json", hostID: hostID)
-        }
-
-        func readNotificationConfig() async throws -> Data? {
-            try requireEnabledPlugin()
-            return await DemoPluginFiles.shared.read("notify.json", hostID: hostID)
-        }
-
-        func replaceNotificationConfig(_ contents: Data) async throws {
-            try requireEnabledPlugin()
-            await DemoPluginFiles.shared.write(contents, to: "notify.json", hostID: hostID)
         }
 
         func sessionSnapshot() async throws -> SessionSnapshot {

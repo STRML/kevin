@@ -93,7 +93,7 @@ Heeler's tag-and-CI flow in [releasing.md](releasing.md) is not used here. `make
    asc builds next-build-number --app ASC_APP_ID --version 0.1.18 --platform IOS
    ```
 
-2. Archive, export and upload. `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_PRIVATE_KEY_PATH` let `xcodebuild` sign with the API key. `BUILD` is the number from step 1.
+2. Archive, export and upload. `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_PRIVATE_KEY_PATH` (all three, a leading `~/` is expanded) let `xcodebuild` sign with the API key. `make kevin-testflight` checks `ASC_APP_ID` first and then runs the three steps one after another. `BUILD` is the number from step 1.
 
    ```sh
    export ASC_KEY_ID=KEY_ID ASC_ISSUER_ID=ISSUER_ID ASC_PRIVATE_KEY_PATH=/path/to/AuthKey_KEY_ID.p8

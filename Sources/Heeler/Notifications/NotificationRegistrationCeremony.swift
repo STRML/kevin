@@ -58,7 +58,6 @@ struct NotificationRegistrationCeremony: Sendable {
         host: Host,
         deviceToken: APNSDeviceToken,
         notify: NotificationTriggerPreferences = NotificationTriggerPreferences(),
-        relayBaseURL: URL? = nil,
         over files: any HostNotificationFiles
     ) async throws -> NotificationKeyRecord {
         let record = try hostRecord(hostID: host.id, hostName: host.displayName)
@@ -72,24 +71,7 @@ struct NotificationRegistrationCeremony: Sendable {
             try await files.replaceNotificationRegistration(
                 try file.registering(entry).encoded())
         }
-        if host.serverKind != .cmux {
-            try await applyRelayURL(relayBaseURL, over: files)
-        }
         return record
-    }
-
-    /// Writes the app's Push Relay base URL into the Host's `notify.json` so
-    /// this Host's notify hook POSTs there (#76), or removes `relay_url` when
-    /// the app setting is empty, so a cleared override leaves no relay behind.
-    /// Read-merge-write preserves the plugin's own knobs (`debounce_ms`,
-    /// `retry_delay_ms`, and future fields) and writes nothing when the file
-    /// already says so.
-    private func applyRelayURL(_ relayBaseURL: URL?, over files: any HostNotificationFiles) async throws {
-        let config = try NotificationConfigFile.decode(
-            try await files.readNotificationConfig())
-        let updated = relayBaseURL.map { config.settingRelayURL($0.absoluteString) } ?? config.clearingRelayURL()
-        guard updated != config else { return }
-        try await files.replaceNotificationConfig(try updated.encoded())
     }
 
     /// Revokes this device on one Host: the Host's entries (this device

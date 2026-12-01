@@ -11,7 +11,6 @@ struct ConsoleView: View {
     let appearance: AppAppearanceSettings
     let pushRegistration: PushRegistrationStore
     let notificationPreferences: NotificationPreferencesStore
-    let relaySettings: NotificationRelaySettings
     @Bindable var notificationRouter: AgentNotificationRouter
     let bannerStore: AgentNotificationBannerStore
     let liveActivities: HostLiveActivityCoordinator
@@ -109,7 +108,6 @@ struct ConsoleView: View {
         appearance: AppAppearanceSettings,
         pushRegistration: PushRegistrationStore,
         notificationPreferences: NotificationPreferencesStore,
-        relaySettings: NotificationRelaySettings,
         notificationRouter: AgentNotificationRouter,
         bannerStore: AgentNotificationBannerStore,
         liveActivities: HostLiveActivityCoordinator,
@@ -123,7 +121,6 @@ struct ConsoleView: View {
         self.appearance = appearance
         self.pushRegistration = pushRegistration
         self.notificationPreferences = notificationPreferences
-        self.relaySettings = relaySettings
         self._notificationRouter = Bindable(wrappedValue: notificationRouter)
         self.bannerStore = bannerStore
         self.liveActivities = liveActivities
