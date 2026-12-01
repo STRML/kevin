@@ -1818,6 +1818,15 @@ class WheelTests(unittest.TestCase):
         self.assertEqual(self.wheel(other, 2)["error"]["code"], "paced")
         self.assertEqual(len(loop.fake.called("mobile.terminal.input")), 1)
 
+    def test_the_viewer_is_checked_first_then_the_pane_is_read_then_the_input_goes(self):
+        loop = self.start(wheel_gap=0.0, poll=30.0, list=30.0, renew=30.0)
+        loop.expect("grid")
+        loop.fake.calls.clear()
+        loop.assert_ok(self.wheel(loop, 2))
+        methods = [name for name, _ in loop.fake.calls]
+        self.assertEqual(
+            methods[-3:], ["mobile.terminal.viewport", "mobile.terminal.replay", "mobile.terminal.input"])
+
     def test_a_deadline_that_passes_during_the_gates_replay_sends_nothing(self):
         loop = self.start(wheel_gap=0.0)
         loop.fake.slow["mobile.terminal.replay"] = 0.3
@@ -1854,24 +1863,22 @@ class WheelTests(unittest.TestCase):
         time.sleep(0.2)
         self.assertGreaterEqual(len(loop.fake.called("mobile.terminal.replay")) - before, 4)
 
-    def test_a_grid_is_fenced_by_the_last_wheel_dispatched_before_its_replay(self):
-        loop = self.start(wheel_gap=0.0, poll=0.05)
-        loop.expect("grid")
-        loop.assert_ok(self.wheel(loop, 2, wheel_seq=9))
-        loop.fake.screens[ONE] = "after the wheel"
-        grid = loop.expect("grid")
-        self.assertEqual(grid["wheel_through"], 9)
-
-    def test_a_key_is_answered_between_polls_under_sustained_wheels(self):
+    def test_a_key_that_arrives_during_a_wheel_is_answered_before_the_next_poll(self):
         loop = self.start(wheel_gap=0.0, poll=0.02, boost_gap=0.03, boost_for=1.0)
+        loop.attach(TWO, identifier=30)
         loop.expect("grid")
-        loop.fake.slow["mobile.terminal.replay"] = 0.05
-        for number in range(2, 6):
-            self.wheel(loop, number, wheel_seq=number)
-        loop.send(id=20, gen=1, cmd="key", surface_id=ONE, key="up")
-        started = time.monotonic()
-        loop.assert_ok(loop.result(20))
-        self.assertLess(time.monotonic() - started, 1.0)
+        loop.fake.calls.clear()
+        loop.fake.slow["mobile.terminal.input"] = 0.15
+        loop.send(id=2, gen=1, cmd="wheel", surface_id=ONE, direction="up", column=1, row=1)
+        time.sleep(0.05)
+        loop.send(id=3, gen=1, cmd="key", surface_id=ONE, key="up")
+        loop.assert_ok(loop.result(2))
+        loop.assert_ok(loop.result(3))
+        names = [name for name, _ in loop.fake.calls]
+        after_wheel = names.index("mobile.terminal.input")
+        key = [index for index, name in enumerate(names) if name == "surface.send_key"][0]
+        polls_between = [name for name in names[after_wheel + 1:key] if name == "mobile.terminal.replay"]
+        self.assertEqual(polls_between, [])
 
     def test_a_throttled_change_is_published_later_and_a_settle_is_never_held(self):
         loop = self.start(wheel_gap=0.0, poll=0.02, boost_gap=0.02, boost_for=1.0, boost_emit=0.3)
