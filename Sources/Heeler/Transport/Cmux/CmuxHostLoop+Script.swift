@@ -358,22 +358,24 @@ def sound_summary(entry):
             unicodedata.category(each) in ("Cc", "Cs", "Zl", "Zp") or each in SUMMARY_FORBIDDEN
             for each in text):
         return None
-    if type(at) not in (int, float) or not math.isfinite(at) or not 0 <= at < 1e14:
+    # Whole milliseconds. Compared as they are: a huge one must not be turned into a float.
+    if type(at) is not int or not 0 <= at < 10 ** 14:
         return None
     return {"k": kind, "text": text, "at": at}
 
 
 def read_summaries(path, boot):
-    """What the Helper wrote about each pane of this cmux boot. It must be a file of this user
-    that is no link, under its cap and of version 1, or nothing is taken from it."""
+    """What the Helper wrote about each pane of this cmux boot, and when it last kept the file. It
+    must be a file of this user that is no link, under its cap and of version 1, or nothing is
+    taken from it."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
-        return {}
+        return {}, None
     try:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > SUMMARY_LIMIT:
-            return {}
+            return {}, None
         data = b""
         while len(data) <= SUMMARY_LIMIT:
             chunk = os.read(descriptor, SUMMARY_LIMIT + 1 - len(data))
@@ -381,29 +383,28 @@ def read_summaries(path, boot):
                 break
             data += chunk
     except OSError:
-        return {}
+        return {}, None
     finally:
         os.close(descriptor)
+    if len(data) > SUMMARY_LIMIT:
+        return {}, None
     try:
         document = json.loads(data)
-    except ValueError:
-        return {}
+    except (ValueError, RecursionError):
+        return {}, None
     if not isinstance(document, dict) or type(document.get("v")) is not int or document["v"] != 1:
-        return {}
-    panes = document.get("panes")
-    if boot is None or document.get("boot") != boot or not isinstance(panes, dict):
-        return {}
+        return {}, None
+    panes, wrote = document.get("panes"), document.get("wrote")
+    if boot is None or document.get("boot") != boot or not isinstance(panes, dict) or type(wrote) is not int:
+        return {}, None
     found = {}
     for surface, entry in panes.items():
         summary = sound_summary(entry)
         if summary is None or not isinstance(surface, str) or not UUID.match(surface):
             continue
-        # The process the Helper took the line from, if it says: only that pane's foreground may show it.
-        pid = entry.get("pid")
-        if "pid" in entry and (type(pid) is not int or pid < 1):
-            continue
-        found[surface.upper()] = (summary, pid)
-    return found
+        session = entry.get("session")
+        found[surface.upper()] = (summary, session if isinstance(session, str) else None)
+    return found, wrote
 
 
 def peek_boot(connect, timeout):
@@ -430,7 +431,7 @@ def peek_boot(connect, timeout):
                 return None
             buffer += data
         frame = json.loads(buffer.split(b"\n", 1)[0])
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     finally:
         connection.close()
@@ -525,16 +526,6 @@ def give_back_held(held, connect, timing, state, client):
             state.forget_size(*key)
             held.discard(key)
         cmux.close()
-
-
-def foreground_groups(table):
-    """Every process of each terminal's foreground group."""
-    found = {}
-    for line in table.splitlines():
-        fields = line.split(None, 4)
-        if len(fields) == 5 and fields[1] == fields[2] and fields[0].isdigit():
-            found.setdefault(fields[3], set()).add(int(fields[0]))
-    return found
 
 
 def foreground_by_tty(table):
@@ -780,7 +771,10 @@ class Loop:
         self.summaries = {}
         self.summaries_stamp = None
         self.summaries_checked_at = -math.inf
-        self.foreground_pids = {}
+        self.summaries_wrote = None
+        # Per terminal: its foreground process and the line it had then, and whether it has since
+        # changed under that line.
+        self.occupants = {}
         self.summary_sent_at = -math.inf
         self.processes = processes
         self.environments = environments
@@ -860,6 +854,7 @@ class Loop:
             self.inventory = None
             self.boot, self.boot_retry_at = None, -math.inf
             self.summaries, self.summaries_stamp, self.summaries_checked_at = {}, None, -math.inf
+            self.summaries_wrote, self.occupants = None, {}
             self.event("connected", socket=path, now=host_now())
             self.publish(listing)
             # What an earlier link left sized.
@@ -964,14 +959,12 @@ class Loop:
         self.environment_ttys = {s: tty for s, tty in self.environment_ttys.items() if s in surfaces}
         missing = [s for s in started if s not in ttys]
         ttys.update(self.environment_ttys_for(missing, set(ttys.values())))
-        front, groups = {}, {}
+        front = {}
         if ttys:
             try:
-                table = self.processes()
-                front, groups = foreground_by_tty(table), foreground_groups(table)
+                front = foreground_by_tty(self.processes())
             except (OSError, subprocess.SubprocessError):
                 pass
-        self.foreground_pids = {surface: groups.get(tty, set()) for surface, tty in ttys.items()}
         return {surface: (tty,) + front.get(tty, (None, None)) for surface, tty in ttys.items()}
 
     def current_boot(self):
@@ -995,13 +988,37 @@ class Loop:
             return
         boot = self.current_boot()
         stamp = (info.st_ino, info.st_mtime_ns, info.st_size, boot)
-        # A Helper that has stopped, or been killed, leaves its last words.
-        if not -60 <= time.time() - info.st_mtime <= self.timing["summary_age"]:
-            self.summaries, self.summaries_stamp = {}, None
-        elif boot is None:
+        if boot is None:
             self.summaries, self.summaries_stamp = {}, None
         elif stamp != self.summaries_stamp:
-            self.summaries, self.summaries_stamp = read_summaries(path, boot), stamp
+            (self.summaries, self.summaries_wrote), self.summaries_stamp = read_summaries(path, boot), stamp
+        # The Helper keeps rewriting the file while it runs, so one it has stopped keeping, or killed,
+        # holds only its last words.
+        age = time.time() * 1000 - (self.summaries_wrote or 0)
+        if self.summaries_wrote is None or not -5000 <= age <= self.timing["summary_age"] * 1000:
+            self.summaries = {}
+
+    def occupied(self, terminal):
+        """The line for a terminal, unless another program has taken over its pane since the Helper
+        wrote it: the Helper learns of that a moment later, and until its words change the old
+        line is not about the new program."""
+        key = terminal["id"].upper()
+        found = self.summaries.get(key)
+        if found is None:
+            self.occupants.pop(key, None)
+            return None
+        summary, session = found
+        content = (session, summary["k"], summary["text"], summary["at"])
+        pid = terminal.get("foreground_pid")
+        held = self.occupants.get(key)
+        if held is None or held[1] != content:
+            held = (pid, content, False)
+        elif pid is not None and held[0] is None:
+            held = (pid, content, held[2])
+        elif pid is not None and pid != held[0]:
+            held = (pid, content, True)
+        self.occupants[key] = held
+        return None if held[2] else summary
 
     def publish(self, listing):
         inventory = inventory_of(listing)
@@ -1016,8 +1033,8 @@ class Loop:
         self.refresh_summaries()
         for workspace in inventory["workspaces"]:
             for terminal in workspace["terminals"]:
-                summary, pid = self.summaries.get(terminal["id"].upper(), (None, None))
-                if summary is not None and (pid is None or pid in self.foreground_pids.get(terminal["id"], ())):
+                summary = self.occupied(terminal)
+                if summary is not None:
                     terminal["summary"] = summary
         self.list_at = time.monotonic() + self.timing["list"]
         self.listed = surfaces_of(inventory)

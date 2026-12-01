@@ -2441,12 +2441,15 @@ class BackpressureTests(unittest.TestCase):
 SAID = {"k": "said", "text": "Screened 2% slower on build-host-1, reverting", "at": 1796100000500}
 
 
-def write_summaries(fake, panes, boot="boot-1", v=1, raw=None):
+def write_summaries(fake, panes, boot="boot-1", v=1, raw=None, wrote="now"):
     directory = Path(fake.helper.name, "cmux")
     directory.mkdir(exist_ok=True)
     path = directory / "summaries.json"
     new = directory / "new.json"
-    new.write_text(raw if raw is not None else json.dumps({"v": v, "boot": boot, "panes": panes}))
+    document = {"v": v, "boot": boot, "panes": panes}
+    if wrote is not None:
+        document["wrote"] = int(time.time() * 1000) if wrote == "now" else wrote
+    new.write_text(raw if raw is not None else json.dumps(document))
     new.chmod(0o600)
     os.replace(new, path)
     return path
@@ -2522,6 +2525,7 @@ class SummaryTests(unittest.TestCase):
             "kind": dict(SAID, k="thought"), "newline": dict(SAID, text="a\nb"), "control": dict(SAID, text="a\u0007b"),
             "bidi": dict(SAID, text="a\u202eb"), "long": dict(SAID, text="x" * 701), "empty": dict(SAID, text=""),
             "time": dict(SAID, at="soon"), "negative": dict(SAID, at=-1), "none": None, "text": dict(SAID, text=5),
+            "fraction": dict(SAID, at=1.5), "flag": dict(SAID, at=True),
         }
         for name, entry in bad.items():
             fake = FakeCmux()
@@ -2587,28 +2591,47 @@ class SummaryTests(unittest.TestCase):
             e["t"] == "inventory" and e["workspaces"][0]["terminals"][0]["agent_state"] == "Running"
             for e in loop.seen), timeout=1.5, what="the other change")
 
-    def test_a_line_about_another_process_than_the_one_in_the_pane_is_left_out(self):
-        # PROCESSES: 200 leads the foreground group of ttys001 and 201 is in it; 100 is the shell.
-        for pid, shown in ((200, True), (201, True), (100, False), (999, False), ("200", None), (0, None), (True, None)):
+    def latest(self, loop):
+        return self.summaries([e for e in loop.seen if e["t"] == "inventory"][-1])
+
+    def test_a_new_program_in_a_pane_does_not_show_the_last_ones_line(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s1")})
+        loop = self.start(fake, timing={"summary_gap": 30.0})
+        self.assertEqual(self.summaries(loop.expect("inventory"))[ONE], SAID)
+        # The foreground of ttys001 was 200; now another process leads it.
+        loop.table.write_text(
+            "  100   100   300 ttys001  -zsh\n  300   300   300 ttys001  /opt/homebrew/bin/claude\n", encoding="utf-8")
+        until(lambda: self.latest(loop)[ONE] is None, timeout=3.0, what="the old line withdrawn")
+        # The Helper keeping its file is not news about the new program.
+        write_summaries(fake, {ONE: dict(SAID, session="s1")})
+        time.sleep(0.5)
+        self.assertIsNone(self.latest(loop)[ONE])
+        write_summaries(fake, {ONE: dict(SAID, text="new program", at=SAID["at"] + 1, session="s2")})
+        until(lambda: (self.latest(loop)[ONE] or {}).get("text") == "new program", timeout=3.0, what="the new line")
+
+    def test_a_program_that_stays_in_its_pane_keeps_its_line_through_the_helpers_rewrites(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s1")})
+        loop = self.start(fake, timing={"summary_gap": 30.0})
+        self.assertEqual(self.summaries(loop.expect("inventory"))[ONE], SAID)
+        for _ in range(4):
+            write_summaries(fake, {ONE: dict(SAID, session="s1")})
+            time.sleep(0.15)
+        self.assertEqual(self.latest(loop)[ONE], SAID)
+        self.assertEqual(len([e for e in loop.seen if e["t"] == "inventory"]), 1)
+
+    def test_a_file_the_helper_is_not_keeping_is_not_believed(self):
+        stale = int(time.time() * 1000) - 200_000
+        ahead = int(time.time() * 1000) + 10_000
+        for name, wrote in (("old", stale), ("ahead", ahead), ("missing", None), ("text", "now?"), ("float", 1.5e12)):
             fake = FakeCmux()
-            write_summaries(fake, {ONE: dict(SAID, session="s", pid=pid)})
-            event = self.start(fake).expect("inventory")
-            self.assertEqual(self.summaries(event)[ONE], SAID if shown else None, pid)
-
-    def test_a_line_that_names_no_process_is_sent_as_it_is(self):
-        fake = FakeCmux()
-        write_summaries(fake, {ONE: dict(SAID, session="s")})
-        self.assertEqual(self.summaries(self.start(fake).expect("inventory"))[ONE], SAID)
-
-    def test_a_file_the_helper_has_stopped_keeping_is_not_believed(self):
-        fake = FakeCmux()
-        path = write_summaries(fake, {ONE: dict(SAID, session="s")})
-        old = time.time() - 200
-        os.utime(path, (old, old))
-        loop = self.start(fake)
-        self.assertEqual(self.summaries(loop.expect("inventory")), {ONE: None, TWO: None})
-        time.sleep(0.4)
-        self.assertFalse(any(self.summaries(e)[ONE] for e in loop.seen if e["t"] == "inventory"))
+            write_summaries(fake, {ONE: dict(SAID, session="s")}, wrote=wrote)
+            loop = self.start(fake)
+            event = loop.expect("inventory")
+            time.sleep(0.3)
+            self.assertEqual(self.summaries(event), {ONE: None, TWO: None}, name)
+            self.assertIsNone(self.latest(loop)[ONE], name)
 
     def test_a_file_that_goes_unkept_while_the_loop_runs_is_withdrawn_at_once(self):
         fake = FakeCmux()
@@ -2617,10 +2640,36 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(self.summaries(loop.expect("inventory"))[ONE], SAID)
         # A change alone has just been sent, so another would wait half a minute.
         write_summaries(fake, {ONE: dict(SAID, text="again", session="s")})
-        until(lambda: self.summaries(
-            [e for e in loop.seen if e["t"] == "inventory"][-1])[ONE]["text"] == "again", what="the change")
-        until(lambda: self.summaries(
-            [e for e in loop.seen if e["t"] == "inventory"][-1])[ONE] is None, timeout=4.0, what="withdrawal")
+        until(lambda: (self.latest(loop)[ONE] or {}).get("text") == "again", what="the change")
+        until(lambda: self.latest(loop)[ONE] is None, timeout=4.0, what="withdrawal")
+
+    def test_a_timestamp_or_a_document_that_cannot_be_read_costs_only_itself(self):
+        huge = '{"v":1,"boot":"boot-1","wrote":%d,"panes":{"%s":{"k":"said","text":"a","at":%s},"%s":{"k":"said","text":"b","at":5}}}'
+        now = int(time.time() * 1000)
+        for name, at in (("huge", "9" * 400), ("float", "1e999"), ("fraction", "1.5"), ("big", str(10 ** 15))):
+            fake = FakeCmux()
+            write_summaries(fake, {}, raw=huge % (now, ONE, at, TWO))
+            event = self.start(fake).expect("inventory")
+            self.assertEqual(self.summaries(event), {ONE: None, TWO: {"k": "said", "text": "b", "at": 5}}, name)
+        fake = FakeCmux()
+        write_summaries(fake, {}, raw="[" * 200000 + "]" * 200000)
+        loop = self.start(fake)
+        self.assertEqual(self.summaries(loop.expect("inventory")), {ONE: None, TWO: None})
+        loop.fake.workspaces[0]["terminals"][0]["agent_state"] = "Running"
+        until(lambda: any(
+            e["t"] == "inventory" and e["workspaces"][0]["terminals"][0]["agent_state"] == "Running"
+            for e in loop.seen), what="ordinary inventory still working")
+
+    def test_a_boot_answer_that_cannot_be_parsed_means_no_boot(self):
+        namespace = {"__name__": "cmux_host_loop"}
+        exec(compile(program(), "cmux_host_loop", "exec"), namespace)
+        for line in (b"[" * 50000 + b"\n", b"not json\n", b'{"type":"ack","boot_id":5}\n', b'{"type":"ack"}\n'):
+            ours, theirs = socket.socketpair()
+            self.addCleanup(ours.close)
+            self.addCleanup(theirs.close)
+            # A long line fills the pipe, so it goes from a thread that peek_boot's read frees.
+            threading.Thread(target=ours.sendall, args=(line,), daemon=True).start()
+            self.assertIsNone(namespace["peek_boot"](lambda: (theirs, "/x"), 1.0), line[:20])
 
     def test_a_file_that_is_removed_is_withdrawn_at_once(self):
         fake = FakeCmux()
