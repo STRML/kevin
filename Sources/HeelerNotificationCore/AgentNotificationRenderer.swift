@@ -58,25 +58,37 @@ enum AgentNotificationRenderer {
     }
 
     private static func alert(for payload: NotificationPayload) -> AgentNotificationAlert {
-        let base = alert(workspace: payload.project, agentKind: payload.agentKind, status: payload.status)
-        guard let detail = payload.detail else { return base }
-        let choices = detail.options.enumerated().map { index, label in
+        let folder = NotificationDisplayText.clean(payload.project)
+        let kind = AgentNotificationIdentity.kindLabel(payload.agentKind)
+        // cmux addresses are surface UUIDs. Older helpers could seal a notice body
+        // in title; only the authenticated marker identifies a cmux pane name.
+        let usesTitle = payload.named || UUID(uuidString: payload.paneID) == nil
+        let name = NotificationDisplayText.clean(usesTitle ? payload.title : nil).flatMap { title -> String? in
+            let redundant = [payload.agentKind, kind, folder].compactMap { $0 }.contains {
+                title.caseInsensitiveCompare($0) == .orderedSame
+            }
+            guard !redundant, let fitted = NotificationDisplayText.fit(title, characters: 80, bytes: 320),
+                  folder?.caseInsensitiveCompare(fitted) != .orderedSame else { return nil }
+            return fitted
+        }
+        let base = alert(workspace: name ?? folder, agentKind: payload.agentKind, status: payload.status)
+        let head = payload.detail?.head
+        let subtitle: String
+        if name != nil, let folder {
+            subtitle = head.map { String(localized: "\(folder) · \($0)") } ?? folder
+        } else {
+            subtitle = head ?? ""
+        }
+        let choices = (payload.detail?.options ?? []).enumerated().map { index, label in
             String(localized: "\(index + 1). \(label)", comment: "One numbered choice in an Agent notification")
         }
-        let lines = [detail.text].compactMap { $0 } + choices
+        let lines = [payload.detail?.text].compactMap { $0 } + choices
         return AgentNotificationAlert(title: base.title, body: lines.isEmpty ? base.body : lines.joined(separator: "\n"),
-                                      subtitle: detail.head ?? "")
+                                      subtitle: subtitle)
     }
 
-    /// The one phrasing of an Agent Notification, shared by the push path
-    /// above and the in-app foreground banner (#77) so the wording cannot
-    /// drift between them.
-    ///
-    /// The workspace leads: with several agents running, it is what tells one
-    /// notification from another — the agent kind rarely differs. The Host is
-    /// deliberately absent: it is the same machine every time and spends the
-    /// whole line on an address nobody reads. The encrypted wire still calls
-    /// this value `project` for backward compatibility with older plugins.
+    /// The workspace and status copy used by foreground banners and by
+    /// authenticated pushes when the Helper has no distinct Agent name.
     static func alert(
         workspace: String?, agentKind: String, status: AgentStatus
     ) -> AgentNotificationAlert {
