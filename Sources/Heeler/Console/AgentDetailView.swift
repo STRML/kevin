@@ -780,7 +780,8 @@ struct AgentDetailView: View {
         // A notification for this Agent, tapped while its Shell Terminal is
         // pushed, lands on the Agent rather than leaving the shell up.
         .onChange(of: repeatLandings) {
-            guard isVisible(), notificationRouter?.takeShellReturn(for: agent.id, repeatLanding: repeatLandings) ?? true else { return }
+            guard shellRoute != nil,
+                  notificationRouter?.takeShellReturn(for: agent.id, repeatLanding: repeatLandings) ?? true else { return }
             shellRoute = nil
         }
         // A window widened beside its list: the list selects the terminal
