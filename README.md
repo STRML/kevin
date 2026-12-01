@@ -38,7 +38,9 @@ Everything else is Heeler's work.
 | `docs/guides/kevin-release.md` | Internal TestFlight release with `asc` |
 | `docs/brand` | Source drawing of the icon |
 
-## Build
+## Installation
+
+Kevin ships through TestFlight to internal testers. To build it yourself:
 
 ```sh
 make help               # list tasks
