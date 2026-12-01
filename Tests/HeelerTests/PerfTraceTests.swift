@@ -5,6 +5,17 @@ import Testing
 
 @Suite("Perf trace")
 struct PerfTraceTests {
+    @Test func aMainQueueHeartbeatRecordsEachTwoSecondStallOnce() {
+        var beat = MainThreadHeartbeat()
+        #expect(beat.tick(at: 0) == .ping)
+        #expect(beat.tick(at: 1.9) == .wait)
+        #expect(beat.tick(at: 2.1) == .report)
+        #expect(beat.tick(at: 5) == .wait)
+        beat = MainThreadHeartbeat() // the main queue answered, or the app went inactive
+        #expect(beat.tick(at: 10) == .ping)
+        #expect(beat.tick(at: 12.1) == .report)
+    }
+
     @Test("a frame is late once it is half a frame overdue")
     func hitchThreshold() {
         let frame = 1.0 / 60

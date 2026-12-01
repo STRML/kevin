@@ -124,6 +124,37 @@ struct BlockedCardStoreTests {
         #expect(reports == [chat.stamp.holder.connectionID, nil])
     }
 
+    @Test func statusAndTranscriptBurstsDoNotAccelerateVisibleDialogSampling() async throws {
+        let stem = "claude-39-c8-phone-question-titled-rule"
+        let chat = try ScriptChat(stem)
+        let question = try ScriptChat.screen(stem, stamp: chat.stamp)
+        let empty = try ScriptChat.screen("claude-01-ready", stamp: chat.stamp)
+        let store = chat.store
+        defer { store.end() }
+        var transitions: [ContinuousClock.Instant] = []
+        store.onVisibleClaudeDialogChange = { _ in transitions.append(chat.clock.clock.now()) }
+        store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        for frame in 1...200 {
+            chat.clock.advance(.milliseconds(50))
+            await chat.pane.show(frame < 40 || (120..<160).contains(frame) ? question : empty)
+            store.update(activity: [.working, .idle, .blocked][frame % 3])
+            store.update(transcript: Self.transcript(), recordEnd: UInt64(frame))
+            // The visible timer and a transcript wake can both enter refresh.
+            await store.refresh()
+        }
+        #expect(await chat.pane.reads <= 11) // t = 0...10 inclusive
+        #expect(transitions.count >= 2)
+        for (before, after) in zip(transitions, transitions.dropFirst()) {
+            #expect(after - before >= .seconds(3))
+        }
+        let before = await chat.pane.reads
+        store.hide()
+        store.show()
+        await store.refresh()
+        #expect(await chat.pane.reads == before)
+    }
+
     @Test func aTapReadUsesChatsWorkingDialogConfirmationAndRejectsAnIdleOldPaint() async throws {
         let stem = "claude-39-c8-phone-question-titled-rule"
         let chat = try ScriptChat(stem)

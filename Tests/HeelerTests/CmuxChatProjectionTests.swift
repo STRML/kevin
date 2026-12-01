@@ -208,6 +208,49 @@ struct CmuxChatProjectionTests {
         #expect(await f.link.commands.count == commands)
     }
 
+    @Test(.timeLimit(.minutes(1))) func burstInventoriesPublishTheLastOfThirteenRowsAtMostFourTimesASecond() async throws {
+        let f = Fixture()
+        let clock = ManualClock()
+        let displayClock = BlockedCardClock(now: clock.clock.now, sleep: clock.parkedSleep)
+        let store = ConsoleStore(prefetchesProcessBoundChats: false, connectCmux: { _, _ in f.link }, chatDisplayClock: displayClock)
+        let panes = [f.pane] + (0..<12).map { _ in UUID().uuidString }
+        func emit(_ frame: Int) throws {
+            let states = ["working", "idle", "blocked"]
+            let terminals = panes.enumerated().map { index, pane in
+                #"{"id":"\#(pane)","agent_source":"claude","agent_state":"\#(states[(frame + index) % 3])","foreground_pid":\#(42 + index),"title":"tick \#(frame)"}"#
+            }.joined(separator: ",")
+            try f.emit(#"{"t":"inventory","gen":1,"workspaces":[{"id":"\#(f.workspace)","title":"work","terminals":[\#(terminals)]}],"groups":[]}"#)
+        }
+        store.setHosts([f.host])
+        defer { store.setHosts([]) }
+        try f.emit(#"{"t":"connected","gen":1,"socket":"fixture.sock"}"#)
+        try emit(0)
+        await store.reactivate()
+        while store.agents.count != 13 { try await Task.sleep(for: .milliseconds(1)) }
+        let first = try #require(store.agents.first { $0.id.paneID == f.pane })
+        let chat = try #require(store.chatStore(for: first, program: .claude))
+        let mounted = ConsoleDetailIdentity(shown: .agent(first.id), opening: 1)
+        var publications: [ContinuousClock.Instant] = []
+        var previous = store.chatDisplayAgents
+        for frame in 1...200 {
+            clock.advance(.milliseconds(50))
+            try emit(frame)
+            while store.agents.first?.agent.terminalTitle != "tick \(frame)" { try await Task.sleep(for: .milliseconds(1)) }
+            if store.chatDisplayAgents != previous {
+                publications.append(clock.clock.now())
+                previous = store.chatDisplayAgents
+            }
+            let current = try #require(store.detailAgent(for: first.id))
+            #expect(store.chatStore(for: current, program: .claude) === chat)
+            #expect(ConsoleDetailIdentity(shown: .agent(current.id), opening: 1) == mounted)
+        }
+        clock.advance(.milliseconds(250))
+        while store.chatDisplayAgents.first?.agent.terminalTitle != "tick 200" { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(store.chatDisplayAgents.count == 13)
+        #expect(!publications.isEmpty)
+        #expect(publications.count <= 40)
+    }
+
     @Test(.timeLimit(.minutes(1))) func consoleChecksTheBoundSessionBeforeChatCanWrite() async throws {
         let f = Fixture()
         let console = ConsoleStore(prefetchesProcessBoundChats: false, connectCmux: { _, _ in f.link })
