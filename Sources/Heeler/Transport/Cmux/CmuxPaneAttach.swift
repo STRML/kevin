@@ -68,14 +68,17 @@ final class CmuxPaneAttach {
     }
 
     private func type(_ bytes: Data) async throws {
-        for item in TmuxKeyReader.read(bytes) {
+        let inputs = try TmuxKeyReader.read(bytes).compactMap { item -> Input? in
             switch item {
-            case .text(let text): try await send(.text(text))
-            case .paste(let text): try await send(.paste(text))
-            case .key(let key): try await send(.key(Self.keyName(key.name)))
-            case .reports: continue
+            case .text(let text): return .text(text)
+            case .paste(let text): return .paste(text)
+            case .key(let key):
+                guard let input = Input.keystroke(Self.keyName(key.name)) else { throw TerminalAttachInputError.notSent }
+                return input
+            case .reports: return nil
             }
         }
+        for input in inputs { try await send(input) }
     }
 
     private func sendPaste(_ text: String) async throws {
@@ -224,4 +227,50 @@ final class CmuxPaneAttach {
         try? await leaveView()
         await release()
     }
+}
+
+extension CmuxPaneAttach.Input {
+    /// How cmux types the key `name`, in the `agent.send_keys` grammar or as
+    /// read from the terminal's bytes; nil when cmux has no way to.
+    static func keystroke(_ name: String) -> Self? {
+        switch name {
+        case "space": return .text(" ")
+        case "plus": return .text("+")
+        default: break
+        }
+        guard name.count == 1 else { return cmuxKey(name).map { .key($0.name) } }
+        return name.unicodeScalars.allSatisfy(isTypable) ? .text(name) : nil
+    }
+
+    private static func isTypable(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .control, .lineSeparator, .paragraphSeparator: false
+        default: true
+        }
+    }
+
+    func command(_ id: String) throws -> CmuxCommand {
+        switch self {
+        case .text(let text): return .input(surfaceID: id, text: text, paste: false)
+        case .paste(let text): return .input(surfaceID: id, text: text, paste: true)
+        case .viewport(let cols, let rows): return .viewport(surfaceID: id, columns: cols, rows: rows)
+        case .clearViewport: return .clearViewport(surfaceID: id)
+        case .key(let name):
+            guard let key = Self.cmuxKey(name) else { throw TerminalAttachInputError.notSent }
+            return .key(surfaceID: id, key)
+        }
+    }
+
+    private static func cmuxKey(_ name: String) -> CmuxKey? {
+        cmuxKeys[name.lowercased().replacingOccurrences(of: "+", with: "-")]
+    }
+
+    private static let cmuxKeys: [String: CmuxKey] = {
+        let named: [CmuxKey] = [.enter, .escape, .tab, .shiftTab, .shiftEnter, .altEnter, .backspace, .delete,
+                                .up, .down, .left, .right, .home, .end, .pageUp, .pageDown]
+        let control = "abcdefghijklmnopqrstuvwxyz".compactMap(CmuxKey.control)
+        var keys = Dictionary((named + control).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        keys["esc"] = .escape
+        return keys
+    }()
 }

@@ -49,6 +49,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         var viewers: [UUID: CmuxPaneAttach] = [:]
         var sizeOwner: UUID?
         var grid: CmuxGrid?
+        var gridsReceived = 0
 
         init(id: String, generation: Int, connectionID: UUID, transport: any CmuxTransport,
              after prior: Task<Void, Never>?) {
@@ -169,6 +170,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             if grid.surfaceID.isEmpty { grid.surfaceID = frame.surfaceID }
             guard grid.isFull, grid.surfaceID.caseInsensitiveCompare(surface.id) == .orderedSame else { return }
             surface.grid = grid
+            surface.gridsReceived += 1
             for viewer in surface.viewers.values { viewer.receive(grid) }
             return
         case .detached(let gen, _, .disconnected) where gen == generation:
@@ -209,7 +211,13 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     }
 
     func resume() async { start(isActive: true) }
-    func revalidate() async { if status != .connected { await retry() } }
+    /// A dial on its way is left to finish; foregrounding asks right after resuming.
+    func revalidate() async {
+        switch status {
+        case .failed, .reconnecting: await retry()
+        default: break
+        }
+    }
     func suspend() async { await stop(.suspended) }
     func cancelConnecting() async { await stop(.suspended) }
     func retry() async { await stop(.suspended); start(isActive: true) }
@@ -319,26 +327,5 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     func paneExists(_ paneID: String) async throws -> Bool {
         guard !isAwaitingSnapshot else { throw CmuxFailure.notConnected }
         return terminalsByPane[paneID] != nil
-    }
-}
-
-extension CmuxPaneAttach.Input {
-    func command(_ id: String) throws -> CmuxCommand {
-        switch self {
-        case .text(let text): .input(surfaceID: id, text: text, paste: false)
-        case .paste(let text): .input(surfaceID: id, text: text, paste: true)
-        case .viewport(let cols, let rows): .viewport(surfaceID: id, columns: cols, rows: rows)
-        case .clearViewport: .clearViewport(surfaceID: id)
-        case .key(let name): .key(surfaceID: id, try Self.key(name))
-        }
-    }
-
-    private static func key(_ name: String) throws -> CmuxKey {
-        let known: [CmuxKey] = [.enter, .escape, .tab, .shiftTab, .shiftEnter, .altEnter, .backspace, .delete,
-                                .up, .down, .left, .right, .home, .end, .pageUp, .pageDown]
-        if let key = known.first(where: { $0.name == name }) { return key }
-        if name.hasPrefix("ctrl-"), name.dropFirst(5).count == 1,
-           let letter = name.last, let key = CmuxKey.control(letter) { return key }
-        throw TransportError.hostFeatureUnavailable(feature: String(localized: "The cmux key \(name)"))
     }
 }

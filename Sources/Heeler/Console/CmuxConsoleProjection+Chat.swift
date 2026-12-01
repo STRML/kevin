@@ -118,10 +118,7 @@ extension CmuxConsoleProjection {
 
     private func readChat(_ surface: Surface, user: UUID) async throws -> CmuxChatSnapshot {
         try require(surface, user: user)
-        while surface.grid == nil {
-            try await Task.sleep(for: .milliseconds(25))
-            try require(surface, user: user)
-        }
+        try await awaitCurrentGrid(surface, user: user)
         let pane = surface.id
         guard let agent = agentsByPane[pane]?.agent, let program = ChatProgram(rawValue: agent.kind) else { throw unavailable }
         let record = try chatRecord(pane, program: program)
@@ -136,6 +133,26 @@ extension CmuxConsoleProjection {
                                 blocked: blocked)
     }
 
+    /// The loop sends a grid only when the screen changes, and attaching again
+    /// has it send the next one regardless. A grid already on its way can answer
+    /// the first of two attaches, so only one after the second request counts.
+    private func awaitCurrentGrid(_ surface: Surface, user: UUID) async throws {
+        var stale = 0
+        if surface.grid != nil {
+            try await repaint(surface)
+            stale = surface.gridsReceived
+            try await repaint(surface)
+        }
+        while surface.gridsReceived <= stale {
+            try await Task.sleep(for: .milliseconds(25))
+            try require(surface, user: user)
+        }
+    }
+
+    private func repaint(_ surface: Surface) async throws {
+        _ = try await surface.transport.send(.attach(surfaceID: surface.id), generation: surface.generation)
+    }
+
     private func settleChat(_ surface: Surface, user: UUID) async throws {
         try require(surface, user: user)
         try Task.checkCancellation()
@@ -144,26 +161,53 @@ extension CmuxConsoleProjection {
         try require(surface, user: user)
     }
 
-    private func writeChat(_ typing: BlockedScreenIO.Typing, to surface: Surface, user: UUID) async throws {
-        let commands: [CmuxCommand]
-        switch typing {
-        case .paste(let text):
-            commands = [.input(surfaceID: surface.id, text: text, paste: true)]
-        case .keys(let keys):
-            commands = try keys.map { try CmuxPaneAttach.Input.key($0.lowercased()).command(surface.id) }
-        }
+    private func writeChat(_ typing: BlockedScreenIO.Typing, to surface: Surface,
+                           user: UUID) async throws -> CmuxChatDelivery {
+        let commands = try Self.chatCommands(typing, to: surface.id)
+        var delivery = CmuxChatDelivery.sent
         for (index, command) in commands.enumerated() {
-            try Task.checkCancellation()
             do {
+                try Task.checkCancellation()
                 try require(surface, user: user)
                 let reply = try await surface.transport.send(command, generation: surface.generation)
-                guard !reply.queued else { throw CmuxFailure.deliveryUnknown }
-            } catch let error as CmuxFailure {
-                if index == 0, error == .notConnected || error.code == .stale || error.code == .notAttached || error.code == .disconnected {
-                    throw TerminalAttachInputError.sessionEnded
-                }
-                throw error
+                if reply.queued { delivery = .queued }
+            } catch where index == 0 {
+                throw Self.firstWriteError(error)
             }
+        }
+        return delivery
+    }
+
+    /// Every command is built before the first is sent, so a key cmux cannot
+    /// press stops the whole write.
+    private static func chatCommands(_ typing: BlockedScreenIO.Typing, to id: String) throws -> [CmuxCommand] {
+        switch typing {
+        case .paste(let text):
+            return [.input(surfaceID: id, text: text, paste: true)]
+        case .keys(let names):
+            return try names.map { name -> CmuxCommand in
+                guard let input = CmuxPaneAttach.Input.keystroke(name) else {
+                    throw HerdrCoreChatTyping.Refusal(message: String(
+                        localized: "cmux can't press \(name), so Kevin pressed nothing. Use the Mac for this key."))
+                }
+                return try input.command(id)
+            }
+        }
+    }
+
+    /// The first command's failure, as `TerminalAttachInputError` or a Refusal
+    /// where nothing was sent. Anything else may have reached the terminal.
+    private static func firstWriteError(_ error: any Error) -> any Error {
+        if error is CancellationError { return TerminalAttachInputError.sessionEnded }
+        switch error as? CmuxFailure {
+        case .notConnected?:
+            return TerminalAttachInputError.sessionEnded
+        case .command(let refusal)? where [CmuxCommandError.Code.stale, .notAttached, .disconnected].contains(refusal.code):
+            return TerminalAttachInputError.sessionEnded
+        case .command(let refusal)? where [CmuxCommandError.Code.notFound, .invalid].contains(refusal.code):
+            return HerdrCoreChatTyping.Refusal(message: CmuxFailure.command(refusal).localizedDescription)
+        default:
+            return error
         }
     }
 }

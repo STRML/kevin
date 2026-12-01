@@ -21,6 +21,8 @@ struct CmuxChatTypingTests {
         var settles = 0
         var writeGate: ScriptedTransportCallGate?
         var writes: [String] = []
+        var queued: Set<String> = []
+        var readDelay: (() -> Void)?
         var closes = 0
 
         func open() throws -> CmuxChatAttach {
@@ -28,22 +30,26 @@ struct CmuxChatTypingTests {
             return CmuxChatAttach(
                 read: {
                     guard self.connected else { throw TransportError.cancelled }
+                    self.readDelay?()
                     return CmuxChatSnapshot(
                         holder: CmuxChatHolder(surfaceID: "surface", connectionID: self.connectionID,
                                                pid: self.pid, program: self.program, start: self.start),
                         screen: ANSIScreenDecoder.decode(self.paint), bracketedPaste: self.bracketed, blocked: self.blocked)
                 },
                 write: { input in
-                    switch input {
-                    case .keys(let keys): self.writes += keys
-                    case .paste(let text): self.writes.append(text)
-                    }
+                    let sent: [String] =
+                        switch input {
+                        case .keys(let keys): keys
+                        case .paste(let text): [text]
+                        }
+                    self.writes += sent
                     if let gate = self.writeGate {
                         self.writeGate = nil
                         await gate.waitUntilOpen()
                     }
                     self.afterWrite?()
                     if self.loseAnswer { throw TransportError.coreMutationOutcomeUnknown }
+                    return self.queued.isDisjoint(with: sent) ? .sent : .queued
                 },
                 settle: {
                     self.settles += 1
@@ -192,6 +198,48 @@ struct CmuxChatTypingTests {
         }
         #expect(pane.writes == ["late"])
         pane.afterWrite = nil
+    }
+
+    @Test func aQueuedPasteWaitsForTheUserAndIsNotCalledUncertain() async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.queued = ["draft"]
+        guard case .refused(.notSubmitted) = await typing.send("draft", route: .chat, attach: nil) else {
+            Issue.record("A queued paste was submitted or called uncertain")
+            return
+        }
+        #expect(pane.writes == ["draft"])
+        #expect(await typing.send("next", route: .chat, attach: nil) == .submitted)
+        #expect(pane.settles == 0)
+    }
+
+    @Test func aQueuedEnterOrCardKeyCountsAsSent() async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.queued = ["enter", "1"]
+        #expect(await typing.send("draft", route: .chat, attach: nil) == .submitted)
+        try await typing.press(["1"])
+        try await typing.press(["2"])
+        #expect(pane.writes == ["draft", "enter", "1", "2"])
+        #expect(pane.settles == 0)
+    }
+
+    @Test func theEnterWindowStartsAtTheSessionRecheckWhenThereIsOne() async throws {
+        for slow in ["paste", "read after the recheck"] {
+            let pane = Pane()
+            let clock = ManualClock()
+            let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+            _ = try await typing.readScreen()
+            if slow == "paste" { pane.afterWrite = { clock.advance(.seconds(3)); pane.afterWrite = nil } }
+            let recheck = ComposerWriteVerification(session: { _ in
+                if slow != "paste" { pane.readDelay = { clock.advance(.seconds(3)) } }
+                return true
+            })
+            let outcome = await typing.send("draft", route: .chat, attach: nil, verifying: recheck)
+            #expect((outcome == .submitted) == (slow == "paste"), "\(slow)")
+        }
     }
 
     @Test func aCardAnswerRequiresTheSameDialogAndTheSameAgent() async throws {

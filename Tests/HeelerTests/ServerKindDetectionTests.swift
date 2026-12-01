@@ -62,8 +62,10 @@ struct ServerKindDetectionTests {
 
     @Test func theScriptNamesNoHCAndAsksTheCoreOnlyForItsVersion() {
         // The Rex part names the socket files it tests, `server.sock`, and
-        // runs nothing (`RexServerKindDetectionTests`).
+        // runs nothing (`RexServerKindDetectionTests`). The cmux part is one
+        // program that connects to cmux's socket and asks (`CmuxWireProbeTests`).
         let body = script().replacingOccurrences(of: RexProbe.script(nonce: "n0nce"), with: "")
+            .replacingOccurrences(of: ServerKindDetectionScript.cmuxPart(nonce: "n0nce"), with: "")
         // `hc ` appears once, as the version text the locator accepts.
         #expect(body.components(separatedBy: "'hc '").count == 2)
         #expect(body.replacingOccurrences(of: "'hc '", with: "").range(
