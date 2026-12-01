@@ -890,6 +890,14 @@ class Loop:
                 self.authorize(attachment)
             except Failure:
                 return
+            # While cmux answered, this loop may have been replaced or told to stop, and the
+            # size taken by another.
+            if self.superseded() or self.leaving():
+                self.stopping = True
+                return
+            self.yield_if_claimed(attachment)
+            if self.attached.get(surface) is not attachment:
+                return
         params = replay_of(surface)
         if attachment.asserting and now >= attachment.renew_at:
             # Also after a refusal: cmux can refuse while it resizes, and plain replays must keep painting.
