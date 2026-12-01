@@ -573,3 +573,103 @@ struct CmuxGridEncoderTests {
         #endif
     }
 }
+
+/// The keyboard changes a primary screen's rows, and the reader's place in the
+/// scrollback has to outlive it, so no paint may reset the terminal.
+@Suite("cmux grid encoder across a change of rows")
+struct CmuxGridRowChangeTests {
+    private static let older = ["h1", "h2"]
+
+    private func grid(
+        _ screen: [String], history: [String] = older, total: UInt64 = 2, kind: CmuxGrid.Screen = .primary
+    ) -> CmuxGrid {
+        func spans(_ lines: [String]) -> [CmuxGrid.Span] {
+            lines.enumerated().map { .init(row: $0, column: 0, text: $1, cellWidth: $1.count) }
+        }
+        return CmuxGrid(
+            columns: 10, rows: screen.count, activeScreen: kind,
+            cursor: .init(row: screen.count - 1, column: 0), rowSpans: spans(screen),
+            scrollbackSpans: spans(history), scrollbackRows: history.count, historyRows: total,
+            rowSpaceRevision: 1)
+    }
+
+    /// The terminal and the encoder painting it, `rows` tall.
+    private struct Phone {
+        var encoder = CmuxGridEncoder()
+        let model = CmuxVTModel(columns: 10, rows: 4)
+
+        mutating func paint(_ grid: CmuxGrid, rows: Int) -> CmuxGridEncoder.Paint.Kind {
+            if model.rows != rows { model.resizeRows(rows) }
+            let paint = encoder.encode(grid, local: .init(columns: 10, rows: rows))
+            model.feed(paint.bytes)
+            return paint.kind
+        }
+
+        var history: [String] { model.history.map { $0.map(\.visibleText).joined() } }
+        var screen: [String] { model.screen.map { $0.map(\.visibleText).joined() } }
+    }
+
+    @Test("a pane that follows the phone's rows pushes each line into scrollback once")
+    func paneFollows() {
+        var phone = Phone()
+        let tall = grid(["a", "b", "c", "d"])
+        let short = grid(["c", "d"], history: ["h1", "h2", "a", "b"], total: 4)
+        #expect(phone.paint(tall, rows: 4) == .full)
+        #expect(phone.paint(tall, rows: 2) == .diff)
+        #expect(phone.screen == ["c", "d"])
+        #expect(phone.paint(short, rows: 2) != .full)
+        #expect(phone.history == ["h1", "h2", "a", "b"])
+        #expect(phone.paint(short, rows: 4) == .diff)
+        #expect(phone.paint(tall, rows: 4) == .diff)
+        #expect(phone.screen == ["a", "b", "c", "d"])
+        #expect(phone.history == ["h1", "h2"])
+    }
+
+    @Test("both changes in one frame keep the scrollback too")
+    func inOneFrame() {
+        var phone = Phone()
+        let tall = grid(["a", "b", "c", "d"])
+        let short = grid(["c", "d"], history: ["h1", "h2", "a", "b"], total: 4)
+        _ = phone.paint(tall, rows: 4)
+        #expect(phone.paint(short, rows: 2) == .diff)
+        #expect(phone.history == ["h1", "h2", "a", "b"])
+        #expect(phone.paint(tall, rows: 4) == .diff)
+        #expect(phone.screen == ["a", "b", "c", "d"])
+        #expect(phone.history == ["h1", "h2"])
+    }
+
+    @Test("a pane that keeps its rows pushes nothing the phone already moved up")
+    func paneKeepsItsRows() {
+        var phone = Phone()
+        _ = phone.paint(grid(["a", "b", "c", "d"]), rows: 4)
+        _ = phone.paint(grid(["a", "b", "c", "d"]), rows: 2)
+        #expect(phone.history == ["h1", "h2", "a", "b"])
+        #expect(phone.paint(grid(["b", "c", "d", "e"], history: ["h1", "h2", "a"], total: 3), rows: 2) == .diff)
+        #expect(phone.screen == ["d", "e"])
+        #expect(phone.history == ["h1", "h2", "a", "b"])
+    }
+
+    enum Rewrite: CaseIterable {
+        case history, columns, alternate, clearedLater
+    }
+
+    @Test("anything but a change of rows over the same scrollback is painted again", arguments: Rewrite.allCases)
+    func paintedAgain(rewrite: Rewrite) {
+        var phone = Phone()
+        let tall = grid(["a", "b", "c", "d"])
+        _ = phone.paint(tall, rows: 4)
+        let kind: CmuxGridEncoder.Paint.Kind
+        switch rewrite {
+        case .history:
+            kind = phone.paint(grid(["c", "d"], history: ["x"], total: 1), rows: 2)
+        case .columns:
+            kind = phone.encoder.encode(tall, local: .init(columns: 8, rows: 2)).kind
+        case .alternate:
+            kind = phone.paint(grid(["c", "d"], kind: .alternate), rows: 2)
+        case .clearedLater:
+            _ = phone.paint(tall, rows: 2)
+            kind = phone.paint(grid(["a", "b", "c", "d"], history: [], total: 0), rows: 2)
+        }
+        #expect(kind == .full)
+    }
+}
