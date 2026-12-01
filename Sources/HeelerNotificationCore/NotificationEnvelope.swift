@@ -198,19 +198,23 @@ struct AgentNotificationDetail: Decodable, Sendable, Equatable {
         let labels = try fields.contains(.opts) ? fields.decode([String].self, forKey: .opts) : []
         head = header.flatMap { Self.display($0, characters: 100, bytes: 400) }
         text = body.flatMap { Self.display($0, characters: .max, bytes: 700, multiline: true) }
-        options = labels.prefix(4).compactMap { Self.display($0, characters: 60, bytes: 240) }
+        options = Array(labels.lazy.compactMap { Self.display($0, characters: 60, bytes: 240) }.prefix(4))
     }
 
     private static func display(_ input: String, characters: Int, bytes: Int, multiline: Bool = false) -> String? {
         var clean = ""
-        for scalar in input.unicodeScalars {
+        let normalized = input.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        for scalar in normalized.unicodeScalars {
             switch scalar.value {
-            case 0x0A where multiline: clean.append("\n")
-            case 0x2028, 0x2029: clean.append(multiline ? "\n" : " ")
+            case 0x09: clean.append(" ")
+            case 0x0A, 0x2028, 0x2029: clean.append("\n")
             case 0...0x1F, 0x7F...0x9F, 0x061C, 0x200B, 0x200E, 0x200F,
                  0x202A...0x202E, 0x2060, 0x2066...0x2069, 0xFEFF: continue
             default: clean.unicodeScalars.append(scalar)
             }
+        }
+        if !multiline {
+            clean = clean.replacingOccurrences(of: #"\s*\n\s*"#, with: " ", options: .regularExpression)
         }
         clean = clean.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return nil }
@@ -223,7 +227,8 @@ struct AgentNotificationDetail: Decodable, Sendable, Equatable {
             result.append(char)
             remaining -= count
         }
-        return result + "…"
+        while result.last?.isWhitespace == true { result.removeLast() }
+        return result.isEmpty ? nil : result + "…"
     }
 }
 

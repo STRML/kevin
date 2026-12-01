@@ -397,12 +397,19 @@ struct AgentDetailView: View {
     private func openNotificationCard(_ ticket: AgentNotificationRouter.CardLanding?) async {
         guard let ticket, let notificationRouter, let program = chatProgram else { return }
         let pin = session.corePin
+        let priorChanges = changes.store
+        let priorFiles = files
+        let priorShell = openTerminal.shell
+        let priorRoute = shellRoute
         let found = await notificationRouter.checkCard(ticket, for: agent.id) {
             await console.hasNotificationCard(for: agent, program: program, keepingTo: pin)
         }
-        guard found, !Task.isCancelled, isVisible(), chatProgram == program,
+        guard found, !Task.isCancelled, notificationRouter.cardLanding == ticket,
+              isVisible(), chatProgram == program, changes.store === priorChanges, files === priorFiles,
+              openTerminal.shell === priorShell, shellRoute == priorRoute,
               let chat = console.chatStore(for: agent, program: program) else { return }
         chat.blocked.isCollapsed = false
+        if files != nil { closeFiles() }
         changes.close()
         shellRoute = nil
         surface = .chat
