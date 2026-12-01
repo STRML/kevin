@@ -167,9 +167,9 @@ struct HostHelperLayout: Sendable, Equatable {
     /// Whether an install here may have created `path`: a folder on the way to
     /// the Helper directory, the service's folder or an extension folder.
     func createsFolder(_ path: String) -> Bool {
-        guard let folder = Self.components(of: path), let home = Self.components(of: home) else { return false }
+        guard let folder = Self.components(of: path) else { return false }
         let serviceFolder = manager == .systemd ? unitWantsDirectory : launchAgentDirectory
-        let ends = [directory, serviceFolder].compactMap(Self.components(of:)) + [home]
+        let ends = [directory, serviceFolder, home].compactMap(Self.components(of:))
         if ends.contains(where: { $0.starts(with: folder) }) { return true }
         guard let below = componentsUnderHome(folder[...]) else { return false }
         return Self.extensionFolderShapes.contains { Self.begins($0, with: below) }
@@ -183,8 +183,8 @@ struct HostHelperLayout: Sendable, Equatable {
     }
 
     private func componentsUnderHome(_ names: ArraySlice<String>) -> [String]? {
-        guard let home = Self.components(of: home), names.starts(with: home) else { return nil }
-        return Array(names.dropFirst(home.count))
+        guard let homeNames = Self.components(of: home), names.starts(with: homeNames) else { return nil }
+        return Array(names.dropFirst(homeNames.count))
     }
 
     /// Where the extension goes under a home, nil standing for a profile's name.
@@ -716,7 +716,7 @@ enum HostHelperError: Error, Equatable {
                 ? String(localized: "This Host did not let Kevin turn on linger. An administrator can run: sudo loginctl enable-linger \(user)")
                 : String(localized: "This Host did not let Kevin turn on linger: \(detail) An administrator can run: sudo loginctl enable-linger \(user)")
         case .foreignInstallRecord(let record, let entry):
-            String(localized: "The Host Helper's install record at \(record) names \(entry), which Kevin did not install, so nothing was removed. Repair the Host Helper, or delete that record on the Host, then try again.")
+            String(localized: "The Host Helper's install record at \(record) names \(entry), which Kevin did not install, so Kevin removes nothing by it. Delete that file on the Host, or install or repair the Host Helper to write it again.")
         }
     }
 }

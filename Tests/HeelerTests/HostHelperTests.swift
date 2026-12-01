@@ -1441,7 +1441,12 @@ struct HostHelperForeignRecordTests {
 
     /// A Host with this app's Helper, whose record has `foreign` in it too.
     private func installed(_ foreign: Foreign) async throws -> (ScriptedHelperHost, HostHelperInstaller, String) {
-        let host = foreign.isMac ? await ScriptedHelperHost.macOS() : ScriptedHelperHost()
+        let host: ScriptedHelperHost
+        if foreign.isMac {
+            host = await ScriptedHelperHost.macOS()
+        } else {
+            host = ScriptedHelperHost()
+        }
         let installer = HostHelperInstaller(host: host, bundle: { HostHelperFixture.bundle() }, healthGap: {})
         _ = try await installer.install(over: try await installer.read(), bundle: bundle)
         let directory = foreign.isMac ? ScriptedHelperHost.macHelperDirectory : ScriptedHelperHost.helperDirectory
