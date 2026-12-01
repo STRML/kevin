@@ -19,6 +19,21 @@ struct TerminalZoomSettingsTests {
         #expect(TerminalZoomSettings(defaults: defaults).fontSize == 8)
     }
 
+    @Test func displayPercentReadsTheSameSizeAsPinchAndReset() throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+        let zoom = TerminalZoomSettings(defaults: defaults)
+        #expect(zoom.percent == 100)
+        zoom.adjust(by: 1)
+        #expect(zoom.percent == 113)
+        zoom.setFontSize(32)
+        #expect(zoom.percent == 400)
+        zoom.setFontSize(4)
+        #expect(zoom.percent == 50)
+        zoom.setFontSize(TerminalZoomSettings.defaultFontSize)
+        #expect(TerminalZoomSettings(defaults: defaults).percent == 100)
+    }
+
     @Test func fontSizePersistsAcrossStoreInstances() throws {
         let (defaults, cleanup) = try makeDefaults()
         defer { cleanup() }
