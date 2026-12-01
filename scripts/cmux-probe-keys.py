@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Measure what a program in a cmux pane receives for each way of typing.
+
+Run it on the Mac, from a process cmux admits:
+
+    /usr/bin/python3 scripts/cmux-probe-keys.py
+
+It creates one unfocused workspace named heeler-spike-keys-*, runs a raw-mode
+byte reader in it, types into that pane only, closes the workspace, and prints
+Markdown for docs/research/cmux-socket-observations.md. `--program` prints the
+host loop's program instead, for the sshd check:
+
+    scripts/cmux-probe-keys.py --program | ssh <host> /usr/bin/python3 -I - probe kevin
+
+Uses only Python's standard library.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PROGRAM_FILE = ROOT / "Sources/Heeler/Transport/Cmux/CmuxHostLoop+Script.swift"
+PREFIX = "heeler-spike-"
+CLIENT = "heeler-spike-probe"
+KITTY = "~kitty~"
+TIMING = {"settle": 0.7, "ready": 15.0, "expiry": 7.0}
+RECEIVED = re.compile(r"RX (\d+) ([0-9a-f]+)")
+
+READER = r'''
+import os, termios, tty
+saved = termios.tcgetattr(0)
+tty.setraw(0)
+os.write(1, b"\x1b[?2004hREADY\r\n")
+count = 0
+try:
+    while True:
+        data = os.read(0, 4096)
+        if not data:
+            break
+        if data == b"~kitty~":
+            os.write(1, b"\x1b[>1uKITTY\r\n")
+            continue
+        for start in range(0, len(data), 16):
+            count += 1
+            os.write(1, ("RX %d %s\r\n" % (count, data[start:start + 16].hex())).encode())
+finally:
+    termios.tcsetattr(0, termios.TCSADRAIN, saved)
+'''
+
+TEXTS = [
+    "a", "\r", "x\r", "x\r", "x\r", "x\r", "x\r", "\n", "\r\n", "\t", "\x1b", "\x1b[A", "\x1b[Z",
+    "\x7f", "\x03", "\x12", "é漢👩‍💻é", "one\ntwo", "\x1b[200~one\ntwo\x1b[201~",
+]
+PASTES = ["one\ntwo", "é漢👩‍💻"]
+KITTY_KEYS = ["enter", "shift+enter", "alt+enter", "ctrl+enter", "escape", "tab", "shift+tab", "ctrl+c"]
+
+
+def program() -> str:
+    text = PROGRAM_FILE.read_text(encoding="utf-8")
+    start = text.index('#"""\n') + len('#"""\n')
+    return text[start:text.index('\n"""#', start)] + "\n"
+
+
+class Pane:
+    def __init__(self, host, cmux, surface, timing):
+        self.host = host
+        self.cmux = cmux
+        self.surface = surface
+        self.timing = timing
+
+    def replay(self, **extra):
+        return self.cmux.call("mobile.terminal.replay", dict(surface_id=self.surface, **extra))
+
+    def screen(self) -> str:
+        grid = self.replay().get("render_grid") or {}
+        rows: dict = {}
+        for span in sorted(grid.get("row_spans") or [], key=lambda s: (s["row"], s["column"])):
+            rows[span["row"]] = rows.get(span["row"], "") + span["text"]
+        return "\n".join(rows[row] for row in sorted(rows))
+
+    def chunks(self) -> dict:
+        return {int(number): data for number, data in RECEIVED.findall(self.screen())}
+
+    def wait_for(self, word: str) -> bool:
+        deadline = time.monotonic() + self.timing["ready"]
+        while time.monotonic() < deadline:
+            if word in self.screen():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def measure(self, method, params) -> str:
+        before = max(self.chunks(), default=0)
+        try:
+            self.cmux.call(method, dict(surface_id=self.surface, **params))
+        except self.host["Failure"] as error:
+            return "refused: %s %s" % (error.code, error.message)
+        time.sleep(self.timing["settle"])
+        after = self.chunks()
+        return "".join(after[n] for n in sorted(after) if n > before) or "nothing"
+
+
+def shown(text: str) -> str:
+    return repr(text)[1:-1]
+
+
+def measure_keys(pane) -> bool:
+    rows = []
+    for text in TEXTS:
+        rows.append(("input `%s`" % shown(text), pane.measure("mobile.terminal.input", {"text": text})))
+    for text in PASTES:
+        got = pane.measure("mobile.terminal.paste", {"text": text, "submit_key": "none"})
+        rows.append(("paste `%s`" % shown(text), got))
+    rows.append(("input `{bytes}`", pane.measure("mobile.terminal.input", {"bytes": "Aw=="})))
+    for key in list(pane.host["KEYS"].values()) + ["ctrl+enter"]:
+        rows.append(("send_key `%s`" % key, pane.measure("surface.send_key", {"key": key})))
+    table("Bracketed paste on, legacy keyboard", rows)
+
+    pane.cmux.call("mobile.terminal.input", {"surface_id": pane.surface, "text": KITTY})
+    if not pane.wait_for("KITTY"):
+        print("The kitty keyboard pass did not start.")
+        return False
+    rows = [("send_key `%s`" % key, pane.measure("surface.send_key", {"key": key})) for key in KITTY_KEYS]
+    rows.append(("input `\\r`", pane.measure("mobile.terminal.input", {"text": "\r"})))
+    table("Kitty keyboard flags 1", rows)
+    return True
+
+
+def table(title, rows):
+    print("\n### %s\n" % title)
+    print("| sent | program received (hex) |")
+    print("|---|---|")
+    for sent, received in rows:
+        print("| %s | %s |" % (sent.replace("|", "\\|"), received))
+
+
+def sizing(result) -> str:
+    grid = result.get("render_grid") or {}
+    state = result.get("size_state")
+    participants = [(p.get("id"), p.get("viewport")) for p in (state or {}).get("participants") or []]
+    mode = ((state or {}).get("policy") or {}).get("mode")
+    return "%sx%s, size_state %s, policy %s, %s" % (
+        grid.get("columns"), grid.get("rows"), "present" if state else "absent", mode, participants)
+
+
+def measure_viewport(pane):
+    rows = [("before", sizing(pane.replay()))]
+    lease = dict(client_id=CLIENT, viewport_columns=50, viewport_rows=20)
+    try:
+        pane.replay(**lease)
+    except pane.host["Failure"] as error:
+        rows.append(("replay with viewport", "refused: %s" % error.code))
+    time.sleep(pane.timing["settle"])
+    rows.append(("plain replay after a viewport replay", sizing(pane.replay())))
+    time.sleep(pane.timing["expiry"])
+    rows.append(("after %ss without renewal" % pane.timing["expiry"], sizing(pane.replay())))
+    try:
+        pane.replay(**lease)
+    except pane.host["Failure"]:
+        pass
+    pane.cmux.call("mobile.terminal.viewport", {"surface_id": pane.surface, "client_id": CLIENT, "clear": True})
+    time.sleep(pane.timing["settle"])
+    rows.append(("after clear", sizing(pane.replay())))
+    print("\n### Viewport lease\n\n| step | grid |\n|---|---|")
+    for step, found in rows:
+        print("| %s | %s |" % (step, found))
+
+
+def measure_replay(pane):
+    started = time.monotonic()
+    size = 0
+    for _ in range(30):
+        size = len(json.dumps(pane.replay()))
+    print("\nReplay: %.1f ms each over 30 calls, %d bytes of JSON." % (
+        (time.monotonic() - started) / 30 * 1000, size))
+
+
+def owned(cmux, workspace, surface) -> bool:
+    for entry in cmux.call("mobile.workspace.list", {}).get("workspaces") or []:
+        if entry.get("id") == workspace:
+            return str(entry.get("title", "")).startswith(PREFIX) and any(
+                t.get("id") == surface for t in entry.get("terminals") or [])
+    return False
+
+
+def main(argv, connect=None, timing=None) -> int:
+    if argv == ["--program"]:
+        sys.stdout.write(program())
+        return 0
+    if argv:
+        print(__doc__, file=sys.stderr)
+        return 2
+    timing = dict(TIMING, **(timing or {}))
+    host: dict = {"__name__": "cmux_host_loop"}
+    exec(compile(program(), "cmux_host_loop", "exec"), host)
+    connection, path = (connect or host["connect_socket"])()
+    cmux = host["Cmux"](connection, 10.0)
+    with tempfile.TemporaryDirectory(prefix=PREFIX) as directory:
+        reader = Path(directory) / "reader.py"
+        reader.write_text(READER, encoding="utf-8")
+        created = cmux.call("workspace.create", {
+            "title": PREFIX + "keys-" + uuid.uuid4().hex[:6],
+            "cwd": directory,
+            "initial_command": "/usr/bin/python3 -I " + shlex.quote(str(reader)),
+            "focus": False,
+            "eager_load_terminal": True,
+        })
+        workspace, surface = created["workspace_id"], created["surface_id"]
+        if not owned(cmux, workspace, surface):
+            print(
+                "Workspace %s does not list as the one just created. Nothing typed, nothing closed." % workspace,
+                file=sys.stderr)
+            return 1
+        try:
+            pane = Pane(host, cmux, surface, timing)
+            if not pane.wait_for("READY"):
+                print("The reader never said READY in the new pane.", file=sys.stderr)
+                return 1
+            print("Measured through %s." % path)
+            complete = measure_keys(pane)
+            measure_viewport(pane)
+            measure_replay(pane)
+            return 0 if complete else 1
+        finally:
+            cmux.call("workspace.close", {"workspace_id": workspace, "force": True})
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

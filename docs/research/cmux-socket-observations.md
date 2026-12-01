@@ -1,0 +1,135 @@
+# cmux socket observations
+
+cmux 0.65.2 (111), commit `9d01f956c`, recorded 2026-12-01. Check that a fact still holds before you apply it to a newer
+cmux.
+
+Each fact says how it is known:
+
+- **captured**: a request and response against a live cmux, from the design spike.
+- **source**: read in cmux's source at `9d01f956c`, and not observed running.
+- **unverified**: neither.
+
+No key class and no sshd path has been measured live, because the sandbox of the agent that wrote this file refused
+access to the socket. Run `scripts/cmux-probe-keys.py` and paste its output under
+[Key measurements](#key-measurements).
+
+## Socket and access
+
+| Fact | Known by |
+|---|---|
+| The default socket is `~/.local/state/cmux/cmux.sock`, and `CMUX_SOCKET_PATH` overrides it | source |
+| Modes are `off`, `cmuxOnly` (default), `automation`, `password` and `allowAll`, set by `automation.socketControlMode` | source |
+| `automation` admits any process of the same user, which includes a login over sshd | source |
+| A refused client reads `ERROR: Access denied - only processes started inside cmux can connect`, then end of file | source |
+| Password mode answers each request with the error code `auth_required` | source |
+| One request per line, `{"id","method","params"}`. One reply per line, `{"id","ok","result"}` or `{"id","ok":false,"error":{"code","message"}}` | captured |
+| `mobile.events.subscribe` answers `method_not_found` | captured |
+| Access from sshd | unverified |
+
+To check sshd access, run this once the owner allows it:
+
+```sh
+scripts/cmux-probe-keys.py --program | ssh <host> /usr/bin/python3 -I - probe kevin
+```
+
+A `connected` line means that cmux admits sshd. `unavailable` with `refused` means that the mode is still `cmuxOnly`.
+The loop names the mode to set and never changes it.
+
+## Typing
+
+`mobile.terminal.input` takes `text` only. `{bytes}` answers `invalid_params`, `Missing text` (captured). cmux parses
+the text before the program receives it (source):
+
+| In `text` | What cmux does |
+|---|---|
+| `\r`, `\n`, `\r\n` | writes one CR byte |
+| tab | presses Tab |
+| `0x08`, `0x7f` | presses Backspace |
+| ESC that starts a recognized CSI or SS3 navigation sequence | presses that key |
+| other complete CSI, OSC and DCS sequences | passes the bytes through |
+| a lone ESC | presses Escape |
+| anything else | writes it |
+
+Two observations of a trailing `\r` conflict. The design spike's table records a capture where it did not run the
+line. A second capture the same day shows `printf "spike"\r` running in fish, with `spike⏎` and a new prompt before
+anyone sent an Enter key. The source writes a CR. The probe sends `x\r` five times.
+
+A line break in `input` submits. Multi-line paste goes through `mobile.terminal.paste` with `submit_key: "none"`,
+which brackets the text when the program turned on mode 2004 (source). The method's default submits, and it turns
+Return into Ctrl-Return for a multi-line paste into Claude Code.
+
+`surface.send_key` takes a name (source): `enter`, `escape`, `tab`, `shift+tab`, `backspace`, `delete`, `up`, `down`,
+`left`, `right`, `home`, `end`, `pageup`, `pagedown`, and modifier forms such as `ctrl+r`, `shift+enter` or
+`alt+enter` over letters and editing keys. An unknown name answers `invalid_params`, `Unknown key`. `send_key` with
+`enter` returned ok in a live shell (captured).
+
+Without `surface_id`, a request acts on the focused terminal (source). The loop refuses anything but a UUID.
+
+## Key measurements
+
+Not yet measured.
+
+| Class | The loop sends | The program receives |
+|---|---|---|
+| Enter | `send_key enter`, or `\r` in `input` | unverified |
+| Escape | `send_key escape` | unverified |
+| Tab, Shift-Tab | `send_key tab`, `shift+tab` | unverified |
+| Arrows, Home, End, Page | `send_key` | unverified |
+| Ctrl-letter | `send_key ctrl+<letter>` | unverified |
+| Shift-Enter | `send_key shift+enter` | unverified, including whether it differs from Enter without the kitty keyboard protocol |
+| Paste with newlines | `mobile.terminal.paste` with `submit_key: "none"` | unverified |
+| UTF-8 | `input` | unverified |
+| Kitty keyboard sequences from the phone's terminal | `input` | unverified. cmux's parser may split a `CSI u` sequence |
+
+The key names live in one table, `KEYS` in `CmuxHostLoop+Script.swift`.
+
+## Screens
+
+| Fact | Known by |
+|---|---|
+| A new pane's replay can be `ok` with no `render_grid` | captured |
+| Without a grid, cmux can send `snapshot_data_b64` or `data_b64` instead | source |
+| Replay during a resize can answer `viewport_transition` | source |
+| A closed or unknown surface answers `not_found`, `Terminal surface not found` | captured for an unknown id |
+| `render_revision` advances on every capture | source |
+| Replaying a hibernated agent's terminal resumes the agent | source |
+
+The loop emits a grid when it differs from the last one in anything but `render_revision`,
+`terminal_theme_revision`, `state_seq` and the other capture counters.
+
+A 111×37 grid is 12.5 to 15.3 KB of compact JSON, and the two themes are 5.5 KB of that (captured). The loop sends
+grids verbatim. A busy pane at 15 Hz could reach about 230 KB/s. Omitting unchanged themes would save more than a
+third.
+
+## Pane size
+
+| Fact | Known by |
+|---|---|
+| `mobile.terminal.viewport` with `client_id` holds that client's size until it is cleared | captured (set and clear), source |
+| The same fields on `mobile.terminal.replay` set a size that expires 5 s after its last renewal | source |
+| cmux keeps sizes per surface and per `client_id`, and closing a control socket releases nothing | source |
+| cmux clamps columns to 20–300 and rows to 5–120 | source |
+| The reply showed the policy `smallest` over the Mac and the phone | captured |
+| A device that the Mac disconnected gets the error code `detached` | source |
+
+The loop never sends the lasting form. It renews the 5 s form through replay, so cmux frees the pane even when the
+loop is killed or the link drops. The loop also clears its size on detach, exit, end of input and signals.
+
+Every phone uses the client id `kevin`, so cmux holds one phone size, the one written last. A phone renews only while
+it was the last one used. When a plain replay shows another size under `kevin`, it stops, and typing or resizing takes
+the size back. This depends on `size_state` listing the 5 s form on a plain replay, which is **unverified**. Under
+`smallest`, a phone larger than the Mac window does not enlarge the pane.
+
+## Inventory
+
+`mobile.workspace.list` lists `terminals` (id, title, current_directory, is_focused, is_ready, agent_source,
+agent_state) apart from `surfaces` of every kind (captured). The loop keeps terminals only, so browser surfaces never
+appear. cmux derives `agent_source` and `agent_state` from the agent processes it tracks (source), and both were null
+for a plain shell (captured).
+
+## Python on the Host
+
+macOS ships `/usr/bin/python3` as a stub until the Command Line Tools or Xcode are installed, and running the stub
+opens an install dialog. The loop's shell script runs it only when `xcode-select -p` succeeds, then tries Homebrew's
+paths, and otherwise reports `python_missing`. The tests run the program under Python 3.9.6. A Mac without the tools
+has not been tried.

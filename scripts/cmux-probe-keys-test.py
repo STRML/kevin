@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Check scripts/cmux-probe-keys.py against a fake cmux.
+
+The probe types into a real cmux when someone runs it, so what is checked here is
+that it types only into the workspace it created and always closes it. Uses only
+Python's standard library; nothing here reaches a cmux of yours.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import json
+import socket
+import threading
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MINE_WORKSPACE = "EEEEEEEE-EEEE-4EEE-8EEE-EEEEEEEEEEEE"
+MINE = "55555555-5555-4555-8555-555555555555"
+THEIRS = "11111111-1111-4111-8111-111111111111"
+
+
+def load():
+    spec = importlib.util.spec_from_file_location("probe", ROOT / "scripts/cmux-probe-keys.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class FakePane:
+    def __init__(self, ready=True, created_title=None):
+        self.ready = ready
+        self.created_title = created_title
+        self.calls = []
+        self.title = None
+        self.rows = ["READY"] if ready else []
+        self.count = 0
+
+    def serve(self, connection):
+        threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
+
+    def _serve(self, connection):
+        buffer = b""
+        while True:
+            try:
+                data = connection.recv(65536)
+            except OSError:
+                return
+            if not data:
+                return
+            buffer += data
+            while b"\n" in buffer:
+                line, buffer = buffer.split(b"\n", 1)
+                request = json.loads(line)
+                reply = self.reply(request["method"], request["params"])
+                reply["id"] = request["id"]
+                connection.sendall(json.dumps(reply).encode() + b"\n")
+
+    def received(self, data: bytes):
+        self.count += 1
+        self.rows.append("RX %d %s" % (self.count, data.hex()))
+
+    def reply(self, method, params):
+        self.calls.append((method, params))
+        if method == "workspace.create":
+            self.title = self.created_title or params["title"]
+            return {"ok": True, "result": {"workspace_id": MINE_WORKSPACE, "surface_id": MINE}}
+        if method == "mobile.workspace.list":
+            return {"ok": True, "result": {"groups": [], "workspaces": [
+                {"id": MINE_WORKSPACE, "title": self.title, "terminals": [{"id": MINE}]}]}}
+        if method == "mobile.terminal.replay":
+            grid = {"columns": 80, "rows": 24, "row_spans": [
+                {"row": n, "column": 0, "text": text} for n, text in enumerate(self.rows)]}
+            return {"ok": True, "result": {"render_grid": grid}}
+        if method in ("mobile.terminal.input", "mobile.terminal.paste"):
+            if "text" not in params:
+                return {"ok": False, "error": {"code": "invalid_params", "message": "Missing text"}}
+            if params["text"] == "~kitty~":
+                self.rows.append("KITTY")
+            else:
+                self.received(params["text"].replace("\n", "\r").encode())
+        if method == "surface.send_key":
+            self.received(b"\r")
+        return {"ok": True, "result": {}}
+
+
+class ProbeKeysTests(unittest.TestCase):
+    def run_probe(self, pane):
+        ours, theirs = socket.socketpair()
+        self.addCleanup(ours.close)
+        pane.serve(ours)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            status = load().main(
+                [], connect=lambda: (theirs, "/fake"), timing={"settle": 0.05, "ready": 0.5, "expiry": 0.05})
+        return status, output.getvalue()
+
+    def targets(self, pane):
+        return {
+            value for _, params in pane.calls for key, value in params.items()
+            if key in ("surface_id", "workspace_id")}
+
+    def test_measures_every_key_in_its_own_workspace_and_closes_it(self):
+        pane = FakePane()
+        status, output = self.run_probe(pane)
+        self.assertEqual(status, 0, output)
+        self.assertLessEqual(self.targets(pane), {MINE, MINE_WORKSPACE})
+        created = next(p for m, p in pane.calls if m == "workspace.create")
+        self.assertTrue(created["title"].startswith("heeler-spike-"))
+        self.assertFalse(created["focus"])
+        self.assertEqual(pane.calls[-1], ("workspace.close", {"workspace_id": MINE_WORKSPACE, "force": True}))
+        keys = {p["key"] for m, p in pane.calls if m == "surface.send_key"}
+        self.assertTrue({"enter", "escape", "tab", "up", "ctrl+c", "shift+enter"} <= keys, keys)
+        self.assertIn("| input `x\\r` ", output)
+        self.assertIn("| send_key `shift+enter` |", output)
+        self.assertIn("780d", output)
+
+    def test_closes_the_workspace_when_the_reader_never_starts(self):
+        pane = FakePane(ready=False)
+        status, output = self.run_probe(pane)
+        self.assertEqual(status, 1, output)
+        self.assertEqual([m for m, _ in pane.calls if m.endswith("input") or m == "surface.send_key"], [])
+        self.assertEqual(pane.calls[-1][0], "workspace.close")
+
+    def test_leaves_a_workspace_that_is_not_named_as_its_own(self):
+        pane = FakePane(created_title="my work")
+        status, output = self.run_probe(pane)
+        self.assertEqual(status, 1, output)
+        self.assertEqual([m for m, _ in pane.calls], ["workspace.create", "mobile.workspace.list"])
+
+
+if __name__ == "__main__":
+    unittest.main()
