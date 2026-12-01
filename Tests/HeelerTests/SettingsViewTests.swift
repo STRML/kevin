@@ -26,43 +26,15 @@ struct SettingsViewTests {
         #expect(SettingsView.languageName == "English")
     }
 
-    @Test func repositoryLinkTargetsTheProject() throws {
-        let repositoryURL = try #require(SettingsView.repositoryURL)
-
-        #expect(
-            repositoryURL.absoluteString
-                == "https://github.com/ZingerLittleBee/Heeler")
-    }
-
-    @Test func documentationLinkFollowsTheVersionAndLeavesTheApp() throws {
-        let url = try #require(SettingsView.documentationURL)
-        #expect(url.absoluteString == "https://github.com/ZingerLittleBee/Heeler/tree/main/docs/guides")
-
+    @Test func noLinkPresentsAnotherRepositoryAsKevins() {
+        #expect(AppIdentity.repositorySlug == nil)
+        #expect(SettingsView.repositoryURL == nil)
+        #expect(SettingsView.documentationURL == nil)
+        #expect(NotificationPrivacyCopy.privacyPolicyURL == nil)
         let rows = SettingsView.aboutRows
-        let version = try #require(rows.firstIndex(of: .version))
-        #expect(rows[version + 1] == .documentation)
-        #expect(SettingsView.aboutDestination(for: .documentation) == nil)
-    }
-
-    @Test func setupGuideAnchorsAnExistingReadmeHeading() throws {
-        // GitHub drops an unknown fragment silently and opens the README top,
-        // so a renamed heading would leave the guide link quietly wrong.
-        let url = try #require(HostSetupGuide.url)
-        let repositoryURL = try #require(SettingsView.repositoryURL)
-        #expect(url.absoluteString.hasPrefix(repositoryURL.absoluteString + "#"))
-        let fragment = try #require(url.fragment)
-
-        let readme = try String(
-            contentsOf: URL(fileURLWithPath: #filePath)
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .appendingPathComponent("README.md"),
-            encoding: .utf8)
-        let headingSlugs = readme.split(separator: "\n")
-            .filter { $0.hasPrefix("## ") }
-            .map { $0.dropFirst(3).lowercased().replacingOccurrences(of: " ", with: "-") }
-        #expect(headingSlugs.contains(fragment))
+        #expect(!rows.contains(.documentation))
+        #expect(!rows.contains(.starOnGitHub))
+        #expect(!rows.contains(.privacyPolicy))
     }
 
     @Test func setupGuideIsNotOfferedWhileTheHerdrPluginIsNotOffered() {

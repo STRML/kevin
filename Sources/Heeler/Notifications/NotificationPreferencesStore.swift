@@ -103,27 +103,26 @@ final class NotificationPreferencesStore {
     /// no file of them yet.
     @ObservationIgnored private var heldSeenMarks: @MainActor (Host.ID) -> PendingSeenMarks? = { _ in nil }
 
+    /// Whether a Herdr TUI Host's plugin takes this device's registration. Off in
+    /// Kevin, which writes nothing into another project's plugin files.
+    private let registersHerdrPlugin: Bool
     private let transports: any NotificationTransportProvider
     private let deviceToken: @MainActor () -> APNSDeviceToken?
-    /// The app-side custom Push Relay base URL, read at write time so a change
-    /// in Settings lands on the next Host the user registers. `nil` — the
-    /// empty/default setting — leaves each Host's `notify.json` untouched (#76).
-    private let relayBaseURL: @MainActor () -> URL?
     private let ceremony: NotificationRegistrationCeremony
     /// Fires after a registration write the Host confirmed, so Live
     /// Activity writes that failed for want of an entry can retry.
     @ObservationIgnored var onRegistered: (@MainActor (Host.ID) -> Void)?
 
     init(
+        registersHerdrPlugin: Bool = AppIdentity.offersHerdrPlugin,
         transports: any NotificationTransportProvider,
         deviceToken: @escaping @MainActor () -> APNSDeviceToken?,
-        relayBaseURL: @escaping @MainActor () -> URL? = { nil },
         ceremony: NotificationRegistrationCeremony = NotificationRegistrationCeremony(),
         rexBannerDefaults: UserDefaults? = nil
     ) {
+        self.registersHerdrPlugin = registersHerdrPlugin
         self.transports = transports
         self.deviceToken = deviceToken
-        self.relayBaseURL = relayBaseURL
         self.ceremony = ceremony
         self.rexBannerDefaults = rexBannerDefaults
         rexDoneByHost = rexBannerDefaults?.dictionary(forKey: Self.rexBannersKey) as? [String: Bool] ?? [:]
@@ -256,7 +255,6 @@ final class NotificationPreferencesStore {
         guard let settings = confirmedSettings(for: host.id),
             settings.isRegistered != enabled
         else { return }
-        let relay = relayBaseURL()
         await write(for: host, from: settings, registers: enabled) { ceremony, token, files in
             if enabled {
                 // The Helper may have gone since this screen last read it.
@@ -265,7 +263,7 @@ final class NotificationPreferencesStore {
                 }
                 let notify = NotificationTriggerPreferences()
                 try await ceremony.register(
-                    host: host, deviceToken: token, notify: notify, relayBaseURL: relay,
+                    host: host, deviceToken: token, notify: notify,
                     over: files)
                 return HostSettings(isRegistered: true, notify: notify)
             } else {
@@ -286,12 +284,11 @@ final class NotificationPreferencesStore {
         else { return }
         let notify = NotificationTriggerPreferences(
             blocked: settings.notify.blocked, done: enabled)
-        let relay = relayBaseURL()
         await write(for: host, from: settings, registers: true) { ceremony, token, files in
             // Re-registration is the flag update: it rewrites this Host's
             // entry reusing the stored Notification Key (#72 idempotence).
             try await ceremony.register(
-                host: host, deviceToken: token, notify: notify, relayBaseURL: relay,
+                host: host, deviceToken: token, notify: notify,
                 over: files)
             return HostSettings(isRegistered: true, notify: notify)
         }
@@ -365,6 +362,12 @@ final class NotificationPreferencesStore {
     private func load(_ host: Host) async {
         guard hosts.contains(host) else { return }
         if case .updating = states[host.id] { return }
+        guard host.serverKind.usesHostHelper || registersHerdrPlugin else {
+            await retireHerdrPluginEntry(for: host)
+            states[host.id] = .unavailable(
+                message: String(localized: "Kevin sends notifications from a Host Helper, which a Herdr TUI Host does not have."))
+            return
+        }
         guard let token = deviceToken() else {
             states[host.id] = .unavailable(
                 message: String(localized: "Waiting for push registration on this device."))
@@ -410,6 +413,20 @@ final class NotificationPreferencesStore {
             helperPresentations[host.id] = nil
             states[host.id] = .unavailable(message: Self.message(for: error))
         }
+    }
+
+    /// Kevin never writes a Herdr plugin's files. An entry an earlier version
+    /// put in the plugin's registration file is the one exception, and only to
+    /// remove it: that file's other entries, and `notify.json` with its relay,
+    /// stay exactly as they are. Best effort; the local key goes with a
+    /// confirmed removal.
+    private func retireHerdrPluginEntry(for host: Host) async {
+        guard (try? ceremony.keys.record(forHost: host.id)) != nil else { return }
+        let ceremony = ceremony
+        let revoked: Void? = try? await transports.withNotificationFiles(for: host.id) { files in
+            try await ceremony.revoke(host: host, over: files)
+        }
+        if revoked != nil { try? ceremony.keys.removeRecord(forHost: host.id) }
     }
 
     /// The Host's registration file, and on a core Host what its Helper stands

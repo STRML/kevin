@@ -38,7 +38,6 @@ final class HeelerAppModel {
     let appearance: AppAppearanceSettings
     let inputMode: AgentInputModeSettings
     let detailSurface: AgentDetailSurfaceSettings
-    let relaySettings: NotificationRelaySettings
     /// The one microphone owner, since the audio session is per process,
     /// and its settings (ADR 0036).
     let voiceInput: VoiceInputSession
@@ -97,19 +96,15 @@ final class HeelerAppModel {
         appearance = AppAppearanceSettings()
         inputMode = AgentInputModeSettings()
         detailSurface = AgentDetailSurfaceSettings()
-        let relaySettings = NotificationRelaySettings()
-        self.relaySettings = relaySettings
         voiceInput = VoiceInputSession(settings: VoiceInputSettings())
         // Preference reads/writes borrow the Console's live per-Host SSH
-        // connections (#75); the token comes from push bootstrap (#71), and
-        // the custom relay URL (#76) rides along into each Host's notify.json.
+        // connections (#75); the token comes from push bootstrap (#71).
         // One gate for every registration-file write: Hosts on several herdr
         // sessions of one remote user share that file (#412).
         let registrationGate = GitExecGate()
         let notificationPreferences = NotificationPreferencesStore(
             transports: console,
             deviceToken: { [weak pushRegistration] in pushRegistration?.deviceToken },
-            relayBaseURL: { [weak relaySettings] in relaySettings?.relayURL },
             ceremony: NotificationRegistrationCeremony(gate: registrationGate), rexBannerDefaults: .standard)
         self.notificationPreferences = notificationPreferences
         notificationPreferences.followSeenMarks(of: console)
