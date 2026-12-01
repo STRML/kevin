@@ -455,3 +455,58 @@ struct TerminalTouchScrollAccumulator {
         return rows
     }
 }
+
+/// What a pair of grids proves about how the Host moved the rows.
+enum RowShiftMatch: Equatable {
+    /// Rows moved down by this many (older content arrived at the top) when
+    /// positive, up when negative; zero when nothing moved.
+    case shift(Int)
+    /// Two shifts vote alike, so neither is a fact.
+    case ambiguous
+    /// Too little in common to say: a redraw, a new screen, or rows that
+    /// repeat.
+    case unmatched
+}
+
+/// Reads a whole-row shift from two successive grids of the scrolling rows
+/// (fixed footer rows left out by the caller).
+///
+/// Only rows whose text is non-blank and appears once in each grid vote, so
+/// separators and blank lines cannot invent motion. A shift stands only when
+/// at least `minimumVotes` rows back it and it beats every other shift by as
+/// many. Anything less declines: the picture then eases to the grid rather
+/// than moving by a guess.
+struct RowShiftMatcher {
+    var maximumShift: Int
+    var minimumVotes = 2
+
+    func match(old: [String], new: [String]) -> RowShiftMatch {
+        let oldUnique = Self.uniqueRows(old)
+        let newUnique = Self.uniqueRows(new)
+        guard !oldUnique.isEmpty, !newUnique.isEmpty else { return .unmatched }
+        var votes: [Int: Int] = [:]
+        for (text, oldIndex) in oldUnique {
+            guard let newIndex = newUnique[text] else { continue }
+            let shift = newIndex - oldIndex
+            guard abs(shift) <= maximumShift else { continue }
+            votes[shift, default: 0] += 1
+        }
+        let ranked = votes.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+        guard let best = ranked.first, best.value >= minimumVotes else { return .unmatched }
+        let runnerUp = ranked.dropFirst().first?.value ?? 0
+        return best.value - runnerUp >= minimumVotes ? .shift(best.key) : .ambiguous
+    }
+
+    private static func uniqueRows(_ rows: [String]) -> [String: Int] {
+        var seen: [String: Int] = [:]
+        var repeated: Set<String> = []
+        for (index, text) in rows.enumerated() where !text.allSatisfy(\.isWhitespace) {
+            if seen[text] != nil {
+                repeated.insert(text)
+            } else {
+                seen[text] = index
+            }
+        }
+        return seen.filter { !repeated.contains($0.key) }
+    }
+}
