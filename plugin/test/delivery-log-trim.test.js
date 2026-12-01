@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, suite, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -37,6 +37,39 @@ suite("helper.log", () => {
     assert.ok(lines(500).endsWith(kept));
     assert.match(kept, /^line \d{4}\n/);
     assert.ok(kept.endsWith("line 0499\n"));
+  });
+
+  test("one line longer than what is kept leaves its end, not an empty log", () => {
+    writeFileSync(log, `${"x".repeat(2000)}\n`);
+    trimLog(log, LIMITS);
+    assert.equal(readFileSync(log, "utf8"), `${"x".repeat(199)}\n`);
+  });
+
+  test("a limit left out takes its default", () => {
+    writeFileSync(log, lines(500));
+    assert.doesNotThrow(() => trimLog(log, { maxBytes: 1000 }));
+    assert.equal(readFileSync(log, "utf8"), lines(500));
+    assert.doesNotThrow(() => trimLog(log, { keepBytes: 200 }));
+    assert.equal(readFileSync(log, "utf8"), lines(500));
+  });
+
+  test("keeping more than the limit allows is no error and cuts no line", () => {
+    writeFileSync(log, lines(500));
+    trimLog(log, { maxBytes: 1000, keepBytes: 1_000_000 });
+    assert.equal(readFileSync(log, "utf8"), lines(500));
+  });
+
+  test("a log that cannot be trimmed is reported once, not at every look", async (t) => {
+    mkdirSync(log);
+    const said = t.mock.method(console, "log", () => {});
+    const stop = keepLogBounded(directory, { everyMs: 5 });
+    try {
+      await new Promise((done) => setTimeout(done, 60));
+    } finally {
+      stop();
+    }
+    assert.equal(said.mock.callCount(), 1);
+    assert.match(said.mock.calls[0].arguments[0], /could not trim helper\.log/);
   });
 
   test("an absent log is no error and is not created", () => {
