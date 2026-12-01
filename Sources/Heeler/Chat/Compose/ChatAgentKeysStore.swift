@@ -10,6 +10,12 @@ enum ChatKeyDelivery: Equatable, Sendable {
     case failed
 }
 
+/// A send that failed so that nothing queued behind it may follow, such as a
+/// Return behind text that never left.
+struct ChatKeysDropped: Error, Equatable {
+    let message: String
+}
+
 /// Chat's Agent controls: keys pressed in the Agent's program through
 /// `agent.send_keys` (ADR 0024), never through the Attach PTY, or on herdr-core
 /// through an attach of Chat's own (ADR 0035). One request at a time, in the
@@ -23,6 +29,8 @@ final class ChatAgentKeysStore {
     private(set) var failure: String?
     @ObservationIgnored private let send: @MainActor ([String]) async throws -> Void
     @ObservationIgnored private var tail: Task<ChatKeyDelivery, Never>?
+    /// How many failures dropped the queue; keys queued before one never go.
+    @ObservationIgnored private var drops = 0
 
     init(send: @escaping @MainActor ([String]) async throws -> Void) {
         self.send = send
@@ -126,13 +134,19 @@ final class ChatAgentKeysStore {
         _ names: [String], unless check: (@MainActor () async -> String?)?
     ) -> Task<ChatKeyDelivery, Never> {
         let previous = tail
+        let queuedAt = drops
         let task = Task<ChatKeyDelivery, Never> { @MainActor [weak self, send] in
             _ = await previous?.value
+            if let self, self.drops != queuedAt { return .withheld(self.failure ?? "") }
             if let check, let reason = await check() { return .withheld(reason) }
             do {
                 try await send(names)
                 self?.failure = nil
                 return .sent
+            } catch let dropped as ChatKeysDropped {
+                self?.drops += 1
+                self?.failure = dropped.message
+                return .failed
             } catch let refusal as HerdrCoreChatTyping.Refusal {
                 return .withheld(refusal.message)
             } catch {

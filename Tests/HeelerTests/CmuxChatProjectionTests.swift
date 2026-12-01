@@ -173,7 +173,7 @@ extension CmuxChatProjectionTests {
         defer { p.end() }
         await f.seed(start: "one")
         await f.answerAttaches()
-        await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
+        await #expect(throws: ChatKeysDropped.self) {
             try await p.sendAgentKeys(["f1"], to: f.pane)
         }
         try await p.sendAgentKeys(["1"], to: f.pane)
