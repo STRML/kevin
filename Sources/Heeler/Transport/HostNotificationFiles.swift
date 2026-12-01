@@ -41,8 +41,8 @@ protocol HostNotificationFiles: Sendable {
     func readHostHelper() async throws -> HostHelperReading?
 
     /// The Helper's own word on whether this Mac can send to Apple
-    /// (`HostHelperApnsState`), nil when it has said nothing.
-    func readHelperApnsState() async throws -> Data?
+    /// (`HostHelperApnsReport`), nil when it has said nothing.
+    func readHelperApnsStatus() async throws -> Data?
 
     /// Replaces this device's seen marks (`HerdrCoreSeenMarkFile`). Only a Host
     /// Helper reads them, so a Host with the plugin has none.
@@ -95,7 +95,7 @@ extension HostNotificationFiles {
 
     func readHostHelper() async throws -> HostHelperReading? { nil }
 
-    func readHelperApnsState() async throws -> Data? { nil }
+    func readHelperApnsStatus() async throws -> Data? { nil }
 
     func replaceSeenMarks(_ contents: Data, keyID: String) async throws {}
 
