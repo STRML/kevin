@@ -5,6 +5,16 @@ import Testing
 
 @Suite("Input shortcut strip presentation")
 struct InputShortcutStripPresentationTests {
+    @Test func agentTerminalHasOneScrollableRowOfRoundKeys() {
+        let items = AgentTerminalKeyStrip.items
+        #expect(Array(items.prefix(8)) == [
+            .keyboard, .modifier(.control), .modifier(.option), .modifier(.command),
+            .modifier(.shift), .paste, .key(.tab), .key(.escape)
+        ])
+        #expect(Set(items).count == items.count)
+        #expect(items.contains(.key(.enter)))
+    }
+
     @Test func theStripScrollsTheKeysAndPinsEnterAndMore() {
         let presentation = InputShortcutStripPresentation()
         #expect(presentation.items == InputShortcutStripPresentation.allItems)

@@ -34,6 +34,21 @@ struct ChatTextSettingsTests {
         #expect(AgentDisplayDensity.comfortable.timelineGap(24, startsTurn: true) == 24)
     }
 
+    @Test func activeToolButtonsOccupySeparateTouchTargets() {
+        for density in AgentDisplayDensity.allCases {
+            #expect(density.toolRowHeight(hasAction: true) >= 44)
+            #expect(density.toolRowHeight(hasAction: false) == density.toolHeight)
+        }
+    }
+
+    @Test func compactStatusNeedsAnExplicitReveal() {
+        for typing in [false, true] {
+            #expect(!AgentDisplayDensity.compact.showsStatus(typing: typing, revealed: false))
+            #expect(AgentDisplayDensity.compact.showsStatus(typing: typing, revealed: true))
+            #expect(AgentDisplayDensity.comfortable.showsStatus(typing: typing, revealed: false) == !typing)
+        }
+    }
+
     @Test func keyboardDownComposerRestsAtTheExistingHomeIndicatorSafeArea() {
         for density in AgentDisplayDensity.allCases {
             #expect(density.cardBottomInset(keyboardVisible: false) == 0)
