@@ -213,6 +213,7 @@ struct TerminalScreenView: UIViewRepresentable {
     var onViewportTextChanged: ((String) -> Void)?
     var onSend: ((Data) -> Void)?
     var onScroll: ((_ sequence: Data, _ rows: Int) -> Void)?
+    var onScrollDragBegan: (() -> Void)?
     var onPaste: ((_ text: String, _ bracketed: Bool) -> Void)?
     /// Asked exactly once, as the surface is created: does this terminal
     /// inherit the keyboard from the one it replaced? Asking through a
@@ -276,6 +277,7 @@ struct TerminalScreenView: UIViewRepresentable {
         view.applyFontSize(fontSize)
         view.applyFontFamily(fontFamily)
         view.onOpenLink = { url in openURL(url) }
+        view.onScrollDragBegan = onScrollDragBegan
         // Only here, never in updateUIView: the intent belongs to this
         // terminal's first appearance, not to every state change after it.
         view.setKeyboardMode(initialKeyboardMode)
@@ -358,6 +360,7 @@ struct TerminalScreenView: UIViewRepresentable {
             onSend: onSend,
             onScroll: onScroll,
             onPaste: onPaste)
+        view.onScrollDragBegan = onScrollDragBegan
         // Ownership is established in makeUIView. An outgoing surface can
         // still update while its replacement is mounted; reclaiming these
         // observable controls here makes the two surfaces invalidate each
@@ -786,6 +789,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private(set) var appliedFontFamily: String?
     var onFontSizeChanged: ((Float) -> Void)?
     var onOpenLink: ((URL) -> Void)?
+    /// A finger starts or gives up a scroll.
+    var onScrollDragBegan: (() -> Void)?
     /// The cell's size in device pixels changed.
     var onCellPixelsChange: ((_ width: Int, _ height: Int) -> Void)? {
         didSet { reportCellPixels() }
@@ -2685,6 +2690,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         case .began:
             stopTouchScrollMomentum()
             touchScrollAccumulator.reset()
+            onScrollDragBegan?()
         case .changed:
             _ = scrollTouch(translationY: gesture.translation(in: self).y)
             gesture.setTranslation(.zero, in: self)
@@ -2693,6 +2699,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         case .cancelled, .failed:
             stopTouchScrollMomentum()
             touchScrollAccumulator.reset()
+            onScrollDragBegan?()
         default:
             break
         }

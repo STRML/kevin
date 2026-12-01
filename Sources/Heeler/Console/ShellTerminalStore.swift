@@ -337,6 +337,10 @@ final class ShellTerminalStore {
 
     func send(_ data: Data) { terminal.send(data) }
 
+    func beginScrollDrag() {
+        input.beginScrollDrag()
+    }
+
     func scroll(_ sequence: Data, rows: Int) {
         input.scroll(sequence, rows: rows)
     }

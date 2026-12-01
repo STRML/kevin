@@ -107,6 +107,8 @@ final class CmuxPaneAttach {
                 take: { await self.takeSize(onItsOwn: false) }, fit: { await self.takeSize(onItsOwn: true) },
                 opened: { fitting ? await self.openingTake() : nil },
                 viewerLeft: { [input] in input.perform { await self.leaveView() } }),
+            // In the queue's order, ahead of the new drag's first rows.
+            scrollDragBegan: { [input] in input.perform { await self.forgetWheel() } },
             ender: { await self.end() })
     }
 
@@ -122,6 +124,10 @@ final class CmuxPaneAttach {
             case .reports(let reports): turnWheel(reports)
             }
         }
+    }
+
+    private func forgetWheel() {
+        wheel.clear()
     }
 
     private func typed(_ input: Input) async throws {
@@ -454,7 +460,8 @@ extension CmuxPaneAttach.Input {
 private struct CmuxWheel {
     private static let notchesPerLine = 3
     private static let mostLines = 10
-    /// A finger that stops this long has lifted, and its part of a line goes.
+    /// For wheel reports that come with no drag to say when one starts: after
+    /// this long, their part of a line goes.
     private static let rest = Duration.seconds(1)
     /// How long a whole line may wait to leave.
     private static let lifetime = Duration.milliseconds(200)

@@ -127,6 +127,7 @@ struct ShellTerminalView: View {
         screen.onScroll = { sequence, rows in
             store.scroll(sequence, rows: rows)
         }
+        screen.onScrollDragBegan = { store.beginScrollDrag() }
         screen.onPaste = { text, bracketed in
             store.requestPaste(text, bracketedPaste: bracketed)
         }

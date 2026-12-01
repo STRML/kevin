@@ -976,6 +976,7 @@ final class AttachTerminalStore {
                     session.scroll(sequence, rows: rows)
                 },
                 discardPendingScroll: { session.discardPendingScroll() },
+                scrollDragBegan: { session.beginScrollDrag() },
                 acknowledgedWriter: { data in try await session.sendAcknowledged(data) },
                 tmuxSend: session.tmuxSend,
                 paster: session.paster)

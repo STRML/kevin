@@ -522,6 +522,7 @@ struct AgentTerminalView: View {
         screen.onScroll = { sequence, rows in
             attach.scroll(sequence, rows: rows)
         }
+        screen.onScrollDragBegan = { attach.beginScrollDrag() }
         screen.onPaste = { text, bracketed in
             attach.requestPaste(text, bracketedPaste: bracketed)
         }
