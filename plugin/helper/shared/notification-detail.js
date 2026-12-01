@@ -60,6 +60,13 @@ const assembled = (k, head, text, options) => ({
 });
 
 const LINE = { graphemes: 240, bytes: 700 };
+const NAME = { graphemes: 80, bytes: 320 };
+
+/** `value` as a name of at most 80 graphemes on one line, stripped as a detail is, or "". */
+export const fitName = (value) => within(value, NAME);
+
+/** `value` on one line, stripped as a detail is, and not cut, so two names can be compared. */
+export const plainName = (value) => cleaned(value, { isOneLine: true });
 
 /** `value` as one line of at most 240 graphemes and 700 bytes, stripped as a detail is, or "". */
 export const fitLine = (value) => within(value, LINE);

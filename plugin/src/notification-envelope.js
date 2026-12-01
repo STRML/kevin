@@ -66,6 +66,7 @@ const DISPLAY_FIELD_MAX = 256;
  * @param {number} payload.timestamp unix-seconds of the status transition
  * @param {string|null} [payload.project] workspace label the Agent runs in
  * @param {string|null} [payload.title] Agent terminal title, glyphs stripped
+ * @param {boolean} [payload.named] the title is the pane's own name; only `true` is sealed
  * @param {object|null} [payload.detail] what the Agent asks or said, fitted to
  *   its limits here and left out when unusable
  */
@@ -82,6 +83,9 @@ function validatePayload(payload) {
   }
   if (!Number.isInteger(timestamp) || timestamp <= 0) {
     fail("bad_payload", `timestamp must be a positive unix-seconds integer, got ${timestamp}`);
+  }
+  if (payload.named !== undefined && payload.named !== null && typeof payload.named !== "boolean") {
+    fail("bad_payload", "named must be a boolean when present");
   }
   for (const field of ["project", "title"]) {
     const value = payload[field];
@@ -121,6 +125,7 @@ export function encryptNotificationEnvelope(payload, key, { nonce } = {}) {
     ts: payload.timestamp,
     ...(payload.project ? { project: payload.project } : {}),
     ...(payload.title ? { title: payload.title } : {}),
+    ...(payload.named === true ? { named: true } : {}),
     ...(detail ? { detail } : {}),
   });
   return sealEnvelope(plaintext, key, AAD, { nonce });

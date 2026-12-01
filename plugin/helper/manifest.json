@@ -1,5 +1,5 @@
 {
-  "version": "0.5.21",
+  "version": "0.5.22",
   "files": [
     {
       "path": "cmux/detail.js",
@@ -7,7 +7,7 @@
     },
     {
       "path": "cmux/follower.js",
-      "sha256": "d982da608a7581d16ffa8e6b9e525b9edb8a8ccbcf28da3c2773653f28735b20"
+      "sha256": "b9b8e61b0249a1dcbeecd52888df66b49b7076a71d38a5649a78619853eb9013"
     },
     {
       "path": "cmux/host.js",
@@ -15,7 +15,7 @@
     },
     {
       "path": "cmux/notifier.js",
-      "sha256": "cce78e59eba1eef94a1a73803c3f7cd4139ee82777495f3456684976b641c8c4"
+      "sha256": "706f371727d26652e9c1f92adff4f82596a06b6074abf4e4d2b2fb76bbf7de32"
     },
     {
       "path": "cmux/panes.js",
@@ -32,6 +32,10 @@
     {
       "path": "cmux/summaries.js",
       "sha256": "da86988c95920884ef0e4c21667999d06c02bb67ec0d2c0be55571b25a3df7f9"
+    },
+    {
+      "path": "cmux/title.js",
+      "sha256": "2ca2d98ddab303121b25d2f5201c1c74177e7b8c86e6380f805902092176fdeb"
     },
     {
       "path": "cmux/transcript.js",
@@ -107,7 +111,7 @@
     },
     {
       "path": "notifications/notifier.js",
-      "sha256": "15fb7c2887ca3e3cd916ef52df2d001d35c01f040307144a9dfd9bd738613706"
+      "sha256": "3c64d583ee185f6c132e458bda98c01eaf2b5e0071b69af71c354f4b095f3c09"
     },
     {
       "path": "notifications/seen-marks.js",
@@ -195,11 +199,11 @@
     },
     {
       "path": "shared/notification-detail.js",
-      "sha256": "0f719b9ba797339645f3e8eaa43b008ebcaf79c6bdc67ca7274673ac4aecc69b"
+      "sha256": "66c1544304d3b8f30a07e646ecec8187fab93c79917e12dc60255558ec803305"
     },
     {
       "path": "shared/notification-envelope.js",
-      "sha256": "31c1182fb85068baf6f6c72cfdd86bd6e95c0929128e2d6b2583461692433ea7"
+      "sha256": "0ce93c1b2aacf27dc4dc1f30199daa5b2e48f3523d8a51f66f295c028f787fdc"
     },
     {
       "path": "shared/seal-envelope.js",
@@ -375,7 +379,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "303c776ecfed64e3851a28cf2bf69503d94f2e7f502c6040cc88de38beddddea"
+      "sha256": "ff620f62d24b0f44bf61b491dbcdf7f66ce5447c5157e29224afbe22dcdfe506"
     }
   ]
 }

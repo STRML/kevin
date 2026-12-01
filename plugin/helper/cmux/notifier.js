@@ -10,6 +10,7 @@ import { registeredSessions } from "../shared/delivery/registrations.js";
 import { tmuxKindLabel } from "../tmux/turn-state.js";
 import { cmuxDetail } from "./detail.js";
 import { holdsDialog, isReadNotice } from "./signals.js";
+import { cmuxAlertName } from "./title.js";
 import { CmuxTurnState, cmuxDecisionSignature } from "./turn-state.js";
 
 export const CMUX_SESSION = "cmux";
@@ -66,6 +67,10 @@ export function cmuxNotifier({ directory, log, retryTimers, sendAlert }) {
       const status = turns.agentStatus;
       const wanted = status === "idle" ? "done" : status;
       const decision = [pane.surface, pane.session?.id, wanted, turns.episode, turns.turn, pane.notice?.id].join(" ");
+      const wantsText = includesText(directory);
+      const label = tmuxKindLabel(pane.kind);
+      const project = pane.cwd === null ? null : basename(pane.cwd);
+      const name = wantsText ? cmuxAlertName({ title: pane.title, label, folder: project }) : null;
       const look = () => cmuxDetail({ status: wanted, pane, notice: pane.notice, feed: pane.feed, current: pane.current });
       return {
         kind: pane.kind,
@@ -76,9 +81,11 @@ export function cmuxNotifier({ directory, log, retryTimers, sendAlert }) {
           read: isReadNotice(pane.notice) && !holdsDialog(pane),
         }),
         wireAttention: status,
-        project: pane.cwd === null ? null : basename(pane.cwd),
-        title: tmuxKindLabel(pane.kind),
-        detail: includesText(directory) ? () => remembered(decision, look) : undefined,
+        project,
+        title: name || label,
+        // Only a pane's own name is sealed as one: an app cannot tell it from a title cmux used to put the notice body in.
+        named: name !== null,
+        detail: wantsText ? () => remembered(decision, look) : undefined,
       };
     },
     retryTimers,

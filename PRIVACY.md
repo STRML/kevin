@@ -204,6 +204,13 @@ text. The Host Helper takes this from cmux on your Mac, from the end of that
 session's Claude Code or Codex transcript, or from cmux's own notification. It
 reads nothing else of those files and logs none of it.
 
+The notification's title is the name cmux gives that agent's terminal, the same
+name the app's Agents list shows for it. cmux often writes that name from the
+conversation, so it can say what you are working on. It is carried the same way:
+only inside the encrypted envelope, never in the alert text Apple can read, and
+never in a log. With `include_text` off the title is the agent's kind, such as
+Claude.
+
 This text is carried only inside the encrypted envelope described below, and the
 alert text Apple can read stays generic. Your device decrypts it and shows it in
 the notification, so it can appear on your lock screen. To control that, use
