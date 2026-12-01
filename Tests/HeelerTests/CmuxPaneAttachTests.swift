@@ -74,7 +74,7 @@ struct CmuxPaneAttachTests {
         #expect(writes.last == .clearViewport)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["\u{1B}OP", "\u{1B}[15~", "\u{1B}[1;5H"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["\u{1B}.", "\u{1B}[46;5u", "\u{1B}[49;5u"])
     func aKeyCmuxCannotPressEndsTheViewWithNothingBehindItSent(bytes: String) async throws {
         var writes: [CmuxPaneAttach.Input] = []
         let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
@@ -97,7 +97,7 @@ struct CmuxPaneAttachTests {
         let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
         let session = attach.open()
         await #expect(throws: CmuxPaneAttach.unpressableKey) {
-            try await session.sendAcknowledged(Data("ab\u{1B}OPcd\r".utf8))
+            try await session.sendAcknowledged(Data("ab\u{1B}.cd\r".utf8))
         }
         #expect(writes == [.text("ab")])
         await session.end()
@@ -112,6 +112,26 @@ struct CmuxPaneAttachTests {
         let session = attach.open()
         try await session.sendAcknowledged(Data(sent.utf8))
         #expect(writes == [.key(key)])
+        await session.end()
+    }
+
+    /// cmux names no function key and no modified Home, End or Page key. It
+    /// passes their escape sequences on as they are, so they go as text.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        ("\u{1B}OP", "\u{1B}OP"), ("\u{1B}OQ", "\u{1B}OQ"), ("\u{1B}OR", "\u{1B}OR"), ("\u{1B}OS", "\u{1B}OS"),
+        ("\u{1B}[15~", "\u{1B}[15~"), ("\u{1B}[17~", "\u{1B}[17~"), ("\u{1B}[18~", "\u{1B}[18~"),
+        ("\u{1B}[19~", "\u{1B}[19~"), ("\u{1B}[20~", "\u{1B}[20~"), ("\u{1B}[21~", "\u{1B}[21~"),
+        ("\u{1B}[23~", "\u{1B}[23~"), ("\u{1B}[24~", "\u{1B}[24~"),
+        ("\u{1B}[1;5P", "\u{1B}[1;5P"), ("\u{1B}[15;2~", "\u{1B}[15;2~"), ("\u{1B}[13;2~", "\u{1B}[13;2~"),
+        ("\u{1B}[1;5H", "\u{1B}[1;5H"), ("\u{1B}[1;2F", "\u{1B}[1;2F"),
+        ("\u{1B}[5;5~", "\u{1B}[5;5~"), ("\u{1B}[6;3~", "\u{1B}[6;3~"),
+    ])
+    func aKeyCmuxHasNoNameForGoesAsItsSequence(sent: String, typed: String) async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
+        let session = attach.open()
+        try await session.sendAcknowledged(Data(sent.utf8))
+        #expect(writes == [.text(typed)])
         await session.end()
     }
 
