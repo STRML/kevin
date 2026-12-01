@@ -357,8 +357,8 @@ struct UsageWidgetScope: Equatable, Sendable {
 /// The snapshot's file in the app group the widget extension shares.
 struct UsageWidgetSnapshotStore: Sendable {
     /// The kinds the app asks WidgetKit to reload after a write.
-    static let usageKind = "dev.bybee.heeler.usage"
-    static let limitsKind = "dev.bybee.heeler.usage-limits"
+    static let usageKind = AppIdentity.qualified("usage")
+    static let limitsKind = AppIdentity.qualified("usage-limits")
 
     /// Injectable for tests; the production value is the shared app-group
     /// container.
@@ -393,9 +393,9 @@ struct UsageWidgetSnapshotStore: Sendable {
     }
 }
 
-/// `heeler://usage` links a widget opens: the Usage tab on All Hosts or one
-/// Host, `heeler://usage?host=<id>`, or that Host's Usage Limits,
-/// `heeler://usage/limits?host=<id>`.
+/// `kevin://usage` links a widget opens: the Usage tab on All Hosts or one
+/// Host, `kevin://usage?host=<id>`, or that Host's Usage Limits,
+/// `kevin://usage/limits?host=<id>`.
 enum UsageWidgetLink {
     static let host = "usage"
 

@@ -98,7 +98,7 @@ final class PortPreviewRelay: Sendable {
         if !isKept { listener.cancel() }
     }
 
-    private static let queue = DispatchQueue(label: "dev.bybee.heeler.port-preview-relay")
+    private static let queue = DispatchQueue(label: AppIdentity.qualified("port-preview-relay"))
 
     private static func listener(on port: UInt16, carrier: Carrier) async throws -> NWListener {
         guard let localPort = NWEndpoint.Port(rawValue: port) else { throw PortTaken(port: Int(port)) }

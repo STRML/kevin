@@ -454,7 +454,7 @@ actor ZeroTierRuntime: ZeroTierNetworkRuntime {
     }
 
     private static let controlQueue = DispatchQueue(
-        label: "dev.bybee.heeler.overlay.zerotier.control", qos: .utility)
+        label: "com.samuelreed.kevin.overlay.zerotier.control", qos: .utility)
 
     /// Configures and starts the process's node. Runs once.
     private static func bootNode(identity: String?) -> BootResult {

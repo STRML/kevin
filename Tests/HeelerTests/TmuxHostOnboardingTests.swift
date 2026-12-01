@@ -204,7 +204,7 @@ struct TmuxHostOnboardingTests {
         #expect(store.host.storedTmuxPaths == ScriptedTmuxHost.paths("work"))
         #expect(helper.status == .notInstalled)
 
-        let pathsFile = "\(await tmux.dataHome)/heeler/host-helper/tmux/work/paths.json"
+        let pathsFile = "\(await tmux.dataHome)/kevin/host-helper/tmux/work/paths.json"
         #expect(helper.plan?.files.contains(pathsFile) == true)
 
         await helper.install()
@@ -223,7 +223,7 @@ struct TmuxHostOnboardingTests {
         let installer = HostHelperInstaller(host: tmux.helper, healthGap: {})
         let before = try await installer.check()
         _ = try await installer.install(over: before, bundle: try HostHelperBundle.load())
-        let workPathsFile = "\(await tmux.dataHome)/heeler/host-helper/tmux/work/paths.json"
+        let workPathsFile = "\(await tmux.dataHome)/kevin/host-helper/tmux/work/paths.json"
         #expect(await tmux.helper.files[workPathsFile] == nil)
 
         let host = Host(address: "linux.example", username: "dev", serverKind: .tmux, sessionName: "work")

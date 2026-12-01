@@ -83,7 +83,7 @@ final class DNSServiceQuery: @unchecked Sendable {
 
     private let functions: DNSServiceFunctions
     private let queue = DispatchQueue(
-        label: "dev.bybee.heeler.ssh.dns-resolution",
+        label: "com.samuelreed.kevin.ssh.dns-resolution",
         qos: .userInitiated)
 
     private var reference: DNSServiceRef?

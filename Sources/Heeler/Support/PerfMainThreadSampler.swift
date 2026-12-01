@@ -59,7 +59,7 @@ enum PerfMainThreadSampler {
         sigaction(signal, &action, nil)
 
         let thread = Thread { watch() }
-        thread.name = "dev.bybee.heeler.perf-sampler"
+        thread.name = AppIdentity.qualified("perf-sampler")
         thread.qualityOfService = .userInteractive
         thread.start()
     }

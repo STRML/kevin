@@ -438,7 +438,7 @@ suite("Heeler's OpenCode plugin", () => {
         process.platform === "darwin"
           ? join(tmuxHome, "Library", "Application Support")
           : join(tmuxHome, ".local", "share");
-      const pathsDir = join(dataDir, "heeler", "host-helper", "tmux", basename(tmuxSocket));
+      const pathsDir = join(dataDir, "kevin", "host-helper", "tmux", basename(tmuxSocket));
       mkdirSync(pathsDir, { recursive: true });
       writeFileSync(join(pathsDir, "paths.json"), JSON.stringify({ executable: TMUX, socket: tmuxSocket }));
 

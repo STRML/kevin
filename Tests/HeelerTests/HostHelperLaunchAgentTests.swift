@@ -27,20 +27,20 @@ struct HostHelperLaunchAgentPropertyListTests {
     @Test func namesNodeByPathStaysUpAndLogsIntoTheHelperDirectory() throws {
         let data = try HostHelperLaunchAgent.propertyList(
             nodePath: "/opt/homebrew/bin/node",
-            mainPath: "/Users/me/Library/Application Support/heeler/host-helper/app/main.js",
-            logPath: "/Users/me/Library/Application Support/heeler/host-helper/helper.log")
+            mainPath: "/Users/me/Library/Application Support/kevin/host-helper/app/main.js",
+            logPath: "/Users/me/Library/Application Support/kevin/host-helper/helper.log")
         let list = try #require(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
-        #expect(list["Label"] as? String == "dev.bybee.heeler.host-helper")
+        #expect(list["Label"] as? String == "com.samuelreed.kevin.host-helper")
         #expect(list["ProgramArguments"] as? [String] == [
-            "/opt/homebrew/bin/node", "/Users/me/Library/Application Support/heeler/host-helper/app/main.js",
+            "/opt/homebrew/bin/node", "/Users/me/Library/Application Support/kevin/host-helper/app/main.js",
         ])
         #expect(list["KeepAlive"] as? Bool == true)
         #expect(list["RunAtLoad"] as? Bool == true)
         // `user/<uid>` refuses a list without this, and `[Aqua, Background]` lets
         // a desktop login start a copy that blocks the bootstrap (ADR 0033).
         #expect(list["LimitLoadToSessionType"] as? String == "Background")
-        #expect(list["StandardOutPath"] as? String == "/Users/me/Library/Application Support/heeler/host-helper/helper.log")
-        #expect(list["StandardErrorPath"] as? String == "/Users/me/Library/Application Support/heeler/host-helper/helper.log")
+        #expect(list["StandardOutPath"] as? String == "/Users/me/Library/Application Support/kevin/host-helper/helper.log")
+        #expect(list["StandardErrorPath"] as? String == "/Users/me/Library/Application Support/kevin/host-helper/helper.log")
     }
 
     @Test func keepsPathsWholeWhateverTheyHoldInThem() throws {
@@ -163,10 +163,10 @@ struct HostHelperMacOSTests {
         let plan = try HostHelperInstallPlan(reading: try await installer(host).read(), bundle: bundle)
         #expect(plan.locations.map(\.title) == ["Helper", "LaunchAgent", "Pi & Oh My Pi"])
         let helper = try #require(plan.locations.first).folder
-        #expect(helper.displayPath == "~/Library/Application Support/heeler/host-helper")
+        #expect(helper.displayPath == "~/Library/Application Support/kevin/host-helper")
         #expect(helper.files == ["helper.log", "installed.json"])
         #expect(plan.locations[1].summary == "~/Library/LaunchAgents")
-        #expect(plan.locations[1].folder.files == ["dev.bybee.heeler.host-helper.plist"])
+        #expect(plan.locations[1].folder.files == ["com.samuelreed.kevin.host-helper.plist"])
     }
 
     @Test func theInstallWritesAndRecordsTheListThenBootstrapsItIntoTheDomain() async throws {
@@ -183,7 +183,7 @@ struct HostHelperMacOSTests {
 
         let record = try await record(host)
         #expect(record.files.contains(agent))
-        #expect(record.launchAgentLabel == "dev.bybee.heeler.host-helper")
+        #expect(record.launchAgentLabel == "com.samuelreed.kevin.host-helper")
         #expect(record.folders.contains("/Users/me/Library/LaunchAgents"))
 
         let journal = await host.journal
@@ -352,12 +352,12 @@ struct HostHelperMacOSTests {
 
     @Test func removalBootsOutTheLabelTheRecordLists() async throws {
         let host = try await installed()
-        let record = HostHelperInstallRecord(files: [agent], folders: [], launchAgentLabel: "dev.bybee.heeler.other")
+        let record = HostHelperInstallRecord(files: [agent], folders: [], launchAgentLabel: "com.samuelreed.kevin.other")
         await host.seedFile("\(directory)/installed.json", try JSONEncoder().encode(record))
         let installer = installer(host)
         await host.configure { $0.bootoutRefusal = (0, "") }
         try await installer.remove(over: try await installer.read())
-        #expect(await host.journal.contains("launchctl bootout user/501/dev.bybee.heeler.other"))
+        #expect(await host.journal.contains("launchctl bootout user/501/com.samuelreed.kevin.other"))
     }
 
     @Test func aRefusedBootoutStopsTheRemovalBeforeItDeletesAnything() async throws {
