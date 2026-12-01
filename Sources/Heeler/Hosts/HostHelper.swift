@@ -212,7 +212,9 @@ struct HostHelperLayout: Sendable, Equatable {
 /// Mac the LaunchAgent's label, which is only ever checked: removal stops this
 /// app's own service.
 struct HostHelperInstallRecord: Codable, Sendable, Equatable {
-    var version = 1
+    static let currentVersion = 1
+
+    var version = HostHelperInstallRecord.currentVersion
     var files: [String]
     var folders: [String]
     var launchAgentLabel: String?
@@ -302,16 +304,29 @@ struct HostHelperReading: Sendable, Equatable {
         probe.map { HostHelperLayout(locations: $0.locations, manager: $0.manager) }
     }
 
+    /// Nil for no record, and for one this app cannot check: unreadable, or of a
+    /// version it does not write.
     var installRecord: HostHelperInstallRecord? {
         probe?.record.flatMap { try? JSONDecoder().decode(HostHelperInstallRecord.self, from: $0) }
+            .flatMap { $0.version == HostHelperInstallRecord.currentVersion ? $0 : nil }
     }
 
     /// Why the record on the Host removes nothing, nil for one that is this app's
     /// or none at all.
-    var foreignRecordError: HostHelperError? {
-        guard let layout, let entry = installRecord?.foreignEntry(in: layout) else { return nil }
-        return .foreignInstallRecord(record: layout.record, entry: entry)
+    var recordError: HostHelperError? {
+        guard let probe, probe.hasRecord, let layout else { return nil }
+        guard let record = installRecord else { return .unreadableInstallRecord(record: layout.record) }
+        return record.foreignEntry(in: layout).map { .foreignInstallRecord(record: layout.record, entry: $0) }
     }
+
+    /// Why nothing may be written here at all.
+    var sharedDirectoryError: HostHelperError? {
+        guard let probe, probe.helperDirectoryShared, let layout else { return nil }
+        return .sharedDirectory(directory: layout.directory)
+    }
+
+    /// Why nothing of the Helper's may be stopped, loaded, tidied or removed.
+    var refusal: HostHelperError? { sharedDirectoryError ?? recordError }
 
     var unsupportedPlatform: HostHelperUnsupportedPlatform? {
         guard let probe else { return .nativeWindows }
@@ -334,7 +349,8 @@ struct HostHelperReading: Sendable, Equatable {
     /// launchd simply does not hold it, so no one has to be asked to load it again.
     var agentNeedsLoading: Bool {
         guard let probe, unsupportedPlatform == nil, probe.manager == .launchd, probe.launchAgentFilePresent,
-            probe.record != nil, probe.health?.loadState == HostHelperHealth.launchdNotFound, nodeProblem == nil
+            probe.hasRecord, refusal == nil, probe.health?.loadState == HostHelperHealth.launchdNotFound,
+            nodeProblem == nil
         else { return false }
         switch integrity {
         case .intact, .newer: return true
@@ -418,7 +434,7 @@ struct HostHelperReading: Sendable, Equatable {
     /// What the install sheet offers. Nothing on a Host that cannot run it, or
     /// that has nothing to fix.
     var installAction: HostHelperInstallAction? {
-        guard unsupportedPlatform == nil, nodePath != nil else { return nil }
+        guard unsupportedPlatform == nil, nodePath != nil, sharedDirectoryError == nil else { return nil }
         switch integrity {
         case .absent: return .install
         case .damaged: return .repair
@@ -427,8 +443,8 @@ struct HostHelperReading: Sendable, Equatable {
             if version < bundled { return .update }
             switch status {
             case .damaged, .serviceFailed, .serviceNodeGone: return .repair
-            // An install writes this app's own record over one that is not.
-            default: return lacksAnExtension || foreignRecordError != nil ? .repair : nil
+            // An install writes this app's own record over one it cannot use.
+            default: return lacksAnExtension || recordError != nil ? .repair : nil
             }
         }
     }
@@ -443,13 +459,13 @@ struct HostHelperReading: Sendable, Equatable {
     /// file in the Helper directory, or a record with no Helper beside it.
     var leftInterruptedInstall: Bool {
         guard unsupportedPlatform == nil, let probe else { return false }
-        return probe.leftovers || (probe.record != nil && !probe.appPresent)
+        return probe.leftovers || (probe.hasRecord && !probe.appPresent)
     }
 
     /// Whether there is anything of the Helper's on this Host to remove.
     var offersRemoval: Bool {
         guard unsupportedPlatform == nil, let probe else { return false }
-        return probe.appPresent || probe.record != nil
+        return probe.appPresent || probe.hasRecord
     }
 
     /// Whether to offer turning linger on, which the Helper needs to run while
@@ -690,6 +706,8 @@ enum HostHelperError: Error, Equatable {
     case stepFailed(step: String, detail: String)
     case lingerRefused(user: String, detail: String)
     case foreignInstallRecord(record: String, entry: String)
+    case unreadableInstallRecord(record: String)
+    case sharedDirectory(directory: String)
 
     var message: String {
         switch self {
@@ -717,6 +735,10 @@ enum HostHelperError: Error, Equatable {
                 : String(localized: "This Host did not let Kevin turn on linger: \(detail) An administrator can run: sudo loginctl enable-linger \(user)")
         case .foreignInstallRecord(let record, let entry):
             String(localized: "The Host Helper's install record at \(record) names \(entry), which Kevin did not install, so Kevin removes nothing by it. Delete that file on the Host, or install or repair the Host Helper to write it again.")
+        case .unreadableInstallRecord(let record):
+            String(localized: "Kevin could not read the Host Helper's install record at \(record), so it removes nothing by it. Delete that file on the Host, or install or repair the Host Helper to write it again.")
+        case .sharedDirectory(let directory):
+            String(localized: "The Host Helper folder \(directory) leads somewhere else, through a link or because stock Heeler's Helper uses the same folder, so Kevin changes nothing there. Give Kevin a folder of its own on the Host, then check again.")
         }
     }
 }

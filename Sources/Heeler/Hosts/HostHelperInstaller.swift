@@ -43,6 +43,7 @@ struct HostHelperInstallPlan: Sendable, Equatable {
         reading: HostHelperReading, bundle: HostHelperBundle, tmuxPaths: TmuxPaths? = nil,
         rexSocket: RexSocket? = nil
     ) throws {
+        if let shared = reading.sharedDirectoryError { throw shared }
         if case .newer(let version) = reading.integrity {
             throw HostHelperError.newerInstalled(version: version)
         }
@@ -142,7 +143,7 @@ struct HostHelperInstaller: Sendable {
         var reading = try await read()
         // Read again only for what a read shows: leftovers in the Helper directory,
         // or the record. A record whose files are all still there stays.
-        if reading.leftInterruptedInstall, reading.foreignRecordError == nil, let layout = reading.layout,
+        if reading.leftInterruptedInstall, reading.refusal == nil, let layout = reading.layout,
             let said = await tidy(
                 layout, record: reading.installRecord, quietMinutes: HostHelperScript.quietMinutesBeforeTidying),
             !said.contains(HostHelperScript.busyLine),
@@ -233,8 +234,8 @@ struct HostHelperInstaller: Sendable {
 
         // Written first, so a failure below leaves removal knowing about them.
         // Until it is, nothing else does, so a failure here takes them back.
-        // A record that is not this app's is written over, none of it carried on.
-        let previous = reading.foreignRecordError == nil ? reading.installRecord : nil
+        // A record this app cannot use is written over, none of it carried on.
+        let previous = reading.recordError == nil ? reading.installRecord : nil
         var record = (previous ?? HostHelperInstallRecord(files: [], folders: []))
             // The Helper directory goes as a whole, at the end of a removal,
             // while stored tmux paths under `tmux/` stay for Claude Code's hooks.
@@ -300,7 +301,7 @@ struct HostHelperInstaller: Sendable {
     /// for another Host on the same machine, or before `tmux` moved or its socket
     /// changed, follows this Host's server without another install (ADRs 0044 and 0046).
     func writeTmuxPaths(_ paths: TmuxPaths, over reading: HostHelperReading) async throws {
-        guard reading.hasInstalledHelper, let layout = reading.layout,
+        guard reading.hasInstalledHelper, reading.refusal == nil, let layout = reading.layout,
             let dataHome = reading.probe?.locations.dataHome, !dataHome.isEmpty
         else { return }
         let file = TmuxClaudeCodeHooks.storedPathsFile(dataHome: dataHome, paths: paths)
@@ -314,7 +315,7 @@ struct HostHelperInstaller: Sendable {
     }
 
     func writeRexSocket(_ socket: RexSocket, over reading: HostHelperReading) async throws {
-        guard reading.hasInstalledHelper, !socket.isWindowsPipe, let layout = reading.layout,
+        guard reading.hasInstalledHelper, reading.refusal == nil, !socket.isWindowsPipe, let layout = reading.layout,
             let contents = HostHelperScript.storedRexSocket(socket)
         else { return }
         let folder = "\(layout.directory)/rex"
@@ -327,7 +328,8 @@ struct HostHelperInstaller: Sendable {
             step: String(localized: "Writing the stored Rex socket path"))
     }
 
-    /// Does nothing but throw over a record that is not this app's. Otherwise
+    /// Does nothing but throw over a record it cannot check, one that is not
+    /// this app's, or a Helper directory that leads elsewhere. Otherwise
     /// stops the service, deletes the recorded files and then the created folders
     /// that are now empty, undoes the harness edits that go with the Helper, and
     /// finally deletes the Helper directory's own files, keeping `tmux/` so
@@ -339,7 +341,7 @@ struct HostHelperInstaller: Sendable {
         guard reading.unsupportedPlatform == nil, let probe = reading.probe, let layout = reading.layout else {
             throw HostHelperError.unsupportedPlatform
         }
-        if let refusal = reading.foreignRecordError { throw refusal }
+        if let refusal = reading.refusal { throw refusal }
         let record = reading.installRecord
             // With no record, only the files that are certainly this app's.
             ?? HostHelperInstallRecord(
