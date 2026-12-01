@@ -1443,7 +1443,7 @@ final class ConsoleStore {
                     guard let self else { throw TransportError.cancelled }
                     try await self.pasteIntoAgent(text, paneID: paneID, on: hostID)
                 }))
-        source.requiresIndependentInputSession = hostProjection is RexConsoleProjection
+        source.requiresIndependentInputSession = hostProjection is RexConsoleProjection || hostProjection is CmuxConsoleProjection
         if let typing = hostProjection.checkedChatTyping(at: paneID) {
             source.screen = typing.blockedScreen
         }
