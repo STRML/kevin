@@ -1288,3 +1288,77 @@ extension CmuxConsoleProjectionTests {
         _ = await fresh.value
     }
 }
+
+extension CmuxConsoleProjectionTests {
+    /// The occupant can change while the attach is out, so it is checked again
+    /// once the attach is back, before the view exists.
+    @Test(.timeLimit(.minutes(1))) func aViewIsNotMadeOnceAnotherAgentTookThePaneDuringItsAttach() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await started(link, pane: pane)
+        defer { project.end() }
+        let pin = TerminalCorePin(joined: project.inventoryCore)
+        let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
+        let handler = TerminalSessionHandler { session in
+            feed.yield(session)
+            for try await _ in session.output {}
+        }.keeping(to: pin)
+        let runner = project.terminalRunner()
+        let request = TerminalAttachRequest(target: .terminal(pane), cols: 80, rows: 24)
+        let first = Task { try? await runner(request, handler) }
+        var sessions = opened.makeAsyncIterator()
+        _ = await sessions.next()
+        try await reconnect(link, project, generation: 2, inventory: try agentInventory(pane))
+        _ = await first.value
+        let gate = ScriptedTransportCallGate()
+        await link.script { command in
+            if case .attach = command { await gate.waitUntilOpen() }
+        }
+        let second = Task { () -> Bool in
+            do { try await runner(request, handler) } catch TerminalProgramEnd.finished { return true } catch {}
+            return false
+        }
+        await gate.waitForEntry()
+        link.eventsPipe.continuation.yield(.inventory(generation: 2, try agentInventory(pane, source: "codex")))
+        while project.agentsByPane[pane]?.agent.kind != "codex" { try await Task.sleep(for: .milliseconds(5)) }
+        await gate.open()
+        let ended = await second.value
+        #expect(ended)
+        feed.finish()
+        let extra = await sessions.next()
+        #expect(extra == nil)
+    }
+
+    /// A pick from the list is a new detail, and so is one after another
+    /// agent took the pane: it keeps nothing of the old one's Composer or pin.
+    @Test(.timeLimit(.minutes(1))) func aDetailLeftOnAnotherAgentIsReplacedByANewListPick() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let host = Host(address: "mac", username: "dev", serverKind: .cmux)
+        let project = CmuxConsoleProjection(host: host, connect: { link }, onChange: {})
+        let store = ConsoleStore(makeProjection: { _ in project })
+        store.setHosts([host])
+        defer {
+            store.setHosts([])
+            project.end()
+        }
+        project.start(isActive: true)
+        try await reconnect(link, project, generation: 1, inventory: try agentInventory(pane))
+        let claude = try #require(project.agentsByPane[pane])
+        let cores = ConsoleDetailCores()
+        let old = cores.session(for: claude, console: store)
+        try await reconnect(link, project, generation: 2, inventory: try agentInventory(pane, source: "codex"))
+        let codex = try #require(project.agentsByPane[pane])
+        #expect(cores.listSelection(for: .agent(codex.id), console: store) == .leftBehind(.agent(codex.id)))
+        // Its raw keys go nowhere either.
+        await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
+            try await store.sendAgentKeys(["esc"], to: pane, on: host.id, keepingTo: old.corePin)
+        }
+        #expect(cores.openAnew(.agent(codex.id), console: store))
+        let fresh = cores.session(for: codex, console: store)
+        #expect(fresh !== old)
+        #expect(fresh.corePin !== old.corePin)
+        #expect(!old.corePin.keepsToSameCore(as: fresh.corePin))
+        #expect(cores.listSelection(for: .agent(codex.id), console: store) == .agent(codex.id))
+    }
+}
