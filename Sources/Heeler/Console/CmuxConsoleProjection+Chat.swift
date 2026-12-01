@@ -147,7 +147,7 @@ extension CmuxConsoleProjection {
         let blocked = BlockedDialogParser.parse(screen, program: program).fingerprint != nil
         return CmuxChatSnapshot(holder: holder, screen: screen,
                                 bracketedPaste: grid.modes.contains { !$0.ansi && $0.code == 2004 && $0.on },
-                                blocked: blocked, localWrites: localWrites)
+                                blocked: blocked, localWrites: localWrites, showsLiveRows: grid.showsLiveRows)
     }
 
     /// The loop sends a screen only when it changes. A settle has it send the
@@ -196,6 +196,11 @@ extension CmuxConsoleProjection {
                     }
                     try Task.checkCancellation()
                     try self.require(surface, user: user)
+                    // The newest screen, which may have changed since the read.
+                    guard mark == nil || surface.grid?.showsLiveRows == true else {
+                        if index == 0 { throw HerdrCoreChatTyping.Refusal(message: CmuxChatTyping.notLive) }
+                        throw CmuxFailure.deliveryUnknown
+                    }
                     return (try await surface.transport.send(command, generation: surface.generation), expected)
                 }
                 typed = counted

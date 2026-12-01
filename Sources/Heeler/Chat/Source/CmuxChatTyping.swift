@@ -15,6 +15,8 @@ struct CmuxChatSnapshot: Sendable {
     let blocked: Bool
     /// What Terminal views had typed into the pane when this was read.
     var localWrites = 0
+    /// False where the rows may be scrolled back from what the program shows.
+    let showsLiveRows: Bool
 }
 
 enum CmuxChatDelivery: Equatable, Sendable {
@@ -137,6 +139,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         try await withInput { attach in
             let sample = try await attach.read()
             if let check {
+                guard sample.showsLiveRows else { throw Refusal(message: Self.notLive) }
                 guard sample.holder == expected, await check(sample.screen), inputHolder == expected else {
                     throw Refusal(message: BlockedCardStore.changedMessage)
                 }
@@ -164,6 +167,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 if route == .chat, expected != before.holder || inputHolder != before.holder {
                     return .refused(.inputNotReady(Self.agentChanged))
                 }
+                guard before.showsLiveRows else { return .refused(.inputNotReady(Self.notLive)) }
                 guard !before.blocked else { return .refused(.agentBlocked) }
                 guard before.bracketedPaste else { return .refused(.programNotAcceptingPaste) }
                 try Task.checkCancellation()
@@ -185,7 +189,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 let evidenceStarted = verifying == nil ? pasteStarted : clock.now()
                 if let refusal = await verifying?.refusal(staged: text) { return .refused(refusal) }
                 guard let after = try? await lease.read(), after.holder == before.holder,
-                      !after.blocked, after.bracketedPaste, !Task.isCancelled,
+                      after.showsLiveRows, !after.blocked, after.bracketedPaste, !Task.isCancelled,
                       clock.now() - evidenceStarted < .seconds(2) else {
                     return .refused(.notSubmitted(Self.pastedOnly))
                 }
@@ -207,6 +211,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         }
     }
 
+    static let notLive = String(localized: "cmux did not say this is the live screen, so Kevin sent nothing. Check the terminal and type there.")
     private static let checkLastInput = String(localized: "The previous input may have reached the Agent. Check the terminal before sending again.")
     private static let busy = String(localized: "Another input is still being sent to this terminal.")
     private static let agentChanged = String(localized: "The foreground Agent changed. Reopen Chat before sending.")
