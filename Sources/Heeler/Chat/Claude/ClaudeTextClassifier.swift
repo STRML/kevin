@@ -74,7 +74,9 @@ enum ClaudeUserText: Sendable, Equatable {
         "A peer session sent a message while you were working:",
     ]
 
-    static func classify(_ text: String) -> ClaudeUserText {
+    /// `isTypedByHuman` is the record's own word that a person wrote the
+    /// text: it then stays a prompt even when it quotes an event.
+    static func classify(_ text: String, isTypedByHuman: Bool = false) -> ClaudeUserText {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let messages = peerMessages(in: trimmed) {
             return .external(messages)
@@ -114,7 +116,7 @@ enum ClaudeUserText: Sendable, Equatable {
         if tag == "task-notification" {
             return .taskNotification(ClaudeTaskNotification(trimmed))
         }
-        if tag == "event", isHarnessEvent(trimmed) {
+        if tag == "event", !isTypedByHuman, isHarnessEvent(trimmed) {
             return .hidden
         }
         if hiddenTags.contains(tag) {
@@ -133,9 +135,28 @@ enum ClaudeUserText: Sendable, Equatable {
     /// tick): its first tag carries `kind` and `at`. Text a person typed that
     /// merely starts with `<event` lacks them and stays a prompt.
     static func isHarnessEvent(_ trimmed: String) -> Bool {
-        guard let close = trimmed.firstIndex(of: ">") else { return false }
-        let opening = String(trimmed[...close])
-        return ClaudeText.attribute("kind", in: opening) != nil && ClaudeText.attribute("at", in: opening) != nil
+        let attributes = openingAttributes(of: trimmed, tag: "event")
+        return attributes?["kind"] != nil && attributes?["at"] != nil
+    }
+
+    /// The `name="value"` pairs of the first tag, read in order so a value
+    /// that quotes another pair supplies nothing. Nil when the tag is not
+    /// well formed that way.
+    private static func openingAttributes(of text: String, tag: String) -> [String: String]? {
+        var rest = Substring(text.dropFirst(tag.count + 1))
+        var attributes: [String: String] = [:]
+        while true {
+            rest = rest.drop(while: \.isWhitespace)
+            if rest.first == ">" { return attributes }
+            guard let equals = rest.firstIndex(of: "="), rest[rest.startIndex..<equals].allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }),
+                !rest[rest.startIndex..<equals].isEmpty,
+                rest[rest.index(after: equals)...].first == "\""
+            else { return nil }
+            let valueStart = rest.index(equals, offsetBy: 2)
+            guard let valueEnd = rest[valueStart...].firstIndex(of: "\"") else { return nil }
+            attributes[String(rest[rest.startIndex..<equals])] = String(rest[valueStart..<valueEnd])
+            rest = rest[rest.index(after: valueEnd)...]
+        }
     }
 
     /// A wrapped peer message's blocks as the terminal lists them. Nil when

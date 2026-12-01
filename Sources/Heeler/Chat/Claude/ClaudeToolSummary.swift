@@ -175,7 +175,7 @@ struct ClaudeToolSummary: Sendable, Equatable {
             // with the events a Poll delivers.
             return result.isError ? content : nil
         case "Poll":
-            return eventOutput(of: result.content)
+            return eventOutput(of: result.content) ?? (result.isError ? content : nil)
         case "TodoWrite":
             guard let todos = structured?.todos ?? use.input.todos, !todos.isEmpty else { return content }
             return ChatToolPreview(capping: todos.map(Self.todoLine).joined(separator: "\n"))
@@ -184,18 +184,24 @@ struct ClaudeToolSummary: Sendable, Equatable {
         }
     }
 
-    /// Whether a Poll's result delivered any harness event. A Poll that
-    /// delivered none, or has no result yet, has nothing to show.
-    static func deliveredEvents(_ result: ClaudeToolResult?) -> Bool {
-        result?.content.text.contains("<event") ?? false
+    /// Whether a Poll has anything to show: it failed, or it delivered an
+    /// event. A Poll that delivered none, or has no result yet, is the
+    /// harness checking.
+    static func showsPoll(_ result: ClaudeToolResult?) -> Bool {
+        guard let result else { return false }
+        return result.isError || result.content.text.contains("<event ")
     }
 
     /// The log and result of each event a Poll delivered, without the
-    /// envelopes and the nonce list around them.
+    /// envelopes and the nonce list around them. An event the preview cap
+    /// cut short gives what it kept.
     private static func eventOutput(of content: ChatToolPreview) -> ChatToolPreview? {
-        let bodies = ClaudeText.blocks(ofTag: "event", in: content.text)
-            .map { ClaudeText.joinedContent(ofTags: ["log", "result"], in: $0.content) }
-            .filter { !$0.isEmpty }
+        let bodies = content.text.components(separatedBy: "<event ").dropFirst().compactMap { segment -> String? in
+            guard let open = segment.firstIndex(of: ">") else { return nil }
+            let body = segment[segment.index(after: open)...]
+            let inside = body.range(of: "</event>").map { String(body[..<$0.lowerBound]) } ?? String(body)
+            return ClaudeText.joinedContent(ofTags: ["log", "result"], in: inside).nonEmpty
+        }
         guard !bodies.isEmpty else { return nil }
         var preview = ChatToolPreview(capping: bodies.joined(separator: "\n"))
         preview.isTruncated = preview.isTruncated || content.isTruncated
