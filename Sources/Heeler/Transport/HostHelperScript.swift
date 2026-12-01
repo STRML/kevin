@@ -21,13 +21,18 @@ struct HostHelperScript: Sendable, Equatable {
         /// install resumes. A staging folder that is a link is refused.
         case prepareStaging(directory: String, staging: String, folders: [String])
         /// Each regular file's SHA-256 under `root`, but its `manifest.json`. For an
-        /// install of the staging folder, its `manifest.json` too, and a `foreign`
-        /// line for each entry that is no plain file or folder, or is another
-        /// user's.
+        /// install of the staging folder, its `manifest.json` too, a `foreign` line
+        /// for each entry that is no plain file or folder, is another user's or is
+        /// over 4 MB, and a `scan-end <status>` line after each of its
+        /// `stagingScanCount` scans. Only the user's own regular files are hashed.
+        /// A scan that fails, or whose output is cut at 2000 lines, has no
+        /// `scan-end 0`, which the app reads as a folder it cannot trust.
         case hashTree(root: String, forInstall: Bool = false)
-        /// Puts each file in staging: copied from the Helper in place or written from
-        /// the script's own text, hashed where it lands and renamed into its place
-        /// only if the hash is the one given. Says `staged` or `mismatch` for each.
+        /// Puts each file in staging: copied from the Helper in place, written from
+        /// the script's own text, or taken from where SFTP left it; hashed where it
+        /// is and renamed into its place only if the hash is the one given. Says
+        /// `staged` or `mismatch` for each. The shell reads the whole script before
+        /// it runs any of it, so a script cut short stages nothing.
         case stageFiles(staging: String, app: String, files: [StagedFile])
         /// Removes every staging folder in the Helper directory.
         case removeStaging(directory: String)
@@ -80,6 +85,9 @@ struct HostHelperScript: Sendable, Equatable {
             case installed
             /// The file's bytes, which travel in the script: UTF-8 text without NUL.
             case inline(Data)
+            /// The file SFTP wrote beside its place, named with `uploadSuffix`. It
+            /// is taken in only if its hash matches, and removed either way.
+            case uploaded
         }
 
         let path: String
@@ -117,6 +125,10 @@ struct HostHelperScript: Sendable, Equatable {
     static let stagingPrefix = "staging-"
     /// What `stageFiles` names a file until its hash has matched.
     static let partSuffix = ".part-"
+    /// What a file sent over SFTP is named until `stageFiles` has checked it.
+    static let uploadSuffix = ".upload"
+    /// How many scans a `.hashTree` of an install runs, each ending in `scan-end`.
+    static let stagingScanCount = 4
     /// The install record, which the Helper directory holds.
     static let recordFileName = "installed.json"
     /// What an SFTP write names its file until it renames it into place.
@@ -581,30 +593,54 @@ struct HostHelperScript: Sendable, Equatable {
         + "elif command -v shasum >/dev/null 2>&1; then __h_sum='shasum -a 256'; else __h_sum=; fi"
 
     /// A tree's hashes as `hash <sum> <path under root>` lines, or one
-    /// `hash-tool-missing` line on a Host with neither tool. For an install, its
-    /// `manifest.json` too, and `foreign <path>` for what is no plain file or
-    /// folder or is not the user's. At most 2000 of each, so a flood reads as
-    /// too many entries.
+    /// `hash-tool-missing` line on a Host with neither tool. For an install, see
+    /// `Step.hashTree`.
     private static func hashes(under root: String, forInstall: Bool = false) -> [String] {
         let manifest = forInstall ? "" : " ! -path \"$__h_root/\(manifestFileName)\""
-        let foreign =
+        let body =
             forInstall
-            ? foreignScan("\\( ! -type f ! -type d \\) -print") + foreignScan("-type f ! -user \"$(id -un)\" -print") : ""
+            ? installScans
+            : "find \"$__h_root\" -type f\(manifest) -exec $__h_sum {} + 2>/dev/null "
+                + "| while read -r __h_hash __h_path; do "
+                + "printf 'hash %s %s\\n' \"$__h_hash\" \"${__h_path#\"$__h_root\"/}\"; done; "
         return [
             pickHashTool,
             "if [ -z \"$__h_sum\" ]; then printf 'hash-tool-missing\\n'; else "
-                + "__h_root=\(root); " + foreign
-                + "find \"$__h_root\" -type f\(manifest) -exec $__h_sum {} + 2>/dev/null "
-                + "| while read -r __h_hash __h_path; do "
-                + "printf 'hash %s %s\\n' \"$__h_hash\" \"${__h_path#\"$__h_root\"/}\"; done; fi",
+                + "__h_root=\(root); " + body + "fi",
             ":",
         ]
     }
 
-    /// One `find` of entries an install must not take, as `foreign` lines.
-    private static func foreignScan(_ expression: String) -> String {
-        "find \"$__h_root\" \(expression) 2>/dev/null | head -n 2000 | while IFS= read -r __h_path; do "
-            + "printf 'foreign %s\\n' \"${__h_path#\"$__h_root\"/}\"; done; "
+    /// The scans of an install's staging folder. Each runs `find` in a brace
+    /// group that ends with its own status, so that a `find` that failed, or
+    /// whose output `head` cut, shows as a missing or nonzero `scan-end`.
+    private static let installScans: String = {
+        let owner = "\"$(id -un)\""
+        let foreign = [
+            "\\( ! -type f ! -type d \\) -print", "! -user \(owner) -print", "-type f -size +4096k -print",
+        ].map { expression in
+            "{ find \"$__h_root\" \(expression); printf 'scan-end %s\\n' \"$?\"; } 2>/dev/null | head -n 2001 "
+                + "| while IFS= read -r __h_path; do case \"$__h_path\" in 'scan-end '*) printf '%s\\n' \"$__h_path\";; "
+                + "*) printf 'foreign %s\\n' \"${__h_path#\"$__h_root\"/}\";; esac; done; "
+        }
+        let hashed =
+            "{ find \"$__h_root\" -type f -user \(owner) -exec $__h_sum {} +; printf 'scan-end %s\\n' \"$?\"; } 2>/dev/null "
+            + "| head -n 2001 | while read -r __h_hash __h_path; do case \"$__h_hash\" in "
+            + "scan-end) printf 'scan-end %s\\n' \"$__h_path\";; "
+            + "*) printf 'hash %s %s\\n' \"$__h_hash\" \"${__h_path#\"$__h_root\"/}\";; esac; done; "
+        return foreign.joined() + hashed
+    }()
+
+    /// A shell test that neither the folder the files are in, any folder below it
+    /// down to the file's own, nor the file itself is a link.
+    private static func noLinks(from root: String, to path: String) -> String {
+        var current = root
+        var chain = [root]
+        for component in path.split(separator: "/") {
+            current += "/\(component)"
+            chain.append(current)
+        }
+        return chain.map { "[ ! -h \(quote($0)) ]" }.joined(separator: " && ")
     }
 
     /// The script of `stageFiles`. Each file lands under a part name and is
@@ -626,20 +662,29 @@ struct HostHelperScript: Sendable, Equatable {
         for (index, file) in files.enumerated() {
             let target = "\(staging)/\(file.path)"
             let part = quote("\(target)\(partSuffix)\(nonce)")
-            let finish = "__h_land \(quote(file.path)) \(quote(file.sha256)) \(part) \(quote(target))"
+            let land = { (from: String) in
+                "__h_land \(quote(file.path)) \(quote(file.sha256)) \(from) \(quote(target))"
+            }
             switch file.source {
             case .installed:
                 let source = quote("\(app)/\(file.path)")
                 lines.append(
-                    "if [ -f \(source) ] && [ ! -h \(source) ] && cp -- \(source) \(part) 2>/dev/null; then "
-                        + "\(finish); else rm -f -- \(part); printf 'mismatch %s\\n' \(quote(file.path)); fi")
+                    "if [ -f \(source) ] && \(noLinks(from: app, to: file.path)) "
+                        + "&& cp -- \(source) \(part) 2>/dev/null; then "
+                        + "\(land(part)); else rm -f -- \(part); printf 'mismatch %s\\n' \(quote(file.path)); fi")
+            case .uploaded:
+                let upload = quote("\(target)\(uploadSuffix)")
+                lines.append(
+                    "if [ -f \(upload) ] && [ ! -h \(upload) ]; then "
+                        + "\(land(upload)); "
+                        + "else rm -f -- \(upload); printf 'mismatch %s\\n' \(quote(file.path)); fi")
             case .inline(let data):
                 let delimiter = "__HEELER_FILE_\(nonce)_\(index)"
                 var text = String(decoding: data, as: UTF8.self)
                 if !text.hasSuffix("\n") { text += "\n" }
                 lines.append("cat <<'\(delimiter)' | head -c \(data.count) > \(part)")
                 lines.append(text + delimiter)
-                lines.append(finish)
+                lines.append(land(part))
             }
         }
         return lines + ["}", "__h_stage_all", ":"]
@@ -961,17 +1006,28 @@ struct HostHelperProbe: Sendable, Equatable {
     struct StagingTree: Equatable, Sendable {
         var hashes: [String: String]
         var foreign: [String]
+        /// The status each scan ended with, in the order the lines came.
+        var scanStatuses: [String]
+
+        /// Every scan ran to its end and succeeded, so nothing was cut off or
+        /// unreadable.
+        var isComplete: Bool {
+            scanStatuses.count == HostHelperScript.stagingScanCount && scanStatuses.allSatisfy { $0 == "0" }
+        }
     }
 
     /// The hashes and the `foreign` lines of a `.hashTree` run for an install;
     /// nil when the Host cannot hash.
     static func parseStagingTree(stdout: Data, nonce: String) throws -> StagingTree? {
         guard let hashes = try parseHashes(stdout: stdout, nonce: nonce) else { return nil }
-        let foreign = try framedLines(stdout: stdout, nonce: nonce).compactMap { line -> String? in
+        var foreign: [String] = []
+        var statuses: [String] = []
+        for line in try framedLines(stdout: stdout, nonce: nonce) {
             let (key, value) = split(line)
-            return key == "foreign" ? value : nil
+            if key == "foreign" { foreign.append(value) }
+            if key == "scan-end" { statuses.append(value) }
         }
-        return StagingTree(hashes: hashes, foreign: foreign)
+        return StagingTree(hashes: hashes, foreign: foreign, scanStatuses: statuses)
     }
 
     /// What a `.stageFiles` run said of each file: `staged` or `mismatch`.

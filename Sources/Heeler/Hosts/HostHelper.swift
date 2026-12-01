@@ -727,6 +727,7 @@ enum HostHelperError: Error, Equatable {
     case unreadableInstallRecord(record: String)
     case sharedDirectory(directory: String)
     case stagingForeign(path: String)
+    case stagingUnreadable
 
     var message: String {
         switch self {
@@ -758,6 +759,8 @@ enum HostHelperError: Error, Equatable {
             String(localized: "Kevin could not read the Host Helper's install record at \(record), so it removes nothing by it. Delete that file on the Host, or install or repair the Host Helper to write it again.")
         case .stagingForeign(let path):
             String(localized: "The folder this install stages the Host Helper in holds \(path), which is not one of its files. Delete the staging folder on the Host, then install again.")
+        case .stagingUnreadable:
+            String(localized: "Kevin could not read the whole of the folder this install stages the Host Helper in, so it trusts none of it. Delete the staging folder on the Host, then install again.")
         case .sharedDirectory(let directory):
             String(localized: "The Host Helper folder \(directory) leads somewhere else, through a link or because stock Heeler's Helper uses the same folder, so Kevin changes nothing there. Give Kevin a folder of its own on the Host, then check again.")
         }

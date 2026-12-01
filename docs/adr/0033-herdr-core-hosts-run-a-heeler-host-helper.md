@@ -375,19 +375,26 @@ Hosts are unchanged.
   named `staging-<SHA-256 of the manifest>`, so only an install of the same files
   finds it. The install hashes everything in it in one exec, removes what the
   manifest does not name, and refuses with `stagingForeign` any entry that is a
-  link, another kind of file or another user's. It then has the Host copy each
-  missing file that the Helper in place already has with the same hash, and
-  sends the rest as text inside scripts of about 160 KB each, so that 94 files
-  take a few execs instead of 94 SFTP writes. A file that is not UTF-8 text
-  without NUL goes over SFTP as before. Each file lands under a `.part-` name
-  and is renamed into place only when its hash is the one the manifest gives, so
-  a cut leaves whole files or a part file that the next try deletes. Before
-  anything is stopped or replaced, one more hash of the whole folder, now with
-  `manifest.json`, must equal the manifest exactly, so a resumed folder can
-  never install a mix of versions. A failure before the `promote` leaves the
-  running Helper as it was, and keeps the folder, except a final mismatch,
-  which deletes it. The largest file is 45,718 bytes (`shared/usage/pricing.json`),
-  so a try resumes at file granularity with no partial-file resume. After the
+  link, another kind of file or another user's, and with `stagingUnreadable` a
+  folder it could not scan to the end. Four scans (non-plain entries, other
+  owners, files over 4 MB, hashes of the user's own files) each end with their
+  own status and are cut at 2000 lines, so an error or a flood never reads as a
+  complete folder. It then has the Host copy each missing file that the Helper
+  in place already has with the same hash, through no link, and sends the rest as
+  text inside scripts of about 64 KB each, so that 94 files take about ten execs
+  instead of 94 SFTP writes. A file that is not UTF-8 text without NUL goes over
+  SFTP to a `.upload` name and joins the folder only when its hash, read on the
+  Host, matches. Each file lands under a `.part-` name and is renamed into place
+  only when its hash is the one the manifest gives. The shell reads a whole
+  script, inside the transport's watchdog wrapper, before it runs any of it, so
+  a link lost while a script is sent loses that script's files together and
+  keeps the files of the scripts before it. Resume is therefore per script, and
+  at most 64 KB is sent again. Before anything is stopped or replaced, one more
+  hash of the whole folder, now with `manifest.json`, must equal the manifest
+  exactly, so a resumed folder can never install a mix of versions. A failure
+  before the `promote` leaves the running Helper as it was, and keeps the folder,
+  except a final mismatch, which deletes it. The largest file is 45,718 bytes
+  (`shared/usage/pricing.json`), so there is no partial-file resume. After the
   switch, every staging folder of another manifest goes. The sheet counts the
   files the Host still lacks.
 - A Helper already running outlives the Node.js it started from, so neither

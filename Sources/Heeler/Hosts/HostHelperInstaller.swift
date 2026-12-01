@@ -491,10 +491,20 @@ struct HostHelperInstaller: Sendable {
             filesLeft -= batch.count
             progress(HostHelperInstallProgress(filesLeft: filesLeft, total: wanted.count))
         }
-        for file in sends where !HostHelperScript.StagedFile.canTravelInScript(file.data) {
+        // Over SFTP they land beside their place and join the folder only once
+        // their hash has been read there.
+        let uploaded = sends.filter { !HostHelperScript.StagedFile.canTravelInScript($0.data) }
+        for file in uploaded {
             try await write(
-                file.data, to: "\(staging)/\(file.path)", in: nil, step: String(localized: "Uploading the Host Helper"))
-            filesLeft -= 1
+                file.data, to: "\(staging)/\(file.path)\(HostHelperScript.uploadSuffix)", in: nil,
+                step: String(localized: "Uploading the Host Helper"))
+        }
+        if !uploaded.isEmpty {
+            let refused = try await stage(
+                uploaded.map { HostHelperScript.StagedFile(path: $0.path, sha256: $0.sha256, source: .uploaded) },
+                staging: staging, app: layout.app)
+            guard refused.isEmpty else { throw HostHelperError.verificationFailed }
+            filesLeft -= uploaded.count
             progress(HostHelperInstallProgress(filesLeft: filesLeft, total: wanted.count))
         }
 
@@ -536,8 +546,10 @@ struct HostHelperInstaller: Sendable {
     }
 
     /// Files for one script, up to about this many bytes of text each, and a
-    /// larger file alone.
-    private static let scriptBytes = 160 * 1_024
+    /// larger file alone. The shell reads a whole script before it runs any of it,
+    /// so a link lost while one is sent loses that script's files, and no more
+    /// than this is sent again.
+    private static let scriptBytes = 64 * 1_024
 
     private static func batches(_ files: [Pending]) -> [[Pending]] {
         var batches: [[Pending]] = []
@@ -596,6 +608,7 @@ struct HostHelperInstaller: Sendable {
         }
         guard let tree else { throw HostHelperError.noHashTool }
         if let foreign = tree.foreign.first { throw HostHelperError.stagingForeign(path: foreign) }
+        guard tree.isComplete else { throw HostHelperError.stagingUnreadable }
         return tree
     }
 
