@@ -27,8 +27,10 @@ export class FakeCmux {
   rejectStreams = false;
   afterAck = () => {};
   answerDelayMs = 0;
+  slow = new Map();
   /** Events are retained and counted but not yet written to subscribers. */
   holding = false;
+  feedItems = [];
   #requestSockets = new Set();
   #retained = [];
   #sockets = new Set();
@@ -89,13 +91,14 @@ export class FakeCmux {
     this.notifications = this.notifications.filter((entry) => entry.surface_id !== surfaceId(pane));
   }
 
-  hook(pane, name, pid = 100, source = "claude") {
+  hook(pane, name, pid = 100, source = "claude", extra = {}) {
     this.event(`agent.hook.${name}`, "agent", surfaceId(pane), {
       _source: source,
       _ppid: pid,
       hook_event_name: name,
       surface_id: surfaceId(pane),
       phase: "received",
+      ...extra,
     });
   }
 
@@ -284,11 +287,12 @@ export class FakeCmux {
         };
       },
       "notification.list": () => ({ notifications: this.notifications }),
+      "feed.list": () => ({ items: this.feedItems }),
       "window.list": () => ({ windows: [{ id: surfaceId("x"), key: this.frontmost, visible: true }] }),
       "system.identify": () => ({ focused: this.focused === null ? null : { surface_id: this.focused } }),
     };
-    if (this.answerDelayMs > 0) {
-      const delayMs = this.answerDelayMs;
+    const delayMs = this.slow.get(method) ?? this.answerDelayMs;
+    if (delayMs > 0) {
       setTimeout(() => this.#reply(socket, id, method, results), delayMs);
       return;
     }

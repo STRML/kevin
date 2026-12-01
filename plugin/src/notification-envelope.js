@@ -5,12 +5,13 @@
 // format: a compact JSON object `{"v":1,"kid":...,"n":...,"ct":...}` whose
 // `ct` is the AES-256-GCM ciphertext (plus tag) of a compact JSON plaintext
 // `{"pane":...,"kind":...,"status":...,"ts":...}` plus the optional display
-// fields `project` and `title`. See README.md for the
+// fields `project`, `title` and `detail` (notification-detail.js). See README.md for the
 // schema and test-vectors/notification-payload-v1.json for the
 // cross-implementation vectors: this side proves the encrypt direction, the
 // Swift side proves the decrypt direction. Breaking changes bump the
 // version, which both implementations must honor together.
 
+import { fitDetail } from "./notification-detail.js";
 import { ENVELOPE_VERSION, deriveKeyId, sealEnvelope } from "./seal-envelope.js";
 
 export const NOTIFICATION_ENVELOPE_VERSION = ENVELOPE_VERSION;
@@ -65,6 +66,8 @@ const DISPLAY_FIELD_MAX = 256;
  * @param {number} payload.timestamp unix-seconds of the status transition
  * @param {string|null} [payload.project] workspace label the Agent runs in
  * @param {string|null} [payload.title] Agent terminal title, glyphs stripped
+ * @param {object|null} [payload.detail] what the Agent asks or said, fitted to
+ *   its limits here and left out when unusable
  */
 function validatePayload(payload) {
   const { paneId, agentKind, status, timestamp } = payload;
@@ -106,6 +109,7 @@ function validatePayload(payload) {
 export function encryptNotificationEnvelope(payload, key, { nonce } = {}) {
   validatePayload(payload);
 
+  const detail = fitDetail(payload.detail);
   // Empty display fields are omitted rather than sent blank, so the encoding
   // stays canonical whichever way the Host failed to resolve them. Key order
   // is the notification contract's table order (not alphabetical) so existing
@@ -117,6 +121,7 @@ export function encryptNotificationEnvelope(payload, key, { nonce } = {}) {
     ts: payload.timestamp,
     ...(payload.project ? { project: payload.project } : {}),
     ...(payload.title ? { title: payload.title } : {}),
+    ...(detail ? { detail } : {}),
   });
   return sealEnvelope(plaintext, key, AAD, { nonce });
 }

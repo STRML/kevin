@@ -77,6 +77,25 @@ function waitFor(failure) {
   return Math.max(backoffMs, failure.waitMs);
 }
 
+// The longest an alert waits to learn more than its status.
+const DETAIL_WAIT_MS = 1000;
+
+/** What `look` finds in time, or null: an alert is never held up or lost for it. */
+async function detailFrom(look) {
+  if (look === undefined) return null;
+  let timer;
+  const outOfTime = new Promise((resolve) => {
+    timer = setTimeout(resolve, DETAIL_WAIT_MS, null);
+  });
+  try {
+    return await Promise.race([look(), outOfTime]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const sameMark = (left, right) => left?.turn === right?.turn && left?.word === right?.word;
 const tokensFrom = (value) => (Array.isArray(value) ? value.filter((token) => typeof token === "string") : []);
 
@@ -193,6 +212,17 @@ export function createNotifier({
     }
   }
 
+  /** Sends to one device, without the detail where that makes the push too large. */
+  async function sendTo(device, payload, collapse) {
+    const seal = (content) => encryptNotificationEnvelope(content, device.key);
+    try {
+      return await apns.sendAlert(device, seal(payload), collapse);
+    } catch (error) {
+      if (error.code !== "too_large" || !payload.detail) throw error;
+      return apns.sendAlert(device, seal({ ...payload, detail: null }), collapse);
+    }
+  }
+
   /** Sends one notification to each device, and returns the tokens whose send failed. */
   async function deliver(key, address, inspected, status, flag, { wants = () => true, isRetry = false } = {}) {
     const devices = readAlertDevices(directory, flag, registrationSession(key)).filter(wants);
@@ -204,6 +234,8 @@ export function createNotifier({
       timestamp: Math.floor(Date.now() / 1000),
       project: forDisplay(inspected.project),
       title: forDisplay(inspected.title),
+      // Looked for once, for every device the decision reaches.
+      detail: await detailFrom(inspected.detail),
     };
     const terminal = sessions.get(key)?.terminals.get(address);
     const failures = terminal?.failures ?? new Map();
@@ -218,8 +250,7 @@ export function createNotifier({
         continue;
       }
       try {
-        const envelope = encryptNotificationEnvelope(payload, device.key);
-        const outcome = await apns.sendAlert(device, envelope, collapseKeyFor(device.key, address));
+        const outcome = await sendTo(device, payload, collapseKeyFor(device.key, address));
         if (outcome !== "ok") gone.push(device);
         failures.delete(device.token);
       } catch (error) {

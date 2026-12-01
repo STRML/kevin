@@ -1,29 +1,37 @@
 {
-  "version": "0.5.18",
+  "version": "0.5.19",
   "files": [
     {
+      "path": "cmux/detail.js",
+      "sha256": "ff0682372885dab4195c46710ccb9150191f8fd80da14bba2e7f2262028d4615"
+    },
+    {
       "path": "cmux/follower.js",
-      "sha256": "281fc0ddb4e00c3d7dc54f6fd77789dce821c9bb021728c5ed14f14a1fa9dc8e"
+      "sha256": "d8184f651106f58eb13cceff4b2f579fd05eae2c421908c4c5333e632c83db99"
     },
     {
       "path": "cmux/host.js",
-      "sha256": "d4de0de1b47515541585ecf534e6e2eda3bf69a2655eb87effa0ff6ee41cfccf"
+      "sha256": "99785eeee72fd650f45841a8c02cf1c3acea29275d4ee6fc54f9c602ea9255cb"
     },
     {
       "path": "cmux/notifier.js",
-      "sha256": "9676165eafe0d05ab10115314cefc98921c3a940c4d6c49f351489c4d11f445d"
+      "sha256": "7cb82300596f2a1ff6880d6995878bff8caab4e62509c9da29d4400bfde086d6"
     },
     {
       "path": "cmux/panes.js",
-      "sha256": "67a8a25f3c089e5ba708efaf6c423c30f4708bca115db7f2f94d16075c5ef1ea"
+      "sha256": "20bfcb7b90c16a7d69fab66d3c6507ff34dfea1575de3754746e9b31be9ed050"
     },
     {
       "path": "cmux/signals.js",
-      "sha256": "3dd5e88b73c1868f37f6fdc5b2b1b0ed1dc946ff10acff76b7382e563b7b18da"
+      "sha256": "ecf00dc5174f7d6b7b68667205fff2b616eee084277e7c92e46fca578d400ab2"
     },
     {
       "path": "cmux/socket.js",
       "sha256": "f0cd97299b25c234e2b18d1180acca62dabf5cd531711f6f2eca772490092d9f"
+    },
+    {
+      "path": "cmux/transcript.js",
+      "sha256": "98c8b55fce8686c61fd1d5a7ce3364958015074b24982b7633092a7e54a5b355"
     },
     {
       "path": "cmux/turn-state.js",
@@ -95,7 +103,7 @@
     },
     {
       "path": "notifications/notifier.js",
-      "sha256": "5a994bae0513bd5401db684494f778ce83055e278d7d05753e74cc72a5efc8af"
+      "sha256": "15fb7c2887ca3e3cd916ef52df2d001d35c01f040307144a9dfd9bd738613706"
     },
     {
       "path": "notifications/seen-marks.js",
@@ -182,8 +190,12 @@
       "sha256": "c980655ea025a202e05b13dbffa22d01a3a623f83b608985a9c20b8c1f2f4db6"
     },
     {
+      "path": "shared/notification-detail.js",
+      "sha256": "90c186ff095119a770284f5a1d16516003b4463195f7e72533c5d2f93722ab67"
+    },
+    {
       "path": "shared/notification-envelope.js",
-      "sha256": "87351f0a432d780a373eef1d592aad3c556c5e5c3e99b9b6f3219c8d6ec9a5fc"
+      "sha256": "31c1182fb85068baf6f6c72cfdd86bd6e95c0929128e2d6b2583461692433ea7"
     },
     {
       "path": "shared/seal-envelope.js",
@@ -359,7 +371,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "22cebb4dffc1d456b85857effe6875f8c5ab3cf09136bc4fb4d48e2dba076b46"
+      "sha256": "d95c156327d7619524f2cade43771ecd7bec9e40a81b45d567889452d495862f"
     }
   ]
 }

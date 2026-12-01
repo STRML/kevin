@@ -12,7 +12,20 @@ const AGENT_PROGRAMS = new Set(["claude", "codex", "omp", "pi", "agy", "antigrav
 const RUNTIMES = new Set(["node", "bun", "deno"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash"]);
 const PRINT_FLAGS = new Set(["-p", "--print", "--prompt"]);
-const ENVIRONMENT = ["HC_TERMINAL_ID", "HC_SCOPE", "TMUX", "CMUX_AGENT_MANAGED_SUBAGENT"];
+const ENVIRONMENT = [
+  "HC_TERMINAL_ID",
+  "HC_SCOPE",
+  "TMUX",
+  "CMUX_AGENT_MANAGED_SUBAGENT",
+  "CLAUDE_CONFIG_DIR",
+  "CODEX_HOME",
+];
+
+// Where the Agent keeps its sessions, when it says so with an absolute path.
+const homesIn = ({ CLAUDE_CONFIG_DIR, CODEX_HOME }) => ({
+  ...(CLAUDE_CONFIG_DIR?.startsWith("/") ? { claude: CLAUDE_CONFIG_DIR } : {}),
+  ...(CODEX_HOME?.startsWith("/") ? { codex: CODEX_HOME } : {}),
+});
 const ANCESTOR_LIMIT = 32;
 
 const runPs = (args) =>
@@ -150,6 +163,7 @@ export function processInspector({ ps = runPs, readEnvironment = readProcessEnvi
       core: read === null || Boolean(environment.HC_TERMINAL_ID || environment.HC_SCOPE),
       unreadable: read === null,
       tmux: tmuxSocketIn(environment.TMUX),
+      homes: homesIn(environment),
     };
   };
 }

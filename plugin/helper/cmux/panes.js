@@ -22,6 +22,9 @@ const emptyPane = () => ({
   requestAt: 0,
   programState: null,
   programAt: 0,
+  /** The session the last accepted hook named, and where its Agent keeps its files. */
+  session: null,
+  homes: {},
 });
 const emptyBook = () => ({ boot: null, since: 0, seq: null, isNotified: false, panes: {} });
 
@@ -101,7 +104,7 @@ export class PaneBook {
   }
 
   /** Learns from one signal, and nothing if cmux is replaced while its process is read. */
-  async note({ surface, kind, pid, lastingProcess, activity, programState, at }) {
+  async note({ surface, kind, pid, lastingProcess, activity, programState, session, at }) {
     const { boot } = this.#book;
     const pane = { ...this.paneFor(surface) };
     if (pid !== null) {
@@ -112,13 +115,17 @@ export class PaneBook {
       if (judged !== null) {
         pane.excluded = !judged.eligible;
         pane.unsure = judged.unsure === true;
-        if (judged.eligible) pane.pid = judged.pid;
+        if (judged.eligible) {
+          pane.pid = judged.pid;
+          pane.homes = judged.homes ?? {};
+        }
       } else if (kind !== null && pane.kind !== null && kind !== pane.kind) {
         // What was learned of another Agent's process says nothing of this one.
         Object.assign(pane, { pid: null, excluded: false, unsure: false });
       }
     }
     pane.kind = kind ?? pane.kind;
+    pane.session = session ?? pane.session;
     if (programState !== undefined && programState !== pane.programState) {
       pane.programState = programState;
       pane.programAt = at;
@@ -156,7 +163,7 @@ export class PaneBook {
   #verdictOn(pid, verdict) {
     const eligible =
       verdict !== null && verdict.interactive && !verdict.core && !this.#isCoveredElsewhere(verdict);
-    return { pid: verdict?.pid ?? pid, eligible };
+    return { pid: verdict?.pid ?? pid, eligible, homes: verdict?.homes };
   }
 
   async #isNestedBeside(pane, pid, at) {

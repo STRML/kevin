@@ -110,11 +110,29 @@ carries no subagent marker.
   verdicts and what it sent under `cmux/`, so a restart of either side repeats
   nothing and still sends what arrived in between.
 - **Contents.** The push is the v1 envelope: surface id, agent kind (`claude`,
-  `codex`, `omp`, `agy`), status, the working folder's name, and the agent's
-  label. It carries no text cmux wrote. With `{"include_text": true}` in
-  `cmux-notify.json` in the Helper directory, the notification body replaces the
-  label, trimmed to 80 characters. Workspace titles are never sent, because cmux
-  writes them from the conversation.
+  `codex`, `omp`, `agy`), status, the working folder's name, the agent's label
+  and a `detail` (`{k, head?, text?, opts?}`) saying what the agent asks or
+  said. All of it is sealed with the device's Notification Key; the APNs alert
+  text stays generic. Workspace titles are never sent, because cmux writes them
+  from the conversation.
+- **Where a detail comes from.** A question, permission or plan comes from
+  cmux's pending feed requests (`feed.list`), else from the open tool in the
+  agent's transcript. A finished turn or an error comes from the end of the
+  transcript: Claude Code's `<config>/projects/*/<session>.jsonl` or Codex's
+  rollout, found by the session a hook named and the agent's own
+  `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. Failing those, the cmux notification's
+  body is the text. Only the last 512 KB of that one file is read, and only if
+  it is a regular file the user owns, reached by no link.
+- **Only this turn.** A feed request must name the pane's session, be pending,
+  and be made within ten seconds before the notification; two that fit mean
+  neither is used. Transcript words must come after the turn's prompt and no
+  later than the notification. A prompt or question newer than the notification
+  drops the detail. A detail gets one second for the whole decision, then the
+  alert goes without it, and an alert that a detail makes too large for APNs is
+  sent without it. A retried send repeats the detail first found.
+- **Turning it off.** `{"include_text": false}` in `cmux-notify.json` in the
+  Helper directory sends no detail and reads neither the feed nor a transcript.
+  A file there that is not JSON counts as off.
 - **Cost.** One process table answers for every event sent before it was taken. A
   snapshot is taken every two seconds, and at once for a new notification, a
   submitted prompt or a `blocked` program status. A change of focus waits for the
