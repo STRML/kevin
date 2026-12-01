@@ -34,6 +34,9 @@ TIMING = {
 }
 # What cmux answers when there is no longer a size to give back.
 GONE = ("not_found", "detached")
+# Commands that only give a size back. Doing one late harms nothing, and dropping one leaves
+# the Mac's pane small.
+RELEASES = ("detach", "clear_viewport")
 DEFAULT_SOCKET = "~/.local/state/cmux/cmux.sock"
 DEFAULT_STATE = "~/.cache/kevin-cmux"
 COMMAND_LIMIT = 4 * 1024 * 1024
@@ -1183,7 +1186,8 @@ class Loop:
         if type(deadline) not in (int, float):
             raise Failure("invalid", "deadline must be a time on the Host's clock")
         self.deadline = deadline
-        self.still_wanted()
+        if command.get("cmd") not in RELEASES:
+            self.still_wanted()
 
     def still_wanted(self):
         """Asked again after any wait: past the deadline the app may have told the user it failed."""
