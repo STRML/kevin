@@ -717,6 +717,15 @@ struct AgentComposerView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
         }
+        if store.canSendWithheld {
+            Button("Send it") {
+                Task { await deliverDraft { await store.sendWithheld(policy: sendPolicy) } }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .accessibilityHint(String(localized: "Presses Enter for the draft Kevin already pasted into the terminal"))
+            .accessibilityIdentifier("composer.sendWithheld")
+        }
         // A command outside the menu may still be one the program runs
         // without a picker, such as Claude Code's /clear. The send still
         // reads the input box first, and the terminal is one tap away if

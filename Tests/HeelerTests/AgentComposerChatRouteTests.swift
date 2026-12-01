@@ -609,6 +609,215 @@ struct AgentComposerChatRouteTests {
         #expect(store.notice == nil)
     }
 
+    // MARK: A paste that was not submitted
+
+    @MainActor private final class WithheldSend: CheckedComposerSend {
+        var holds = true
+        var withheldTicket: UUID?
+        var next: CheckedSendOutcome = .refused(.notSubmitted("The draft was pasted."))
+        var pasted: [String] = []
+        var submits = 0
+        var proofs: [Bool] = []
+        var whileSubmitting: (() -> Void)?
+
+        func send(
+            _ text: String, route _: ComposerRoute, attach _: AgentAttachStore?,
+            verifying _: ComposerWriteVerification?
+        ) async -> CheckedSendOutcome {
+            pasted.append(text)
+            if case .refused(.notSubmitted) = next, holds { withheldTicket = UUID() } else { withheldTicket = nil }
+            return next
+        }
+
+        func submitWithheld(ticket: UUID, verifying: ComposerWriteVerification?) async -> CheckedSendOutcome {
+            guard ticket == withheldTicket else { return .refused(.inputNotReady("old ticket")) }
+            submits += 1
+            proofs.append(verifying != nil)
+            whileSubmitting?()
+            let outcome = next
+            switch outcome {
+            case .refused(.notSubmitted): break
+            default: withheldTicket = nil
+            }
+            next = .refused(.notSubmitted("The draft was pasted."))
+            return outcome
+        }
+    }
+
+    private static func withheldStore(
+        _ sender: WithheldSend, _ transport: ScriptedTransport
+    ) -> AgentComposerStore {
+        AgentComposerStore(target: "w1:p1", initialStatus: .idle, checkedSend: sender) { params in
+            try await transport.promptAgent(params)
+        }
+    }
+
+    @Test func aPasteThatWasNotSubmittedCanBeSubmittedAsItIsWithSendIt() async {
+        let sender = WithheldSend()
+        let store = Self.withheldStore(sender, ScriptedTransport())
+        let policy = ComposerDeliveryPolicy(
+            route: .chat, insertsIntoAttachWhenBlocked: false, outgoingText: { $0 }, validate: { _ in nil },
+            preflight: nil, verify: nil)
+        store.replaceDraft(with: "look at this")
+        #expect(await store.send(policy: policy) == .refused(.notSubmitted("The draft was pasted.")))
+        #expect(store.draft == "look at this")
+        #expect(store.canSendWithheld)
+
+        sender.next = .submitted
+        #expect(await store.sendWithheld(policy: policy) == .submittedViaAttach)
+        #expect(sender.pasted == ["look at this"])
+        #expect(sender.submits == 1)
+        #expect(store.draft.isEmpty)
+        #expect(store.notice == nil)
+        #expect(store.messages.map(\.text) == ["look at this"])
+        #expect(!store.canSendWithheld)
+        #expect(await store.sendWithheld(policy: policy) == .ignored)
+        #expect(sender.submits == 1)
+    }
+
+    @Test func theBoxAlreadyHavingKevinsOwnDraftOffersSendItToo() async {
+        let sender = WithheldSend()
+        let store = Self.withheldStore(sender, ScriptedTransport())
+        var boxHasText = false
+        let policy = ComposerDeliveryPolicy(
+            route: .chat, insertsIntoAttachWhenBlocked: false, outgoingText: { $0 }, validate: { _ in nil },
+            preflight: { _ in
+                boxHasText ? .inputNotReady("The Agent's input box already has text.") : nil
+            }, verify: nil)
+        store.replaceDraft(with: "draft")
+        _ = await store.send(policy: policy)
+        boxHasText = true
+        #expect(await store.send(policy: policy) == .refused(.inputNotReady("The Agent's input box already has text.")))
+        #expect(store.canSendWithheld)
+        sender.next = .submitted
+        #expect(await store.sendWithheld(policy: policy) == .submittedViaAttach)
+        #expect(store.draft.isEmpty)
+    }
+
+    @Test func sendItGoesOnlyForTheDraftThatWasPastedAndOnlyWhereTheTypingHoldsIt() async {
+        let policy = ComposerDeliveryPolicy(
+            route: .chat, insertsIntoAttachWhenBlocked: false, outgoingText: { $0 }, validate: { _ in nil },
+            preflight: nil, verify: nil)
+        for change in ["edited", "nothing held", "other route"] {
+            let sender = WithheldSend()
+            sender.holds = change != "nothing held"
+            let store = Self.withheldStore(sender, ScriptedTransport())
+            store.replaceDraft(with: "draft")
+            _ = await store.send(policy: policy)
+            if change == "edited" { store.replaceDraft(with: "draft and more") }
+            sender.next = .submitted
+            #expect(store.canSendWithheld == (change == "other route"), "\(change)")
+            var other = policy
+            other.route = .terminal
+            let result = await store.sendWithheld(policy: change == "other route" ? other : policy)
+            #expect(result == .ignored, "\(change)")
+            #expect(sender.submits == 0, "\(change)")
+        }
+    }
+
+    @Test func aRefusedSendItLeavesTheDraftAndSaysWhy() async {
+        let sender = WithheldSend()
+        let store = Self.withheldStore(sender, ScriptedTransport())
+        let policy = ComposerDeliveryPolicy(
+            route: .chat, insertsIntoAttachWhenBlocked: false, outgoingText: { $0 }, validate: { _ in nil },
+            preflight: nil, verify: nil)
+        store.replaceDraft(with: "draft")
+        _ = await store.send(policy: policy)
+        sender.next = .refused(.inputNotReady("The terminal was typed into."))
+        #expect(await store.sendWithheld(policy: policy) == .refused(.inputNotReady("The terminal was typed into.")))
+        #expect(store.draft == "draft")
+        #expect(store.messages.isEmpty)
+        #expect(store.notice?.refusal == .inputNotReady("The terminal was typed into."))
+        // The typing says it no longer holds that draft, so there is nothing to submit.
+        sender.withheldTicket = nil
+        #expect(!store.canSendWithheld)
+    }
+
+    @Test func aTicketThatIsNoLongerTheTypingsIsNotSentWithAndANewerDraftIsKept() async {
+        let sender = WithheldSend()
+        let store = Self.withheldStore(sender, ScriptedTransport())
+        let policy = ComposerDeliveryPolicy(
+            route: .chat, insertsIntoAttachWhenBlocked: false, outgoingText: { $0 }, validate: { _ in nil },
+            preflight: nil, verify: nil)
+        store.replaceDraft(with: "draft")
+        _ = await store.send(policy: policy)
+        let stale = sender.withheldTicket
+        sender.withheldTicket = UUID()
+        #expect(!store.canSendWithheld)
+        #expect(await store.sendWithheld(policy: policy) == .ignored)
+        #expect(sender.submits == 0)
+
+        sender.withheldTicket = stale
+        #expect(store.canSendWithheld)
+        sender.next = .submitted
+        sender.whileSubmitting = { store.replaceDraft(with: "typed while it went") }
+        #expect(await store.sendWithheld(policy: policy) == .submittedViaAttach)
+        #expect(store.draft == "typed while it went")
+        #expect(store.messages.map(\.text) == ["draft"])
+    }
+
+    @Test func anEnterThatMayHaveLeftIsAMessageOfUnknownOutcomeNotADraft() async {
+        let sender = WithheldSend()
+        let store = Self.withheldStore(sender, ScriptedTransport())
+        let policy = ComposerDeliveryPolicy(
+            route: .chat, insertsIntoAttachWhenBlocked: false, outgoingText: { $0 }, validate: { _ in nil },
+            preflight: nil, verify: nil)
+        store.replaceDraft(with: "draft")
+        _ = await store.send(policy: policy)
+        sender.next = .outcomeUnknown
+        #expect(await store.sendWithheld(policy: policy) == .outcomeUnknown)
+        #expect(store.draft.isEmpty)
+        #expect(store.messages.map(\.state) == [.outcomeUnknown])
+    }
+
+    // MARK: An image staged from the terminal page
+
+    @Test func anImageStagedFromTheTerminalPageIsPastedAsItsPathAloneAndLeavesNoPill() async throws {
+        let store = Self.store(ScriptedTransport())
+        var pasted: [String] = []
+        store.pastesImagesIntoInput = { pasted.append($0) }
+        store.imageStagingDidBegin(operationID: 1, kind: .image)
+        store.imageStagingDidComplete(operationID: 1, path: "/tmp/heeler/a.png", preview: nil)
+        try await waitUntil("the path was pasted") { pasted == ["/tmp/heeler/a.png"] }
+        #expect(store.imageAttachments.isEmpty)
+        #expect(store.notice == nil)
+        #expect(store.draft.isEmpty)
+    }
+
+    @Test func aPathTheInputBoxWouldNotTakeShowsWhyAndLeavesNoPill() async throws {
+        let store = Self.store(ScriptedTransport())
+        store.pastesImagesIntoInput = { _ in throw HerdrCoreChatTyping.Refusal(message: "A dialog is open.") }
+        store.imageStagingDidBegin(operationID: 1, kind: .image)
+        store.imageStagingDidComplete(operationID: 1, path: "/tmp/heeler/a.png", preview: nil)
+        try await waitUntil("the refusal was noted") {
+            store.notice == ComposerNotice(refusal: .inputNotReady("A dialog is open."), route: .terminal)
+        }
+        #expect(store.imageAttachments.isEmpty)
+    }
+
+    @Test func withNothingToPasteIntoAnImageStaysAPillForChat() {
+        let store = Self.store(ScriptedTransport())
+        store.imageStagingDidBegin(operationID: 1, kind: .image)
+        store.imageStagingDidComplete(operationID: 1, path: "/tmp/heeler/a.png", preview: nil)
+        #expect(store.readyImagePaths == ["/tmp/heeler/a.png"])
+    }
+
+    @Test func whereAnImageGoesWasDecidedWhereItWasAddedNotWhereTheComposerIsWhenItFinishes() async throws {
+        let store = Self.store(ScriptedTransport())
+        var pasted: [String] = []
+        // Added in Chat, then the terminal page appears before it finishes.
+        store.imageStagingDidBegin(operationID: 1, kind: .image)
+        store.pastesImagesIntoInput = { pasted.append($0) }
+        store.imageStagingDidComplete(operationID: 1, path: "/tmp/heeler/chat.png", preview: nil)
+        #expect(store.readyImagePaths == ["/tmp/heeler/chat.png"])
+        // Added on the terminal page, then Chat appears before it finishes.
+        store.imageStagingDidBegin(operationID: 2, kind: .image)
+        store.pastesImagesIntoInput = nil
+        store.imageStagingDidComplete(operationID: 2, path: "/tmp/heeler/terminal.png", preview: nil)
+        try await waitUntil("the terminal image was pasted") { pasted == ["/tmp/heeler/terminal.png"] }
+        #expect(store.readyImagePaths == ["/tmp/heeler/chat.png"])
+    }
+
     private func waitUntil(
         _ comment: Comment,
         timeout: Duration = .seconds(2),

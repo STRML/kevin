@@ -31,7 +31,12 @@ struct CmuxChatTypingTests {
         var live = true
         /// The pane's foreground process as the Host lists it.
         var foregroundPID = 42
-        var foreground: CmuxChatForeground { CmuxChatForeground(pid: foregroundPID, kind: program.rawValue) }
+        /// What the pane shows once a paste is typed into it, when a test needs it to.
+        var echo: ((String) -> String)?
+        var foregroundKind: String?
+        var foreground: CmuxChatForeground {
+            CmuxChatForeground(pid: foregroundPID, kind: foregroundKind ?? program.rawValue)
+        }
 
         private func type(_ input: BlockedScreenIO.Typing) async throws -> CmuxChatDelivery {
             let sent: [String] =
@@ -44,6 +49,7 @@ struct CmuxChatTypingTests {
                 writeGate = nil
                 await gate.waitUntilOpen()
             }
+            if case .paste(let pasted) = input, let echo { paint = echo(pasted) }
             afterWrite?()
             if loseAnswer { throw TransportError.coreMutationOutcomeUnknown }
             return queued.isDisjoint(with: sent) ? .sent : .queued
@@ -328,12 +334,42 @@ struct CmuxChatTypingTests {
         let clock = ManualClock()
         let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
         _ = try await typing.readScreen()
-        pane.afterWrite = { clock.advance(.seconds(3)) }
+        pane.readDelay = { if !pane.writes.isEmpty { clock.advance(.seconds(11)) } }
         guard case .refused(.notSubmitted) = await typing.send("late", route: .chat, attach: nil) else {
             Issue.record("Submitted beyond the verification window")
             return
         }
         #expect(pane.writes == ["late"])
+        pane.readDelay = nil
+    }
+
+    @Test func theWindowCountsFromThePasteAcknowledgementAndHoldsTenSeconds() async throws {
+        for (slowPaste, slowRead, submitted) in [(8, 0, true), (0, 8, true), (11, 0, true), (0, 11, false)] {
+            let pane = Pane()
+            let clock = ManualClock()
+            let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+            _ = try await typing.readScreen()
+            pane.afterWrite = { clock.advance(.seconds(slowPaste)) }
+            pane.readDelay = { if !pane.writes.isEmpty { clock.advance(.seconds(slowRead)) } }
+            let outcome = await typing.send("draft", route: .chat, attach: nil)
+            #expect((outcome == .submitted) == submitted, "paste \(slowPaste) read \(slowRead)")
+        }
+    }
+
+    @Test(arguments: ["same kind", "other kind", "no session proof"])
+    func aChangedForegroundPidPassesOnlyForTheSameAgentKindWithTheSessionProven(change: String) async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.afterWrite = {
+            pane.foregroundPID = 99
+            if change == "other kind" { pane.foregroundKind = "codex" }
+        }
+        let proof = ComposerWriteVerification(session: { _ in true })
+        let outcome = await typing.send(
+            "draft", route: .chat, attach: nil, verifying: change == "no session proof" ? nil : proof)
+        #expect((outcome == .submitted) == (change == "same kind"), "\(change)")
+        #expect(pane.writes == (change == "same kind" ? ["draft", "enter"] : ["draft"]), "\(change)")
         pane.afterWrite = nil
     }
 
@@ -383,9 +419,9 @@ struct CmuxChatTypingTests {
             let clock = ManualClock()
             let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
             _ = try await typing.readScreen()
-            if slow == "paste" { pane.afterWrite = { clock.advance(.seconds(3)); pane.afterWrite = nil } }
+            if slow == "paste" { pane.afterWrite = { clock.advance(.seconds(11)); pane.afterWrite = nil } }
             let recheck = ComposerWriteVerification(session: { _ in
-                if slow != "paste" { pane.readDelay = { clock.advance(.seconds(3)) } }
+                if slow != "paste" { pane.readDelay = { clock.advance(.seconds(11)) } }
                 return true
             })
             let outcome = await typing.send("draft", route: .chat, attach: nil, verifying: recheck)
@@ -466,5 +502,516 @@ struct CmuxChatTypingTests {
         await store.perform(.choose(ordinal: 1), shownCard: shown)
         #expect(pane.writes == ["1"])
         pane.afterWrite = nil
+    }
+
+    // MARK: Claude rewrites a pasted image path as a chip
+
+    private static let imagePath = "/Users/me/.heeler/staged/image.png"
+
+    /// Claude's box (52 columns, measured on 2.1.333 as `[Image #1]` within
+    /// two seconds of a paste of a path alone) around `typed`.
+    private static func claudeBox(width: Int = 52, _ typed: String...) -> String {
+        let rule = String(repeating: "─", count: width)
+        let rows = typed.enumerated().map { $0.offset == 0 ? "❯ \($0.element)" : "  \($0.element)" }
+        return ([rule] + rows + [rule]).joined(separator: "\n") + "\n"
+    }
+
+    /// Shows `chipped` once `rereads` reads have followed the paste.
+    private static func rewrites(_ pane: Pane, into chipped: String, afterReads rereads: Int) {
+        var reads = 0
+        pane.readDelay = {
+            guard pane.writes.contains(where: { $0 != "enter" }) else { return }
+            reads += 1
+            if reads >= rereads { pane.paint = chipped }
+        }
+    }
+
+    @Test func anImagePathPastedAloneIsSubmittedOnlyOnceClaudeHasMadeItAChip() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        Self.rewrites(pane, into: Self.claudeBox("[Image #1]"), afterReads: 4)
+        pane.afterWrite = {
+            if pane.writes.last == "enter" { #expect(pane.paint == Self.claudeBox("[Image #1]")) }
+        }
+        #expect(await typing.send(Self.imagePath + " ", route: .chat, attach: nil) == .submitted)
+        #expect(pane.writes == [Self.imagePath + " ", "enter"])
+    }
+
+    @Test func aChipThatNeverComesLeavesTheDraftPastedWithNoEnter() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        guard case .refused(.notSubmitted) = await typing.send(Self.imagePath, route: .chat, attach: nil) else {
+            Issue.record("Enter went in without the chip")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath])
+    }
+
+    @Test func aChipThatWasThereBeforeThePasteIsNotTheChipForIt() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("[Image #1]")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        guard case .refused(.notSubmitted) = await typing.send(Self.imagePath, route: .chat, attach: nil) else {
+            Issue.record("Enter went in on the old chip")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath])
+    }
+
+    @Test func aSecondChipAppendedToAnOldOneIsTheChipForThePaste() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("[Image #1]")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        Self.rewrites(pane, into: Self.claudeBox("[Image #1] [Image #2]"), afterReads: 2)
+        #expect(await typing.send(Self.imagePath, route: .chat, attach: nil) == .submitted)
+        #expect(pane.writes == [Self.imagePath, "enter"])
+    }
+
+    @Test func eachImagePathOfAPasteNeedsItsOwnChip() async throws {
+        let two = Self.imagePath + " /Users/me/.heeler/staged/second.jpg"
+        for (chipped, submitted) in [("[Image #1]", false), ("[Image #1] [Image #2]", true)] {
+            let pane = Pane()
+            pane.paint = Self.claudeBox("")
+            let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+            _ = try await typing.readScreen()
+            Self.rewrites(pane, into: Self.claudeBox(chipped), afterReads: 2)
+            let outcome = await typing.send(two, route: .chat, attach: nil)
+            #expect((outcome == .submitted) == submitted, "\(chipped)")
+            #expect(pane.writes == (submitted ? [two, "enter"] : [two]), "\(chipped)")
+        }
+    }
+
+    @Test func aChipTheBoxWrapsAcrossRowsStillCounts() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox(width: 12, "")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        Self.rewrites(pane, into: Self.claudeBox(width: 12, "[Image", "#1]"), afterReads: 2)
+        #expect(await typing.send(Self.imagePath, route: .chat, attach: nil) == .submitted)
+    }
+
+    @Test func aPathInsideWordsStaysTextSoNothingWaitsForAChip() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        let text = "look at \(Self.imagePath) please"
+        pane.echo = { Self.claudeBox($0) }
+        #expect(await typing.send(text, route: .chat, attach: nil) == .submitted)
+        #expect(pane.writes == [text, "enter"])
+        #expect(clock.sleeps.isEmpty)
+    }
+
+    @Test func aPastedTextChipIsNotWaitedFor() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        let long = String(repeating: "word ", count: 400)
+        Self.rewrites(pane, into: Self.claudeBox("[Pasted text #1 +1 lines]"), afterReads: 1)
+        #expect(await typing.send(long, route: .chat, attach: nil) == .submitted)
+        #expect(clock.sleeps.isEmpty)
+    }
+
+    @Test func otherProgramsKeepTheirPathsAsText() async throws {
+        let pane = Pane()
+        pane.program = .codex
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        #expect(await typing.send(Self.imagePath, route: .chat, attach: nil) == .submitted)
+        #expect(clock.sleeps.isEmpty)
+    }
+
+    // MARK: A paste left in the box for Enter
+
+    /// Send it for the ticket the typing holds.
+    private func submit(
+        _ typing: CmuxChatTyping, verifying: ComposerWriteVerification?
+    ) async -> CheckedSendOutcome {
+        await typing.submitWithheld(ticket: typing.withheldTicket ?? UUID(), verifying: verifying)
+    }
+
+    /// A send whose paste went in and whose Enter was withheld, with the box
+    /// showing `typed`.
+    private func withheldPaste(
+        _ pane: Pane, state: CmuxChatTyping.InputState = .init()
+    ) async throws -> CmuxChatTyping {
+        pane.paint = Self.claudeBox("")
+        let typing = CmuxChatTyping(state: state, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.echo = { _ in Self.claudeBox("[Image #1]") }
+        pane.afterWrite = { pane.foregroundPID = 99 }
+        guard case .refused(.notSubmitted) = await typing.send(Self.imagePath, route: .chat, attach: nil) else {
+            Issue.record("The paste was not withheld")
+            return typing
+        }
+        pane.afterWrite = nil
+        pane.echo = nil
+        pane.foregroundPID = 42
+        return typing
+    }
+
+    @Test func aPasteLeftInTheBoxIsSubmittedByEnterAlone() async throws {
+        let pane = Pane()
+        let typing = try await withheldPaste(pane)
+        #expect(typing.withheldTicket != nil)
+        #expect(await submit(typing, verifying: nil) == .submitted)
+        #expect(pane.writes == [Self.imagePath, "enter"])
+        #expect(!typing.withheldTicket != nil)
+        guard case .refused = await submit(typing, verifying: nil) else {
+            Issue.record("Enter went in twice")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath, "enter"])
+    }
+
+    @Test(arguments: ["typed since", "connection", "new process", "box empty", "other text", "dialog", "not live", "blocked", "session"])
+    func sendItPressesNothingOnceWhatWasCheckedHasMoved(change: String) async throws {
+        let pane = Pane()
+        let typing = try await withheldPaste(pane)
+        switch change {
+        case "typed since": pane.localWrites = 1
+        case "connection": pane.connectionID = UUID()
+        case "new process": pane.start = "after"
+        case "box empty": pane.paint = Self.claudeBox("")
+        case "other text": pane.paint = Self.claudeBox("something else")
+        case "dialog": pane.paint = try ScreenFixture.text("claude-02-c1-bash-blocked")
+        case "not live": pane.live = false
+        case "blocked": pane.blocked = true
+        default: break
+        }
+        let proof = change == "session" ? ComposerWriteVerification(session: { _ in false }) : nil
+        guard case .refused = await submit(typing, verifying: proof) else {
+            Issue.record("Enter went in after \(change)")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath], "\(change)")
+    }
+
+    @Test func aNewProcessIdPassesForTheSameAgentKindOnlyWithTheSessionProven() async throws {
+        for proven in [true, false] {
+            let pane = Pane()
+            let typing = try await withheldPaste(pane)
+            pane.foregroundPID = 77
+            let proof = proven ? ComposerWriteVerification(session: { _ in true }) : nil
+            #expect((await submit(typing, verifying: proof) == .submitted) == proven, "\(proven)")
+        }
+    }
+
+    @Test func aQueuedPasteIsNotOfferedForEnterAndANewSendDropsTheOldOne() async throws {
+        let queuedPane = Pane()
+        queuedPane.queued = ["draft"]
+        let queued = CmuxChatTyping(open: { try queuedPane.open() })
+        _ = try await queued.readScreen()
+        _ = await queued.send("draft", route: .chat, attach: nil)
+        #expect(!queued.withheldTicket != nil)
+
+        let pane = Pane()
+        let typing = try await withheldPaste(pane)
+        pane.paint = Self.claudeBox("")
+        pane.echo = { Self.claudeBox($0) }
+        #expect(await typing.send("next", route: .chat, attach: nil) == .submitted)
+        #expect(!typing.withheldTicket != nil)
+    }
+
+    @Test func aReconnectedTypingSharingThePaneStateStillHoldsTheDraftButNotForANewConnection() async throws {
+        let pane = Pane()
+        let state = CmuxChatTyping.InputState()
+        _ = try await withheldPaste(pane, state: state)
+        pane.connectionID = UUID()
+        let resumed = CmuxChatTyping(state: state, open: { try pane.open() })
+        _ = try await resumed.readScreen()
+        guard case .refused = await submit(resumed, verifying: nil) else {
+            Issue.record("Enter went into another connection")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath])
+    }
+
+    @Test func theProjectionsComposerSendPassesTheWithheldDraftThroughAndStopsWhenNoLongerCurrent() async throws {
+        let pane = Pane()
+        let typing = try await withheldPaste(pane)
+        final class Current: @unchecked Sendable { var now = true }
+        let current = Current()
+        let send = CmuxComposerSend(typing: typing, isCurrent: { current.now })
+        let ticket = try #require(send.withheldTicket)
+        current.now = false
+        guard case .failed = await send.submitWithheld(ticket: ticket, verifying: nil) else {
+            Issue.record("A superseded projection pressed Enter")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath])
+        current.now = true
+        #expect(await send.submitWithheld(ticket: ticket, verifying: nil) == .submitted)
+        #expect(pane.writes == [Self.imagePath, "enter"])
+    }
+
+    // MARK: A path pasted into the input from terminal mode
+
+    @Test(arguments: ["empty box", "draft in box"])
+    func aStagedPathIsPastedIntoTheInputBoxWithNoEnter(box: String) async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox(box == "empty box" ? "" : "look at")
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        try await typing.pasteIntoInput(Self.imagePath)
+        #expect(pane.writes == [Self.imagePath])
+    }
+
+    @Test(arguments: ["dialog", "not live", "no box", "typed since read"])
+    func aStagedPathIsNotPastedWhereNoInputBoxIsReadyForIt(state: String) async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        switch state {
+        case "dialog": pane.paint = try ScreenFixture.text("claude-02-c1-bash-blocked")
+        case "not live": pane.live = false
+        case "no box": pane.paint = "plain output"
+        default: pane.beforeCheckedWrite = { pane.localWrites = 1 }
+        }
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        await #expect(throws: (any Error).self) { try await typing.pasteIntoInput(Self.imagePath) }
+        #expect(pane.writes.isEmpty, "\(state)")
+    }
+
+    // MARK: What the box must hold
+
+    @Test(arguments: ["Please inspect cat.png", "/Users/me/cat.png please", "see /Users/me/cat.png"])
+    func proseThatEndsInAnImageNameWaitsForNoChip(prose: String) async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.echo = { Self.claudeBox($0) }
+        #expect(await typing.send(prose, route: .chat, attach: nil) == .submitted)
+        #expect(pane.writes == [prose, "enter"])
+        #expect(clock.sleeps.isEmpty)
+    }
+
+    @Test func aBoxWithTheRightChipCountButOtherTextIsNotTheDraft() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        Self.rewrites(pane, into: Self.claudeBox("stranger [Image #1]"), afterReads: 2)
+        guard case .refused(.notSubmitted) = await typing.send(Self.imagePath, route: .chat, attach: nil) else {
+            Issue.record("Enter went in on another draft")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath])
+    }
+
+    @Test func textAroundAPathStaysAfterTheChipInTheBox() async throws {
+        let text = "/Users/me/.heeler/staged/a.png\nwhat is this"
+        for (shown, submitted) in [("[Image #1]what is this", true), ("what is this [Image #1]", false)] {
+            let pane = Pane()
+            pane.paint = Self.claudeBox("")
+            let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+            _ = try await typing.readScreen()
+            Self.rewrites(pane, into: Self.claudeBox(shown), afterReads: 2)
+            let outcome = await typing.send(text, route: .chat, attach: nil)
+            #expect((outcome == .submitted) == submitted, "\(shown)")
+        }
+    }
+
+    @Test func aDraftChangedAfterTheSuccessfulPollGetsNoEnterAndNoSendIt() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        Self.rewrites(pane, into: Self.claudeBox("[Image #1]"), afterReads: 2)
+        var checked = 0
+        pane.beforeCheckedWrite = {
+            checked += 1
+            if checked == 2 { pane.paint = Self.claudeBox("[Image #1] edited on the Mac") }
+        }
+        guard case .refused(.notSubmitted) = await typing.send(Self.imagePath, route: .chat, attach: nil) else {
+            Issue.record("Enter went in on a changed draft")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath])
+        guard case .refused = await submit(typing, verifying: nil) else {
+            Issue.record("Send it pressed Enter on a changed draft")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath])
+    }
+
+    @Test func aChipThatCameAfterTheWindowCanStillBeSentAsTheDraftItWas() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        guard case .refused(.notSubmitted) = await typing.send(Self.imagePath, route: .chat, attach: nil) else {
+            Issue.record("Enter went in without the chip")
+            return
+        }
+        #expect(typing.withheldTicket != nil)
+        pane.paint = Self.claudeBox("[Image #1]")
+        #expect(await submit(typing, verifying: nil) == .submitted)
+        #expect(pane.writes == [Self.imagePath, "enter"])
+    }
+
+    @Test func noTicketRemainsWhereEnterMayHaveLeftOrAPasteMayHaveLeftSinceTheOne() async throws {
+        let pane = Pane()
+        let typing = try await withheldPaste(pane)
+        #expect(typing.withheldTicket != nil)
+        pane.afterWrite = { pane.loseAnswer = true }
+        #expect(await submit(typing, verifying: nil) == .outcomeUnknown)
+        #expect(!typing.withheldTicket != nil)
+
+        let second = Pane()
+        let again = try await withheldPaste(second)
+        second.afterWrite = { second.loseAnswer = true }
+        #expect(await again.send("newer", route: .chat, attach: nil) == .outcomeUnknown)
+        #expect(!again.withheldTicket != nil)
+    }
+
+    @Test func aTicketOfAnEarlierPasteDoesNotPressEnterForALaterOne() async throws {
+        let pane = Pane()
+        let typing = try await withheldPaste(pane)
+        let old = try #require(typing.withheldTicket)
+        pane.paint = Self.claudeBox("")
+        pane.echo = { _ in Self.claudeBox("[Image #1]") }
+        pane.afterWrite = { pane.foregroundPID = 99 }
+        _ = await typing.send(Self.imagePath, route: .chat, attach: nil)
+        pane.afterWrite = nil
+        pane.echo = nil
+        pane.foregroundPID = 42
+        let current = try #require(typing.withheldTicket)
+        #expect(current != old)
+        guard case .refused = await typing.submitWithheld(ticket: old, verifying: nil) else {
+            Issue.record("An old ticket pressed Enter")
+            return
+        }
+        #expect(!pane.writes.contains("enter"))
+        #expect(await typing.submitWithheld(ticket: current, verifying: nil) == .submitted)
+    }
+
+    @Test(arguments: ["no binding", "binding", "binding refuses", "superseded"])
+    func theProjectionsSendTakesANewPidOnlyOnTheCallersOwnSessionProofCheckedAfterTheNewPid(
+        case name: String
+    ) async throws {
+        final class Flag: @unchecked Sendable { var current = true }
+        let flag = Flag()
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.afterWrite = { pane.foregroundPID = 99 }
+        var sessionSawNewPid: [Bool] = []
+        let proof: ComposerWriteVerification? = name == "no binding" ? nil
+            : ComposerWriteVerification(session: { _ in
+                sessionSawNewPid.append(pane.foregroundPID == 99)
+                return name != "binding refuses"
+            })
+        let send = CmuxComposerSend(typing: typing, isCurrent: { flag.current })
+        if name == "superseded" { pane.afterWrite = { pane.foregroundPID = 99; flag.current = false } }
+        let outcome = await send.send("draft", route: .chat, attach: nil, verifying: proof)
+        #expect((outcome == .submitted) == (name == "binding"), "\(name)")
+        #expect(pane.writes.contains("enter") == (name == "binding"), "\(name)")
+        if name == "binding" { #expect(sessionSawNewPid.last == true) }
+    }
+
+    @Test func aSendItBoundToTheCallersSessionChecksItAfterTheNewPidToo() async throws {
+        let pane = Pane()
+        let typing = try await withheldPaste(pane)
+        pane.foregroundPID = 77
+        var sawNewPid = false
+        let proof = ComposerWriteVerification(session: { _ in sawNewPid = pane.foregroundPID == 77; return true })
+        #expect(await submit(typing, verifying: proof) == .submitted)
+        #expect(sawNewPid)
+    }
+
+    @Test(arguments: ["before the read", "after the read", "at the write turn"])
+    func aStagedPathIsNotPastedOnceTheAgentItWasAddedToIsNotInThePane(when: String) async throws {
+        final class Occupant: @unchecked Sendable { var holds = true }
+        let occupant = Occupant()
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        switch when {
+        case "before the read": occupant.holds = false
+        case "after the read": pane.readDelay = { occupant.holds = false }
+        default: pane.beforeCheckedWrite = { occupant.holds = false }
+        }
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        await #expect(throws: (any Error).self) {
+            try await typing.pasteIntoInput(Self.imagePath, holds: { occupant.holds })
+        }
+        #expect(pane.writes.isEmpty, "\(when)")
+    }
+
+    @Test(arguments: ["[Image #1] edited on the Mac", "[Image #2]"])
+    func aTicketMintedAfterAnAcceptedReadKeepsThatReadsRowsExactly(changed: String) async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.echo = { _ in Self.claudeBox("[Image #1]") }
+        var checked = 0
+        pane.beforeCheckedWrite = {
+            checked += 1
+            if checked == 2 { pane.paint = Self.claudeBox(changed) }
+        }
+        guard case .refused(.notSubmitted) = await typing.send(Self.imagePath, route: .chat, attach: nil) else {
+            Issue.record("Enter went in on a changed draft")
+            return
+        }
+        #expect(typing.withheldTicket != nil)
+        guard case .refused = await submit(typing, verifying: nil) else {
+            Issue.record("Send it matched a box other than the one that was read")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath])
+    }
+
+    @Test func ordinaryTextIsSentAsBuild44DidWithNoBoxCheckAndNoTicket() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let clock = ManualClock()
+        let typing = CmuxChatTyping(clock: clock.clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        #expect(await typing.send("draft", route: .chat, attach: nil) == .submitted)
+        #expect(pane.writes == ["draft", "enter"])
+        #expect(clock.sleeps.isEmpty)
+        #expect(typing.withheldTicket == nil)
+        pane.afterWrite = { pane.foregroundPID = 99 }
+        _ = await typing.send("again", route: .chat, attach: nil)
+        #expect(typing.withheldTicket == nil)
+    }
+
+    @Test func aLateChipTicketIsLockedToTheRowsItsFirstSendItAccepted() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        guard case .refused(.notSubmitted) = await typing.send(Self.imagePath, route: .chat, attach: nil) else {
+            Issue.record("Enter went in without the chip")
+            return
+        }
+        pane.paint = Self.claudeBox("[Image #1]")
+        pane.beforeCheckedWrite = {
+            pane.paint = Self.claudeBox("[Image #2]")
+            pane.beforeCheckedWrite = nil
+        }
+        guard case .refused = await submit(typing, verifying: nil) else {
+            Issue.record("Enter went in on a box that changed under it")
+            return
+        }
+        #expect(typing.withheldTicket != nil)
+        guard case .refused = await submit(typing, verifying: nil) else {
+            Issue.record("A second Send it accepted the changed chip")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath])
+        #expect(typing.withheldTicket == nil)
     }
 }

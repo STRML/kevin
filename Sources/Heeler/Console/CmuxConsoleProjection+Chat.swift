@@ -116,6 +116,12 @@ extension CmuxConsoleProjection {
     }
     func pasteIntoAgent(_ text: String, paneID: String) async throws { try await typing(paneID).paste(text) }
 
+    func pasteImagePathIntoInput(
+        _ path: String, paneID: String, holds: @escaping @MainActor @Sendable () -> Bool
+    ) async throws {
+        try await typing(paneID).pasteIntoInput(path, holds: holds)
+    }
+
     func openChat(_ paneID: String) async throws -> CmuxChatAttach {
         let user = UUID()
         let surface = try await AsyncDeadline.run(for: chatDeadline) {
@@ -295,13 +301,14 @@ final class CmuxComposerSend: CheckedComposerSend {
     func send(_ text: String, route: ComposerRoute, attach: AgentAttachStore?,
               verifying: ComposerWriteVerification?) async -> CheckedSendOutcome {
         guard isCurrent() else { return .failed(CmuxFailure.notConnected.localizedDescription) }
-        var combined = verifying ?? ComposerWriteVerification()
-        let checkSession = combined.session
-        combined.session = { [isCurrent] target in
-            guard isCurrent() else { return false }
-            return await checkSession?(target) ?? true
-        }
-        return await typing.send(text, route: route, attach: attach, verifying: combined)
+        return await typing.send(text, route: route, verifying: verifying, current: isCurrent)
+    }
+
+    var withheldTicket: UUID? { typing.withheldTicket }
+
+    func submitWithheld(ticket: UUID, verifying: ComposerWriteVerification?) async -> CheckedSendOutcome {
+        guard isCurrent() else { return .failed(CmuxFailure.notConnected.localizedDescription) }
+        return await typing.submitWithheld(ticket: ticket, verifying: verifying, current: isCurrent)
     }
 }
 

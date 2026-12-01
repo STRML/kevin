@@ -756,6 +756,7 @@ struct AgentTerminalView: View {
                 jumpNewer: { jumpToNewerMessageOrLive() },
                 lastViewportFrame: { messageJump.lastViewportFrame })
             composer.bindAttachInput(attach.input)
+            bindImagePasteIntoInput()
             // Arm before rejoin so a full pipeline replacement can claim the
             // keyboard while Direct Input still owns raised intent.
             if isOnStage() {
@@ -769,6 +770,7 @@ struct AgentTerminalView: View {
             attach.close.didReturnToScreen()
         }
         .onDisappear {
+            composer.pastesImagesIntoInput = nil
             attach.close.didLeaveScreen(
                 reportingTo: console.outcomeReporter(
                     on: agent.hostID, title: String(localized: "Couldn't Close Agent")))
@@ -937,6 +939,18 @@ struct AgentTerminalView: View {
             lastPresentedHeight: keyboardInset.lastPresentedHeight,
             presentation: composerKeyboardPresentation,
             softwareKeyboardDismissed: keyboardInset.isSoftwareKeyboardDismissed)
+    }
+
+    /// On a cmux Host an image staged from this page goes into the Agent's
+    /// input as its path, in place of a pill that Chat would send.
+    private func bindImagePasteIntoInput() {
+        guard hosts.first(where: { $0.id == agent.hostID })?.serverKind == .cmux else { return }
+        let hostID = agent.hostID
+        let paneID = agent.agent.paneID
+        let corePin = session.corePin
+        composer.pastesImagesIntoInput = { [console] path in
+            try await console.pasteImagePathIntoInput(path, paneID: paneID, on: hostID, keepingTo: corePin)
+        }
     }
 
     /// `anchorsClose` is true for the one input chrome on screen; during the

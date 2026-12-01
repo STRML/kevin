@@ -142,6 +142,13 @@ protocol ConsoleHostProjection: AnyObject, Sendable {
     func sendAgentKeys(_ keys: [String], to paneID: String) async throws
     func pasteIntoAgent(_ text: String, paneID: String) async throws
 
+    /// Pastes a staged image's path into the Agent's input box, alone and
+    /// with no Enter, where the box is ready for it. Only a Host that takes
+    /// images from the terminal page offers it.
+    func pasteImagePathIntoInput(
+        _ path: String, paneID: String, holds: @escaping @MainActor @Sendable () -> Bool
+    ) async throws
+
     // MARK: The live connection
 
     func terminalRunner() -> TerminalSessionRunner
@@ -250,9 +257,26 @@ protocol CheckedComposerSend: AnyObject {
     func send(
         _ text: String, route: ComposerRoute, attach: AgentAttachStore?, verifying: ComposerWriteVerification?
     ) async -> CheckedSendOutcome
+
+    /// The ticket for a paste of this Send's own that is in the program's
+    /// input box with Enter known never to have left, so the Composer may
+    /// offer to submit it. Each paste invalidates the one before, and Enter
+    /// that may have left consumes it.
+    var withheldTicket: UUID? { get }
+
+    /// Presses Enter once for that ticket's paste, after rereading that it
+    /// is the same session, the same Agent and the same box, with nothing
+    /// typed since. Nothing else goes out.
+    func submitWithheld(ticket: UUID, verifying: ComposerWriteVerification?) async -> CheckedSendOutcome
 }
 
 extension CheckedComposerSend {
+    var withheldTicket: UUID? { nil }
+
+    func submitWithheld(ticket _: UUID, verifying _: ComposerWriteVerification?) async -> CheckedSendOutcome {
+        .refused(.inputNotReady(String(localized: "Nothing from Kevin is waiting in the input box.")))
+    }
+
     func send(_ text: String, route: ComposerRoute, attach: AgentAttachStore?) async -> CheckedSendOutcome {
         await send(text, route: route, attach: attach, verifying: nil)
     }
@@ -356,6 +380,12 @@ extension ConsoleHostProjection {
     ) -> TerminalStopOffer? { nil }
 
     func checkedChatTyping(at _: String) -> (any CheckedChatTyping)? { nil }
+
+    func pasteImagePathIntoInput(
+        _: String, paneID _: String, holds _: @escaping @MainActor @Sendable () -> Bool
+    ) async throws {
+        throw HerdrCoreChatTyping.Refusal(message: String(localized: "This Host does not take an image into the terminal's input."))
+    }
 
     func checkedChatStop(
         for _: String,
