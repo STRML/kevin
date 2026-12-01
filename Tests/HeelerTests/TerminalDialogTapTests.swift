@@ -60,9 +60,10 @@ struct TerminalDialogTapTests {
 
     @Test func aWrappedMouseOptionClicksTheStartOfItsLabelAndNeverItsContinuation() throws {
         let ansi = try ScreenFixture.text("claude-39-c8-phone-question-titled-rule")
-            .replacingOccurrences(of: "Large", with: "Review changes")
+            .replacingOccurrences(of: "2.\u{1B}[0m Large", with: "2.\u{1B}[0m Review changes")
             .replacingOccurrences(of: "Choose the large size", with: "\u{1B}[0mbefore release")
         let screen = ANSIScreenDecoder.decode(ansi)
+        #expect(screen.columns == 62)
         let dialog = try #require(BlockedDialogParser.parse(screen, program: .claude).dialog)
         #expect(dialog.option(2)?.label == "Review changes before release")
         let layout = TerminalDialogLayout(dialog: dialog, screen: screen, viewport: screen.rows.map(\.text),
@@ -74,8 +75,9 @@ struct TerminalDialogTapTests {
 
     @Test func aRepeatedLabelBesideOtherContentCannotCreateAnAccessibleMouseAction() throws {
         let ansi = try ScreenFixture.text("claude-39-c8-phone-question-titled-rule")
-            .replacingOccurrences(of: "Large", with: "Review changes\u{1B}[38;2;153;153;153m · Review changes")
+            .replacingOccurrences(of: "2.\u{1B}[0m Large", with: "2.\u{1B}[0m Review changes\u{1B}[38;2;153;153;153m · Review changes")
         let screen = ANSIScreenDecoder.decode(ansi)
+        #expect(screen.columns == 62)
         let dialog = try #require(BlockedDialogParser.parse(screen, program: .claude).dialog)
         #expect(dialog.option(2)?.label == "Review changes")
         let layout = TerminalDialogLayout(dialog: dialog, screen: screen, viewport: screen.rows.map(\.text),
