@@ -873,7 +873,7 @@ struct HerdrCoreChatTests {
         let reason = ChatUnavailableReason.cannotTellSession(.claude)
         #expect(reason.title == "Can't Tell the Conversation")
         #expect(reason.explanation.contains("terminal"))
-        #expect(reason.guideURL(launchNotice: nil)?.fragment == "cant-tell-the-conversation")
+        #expect(reason.guideURL(launchNotice: nil) == nil)
         #expect(reason.offersRetry)
         chat.end()
         rig.store.setHosts([])
