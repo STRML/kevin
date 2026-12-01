@@ -382,7 +382,8 @@ struct TmuxConsoleTests {
         #expect(catalog.consoleHosts.map(\.id) == [tui.id, added.id])
         #expect(catalog.integratedHosts.map(\.id) == [tui.id, added.id])
         #expect(catalog.supportsLiveActivities(for: added.id))
-        #expect(catalog.supportsLiveActivities(for: tui.id))
+        // Kevin writes nothing into a Herdr plugin's files, so a Herdr TUI Host has none.
+        #expect(!catalog.supportsLiveActivities(for: tui.id))
     }
 
     @Test func hostDetailFollowsTheConsoleReadingTheServer() {
