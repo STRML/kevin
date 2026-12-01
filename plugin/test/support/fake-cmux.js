@@ -153,6 +153,14 @@ export class FakeCmux {
     await this.start();
   }
 
+  /** A new cmux behind the same socket: new boot, new sequence, streams cut. */
+  reboot() {
+    this.bootId = randomUUID();
+    this.seq = 0;
+    this.#retained = [];
+    this.cutStreams();
+  }
+
   dropStreams() {
     this.gapNext = true;
     for (const stream of this.#streams.keys()) stream.destroy();

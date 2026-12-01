@@ -3,7 +3,7 @@
   "files": [
     {
       "path": "cmux/follower.js",
-      "sha256": "9b1b48426552bcccecba93a8e5221e2e4e406332dafeb6d65f81bcbcffee35e3"
+      "sha256": "b782b3e9b8f6eb55058648e78524907fabdd7427ce8fc8cbb8c448cdee88470c"
     },
     {
       "path": "cmux/host.js",
@@ -15,7 +15,7 @@
     },
     {
       "path": "cmux/panes.js",
-      "sha256": "71b58280ac6f6f60252c1fa111010f7aa12ef17885d1d67bed1ca97d6c09b3ff"
+      "sha256": "51d03b35a1a8ef6ea85482b1c72a6967c3dcd63905f41db51a9084e413467976"
     },
     {
       "path": "cmux/signals.js",
@@ -27,7 +27,7 @@
     },
     {
       "path": "cmux/turn-state.js",
-      "sha256": "9255d9f21c1c89cc199eb75465fa5ee5fce70c09a6c0018e3c9146f8dfae0a42"
+      "sha256": "ca9042e796ffb00b052f37c356e653029651653159fc8f8c44a02cdbe26c4cbd"
     },
     {
       "path": "core/agent-rule.js",
@@ -95,7 +95,7 @@
     },
     {
       "path": "notifications/notifier.js",
-      "sha256": "6e142c34507aed198816488b307c438cb58bd5d4021b802327b5c2fd428f135c"
+      "sha256": "7ccf409d58e1741dbe191aaa603f1def1877aaffa1ea3f7f98cb2560c3294d2a"
     },
     {
       "path": "notifications/seen-marks.js",

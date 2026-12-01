@@ -51,6 +51,7 @@ let sender;
 let clock;
 let helper;
 let answers;
+let answer;
 
 async function waitFor(condition, what, limitMs = 3000) {
   const deadline = Date.now() + limitMs;
@@ -66,31 +67,33 @@ const settle = async () => {
   await sleep(DEBOUNCE_MS * 4);
 };
 
+const register = (...tokens) =>
+  writeFileSync(
+    join(directory, "notifications.json"),
+    JSON.stringify({
+      v: 1,
+      devices: tokens.map((token) => ({
+        token,
+        key: randomBytes(32).toString("base64url"),
+        env: "sandbox",
+        session: "cmux",
+        notify: { blocked: true, done: true },
+      })),
+    }),
+  );
+
 const delivered = () => apns.requests.filter((request) => request.answered === 200);
 
 beforeEach(async () => {
   directory = mkdtempSync(join(tmpdir(), "hh-pause-"));
   writeFileSync(join(directory, "notify.json"), JSON.stringify({ debounce_ms: DEBOUNCE_MS, retry_delay_ms: 1 }));
-  writeFileSync(
-    join(directory, "notifications.json"),
-    JSON.stringify({
-      v: 1,
-      devices: [
-        {
-          token: "a0".repeat(32),
-          key: randomBytes(32).toString("base64url"),
-          env: "sandbox",
-          session: "cmux",
-          notify: { blocked: true, done: true },
-        },
-      ],
-    }),
-  );
+  register("a0".repeat(32));
   answers = [{ status: 429, headers: { "retry-after": "900" }, body: { reason: "TooManyRequests" } }];
+  answer = () => answers.shift() ?? { status: 200 };
   apns = await startApnsFor(directory, (request) => {
-    const answer = answers.shift() ?? { status: 200 };
-    request.answered = answer.status;
-    return answer;
+    const response = answer(request);
+    request.answered = response.status;
+    return response;
   });
   clock = stoodInClock();
   sender = createApnsSender({ directory, now: clock.now });
@@ -142,6 +145,27 @@ suite("an alert APNs puts off for fifteen minutes", () => {
     await clock.advance(2_000);
     await waitFor(() => delivered().length === 2, "both deliveries");
     assert.equal(apns.requests.length, 3);
+  });
+
+  test("reaches one device after another has used up its own retries", async () => {
+    const slow = "a0".repeat(32);
+    const failing = "b0".repeat(32);
+    register(slow, failing);
+    let slowAnswers = [{ status: 429, headers: { "retry-after": "900" } }];
+    answer = (request) =>
+      request.body.token === failing
+        ? { status: 429, headers: { "retry-after": "1" } }
+        : (slowAnswers.shift() ?? { status: 200 });
+    cmux.notify("a", "Permission");
+    await waitFor(() => apns.requests.length === 2, "a send to each device");
+    await sleep(30);
+    const sentTo = (token) => apns.requests.filter((request) => request.body.token === token);
+    await clock.advance(899_000);
+    assert.deepEqual([sentTo(slow).length, sentTo(failing).length], [1, 6]);
+    await clock.advance(2_000);
+    await waitFor(() => delivered().length === 1, "the slow device's delivery");
+    await clock.advance(3_600_000);
+    assert.deepEqual([sentTo(slow).length, sentTo(failing).length], [2, 6]);
   });
 
   test("still gives up after five sends that APNs refused", async () => {

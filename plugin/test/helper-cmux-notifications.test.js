@@ -629,6 +629,34 @@ suite("cmux event stream drops", () => {
     assert.equal(lines("lost cmux"), 0);
   });
 
+  test("keeps nothing from a process read that outlasted its cmux", async () => {
+    let release;
+    const read = new Promise((done) => (release = done));
+    let isHeld = false;
+    launch({
+      inspectProcess: async (pid) => {
+        if (pid !== 900) return processVerdict(pid);
+        isHeld = true;
+        await read;
+        return { interactive: false, core: false, tmux: null };
+      },
+    });
+    await settle();
+    for (let prompt = 0; prompt < 20; prompt += 1) cmux.hook("a", "UserPromptSubmit");
+    await settle();
+    cmux.hook("a", "UserPromptSubmit", 900);
+    await waitFor(() => isHeld, "the held read");
+    const former = cmux.seq;
+    cmux.reboot();
+    await waitFor(() => cmux.streaming, "the new cmux's stream", 1000);
+    release();
+    await settle();
+    const saved = JSON.parse(readFileSync(join(directory, "cmux", "panes.json"), "utf8"));
+    assert.equal(saved.boot, cmux.bootId);
+    assert.ok(saved.seq === null || saved.seq < former, `saved sequence ${saved.seq}`);
+    assert.deepEqual(saved.panes, {});
+  });
+
   test("repeats nothing for a device that registers again", async () => {
     launch();
     await settle();

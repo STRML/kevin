@@ -2,6 +2,33 @@
   "version": 1,
   "scenarios": [
     {
+      "name": "an OMP dialog that may have closed in a gap is not announced afterwards",
+      "agent": "omp",
+      "steps": [
+        {"watch": true},
+        {"prompt": true},
+        {"program": "blocked"},
+        {"expect": []},
+        {"gap": true},
+        {"present": false},
+        {"expect": []}
+      ]
+    },
+    {
+      "name": "an unread prompt still holds an OMP pane blocked after a gap",
+      "agent": "omp",
+      "steps": [
+        {"watch": true},
+        {"prompt": true},
+        {"program": "blocked"},
+        {"notify": "Needs input"},
+        {"expect": []},
+        {"gap": true},
+        {"present": false},
+        {"expect": ["blocked"]}
+      ]
+    },
+    {
       "name": "an OMP dialog that closes and reopens between two looks pushes again",
       "agent": "omp",
       "steps": [

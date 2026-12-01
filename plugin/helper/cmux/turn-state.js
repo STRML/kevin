@@ -64,6 +64,7 @@ export class CmuxTurnState {
     else if (!isNew && notice !== null && notice.createdAt > this.since) this.#revisit(notice, since, requestAt);
     if (sample.kind === "omp") this.#noteProgram(sample.programState, sample.programAt ?? 0, since);
     if (notice === null && !held) this.#noteCleared();
+    this.#dropUnknownDialog(sample, notice);
     if (this.phase === "done" && (watched || isReadNotice(notice))) this.seen = this.turn;
   }
 
@@ -77,6 +78,14 @@ export class CmuxTurnState {
     // A tool can run beside a prompt nobody has read yet, or an open dialog.
     if (ATTENTION.has(this.phase) && isWaiting) this.passedOver = weakAt;
     else this.#move("working", weakAt);
+  }
+
+  // A dialog known only from the program's word may have closed once that word is
+  // lost. A prompt cmux still lists unread holds the pane by itself.
+  #dropUnknownDialog({ kind, programState = null }, notice) {
+    const isOnlyDialog = kind === "omp" && this.phase === "blocked" && this.dialog === this.episode;
+    const asks = notice !== null && !notice.read && (notice.class === "permission" || notice.class === "waiting");
+    if (isOnlyDialog && programState === null && !asks) this.phase = null;
   }
 
   #noteProgram(state, at, since) {

@@ -248,9 +248,10 @@ async function watch({ directory, connect, book, notifier, userActive, timings, 
       failed: (reason) => complain(`cannot subscribe to cmux's events: ${reason.message}`),
       skipped(seq) {
         complain("some events could not be replayed and were skipped");
+        const boot = book.boot;
         enqueue(() => {
-          book.noteSequence(seq);
-          book.forgetProgramStates();
+          book.noteSequence(seq, boot);
+          book.forgetProgramStates(boot);
         });
       },
     },
@@ -258,7 +259,8 @@ async function watch({ directory, connect, book, notifier, userActive, timings, 
       isStreamLive = true;
       complain(`connected to cmux ${ack.boot_id}`);
       book.enter(ack.boot_id);
-      if (ack.resume?.gap === true) book.forgetProgramStates();
+      // In turn, so what an earlier event said cannot return after a gap.
+      if (ack.resume?.gap === true) enqueue(() => book.forgetProgramStates(ack.boot_id));
       const isUsable = requests !== null && !requests.connection.isClosed;
       if (!isUsable || (requests.boot !== null && requests.boot !== ack.boot_id)) openConnection();
       requests.boot = ack.boot_id;
@@ -266,9 +268,11 @@ async function watch({ directory, connect, book, notifier, userActive, timings, 
     },
     onEvent(event) {
       enqueue(async () => {
+        // What an earlier cmux sent says nothing of this one.
+        if (event.boot_id !== book.boot) return;
         const news = paneSignal(event);
         if (news !== null) await book.note(news);
-        book.noteSequence(event.seq);
+        book.noteSequence(event.seq, event.boot_id);
         if (wakesALook(event, news)) due.wake();
       });
     },

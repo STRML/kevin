@@ -75,7 +75,8 @@ carries no subagent marker.
   beside the dialog, a cleared notification and an old read notification leave it
   open. Other agents' records are not read, because their permission prompts
   already arrive as notifications. After lost events the Helper forgets what was
-  last reported. Its `error` state is not read.
+  last reported, and ends a Blocked episode that only that report held; one with
+  an unread prompt behind it stays. Its `error` state is not read.
 - **Seen.** A read notification is seen. So is a pane that is focused in a
   frontmost cmux window while the user is at the Mac: its screen is unlocked and
   it had input in the last two minutes. A finished turn seen that way pushes
