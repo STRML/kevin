@@ -20,6 +20,12 @@ const PER_SURFACE = 8;
 // The process table's start time is whole seconds, floored.
 const START_SLACK_S = 1;
 
+// What cmux's own record says a pane is doing, for a pane none of whose signals the Helper has seen.
+const LIFECYCLE_STATUS = { idle: "idle", running: "working", backgroundWorkPending: "idle", needsInput: "blocked" };
+
+/** The status cmux's record of a pane's session implies, or "unknown". */
+export const statusOfEntry = (entry) => LIFECYCLE_STATUS[entry?.lifecycle] ?? "unknown";
+
 const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const isPid = (value) => Number.isSafeInteger(value) && value > 1;
 
@@ -131,6 +137,17 @@ export function hookSessions({ home, starts, now = Date.now }) {
         seeds.set(surface, { ...seed, provenAt });
       }
       return seeds;
+    },
+    /** Every surface the files list, with its Agent, whether or not anything proves its process. */
+    async listed() {
+      const surfaces = [];
+      for (const kind of Object.keys(FILES)) {
+        const read = await readEntries(join(directory, FILES[kind]), files.get(kind));
+        if (read === null) continue;
+        files.set(kind, read);
+        for (const surface of read.bySurface.keys()) surfaces.push({ surface, kind });
+      }
+      return surfaces;
     },
     /** Takes what was proven for nothing: the next read asks the process table again. */
     invalidate() {

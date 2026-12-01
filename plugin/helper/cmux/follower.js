@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { registeredSessions } from "../shared/delivery/registrations.js";
 import { normalizeTmuxSocketName } from "../tmux/socket-name.js";
-import { hookSessions, withSeed } from "./hook-sessions.js";
+import { hookSessions, statusOfEntry, withSeed } from "./hook-sessions.js";
 import { processInspector, processStarts, userActivityReader } from "./host.js";
 import { CMUX_SESSION, cmuxNotifier, includesText, wantsCmuxFollower } from "./notifier.js";
 import { PaneBook } from "./panes.js";
@@ -122,16 +122,13 @@ function paneRecords({ terminals, notices, watched }, book, requests, seedOf) {
   return records;
 }
 
-// What cmux's own record says a pane is doing, for a pane none of whose signals the Helper has seen.
-const LIFECYCLE_STATUS = { idle: "idle", running: "working", backgroundWorkPending: "idle", needsInput: "blocked" };
-
 /** The panes whose one-line summary is kept: the ones this Helper follows, with where their turn stands. */
 function summaryItems(notifier, records) {
   const { terminals } = notifier.sessionNamed(CMUX_SESSION);
   return [...records].flatMap(([address, pane]) => {
     const turns = terminals.get(address)?.turns;
     if (turns === undefined || pane.kind === null || pane.excluded || pane.unsure) return [];
-    const status = turns.agentStatus === "unknown" ? (LIFECYCLE_STATUS[pane.entry?.lifecycle] ?? "unknown") : turns.agentStatus;
+    const status = turns.agentStatus === "unknown" ? statusOfEntry(pane.entry) : turns.agentStatus;
     return [{ surface: pane.surface, status, counters: [turns.turn, turns.episode], pane }];
   });
 }
