@@ -91,6 +91,22 @@ class Failure(Exception):
         self.message = message
 
 
+# Run after the profile, which can put other directories ahead of the wrappers cmux seeds into PATH
+# to follow its agents. Only a directory this user alone can write is trusted.
+SHIMS = r"""for _kevin_root in "$CMUX_CLAUDE_WRAPPER_SHIM_ROOT" "$CMUX_AGENT_COMMAND_SHIM_ROOT"; do
+  case $_kevin_root in /*) ;; *) continue ;; esac
+  [ -d "$_kevin_root" ] && [ ! -L "$_kevin_root" ] && [ -O "$_kevin_root" ] || continue
+  [ -z "$(/usr/bin/find "$_kevin_root" -prune \( -perm -020 -o -perm -002 \))" ] || continue
+  PATH="$_kevin_root:$PATH"
+done
+export PATH"""
+# cmux learns a pane's tty from its shell's prompt hooks, which a program started this way never runs.
+REPORT_TTY = r"""if [ -n "$CMUX_PANEL_ID" ] && [ -n "$CMUX_SOCKET_PATH" ] && _kevin_tty=$(/usr/bin/tty); then
+  printf 'report_tty %s --tab=%s --panel=%s\n' "${_kevin_tty##*/}" "$CMUX_TAB_ID" "$CMUX_PANEL_ID" |
+    /usr/bin/nc -U -w 1 "$CMUX_SOCKET_PATH" >/dev/null 2>&1 &
+fi"""
+
+
 def connect_socket():
     path = os.environ.get("CMUX_SOCKET_PATH") or os.path.expanduser(DEFAULT_SOCKET)
     if os.stat(path).st_uid != os.getuid():
@@ -287,6 +303,7 @@ def launch_of(command):
     shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/zsh"
     script = ["unset KEVIN_LAUNCH"]
     script += ["export %s=%s" % (name, shlex.quote(value)) for name, value in sorted(environment.items())]
+    script += [SHIMS, REPORT_TTY]
     script.append("exec " + " ".join(map(shlex.quote, arguments or [shell, "-l"])))
     fields["initial_command"] = "%s -lic %s" % (shlex.quote(shell), shlex.quote(LAUNCH))
     fields["startup_environment"] = {"KEVIN_LAUNCH": "\n".join(script)}

@@ -776,6 +776,62 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(
                     json.loads(printed[-1]), [arguments, "x 'y' $z", "", False], (shell, completed.stderr))
 
+    def run_launch(self, call, home, environment, replace=()):
+        command = call["initial_command"].replace(shlex.quote(pwd.getpwuid(os.getuid()).pw_shell), "/bin/zsh", 1)
+        script = call["startup_environment"]["KEVIN_LAUNCH"]
+        for old, new in replace:
+            self.assertIn(old, script)
+            script = script.replace(old, new)
+        completed = {}
+        for shell in ("/bin/zsh", "/bin/bash", "/bin/sh"):
+            completed[shell] = subprocess.run(
+                ["/bin/bash", "--noprofile", "--norc", "-c", "exec -l " + command.replace("/bin/zsh", shell, 1)],
+                env=dict(environment, KEVIN_LAUNCH=script, HOME=str(home), PATH="/usr/bin:/bin"),
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+        return completed
+
+    def executable(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\n" + text + "\n")
+        path.chmod(0o755)
+
+    def test_the_agent_shims_of_cmux_stay_ahead_of_what_the_profile_adds(self):
+        call = self.launch(argv=["claude"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            shim, other = root / "shim", root / "other"
+            self.executable(shim / "claude", "echo shim")
+            self.executable(other / "claude", "echo other")
+            for name in (".zshrc", ".bash_profile", ".profile"):
+                (root / name).write_text('PATH="%s:$PATH"; export PATH\n' % other)
+            for variable in ("CMUX_CLAUDE_WRAPPER_SHIM_ROOT", "CMUX_AGENT_COMMAND_SHIM_ROOT"):
+                for shell, completed in self.run_launch(call, root, {variable: str(shim)}).items():
+                    self.assertEqual(completed.stdout.decode().split()[-1:], ["shim"], (shell, completed.stderr))
+            shim.chmod(0o777)
+            unsafe = self.run_launch(call, root, {"CMUX_AGENT_COMMAND_SHIM_ROOT": str(shim)})
+            for shell, completed in unsafe.items():
+                self.assertEqual(completed.stdout.decode().split()[-1:], ["other"], (shell, completed.stderr))
+
+    def test_a_launched_program_reports_its_tty_as_cmux_shells_do(self):
+        call = self.launch(argv=["/bin/echo", "ran"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            sent = root / "sent"
+            self.executable(root / "tty", "echo /dev/ttys042")
+            self.executable(root / "nc", 'echo "$@" >> %s; cat >> %s' % (sent, sent))
+            environment = {
+                "CMUX_SOCKET_PATH": str(root / "c.sock"), "CMUX_TAB_ID": WORKSPACE, "CMUX_PANEL_ID": NEW}
+            stubs = [("/usr/bin/tty", str(root / "tty")), ("/usr/bin/nc", str(root / "nc"))]
+            for shell, completed in self.run_launch(call, root, environment, stubs).items():
+                self.assertEqual(completed.stdout.decode().split()[-1:], ["ran"], (shell, completed.stderr))
+            expected = "report_tty ttys042 --tab=%s --panel=%s" % (WORKSPACE, NEW)
+            until(lambda: sent.exists() and sent.read_text().count(expected) == 3, what="tty report")
+            self.assertIn("-U -w 1 " + str(root / "c.sock"), sent.read_text())
+            sent.unlink()
+            self.run_launch(call, root, {}, stubs)
+            time.sleep(0.3)
+            self.assertFalse(sent.exists())
+
     def test_a_launch_that_cannot_be_exact_creates_nothing(self):
         loop = Loop(self)
         loop.expect("inventory")
