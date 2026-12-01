@@ -9,6 +9,8 @@ import { join } from "node:path";
 
 import { followRegisteredSessions } from "../helper/core/follower.js";
 import { processInspector, userActivityReader } from "../helper/cmux/host.js";
+import { PaneBook } from "../helper/cmux/panes.js";
+import { CmuxTurnState } from "../helper/cmux/turn-state.js";
 import { resolveCmuxSocket } from "../helper/cmux/socket.js";
 import { noticeClass, noticesBySurface, paneSignal } from "../helper/cmux/signals.js";
 
@@ -212,6 +214,63 @@ suite("cmux wire words", () => {
     const entry = (id, created_at) => ({ id, surface_id: "abc", subtitle: "Completed", created_at, is_read: false });
     const notices = noticesBySurface([entry("new", "2026-12-01T00:00:02Z"), entry("old", "2026-12-01T00:00:01Z")]);
     assert.equal(notices.get("ABC").id, "new");
+  });
+});
+
+suite("cmux turn order", () => {
+  test("counts a Completed written to the second as after work in that second", () => {
+    const turns = new CmuxTurnState();
+    const second = Date.parse("2026-12-01T00:00:10Z");
+    turns.noteSample({
+      strongAt: second + 200,
+      weakAt: second + 500,
+      notice: { id: "n", class: "completed", createdAt: second, read: false },
+    });
+    assert.equal(turns.agentStatus, "idle");
+    assert.equal(turns.isDoneFor(), true);
+  });
+});
+
+suite("cmux process verdict memory", () => {
+  const signal = { surface: "ABC", kind: "claude", pid: 700, lastingProcess: true, activity: null, at: 1 };
+
+  test("looks at a process id again after a minute, since the system reuses them", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "hh-cmux-book-"));
+    let clock = 0;
+    let interactive = false;
+    const book = new PaneBook({
+      path: join(directory, "panes.json"),
+      inspectProcess: async () => ({ interactive, core: false, tmux: null }),
+      isCoveredElsewhere: () => false,
+      now: () => clock,
+    });
+    await book.note(signal);
+    interactive = true;
+    clock = 59_000;
+    await book.note(signal);
+    assert.equal(book.paneFor("ABC").excluded, true);
+    clock = 61_000;
+    await book.note(signal);
+    assert.equal(book.paneFor("ABC").excluded, false);
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  test("keeps what it saw of a process that has since exited", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "hh-cmux-book-"));
+    let clock = 0;
+    let running = true;
+    const book = new PaneBook({
+      path: join(directory, "panes.json"),
+      inspectProcess: async () => (running ? { interactive: true, core: false, tmux: null } : null),
+      isCoveredElsewhere: () => false,
+      now: () => clock,
+    });
+    await book.note(signal);
+    running = false;
+    clock = 61_000;
+    await book.note(signal);
+    assert.equal(book.paneFor("ABC").excluded, false);
+    rmSync(directory, { recursive: true, force: true });
   });
 });
 

@@ -6,22 +6,26 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 const VERSION = 1;
+const VERDICT_LIFE_MS = 60_000;
+const ACTIVITY_FIELDS = { strong: "strongAt", weak: "weakAt", request: "requestAt" };
 
-const emptyPane = () => ({ kind: null, pid: null, excluded: false, strongAt: 0, weakAt: 0 });
+const emptyPane = () => ({ kind: null, pid: null, excluded: false, strongAt: 0, weakAt: 0, requestAt: 0 });
 const emptyBook = () => ({ boot: null, since: 0, seq: null, panes: {} });
 
 export class PaneBook {
   #path;
   #inspect;
   #isCoveredElsewhere;
+  #now;
   #book = emptyBook();
   #verdicts = new Map();
   #saved = null;
 
-  constructor({ path, inspectProcess, isCoveredElsewhere }) {
+  constructor({ path, inspectProcess, isCoveredElsewhere, now = Date.now }) {
     this.#path = path;
     this.#inspect = inspectProcess;
     this.#isCoveredElsewhere = isCoveredElsewhere;
+    this.#now = now;
     try {
       const file = JSON.parse(readFileSync(path, "utf8"));
       if (file?.v === VERSION && typeof file.panes === "object") this.#book = { ...emptyBook(), ...file };
@@ -69,25 +73,28 @@ export class PaneBook {
       }
     }
     pane.kind = kind;
-    if (activity === "strong") pane.strongAt = Math.max(pane.strongAt, at);
-    if (activity === "weak") pane.weakAt = Math.max(pane.weakAt, at);
+    const field = ACTIVITY_FIELDS[activity];
+    if (field !== undefined) pane[field] = Math.max(pane[field] ?? 0, at);
     this.#book.panes[surface] = pane;
   }
 
   /** True or false for a process that could be judged, null when the read failed. */
   async #isEligible(pid, lastingProcess) {
-    if (this.#verdicts.has(pid)) return this.#verdicts.get(pid);
+    const known = this.#verdicts.get(pid);
+    if (known !== undefined && this.#now() - known.at < VERDICT_LIFE_MS) return known.eligible;
     let verdict;
     try {
       verdict = await this.#inspect(pid);
     } catch {
-      return null;
+      return known?.eligible ?? null;
     }
+    // An exited process stays what it was seen to be.
+    if (verdict === null && known !== undefined) return known.eligible;
     if (verdict === null && !lastingProcess) return null;
     // A process gone before anyone looked was a one-shot run.
     const eligible =
       verdict !== null && verdict.interactive && !verdict.core && !this.#isCoveredElsewhere(verdict);
-    this.#verdicts.set(pid, eligible);
+    this.#verdicts.set(pid, { eligible, at: this.#now() });
     return eligible;
   }
 
