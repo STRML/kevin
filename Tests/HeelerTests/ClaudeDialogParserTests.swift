@@ -50,6 +50,22 @@ struct ClaudeDialogParserTests {
         #expect(question.focus == DialogFocusState(focusedOrdinal: 1))
     }
 
+    @Test("Claude’s phone multi-select retains its checkboxes, navigation and wrapped footer")
+    func cmuxMultiSelectQuestion() throws {
+        let grid = try ScreenFixture.cmuxQuestion("multi")
+        let result = ClaudeDialogParser.parse(grid.chatScreen)
+        let question = try #require(result.dialog)
+        #expect(question.kind == .claudeQuestion)
+        #expect(question.title == "Which parts?")
+        #expect(question.progress == "Parts")
+        #expect(question.subject.questionHeaders == ["Parts", "Speed"])
+        #expect(question.isMultiSelect)
+        #expect(question.options.map(\.label) == ["App", "Helper", "Docs", "Type something", "Next", "Chat about this"])
+        #expect(question.options.map(\.number) == [1, 2, 3, 4, nil, 5])
+        #expect(question.options.map(\.isChecked) == [false, false, false, false, nil, nil])
+        #expect(question.focus == DialogFocusState(focusedOrdinal: 1))
+    }
+
     @Test("A Bash permission dialog")
     func bash() throws {
         let dialog = try dialog("claude-02-c1-bash-blocked")
