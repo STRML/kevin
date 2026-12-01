@@ -202,6 +202,25 @@ suite("the Helper with apns.json", () => {
     assert.equal(fake.requests.length, 1);
   });
 
+  test("BadDeviceToken in one environment moves the registration to the one that accepts", async () => {
+    await apns((request) =>
+      request.env === "production" ? { status: 200 } : { status: 400, body: { reason: "BadDeviceToken" } });
+    register();
+    becomeBlocked(notificationListener({ directory, log }));
+
+    await waitFor(() => registrations()[0]?.env === "production", "the stored environment");
+    assert.deepEqual(alerts().map((request) => request.env), ["sandbox", "production"]);
+    assert.equal(registrations()[0].token, TOKEN_A);
+  });
+
+  test("BadDeviceToken in both environments drops that registration", async () => {
+    await apns(() => ({ status: 400, body: { reason: "BadDeviceToken" } }));
+    register();
+    becomeBlocked(notificationListener({ directory, log }));
+    await waitFor(() => registrations().length === 0, "the pruning");
+    assert.equal(fake.requests.length, 2);
+  });
+
   test("410 for an activity token drops only live_activity", async () => {
     await apns(() => ({ status: 410, body: { reason: "Unregistered" } }));
     register();
