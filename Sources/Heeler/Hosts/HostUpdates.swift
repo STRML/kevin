@@ -101,7 +101,7 @@ struct HostUpdateItem: Identifiable, Equatable, Sendable {
         _ status: HeelerPluginStatus?, on record: Host,
         bundled: PluginVersion = HeelerPluginCompatibility.bundled
     ) -> HostUpdateItem? {
-        guard let status else { return nil }
+        guard AppIdentity.offersHerdrPlugin, let status else { return nil }
         let presentation = HeelerPluginPresentation(
             status, session: record.sessionName, endpoint: record.herdrEndpoint, bundled: bundled)
         let state: State

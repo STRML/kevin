@@ -332,7 +332,7 @@ struct NewHostWizardView: View {
                 Section {
                     ForEach(scan.missing, id: \.kind) { @Sendable missing in
                         MainActorContent {
-                            if missing.kind == .rex {
+                            if missing.kind == .rex || !AppIdentity.offersHerdrPlugin {
                                 // The Setup Guide sets up herdr. A Rex named
                                 // missing runs already, under an account this
                                 // one cannot use (ADR 0049).

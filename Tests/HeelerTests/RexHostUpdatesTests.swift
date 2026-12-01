@@ -110,19 +110,20 @@ struct RexHostUpdatesTests {
         #expect(await calls.helperReads == [tmux.id, tmux.id, tmux.id])
         let snapshot = store.snapshot
         #expect(snapshot.groups.map(\.id) == [machine.id])
-        #expect(snapshot.items.map(\.id) == [.plugin(tui.id), .helper(machine.id)])
+        #expect(snapshot.items.map(\.id) == [.helper(machine.id)])
         #expect(!snapshot.items.contains { $0.record == rex.id })
         #expect(snapshot.items.allSatisfy { $0.state == .updateAvailable })
         // The Helper serves tmux alone on this Host.
         #expect(snapshot.item(.helper(machine.id))?.item.scope == "Tmux, Rex")
-        #expect(snapshot.badge == .count(2))
-        #expect(snapshot.tag(for: machine.id) == .updates(2))
-        #expect(snapshot.card == .available(updates: 2, hosts: 1, components: [.plugin, .helper]))
+        #expect(snapshot.badge == .count(1))
+        #expect(snapshot.tag(for: machine.id) == .updates(1))
+        #expect(snapshot.card == .available(updates: 1, hosts: 1, components: [.helper]))
 
         store.updateAll()
         await settle(store)
 
-        #expect(await calls.pluginUpdates == [tui.id])
+        // The plugin is read but never listed, so nothing updates it.
+        #expect(await calls.pluginUpdates.isEmpty)
         #expect(await calls.helperUpdates == [tmux.id])
     }
 
