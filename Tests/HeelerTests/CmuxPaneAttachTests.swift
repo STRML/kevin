@@ -658,7 +658,22 @@ extension CmuxPaneAttachTests {
         var now = ContinuousClock.now
         var hold: ScriptedTransportCallGate?
         var refusesScrolls = false
+        /// What the Host answers each scroll with; nil answers with nothing.
+        var receipt: (@MainActor (Int) -> CmuxReply?)?
         private(set) var attach: CmuxPaneAttach?
+
+        var scrolls: [CmuxPaneAttach.Input] {
+            moves.filter { if case .scroll = $0 { true } else { false } }
+        }
+
+        private func record(_ input: CmuxPaneAttach.Input) async throws {
+            writes.append(input)
+            if case .scroll = input, self.refusesScrolls { throw TerminalAttachInputError.notSent }
+            if let gate = self.hold {
+                self.hold = nil
+                await gate.waitUntilOpen()
+            }
+        }
 
         /// The writes, each scroll without the instant it must leave by.
         var moves: [CmuxPaneAttach.Input] {
@@ -674,12 +689,10 @@ extension CmuxPaneAttachTests {
             screen: CmuxGrid.Screen = .alternate, mouse: Bool = true, reading: Bool = true
         ) async throws -> TerminalAttachSession {
             let attach = CmuxPaneAttach(surfaceID: pane, now: { self.now }, write: { input in
-                self.writes.append(input)
-                if case .scroll = input, self.refusesScrolls { throw TerminalAttachInputError.notSent }
-                if let gate = self.hold {
-                    self.hold = nil
-                    await gate.waitUntilOpen()
-                }
+                try await self.record(input)
+            }, scroll: { input in
+                try await self.record(input)
+                return self.receipt?(self.scrolls.count)
             }, release: {})
             self.attach = attach
             let session = attach.open(columns: columns, rows: rows)
@@ -693,12 +706,19 @@ extension CmuxPaneAttachTests {
 
         func paint(
             columns: Int = 80, rows: Int = 24, screen: CmuxGrid.Screen = .alternate, mouse: Bool,
-            cursorRow: Int? = nil
+            cursorRow: Int? = nil, lines: [String] = [], sequence: Int = 0
         ) {
             attach?.receive(CmuxGrid(
                 surfaceID: pane, columns: columns, rows: rows, activeScreen: screen,
                 cursor: cursorRow.map { .init(row: $0, column: 0) },
-                modes: mouse ? [.init(code: 1000, on: true)] : [], rowSpans: []))
+                modes: mouse ? [.init(code: 1000, on: true)] : [],
+                rowSpans: lines.enumerated().map { .init(row: $0.offset, column: 0, text: $0.element) }),
+                sequence: sequence)
+        }
+
+        /// Text rows `first..<first + 8`, as a screen that scrolled to show them.
+        func paintWindow(from first: Int, sequence: Int) {
+            paint(rows: 8, mouse: true, lines: (first..<first + 8).map { "line \($0)" }, sequence: sequence)
         }
     }
 
@@ -806,7 +826,8 @@ extension CmuxPaneAttachTests {
         await session.end()
     }
 
-    @Test(.timeLimit(.minutes(1))) func aBurstBehindAScrollStillOutGoesAsOneCommand() async throws {
+    /// Every unit is one line, so no command moves more than a finger did.
+    @Test(.timeLimit(.minutes(1))) func aBurstGoesOutAsSingleLinesBehindTheGap() async throws {
         let wheel = Wheel()
         let gate = ScriptedTransportCallGate()
         wheel.hold = gate
@@ -814,11 +835,76 @@ extension CmuxPaneAttachTests {
         try await session.sendAcknowledged(reports(64, 3))
         await gate.waitForEntry()
         try await session.sendAcknowledged(reports(64, 4))
-        try await session.sendAcknowledged(reports(64, 5))
         await gate.open()
-        try await settles { wheel.writes.count == 2 }
         try await quiet()
-        #expect(wheel.moves == [.scroll(lines: 1, column: 7, row: 4), .scroll(lines: 3, column: 7, row: 4)])
+        #expect(wheel.moves == [.scroll(lines: 1, column: 7, row: 4)], "the 16 ms gap has not passed")
+        wheel.now += .milliseconds(20)
+        try await settles { wheel.writes.count == 2 }
+        #expect(wheel.moves == [.scroll(lines: 1, column: 7, row: 4), .scroll(lines: 1, column: 7, row: 4)])
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func twoUnitsAreOutAtMostUntilAGridCreditsTheOldest() async throws {
+        let wheel = Wheel()
+        wheel.receipt = { _ in CmuxReply(afterSeq: 1) }
+        let session = try await wheel.open()
+        wheel.paintWindow(from: 10, sequence: 1)
+        try await session.sendAcknowledged(reports(64, 12))
+        try await settles { wheel.scrolls.count == 1 }
+        wheel.now += .milliseconds(20)
+        try await settles { wheel.scrolls.count == 2 }
+        wheel.now += .milliseconds(20)
+        try await quiet()
+        #expect(wheel.scrolls.count == 2, "two units wait for a grid")
+        wheel.paintWindow(from: 9, sequence: 2)
+        wheel.now += .milliseconds(20)
+        try await settles { wheel.scrolls.count == 3 }
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aGridNoNewerThanTheReplysFenceCreditsNothing() async throws {
+        let wheel = Wheel()
+        wheel.receipt = { _ in CmuxReply(afterSeq: 5) }
+        let session = try await wheel.open()
+        wheel.paintWindow(from: 10, sequence: 4)
+        try await session.sendAcknowledged(reports(64, 12))
+        try await settles { wheel.scrolls.count == 1 }
+        wheel.now += .milliseconds(20)
+        try await settles { wheel.scrolls.count == 2 }
+        wheel.paintWindow(from: 9, sequence: 5)
+        wheel.now += .milliseconds(20)
+        try await quiet()
+        #expect(wheel.scrolls.count == 2)
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func anUnseenUnitIsWrittenOffAndTriedOnceMoreThenTheTargetRests() async throws {
+        let wheel = Wheel()
+        wheel.receipt = { _ in CmuxReply(afterSeq: 1) }
+        let session = try await wheel.open()
+        try await session.sendAcknowledged(reports(64, 3))
+        try await settles { wheel.scrolls.count == 1 }
+        wheel.now += .milliseconds(900)
+        try await settles { wheel.scrolls.count == 2 }
+        wheel.now += .milliseconds(900)
+        try await quiet()
+        #expect(wheel.scrolls.count == 2, "two attempts at one target are all it gets")
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aQueuedReplyEndsTheGestureAndANewDragStartsItAgain() async throws {
+        let wheel = Wheel()
+        wheel.receipt = { _ in CmuxReply(queued: true, afterSeq: 1) }
+        let session = try await wheel.open()
+        try await session.sendAcknowledged(reports(64, 12))
+        try await settles { wheel.scrolls.count == 1 }
+        wheel.now += .milliseconds(20)
+        try await quiet()
+        #expect(wheel.scrolls.count == 1)
+        session.beginScrollDrag()
+        wheel.now += .milliseconds(20)
+        try await session.sendAcknowledged(reports(64, 3))
+        try await settles { wheel.scrolls.count == 2 }
         await session.end()
     }
 
@@ -906,24 +992,13 @@ extension CmuxPaneAttachTests {
         await session.end()
     }
 
-    @Test(.timeLimit(.minutes(1))) func aScrollMustLeaveSoonAfterItsFirstWaitingLine() async throws {
+    @Test(.timeLimit(.minutes(1))) func aUnitMustLeaveSoonAfterItIsDispatched() async throws {
         let wheel = Wheel()
-        let gate = ScriptedTransportCallGate()
-        wheel.hold = gate
         let session = try await wheel.open()
         let start = wheel.now
         try await session.sendAcknowledged(reports(64, 3))
-        await gate.waitForEntry()
-        try await session.sendAcknowledged(reports(64, 3))
-        wheel.now += .milliseconds(150)
-        try await session.sendAcknowledged(reports(64, 3))
-        await gate.open()
-        try await settles { wheel.writes.count == 2 }
-        let leaveBy = start + .milliseconds(200)
-        #expect(wheel.writes == [
-            .scroll(lines: 1, column: 7, row: 4, sendBy: leaveBy),
-            .scroll(lines: 2, column: 7, row: 4, sendBy: leaveBy),
-        ])
+        try await settles { wheel.writes.count == 1 }
+        #expect(wheel.writes == [.scroll(lines: 1, column: 7, row: 4, sendBy: start + .milliseconds(200))])
         await session.end()
     }
 
