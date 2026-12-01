@@ -17,6 +17,9 @@ struct HostConsoleLink {
     /// Dials one Server again, leaving the Host's other Servers alone.
     var retry: (@MainActor @Sendable (Host.ID) async -> Void)?
 
+    var generations: [Host.ID: UInt64] = [:]
+    var roomsClient: (@MainActor @Sendable (Host.ID) async -> SwarmRoomsClient?)?
+
     func lookFollowUp(of machine: HostMachine) -> HostLookFollowUp {
         HostLookFollowUp(servers: machine.servers.map { (id: $0.id, status: statuses[$0.id]) })
     }
