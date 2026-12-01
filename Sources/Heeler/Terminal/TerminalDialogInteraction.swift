@@ -41,7 +41,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
     private var arm = TerminalDialogArm()
     private var timeout: Task<Void, Never>?
     private var sending: Task<Void, Never>?
-    private var lastSent: TerminalDialogChoice?
+    private var lastSent: (attachment: CmuxAttachment, dialog: BlockedDialog, choice: TerminalDialogChoice)?
     private var down: TerminalDialogChoice?
     private var staleTouch = false
     private var scrollbar: TerminalScrollbar?
@@ -101,7 +101,6 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
         screen = nil
         dialog = nil
         layout = nil
-        lastSent = nil
         setAccessibility([])
     }
 
@@ -141,7 +140,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
             let armed = arm.choice != nil
             disarm()
             if down != nil { staleTouch = true }
-            if previous != dialog { lastSent = nil }
+            if let held = lastSent, held.attachment != next.attachment || held.dialog != dialog { lastSent = nil }
             layout = newLayout
             rebuildAccessibility()
             if armed { notice(BlockedCardStore.changedMessage) }
@@ -200,27 +199,29 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
     private func activate(_ choice: TerminalDialogChoice) {
         guard sending == nil, let frame, let dialog, let view,
               let target = layout?.targets.first(where: { $0.choice == choice }) else { return }
-        guard lastSent != choice else { notice(String(localized: "Waiting for the terminal to change.")); return }
+        guard lastSent?.choice != choice else { notice(String(localized: "Waiting for the terminal to change.")); return }
         if arm.tap(choice, now: .now) {
             disarm()
-            lastSent = choice
+            lastSent = (frame.attachment, dialog, choice)
             if let window = view.window { window.addGestureRecognizer(outside) }
             sending = Task { [weak self] in
                 guard let self else { return }
                 defer { sending = nil; outside.view?.removeGestureRecognizer(outside) }
+                var mayHaveTyped = false
                 do {
                     let plan = try TerminalDialogAnswer.plan(choice, on: dialog)
-                    try await TerminalDialogAnswer.send(choice, on: dialog, io: frame.io) { [weak self] in
+                    try await TerminalDialogAnswer.send(choice, on: dialog, io: frame.io,
+                                                        deliveryMayHaveStarted: { mayHaveTyped = $0 }) { [weak self] in
                         guard let self, self.view?.window?.windowScene?.activationState == .foregroundActive,
                               source?.frame()?.sameTerminal(as: frame) == true else { return false }
                         return !Task.isCancelled
                     }
                     if !Task.isCancelled, plan.focusesInput { source?.focusInput() }
                 } catch {
-                    if !Task.isCancelled {
-                        notice((error as? HerdrCoreChatTyping.Refusal)?.message
-                               ?? String(localized: "Answer stopped. Check the terminal before trying again."))
-                    }
+                    if !mayHaveTyped { lastSent = nil }
+                    guard self.view?.window?.windowScene?.activationState == .foregroundActive, source?.frame() != nil else { return }
+                    if mayHaveTyped { notice(String(localized: "Answer stopped. Check the terminal before trying again.")) }
+                    else { notice((error as? HerdrCoreChatTyping.Refusal)?.message ?? BlockedCardStore.changedMessage) }
                 }
             }
         } else {

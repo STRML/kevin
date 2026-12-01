@@ -82,6 +82,7 @@ enum TerminalDialogAnswer {
 
     @MainActor
     static func send(_ choice: TerminalDialogChoice, on shown: BlockedDialog, io: BlockedScreenIO,
+                     deliveryMayHaveStarted: @MainActor (Bool) -> Void = { _ in },
                      current: @escaping @MainActor @Sendable () -> Bool) async throws {
         let changed = HerdrCoreChatTyping.Refusal(message: BlockedCardStore.changedMessage)
         guard current(), let write = io.typeWhileShowing else { throw changed }
@@ -90,6 +91,7 @@ enum TerminalDialogAnswer {
               parsed == shown, current() else { throw changed }
         let plan = try Self.plan(choice, on: shown)
         var expected = shown
+        var sentEarlierKey = false
         for step in plan.steps {
             try Task.checkCancellation()
             guard current() else { throw changed }
@@ -98,9 +100,18 @@ enum TerminalDialogAnswer {
                 // Each planner step has its own fresh read, including Enter after navigation.
                 guard keys.count == 1 else { throw changed }
                 let prior = expected
-                try await write(.keys(keys)) { screen in
-                    guard BlockedDialogParser.parse(screen, program: prior.program).dialog == prior else { return false }
-                    return await current()
+                deliveryMayHaveStarted(true)
+                do {
+                    try await write(.keys(keys)) { screen in
+                        guard BlockedDialogParser.parse(screen, program: prior.program).dialog == prior else { return false }
+                        return await current()
+                    }
+                    sentEarlierKey = true
+                } catch {
+                    if error is HerdrCoreChatTyping.Refusal || error is TerminalAttachInputError {
+                        deliveryMayHaveStarted(sentEarlierKey)
+                    }
+                    throw error
                 }
             case .paste: throw changed
             case .expect(let expectation):
