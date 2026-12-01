@@ -1898,6 +1898,56 @@ class WheelTests(unittest.TestCase):
         self.assertEqual(first["grid"]["row_spans"][0]["text"], "one")
 
 
+class TraceTests(unittest.TestCase):
+    """The recorded-grid traces a phone-side player replays: current, causal and fenced."""
+
+    directory = ROOT / "plugin/test-vectors/cmux-scroll-traces"
+
+    def traces(self):
+        files = sorted(self.directory.glob("*.jsonl"))
+        self.assertGreaterEqual(len(files), 9)
+        return {path.stem: [json.loads(line) for line in path.read_text().splitlines()] for path in files}
+
+    def test_the_files_are_what_the_generator_writes(self):
+        script = ROOT / "scripts/cmux-scroll-trace.py"
+        result = subprocess.run([SYSTEM_PYTHON, "-I", str(script), "--check"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_each_trace_runs_in_time_and_numbers_its_grids_from_one(self):
+        for name, events in self.traces().items():
+            self.assertEqual(events[0]["t"], "header", name)
+            self.assertEqual(events[0]["name"], name)
+            body = events[1:]
+            self.assertEqual([event["at"] for event in body], sorted(event["at"] for event in body), name)
+            grids = [event for event in body if event["t"] == "grid"]
+            self.assertEqual([grid["seq"] for grid in grids], list(range(1, len(grids) + 1)), name)
+            for first, second in zip(grids, grids[1:]):
+                self.assertNotEqual(first["grid"], second["grid"], name)
+
+    def test_after_seq_is_the_number_of_grids_emitted_when_the_wheel_was_sent(self):
+        for name, events in self.traces().items():
+            grids = [event for event in events if event["t"] == "grid"]
+            for wheel in (event for event in events if event["t"] == "wheel"):
+                self.assertLessEqual(wheel["sent"], wheel["at"], name)
+                if "delivery" in wheel["reply"]:
+                    emitted = sum(1 for grid in grids if grid["at"] <= wheel["sent"])
+                    self.assertEqual(wheel["reply"]["after_seq"], emitted, (name, wheel["wheel_seq"]))
+
+    def test_the_cases_a_player_must_meet_are_there(self):
+        traces = self.traces()
+        for name in ("duplicate-rows", "first-paint-730", "unrelated-redraw", "omitted-frames",
+                     "late-paint-after-cancel", "queued", "zero-overscan-reverse", "quiet-pane", "plain"):
+            self.assertIn(name, traces)
+        first = [event for event in traces["first-paint-730"] if event["t"] == "grid"][1]
+        self.assertGreaterEqual(first["at"], 730)
+        late = traces["late-paint-after-cancel"]
+        cancel = next(event["at"] for event in late if event["t"] == "mark")
+        self.assertTrue(any(event["t"] == "grid" and event["at"] > cancel and event["seq"] > 1 for event in late))
+        self.assertEqual(
+            [event["reply"]["delivery"] for event in traces["queued"] if event["t"] == "wheel"], ["sent", "queued"])
+        self.assertEqual([event for event in traces["quiet-pane"] if event["t"] == "grid"][1:], [])
+
+
 class DisconnectedViewerTests(unittest.TestCase):
     """A disconnect on the Mac stands until the user reopens, whoever hears of it first."""
 
