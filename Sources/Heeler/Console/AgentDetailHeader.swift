@@ -641,25 +641,13 @@ struct AgentDetailHeaderBackButton: View {
     }
 }
 
-/// Which other Agents ask for the user, for the back button's count: those that
-/// are blocked or in error, which wait on an answer, and those that are done,
-/// whose result has not been looked at.
+/// The back button's count of the other Agents that ask for the user. Which
+/// Agents do is the store's to say (`ConsoleStore.attentionAgentIDs`): those
+/// shown as blocked, in error or done, by the same effective status as the
+/// switcher's dots.
 enum AgentDetailHeaderAttention {
-    static func wantsAttention(_ status: AgentStatus) -> Bool {
-        switch status {
-        case .blocked, .error, .done: true
-        default: false
-        }
-    }
-
-    /// `status` is how each Agent is shown, which the strip decides: the Host's
-    /// status, except that an Agent the Host calls idle can show as blocked from
-    /// a question seen only in Chat.
-    static func count(
-        in agents: [ConsoleAgent], excluding open: ConsoleAgent.ID,
-        status: (ConsoleAgent) -> AgentStatus = { $0.agent.status }
-    ) -> Int {
-        agents.count { $0.id != open && wantsAttention(status($0)) }
+    static func count(ids: Set<ConsoleAgent.ID>, excluding open: ConsoleAgent.ID) -> Int {
+        ids.count - (ids.contains(open) ? 1 : 0)
     }
 
     /// "3", or "9+" past nine; nil for none, which shows no count.
@@ -682,17 +670,9 @@ enum AgentDetailHeaderAttention {
 
 extension ConsoleStore {
     /// How many Agents other than `open` ask for the user. Every use of the
-    /// count, the header's, the rail's and Chat's header key, comes through here,
-    /// so one change below moves them all.
+    /// count, the header's, the rail's and Chat's header key, comes through here.
     func attentionCount(excluding open: ConsoleAgent.ID) -> Int {
-        AgentDetailHeaderAttention.count(in: agents, excluding: open, status: shownStatus)
-    }
-
-    /// How an Agent is shown, which the count reads. The Host's status; where
-    /// the strip shows an idle Agent as blocked from a question seen only in
-    /// Chat, this is the one place to read that instead.
-    private func shownStatus(_ agent: ConsoleAgent) -> AgentStatus {
-        agent.agent.status
+        AgentDetailHeaderAttention.count(ids: attentionAgentIDs, excluding: open)
     }
 }
 
