@@ -2834,6 +2834,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         case .began, .changed, .ended:
             if gesture.state == .began {
                 stopTouchScrollMomentum()
+                onScrollDragBegan?()
                 let location = gesture.location(in: self)
                 let translation = gesture.translation(in: self)
                 pointerScrollLocation = CGPoint(

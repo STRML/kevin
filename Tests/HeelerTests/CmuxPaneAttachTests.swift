@@ -1029,6 +1029,26 @@ extension CmuxPaneAttachTests {
         await session.end()
     }
 
+    /// Momentum has no begin, so the stop stands through it; a native pointer scroll
+    /// gesture begins like a drag, which starts the next touch.
+    @Test(.timeLimit(.minutes(1))) func aPointerGestureBeginEndsAStopThatMomentumKept() async throws {
+        let wheel = Wheel()
+        wheel.receipt = { _ in CmuxReply(queued: true, afterSeq: 1) }
+        let session = try await wheel.open()
+        session.beginScrollDrag()
+        session.scroll(reports(64, 3), rows: 3)
+        try await settles { wheel.scrolls.count == 1 }
+        wheel.now += .seconds(3)
+        session.scroll(reports(64, 6), rows: 3)
+        try await quiet()
+        #expect(wheel.scrolls.count == 1, "momentum after the lift keeps the stop")
+        session.beginScrollDrag()
+        wheel.now += .milliseconds(20)
+        session.scroll(reports(64, 3), rows: 3)
+        try await settles { wheel.scrolls.count == 2 }
+        await session.end()
+    }
+
     /// A pointer wheel after a touch drag and its momentum is its own input.
     @Test(.timeLimit(.minutes(1))) func aPointerWheelAfterAQueuedDragIsANewTouchOnceIdle() async throws {
         let wheel = Wheel()
