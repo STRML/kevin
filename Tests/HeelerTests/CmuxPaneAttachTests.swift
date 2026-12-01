@@ -200,8 +200,8 @@ struct CmuxPaneAttachTests {
         var second: [CmuxPaneAttach.Input] = []
         let a = CmuxPaneAttach(surfaceID: pane, write: { first.append($0) }, release: {})
         let b = CmuxPaneAttach(surfaceID: pane, write: { second.append($0) }, release: {})
-        let one = a.open()
-        let two = b.open()
+        let one = a.open(columns: 80, rows: 24)
+        let two = b.open(columns: 80, rows: 24)
         let grid = CmuxGrid(surfaceID: pane, columns: 80, rows: 24, rowSpans: [.init(row: 0, column: 0, text: "shared")])
         a.receive(grid)
         b.receive(grid)
