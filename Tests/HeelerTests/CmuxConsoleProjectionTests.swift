@@ -1350,15 +1350,45 @@ extension CmuxConsoleProjectionTests {
         try await reconnect(link, project, generation: 2, inventory: try agentInventory(pane, source: "codex"))
         let codex = try #require(project.agentsByPane[pane])
         #expect(cores.listSelection(for: .agent(codex.id), console: store) == .leftBehind(.agent(codex.id)))
+        // What the detail column checks before it mounts the replacement's Chat.
+        #expect(cores.isOnAnotherAgent(codex, console: store))
         // Its raw keys go nowhere either.
         await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
             try await store.sendAgentKeys(["esc"], to: pane, on: host.id, keepingTo: old.corePin)
         }
         #expect(cores.openAnew(.agent(codex.id), console: store))
         let fresh = cores.session(for: codex, console: store)
+        #expect(!cores.isOnAnotherAgent(codex, console: store))
         #expect(fresh !== old)
         #expect(fresh.corePin !== old.corePin)
         #expect(!old.corePin.keepsToSameCore(as: fresh.corePin))
         #expect(cores.listSelection(for: .agent(codex.id), console: store) == .agent(codex.id))
+    }
+}
+
+extension CmuxConsoleProjectionTests {
+    /// A detail kept through a reconnect is made again before the Host lists
+    /// anything, from the row it last had, and holds to that agent.
+    @Test(.timeLimit(.minutes(1))) func aComposerMadeBeforeTheInventoryComesBackHoldsTheAgentItKnew() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let host = Host(address: "mac", username: "dev", serverKind: .cmux)
+        let project = CmuxConsoleProjection(host: host, connect: { link }, onChange: {})
+        let store = ConsoleStore(makeProjection: { _ in project })
+        store.setHosts([host])
+        defer {
+            store.setHosts([])
+            project.end()
+        }
+        project.start(isActive: true)
+        try await reconnect(link, project, generation: 1, inventory: try agentInventory(pane))
+        let claude = try #require(project.agentsByPane[pane])
+        try await reconnect(link, project, generation: 2, inventory: nil)
+        #expect(project.agentsByPane[pane] == nil)
+        let session = store.composerSession(for: claude)
+        link.eventsPipe.continuation.yield(.inventory(generation: 2, try agentInventory(pane, source: "codex")))
+        while project.agentsByPane[pane]?.agent.kind != "codex" { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!session.corePin.keepsToAgent("codex", at: pane))
+        #expect(store.hasLeftAgent(session.corePin, of: claude.id))
     }
 }
