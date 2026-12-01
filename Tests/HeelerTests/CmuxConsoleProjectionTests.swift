@@ -846,3 +846,310 @@ extension CmuxConsoleProjectionTests {
         await lease.close()
     }
 }
+
+extension CmuxConsoleProjectionTests {
+    /// A view on a pane whose program takes the wheel, once a screen is up.
+    private func wheelView(
+        _ project: CmuxConsoleProjection, _ pane: String, on link: RecordingCmuxTransport
+    ) async throws -> (session: TerminalAttachSession, run: Task<Void, any Error>) {
+        await link.paint { sequence in
+            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":\#(sequence),"grid":{"format":"cmux.render-grid.v1","columns":80,"rows":24,"active_screen":"alternate","modes":[{"code":1000,"on":true}],"row_spans":[]}}"#
+            return CmuxEvent(line: Data(line.utf8))
+        }
+        let view = try await watch(project, pane)
+        let screen = try await project.openSurface(pane, user: UUID())
+        while screen.grid == nil { try await Task.sleep(for: .milliseconds(5)) }
+        return view
+    }
+
+    private var threeNotches: Data { Data(String(repeating: "\u{1B}[<64;8;5M", count: 3).utf8) }
+
+    private func scrolls(_ link: RecordingCmuxTransport) async -> Int {
+        await link.commands.filter { if case .scroll = $0.1 { true } else { false } }.count
+    }
+
+    /// A scroll answered late holds typing no longer than it could still leave.
+    @Test(.timeLimit(.minutes(1))) func aKeyDoesNotWaitForAScrollsSlowAnswer() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let view = try await wheelView(project, pane, on: link)
+        let second = try await watch(project, pane)
+        let gate = ScriptedTransportCallGate()
+        await link.script { command in
+            if case .scroll = command { await gate.waitUntilOpen() }
+        }
+        let surface = try await project.openSurface(pane, user: UUID())
+        try await view.session.sendAcknowledged(threeNotches)
+        await gate.waitForEntry()
+        let held = RecordingCmuxTransport.held(pane)
+        let own = Task { try await view.session.sendAcknowledged(Data("a".utf8)) }
+        let other = Task { try await second.session.sendAcknowledged(Data("b".utf8)) }
+        try await Task.sleep(for: .milliseconds(800))
+        let sent = await link.commands.map(\.1).filter {
+            switch $0 {
+            case .scroll, .input: true
+            default: false
+            }
+        }
+        #expect(sent.count == 3)
+        if case .scroll? = sent.first {} else { Issue.record("The key went ahead of the scroll") }
+        #expect(sent.contains(.input(held, text: "a", paste: false)))
+        #expect(sent.contains(.input(held, text: "b", paste: false)))
+        // The scroll is still out, so nothing checked may leave, not even over a
+        // read that counted both keys.
+        try await own.value
+        try await other.value
+        let read = surface.localWrites
+        let lease = try await project.openChat(pane)
+        await #expect(throws: CmuxChatTyping.TypedElsewhere.self) {
+            try await lease.writeUnlessTyped(.keys(["1"]), read, { _ in })
+        }
+        await lease.close()
+        await gate.open()
+        await view.session.end()
+        await second.session.end()
+        try await view.run.value
+        try await second.run.value
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aScrollBehindASlowKeyIsDroppedRatherThanSentLate() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let view = try await wheelView(project, pane, on: link)
+        let second = try await watch(project, pane)
+        let gate = ScriptedTransportCallGate()
+        await link.script { command in
+            if case .input = command { await gate.waitUntilOpen() }
+        }
+        let key = Task { try await second.session.sendAcknowledged(Data("a".utf8)) }
+        await gate.waitForEntry()
+        try await view.session.sendAcknowledged(threeNotches)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(await scrolls(link) == 0)
+        await gate.open()
+        try await key.value
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await scrolls(link) == 0)
+        await view.session.end()
+        await second.session.end()
+        try await view.run.value
+        try await second.run.value
+    }
+}
+
+extension CmuxConsoleProjectionTests {
+    /// Neither later view ever held the size, whichever refusal comes first.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func twoTakesThatFailLeaveTheFirstViewItsSize(refusedInTheOrderAsked: Bool) async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let first = try await watch(project, pane)
+        let second = try await watch(project, pane)
+        let third = try await watch(project, pane)
+        let firstSize = try #require(first.session.sizeOwnership)
+        let secondSize = try #require(second.session.sizeOwnership)
+        let thirdSize = try #require(third.session.sizeOwnership)
+        #expect(await firstSize.take() == .taken)
+        let held = RecordingCmuxTransport.held(pane)
+        let secondTake = CmuxCommand.viewport(held, columns: 60, rows: 20, take: true)
+        let thirdTake = CmuxCommand.viewport(held, columns: 50, rows: 20, take: true)
+        let secondGate = ScriptedTransportCallGate()
+        let thirdGate = ScriptedTransportCallGate()
+        let failure = refusal(.expired)
+        await link.script { command in
+            guard command == secondTake || command == thirdTake else { return }
+            await (command == secondTake ? secondGate : thirdGate).waitUntilOpen()
+            throw failure
+        }
+        second.session.resize(cols: 60, rows: 20)
+        let secondTaken = Task { await secondSize.take() }
+        await secondGate.waitForEntry()
+        third.session.resize(cols: 50, rows: 20)
+        let thirdTaken = Task { await thirdSize.take() }
+        await thirdGate.waitForEntry()
+        if refusedInTheOrderAsked {
+            await secondGate.open()
+            #expect(await secondTaken.value == .refused)
+            await thirdGate.open()
+            #expect(await thirdTaken.value == .refused)
+        } else {
+            await thirdGate.open()
+            #expect(await thirdTaken.value == .refused)
+            await secondGate.open()
+            #expect(await secondTaken.value == .refused)
+        }
+        first.session.resize(cols: 70, rows: 20)
+        try await waitsFor(.viewport(held, columns: 70, rows: 20), on: link)
+        firstSize.viewerLeft()
+        try await waitsFor(.clearViewport(held), on: link)
+        await first.session.end()
+        await second.session.end()
+        await third.session.end()
+        try await first.run.value
+        try await second.run.value
+        try await third.run.value
+    }
+}
+
+extension CmuxConsoleProjectionTests {
+    /// The Host applies takes in the order asked, whichever answer is heard first.
+    @Test(.timeLimit(.minutes(1))) func aTakeAnsweredLateTakesNothingBackFromALaterOne() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let first = try await watch(project, pane)
+        let second = try await watch(project, pane)
+        let third = try await watch(project, pane)
+        let firstSize = try #require(first.session.sizeOwnership)
+        let secondSize = try #require(second.session.sizeOwnership)
+        let thirdSize = try #require(third.session.sizeOwnership)
+        #expect(await firstSize.take() == .taken)
+        let held = RecordingCmuxTransport.held(pane)
+        let secondTake = CmuxCommand.viewport(held, columns: 60, rows: 20, take: true)
+        let thirdTake = CmuxCommand.viewport(held, columns: 50, rows: 20, take: true)
+        let secondGate = ScriptedTransportCallGate()
+        let thirdGate = ScriptedTransportCallGate()
+        await link.script { command in
+            if command == secondTake { await secondGate.waitUntilOpen() }
+            if command == thirdTake { await thirdGate.waitUntilOpen() }
+        }
+        second.session.resize(cols: 60, rows: 20)
+        let secondTaken = Task { await secondSize.take() }
+        await secondGate.waitForEntry()
+        third.session.resize(cols: 50, rows: 20)
+        let thirdTaken = Task { await thirdSize.take() }
+        await thirdGate.waitForEntry()
+        await thirdGate.open()
+        #expect(await thirdTaken.value == .taken)
+        third.session.resize(cols: 70, rows: 20)
+        try await waitsFor(.viewport(held, columns: 70, rows: 20), on: link)
+        thirdSize.viewerLeft()
+        try await waitsFor(.clearViewport(held), on: link)
+        await secondGate.open()
+        #expect(await secondTaken.value == .refused)
+        second.session.resize(cols: 80, rows: 20)
+        try await Task.sleep(for: .milliseconds(500))
+        let late = await sizing(link).filter { $0 == .viewport(held, columns: 80, rows: 20) }
+        #expect(late.isEmpty)
+        await first.session.end()
+        await second.session.end()
+        await third.session.end()
+        try await first.run.value
+        try await second.run.value
+        try await third.run.value
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aSizeTakenOnTheHostIsLostToEveryViewThatHadOrAskedForIt() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let first = try await watch(project, pane)
+        let second = try await watch(project, pane)
+        let firstSize = try #require(first.session.sizeOwnership)
+        let secondSize = try #require(second.session.sizeOwnership)
+        #expect(await firstSize.take() == .taken)
+        let held = RecordingCmuxTransport.held(pane)
+        let firstTake = CmuxCommand.viewport(held, columns: 80, rows: 24, take: true)
+        let secondTake = CmuxCommand.viewport(held, columns: 60, rows: 20, take: true)
+        let gate = ScriptedTransportCallGate()
+        await link.script { command in
+            if command == secondTake { await gate.waitUntilOpen() }
+        }
+        second.session.resize(cols: 60, rows: 20)
+        let secondTaken = Task { await secondSize.take() }
+        await gate.waitForEntry()
+        let lost = #"{"t":"viewport","gen":1,"surface_id":"\#(pane)","attachment":"held","active":false,"reason":"taken_over"}"#
+        link.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(lost.utf8))))
+        try await Task.sleep(for: .milliseconds(300))
+        await gate.open()
+        #expect(await secondTaken.value == .refused)
+        // A view that still held the size would ask for nothing.
+        #expect(await firstSize.fit() == .taken)
+        let takes = await sizing(link).filter { $0 == firstTake }
+        #expect(takes.count == 2)
+        await first.session.end()
+        await second.session.end()
+        try await first.run.value
+        try await second.run.value
+    }
+}
+
+extension CmuxConsoleProjectionTests {
+    /// What another view asks after the loss, while the earlier take is out.
+    enum Retake: CaseIterable {
+        case none, taken, refusedAfterTheEarlierAnswer
+    }
+
+    /// A take out while the loss is heard may have been applied before it or
+    /// after it, and both look the same here. Either way no view claims the size,
+    /// so the Host is asked to hold none, unless a later take holds it.
+    @Test(.timeLimit(.minutes(1)), arguments: Retake.allCases)
+    func aTakeAnsweredAfterALossLeavesNoSizeUnclaimed(retake: Retake) async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let first = try await watch(project, pane)
+        let second = try await watch(project, pane)
+        let third = try await watch(project, pane)
+        let firstSize = try #require(first.session.sizeOwnership)
+        let secondSize = try #require(second.session.sizeOwnership)
+        let thirdSize = try #require(third.session.sizeOwnership)
+        #expect(await firstSize.take() == .taken)
+        let held = RecordingCmuxTransport.held(pane)
+        let secondTake = CmuxCommand.viewport(held, columns: 60, rows: 20, take: true)
+        let thirdTake = CmuxCommand.viewport(held, columns: 50, rows: 20, take: true)
+        let secondGate = ScriptedTransportCallGate()
+        let thirdGate = ScriptedTransportCallGate()
+        let failure = refusal(.expired)
+        await link.script { command in
+            if command == secondTake { await secondGate.waitUntilOpen() }
+            guard command == thirdTake, retake == .refusedAfterTheEarlierAnswer else { return }
+            await thirdGate.waitUntilOpen()
+            throw failure
+        }
+        second.session.resize(cols: 60, rows: 20)
+        let secondTaken = Task { await secondSize.take() }
+        await secondGate.waitForEntry()
+        let lost = #"{"t":"viewport","gen":1,"surface_id":"\#(pane)","attachment":"held","active":false,"reason":"taken_over"}"#
+        link.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(lost.utf8))))
+        try await Task.sleep(for: .milliseconds(300))
+        third.session.resize(cols: 50, rows: 20)
+        let thirdTaken = Task { () -> TerminalSizeTake in
+            if retake == .none { return .notSent }
+            return await thirdSize.take()
+        }
+        if retake == .taken { #expect(await thirdTaken.value == .taken) }
+        if retake == .refusedAfterTheEarlierAnswer { await thirdGate.waitForEntry() }
+        await secondGate.open()
+        #expect(await secondTaken.value == .refused)
+        if retake == .refusedAfterTheEarlierAnswer {
+            let early = await sizing(link).filter { $0 == .clearViewport(held) }
+            #expect(early.isEmpty)
+            await thirdGate.open()
+            #expect(await thirdTaken.value == .refused)
+        }
+        let clears = await sizing(link).filter { $0 == .clearViewport(held) }
+        #expect(clears.count == (retake == .taken ? 0 : 1))
+        if retake == .taken {
+            third.session.resize(cols: 70, rows: 20)
+            try await waitsFor(.viewport(held, columns: 70, rows: 20), on: link)
+        } else {
+            #expect(await secondSize.take() == .taken)
+        }
+        await first.session.end()
+        await second.session.end()
+        await third.session.end()
+        try await first.run.value
+        try await second.run.value
+        try await third.run.value
+    }
+}

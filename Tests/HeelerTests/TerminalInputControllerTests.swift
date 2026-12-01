@@ -549,3 +549,20 @@ struct TerminalTextSafetyTests {
         #expect(TerminalTextSafety.isMultiline(text) == expected)
     }
 }
+
+extension TerminalInputControllerTests {
+    @Test func aNewDragReachesOnlyTheLiveSession() {
+        let controller = TerminalInputController()
+        var drags = 0
+        controller.beginScrollDrag()
+        let generation = controller.beginSession(writer: { _ in }, scrollDragBegan: { drags += 1 })
+        controller.beginScrollDrag()
+        #expect(drags == 1)
+        controller.isEnabled = false
+        controller.beginScrollDrag()
+        controller.isEnabled = true
+        controller.endSession(generation)
+        controller.beginScrollDrag()
+        #expect(drags == 1)
+    }
+}

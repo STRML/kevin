@@ -53,6 +53,7 @@ final class TerminalInputController {
     private var paster: TerminalAttachPaster?
     private var scroller: ((Data, Int) -> Void)?
     private var discardPendingScroll: (() -> Void)?
+    private var scrollDragBegan: (() -> Void)?
     private var pendingPasteText: String?
     /// Captured when the paste is requested rather than read again at confirm
     /// time: the review sheet is what the user is looking at, so the framing
@@ -90,6 +91,7 @@ final class TerminalInputController {
         writer: @escaping (Data) -> Void,
         scroller: ((Data, Int) -> Void)? = nil,
         discardPendingScroll: (() -> Void)? = nil,
+        scrollDragBegan: (() -> Void)? = nil,
         acknowledgedWriter: (@Sendable (Data) async throws -> Void)? = nil,
         tmuxSend: TmuxAttachSend? = nil,
         paster: TerminalAttachPaster? = nil
@@ -107,6 +109,7 @@ final class TerminalInputController {
         self.paster = paster
         self.scroller = scroller
         self.discardPendingScroll = discardPendingScroll
+        self.scrollDragBegan = scrollDragBegan
         return generation
     }
 
@@ -122,6 +125,7 @@ final class TerminalInputController {
         tmuxSend = nil
         paster = nil
         scroller = nil
+        scrollDragBegan = nil
         userMessageIndex.reset()
         if !preservingPendingPaste {
             cancelPaste()
@@ -142,6 +146,7 @@ final class TerminalInputController {
         tmuxSend = nil
         paster = nil
         scroller = nil
+        scrollDragBegan = nil
         userMessageIndex.reset()
     }
 
@@ -238,6 +243,11 @@ final class TerminalInputController {
         }
         userMessageIndex.observeOutgoing(Data([0x1B]), source: .escapeKey)
         return true
+    }
+
+    func beginScrollDrag() {
+        guard isEnabled else { return }
+        scrollDragBegan?()
     }
 
     /// Touch scrolling is deliberately separate from reliable terminal input.

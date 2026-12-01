@@ -77,6 +77,34 @@ final class CmuxVTModel {
         wrapPending = false
     }
 
+    /// A change of rows alone, as Ghostty makes it on the primary screen: blank
+    /// rows under the cursor go first and then the top ones move to scrollback;
+    /// growing takes scrollback back only with the cursor on the last row.
+    func resizeRows(_ target: Int) {
+        while primary.count > target {
+            if primary.count - 1 > cursor.row, primary.last?.allSatisfy({ $0.visibleText.isEmpty }) == true {
+                primary.removeLast()
+            } else {
+                history.append(primary.removeFirst())
+                cursor.row = max(cursor.row - 1, 0)
+            }
+        }
+        let pulls = cursor.row == primary.count - 1
+        while primary.count < target {
+            if pulls, let line = history.popLast() {
+                primary.insert(line, at: 0)
+                cursor.row += 1
+            } else {
+                primary.append(Array(repeating: Cell(), count: columns))
+            }
+        }
+        rows = target
+        alternate = Self.blankScreen(columns: columns, rows: target)
+        regionTop = 0
+        regionBottom = target - 1
+        wrapPending = false
+    }
+
     func mode(_ code: Int, ansi: Bool = false) -> Bool {
         if !ansi, Self.mouseEvents.contains(code) { return mouseEvent == code }
         if !ansi, Self.mouseFormats.contains(code) { return mouseFormat == code }

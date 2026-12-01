@@ -1096,6 +1096,7 @@ final class TerminalAttachSession: Sendable {
     /// back; nil for a Server Kind that sizes to the view.
     let sizeOwnership: TerminalSizeOwnership?
     private let ender: @Sendable () async -> Void
+    private let onScrollDragBegan: @Sendable () -> Void
 
     init(
         output makeOutput: @escaping @Sendable () -> AsyncThrowingStream<Data, any Error>,
@@ -1108,8 +1109,10 @@ final class TerminalAttachSession: Sendable {
         paster: TerminalAttachPaster? = nil,
         sizeReports: AsyncStream<TerminalSizeReport>? = nil,
         sizeOwnership: TerminalSizeOwnership? = nil,
+        scrollDragBegan: @escaping @Sendable () -> Void = {},
         ender: @escaping @Sendable () async -> Void
     ) {
+        self.onScrollDragBegan = scrollDragBegan
         self.makeOutput = makeOutput
         self.input = input
         self.onEndStarted = onEndStarted
@@ -1159,6 +1162,11 @@ final class TerminalAttachSession: Sendable {
     /// Cancels unsent viewport intent without discarding reliable input.
     func discardPendingScroll() {
         input.discardPendingScroll()
+    }
+
+    /// A finger started a new scroll: nothing left of an earlier one belongs to it.
+    func beginScrollDrag() {
+        onScrollDragBegan()
     }
 
     /// Propagates a terminal geometry change (rotation, split view) to the

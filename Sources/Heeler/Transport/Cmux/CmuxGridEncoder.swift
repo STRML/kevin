@@ -6,7 +6,8 @@ import Foundation
 /// the cursor. Every later grid is a patch of the rows, modes, cursor and
 /// colors that differ from the one painted before, and scrollback the Mac
 /// gained is pushed into the terminal's history line by line, so history is
-/// never painted twice.
+/// never painted twice. A primary screen whose rows change over the same
+/// scrollback is patched too, so a reader keeps their place in it.
 ///
 /// The encoder holds what it painted, so one encoder serves one terminal. The
 /// caller sizes that terminal to the grid's columns and rows before it feeds a
@@ -64,11 +65,15 @@ struct CmuxGridEncoder: Sendable {
         guard let grid, grid.isFull, grid.isPaintable else { return Paint(bytes: Data(), kind: .skipped) }
         let size = local ?? CmuxGrid.Size(columns: grid.columns, rows: grid.rows)
         guard size.isWithinLimits else { return Paint(bytes: Data(), kind: .skipped) }
-        let next = Painted(grid, size: size, theme: applyTheme ? grid.theme : nil)
+        var next = Painted(grid, size: size, theme: applyTheme ? grid.theme : nil)
+        var last = painted
+        // Only a terminal the caller sizes resizes itself before it is painted.
+        if local != nil, last?.takesRowChange(to: next) == true { last?.followTerminalResize(to: next.rows) }
         defer { painted = next }
-        guard let previous = painted, previous.canPatch(to: next) else {
+        guard let previous = last, previous.canPatch(to: next) else {
             return Paint(bytes: bytes(Painted.blank(like: next), next, fresh: true), kind: .full)
         }
+        next.carry(from: previous)
         let patch = bytes(previous, next, fresh: false)
         return Paint(bytes: patch, kind: patch.isEmpty ? .unchanged : .diff)
     }
@@ -112,10 +117,26 @@ extension CmuxGridEncoder {
         var theme: CmuxGrid.Theme?
         var historyTotal: UInt64?
         var rowSpace: UInt64?
+        /// The pane's own rows, which a smaller terminal shows only some of.
+        var paneRows: Int
+        /// Rows the terminal moved to its scrollback as it shrank, which the
+        /// pane has not yet moved to its own.
+        var held: [Line] = []
+        /// The terminal changed rows and the pane may yet follow.
+        var awaitsPane = false
+        /// The newest scrollback lines the terminal took back onto its screen
+        /// and the pane has not.
+        var pulled = 0
+        /// How many of those this paint pushes into scrollback again.
+        var restored = 0
+
+        /// Rows nothing is known about, so each is erased and painted.
+        private static let unknown: Line = [Run(column: -1, width: 0, text: "", style: .default)]
 
         init(_ grid: CmuxGrid, size: CmuxGrid.Size, theme: CmuxGrid.Theme?) {
             historyTotal = grid.historyRows
             rowSpace = grid.rowSpaceRevision
+            paneRows = grid.rows
             surfaceID = grid.surfaceID
             epoch = grid.renderEpoch
             columns = size.columns
@@ -174,6 +195,7 @@ extension CmuxGridEncoder {
             lines = Array(repeating: [], count: other.rows)
             history = []
             modes = [:]
+            paneRows = other.paneRows
         }
 
         /// The terminal right after a reset, as `like` is sized.
@@ -202,6 +224,64 @@ extension CmuxGridEncoder {
         var autowrap: Bool { modes[ModeKey(code: 7, ansi: false)] ?? true }
         var originMode: Bool { modes[ModeKey(code: 6, ansi: false)] ?? false }
 
+        /// A terminal that shrinks while still owed lines would put them out of
+        /// order, so it is painted again.
+        func takesRowChange(to next: Painted) -> Bool {
+            surfaceID == next.surfaceID && epoch == next.epoch && columns == next.columns && rows != next.rows
+                && screen == .primary && next.screen == .primary && (next.rows > rows || pulled == 0)
+        }
+
+        /// As the terminal resizes itself: blank rows under the cursor go first
+        /// and then its top rows move to scrollback, and it takes scrollback
+        /// back only with the cursor on its last row.
+        mutating func followTerminalResize(to target: Int) {
+            if target < rows {
+                let cursorRow = cursor?.row ?? rows - 1
+                let blank = lines.indices.reversed().prefix { $0 > cursorRow && lines[$0].isEmpty }.count
+                held += lines.prefix(max(0, rows - target - blank))
+            } else if cursor?.row == rows - 1 {
+                let moved = min(target - rows, held.count)
+                held.removeLast(moved)
+                pulled = min(history.count, pulled + target - rows - moved)
+            }
+            rows = target
+            lines = Array(repeating: Self.unknown, count: target)
+            cursor = nil
+            awaitsPane = true
+        }
+
+        /// What of `previous` still holds once this is painted over it.
+        mutating func carry(from previous: Painted) {
+            let pushed = screen == .alternate ? 0 : previous.linesPushed(to: self) ?? 0
+            restore(from: previous, after: pushed)
+            // A pane that has followed holds everything the terminal moved.
+            guard !(previous.awaitsPane && paneRows != previous.paneRows) else { return }
+            held = Array(previous.held.dropFirst(previous.alreadyHeld(pushed, of: self)))
+            awaitsPane = previous.awaitsPane
+        }
+
+        /// Lines the terminal pulled up go back where the pane will not take them:
+        /// at once where it is as tall as the terminal, and ahead of any new
+        /// line. Until then a shorter pane may still grow and keep them.
+        private mutating func restore(from previous: Painted, after pushed: Int) {
+            var owed = previous.pulled
+            if previous.awaitsPane, paneRows > previous.paneRows,
+               let before = previous.historyTotal, let after = historyTotal, after < before {
+                owed = max(0, owed - Int(clamping: before - after))
+            }
+            guard rows <= paneRows || pushed > 0 else {
+                pulled = owed
+                return
+            }
+            restored = max(0, min(owed, history.count - pushed))
+        }
+
+        /// How many of the `pushed` lines at the end of `next`'s scrollback the
+        /// terminal moved to its own already.
+        func alreadyHeld(_ pushed: Int, of next: Painted) -> Int {
+            zip(next.history.suffix(pushed), held).prefix { pair in pair.0 == pair.1 }.count
+        }
+
         func canPatch(to next: Painted) -> Bool {
             guard surfaceID == next.surfaceID, epoch == next.epoch, columns == next.columns, rows == next.rows,
                 screen == next.screen
@@ -216,6 +296,7 @@ extension CmuxGridEncoder {
         /// are matched by content, and the Mac's dropped head is allowed for.
         func linesPushed(to next: Painted) -> Int? {
             if history.isEmpty { return next.history.count }
+            if awaitsPane, next.paneRows > paneRows, gaveBack(to: next) { return 0 }
             guard let before = historyTotal, let after = next.historyTotal else {
                 return Self.matched(from: history, to: next.history)
             }
@@ -233,6 +314,18 @@ extension CmuxGridEncoder {
             guard kept > 0 else { return next.history.count }
             guard history.count >= kept, history.suffix(kept) == next.history.prefix(kept) else { return nil }
             return pushed
+        }
+
+        /// A taller pane takes its newest scrollback back onto its screen. It
+        /// is a patch only while the terminal's scrollback lacks those lines
+        /// too; once it has them, nothing but a reset removes them.
+        private func gaveBack(to next: Painted) -> Bool {
+            guard let before = historyTotal, let after = next.historyTotal, after <= before else { return false }
+            let back = Int(clamping: before - after)
+            guard back <= next.paneRows - paneRows, back <= pulled else { return false }
+            let kept = history.dropLast(back)
+            let shared = min(kept.count, next.history.count)
+            return kept.suffix(shared) == next.history.suffix(shared) && (shared > 0 || next.history.isEmpty)
         }
 
         static func matched(from old: [Line], to new: [Line]) -> Int? {
@@ -293,7 +386,9 @@ extension CmuxGridEncoder {
 
         private mutating func pushHistory() {
             let pushed = new.screen == .alternate ? 0 : (old.linesPushed(to: new) ?? 0)
-            var lines = Array(new.history.suffix(pushed))
+            // Nothing is held while lines are owed: a grow takes held ones first.
+            let owed = new.history.suffix(pushed + new.restored)
+            var lines = Array(owed.dropFirst(old.alreadyHeld(pushed, of: new)))
             if fresh, new.screen == .alternate { lines = new.history }
             var start = 0
             while start < lines.count {

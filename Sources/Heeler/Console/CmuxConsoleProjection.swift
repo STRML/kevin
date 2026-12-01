@@ -58,7 +58,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         var earlyEnds: [CmuxAttachment: CmuxDetachReason] = [:]
         var users: Set<UUID> = []
         var viewers: [UUID: CmuxPaneAttach] = [:]
-        var sizeOwner: UUID?
+        var sizeClaims = CmuxSizeClaims()
         var sizeWasSet = false
         let input: CmuxPaneInput
         /// What Terminal views have been given to send to the pane.
@@ -66,8 +66,6 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         /// Whether some of it can still reach the program.
         var hasPendingInput: Bool { viewers.values.contains { $0.hasPendingInput } }
         var writes: CmuxWriteOrder { input.writes }
-        /// Takes of the size sent and not yet answered.
-        var takesOut = 0
         var grid: CmuxGrid?
         /// The loop's number for `grid`.
         var gridSequence = 0
@@ -238,10 +236,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             guard held == attachment else { return }
             end(surface, reason)
         case .viewportLost(let gen, let attachment, _) where gen == generation:
-            if let surface = surfaces[attachment.surfaceID], surface.attachment == attachment,
-               let owner = surface.sizeOwner {
-                surface.viewers[owner]?.lostSize()
-                surface.sizeOwner = nil
+            if let surface = surfaces[attachment.surfaceID], surface.attachment == attachment {
+                for loser in surface.sizeClaims.lose() { surface.viewers[loser]?.lostSize() }
             }
             return
         default: return
@@ -495,57 +491,73 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     }
 
     private func write(_ input: CmuxPaneAttach.Input, from user: UUID, on surface: Surface) async throws {
-        let previousOwner = surface.sizeOwner
+        let owner = surface.sizeClaims.owner
         switch input {
         case .clearViewport:
             // While another viewer may hold the size, this one's stays unanswered.
-            guard previousOwner == nil || previousOwner == user else { throw TerminalAttachInputError.notSent }
+            guard owner == nil || owner == user else { throw TerminalAttachInputError.notSent }
         case .viewport(_, _, take: true):
-            // The owner from the ask on: the Host may apply a size and never answer.
-            surface.sizeOwner = user
             surface.sizeWasSet = true
         case .viewport:
             // The Host sees one attachment for every view here, so another
             // view's take is refused by this check alone. A take still out may
             // yet fail and leave this view the owner, so it asks again later.
-            guard previousOwner == user else {
-                if surface.takesOut > 0 { throw TerminalAttachInputError.notSent }
+            guard owner == user else {
+                if surface.sizeClaims.hasTakeOut { throw TerminalAttachInputError.notSent }
                 throw CmuxPaneAttach.SizeLost()
             }
         case .text, .paste, .key, .scroll: break
         }
         let command = try input.command(attachment(of: surface))
         let isTake = if case .viewport(_, _, take: true) = input { true } else { false }
-        if isTake { surface.takesOut += 1 }
-        defer { if isTake { surface.takesOut -= 1 } }
+        let take = isTake ? surface.sizeClaims.ask(user) : nil
         do {
             switch input {
             case .viewport, .clearViewport: try await deliver(command, to: surface)
-            case .text, .paste, .key, .scroll:
+            case .text, .paste, .key:
                 try await surface.writes.inTurn { try await self.deliver(command, to: surface) }
+            case .scroll(_, _, _, let sendBy):
+                try await surface.writes.inTurn(holdingUntil: sendBy) {
+                    if let sendBy, ContinuousClock.now >= sendBy { throw TerminalAttachInputError.notSent }
+                    try await self.deliver(command, to: surface)
+                }
             }
         } catch let failure as CmuxFailure where failure.code == .notOwner {
-            if surface.sizeOwner == user { surface.sizeOwner = nil }
+            surface.sizeClaims.giveUp(user)
+            if let take, surface.sizeClaims.refuse(take) == .unclaimed { await clearUnclaimedSize(of: surface) }
             throw CmuxPaneAttach.SizeLost()
         } catch let failure as CmuxFailure where failure.refusedForNow {
             // Nothing was sent. A size can be asked for again; a keystroke ends
             // the attach, so nothing queued behind it can follow.
             switch input {
             case .viewport:
-                if surface.sizeOwner == user { surface.sizeOwner = previousOwner }
+                if let take, surface.sizeClaims.refuse(take) == .unclaimed {
+                    await clearUnclaimedSize(of: surface)
+                }
                 throw TerminalAttachInputError.notSent
             case .clearViewport, .scroll: throw TerminalAttachInputError.notSent
             case .text, .paste, .key: throw Self.inputTooLate
             }
+        } catch {
+            // The Host may have applied a size and never said so.
+            if let take, surface.sizeClaims.confirm(take) == .unclaimed { await clearUnclaimedSize(of: surface) }
+            throw error
         }
-        switch input {
-        case .viewport:
-            // The earlier viewer's size is gone only once the Host has answered.
-            if let previousOwner, previousOwner != user { surface.viewers[previousOwner]?.lostSize() }
-        case .clearViewport:
-            if surface.sizeOwner == user { surface.sizeOwner = nil }
-        case .text, .paste, .key, .scroll: break
+        if input == .clearViewport { surface.sizeClaims.giveUp(user) }
+        guard let take else { return }
+        switch surface.sizeClaims.confirm(take) {
+        // The earlier viewer's size is gone only once the Host has answered.
+        case .lost(let loser): surface.viewers[loser]?.lostSize()
+        case .unclaimed: await clearUnclaimedSize(of: surface)
+        case .settled: break
         }
+    }
+
+    /// The Host may hold a size that no view here claims. Releasing the
+    /// attachment gives it back where this is refused.
+    private func clearUnclaimedSize(of surface: Surface) async {
+        guard let attachment = surface.attachment else { return }
+        _ = try? await surface.transport.send(.clearViewport(attachment), generation: surface.generation)
     }
 
     private func deliver(_ command: CmuxCommand, to surface: Surface) async throws {
@@ -581,6 +593,89 @@ extension CmuxViewportLedger {
     }
 }
 
+/// Which view here holds a pane's size. The Host sees one attachment for all of
+/// them, so only this tells them apart. A view owns the size from the moment it
+/// asks, and a refused take leaves it with whoever the Host last gave it to. The
+/// Host applies takes in the order asked, so one answered after a later one has
+/// nothing left to give. A loss heard while a take is out may have come before it
+/// was applied or after, so no such take gives anyone the size.
+struct CmuxSizeClaims {
+    enum Answer: Equatable {
+        case settled
+        /// This view no longer has the size.
+        case lost(UUID)
+        /// The Host may hold a size that no view claims.
+        case unclaimed
+    }
+
+    private var holder: UUID?
+    /// Takes sent and not yet answered, oldest first.
+    private var out: [(take: Int, user: UUID)] = []
+    private var asked = 0
+    /// The newest take the Host is known to have applied.
+    private var applied = 0
+    /// The newest take asked when a loss was last heard.
+    private var doubted = 0
+    /// A take in doubt was answered and no later one has taken the size since.
+    private var mayHoldUnclaimed = false
+
+    private var passed: Int { max(applied, doubted) }
+    var owner: UUID? { out.last(where: { $0.take > passed })?.user ?? holder }
+    var hasTakeOut: Bool { out.contains { $0.take > passed } }
+
+    mutating func ask(_ user: UUID) -> Int {
+        asked += 1
+        out.append((asked, user))
+        return asked
+    }
+
+    /// The Host applied `take`, or may have.
+    mutating func confirm(_ take: Int) -> Answer {
+        guard let index = out.firstIndex(where: { $0.take == take }) else { return .settled }
+        let user = out.remove(at: index).user
+        // Its view heard of the loss when it was.
+        guard take > doubted else {
+            mayHoldUnclaimed = holder == nil
+            return releaseWhereNobodyCan()
+        }
+        guard take > applied else { return user == owner ? .settled : .lost(user) }
+        applied = take
+        mayHoldUnclaimed = false
+        let before = holder
+        holder = user
+        guard let before, before != user else { return .settled }
+        return .lost(before)
+    }
+
+    /// The Host applied nothing for `take`.
+    mutating func refuse(_ take: Int) -> Answer {
+        out.removeAll { $0.take == take }
+        return releaseWhereNobodyCan()
+    }
+
+    /// `unclaimed`, once, where a size may be held and no take still out can
+    /// claim it.
+    private mutating func releaseWhereNobodyCan() -> Answer {
+        guard mayHoldUnclaimed, owner == nil else { return .settled }
+        mayHoldUnclaimed = false
+        return .unclaimed
+    }
+
+    mutating func giveUp(_ user: UUID) {
+        if holder == user { holder = nil }
+    }
+
+    /// Another client of the Host took the size from all of them. Returns every
+    /// view that held it or has a take out.
+    mutating func lose() -> Set<UUID> {
+        var losers = Set(out.map { $0.user })
+        if let holder { losers.insert(holder) }
+        holder = nil
+        doubted = asked
+        return losers
+    }
+}
+
 /// What outlives a pane's attachments: how much Terminal views have typed into
 /// it, and the order its writes leave in.
 @MainActor
@@ -593,19 +688,30 @@ final class CmuxPaneInput {
 }
 
 /// Runs writes to one pane one after another, in the order they asked, each
-/// after the one ahead is answered. Two calls into the Host's session could
-/// otherwise be taken in either order, and a check made before one of them
-/// would not hold by the time it left.
+/// after the one ahead is answered or past its hold. Two calls into the Host's
+/// session could otherwise be taken in either order, and a check made before one
+/// of them would not hold by the time it left.
 @MainActor
 final class CmuxWriteOrder {
     private var tail: Task<Void, Never>?
 
-    func inTurn<Value>(_ write: @MainActor () async throws -> Value) async throws -> Value {
+    /// `holdingUntil` is for a write the Host's session drops unless it has
+    /// left by then, so nothing sent from that instant on can go ahead of it.
+    func inTurn<Value>(
+        holdingUntil expiry: ContinuousClock.Instant? = nil, _ write: @MainActor () async throws -> Value
+    ) async throws -> Value {
         let ahead = tail
         let (finished, finish) = AsyncStream.makeStream(of: Void.self)
         tail = Task { for await _ in finished {} }
         defer { finish.finish() }
         await ahead?.value
+        let lapse = expiry.map { expiry in
+            Task {
+                try? await Task.sleep(until: expiry, clock: .continuous)
+                finish.finish()
+            }
+        }
+        defer { lapse?.cancel() }
         return try await write()
     }
 }

@@ -264,6 +264,10 @@ final class AgentAttachStore {
         await input.sendEscapeKeyAcknowledged()
     }
 
+    func beginScrollDrag() {
+        input.beginScrollDrag()
+    }
+
     func scroll(_ sequence: Data, rows: Int) {
         input.scroll(sequence, rows: rows)
     }
