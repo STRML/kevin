@@ -143,6 +143,20 @@ struct CmuxChatTypingTests {
         #expect(pane.settles == 0)
     }
 
+    @Test func aCardAnswerCheckedOnOneDialogIsNotTypedIntoTheNext() async throws {
+        let pane = Pane()
+        pane.paint = try ScreenFixture.text("claude-02-c1-bash-blocked")
+        let next = try ScreenFixture.text("claude-14-c4-review")
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.beforeCheckedWrite = { pane.paint = next }
+        await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
+            try await typing.blockedScreen.type(.keys(["1"]), whileShowing: { _ in true })
+        }
+        #expect(pane.writes.isEmpty)
+        #expect(pane.settles == 0)
+    }
+
     @Test func aCardIsNotAnsweredOnceThePaneWasTypedIntoSinceItWasRead() async throws {
         let pane = Pane()
         let typing = CmuxChatTyping(open: { try pane.open() })
