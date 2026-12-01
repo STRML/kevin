@@ -230,6 +230,21 @@ suite("a blocked pane's detail", () => {
     assert.deepEqual(await blocked([]), { k: "permission", text: "Claude needs your attention" });
   });
 
+  test("says nothing once the pane holds another session, also one that arrives during the lookup", async () => {
+    const other = { id: "other", workstream: workstream("other") };
+    const question = item("question", 30, { questions: [{ prompt: "Old session's?" }] });
+    assert.equal(await blocked([question], { current: () => ({ ...pane(), session: other }) }), null);
+    let now = pane();
+    const during = await blocked([], {
+      feed: async () => {
+        now = { ...pane(), session: other };
+        return { items: [question] };
+      },
+      current: () => now,
+    });
+    assert.equal(during, null);
+  });
+
   test("calls a waiting notice a question", async () => {
     const found = await blocked([], { notice: notice("waiting", 30, "Pick one") });
     assert.deepEqual(found, { k: "question", text: "Pick one" });

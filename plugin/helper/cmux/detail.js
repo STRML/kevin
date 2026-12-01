@@ -274,9 +274,11 @@ export async function cmuxDetail({ status, pane, notice, feed, current = () => p
   if (!NOTICE_CLASSES[status]?.includes(notice?.class)) return null;
   const start = pane.strongAt <= notice.createdAt ? (pane.strongAt ?? 0) : 0;
   const turn = { start, end: notice.createdAt };
-  // A prompt since the notification, or a later question, has moved the pane on.
+  // Another session, a prompt since the notification or a later question has
+  // moved the pane on.
   const hasMovedOn = () => {
-    const { strongAt = 0, requestAt = 0 } = current();
+    const { session, strongAt = 0, requestAt = 0 } = current();
+    if (session?.id !== pane.session?.id) return true;
     return strongAt > turn.end || (status === "blocked" && requestAt > turn.end + NOTICE_LAG_MS);
   };
   if (hasMovedOn()) return null;
