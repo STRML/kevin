@@ -1,0 +1,86 @@
+---
+status: proposed
+---
+
+# cmux notifications come from cmux's unread notices
+
+Agents running in cmux panes need Blocked, Error and Done pushes while no phone
+is connected. The Host Helper already sends those for herdr-core, tmux and Rex
+(ADRs 0033, 0046 and 0054). cmux reports in two ways on its control socket: an
+event stream, and a list of notifications that it keeps per surface with a read
+flag.
+
+The event stream cannot decide a push on its own. cmux replays at most 4,096
+events from memory, sequence numbers restart with the app, and a client with an
+old cursor can silently skip events from a new process. A raw `Stop` hook also
+carries no subagent marker.
+
+## Decision
+
+- **Connection.** The Helper opens `cmux.sock` itself (`CMUX_SOCKET_PATH`, else
+  `~/.local/state/cmux/cmux.sock`) while a device is registered for the session
+  `cmux`. It sends `events.stream`, `mobile.workspace.list`,
+  `notification.list`, `window.list` and `system.identify`, all reads. It never
+  starts cmux or changes its socket mode. A missing or refusing socket is retried
+  with a delay that doubles up to one minute.
+- **What decides.** Events only say when to look. Each look takes a snapshot, and
+  the newest notification of each surface decides, by the start of its subtitle:
+
+  | Subtitle | Meaning |
+  |---|---|
+  | `Permission` | Blocked |
+  | `Error` | Error, sent under the Blocked trigger |
+  | `Completed` | Done |
+  | `Waiting`, `Needs input` | Blocked, unless the turn already finished |
+  | anything else | nothing |
+
+- **Episodes and turns.** A Blocked or Error episode lasts until a prompt is
+  submitted, the notification is cleared, or the sidebar reads Running after the
+  notification was read. A tool running beside an unread prompt ends nothing, so
+  a subagent cannot cause a second push. Each finished turn pushes at most once.
+- **Seen.** A read notification is seen. So is a pane that is focused in a
+  frontmost cmux window while the user is at the Mac: its screen is unlocked and
+  it had input in the last two minutes. A finished turn seen that way pushes
+  nothing. A prompt seen that way waits, and pushes if it still stands after the
+  user leaves. An unreadable screen or idle time counts as away.
+- **Which processes count.** Hooks and sidebar reports name a process. It pushes
+  nothing when it has no terminal, was started by another agent, runs a one-shot
+  command (`-p`, `--print`, `--prompt`, `codex exec`), is marked by cmux as a
+  managed subagent, or was gone before the first look. A nested worker leaves the
+  interactive agent around it alone.
+- **One sender per pane.** A process with `HC_TERMINAL_ID` or `HC_SCOPE` belongs
+  to the herdr-core follower. A process under a tmux server that a device is
+  registered for belongs to the tmux follower.
+- **Restarts.** A notification older than the first look at this cmux process is
+  old news. The Helper keeps the process's `boot_id`, last sequence number, pane
+  verdicts and what it sent under `cmux/`, so a restart of either side repeats
+  nothing and still sends what arrived in between.
+- **Contents.** The push is the v1 envelope: surface id, agent kind (`claude`,
+  `codex`, `omp`, `agy`), status, the working folder's name, and the agent's
+  label. It carries no text cmux wrote. With `{"include_text": true}` in
+  `cmux-notify.json` in the Helper directory, the notification body replaces the
+  label, trimmed to 80 characters. Workspace titles are never sent, because cmux
+  writes them from the conversation.
+- **Reuse.** The follower is a fourth listener of the existing notifier, so
+  debounce, per-device retry, memory and pruning behave as on the other servers.
+
+## Consequences
+
+- A push depends on cmux creating a notification. An agent for which cmux creates
+  none gets none.
+- cmux words subtitles for display. A localized or reworded subtitle sends
+  nothing.
+- The Helper now runs `/usr/sbin/ioreg`, and reads other processes with
+  `/bin/ps` for cmux panes.
+- cmux has no Live Activity and writes no seen marks in the app.
+- A pane with no hook or sidebar report yet cannot be checked against the process
+  rules, and pushes.
+- cmux status in `program_status.changed` is not read.
+
+## Not yet verified
+
+The mappings come from cmux source dated 2026-09-24 and one event sample from
+0.65.2 that holds no notification, `Stop` or permission event. Tests run against
+a fake socket. A live cmux 0.65.2, the real `ps` titles of Claude Code and
+Antigravity, `HIDIdleTime` as read by a launchd service, and an end-to-end push
+have not been exercised.
