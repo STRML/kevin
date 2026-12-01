@@ -15,7 +15,11 @@ final class CmuxPaneAttach {
             localized: "cmux can't press that key, so nothing after it was sent. Check the terminal, then tap Reattach."))
     }
 
+    /// How long the view's grid must hold before it is asked for, as on Rex.
+    nonisolated static let defaultSizeSettle: Duration = .milliseconds(150)
+
     let surfaceID: String
+    private let sizeSettle: Duration
     private let write: @MainActor (Input) async throws -> Void
     private let release: @MainActor () async -> Void
     private let input = TerminalAttachInputQueue()
@@ -26,43 +30,50 @@ final class CmuxPaneAttach {
     private var readID: UUID?
     private let reports = AsyncStream<TerminalSizeReport>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private var report = TerminalSizeReport(owner: "other", client: "local", offersSizeTakeOver: true)
-    private var lostSizeOwnership = true
     private var inputTask: Task<Void, Never>?
     private var closed = false
     private var failure: (any Error)?
     private var released = false
-    private var visible = true
-    private var size: (Int, Int)?
-    private var claimedSize = false
+    private var size: TerminalSizeReport.Grid?
+    /// Whether this view sizes the terminal: from a take until it leaves, is
+    /// refused, or another viewer takes it.
+    private var holdsSize = false
+    private var asked: TerminalSizeReport.Grid?
+    private var settling: Task<Void, Never>?
+    private var openingOutcome: TerminalSizeTake?
     /// Whether the Host may hold a size of this view's: from the moment one is
     /// asked for until a clear is answered or another viewer takes it.
     private var sizeMayBeHeld = false
     private var sizesAsked = 0
     private var clearing: Task<Void, Never>?
 
-    init(surfaceID: String, write: @escaping @MainActor (Input) async throws -> Void,
+    init(surfaceID: String, sizeSettle: Duration = CmuxPaneAttach.defaultSizeSettle,
+         write: @escaping @MainActor (Input) async throws -> Void,
          release: @escaping @MainActor () async -> Void) {
         self.surfaceID = surfaceID
+        self.sizeSettle = sizeSettle
         self.write = write
         self.release = release
     }
 
-    func open(columns: Int? = nil, rows: Int? = nil, visible: Bool = true) -> TerminalAttachSession {
-        self.visible = visible
+    /// `fitting` takes the size as it opens, for a view that shows the terminal.
+    func open(columns: Int? = nil, rows: Int? = nil, fitting: Bool = false) -> TerminalAttachSession {
         if let columns, let rows {
-            size = (columns, rows)
-            report.local = .init(columns: columns, rows: rows)
+            size = .init(columns: columns, rows: rows)
+            report.local = size
             reports.continuation.yield(report)
         }
         inputTask = Task {
             do {
                 try await input.pump(
                     write: { @Sendable bytes in try await self.type(bytes) },
-                    resize: { @Sendable cols, rows in try await self.resize(cols, rows) })
+                    resize: { @Sendable cols, rows in await self.resize(cols, rows) })
             } catch {
                 finish(throwing: error)
             }
         }
+        // Queued before the view can leave, so a leave's clear goes out behind it.
+        if fitting { input.perform { await self.takeAsOpened() } }
         return TerminalAttachSession(
             output: { AsyncThrowingStream(unfolding: { try await self.next() }) },
             input: input, inputBeginsWithOutput: true,
@@ -71,8 +82,8 @@ final class CmuxPaneAttach {
             }),
             sizeReports: reports.stream,
             sizeOwnership: TerminalSizeOwnership(
-                take: { await self.takeSize() }, fit: { await self.showWithoutTakingSize() },
-                opened: { .notSent },
+                take: { await self.takeSize(onItsOwn: false) }, fit: { await self.takeSize(onItsOwn: true) },
+                opened: { fitting ? await self.openingTake() : nil },
                 viewerLeft: { [input] in input.perform { await self.leaveView() } }),
             ender: { await self.end() })
     }
@@ -115,55 +126,86 @@ final class CmuxPaneAttach {
 
     private func send(_ intent: Input) async throws {
         guard !closed else { throw TerminalAttachInputError.sessionEnded }
-        switch intent {
-        case .text, .paste, .key:
-            if visible, lostSizeOwnership, let size { try await claim(size) }
-        case .viewport, .clearViewport: break
-        }
         try await write(intent)
     }
 
-    private func resize(_ columns: Int, _ rows: Int) async throws {
+    private func resize(_ columns: Int, _ rows: Int) {
         guard columns > 0, rows > 0 else { return }
-        let changed = size?.0 != columns || size?.1 != rows
-        size = (columns, rows)
+        let grid = TerminalSizeReport.Grid(columns: columns, rows: rows)
+        let changed = grid != size
+        size = grid
         if changed { receive(lastGrid) }
-        report.local = .init(columns: columns, rows: rows)
+        report.local = grid
         reports.continuation.yield(report)
-        guard visible, !lostSizeOwnership else { return }
-        claimedSize = true
-        report.owner = report.client
-        reports.continuation.yield(report)
-        let held = sizeMayBeHeld
-        sizeMayBeHeld = true
-        sizesAsked += 1
-        do {
-            try await send(.viewport(columns, rows))
-        } catch TerminalAttachInputError.notSent {
-            // The Host took no new size, so the next typing asks again.
-            sizeMayBeHeld = held
-            releaseSizeClaim()
+        if changed, holdsSize { settle(after: sizeSettle) }
+    }
+
+    private func settle(after delay: Duration) {
+        settling?.cancel()
+        settling = Task { [weak self] in
+            guard (try? await Task.sleep(for: delay)) != nil, let self else { return }
+            input.perform { await self.askSettled(after: delay) }
         }
     }
 
-    private func takeSize() async -> TerminalSizeTake {
-        guard !closed, let size else { return .notSent }
+    private func askSettled(after delay: Duration) async {
+        guard !closed, holdsSize, let size, size != asked else { return }
         do {
-            try await input.performAcknowledged { try await self.claim(size) }
-            return claimedSize ? .taken : .refused
+            if try await !ask(size) { settle(after: min(delay * 2, .seconds(5))) }
+        } catch {
+            finish(throwing: error)
+        }
+    }
+
+    /// False when the Host refused for now and took nothing. Throws when its
+    /// answer was lost.
+    private func ask(_ grid: TerminalSizeReport.Grid) async throws -> Bool {
+        let held = sizeMayBeHeld
+        let before = asked
+        sizeMayBeHeld = true
+        sizesAsked += 1
+        asked = grid
+        do {
+            try await send(.viewport(grid.columns, grid.rows))
+        } catch TerminalAttachInputError.notSent {
+            sizeMayBeHeld = held
+            asked = before
+            return false
+        }
+        return true
+    }
+
+    private func takeSize(onItsOwn: Bool) async -> TerminalSizeTake {
+        guard !closed, size != nil else { return .notSent }
+        do {
+            try await input.performAcknowledged { try await self.claim(onItsOwn: onItsOwn) }
+            return holdsSize ? .taken : .refused
         } catch { return .unknown }
     }
 
-    private func claim(_ size: (Int, Int)) async throws {
-        clearing?.cancel()
-        visible = true
-        lostSizeOwnership = false
-        try await resize(size.0, size.1)
+    private func takeAsOpened() async {
+        do {
+            try await claim(onItsOwn: true)
+            openingOutcome = holdsSize ? .taken : .refused
+        } catch {
+            openingOutcome = .unknown
+        }
     }
 
-    private func showWithoutTakingSize() -> TerminalSizeTake {
-        visible = true
-        return claimedSize ? .taken : .notSent
+    private func openingTake() async -> TerminalSizeTake {
+        try? await input.performAcknowledged {}
+        return openingOutcome ?? .notSent
+    }
+
+    /// Asks once. A take made on its own sends nothing while the view holds the size.
+    private func claim(onItsOwn: Bool) async throws {
+        clearing?.cancel()
+        guard let size, !(onItsOwn && holdsSize) else { return }
+        settling?.cancel()
+        holdsSize = true
+        report.owner = report.client
+        reports.continuation.yield(report)
+        if try await !ask(size) { releaseSizeClaim() }
     }
 
     /// Another viewer took the size.
@@ -174,17 +216,16 @@ final class CmuxPaneAttach {
     }
 
     private func releaseSizeClaim() {
-        lostSizeOwnership = true
-        claimedSize = false
+        settling?.cancel()
+        holdsSize = false
+        asked = nil
         report.owner = "other"
         reports.continuation.yield(report)
     }
 
     private func leaveView() async {
-        visible = false
-        lostSizeOwnership = true
         clearing?.cancel()
-        if claimedSize { releaseSizeClaim() }
+        if holdsSize { releaseSizeClaim() }
         guard sizeMayBeHeld else { return }
         if await clearsSize() { return }
         // Off the input queue, so that coming back can take the size meanwhile.
@@ -208,7 +249,7 @@ final class CmuxPaneAttach {
 
     private func keepClearing() async {
         var delay = Duration.milliseconds(100)
-        while (try? await Task.sleep(for: delay)) != nil, !closed, !visible, sizeMayBeHeld {
+        while (try? await Task.sleep(for: delay)) != nil, !closed, !holdsSize, sizeMayBeHeld {
             if await clearsSize() { return }
             delay = min(delay * 2, .seconds(5))
         }
@@ -234,7 +275,7 @@ final class CmuxPaneAttach {
     private func paint() -> Data? {
         guard let grid = pendingGrid else { return nil }
         pendingGrid = nil
-        let bytes = encoder.encode(grid, local: size.map { CmuxGrid.Size(columns: $0.0, rows: $0.1) }).bytes
+        let bytes = encoder.encode(grid, local: size.map { CmuxGrid.Size(columns: $0.columns, rows: $0.rows) }).bytes
         return bytes.isEmpty ? nil : bytes
     }
 
@@ -267,6 +308,7 @@ final class CmuxPaneAttach {
         input.abandon()
         inputTask?.cancel()
         inputTask = nil
+        settling?.cancel()
         let waiting = reader
         reader = nil
         pendingGrid = nil

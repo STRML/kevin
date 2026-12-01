@@ -659,8 +659,8 @@ extension CmuxConsoleProjectionTests {
         try await waitsFor(asked, count: 2, on: link)
         store.sceneDidEnterBackground()
         try await waitsFor(.clearViewport(held), count: 2, on: link)
-        await store.stop()
         #expect(await sizing(link) == [asked, .clearViewport(held), asked, .clearViewport(held)])
+        await store.stop()
     }
 
     @Test(.timeLimit(.minutes(1))) func aTerminalOpenedBehindChatSizesNothingUntilItIsShown() async throws {

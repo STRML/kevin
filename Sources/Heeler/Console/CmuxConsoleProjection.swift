@@ -445,8 +445,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         }, release: { [weak self] in await self?.release(surface, user: user) })
         surface.viewers[user] = viewer
         viewer.receive(surface.grid)
-        let session = viewer.open(columns: request.cols, rows: request.rows,
-                                  visible: request.isViewed)
+        // Asked after the last wait, so the answer is the view's as it opens.
+        let session = viewer.open(columns: request.cols, rows: request.rows, fitting: handler.takesSizeOnOpen())
         try await handler.runEndingSession(session)
     }
 
