@@ -94,7 +94,10 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     @discardableResult
     private func write(_ input: BlockedScreenIO.Typing, on lease: CmuxChatAttach) async throws -> CmuxChatDelivery {
         do {
-            return try await lease.write(input)
+            let delivery = try await lease.write(input)
+            // A queued paste shows on no screen yet, so the next input waits until the user has looked.
+            if delivery == .queued, case .paste = input { state.needsSettlement = true }
+            return delivery
         } catch {
             if !(error is TerminalAttachInputError || error is Refusal) { state.needsSettlement = true }
             throw error
