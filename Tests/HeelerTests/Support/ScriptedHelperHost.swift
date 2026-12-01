@@ -65,6 +65,8 @@ actor ScriptedHelperHost: HostHelperHost {
     /// A Helper that has looked at its push key and found it ready, as one that is
     /// running reports it, unless a test seeds `apns-status.json` itself.
     var reportsApnsReady = true
+    /// How far the Host's clock runs from this process's, in seconds.
+    var macClockOffset = 0
     /// What a failed upload throws.
     var uploadError: any Error = Failure()
     /// The folder `mkdir` refuses, and what it says, as when a file has its name.
@@ -247,7 +249,7 @@ actor ScriptedHelperHost: HostHelperHost {
         if linkDown { throw Self.droppedLink }
         guard folders[privateDirectory] != nil else { throw Failure() }
         if files[path] == nil, reportsApnsReady, (path as NSString).lastPathComponent == HostHelperLayout.apnsStatusFileName {
-            return Data(#"{"apns":"ready","updated_at":\#(Int(Date().timeIntervalSince1970))}"#.utf8)
+            return Data(#"{"v":1,"apns":"ready","updated_at":\#(Int(Date().timeIntervalSince1970) + macClockOffset)}"#.utf8)
         }
         return files[path]?.contents
     }
@@ -624,7 +626,10 @@ actor ScriptedHelperHost: HostHelperHost {
 
     private func locationLines() -> [String] {
         let data = isMac ? "Library/Application Support" : ".local/share"
-        return ["home \(homeDirectory)", "data \(homeDirectory)/\(data)", "config \(homeDirectory)/.config"]
+        return [
+            "home \(homeDirectory)", "data \(homeDirectory)/\(data)", "config \(homeDirectory)/.config",
+            "clock \(Int(Date().timeIntervalSince1970) + macClockOffset)",
+        ]
     }
 
     private func hashLines(root: String) -> [String] {

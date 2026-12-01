@@ -273,6 +273,7 @@ struct HostHelperScript: Sendable, Equatable {
         "printf 'home %s\\n' \"$HOME\"",
         "printf 'data %s\\n' \"$__h_data\"",
         "printf 'config %s\\n' \"$__h_config\"",
+        "printf 'clock %s\\n' \"$(date +%s)\"",
     ]
 
     private static func writeStoredTmuxPaths(
@@ -688,6 +689,8 @@ struct HostHelperProbe: Sendable, Equatable {
         var home: String
         var dataHome: String
         var configHome: String
+        /// The Host's own clock, in epoch seconds, read in the same exec.
+        var macEpoch: Int?
     }
 
     /// A folder Pi or Oh My Pi loads extensions from, which need not exist yet.
@@ -717,18 +720,20 @@ struct HostHelperProbe: Sendable, Equatable {
         var home: String?
         var data: String?
         var config: String?
+        var clock: Int?
         for line in lines {
             let (key, value) = split(line)
             switch key {
             case "home": home = value
             case "data": data = value
             case "config": config = value
+            case "clock": clock = Int(value)
             default: break
             }
         }
         guard let home, let data, let config, home.hasPrefix("/"), data.hasPrefix("/"), config.hasPrefix("/")
         else { throw Unreadable() }
-        return Locations(home: home, dataHome: data, configHome: config)
+        return Locations(home: home, dataHome: data, configHome: config, macEpoch: clock)
     }
 
     init(locations: Locations) {
