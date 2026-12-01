@@ -101,9 +101,11 @@ async function readEntries(root, name, known) {
  * updatedAt, provenAt, lastBody, lastSubtitle, lifecycle}`, times in ms, `kind`
  * being the Agent whose file holds it. An entry is live when `starts(pids)`,
  * which resolves to a Map of the pids alive to `{start, isForeground}`, shows its
- * process began when it says and holds its terminal's foreground.
+ * process began when it says and holds its terminal's foreground, and
+ * `surfaceOf(pid)` says that terminal is the entry's own surface: a process in the
+ * foreground of another pane proves nothing of this one.
  */
-export function hookSessions({ home, starts, now = Date.now }) {
+export function hookSessions({ home, starts, surfaceOf, now = Date.now }) {
   const files = new Map();
   const proofs = new Map();
 
@@ -118,11 +120,17 @@ export function hookSessions({ home, starts, now = Date.now }) {
         return null;
       }
       const at = now();
-      for (const pid of wanted) proofs.set(pid, { at, ...(alive.get(pid) ?? { start: null, isForeground: false }) });
+      for (const pid of wanted) {
+        const alone = alive.get(pid) ?? { start: null, isForeground: false };
+        // Only a process that holds its terminal is asked where that terminal is.
+        const surface = alone.isForeground ? ((await surfaceOf(pid).catch(() => null)) ?? null)?.toUpperCase() ?? null : null;
+        proofs.set(pid, { at, ...alone, surface });
+      }
     }
     return (entry) => {
       const proof = proofs.get(entry.pid);
-      const isHeld = proof?.start != null && Math.abs(proof.start - entry.startedAt) <= START_SLACK_S && proof.isForeground;
+      const isHeld =
+        proof?.start != null && Math.abs(proof.start - entry.startedAt) <= START_SLACK_S && proof.isForeground && proof.surface === entry.surface;
       return isHeld ? proof.at : null;
     };
   }
@@ -170,6 +178,9 @@ export function hookSessions({ home, starts, now = Date.now }) {
   };
 }
 
+/** Whether a seed names the pane's session: no hook has named one since the entry last changed. */
+export const takesSeed = (pane, seed) => !(pane.session && pane.sessionAt >= seed.updatedAt);
+
 /**
  * `pane` as the book holds it, with the session of a live hook entry in place of
  * an older or missing one. A session a hook named more recently stands, and then
@@ -181,7 +192,7 @@ export function hookSessions({ home, starts, now = Date.now }) {
 export function withSeed(pane, seed) {
   if (seed === undefined) return pane;
   const entry = { lastBody: seed.lastBody, lastSubtitle: seed.lastSubtitle, lifecycle: seed.lifecycle, updatedAt: seed.updatedAt };
-  if (pane.session && pane.sessionAt >= seed.updatedAt) return pane.session.id === seed.id ? { ...pane, entry } : pane;
+  if (!takesSeed(pane, seed)) return pane.session.id === seed.id ? { ...pane, entry } : pane;
   const session = pane.session?.id === seed.id ? pane.session : { id: seed.id, workstream: null, cwd: seed.cwd };
   return { ...pane, kind: seed.kind, entry, session, sessionPid: seed.pid, sessionAt: seed.provenAt, isSeeded: true };
 }

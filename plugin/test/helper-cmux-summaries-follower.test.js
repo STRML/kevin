@@ -32,6 +32,7 @@ let helper;
 let headless;
 let running;
 let backgrounded;
+let surfaces;
 
 const file = () => join(directory, "cmux", "summaries.json");
 
@@ -41,6 +42,7 @@ beforeEach(async () => {
   headless = new Set();
   running = new Map();
   backgrounded = new Set();
+  surfaces = new Map();
   cmux = new FakeCmux();
   await cmux.start();
   writeFileSync(
@@ -68,6 +70,7 @@ function startHelper() {
     inspectProcess: async (pid) => ({ interactive: !headless.has(pid), core: false, tmux: null }),
     userActive: async () => false,
     sendAlert: async () => ({ ok: true }),
+    surfaceOf: async (pid) => surfaces.get(pid) ?? null,
     startsOf: async (pids) => new Map([...running].filter(([pid]) => pids.includes(pid)).map(([pid, start]) => [pid, { start, isForeground: !backgrounded.has(pid) }])),
     timings: TIMINGS,
   });
@@ -165,9 +168,10 @@ suite("a pane known from cmux's own hook file", () => {
     agentLifecycle: "idle",
     ...extra,
   });
-  const keep = (entries) => {
+  const keep = (entries, file = "claude-hook-sessions.json") => {
+    for (const e of entries) surfaces.set(e.pid, e.surfaceId.toUpperCase());
     mkdirSync(join(home, ".cmuxterm"), { recursive: true });
-    writeFileSync(join(home, ".cmuxterm", "claude-hook-sessions.json"), JSON.stringify({ version: 1, sessions: Object.fromEntries(entries.map((e, i) => [`s${i}`, e])) }));
+    writeFileSync(join(home, ".cmuxterm", file), JSON.stringify({ version: 1, sessions: Object.fromEntries(entries.map((e, i) => [`s${i}`, e])) }));
   };
   const words = (text) => {
     const now = Date.now();
@@ -220,6 +224,35 @@ suite("a pane known from cmux's own hook file", () => {
     startHelper();
     await waitFor(() => existsSync(file()) && Object.keys(JSON.parse(readFileSync(file(), "utf8")).panes).length > 0, "a line");
     assert.equal(JSON.parse(readFileSync(file(), "utf8")).panes[surfaceId("work")].text, "Claude's words.");
+  });
+
+  test("shows no line for an entry whose process stands in the foreground of another pane", async () => {
+    cmux.addPane("work");
+    cmux.addPane("other");
+    keep([entry("work")]);
+    surfaces.set(4242, surfaceId("other").toUpperCase());
+    running.set(4242, STARTED);
+    words("Words of an Agent in another pane.");
+    startHelper();
+    await waitFor(() => existsSync(file()), "the summaries file");
+    await sleep(80);
+    assert.deepEqual(JSON.parse(readFileSync(file(), "utf8")).panes, {});
+  });
+
+  test("keeps a newer hook's session and Agent when an older entry names another", async () => {
+    cmux.addPane("work", { source: "mystery" });
+    prompting("work", 100);
+    keep([entry("work", { sessionId: "0199c1de-9999-7222-8333-444455556666", updatedAt: Date.now() / 1000 - 600 })], "codex-hook-sessions.json");
+    running.set(4242, STARTED);
+    const now = Date.now();
+    transcript(SESSION, [
+      { type: "user", origin: { kind: "human" }, timestamp: new Date(now).toISOString(), message: { role: "user", content: "go" } },
+      { type: "assistant", timestamp: new Date(now + 10).toISOString(), message: { id: "m", role: "assistant", content: [{ type: "text", text: "The hook's own session." }] } },
+    ]);
+    startHelper();
+    await waitFor(() => existsSync(file()) && Object.keys(JSON.parse(readFileSync(file(), "utf8")).panes).length > 0, "a line");
+    const line = JSON.parse(readFileSync(file(), "utf8")).panes[surfaceId("work")];
+    assert.deepEqual([line.session, line.text], [SESSION, "The hook's own session."]);
   });
 
   test("takes the line away when the process ends", async () => {

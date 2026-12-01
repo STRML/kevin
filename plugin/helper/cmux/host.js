@@ -160,6 +160,22 @@ export function processStarts({ ps = runPs } = {}) {
 }
 
 /**
+ * `surfaceOf(pid)` resolves to the cmux surface the process was started in, which
+ * is its `CMUX_SURFACE_ID` (upper-cased), or null when it carries none or its
+ * environment cannot be read. A process keeps the terminal it was started under.
+ */
+export function processSurface({ readEnvironment = readProcessEnvironment } = {}) {
+  return async (pid) => {
+    try {
+      const value = (await readEnvironment(pid, ["CMUX_SURFACE_ID"], Date.now() + TIMEOUT_MS))?.CMUX_SURFACE_ID;
+      return typeof value === "string" && value !== "" ? value.toUpperCase() : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
+/**
  * `inspect(pid, since)` resolves to null for a process that is gone, otherwise
  * `{pid, interactive, core, unreadable, tmux}`, naming the Agent's own process.
  * A failed `ps` rejects, which judges nothing. A process whose environment

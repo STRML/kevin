@@ -8,8 +8,8 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { registeredSessions } from "../shared/delivery/registrations.js";
 import { normalizeTmuxSocketName } from "../tmux/socket-name.js";
-import { hookSessions, statusOfEntry, withSeed } from "./hook-sessions.js";
-import { processInspector, processStarts, userActivityReader } from "./host.js";
+import { hookSessions, statusOfEntry, takesSeed, withSeed } from "./hook-sessions.js";
+import { processInspector, processStarts, processSurface, userActivityReader } from "./host.js";
 import { CMUX_SESSION, cmuxNotifier, includesText, wantsCmuxFollower } from "./notifier.js";
 import { PaneBook } from "./panes.js";
 import { agentKindNamed, isDialog, noticesBySurface, paneSignal } from "./signals.js";
@@ -87,6 +87,8 @@ async function seedsFor(terminals, { directory, seeder, judged, book }) {
   const seeds = await seeder.read(terminals.map((terminal) => terminal.id.toUpperCase()));
   const boot = book.boot;
   for (const [surface, seed] of seeds) {
+    // A hook that came later names the pane, and the seed's process and Agent are not its own.
+    if (!takesSeed(book.paneFor(surface), seed)) continue;
     const key = `${boot}\u0000${seed.kind}\u0000${seed.pid}`;
     if (judged.get(surface) === key) continue;
     judged.set(surface, key);
@@ -467,6 +469,7 @@ export function start({
   retryTimers,
   home = homedir(),
   startsOf = processStarts(),
+  surfaceOf = processSurface(),
   timings = {},
 }) {
   const pace = { ...TIMINGS, ...timings };
@@ -495,7 +498,7 @@ export function start({
   });
   const notifier = cmuxNotifier({ directory, log, retryTimers, sendAlert });
   const summaries = cmuxSummaries({ directory, home });
-  const seeder = hookSessions({ home, starts: startsOf });
+  const seeder = hookSessions({ home, starts: startsOf, surfaceOf });
   const health = streamHealth({ steadyMs: pace.steadyMs, log });
 
   const describe = (error) => {

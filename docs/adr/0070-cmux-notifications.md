@@ -202,12 +202,15 @@ JSON text, and its `plan` is what is shown), else from the agent's
   takes the newest whose process is alive, began when the entry says, and has a
   process group that is the foreground group of its terminal (one `ps -o
   pid=,pgid=,tpgid=,lstart= -p` for them all, taken again after ten seconds and after
-  lost events). An Agent put in the background of a pane another now holds is
-  thereby not taken for it. The file that holds the entry says which Agent the pane
+  lost events), and whose environment's `CMUX_SURFACE_ID` is this pane's, since a
+  process holds the terminal it was started under and a foreground process of another
+  pane proves nothing of this one (an unreadable environment omits the seed). An Agent
+  put in the background of a pane another now holds is thereby not taken for it. The file that holds the entry says which Agent the pane
   runs, whatever cmux's own label says. The process is judged as a hook's would be
   (one-shot, nested, herdr-core), and its environment gives the Agent's own config
-  folder. A hook that came after the entry still wins, and then the entry says
-  nothing of the pane unless it names the same session. A pane no signal has been
+  folder. A hook that came after the entry still wins: then the entry's
+  process is not judged, its Agent is not taken, and it says nothing of the pane
+  unless it names the same session. A pane no signal has been
   seen for takes its status from the entry's lifecycle (`idle`, `running`,
   `needsInput`, `backgroundWorkPending`). The seed gives alert details the same
   session, though not the feed's workstream, so a request comes from the transcript.

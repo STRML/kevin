@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { followRegisteredSessions } from "../helper/core/follower.js";
-import { parseProcessStarts, processInspector, processStarts, userActivityReader } from "../helper/cmux/host.js";
+import { parseProcessStarts, processInspector, processStarts, processSurface, userActivityReader } from "../helper/cmux/host.js";
 import { PaneBook } from "../helper/cmux/panes.js";
 import { CmuxTurnState } from "../helper/cmux/turn-state.js";
 import { openRequests, resolveCmuxSocket } from "../helper/cmux/socket.js";
@@ -571,5 +571,20 @@ suite("when processes began, and whether they hold their terminal", () => {
     const none = Object.assign(new Error("exit 1"), { code: 1, stdout: "" });
     assert.equal((await processStarts({ ps: async () => Promise.reject(none) })([4242])).size, 0);
     await assert.rejects(processStarts({ ps: async () => Promise.reject(new Error("timed out")) })([4242]));
+  });
+});
+
+suite("which surface a process was started in", () => {
+  const surface = "0BB6A771-1111-4222-8333-444455556666";
+
+  test("is the upper-cased CMUX_SURFACE_ID of its environment", async () => {
+    const of = processSurface({ readEnvironment: async (pid, names) => (assert.deepEqual(names, ["CMUX_SURFACE_ID"]), { CMUX_SURFACE_ID: surface.toLowerCase() }) });
+    assert.equal(await of(4242), surface);
+  });
+
+  test("is null for a process that does not carry one, or whose environment cannot be read", async () => {
+    assert.equal(await processSurface({ readEnvironment: async () => ({}) })(4242), null);
+    assert.equal(await processSurface({ readEnvironment: async () => null })(4242), null);
+    assert.equal(await processSurface({ readEnvironment: async () => Promise.reject(new Error("no")) })(4242), null);
   });
 });

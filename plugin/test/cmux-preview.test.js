@@ -17,11 +17,13 @@ const surface = (n) => `0000000${n}-1111-4222-8333-444455556666`;
 let home;
 let alive;
 let background;
+let surfaceOfPid;
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "hh-preview-run-"));
   alive = new Map();
   background = new Set();
+  surfaceOfPid = new Map();
   mkdirSync(join(home, ".cmuxterm"));
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
@@ -36,7 +38,10 @@ const entry = (n, sessionId, pid, extra = {}) => ({
   agentLifecycle: "idle",
   ...extra,
 });
-const keep = (file, entries) => writeFileSync(join(home, ".cmuxterm", file), JSON.stringify({ version: 1, sessions: Object.fromEntries(entries.map((e, i) => [`s${i}`, e])) }));
+const keep = (file, entries) => {
+  for (const e of entries) surfaceOfPid.set(e.pid, e.surfaceId.toUpperCase());
+  writeFileSync(join(home, ".cmuxterm", file), JSON.stringify({ version: 1, sessions: Object.fromEntries(entries.map((e, i) => [`s${i}`, e])) }));
+};
 const jsonl = (path, records) => {
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
@@ -47,6 +52,7 @@ const run = (extra = {}) =>
   previewRows({
     home,
     starts: async (pids) => new Map([...alive].filter(([pid]) => pids.includes(pid)).map(([pid, start]) => [pid, { start, isForeground: !background.has(pid) }])),
+    surfaceOf: async (pid) => surfaceOfPid.get(pid) ?? null,
     inspect: async (pid) => (alive.has(pid) ? { pid, interactive: true, core: false, homes: {} } : null),
     ...extra,
   });

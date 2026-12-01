@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { hookSessions, statusOfEntry, withSeed } from "../plugin/helper/cmux/hook-sessions.js";
-import { processInspector, processStarts } from "../plugin/helper/cmux/host.js";
+import { processInspector, processStarts, processSurface } from "../plugin/helper/cmux/host.js";
 import { agentKindNamed } from "../plugin/helper/cmux/signals.js";
 import { openRequests, socketConnector } from "../plugin/helper/cmux/socket.js";
 import { cmuxSummaries } from "../plugin/helper/cmux/summaries.js";
@@ -55,8 +55,8 @@ function whyNot(verdict) {
  * `terminals` is `[{surface, kind}]` (cmux's own labels), else every surface cmux's
  * hook files list. A live hook entry's Agent is the row's kind, whatever else says.
  */
-export async function previewRows({ home = homedir(), terminals = null, starts = processStarts(), inspect = processInspector(), now = Date.now } = {}) {
-  const seeder = hookSessions({ home, starts, now });
+export async function previewRows({ home = homedir(), terminals = null, starts = processStarts(), surfaceOf = processSurface(), inspect = processInspector(), now = Date.now } = {}) {
+  const seeder = hookSessions({ home, starts, surfaceOf, now });
   const wanted = terminals ?? (await seeder.listed()).map((surface) => ({ surface, kind: null }));
   const seeds = await seeder.read(wanted.map(({ surface }) => surface));
   const directory = mkdtempSync(join(tmpdir(), "cmux-preview-"));

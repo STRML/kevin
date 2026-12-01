@@ -18,6 +18,7 @@ let home;
 let clock;
 let alive;
 let background;
+let surfaces;
 let asked;
 
 beforeEach(() => {
@@ -26,6 +27,7 @@ beforeEach(() => {
   clock = NOW;
   alive = new Map();
   background = new Set();
+  surfaces = new Map();
   asked = [];
 });
 
@@ -52,6 +54,8 @@ const sessions = () =>
   hookSessions({
     home,
     now: () => clock,
+    // A process carries the surface it was started in; an unlisted one carries the pane's own.
+    surfaceOf: async (pid) => (surfaces.has(pid) ? surfaces.get(pid) : SURFACE),
     starts: async (pids) => {
       asked.push([...pids]);
       return new Map([...alive].filter(([pid]) => pids.includes(pid)).map(([pid, start]) => [pid, { start, isForeground: !background.has(pid) }]));
@@ -145,6 +149,27 @@ suite("a pane's session from cmux's hook file", () => {
     alive.set(4242, 1_796_100_000);
     background.add(4242);
     assert.equal((await sessions().read(wanted())).size, 0);
+  });
+
+  test("is none for a process in the foreground of another terminal", async () => {
+    store([entry()]);
+    alive.set(4242, 1_796_100_000);
+    surfaces.set(4242, "0BB6A771-1111-4222-8333-444455556666");
+    assert.equal((await sessions().read(wanted())).size, 0);
+  });
+
+  test("is none for a process whose surface cannot be read", async () => {
+    store([entry()]);
+    alive.set(4242, 1_796_100_000);
+    surfaces.set(4242, null);
+    assert.equal((await sessions().read(wanted())).size, 0);
+  });
+
+  test("takes the surface of the process whatever the case of the variable", async () => {
+    store([entry()]);
+    alive.set(4242, 1_796_100_000);
+    surfaces.set(4242, SURFACE.toLowerCase());
+    assert.equal((await sessions().read(wanted())).size, 1);
   });
 
   test("is the foreground one when an older Agent still lives in the background", async () => {
