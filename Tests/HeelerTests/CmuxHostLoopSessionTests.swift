@@ -1005,7 +1005,8 @@ final class SteppedClock: Sendable {
         let sent = sending(scroll, on: started.session)
         let line = try await written(2, to: started.channel)[1]
         let deadline = try #require(Double(line["deadline"] ?? ""))
-        #expect(deadline > 500.5 && deadline <= 501.3)
+        // The upper bound leaves room for the real time since the Host's clock was read.
+        #expect(deadline > 500.5 && deadline <= 503)
         let timeout = try #require(await started.channel.timeouts.last)
         #expect(timeout > .seconds(29))
         sent.0.cancel()

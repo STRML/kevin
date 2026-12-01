@@ -1039,6 +1039,8 @@ class Loop:
         if surface in self.attached:
             self.release(self.attached[surface])
         self.require_cmux()
+        # Before anything is forgiven: a loop replaced meanwhile speaks for nobody.
+        self.still_wanted()
         # A new attachment is a new name to cmux, so only the user may undo a disconnect.
         if command.get("reopen") is True:
             self.state.reopen(self.client, surface)

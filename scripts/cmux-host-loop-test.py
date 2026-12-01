@@ -1786,6 +1786,19 @@ class ReplacedExecTests(unittest.TestCase):
             second.attach({"surface_id": ONE})
         self.assertEqual(refused.exception.code, "revoked")
 
+    def test_it_reopens_nothing_for_a_user_it_no_longer_serves(self):
+        first, attachment = self.sized()
+        self.fake.disconnect_on_mac(ONE, attachment.participant)
+        notes = [Path(self.fake.state.name, "revoked-phone-" + ONE),
+                 Path(self.fake.state.name, "sized-%s-%s" % (ONE, "kevin-phone-" + "b" * 32))]
+        for note in notes:
+            note.write_text("")
+        self.start()
+        with self.assertRaises(self.namespace["Failure"]) as refused:
+            first.attach({"surface_id": ONE, "reopen": True})
+        self.assertEqual(refused.exception.code, "superseded")
+        self.assertEqual([note.exists() for note in notes], [True, True])
+
     def test_a_size_is_recorded_for_as_long_as_it_is_renewed(self):
         loop, attachment = self.sized()
         path = Path(self.fake.state.name, "sized-%s-%s" % (ONE, attachment.participant))
