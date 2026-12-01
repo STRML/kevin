@@ -91,10 +91,10 @@ async function seedsFor(terminals, { directory, seeder }) {
  * Judges the process of each seed that names its pane's session, as a hook's
  * would be. Run in turn with the events, so a hook that comes meanwhile is not
  * written over, and asked again of the book: a hook that came after the seed
- * leaves the pane to itself.
+ * leaves the pane to itself. Seeds read under one boot are judged only while the
+ * book is still on it.
  */
-async function adoptSeeds(seeds, { book, judged }) {
-  const boot = book.boot;
+async function adoptSeeds(seeds, { book, judged, boot }) {
   for (const [surface, seed] of seeds) {
     if (book.boot !== boot || !takesSeed(book.paneFor(surface), seed)) continue;
     const key = `${boot}\u0000${seed.kind}\u0000${seed.pid}`;
@@ -425,9 +425,11 @@ async function watch({ directory, connect, book, notifier, summaries, seeder, us
       if (ending.signal.aborted) break;
       if (book.boot !== boot) continue;
       book.keepOnly(new Set(state.terminals.map((terminal) => terminal.id.toUpperCase())));
-      seeds = await seedsFor(state.terminals, { directory, seeder }).catch(() => new Map());
-      await enqueue(() => adoptSeeds(seeds, { book, judged }));
+      const read = await seedsFor(state.terminals, { directory, seeder }).catch(() => new Map());
       if (book.boot !== boot) continue;
+      await enqueue(() => adoptSeeds(read, { book, judged, boot }));
+      if (book.boot !== boot) continue;
+      seeds = read;
       const records = paneRecords(state, book, connection, (surface) => seeds.get(surface));
       report(notifier, book, records, isFirst);
       // Off the path of an alert: it is read when it is read.

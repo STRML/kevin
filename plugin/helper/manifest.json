@@ -7,7 +7,7 @@
     },
     {
       "path": "cmux/follower.js",
-      "sha256": "2e5bc5122703084b4e959da81b3d37ae38aee59d6bd07c0dbc658e11c87538b7"
+      "sha256": "914cd04f1bed8dfa48c51ee522ce2f0abf78467b4017e2c752ddcd3070f7e63a"
     },
     {
       "path": "cmux/hook-sessions.js",

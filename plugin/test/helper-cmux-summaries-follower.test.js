@@ -34,6 +34,7 @@ let running;
 let backgrounded;
 let surfaces;
 let holds;
+let reads;
 let inspections;
 
 const file = () => join(directory, "cmux", "summaries.json");
@@ -46,6 +47,7 @@ beforeEach(async () => {
   backgrounded = new Set();
   surfaces = new Map();
   holds = new Map();
+  reads = new Map();
   inspections = [];
   cmux = new FakeCmux();
   await cmux.start();
@@ -78,7 +80,10 @@ function startHelper() {
     },
     userActive: async () => false,
     sendAlert: async () => ({ ok: true }),
-    surfaceOf: async (pid) => surfaces.get(pid) ?? null,
+    surfaceOf: async (pid) => {
+      await reads.get(pid)?.();
+      return surfaces.get(pid) ?? null;
+    },
     startsOf: async (pids) => new Map([...running].filter(([pid]) => pids.includes(pid)).map(([pid, start]) => [pid, { start, isForeground: !backgrounded.has(pid) }])),
     timings: TIMINGS,
   });
@@ -298,6 +303,29 @@ suite("a pane known from cmux's own hook file", () => {
     release();
     await waitFor(() => existsSync(file()) && lineFor("work") !== undefined, "a line");
     assert.deepEqual([lineFor("work").session, lineFor("work").text], [SESSION, "The hook's own session."]);
+  });
+
+  test("writes nothing of a seed read under a boot cmux has since left", async () => {
+    cmux.addPane("work");
+    keep([entry("work")]);
+    running.set(4242, STARTED);
+    words("The old cmux's words.");
+    let release;
+    const gate = new Promise((resolve) => (release = resolve));
+    let isAsked = false;
+    reads.set(4242, () => {
+      isAsked = true;
+      return gate;
+    });
+    startHelper();
+    await waitFor(() => isAsked, "the seed's terminal to be asked after");
+    cmux.reboot();
+    await sleep(150);
+    keep([]);
+    release();
+    await sleep(200);
+    assert.equal(inspections.includes(4242), false);
+    assert.deepEqual(existsSync(file()) ? JSON.parse(readFileSync(file(), "utf8")).panes : {}, {});
   });
 
   test("takes the line away when the process ends", async () => {
