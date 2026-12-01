@@ -196,7 +196,7 @@ struct HostNotificationSettingsView: View {
                 HStack(spacing: 6) {
                     Text(helper.value)
                     if helper.needsAttention {
-                        PluginNoticeIcon(tone: .warning)
+                        PluginWarningIcon()
                     }
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))

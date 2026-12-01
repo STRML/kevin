@@ -49,8 +49,6 @@ struct HostOnboardingDependencies: Sendable {
     var coreKernel: @MainActor @Sendable (Host.ID) -> String? = { _ in nil }
     /// A tmux Host's checks resolved its paths again, for the catalog to keep.
     var noteTmuxPaths: @MainActor @Sendable (Host.ID, TmuxPaths) -> Void = { _, _ in }
-    /// A Server's page read its plugin, or changed it, for Updates to follow.
-    var notePlugin: @MainActor @Sendable (Host.ID, HeelerPluginStatus) -> Void = { _, _ in }
     /// A Rex Host's checks looked its socket up, for the catalog to keep.
     var noteRexSocket: @MainActor @Sendable (Host.ID, RexSocket) -> Void = { _, _ in }
 }
@@ -72,13 +70,6 @@ final class HostOnboardingStore {
         case finished
     }
 
-    /// The plugin notice's action, once the user runs it.
-    enum PluginActionState: Equatable {
-        case idle
-        case running
-        case failed(HeelerPluginActionFailure)
-    }
-
     private(set) var phase: Phase = .idle
     /// Set while the transport waits on the user's first-connect trust
     /// decision; the UI renders it as the fingerprint confirmation sheet.
@@ -94,7 +85,6 @@ final class HostOnboardingStore {
     /// The Heeler plugin as the preflight connection found it. Read after a
     /// passing ping, so an unreachable Host reports `.unavailable`.
     private(set) var pluginStatus: HeelerPluginStatus = .checking
-    private(set) var pluginAction: PluginActionState = .idle
     /// Set when the last run stopped at an Overlay Network that needs an
     /// interactive sign-in; the UI offers to open it.
     private(set) var overlayLoginURL: URL?
@@ -132,7 +122,6 @@ final class HostOnboardingStore {
     @ObservationIgnored private var currentRun = UUID()
     @ObservationIgnored private let hostHelperDidChange: @MainActor () -> Void
     @ObservationIgnored private let noteTmuxPaths: @MainActor (Host.ID, TmuxPaths) -> Void
-    @ObservationIgnored private let notePlugin: @MainActor (Host.ID, HeelerPluginStatus) -> Void
     @ObservationIgnored private let noteRexSocket: @MainActor (Host.ID, RexSocket) -> Void
     @ObservationIgnored private let hostHelperHealthGap: @Sendable () async throws -> Void
     @ObservationIgnored private let harnessEdits: HarnessConfigEditStore?
@@ -155,11 +144,9 @@ final class HostOnboardingStore {
         },
         harnessEdits: HarnessConfigEditStore? = nil,
         noteTmuxPaths: @escaping @MainActor (Host.ID, TmuxPaths) -> Void = { _, _ in },
-        notePlugin: @escaping @MainActor (Host.ID, HeelerPluginStatus) -> Void = { _, _ in },
         noteRexSocket: @escaping @MainActor (Host.ID, RexSocket) -> Void = { _, _ in }
     ) {
         self.noteTmuxPaths = noteTmuxPaths
-        self.notePlugin = notePlugin
         self.noteRexSocket = noteRexSocket
         self.hostHelperHealthGap = hostHelperHealthGap
         self.harnessEdits = harnessEdits
@@ -179,10 +166,9 @@ final class HostOnboardingStore {
     /// `coreReportedRunning` is true only straight after a Start, when the core
     /// has just said it runs, which a refused channel then cannot contradict.
     func runChecks(coreReportedRunning: Bool = false) async {
-        guard phase != .running, pluginAction != .running, coreStart != .running, tmuxStart != .running else { return }
+        guard phase != .running, coreStart != .running, tmuxStart != .running else { return }
         cancelHostHelperConfirmation()
         phase = .running
-        pluginAction = .idle
         report = nil
         serverInfo = nil
         availableSessions = []
@@ -339,10 +325,7 @@ final class HostOnboardingStore {
                         // run still waits for this read (bounded by the request
                         // timeout), and its failure never fails the preflight.
                         let plugin = await HeelerPluginStatus.read(over: transport)
-                        if !Task.isCancelled {
-                            pluginStatus = plugin
-                            notePlugin(host.id, plugin)
-                        }
+                        if !Task.isCancelled { pluginStatus = plugin }
                     }
                 } catch {
                     if !Task.isCancelled {
@@ -623,7 +606,7 @@ final class HostOnboardingStore {
     func confirmTmuxStart() async {
         guard let confirmation = tmuxStartConfirmation else { return }
         tmuxStartConfirmation = nil
-        guard phase != .running, coreStart != .running, tmuxStart != .running, pluginAction != .running else { return }
+        guard phase != .running, coreStart != .running, tmuxStart != .running else { return }
         tmuxStart = .running
         let result = await performTmuxStart()
         switch result {
@@ -738,7 +721,7 @@ final class HostOnboardingStore {
     func confirmCoreStart() async {
         guard let confirmation = coreStartConfirmation else { return }
         coreStartConfirmation = nil
-        guard phase != .running, coreStart != .running, pluginAction != .running else { return }
+        guard phase != .running, coreStart != .running else { return }
         coreStart = .running
         let result = await performCoreStart()
         switch result {
@@ -760,7 +743,7 @@ final class HostOnboardingStore {
         case failed(message: String)
     }
 
-    /// The start over a connection of its own, like a plugin action's. The
+    /// The start over a connection of its own. The
     /// preflight already settled the Host key, so a key that still needs
     /// trusting is declined rather than asked about.
     private func performCoreStart() async -> CoreStartResult {
@@ -821,35 +804,7 @@ final class HostOnboardingStore {
     }
 
     var pluginPresentation: HeelerPluginPresentation {
-        HeelerPluginPresentation(
-            pluginStatus, session: host.sessionName, endpoint: host.herdrEndpoint)
-    }
-
-    /// Runs the plugin notice's action on the Host, then rereads the plugin,
-    /// so the notice goes away once there is nothing left to do. Steps stop
-    /// at the first failure, which herdr leaves the plugin as it was after.
-    func runPluginAction(_ action: HeelerPluginPresentation.Notice.Action) async {
-        guard phase != .running, pluginAction != .running else { return }
-        pluginAction = .running
-        let failure = await performPluginAction(action)
-        pluginAction = failure.map(PluginActionState.failed) ?? .idle
-    }
-
-    /// The action over a connection of its own, which `HeelerPluginActionRunner`
-    /// dials. A plugin that could not be read back keeps the last status in
-    /// place, and so does a refusal, so the sheet keeps the action it explains.
-    private func performPluginAction(
-        _ action: HeelerPluginPresentation.Notice.Action
-    ) async -> HeelerPluginActionFailure? {
-        let outcome = await HeelerPluginActionRunner(
-            host: host, connector: connector, knownHosts: knownHosts, credentials: credentials,
-            overlays: overlays
-        ).run(action)
-        if let status = outcome.readBack {
-            pluginStatus = status
-            notePlugin(host.id, status)
-        }
-        return outcome.failure
+        HeelerPluginPresentation(pluginStatus)
     }
 
     /// The user's verdict on the pending fingerprint.

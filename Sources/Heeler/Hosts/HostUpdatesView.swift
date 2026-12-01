@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Every Host's Plugin and Helper in one place (ADR 0048): what is older than
+/// Every Host's Helper in one place (ADR 0048): what is older than
 /// this app carries, one button to update all of it, and how each update went.
 /// After an app update it opens by itself once, with a word on why.
 struct HostUpdatesView: View {
@@ -76,32 +76,20 @@ struct HostUpdatesView: View {
     /// hold something older.
     static func reason(_ snapshot: HostUpdatesSnapshot) -> String {
         let app = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
-        let plugin = snapshot.items.first { $0.component == .plugin }.map { "\($0.bundled)" }
-        let helper = snapshot.items.first { $0.component == .helper }.map { "\($0.bundled)" }
-        let carries: String
-        switch (plugin, helper) {
-        case (let plugin?, let helper?):
-            carries = String(
-                localized: "Kevin \(app) carries Heeler Plugin \(plugin) and Host Helper \(helper).",
-                comment: "Opens the Updates prompt. Arguments: the app's version, then the Plugin and Helper versions it carries.")
-        case (let plugin?, nil):
-            carries = String(
-                localized: "Kevin \(app) carries Heeler Plugin \(plugin).",
-                comment: "Opens the Updates prompt. Arguments: the app's version, then the Plugin version it carries.")
-        case (nil, let helper?):
-            carries = String(
-                localized: "Kevin \(app) carries Host Helper \(helper).",
-                comment: "Opens the Updates prompt. Arguments: the app's version, then the Helper version it carries.")
-        case (nil, nil):
-            carries = ""
-        }
+        let carries =
+            snapshot.items.first.map { item -> String in
+                let helper = "\(item.bundled)"
+                return String(
+                    localized: "Kevin \(app) carries Host Helper \(helper).",
+                    comment: "Opens the Updates prompt. Arguments: the app's version, then the Helper version it carries.")
+            } ?? ""
         let behind = snapshot.groups.filter { group in group.items.contains(where: \.state.isOutstanding) }.count
         let count =
             behind == 0
             ? String(localized: "Your Hosts are up to date.")
             : String(
                 localized: "\(behind) Hosts have older ones.",
-                comment: "Closes the Updates prompt's opening line. Argument: how many Hosts hold an older Plugin or Helper.")
+                comment: "Closes the Updates prompt's opening line. Argument: how many Hosts hold an older Helper.")
         return carries.isEmpty ? count : String(localized: "\(carries) \(count)")
     }
 
@@ -120,10 +108,8 @@ struct HostUpdatesView: View {
             if !notes.isEmpty || !failed.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(notes, id: \.self) { @Sendable note in Text(note) }
-                    if let first = failed.first {
-                        // One kind failed: its own steps. Both: the guide's
-                        // table of what each failure asks for.
-                        HostUpdateGuideLink(component: failed.count == 1 ? first.component : nil)
+                    if !failed.isEmpty {
+                        HostUpdateGuideLink()
                             .font(.footnote)
                     }
                 }
@@ -143,7 +129,7 @@ struct HostUpdatesView: View {
                         Text(row.item.installed)
                     } label: {
                         Text(row.host)
-                        Text("\(row.item.component.name) · \(row.item.scope)")
+                        Text("\(HostUpdateItem.helperName) · \(row.item.scope)")
                     }
                 }
             }
@@ -222,7 +208,7 @@ struct HostUpdatesView: View {
     }
 }
 
-/// A Plugin or Helper as a row: what it is, where it stands, and the one thing
+/// A Helper as a row: what it is, where it stands, and the one thing
 /// to do about it.
 struct HostUpdateRow: View {
     let item: HostUpdateItem
@@ -244,12 +230,12 @@ struct HostUpdateRow: View {
             }
             trailing
         }
-        .accessibilityIdentifier("hosts.updates.row.\(item.component == .plugin ? "plugin" : "helper")")
+        .accessibilityIdentifier("hosts.updates.row.helper")
     }
 
     private var label: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(item.component.name)
+            Text(HostUpdateItem.helperName)
             Text(subtitle)
                 .font(.subheadline)
                 .foregroundStyle(item.state.failure == nil ? Color.secondary : Color.hostUpdateWarning)
@@ -290,7 +276,7 @@ struct HostUpdateRow: View {
             Text(
                 String(
                     localized: "Update waiting its turn", defaultValue: "Waiting",
-                    comment: "On a Plugin or Helper row: its update starts after another on the same Host."))
+                    comment: "On a Helper row: its update starts after another on the same Host."))
                 .foregroundStyle(.secondary)
         case .updating, .readingBack:
             ProgressView()
@@ -349,7 +335,7 @@ struct HostUpdateMark: View {
     }
 }
 
-/// One Plugin or Helper on one Host: where it stands and, after a failure, all
+/// One Helper on one Host: where it stands and, after a failure, all
 /// of why.
 struct HostUpdateDetailView: View {
     let store: HostUpdatesStore
@@ -374,13 +360,13 @@ struct HostUpdateDetailView: View {
             } footer: {
                 if case .failed = item.state {
                     Text(
-                        "\(item.component.name) \(item.installed) keeps working on \(group.name).",
-                        comment: "Under a failed update. Arguments: Heeler Plugin or Host Helper, the version the Host holds, the Host's name.")
+                        "\(HostUpdateItem.helperName) \(item.installed) keeps working on \(group.name).",
+                        comment: "Under a failed update. Arguments: Host Helper, the version the Host holds, the Host's name.")
                 }
             }
             standing(item)
         }
-        .navigationTitle(item.component.name)
+        .navigationTitle(HostUpdateItem.helperName)
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let failure = item.state.failure {
@@ -435,7 +421,7 @@ struct HostUpdateDetailView: View {
                 }
                 .padding(.vertical, 4)
                 .accessibilityIdentifier("hosts.updates.detail.failure")
-                HostUpdateGuideLink(component: item.component)
+                HostUpdateGuideLink()
             }
         case .waiting, .updating, .readingBack:
             Section {
@@ -472,7 +458,7 @@ struct HostUpdateDetailView: View {
     ) -> String {
         var lines = [
             "\(group.name) · \(item.scope)",
-            "\(item.component.name): \(item.installed) → \(item.bundled)",
+            "\(HostUpdateItem.helperName): \(item.installed) → \(item.bundled)",
             failure.message,
         ]
         if let detail = failure.detail { lines.append(detail) }
@@ -483,12 +469,8 @@ struct HostUpdateDetailView: View {
 /// The way on when updating from the app keeps failing: the user guide's
 /// steps for doing it on the Host.
 struct HostUpdateGuideLink: View {
-    /// The Plugin's steps or the Helper's; nil for the guide's table of
-    /// failures.
-    let component: HostUpdateItem.Component?
-
     var body: some View {
-        if let url = HostUpdateGuide.url(for: component) {
+        if let url = HostUpdateGuide.url() {
             Link(destination: url) {
                 HStack(spacing: 4) {
                     Text("How to Update Manually")
@@ -622,7 +604,7 @@ struct HostUpdateTag: View {
         case .updates(let count):
             String(
                 localized: "\(count) Updates",
-                comment: "Tag after a Host's name on the Hosts list. Argument: how many Plugin and Helper updates wait there.")
+                comment: "Tag after a Host's name on the Hosts list. Argument: how many Helper updates wait there.")
         case .updating: String(localized: "Updating…")
         case .failed: String(localized: "Update Failed")
         }
@@ -665,8 +647,8 @@ struct HostUpdatesSheet: ViewModifier {
     }
 }
 
-/// Host detail's list of what Heeler installed on the Host: each Herdr TUI
-/// Server's plugin, and the Helper once, however many Servers it serves.
+/// Host detail's list of what Kevin installed on the Host: the Helper once,
+/// however many Servers it serves.
 struct HostUpdatesSection: View {
     let store: HostUpdatesStore
     let machine: HostMachine
@@ -681,7 +663,7 @@ struct HostUpdatesSection: View {
                 }
             } header: {
                 HStack {
-                    Text("Plugin & Helper")
+                    Text("Host Helper")
                     Spacer()
                     if group.items.filter(\.state.isReady).count > 1 {
                         Button("Update All") { store.updateAll(on: machine.id) }
@@ -693,7 +675,7 @@ struct HostUpdatesSection: View {
             } footer: {
                 Text(
                     "What Kevin installed on \(machine.name). Newer versions arrive with updates to the app.",
-                    comment: "Under Host detail's Plugin & Helper section. Argument: the Host's name.")
+                    comment: "Under Host detail's Host Helper section. Argument: the Host's name.")
             }
         }
     }
@@ -704,7 +686,7 @@ struct HostUpdatesSection: View {
         case .current, .other:
             // Nothing to do from here: the Server's page has the rest.
             NavigationLink(
-                value: HostDetailDestination.server(item.record, opensHostHelper: item.component == .helper)
+                value: HostDetailDestination.server(item.record, opensHostHelper: true)
             ) {
                 HostUpdateRow(item: item, act: {})
             }

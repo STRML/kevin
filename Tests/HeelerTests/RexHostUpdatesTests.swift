@@ -8,23 +8,18 @@ import Testing
 /// beside other Servers or on a Host where it is the only one on. Records and
 /// versions are invented.
 @MainActor
-@Suite("Rex and Plugin and Helper updates")
+@Suite("Rex and Helper updates")
 struct RexHostUpdatesTests {
     /// What the store asked of the Hosts, in order.
     private actor Calls {
-        var pluginReads: [Host.ID] = []
         var helperReads: [Host.ID] = []
-        var pluginUpdates: [Host.ID] = []
         var helperUpdates: [Host.ID] = []
 
-        func readPlugin(_ id: Host.ID) { pluginReads.append(id) }
         func readHelper(_ id: Host.ID) { helperReads.append(id) }
-        func updatePlugin(_ id: Host.ID) { pluginUpdates.append(id) }
         func updateHelper(_ id: Host.ID) { helperUpdates.append(id) }
     }
 
     private static let bundled = PluginVersion(9, 9, 9)
-    private static let olderPlugin = HeelerPluginStatus.installed(HeelerPluginInstallation(version: "0.1.0"))
 
     /// A macOS Helper older than this app's, which an update fits.
     private static func olderHelper() throws -> HostHelperReading {
@@ -44,21 +39,12 @@ struct RexHostUpdatesTests {
 
     private func store(_ hosts: [Host], calls: Calls) throws -> HostUpdatesStore {
         let helper = try Self.olderHelper()
-        let plugin = Self.olderPlugin
         return HostUpdatesStore(
             hosts: { hosts },
             work: HostUpdatesStore.Work(
-                readPlugin: { id in
-                    await calls.readPlugin(id)
-                    return plugin
-                },
                 readHelper: { id in
                     await calls.readHelper(id)
                     return helper
-                },
-                updatePlugin: { host in
-                    await calls.updatePlugin(host.id)
-                    return HeelerPluginActionRunner.Outcome(readBack: plugin)
                 },
                 updateHelper: { host, _ in
                     await calls.updateHelper(host.id)
@@ -66,7 +52,7 @@ struct RexHostUpdatesTests {
                 },
                 sleep: { _ in }),
             defaults: UserDefaults(suiteName: "RexHostUpdatesTests.\(UUID())") ?? .standard,
-            bundledPlugin: Self.bundled, bundledHelper: Self.bundled)
+            bundledHelper: Self.bundled)
     }
 
     /// Waits, for two seconds at most, until `done` holds.
@@ -103,10 +89,7 @@ struct RexHostUpdatesTests {
         // A Helper changed from a Server's page: read again where one serves.
         store.helpersDidChange()
         await waitUntil { await calls.helperReads.count == 3 }
-        // A Server's page never notes a Rex plugin; were one noted, it lists nothing.
-        store.notePlugin(Self.olderPlugin, for: rex.id)
 
-        #expect(await calls.pluginReads == [tui.id, tui.id])
         #expect(await calls.helperReads == [tmux.id, tmux.id, tmux.id])
         let snapshot = store.snapshot
         #expect(snapshot.groups.map(\.id) == [machine.id])
@@ -117,13 +100,11 @@ struct RexHostUpdatesTests {
         #expect(snapshot.item(.helper(machine.id))?.item.scope == "Tmux, Rex")
         #expect(snapshot.badge == .count(1))
         #expect(snapshot.tag(for: machine.id) == .updates(1))
-        #expect(snapshot.card == .available(updates: 1, hosts: 1, components: [.helper]))
+        #expect(snapshot.card == .available(updates: 1, hosts: 1))
 
         store.updateAll()
         await settle(store)
 
-        // The plugin is read but never listed, so nothing updates it.
-        #expect(await calls.pluginUpdates.isEmpty)
         #expect(await calls.helperUpdates == [tmux.id])
     }
 
@@ -135,13 +116,12 @@ struct RexHostUpdatesTests {
 
         await store.hostsDidConnect([rex.id])
         await store.refresh()
-        store.notePlugin(Self.olderPlugin, for: rex.id)
 
         let snapshot = store.snapshot
         #expect(snapshot.groups.map(\.id) == [machine.id])
         #expect(snapshot.items.map(\.id) == [.helper(machine.id)])
         #expect(snapshot.item(.helper(machine.id))?.item.scope == "Rex")
-        #expect(snapshot.card == .available(updates: 1, hosts: 1, components: [.helper]))
+        #expect(snapshot.card == .available(updates: 1, hosts: 1))
         #expect(snapshot.badge == .count(1))
         #expect(snapshot.tag(for: machine.id) == .updates(1))
         #expect(snapshot.primaryAction == .updateAll)
@@ -151,9 +131,7 @@ struct RexHostUpdatesTests {
         store.updateAll(on: machine.id)
         await settle(store)
 
-        #expect(await calls.pluginReads.isEmpty)
         #expect(await calls.helperReads == [rex.id, rex.id])
-        #expect(await calls.pluginUpdates.isEmpty)
         #expect(await calls.helperUpdates == [rex.id])
     }
 }

@@ -28,7 +28,7 @@
         }
 
         /// Adds one Host per Heeler plugin state, with notifications already
-        /// on, so Host details and Settings show every plugin notice.
+        /// on, so Host details and Settings show every plugin state.
         static let pluginStatesArgument = "--demo-plugin-states"
 
         static var showsPluginStates: Bool {
@@ -293,9 +293,6 @@
             ("Plugin disabled (0.10.1)", .success(HeelerPluginInstallation(version: "0.10.1", isEnabled: false))),
             ("Plugin disabled + outdated (0.5.0)",
              .success(HeelerPluginInstallation(version: "0.5.0", isEnabled: false))),
-            ("Plugin under legacy name + current disabled (0.3.0)",
-             .success(HeelerPluginInstallation(
-                pluginID: "herdr-mobile.pairing", version: "0.3.0", disabledCurrentIDSource: .github))),
             ("Plugin under legacy name (0.3.0)",
              .success(HeelerPluginInstallation(pluginID: "herdr-mobile.pairing", version: "0.3.0"))),
             ("Plugin with legacy leftover (0.10.1)",
