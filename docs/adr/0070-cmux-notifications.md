@@ -144,7 +144,10 @@ JSON text, and its `plan` is what is shown), else from the agent's
   A file there that is not JSON counts as off.
 - **One line per pane.** For the app's Agents list the Helper also keeps
   `cmux/summaries.json` (mode 0600, replaced by rename, under 256 KB), read by the
-  loop: `{v: 1, boot, panes: {<SURFACE>: {session, k, text, at}}}`. `k` is `ask`
+  loop: `{v: 1, boot, wrote, panes: {<SURFACE>: {session, pid?, k, text, at}}}`.
+  `wrote` is when the file was last written, and it is written again every thirty
+  seconds when nothing changed, so a reader can tell a Helper that is gone from one
+  with nothing new to say. `pid` is the process the Helper judged for that pane. `k` is `ask`
   (a blocked pane's question, or the tool and command awaiting approval), `said`
   (the newest thing a working Agent said this turn, or an idle one's last message),
   `prompt` (a working Agent that has said nothing yet) or `error`. `text` is one line

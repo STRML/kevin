@@ -82,6 +82,7 @@ suite("a working pane's summary", () => {
     assert.deepEqual(written(), {
       v: 1,
       boot: BOOT,
+      wrote: clock,
       panes: { ABC: { session: SESSION, k: "said", text: "Now the importer changes.", at: START + 30_000 } },
     });
   });
@@ -336,6 +337,29 @@ suite("the summaries file", () => {
     assert.equal(second.mtimeMs, first.mtimeMs);
   });
 
+  test("is written again every 30 seconds with the time, so a Helper that is gone shows", async () => {
+    transcript([prompt(0, "go"), said(10, "hello")]);
+    const writer = summaries();
+    await writer.refresh(BOOT, [item("working")]);
+    const first = written();
+    clock += 31_000;
+    await writer.refresh(BOOT, [item("working")]);
+    assert.equal(written().wrote, first.wrote + 31_000);
+    assert.deepEqual(written().panes, first.panes);
+  });
+
+  test("names the process the words belong to", async () => {
+    transcript([prompt(0, "go"), said(10, "hello")]);
+    await summaries().refresh(BOOT, [item("working", { pid: 4242 })]);
+    assert.equal(written().panes.ABC.pid, 4242);
+  });
+
+  test("names no process it does not know", async () => {
+    transcript([prompt(0, "go"), said(10, "hello")]);
+    await summaries().refresh(BOOT, [item("working", { pid: null })]);
+    assert.equal("pid" in written().panes.ABC, false);
+  });
+
   test("lets a pane that is gone from cmux leave it", async () => {
     transcript([prompt(0, "go"), said(10, "hello")]);
     const writer = summaries();
@@ -349,7 +373,7 @@ suite("the summaries file", () => {
     const writer = summaries();
     await writer.refresh(BOOT, [item("working")]);
     await writer.refresh("boot-2", []);
-    assert.deepEqual(written(), { v: 1, boot: "boot-2", panes: {} });
+    assert.deepEqual(written(), { v: 1, boot: "boot-2", wrote: clock, panes: {} });
   });
 
   test("is removed when the owner turns text off, even a file left from before", async () => {

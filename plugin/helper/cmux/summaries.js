@@ -25,6 +25,9 @@ import { claudeTail, codexTail } from "./transcript.js";
 
 const FILE = join("cmux", "summaries.json");
 const CAP_BYTES = 256 * 1024;
+// A file nothing has changed in is written again this often, so that a reader can
+// tell a Helper that is gone from one with nothing new to say.
+const HEARTBEAT_MS = 30_000;
 // How soon a pane that is working is read again, and how long a pane with no
 // transcript is left alone.
 const WORKING_EVERY_MS = 5000;
@@ -137,6 +140,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
   const missing = new Map();
   let boot = null;
   let written = null;
+  let writtenAt = -Infinity;
   let epoch = 0;
   let running = null;
   let queued = null;
@@ -144,26 +148,29 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
   function remove() {
     rmSync(path, { force: true });
     written = null;
+    writtenAt = -Infinity;
   }
 
   function publish(panes) {
     const sizeOf = (entry) => Buffer.byteLength(JSON.stringify(entry));
     let kept = Object.entries(panes).sort((a, b) => b[1].at - a[1].at);
-    const envelope = Buffer.byteLength(JSON.stringify({ v: 1, boot, panes: {} }));
+    const envelope = Buffer.byteLength(JSON.stringify({ v: 1, boot, wrote: now(), panes: {} }));
     let total = envelope + kept.reduce((sum, [surface, entry]) => sum + sizeOf(surface) + sizeOf(entry) + 2, 0);
     while (total > CAP_BYTES && kept.length > 0) {
       const [surface, entry] = kept.pop();
       total -= sizeOf(surface) + sizeOf(entry) + 2;
     }
     kept = kept.sort((a, b) => (a[0] < b[0] ? -1 : 1));
-    const text = JSON.stringify({ v: 1, boot, panes: Object.fromEntries(kept) });
-    if (text === written && existsSync(path)) return;
+    const content = JSON.stringify({ v: 1, boot, panes: Object.fromEntries(kept) });
+    if (content === written && now() - writtenAt < HEARTBEAT_MS && existsSync(path)) return;
+    const text = JSON.stringify({ v: 1, boot, wrote: now(), panes: Object.fromEntries(kept) });
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     const temporary = `${path}.${process.pid}.tmp`;
     writeFileSync(temporary, text, { mode: 0o600 });
     chmodSync(temporary, 0o600);
     renameSync(temporary, path);
-    written = text;
+    written = content;
+    writtenAt = now();
   }
 
   async function transcriptWords(item, state) {
@@ -241,7 +248,9 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
       if (words !== null) found.push([item, words]);
     }
     for (const [item, words] of found) {
-      if (!hasMovedOn(item.pane)) panes[item.surface] = { session: item.pane.session.id, ...words };
+      if (hasMovedOn(item.pane)) continue;
+      const { pid } = item.pane;
+      panes[item.surface] = { session: item.pane.session.id, ...(Number.isSafeInteger(pid) ? { pid } : {}), ...words };
     }
     for (const surface of memory.keys()) if (!live.has(surface)) memory.delete(surface);
     if (mine === epoch) publish(panes);
