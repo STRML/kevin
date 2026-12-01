@@ -79,7 +79,9 @@ enum CmuxCommand: Equatable, Sendable {
     /// submits nothing.
     case input(CmuxAttachment, text: String, paste: Bool)
     case key(CmuxAttachment, CmuxKey)
-    case viewport(CmuxAttachment, columns: Int, rows: Int)
+    /// `take` claims the pane's size; without it the owner's grid changes, and
+    /// anyone else is refused `not_owner`.
+    case viewport(CmuxAttachment, columns: Int, rows: Int, take: Bool = false)
     /// Releases this attachment's size, even after it has ended.
     case clearViewport(CmuxAttachment)
     /// A receipt: answered after every command sent before it, and only while
@@ -110,12 +112,13 @@ enum CmuxCommand: Equatable, Sendable {
         var rows: Int?
         var force: Bool?
         var reopen: Bool?
+        var take: Bool?
         var cwd: String?
         var argv: [String]?
         var env: [String: String]?
 
         enum CodingKeys: String, CodingKey {
-            case id, gen, cmd, deadline, attachment, text, paste, key, columns, rows, force, reopen, cwd, argv, env
+            case id, gen, cmd, deadline, attachment, text, paste, key, columns, rows, force, reopen, take, cwd, argv, env
             case surfaceID = "surface_id"
             case workspaceID = "workspace_id"
         }
@@ -125,7 +128,7 @@ enum CmuxCommand: Equatable, Sendable {
     var attachment: CmuxAttachment? {
         switch self {
         case .detach(let attachment), .input(let attachment, _, _), .key(let attachment, _),
-            .viewport(let attachment, _, _), .clearViewport(let attachment), .settle(let attachment),
+            .viewport(let attachment, _, _, _), .clearViewport(let attachment), .settle(let attachment),
             .closeSurface(let attachment, _):
             attachment
         case .attach, .createTerminal, .closeWorkspace:
@@ -151,9 +154,10 @@ enum CmuxCommand: Equatable, Sendable {
             line.paste = paste ? true : nil
         case .key(_, let key):
             line.key = key.name
-        case .viewport(_, let columns, let rows):
+        case .viewport(_, let columns, let rows, let take):
             line.columns = columns
             line.rows = rows
+            line.take = take ? true : nil
         case .createTerminal(let workspace, let cwd, let argv, let environment):
             line.workspaceID = workspace
             line.cwd = cwd
@@ -379,6 +383,8 @@ struct CmuxCommandError: Error, Equatable, Sendable {
         static let superseded = Code(rawValue: "superseded")
         /// Too much is already waiting. Nothing was sent.
         static let busy = Code(rawValue: "busy")
+        /// A resize from a viewer that does not own the size. Nothing was sent.
+        static let notOwner = Code(rawValue: "not_owner")
     }
 
     let code: Code

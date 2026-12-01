@@ -238,7 +238,7 @@ actor CmuxHostLoopSession {
             continuation?.resume(throwing: error)
             return
         }
-        if case .viewport(let attachment, _, _) = command { viewports.insert(attachment) }
+        if case .viewport(let attachment, _, _, _) = command { viewports.insert(attachment) }
         current.pending[id] = Pending(command: command, continuation: continuation)
         let session = current.id
         current.pending[id]?.timeout = Task { [weak self, replyLimit] in

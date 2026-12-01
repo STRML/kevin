@@ -458,15 +458,22 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         case .clearViewport:
             // While another viewer may hold the size, this one's stays unanswered.
             guard previousOwner == nil || previousOwner == user else { throw TerminalAttachInputError.notSent }
-        case .viewport:
+        case .viewport(_, _, take: true):
             // The owner from the ask on: the Host may apply a size and never answer.
             surface.sizeOwner = user
             surface.sizeWasSet = true
+        case .viewport:
+            // The Host sees one attachment for every view here, so another
+            // view's take is refused by this check alone.
+            guard previousOwner == user else { throw CmuxPaneAttach.SizeLost() }
         case .text, .paste, .key: surface.localWrites += 1
         }
         let command = try input.command(attachment(of: surface))
         do {
             try await surface.transport.send(command, generation: surface.generation)
+        } catch let failure as CmuxFailure where failure.code == .notOwner {
+            if surface.sizeOwner == user { surface.sizeOwner = nil }
+            throw CmuxPaneAttach.SizeLost()
         } catch let failure as CmuxFailure where failure.refusedForNow {
             // Nothing was sent. A size can be asked for again; a keystroke ends
             // the attach, so nothing queued behind it can follow.

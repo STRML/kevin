@@ -6,9 +6,13 @@ final class CmuxPaneAttach {
         case text(String)
         case paste(String)
         case key(String)
-        case viewport(Int, Int)
+        /// `take` claims the size; without it the owner's grid changes.
+        case viewport(Int, Int, take: Bool = false)
         case clearViewport
     }
+
+    /// A resize from a view that no longer owns the size. Nothing was sent.
+    struct SizeLost: Error, Equatable {}
 
     static var unpressableKey: TransportError {
         .hostFeatureUnavailable(feature: String(
@@ -151,7 +155,7 @@ final class CmuxPaneAttach {
     private func askSettled(after delay: Duration) async {
         guard !closed, holdsSize, let size, size != asked else { return }
         do {
-            if try await !ask(size) { settle(after: min(delay * 2, .seconds(5))) }
+            if try await !ask(size, take: false), holdsSize { settle(after: min(delay * 2, .seconds(5))) }
         } catch {
             finish(throwing: error)
         }
@@ -159,14 +163,17 @@ final class CmuxPaneAttach {
 
     /// False when the Host refused for now and took nothing. Throws when its
     /// answer was lost.
-    private func ask(_ grid: TerminalSizeReport.Grid) async throws -> Bool {
+    private func ask(_ grid: TerminalSizeReport.Grid, take: Bool) async throws -> Bool {
         let held = sizeMayBeHeld
         let before = asked
         sizeMayBeHeld = true
         sizesAsked += 1
         asked = grid
         do {
-            try await send(.viewport(grid.columns, grid.rows))
+            try await send(.viewport(grid.columns, grid.rows, take: take))
+        } catch is SizeLost {
+            if holdsSize { lostSize() }
+            return false
         } catch TerminalAttachInputError.notSent {
             sizeMayBeHeld = held
             asked = before
@@ -208,7 +215,7 @@ final class CmuxPaneAttach {
         reports.continuation.yield(report)
         var accepted = false
         defer { if !accepted { releaseSizeClaim() } }
-        accepted = try await ask(size)
+        accepted = try await ask(size, take: true)
     }
 
     /// Another viewer took the size.
@@ -361,7 +368,8 @@ extension CmuxPaneAttach.Input {
         switch self {
         case .text(let text): return .input(attachment, text: text, paste: false)
         case .paste(let text): return .input(attachment, text: text, paste: true)
-        case .viewport(let cols, let rows): return .viewport(attachment, columns: cols, rows: rows)
+        case .viewport(let cols, let rows, let take):
+            return .viewport(attachment, columns: cols, rows: rows, take: take)
         case .clearViewport: return .clearViewport(attachment)
         case .key(let name):
             guard let key = CmuxKey(named: name) else { throw TerminalAttachInputError.notSent }
