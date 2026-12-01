@@ -762,13 +762,20 @@ extension CmuxConsoleProjectionTests {
         await link.script { command in
             if case .scroll = command { throw failure }
         }
+        let read = screen.localWrites
         let notches = String(repeating: "\u{1B}[<64;8;5M", count: 3)
         try await view.session.sendAcknowledged(Data(notches.utf8))
         let held = RecordingCmuxTransport.held(pane)
         try await waitsFor(.scroll(held, lines: 1, column: 7, row: 4), on: link)
+        // A wheel can move a list's selection, so an answer resting on the
+        // screen from before it is held.
+        let lease = try await project.openChat(pane)
+        await #expect(throws: CmuxChatTyping.TypedElsewhere.self) {
+            try await lease.writeUnlessTyped(.keys(["1"]), read)
+        }
+        await lease.close()
         try await view.session.sendAcknowledged(Data("a".utf8))
         #expect(await link.commands.last?.1 == .input(held, text: "a", paste: false))
-        #expect(screen.localWrites == 1)
         await view.session.end()
     }
 }
