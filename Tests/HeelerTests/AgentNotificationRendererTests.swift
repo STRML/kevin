@@ -38,16 +38,15 @@ struct AgentNotificationRendererTests {
         #expect(alert.body == "Blocked — waiting for input")
     }
 
-    /// The shape the current plugin sends: the workspace leads, the friendly
-    /// Agent kind trails it, and the body carries status only.
-    @Test func leadsWithTheWorkspaceAndFriendlyAgentKind() throws {
+    @Test func anExistingHerdrTitleLeadsWithTheFolderInTheSubtitle() throws {
         let vector = try Self.vector(named: "blocked agent with a project and a task title")
         let record = try Self.record(forVector: vector, named: "mac-studio")
 
         let alert = AgentNotificationRenderer.alert(
             userInfo: ["envelope": vector.envelope], keys: [record])
 
-        #expect(alert.title == "Caterm · Claude")
+        #expect(alert.title == "排查修复 split 按钮 UI 结构问题 · Claude")
+        #expect(alert.subtitle == "Caterm")
         #expect(alert.body == "Blocked — waiting for input")
     }
 
@@ -226,8 +225,8 @@ struct AgentNotificationRendererTests {
         let content = AgentNotificationRenderer.content(
             rewriting: Self.relayWrap(envelope: vector.envelope), keys: [record])
 
-        #expect(content.title == "Caterm · Claude")
-        #expect(content.subtitle == "")
+        #expect(content.title == "排查修复 split 按钮 UI 结构问题 · Claude")
+        #expect(content.subtitle == "Caterm")
         #expect(content.body == "Blocked — waiting for input")
         #expect(content.sound == .default)
         #expect(content.userInfo["envelope"] as? String == vector.envelope)
@@ -245,18 +244,96 @@ struct AgentNotificationRendererTests {
         #expect(content.sound == .default)
     }
 
-    private func render(_ detail: Any, status: String = "blocked", pane: String = "%secret",
-                        host: UUID = UUID()) throws -> (UNNotificationContent, AgentNotificationTarget?) {
+    private func render(_ detail: Any? = nil, status: String = "blocked", pane: String = "%secret",
+                        host: UUID = UUID(), project: String? = "Heeler", title: String? = nil,
+                        kind: String = "claude", named: Any? = nil) throws -> (UNNotificationContent, AgentNotificationTarget?) {
         let key = Data(repeating: 13, count: 32)
         let record = NotificationKeyRecord(hostID: host, hostName: "work", key: key)
-        let plain = try JSONSerialization.data(withJSONObject: [
-            "pane": pane, "kind": "claude", "status": status, "ts": 1,
-            "project": "Heeler", "detail": detail,
-        ])
+        var fields: [String: Any] = ["pane": pane, "kind": kind, "status": status, "ts": 1]
+        fields["project"] = project
+        fields["title"] = title
+        fields["named"] = named
+        fields["detail"] = detail
+        let plain = try JSONSerialization.data(withJSONObject: fields)
         let sealed = try SealedEnvelopeCodec.seal(plain, using: key, authenticating: Data("HERDR-NOTIFY:1".utf8))
         let wrap = Self.relayWrap(envelope: String(decoding: sealed, as: UTF8.self))
         return (AgentNotificationRenderer.content(rewriting: wrap, keys: [record]),
                 AgentNotificationRouting.target(userInfo: wrap.userInfo, keys: [record]))
+    }
+
+    @Test func onlyAnAuthenticatedBooleanCanPromoteACmuxSurfaceTitle() throws {
+        let pane = "65dabc19-32a5-40a1-a76d-dde9ae434420"
+        let detail = ["k": "question", "head": "DB", "text": "Select a database"]
+        let markers: [Any?] = [nil, false, "true", 1, NSNull()]
+        for marker in markers {
+            let (alert, _) = try render(detail, pane: pane, project: "demo-repo", title: "old notice", named: marker)
+            #expect(alert.title == "demo-repo · Claude")
+            #expect(alert.subtitle == "DB")
+            #expect(alert.body == "Select a database")
+        }
+        let (named, _) = try render(detail, pane: pane, project: "demo-repo", title: "kevin", named: true)
+        #expect(named.title == "kevin · Claude")
+        #expect(named.subtitle == "demo-repo · DB")
+    }
+
+    @Test func rexSidebarTitleAndTmuxKindLabelBothKeepTheirMeaning() throws {
+        let (rex, _) = try render(pane: "session/block", project: "demo-repo", title: "TM backup")
+        #expect(rex.title == "TM backup · Claude")
+        #expect(rex.subtitle == "demo-repo")
+        let (tmux, _) = try render(pane: "%12", project: "demo-repo", title: "Claude")
+        #expect(tmux.title == "demo-repo · Claude")
+        #expect(tmux.subtitle.isEmpty)
+    }
+
+    @Test func authenticatedTabNameLeadsAndFolderPrecedesQuestionHead() throws {
+        let detail = ["k": "question", "head": "DB", "text": "Which database?"]
+        let (alert, target) = try render(detail, project: "demo-repo", title: "kevin")
+        #expect(alert.title == "kevin · Claude")
+        #expect(alert.subtitle == "demo-repo · DB")
+        #expect(alert.body == "Which database?")
+        #expect(target?.checksForCard == true)
+
+        let (plain, _) = try render(status: "done", project: "demo-repo", title: "mlx-kernel")
+        #expect(plain.title == "mlx-kernel · Claude")
+        #expect(plain.subtitle == "demo-repo")
+        #expect(plain.body == "Done")
+    }
+
+    @Test func absentFolderLeavesOnlyTheDetailHeading() throws {
+        let (rich, _) = try render(["k": "question", "head": "DB"], project: nil, title: "kevin")
+        #expect(rich.title == "kevin · Claude")
+        #expect(rich.subtitle == "DB")
+        let (plain, _) = try render(project: nil, title: "kevin")
+        #expect(plain.title == rich.title)
+        #expect(plain.subtitle.isEmpty)
+    }
+
+    @Test(arguments: [nil, " ", "aGy", " Antigravity ", "LOCAL-LLM", "\u{202E}"] as [String?])
+    func missingOrRedundantTitlesKeepFolderAndHead(title: String?) throws {
+        let (alert, _) = try render(["k": "permission", "head": "Bash"], project: "demo-repo", title: title, kind: "agy")
+        #expect(alert.title == "demo-repo · Antigravity")
+        #expect(alert.subtitle == "Bash")
+        #expect(alert.body == "Blocked — waiting for input")
+    }
+
+    @Test func nameEqualToSanitizedFolderBeforeTruncationKeepsTheFolderTitle() throws {
+        let folder = String(repeating: "界", count: 85)
+        let (alert, _) = try render(["k": "question", "head": "DB"], project: folder, title: "  \u{202E}" + folder)
+        #expect(alert.title == folder + " · Claude")
+        #expect(alert.subtitle == "DB")
+    }
+
+    @Test func titlesUseSingleLineDisplayTextAndKeepJoinedGraphemes() throws {
+        let name = "  π > 🧪\r\n IQ3:\u{202E} Resume\u{200B} 👩‍💻  "
+        let (alert, _) = try render(project: "  local\u{2029}llm  ", title: name)
+        #expect(alert.title == "π > 🧪 IQ3: Resume 👩‍💻 · Claude")
+        #expect(alert.subtitle == "local llm")
+        let limit = String(repeating: "e\u{301}", count: 79)
+        let (long, _) = try render(project: nil, title: limit + "ab")
+        #expect(long.title == limit + "… · Claude")
+        let glyph = "👩‍💻"
+        let (wide, _) = try render(project: nil, title: String(repeating: glyph, count: 40))
+        #expect(wide.title == String(repeating: glyph, count: (320 - 3) / glyph.utf8.count) + "… · Claude")
     }
 
     @Test func rendersAuthenticatedQuestionAndNumberedOptions() throws {
@@ -318,10 +395,13 @@ struct AgentNotificationRendererTests {
     @Test func groupsOnlyAuthenticatedAlertsByOpaqueHostAndPaneIdentity() throws {
         let host = UUID()
         let detail = ["k": "question", "text": "secret"]
-        let (a, _) = try render(detail, host: host)
-        let (b, _) = try render(detail, host: host)
-        let (otherHost, _) = try render(detail)
-        let (otherPane, _) = try render(detail, pane: "%other", host: host)
+        let (a, _) = try render(detail, host: host, title: "mlx-kernel")
+        let (b, _) = try render(detail, host: host, title: "renamed")
+        let (otherHost, _) = try render(detail, title: "mlx-kernel")
+        let (otherPane, _) = try render(detail, pane: "%other", host: host, title: "TM backup")
+        #expect(a.title == "mlx-kernel · Claude")
+        #expect(b.title == "renamed · Claude")
+        #expect(otherPane.title == "TM backup · Claude")
         #expect(!a.threadIdentifier.isEmpty && !a.threadIdentifier.contains("secret"))
         #expect(a.threadIdentifier == b.threadIdentifier)
         #expect(a.threadIdentifier != otherHost.threadIdentifier)

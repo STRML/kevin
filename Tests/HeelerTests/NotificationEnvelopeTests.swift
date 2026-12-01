@@ -35,6 +35,7 @@ struct NotificationEnvelopeTests {
                 == Date(timeIntervalSince1970: TimeInterval(vector.payload.timestamp)))
         #expect(payload.project == vector.payload.project)
         #expect(payload.title == vector.payload.title)
+        #expect(payload.named == (vector.payload.named == true))
         #expect(payload.detail?.kind.rawValue == vector.payload.detail?.k)
         #expect(payload.detail?.head == vector.payload.detail?.head)
         #expect(payload.detail?.text == vector.payload.detail?.text)
