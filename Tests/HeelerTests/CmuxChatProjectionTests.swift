@@ -338,3 +338,44 @@ extension CmuxChatProjectionTests {
         #expect(await f.typed().isEmpty)
     }
 }
+
+extension CmuxChatProjectionTests {
+    /// A Terminal view and Chat can be on one pane at once.
+    @Test(.timeLimit(.minutes(1))) func chatPressesNoEnterAfterATerminalViewTypedBehindItsPaste() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.answerAttaches()
+        let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
+        let handler = TerminalSessionHandler { session in
+            feed.yield(session)
+            for try await _ in session.output {}
+        }
+        let runner = p.terminalRunner()
+        let request = TerminalAttachRequest(target: .terminal(f.pane), cols: 80, rows: 24)
+        let run = Task { try await runner(request, handler) }
+        var sessions = opened.makeAsyncIterator()
+        let terminal = try #require(await sessions.next())
+        let gate = ScriptedTransportCallGate()
+        await f.link.script { command in
+            guard case .input(_, _, true) = command else { return }
+            await gate.waitUntilOpen()
+        }
+        let send = try #require(p.checkedComposerSend(for: f.pane, keepingTo: TerminalCorePin(joined: p.inventoryCore),
+                                                      live: { p }))
+        let outcome = Task { await send.send("draft", route: .terminal, attach: nil, verifying: nil) }
+        await gate.waitForEntry()
+        try await terminal.sendAcknowledged(Data(" && more".utf8))
+        await gate.open()
+        guard case .refused(.notSubmitted) = await outcome.value else {
+            Issue.record("A draft joined by other typing was not held")
+            return
+        }
+        #expect(await f.typed() == [
+            .input(f.held, text: "draft", paste: true), .input(f.held, text: " && more", paste: false),
+        ])
+        await terminal.end()
+        try await run.value
+    }
+}

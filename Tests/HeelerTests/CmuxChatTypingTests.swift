@@ -24,6 +24,25 @@ struct CmuxChatTypingTests {
         var queued: Set<String> = []
         var readDelay: (() -> Void)?
         var closes = 0
+        /// What a Terminal view has typed into the pane.
+        var localWrites = 0
+        var beforeCheckedWrite: (() -> Void)?
+
+        private func type(_ input: BlockedScreenIO.Typing) async throws -> CmuxChatDelivery {
+            let sent: [String] =
+                switch input {
+                case .keys(let keys): keys
+                case .paste(let text): [text]
+                }
+            writes += sent
+            if let gate = writeGate {
+                writeGate = nil
+                await gate.waitUntilOpen()
+            }
+            afterWrite?()
+            if loseAnswer { throw TransportError.coreMutationOutcomeUnknown }
+            return queued.isDisjoint(with: sent) ? .sent : .queued
+        }
 
         func open() throws -> CmuxChatAttach {
             guard connected else { throw TransportError.cancelled }
@@ -34,22 +53,14 @@ struct CmuxChatTypingTests {
                     return CmuxChatSnapshot(
                         holder: CmuxChatHolder(surfaceID: "surface", connectionID: self.connectionID,
                                                pid: self.pid, program: self.program, start: self.start),
-                        screen: ANSIScreenDecoder.decode(self.paint), bracketedPaste: self.bracketed, blocked: self.blocked)
+                        screen: ANSIScreenDecoder.decode(self.paint), bracketedPaste: self.bracketed, blocked: self.blocked,
+                        localWrites: self.localWrites)
                 },
-                write: { input in
-                    let sent: [String] =
-                        switch input {
-                        case .keys(let keys): keys
-                        case .paste(let text): [text]
-                        }
-                    self.writes += sent
-                    if let gate = self.writeGate {
-                        self.writeGate = nil
-                        await gate.waitUntilOpen()
-                    }
-                    self.afterWrite?()
-                    if self.loseAnswer { throw TransportError.coreMutationOutcomeUnknown }
-                    return self.queued.isDisjoint(with: sent) ? .sent : .queued
+                write: { input in try await self.type(input) },
+                writeUnlessTyped: { input, mark in
+                    self.beforeCheckedWrite?()
+                    guard mark == self.localWrites else { throw CmuxChatTyping.TypedElsewhere() }
+                    return try await self.type(input)
                 },
                 settle: {
                     self.settles += 1
@@ -57,6 +68,42 @@ struct CmuxChatTypingTests {
                 },
                 close: { self.closes += 1 })
         }
+    }
+
+    @Test(arguments: [true, false])
+    func aSendIntoAPaneTypedIntoSinceItWasReadPressesNoEnter(beforeThePaste: Bool) async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        if beforeThePaste {
+            pane.beforeCheckedWrite = { pane.localWrites = 1 }
+        } else {
+            pane.afterWrite = { pane.localWrites = 1 }
+        }
+        let outcome = await typing.send("one", route: .chat, attach: nil)
+        #expect(pane.writes == (beforeThePaste ? [] : ["one"]))
+        switch outcome {
+        case .refused(.inputNotReady) where beforeThePaste: break
+        case .refused(.notSubmitted) where !beforeThePaste: break
+        default: Issue.record("Reported as \(outcome)")
+        }
+        // Nothing is in doubt, so the next send goes on its own.
+        pane.beforeCheckedWrite = nil
+        pane.afterWrite = nil
+        _ = try await typing.readScreen()
+        #expect(await typing.send("two", route: .chat, attach: nil) == .submitted)
+        #expect(pane.settles == 0)
+    }
+
+    @Test func aCardIsNotAnsweredOnceThePaneWasTypedIntoSinceItWasRead() async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.beforeCheckedWrite = { pane.localWrites = 1 }
+        await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
+            try await typing.blockedScreen.typeWhileShowing(.keys(["1"]), { _ in true })
+        }
+        #expect(pane.writes.isEmpty)
     }
 
     @Test func aSendPastesOnceAndSubmitsOnlyOnTheOriginalForegroundAndConnection() async throws {
