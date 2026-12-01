@@ -1235,6 +1235,8 @@ extension CmuxConsoleProjectionTests {
         _ link: RecordingCmuxTransport, _ project: CmuxConsoleProjection, generation: Int, inventory: CmuxInventory?
     ) async throws {
         link.eventsPipe.continuation.yield(.connected(generation: generation, socket: "fixture"))
+        // The projection takes the event up on its own time.
+        while project.generation != generation { try await Task.sleep(for: .milliseconds(5)) }
         guard let inventory else { return }
         link.eventsPipe.continuation.yield(.inventory(generation: generation, inventory))
         while project.isAwaitingSnapshot || project.generation != generation { try await Task.sleep(for: .milliseconds(5)) }
