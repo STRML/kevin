@@ -57,7 +57,7 @@ struct HostHelperStoreTests {
 
         #expect(store.failure == nil)
         #expect(await helper.files[config]?.contents == original)
-        #expect(await helper.folders["/home/me/.config/opencode/heeler-opencode"] == nil)
+        #expect(await helper.folders["/home/me/.config/opencode/kevin-opencode"] == nil)
         #expect(await helper.folders[ScriptedHelperHost.helperDirectory] == nil)
         #expect(edits.edits(on: hostID).isEmpty)
 
@@ -120,7 +120,7 @@ struct HostHelperStoreTests {
 
         #expect(store.failure == nil, "\(store.failure ?? "")")
         #expect(await helper.files[config]?.contents == original)
-        #expect(await helper.folders["/home/me/.config/opencode/heeler-opencode"] == nil)
+        #expect(await helper.folders["/home/me/.config/opencode/kevin-opencode"] == nil)
         #expect(console.harnessEdits.edits(on: host.id).isEmpty)
     }
 
@@ -146,9 +146,9 @@ struct HostHelperStoreTests {
         let store = await refreshed()
         let listed = try #require(store.plan?.files)
         let extensions = [
-            "/home/me/.pi/agent/extensions/heeler-session.js",
-            "/home/me/.omp/agent/extensions/heeler-session.js",
-            "/home/me/.omp/profiles/work/agent/extensions/heeler-session.js",
+            "/home/me/.pi/agent/extensions/kevin-session.js",
+            "/home/me/.omp/agent/extensions/kevin-session.js",
+            "/home/me/.omp/profiles/work/agent/extensions/kevin-session.js",
         ]
         for file in extensions { #expect(listed.contains(file), "\(file)") }
         await store.install()
@@ -266,7 +266,7 @@ struct HostHelperStoreTests {
         let store = HostHelperStore(connect: { throw TransportError.authenticationFailed }, bundle: { [bundle] in bundle })
         await store.install()
         let failure = try #require(store.failure)
-        #expect(failure.hasPrefix("Heeler could not connect to the Host, so nothing changed."))
+        #expect(failure.hasPrefix("Kevin could not connect to the Host, so nothing changed."))
         await store.refresh()
         if case .unavailable = store.reading {} else { Issue.record("Expected the read to be unavailable") }
         #expect(store.rowValue == "Unavailable")

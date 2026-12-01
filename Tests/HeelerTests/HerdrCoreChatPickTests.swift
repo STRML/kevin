@@ -793,7 +793,7 @@ struct HerdrCoreChatPickTests {
         let session = #"{"session":"\#(Self.grokRecent)","pid":40,"start":"145585"}"#
 
         await rig.transport.deliver(
-            Self.labelsEvent(sequence: 2, labels: ["heeler.chat": label, "heeler.session": session]))
+            Self.labelsEvent(sequence: 2, labels: ["heeler.chat": label, "kevin.session": session]))
 
         try await rig.waitUntilCannotTell(chat)
         rig.expectLeftConversation(chat)

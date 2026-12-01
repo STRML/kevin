@@ -453,7 +453,7 @@ struct TmuxConsoleTests {
         let piped = try #require(store.coreStatusExplanations[pipedID])
         #expect(
             piped.text
-                == "Codex has no status because this Pane already has a pipe-pane of your own, which Heeler leaves alone.")
+                == "Codex has no status because this Pane already has a pipe-pane of your own, which Kevin leaves alone.")
         #expect(!piped.offersGrokBuildEdit)
         #expect(store.grokBuildEditFlow(for: piped, on: host.id) == nil)
         #expect(store.coreStatusExplanations[claudeID] == nil)
@@ -517,7 +517,7 @@ struct TmuxConsoleTests {
         #expect(
             exitedFlow.phase
                 == .failed(
-                    "Heeler couldn't read this Agent's environment, so it can't tell which file to change. Nothing was written."))
+                    "Kevin couldn't read this Agent's environment, so it can't tell which file to change. Nothing was written."))
 
         await tmux.makeProcessEnvironmentUnavailable(forProcess: 1200)
         let unreadableFlow = store.grokBuildEditFlow(on: host.id, process: 1200)
@@ -525,7 +525,7 @@ struct TmuxConsoleTests {
         #expect(
             unreadableFlow.phase
                 == .failed(
-                    "Heeler couldn't read this Agent's environment, so it can't tell which file to change. Nothing was written."))
+                    "Kevin couldn't read this Agent's environment, so it can't tell which file to change. Nothing was written."))
         #expect(await tmux.hostFiles.isEmpty)
     }
 

@@ -421,12 +421,12 @@ struct ClaudeDialogParserTests {
         #expect(ClaudeDialogParser.parse(screen) == DialogParseResult.none)
     }
 
-    @Test("A dialog Heeler does not know goes to the generic card (synthetic)")
+    @Test("A dialog Kevin does not know goes to the generic card (synthetic)")
     func unknownTitle() throws {
         let screen = ClaudeDialogRows.screen(
             title: "Tool use", body: ["1. Run the migration"], options: ["Yes", "No"])
         let excerpt = try #require(ClaudeDialogParser.parse(screen).excerpt)
-        #expect(excerpt.reason == "Heeler does not know the dialog \u{201C}Tool use\u{201D}.")
+        #expect(excerpt.reason == "Kevin does not know the dialog \u{201C}Tool use\u{201D}.")
         // The body's plain `1.` is not an option; the colored numbers are.
         #expect(excerpt.numbered == [1: "Yes", 2: "No"])
         #expect(excerpt.rows.first?.trimmedText.hasPrefix("───") == true)
@@ -445,7 +445,7 @@ struct ClaudeDialogParserTests {
     func unknownLabel() throws {
         let screen = ClaudeDialogRows.screen(title: "Bash command", options: ["Yes", "Maybe later", "No"])
         let excerpt = try #require(ClaudeDialogParser.parse(screen).excerpt)
-        #expect(excerpt.reason == "Option 2 reads \u{201C}Maybe later\u{201D}, which is not a label Heeler knows.")
+        #expect(excerpt.reason == "Option 2 reads \u{201C}Maybe later\u{201D}, which is not a label Kevin knows.")
         #expect(excerpt.numbered == [1: "Yes", 2: "Maybe later", 3: "No"])
     }
 

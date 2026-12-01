@@ -234,7 +234,7 @@ struct OpenCodeChatStoreTests {
     /// Without herdr's record, or without a Chat to ask (the view's case),
     /// nothing says which conversation the message would go into.
     @Test func aSendIsRefusedWhenTheRecordCannotBeRead() async throws {
-        let refusal = "Heeler couldn't check which conversation OpenCode shows, so it sent nothing. Try again."
+        let refusal = "Kevin couldn't check which conversation OpenCode shows, so it sent nothing. Try again."
         let fixture = try Fixture()
         await fixture.store.step()
         await fixture.server.fail(with: .channelFailed(detail: "closed"))

@@ -39,6 +39,23 @@ struct NotificationConfigFileTests {
         #expect(updated.relayURL == "https://relay.example.com")
     }
 
+    @Test func clearingRelayURLDropsOnlyThatKey() throws {
+        let existing = try NotificationConfigFile.decode(
+            Data(#"{"relay_url":"https://relay.example.com","debounce_ms":100,"future_knob":"kept"}"#.utf8))
+        let cleared = existing.clearingRelayURL()
+        #expect(cleared.relayURL == nil)
+        let object = try #require(
+            try JSONSerialization.jsonObject(with: cleared.encoded()) as? [String: Any])
+        #expect(object["relay_url"] == nil)
+        #expect(object["debounce_ms"] as? Int == 100)
+        #expect(object["future_knob"] as? String == "kept")
+    }
+
+    @Test func clearingAnAbsentRelayURLChangesNothing() throws {
+        let existing = try NotificationConfigFile.decode(Data(#"{"debounce_ms":100}"#.utf8))
+        #expect(existing.clearingRelayURL() == existing)
+    }
+
     @Test func settingTheSameNormalizedURLIsEqualToTheDecodedFile() throws {
         // Drives the ceremony's "only rewrite when it changes" guard: a file
         // already holding the URL (even with a trailing slash) must compare

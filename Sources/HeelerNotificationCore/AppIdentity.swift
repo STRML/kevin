@@ -12,7 +12,13 @@ enum AppIdentity {
         "\(bundleID).\(suffix)"
     }
 
-    private static let repositoryURL = "https://github.com/ZingerLittleBee/Heeler"
+    /// The GitHub repository the app's links and the Herdr plugin install point
+    /// at. Today it is Heeler's, the only public home of this code; set it to
+    /// the fork's own once that exists, and publish the plugin branch from it
+    /// first (`make plugin`), because the plugin branch of another repository
+    /// carries that repository's defaults.
+    static let repositorySlug = "ZingerLittleBee/Heeler"
+    static let repositoryURL = "https://github.com/\(repositorySlug)"
 
     /// The guides folder the Documentation row opens.
     static let documentationURL = "\(repositoryURL)/tree/main/docs/guides"

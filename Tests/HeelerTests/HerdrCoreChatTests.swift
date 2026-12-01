@@ -1254,7 +1254,7 @@ struct HerdrCoreChatTests {
         let rig = Rig(
             host: host,
             record: Self.record(labels: [
-                "heeler.session": #"{"session":"\#(Self.first)","pid":\#(Self.pid),"start":"\#(Self.start)"}"#
+                "kevin.session": #"{"session":"\#(Self.first)","pid":\#(Self.pid),"start":"\#(Self.start)"}"#
             ]))
         try await rig.start()
         await rig.files.write(try Self.transcript(), at: Self.transcriptPath())

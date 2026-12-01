@@ -57,7 +57,7 @@ struct HeelerPluginActionRunner: Sendable {
             case .checking, .unsupportedPlatform, .unsupportedServerKind, .unavailable:
                 outcome = Outcome(
                     failure: HeelerPluginActionFailure(
-                        message: String(localized: "Heeler could not read the Host's plugin, so nothing changed.")))
+                        message: String(localized: "Kevin could not read the Host's plugin, so nothing changed.")))
             }
             try? await transport.close()
             return outcome
@@ -88,7 +88,7 @@ struct HeelerPluginActionRunner: Sendable {
         } catch {
             return .failed(
                 HeelerPluginActionFailure(
-                    message: String(localized: "Heeler could not connect to the Host, so nothing changed."),
+                    message: String(localized: "Kevin could not connect to the Host, so nothing changed."),
                     detail: (error as? TransportError)?.presentation.message ?? "\(error)"))
         }
     }
@@ -192,7 +192,7 @@ struct HeelerPluginActionRunner: Sendable {
             installed = version
         case .checking, .unsupportedPlatform, .unsupportedServerKind, .unavailable:
             return .refused(HeelerPluginActionFailure(
-                message: String(localized: "Heeler could not read the Host's plugin before changing it, so nothing changed. Run the checks again.")))
+                message: String(localized: "Kevin could not read the Host's plugin before changing it, so nothing changed. Run the checks again.")))
         }
         let published: PluginVersion
         do {
@@ -205,12 +205,12 @@ struct HeelerPluginActionRunner: Sendable {
                 default: "\(error)"
                 }
             return .refused(HeelerPluginActionFailure(
-                message: String(localized: "Heeler could not check which plugin version the Host would install, so nothing changed. Check that the Host can reach github.com."),
+                message: String(localized: "Kevin could not check which plugin version the Host would install, so nothing changed. Check that the Host can reach github.com."),
                 detail: detail))
         }
         guard published >= installed else {
             return .nothingNewer(HeelerPluginActionFailure(
-                message: String(localized: "The Host has plugin \(String(describing: installed)), newer than the published \(String(describing: published)), so Heeler did not update it.")))
+                message: String(localized: "The Host has plugin \(String(describing: installed)), newer than the published \(String(describing: published)), so Kevin did not update it.")))
         }
         return .clear
     }

@@ -246,8 +246,8 @@ struct HostHelperInstallTests {
         let record = try JSONDecoder().decode(HostHelperInstallRecord.self, from: data)
         #expect(record.files == [
             ScriptedHelperHost.unitLink, ScriptedHelperHost.unit,
-            "/home/me/.omp/agent/extensions/heeler-session.js",
-            "/home/me/.pi/agent/extensions/heeler-session.js",
+            "/home/me/.omp/agent/extensions/kevin-session.js",
+            "/home/me/.pi/agent/extensions/kevin-session.js",
         ].sorted())
         #expect(record.folders == [
             "/home/me/.config/systemd", "/home/me/.config/systemd/user",
@@ -256,6 +256,24 @@ struct HostHelperInstallTests {
             "/home/me/.omp", "/home/me/.omp/agent", "/home/me/.omp/agent/extensions",
             "/home/me/.pi", "/home/me/.pi/agent", "/home/me/.pi/agent/extensions",
         ])
+    }
+
+    @Test func installingAndRemovingNeverTouchesTheStockHeelerExtensions() async throws {
+        let stock = [
+            "/home/me/.pi/agent/extensions/heeler-session.js",
+            "/home/me/.omp/agent/extensions/heeler-session.js",
+        ]
+        for path in stock { await host.seedFile(path, Data("stock heeler".utf8)) }
+        _ = try await install()
+        for path in stock { #expect(await host.files[path]?.contents == Data("stock heeler".utf8)) }
+        for folder in ["/home/me/.pi/agent/extensions", "/home/me/.omp/agent/extensions"] {
+            #expect(await host.files["\(folder)/kevin-session.js"] != nil)
+        }
+        try await installer.remove(over: try await installer.read())
+        for path in stock { #expect(await host.files[path]?.contents == Data("stock heeler".utf8)) }
+        for folder in ["/home/me/.pi/agent/extensions", "/home/me/.omp/agent/extensions"] {
+            #expect(await host.files["\(folder)/kevin-session.js"] == nil)
+        }
     }
 
     @Test func theRecordIsWrittenBeforeAnythingOutsideTheHelperDirectory() async throws {
@@ -876,7 +894,7 @@ struct HostHelperRemovalTests {
     // MARK: The OpenCode edit
 
     private static let openCodeConfig = "/home/me/.config/opencode/tui.json"
-    private static let openCodeFolder = "/home/me/.config/opencode/heeler-opencode"
+    private static let openCodeFolder = "/home/me/.config/opencode/kevin-opencode"
     private static let openCodeOriginal = Data("{\n  \"theme\": \"dark\"\n}\n".utf8)
 
     /// An installed Helper on a Host where this device applied the OpenCode edit.
@@ -1147,10 +1165,10 @@ struct HostHelperExtensionTests {
     private let directory = ScriptedHelperHost.helperDirectory
     private var installer: HostHelperInstaller { HostHelperInstaller(host: host, bundle: { [bundle] in bundle }) }
 
-    private static let piFile = "/home/me/.pi/agent/extensions/heeler-session.js"
-    private static let ompFile = "/home/me/.omp/agent/extensions/heeler-session.js"
-    private static let workFile = "/home/me/.omp/profiles/work/agent/extensions/heeler-session.js"
-    private static let sideFile = "/home/me/.omp/profiles/side/agent/extensions/heeler-session.js"
+    private static let piFile = "/home/me/.pi/agent/extensions/kevin-session.js"
+    private static let ompFile = "/home/me/.omp/agent/extensions/kevin-session.js"
+    private static let workFile = "/home/me/.omp/profiles/work/agent/extensions/kevin-session.js"
+    private static let sideFile = "/home/me/.omp/profiles/side/agent/extensions/kevin-session.js"
 
     private func withProfiles() async {
         await host.seedFolder("/home/me/.omp/profiles/work")

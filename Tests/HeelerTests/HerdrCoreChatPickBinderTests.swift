@@ -103,7 +103,7 @@ struct HerdrCoreChatPickBinderTests {
     func aPickStandsOverAnAgentThatHasNotLoadedTheExtension(_ program: ChatProgram) async throws {
         let rig = await Rig(program)
         let folder = program == .pi ? ".pi/agent/extensions" : ".omp/agent/extensions"
-        await rig.files.write("export default function () {}\n", at: "\(Self.home)/\(folder)/heeler-session.js")
+        await rig.files.write("export default function () {}\n", at: "\(Self.home)/\(folder)/kevin-session.js")
 
         #expect(
             try await rig.binder.check(try Self.record(program, labels: [:]))
@@ -179,7 +179,7 @@ struct HerdrCoreChatPickBinderTests {
 
         let evidence = try await rig.binder.check(
             try Self.record(
-                .opencode, labels: ["heeler.chat": Self.label(session: Self.openCodeID), "heeler.session": session]))
+                .opencode, labels: ["heeler.chat": Self.label(session: Self.openCodeID), "kevin.session": session]))
 
         #expect(evidence == .bound(sessionID: "ses_e6a000000002Abcdefghijklmn", transcriptRoot: nil, directory: nil))
         #expect(await rig.log.cleared == ["heeler.chat"])
@@ -191,7 +191,7 @@ struct HerdrCoreChatPickBinderTests {
         let session = #"{"session":"\#(Self.other)","pid":40,"start":"145585"}"#
 
         let evidence = try await rig.binder.check(
-            try Self.record(.grok, labels: ["heeler.chat": Self.label(), "heeler.session": session]))
+            try Self.record(.grok, labels: ["heeler.chat": Self.label(), "kevin.session": session]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.grok)))
         #expect(await rig.log.cleared == ["heeler.chat"])
@@ -204,10 +204,10 @@ struct HerdrCoreChatPickBinderTests {
 
         let evidence = try await rig.binder.check(
             try Self.record(
-                .opencode, labels: ["heeler.chat": Self.label(session: Self.openCodeID), "heeler.session": session]))
+                .opencode, labels: ["heeler.chat": Self.label(session: Self.openCodeID), "kevin.session": session]))
 
         #expect(evidence == .picked(sessionID: Self.openCodeID, transcriptRoot: nil))
-        #expect(await rig.log.cleared == ["heeler.session"])
+        #expect(await rig.log.cleared == ["kevin.session"])
     }
 
     @Test func exactEvidenceTakesOverFromAPick() async throws {

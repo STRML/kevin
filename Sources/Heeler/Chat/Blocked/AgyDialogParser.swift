@@ -41,7 +41,7 @@ enum AgyDialogParser {
         let rows = screen.rows
         guard let frame = AgyDialogFrame(rows, columns: screen.columns) else {
             return unrecognized(
-                rows, from: nil, String(localized: "Heeler can't find the top of Antigravity CLI's dialog."))
+                rows, from: nil, String(localized: "Kevin can't find the top of Antigravity CLI's dialog."))
         }
         let parsed: BlockedDialog?
         switch frame.title {
@@ -57,7 +57,7 @@ enum AgyDialogParser {
     }
 
     private static let unknownReason = String(
-        localized: "Heeler doesn't know this Antigravity CLI dialog. Answer it with these keys or in the terminal.",
+        localized: "Kevin doesn't know this Antigravity CLI dialog. Answer it with these keys or in the terminal.",
         comment: "On a Blocked card that shows an excerpt of the screen with keys to press")
 
     static let trustTitle = "Accessing workspace:"

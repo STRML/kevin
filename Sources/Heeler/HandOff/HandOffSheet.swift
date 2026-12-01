@@ -80,7 +80,7 @@ struct HandOffSheet: View {
                     Text("Hand Off To")
                 } footer: {
                     Text(
-                        "Heeler writes this conversation to a file on \(source.hostName) and puts a message about it in that Agent's Composer. Nothing is sent until you send it.",
+                        "Kevin writes this conversation to a file on \(source.hostName) and puts a message about it in that Agent's Composer. Nothing is sent until you send it.",
                         comment: "Hand Off footer. The placeholder is the Host's name.")
                 }
             }

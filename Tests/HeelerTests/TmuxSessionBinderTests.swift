@@ -6,7 +6,7 @@ import Testing
 /// Session binding for tmux Panes (ADRs 0034 and 0045): processes match by
 /// `TMUX_PANE` together with the socket path and server pid in `TMUX`, while
 /// `@heeler-session` and `@heeler-chat` follow the same verification rules as
-/// `heeler.session` and `heeler.chat`.
+/// `kevin.session` and `heeler.chat`.
 @Suite("tmux session binder", .timeLimit(.minutes(1)))
 struct TmuxSessionBinderTests {
     private static let first = "e951205e-24af-4a5e-baa7-3ccbebd2de2c"
@@ -123,12 +123,12 @@ struct TmuxSessionBinderTests {
         let reported = "/tmp/tmux-501/default"
         await table.add(.init(pid: 4000, name: "droid", start: Self.start, environment: Self.tmuxEnvironment(socket: reported)))
         let folder = "\(Self.home)/.factory/sessions/-original"
-        let path = "\(Self.home)/.factory/heeler-session/4000.json"
+        let path = "\(Self.home)/.factory/kevin-session/4000.json"
         func hint(_ session: String, pid: Int = 4000, start: String = Self.start) throws -> String {
             try #require(HerdrCoreSessionHint.pickLabelValue(session: session, file: "\(folder)/\(session).jsonl", pid: pid, start: start))
         }
         let old = try hint(Self.first)
-        let record = Self.record(name: "droid", argv: ["droid"], labels: ["heeler.session": old])
+        let record = Self.record(name: "droid", argv: ["droid"], labels: ["kevin.session": old])
         let binder = HerdrCoreSessionBinder(program: .droid, processes: { try await table.read($0) },
             files: files.hostFiles(), clearLabels: { _ in }, hostSystem: .macOS, processScope: Self.tmuxScope)
         for stale in [try hint(Self.first, start: "another process"), try hint(Self.first, pid: 4001)] {
@@ -151,7 +151,7 @@ struct TmuxSessionBinderTests {
         let folder = "/tmp/factory-profile/.factory/sessions/-work-app"
         let file = "\(folder)/\(Self.first).jsonl"
         let hint = try #require(HerdrCoreSessionHint.pickLabelValue(session: Self.first, file: file, pid: 4000, start: Self.start))
-        await files.write(hint, at: "\(Self.home)/.factory/heeler-session/4000.json")
+        await files.write(hint, at: "\(Self.home)/.factory/kevin-session/4000.json")
         let binder = HerdrCoreSessionBinder(program: .droid, processes: { try await table.read($0) },
             foregroundDroid: { pid, start, home, _ in
                 guard home == "/tmp/factory-profile" else { return nil }

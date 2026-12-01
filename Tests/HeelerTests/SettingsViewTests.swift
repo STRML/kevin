@@ -148,7 +148,7 @@ struct AgentListFieldsSettingsTests {
 
     @Test func rowSlotCopyNamesHerdrRowsAndHeelersRow() {
         #expect(AgentListFieldsCopy.rowSlots.contains("Row 1 and Row 2 start from Herdr"))
-        #expect(AgentListFieldsCopy.rowSlots.contains("Any row can use Herdr and Heeler fields"))
+        #expect(AgentListFieldsCopy.rowSlots.contains("Any row can use Herdr and Kevin fields"))
         #expect(AgentListFieldsCopy.rowSlots.contains("ring around each Agent's mark shows its status"))
         #expect(AgentListFieldsCopy.rowSlots.contains("status_badge adds it in a capsule"))
         #expect(AgentListFieldsCopy.rowSlots.contains("right side end its line"))
@@ -179,6 +179,6 @@ struct AgentListFieldsSettingsTests {
                 index: 1, row: [], trailing: [.init(.host, dim: true), .init(.status, dim: true)])
                 == "Row 2, Herdr row, No fields, Right side field 1 of 2: host, "
                 + "Right side field 2 of 2: status, secondary style")
-        #expect(AgentListFieldsRowLabel.accessibilityLabel(index: 2, row: []) == "Row 3, Heeler row, Not configured")
+        #expect(AgentListFieldsRowLabel.accessibilityLabel(index: 2, row: []) == "Row 3, Kevin row, Not configured")
     }
 }

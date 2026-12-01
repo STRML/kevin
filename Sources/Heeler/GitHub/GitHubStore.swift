@@ -764,11 +764,11 @@ final class GitHubStore {
             before = answer
         case .failure(let failure):
             let reason = GitHubBannerText.message(for: failure)
-            return result(.notRun(String(localized: "Heeler could not read it again first, so it ran nothing. \(reason)")), nil, failure)
+            return result(.notRun(String(localized: "Kevin could not read it again first, so it ran nothing. \(reason)")), nil, failure)
         }
         // The switch went off while the read before ran.
         guard generation == self.generation, isEnabled else {
-            return result(.notRun(String(localized: "GitHub was turned off, so Heeler ran nothing.")), before.detail)
+            return result(.notRun(String(localized: "GitHub was turned off, so Kevin ran nothing.")), before.detail)
         }
         if let refusal = write.refusal(by: before.detail) {
             return result(.notRun(refusal), before.detail)
@@ -798,7 +798,7 @@ final class GitHubStore {
     private static func unknownReason(_ error: any Error) -> String {
         switch error {
         case GitHubCLIError.unreadableOutput:
-            String(localized: "Heeler could not read what gh printed on the Host.")
+            String(localized: "Kevin could not read what gh printed on the Host.")
         case TransportError.hostFileTimedOut, TransportError.timedOut:
             String(localized: "gh did not answer in time.")
         default:
@@ -907,7 +907,7 @@ final class GitHubStore {
         case TransportError.cancelled, is CancellationError:
             return .failed(String(localized: "The read was cancelled."))
         case GitHubCLIError.unreadableOutput:
-            return .failed(String(localized: "Heeler could not read what gh printed on the Host."))
+            return .failed(String(localized: "Kevin could not read what gh printed on the Host."))
         case let error as TransportError where error.isRetryable:
             return .offline
         case let error as TransportError:

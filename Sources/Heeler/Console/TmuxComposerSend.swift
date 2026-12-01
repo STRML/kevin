@@ -384,7 +384,7 @@ final class TmuxComposerSend: CheckedComposerSend {
             "The Agent is waiting on its question on screen, so nothing was sent. Answer it with the tools keyboard first, then send again."
     )
     private static let holderChangedWhileOpening =
-        String(localized: "Another process took over the terminal as Heeler reached it, so nothing was sent.")
+        String(localized: "Another process took over the terminal as Kevin reached it, so nothing was sent.")
     private static let notSampledYet = String(
         localized: "The Agent is still starting, so nothing was sent. Try again in a moment.")
     private static let windowPassed = String(

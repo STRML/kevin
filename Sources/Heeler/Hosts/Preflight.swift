@@ -303,7 +303,7 @@ struct PreflightReport: Equatable, Sendable {
         case .notConfigured:
             String(localized: "This Host uses an overlay network that no longer exists. Edit the Host and choose another network, or Direct.")
         case .catalogUnreadable:
-            String(localized: "The saved overlay networks could not be read, so this Host's network is unknown. Update Heeler, then run the checks again.")
+            String(localized: "The saved overlay networks could not be read, so this Host's network is unknown. Update Kevin, then run the checks again.")
         case .notReady(let detail):
             String(localized: "Overlay network “\(network)” is not online yet. If it is waiting for approval, authorize this device in the network's admin console, then run the checks again. (\(detail))")
         case .misconfigured(let detail):

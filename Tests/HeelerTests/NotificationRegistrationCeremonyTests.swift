@@ -231,6 +231,29 @@ struct NotificationRegistrationCeremonyTests {
         #expect(object["future_knob"] as? String == "kept")
     }
 
+    @Test func registerWithoutAnOverrideClearsARelayTheHostStillHolds() async throws {
+        let transport = ScriptedTransport()
+        await transport.setNotificationConfig(
+            Data(#"{"relay_url":"https://relay.example.com","debounce_ms":2000}"#.utf8))
+
+        try await ceremony.register(host: host, deviceToken: token, over: transport)
+
+        let written = try #require(await transport.replacedNotificationConfigs.last)
+        let object = try #require(
+            try JSONSerialization.jsonObject(with: written) as? [String: Any])
+        #expect(object["relay_url"] == nil)
+        #expect(object["debounce_ms"] as? Int == 2000)
+    }
+
+    @Test func registerWithoutAnOverrideLeavesAConfigWithNoRelayAlone() async throws {
+        let transport = ScriptedTransport()
+        await transport.setNotificationConfig(Data(#"{"debounce_ms":2000}"#.utf8))
+
+        try await ceremony.register(host: host, deviceToken: token, over: transport)
+
+        #expect(await transport.replacedNotificationConfigs.isEmpty)
+    }
+
     @Test func reRegisterWithTheSameRelayURLDoesNotRewriteTheConfig() async throws {
         let transport = ScriptedTransport()
         let relay = URL(string: "https://relay.example.com")!

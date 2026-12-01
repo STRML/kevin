@@ -15,7 +15,7 @@ import Testing
         "[agent]\nname = \"a\"\n\n[ui.notifications]\nprogram_status = \"on\"\n".utf8)
 
     private static let unreadableEnvironment =
-        "Heeler couldn't read this Agent's environment, so it can't tell which file to change. Nothing was written."
+        "Kevin couldn't read this Agent's environment, so it can't tell which file to change. Nothing was written."
 
     private static func record(_ address: String, foreground: [String], status: JSONValue = .null, reported: Bool = false) -> JSONValue {
         .object([
@@ -203,7 +203,7 @@ import Testing
         #expect(await files.files[Self.config] == theirs)
         #expect(
             flow.phase
-                == .failed("The file changed after Heeler read it, so nothing was written. Review the change again."))
+                == .failed("The file changed after Kevin read it, so nothing was written. Review the change again."))
         #expect(flow.applied == nil)
         #expect(!flow.canForget)
     }
@@ -316,7 +316,7 @@ import Testing
         #expect(await files.files[Self.config] == theirs)
         #expect(
             flow.phase
-                == .failed("The file changed after Heeler edited it, so nothing was written. Undo the edit by hand if you still want to."))
+                == .failed("The file changed after Kevin edited it, so nothing was written. Undo the edit by hand if you still want to."))
         #expect(flow.applied != nil)
         #expect(flow.canForget)
 

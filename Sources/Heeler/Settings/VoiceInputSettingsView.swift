@@ -264,7 +264,7 @@ struct VoiceInputSettingsView: View {
         case .onDevice:
             String(localized: "Speech is turned into text on this device by Apple's dictation model.")
         case .preset(let preset):
-            String(localized: "Recordings go to \(preset.operatorName) under its terms, billed to your key. Heeler's developer receives none of them.")
+            String(localized: "Recordings go to \(preset.operatorName) under its terms, billed to your key. Kevin's developer receives none of them.")
         case .custom:
             String(localized: "Recordings go to the URL you enter, under the terms of whoever runs it.")
         case nil:
@@ -349,14 +349,14 @@ struct VoiceInputSettingsView: View {
 
     static func consentMessage(_ endpoint: VoiceInputEndpoint) -> String {
         guard let operatorName = endpoint.operatorName else {
-            return String(localized: "Each Voice Input recording is uploaded to \(endpoint.host) and turned into text under the terms of whoever runs it. Heeler keeps no copy once the text arrives.")
+            return String(localized: "Each Voice Input recording is uploaded to \(endpoint.host) and turned into text under the terms of whoever runs it. Kevin keeps no copy once the text arrives.")
         }
         if case .volcengine = endpoint.wire {
             return String(
-                localized: "Voice Input sends what you say to \(endpoint.host) as you speak, or the whole recording once you stop, to be turned into text under \(operatorName)'s terms. Heeler keeps no copy once the text arrives.",
+                localized: "Voice Input sends what you say to \(endpoint.host) as you speak, or the whole recording once you stop, to be turned into text under \(operatorName)'s terms. Kevin keeps no copy once the text arrives.",
                 comment: "Voice Input consent for a service that can stream. %1$@ is the service host name, %2$@ the company that runs it.")
         }
-        return String(localized: "Each Voice Input recording is uploaded to \(endpoint.host) and turned into text under \(operatorName)'s terms. Heeler keeps no copy once the text arrives.")
+        return String(localized: "Each Voice Input recording is uploaded to \(endpoint.host) and turned into text under \(operatorName)'s terms. Kevin keeps no copy once the text arrives.")
     }
 }
 

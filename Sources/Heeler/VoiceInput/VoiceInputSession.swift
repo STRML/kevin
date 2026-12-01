@@ -20,7 +20,7 @@ struct VoiceInputFailure: Equatable, Sendable {
     var restarts = false
 
     static let microphoneDenied = VoiceInputFailure(
-        message: String(localized: "Heeler can't use the microphone. Turn it on in Settings."),
+        message: String(localized: "Kevin can't use the microphone. Turn it on in Settings."),
         symbol: "mic.slash", opensMicrophoneSettings: true)
     static let notSetUp = VoiceInputFailure(
         message: String(localized: "Set up Voice Input to transcribe this recording."),

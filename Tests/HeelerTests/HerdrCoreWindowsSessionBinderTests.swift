@@ -378,7 +378,7 @@ struct HerdrCoreWindowsSessionBinderTests {
     func piAdopts(image: String) async throws {
         let rig = Rig(agentImage: image)
         let evidence = try await rig.binder(.pi).check(
-            try Self.record(labels: ["heeler.session": try Self.label(file: Self.piFile)]))
+            try Self.record(labels: ["kevin.session": try Self.label(file: Self.piFile)]))
         #expect(
             evidence == .bound(
                 sessionID: "/C:/Users/me/.pi/agent/sessions/--C--proj--/2026-11-01T00-00-00_\(Self.session).jsonl",
@@ -391,7 +391,7 @@ struct HerdrCoreWindowsSessionBinderTests {
     func ompAdopts() async throws {
         let rig = Rig(agentImage: "omp.exe", agentEnvironment: ["OMP_PROFILE": "work"])
         let evidence = try await rig.binder(.omp).check(
-            try Self.record(labels: ["heeler.session": try Self.label()]))
+            try Self.record(labels: ["kevin.session": try Self.label()]))
         #expect(
             evidence == .bound(
                 sessionID: Self.session, transcriptRoot: "\(Self.home)/.omp/profiles/work/agent/sessions",
@@ -407,9 +407,9 @@ struct HerdrCoreWindowsSessionBinderTests {
     func labelsNeedBoth(pid: Int, start: String) async throws {
         let rig = Rig(agentImage: "pi.exe")
         let evidence = try await rig.binder(.pi).check(
-            try Self.record(labels: ["heeler.session": try Self.label(pid: pid, start: start)]))
+            try Self.record(labels: ["kevin.session": try Self.label(pid: pid, start: start)]))
         #expect(evidence == .unavailable(.cannotTellSessionOnWindows(.pi)))
-        #expect(await rig.labels.cleared == [["heeler.session"]])
+        #expect(await rig.labels.cleared == [["kevin.session"]])
     }
 
     @Test("No label binds nothing: no directory, newest file or launch label counts")

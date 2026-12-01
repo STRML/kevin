@@ -319,7 +319,7 @@ struct HerdrCoreWindowsChatTests {
     @Test func pisChatFollowsTheFileItsMatchingLabelNames() async throws {
         let fixture = try await Fixture(
             terminal: Self.record(
-                program: "pi", app: "pi", labels: ["heeler.session": try Self.piLabel(start: Self.agentStart)]),
+                program: "pi", app: "pi", labels: ["kevin.session": try Self.piLabel(start: Self.agentStart)]),
             image: "node.exe")
         let path = "\(Self.home)/.pi/agent/sessions/--C--Users-me-proj--/2026-11-01_\(Self.session).jsonl"
         await fixture.files.write(try Self.piTranscript(), at: path)
@@ -336,7 +336,7 @@ struct HerdrCoreWindowsChatTests {
     @Test func aLabelWhoseCreationTimeDiffersOffersTheExtensionAndIsCleared() async throws {
         let fixture = try await Fixture(
             terminal: Self.record(
-                program: "pi", app: "pi", labels: ["heeler.session": try Self.piLabel(start: "134065000000000099")]),
+                program: "pi", app: "pi", labels: ["kevin.session": try Self.piLabel(start: "134065000000000099")]),
             image: "pi.exe")
 
         let chat = try fixture.chat(as: .pi)
@@ -469,7 +469,7 @@ struct HerdrCoreWindowsChatTests {
 
         #expect(flow.phase == .written(folders: folders))
         let writes = await fixture.scripted.fileWrites
-        #expect(writes.map(\.path) == folders.map { $0 + #"\heeler-session.js"# })
+        #expect(writes.map(\.path) == folders.map { $0 + #"\kevin-session.js"# })
         let shipped = try #require(try HostHelperBundle.load().files[Self.bundlePath])
         for write in writes { #expect(write.contents == shipped) }
         fixture.finish()

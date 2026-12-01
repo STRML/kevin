@@ -52,6 +52,14 @@ struct NotificationConfigFile: Sendable, Equatable {
         return NotificationConfigFile(fields: updated)
     }
 
+    /// Drops `relay_url`, preserving every other field, so a cleared override
+    /// leaves no relay on the Host.
+    func clearingRelayURL() -> NotificationConfigFile {
+        var updated = fields
+        updated.removeValue(forKey: Self.relayURLKey)
+        return NotificationConfigFile(fields: updated)
+    }
+
     /// The serialized config for an atomic whole-file replace. Sorted keys keep
     /// the output deterministic; the plugin imposes no canonical order.
     func encoded() throws -> Data {

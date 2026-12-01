@@ -110,7 +110,7 @@ struct OMPDialogParserTests {
 
     @Test func planReviewIsUnrecognized() throws {
         let excerpt = try #require(try parse("omp-31-plan-review").excerpt)
-        #expect(excerpt.reason == "Heeler does not know Oh My Pi's \u{201C}Plan Review\u{201D} panel.")
+        #expect(excerpt.reason == "Kevin does not know Oh My Pi's \u{201C}Plan Review\u{201D} panel.")
         #expect(excerpt.numbered.isEmpty)
         #expect(excerpt.rows.first?.trimmedText.hasPrefix("╭─ Plan Review ─") == true)
     }
@@ -229,7 +229,7 @@ struct OMPDialogParserTests {
     @Test func aCapturedMultiSelectQuestionNamesSingleSelect() throws {
         let excerpt = try #require(try parse("omp-34-ask-multi-62").excerpt)
         #expect(excerpt.numbered.isEmpty)
-        #expect(excerpt.reason == "Heeler answers only Oh My Pi's single-select questions. Answer this one in the terminal.")
+        #expect(excerpt.reason == "Kevin answers only Oh My Pi's single-select questions. Answer this one in the terminal.")
     }
 
     /// The phone wraps the 62-column panel's borders and has no nerd font,
@@ -266,7 +266,7 @@ struct OMPDialogParserTests {
         let tui = FakeQuestionTUI(
             .omp, [.init(header: "fruit", text: "Pick fruits", options: ["apple", "pear"], isMultiSelect: true)])
         let excerpt = try #require(BlockedDialogParser.parse(await tui.read(), program: .omp).excerpt)
-        #expect(excerpt.reason == "Heeler answers only Oh My Pi's single-select questions. Answer this one in the terminal.")
+        #expect(excerpt.reason == "Kevin answers only Oh My Pi's single-select questions. Answer this one in the terminal.")
     }
 
     /// The drawn program reads like the captures, page by page.

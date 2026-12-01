@@ -325,9 +325,9 @@ final class HostAccountsStore {
         case NotificationRegistrationError.pluginNotInstalled:
             String(localized: "Enable the Heeler plugin on this Host to change its Accounts.")
         case NotificationRegistrationError.readFailed, NotificationRegistrationError.pluginProbeFailed:
-            String(localized: "Heeler could not read this Host’s Accounts. Try again.")
+            String(localized: "Kevin could not read this Host’s Accounts. Try again.")
         case NotificationRegistrationError.writeFailed:
-            String(localized: "Heeler could not save this Host’s Accounts. Try again.")
+            String(localized: "Kevin could not save this Host’s Accounts. Try again.")
         case TransportError.hostFeatureUnavailable:
             String(localized: "Accounts are not available on this Host.")
         default:

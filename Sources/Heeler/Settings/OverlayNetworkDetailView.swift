@@ -362,13 +362,13 @@ struct OverlayNetworkDetailView: View {
         status: OverlayNodeStatus, waitReason: OverlayWaitReason?, offersSignIn: Bool
     ) -> String? {
         if let signOutFailure = store.signOutFailures[networkID] {
-            return String(localized: "Heeler signed this device out and forgot its login, but could not reach the coordination server (\(signOutFailure.presentation.summary)). Remove the device in the tailnet's admin console if it is still listed.")
+            return String(localized: "Kevin signed this device out and forgot its login, but could not reach the coordination server (\(signOutFailure.presentation.summary)). Remove the device in the tailnet's admin console if it is still listed.")
         }
         switch waitReason {
         case .zeroTierAuthorization:
-            return String(localized: "Heeler joins on its own once authorized. With your own controller, authorize it there.")
+            return String(localized: "Kevin joins on its own once authorized. With your own controller, authorize it there.")
         case .configServerAssignment:
-            return String(localized: "Heeler starts each network as soon as it is assigned, up to 8.")
+            return String(localized: "Kevin starts each network as soon as it is assigned, up to 8.")
         case .configServerConnection:
             return String(localized: "Hosts on this network wait for it.")
         case nil:
@@ -390,9 +390,9 @@ struct OverlayNetworkDetailView: View {
         }
         if headline.isAwaitingApproval {
             guard let server = network.tailscaleControlURL?.host() else {
-                return String(localized: "Heeler joins on its own once approved.")
+                return String(localized: "Kevin joins on its own once approved.")
             }
-            return String(localized: "Heeler joins on its own once the device is approved on \(server).")
+            return String(localized: "Kevin joins on its own once the device is approved on \(server).")
         }
         if headline.tone == .failed {
             return String(localized: "Turn the switch on to try again. If it keeps failing, check the internet connection, or the network's settings in Edit.")
@@ -1183,7 +1183,7 @@ private struct TailscaleAuthKeySheet: View {
                         .onSubmit(signIn)
                 } footer: {
                     Text(
-                        String(localized: "Create one in the tailnet's admin console under Settings › Keys. Heeler keeps it in the Keychain and signs in with it again after a sign-out."))
+                        String(localized: "Create one in the tailnet's admin console under Settings › Keys. Kevin keeps it in the Keychain and signs in with it again after a sign-out."))
                 }
             }
             .navigationTitle("Auth Key")

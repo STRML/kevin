@@ -279,7 +279,7 @@ struct HerdrCoreMacOSSessionBinderTests {
         let rig = try await Rig("opencode")
         let noHint = (pid: 1924, name: "opencode", argv: ["/Users/admin/lab/bin/opencode"])
         func label(pid: Int, start: String) -> [String: String] {
-            ["heeler.session": #"{"session":"\#(Self.openCodeID)","pid":\#(pid),"start":"\#(start)"}"#]
+            ["kevin.session": #"{"session":"\#(Self.openCodeID)","pid":\#(pid),"start":"\#(start)"}"#]
         }
 
         #expect(
@@ -291,7 +291,7 @@ struct HerdrCoreMacOSSessionBinderTests {
                 try await rig.binder(.opencode).check(try rig.record(labels: stale, foreground: noHint))
                     == Self.cannotTell(.opencode))
         }
-        #expect(await rig.log.cleared == ["heeler.session", "heeler.session"])
+        #expect(await rig.log.cleared == ["kevin.session", "kevin.session"])
     }
 
     @Test(arguments: [
@@ -302,16 +302,16 @@ struct HerdrCoreMacOSSessionBinderTests {
         _ scene: String, _ program: ChatProgram, _ pid: Int, _ start: String
     ) async throws {
         let rig = try await Rig(scene)
-        let recorded = try #require(try rig.record().labels["heeler.session"])
+        let recorded = try #require(try rig.record().labels["kevin.session"])
         let later = recorded.replacingOccurrences(of: start, with: "Sun Nov  1 23:00:00 2026")
         let elsewhere = recorded.replacingOccurrences(of: "\"pid\":\(pid)", with: "\"pid\":\(pid + 1)")
 
         for label in [later, elsewhere] {
             #expect(
-                try await rig.binder(program).check(try rig.record(labels: ["heeler.session": label]))
+                try await rig.binder(program).check(try rig.record(labels: ["kevin.session": label]))
                     == Self.cannotTell(program))
         }
-        #expect(await rig.log.cleared == ["heeler.session", "heeler.session"])
+        #expect(await rig.log.cleared == ["kevin.session", "kevin.session"])
     }
 
     /// The id Heeler started it with, while the launch's arguments still carry it,
@@ -322,7 +322,7 @@ struct HerdrCoreMacOSSessionBinderTests {
 
         #expect(
             try await rig.binder(.pi).check(
-                try rig.record(labels: [HerdrCoreLaunch.sessionHintLabel: id, "heeler.session": ""]))
+                try rig.record(labels: [HerdrCoreLaunch.sessionHintLabel: id, "kevin.session": ""]))
                 == .picked(sessionID: id, transcriptRoot: "\(Self.lab)/pi085/agent/sessions"))
     }
 

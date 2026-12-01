@@ -31,6 +31,7 @@ Heeler's tag-and-CI flow in [releasing.md](releasing.md) is not used here. `make
 - Install `asc` (`brew install asc`) and Xcode 27.
 - Create an App Store Connect API key with the **Admin** role in Users and Access, Integrations. A lower role cannot create distribution profiles through cloud signing. Save the `.p8` file outside the repository and run `chmod 600` on it.
 - Optional: `asc telemetry disable`.
+- Before you cut a build, set `AppIdentity.repositorySlug` to the fork's own GitHub repository and publish its plugin branch with `make plugin`. Until then the setup guide and the plugin install actions point at Heeler's repository, whose plugin branch carries Heeler's defaults.
 
 ## One-time setup
 

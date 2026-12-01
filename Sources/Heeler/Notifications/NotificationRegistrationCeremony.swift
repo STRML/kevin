@@ -72,20 +72,20 @@ struct NotificationRegistrationCeremony: Sendable {
             try await files.replaceNotificationRegistration(
                 try file.registering(entry).encoded())
         }
-        if let relayBaseURL {
-            try await applyRelayURL(relayBaseURL, over: files)
-        }
+        try await applyRelayURL(relayBaseURL, over: files)
         return record
     }
 
-    /// Writes the resolved Push Relay base URL into the Host's `notify.json` so
-    /// this Host's notify hook POSTs there (#76). Read-merge-write preserves
-    /// the plugin's own knobs (`debounce_ms`, `retry_delay_ms`, and future
-    /// fields). Nothing is written while the app setting is empty.
-    private func applyRelayURL(_ relayBaseURL: URL, over files: any HostNotificationFiles) async throws {
+    /// Writes the app's Push Relay base URL into the Host's `notify.json` so
+    /// this Host's notify hook POSTs there (#76), or removes `relay_url` when
+    /// the app setting is empty, so a cleared override leaves no relay behind.
+    /// Read-merge-write preserves the plugin's own knobs (`debounce_ms`,
+    /// `retry_delay_ms`, and future fields) and writes nothing when the file
+    /// already says so.
+    private func applyRelayURL(_ relayBaseURL: URL?, over files: any HostNotificationFiles) async throws {
         let config = try NotificationConfigFile.decode(
             try await files.readNotificationConfig())
-        let updated = config.settingRelayURL(relayBaseURL.absoluteString)
+        let updated = relayBaseURL.map { config.settingRelayURL($0.absoluteString) } ?? config.clearingRelayURL()
         guard updated != config else { return }
         try await files.replaceNotificationConfig(try updated.encoded())
     }

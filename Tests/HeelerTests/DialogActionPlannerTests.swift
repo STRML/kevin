@@ -197,15 +197,15 @@ struct DialogActionPlannerTests {
             try plan(.choose(ordinal: 1), stem)
         }
         #expect(throws: DialogPlanError.emptySelection) { try plan(.submitSelection([]), stem) }
-        #expect(throws: DialogPlanError.unsupported("Option 4 is not an answer Heeler can check.")) {
+        #expect(throws: DialogPlanError.unsupported("Option 4 is not an answer Kevin can check.")) {
             try plan(.submitSelection([4]), stem)
         }
         #expect(throws: DialogPlanError.noSuchOption(9)) { try plan(.submitSelection([9]), stem) }
-        #expect(throws: DialogPlanError.unsupported("Heeler does not type into a multi-select question's Other row.")) {
+        #expect(throws: DialogPlanError.unsupported("Kevin does not type into a multi-select question's Other row.")) {
             try plan(.respond(ordinal: 4, text: "Teal"), stem)
         }
         // Only Antigravity CLI's set takes a written answer.
-        #expect(throws: DialogPlanError.unsupported("Heeler does not type into a multi-select question's Other row.")) {
+        #expect(throws: DialogPlanError.unsupported("Kevin does not type into a multi-select question's Other row.")) {
             try plan(.submitSelection([1], text: "Teal"), stem)
         }
         #expect(throws: DialogPlanError.unsupported("Only a multi-select question takes a set of answers.")) {
@@ -322,7 +322,7 @@ struct DialogActionPlannerTests {
         #expect(
             try plan(.respond(ordinal: 3, text: "Teal"), "codex-04-x3-q1").steps.last
                 == .expect(.page("Question 2/2")))
-        #expect(throws: DialogPlanError.unsupported("Heeler adds notes only to None of the above.")) {
+        #expect(throws: DialogPlanError.unsupported("Kevin adds notes only to None of the above.")) {
             try plan(.respond(ordinal: 1, text: note), "codex-05-x3-q2")
         }
         let interrupt = try plan(.dismiss, "codex-05-x3-q2")
@@ -366,7 +366,7 @@ struct DialogActionPlannerTests {
         #expect(
             try plan(.skipQuestion, expanded)
                 == DialogActionPlan(steps: [.keys(["ctrl+]"])], confirmation: .fingerprintChangeOrUnblocked))
-        #expect(throws: DialogPlanError.unsupported("Heeler does not answer with Codex's Other yet.")) {
+        #expect(throws: DialogPlanError.unsupported("Kevin does not answer with Codex's Other yet.")) {
             try plan(.choose(ordinal: 3), expanded)
         }
         #expect(throws: DialogPlanError.unsupported("Codex offers only an answer or a skip here.")) {
@@ -538,7 +538,7 @@ struct DialogActionPlannerTests {
     @Test("OMP's Other row and notes stay in the terminal")
     func ompOtherRowNeedsTheTerminal() throws {
         let message = DialogPlanError.unsupported(
-            "Heeler doesn't type into Oh My Pi's questions. Write your own answer or a note in the terminal.")
+            "Kevin doesn't type into Oh My Pi's questions. Write your own answer or a note in the terminal.")
         #expect(throws: message) { try plan(.choose(ordinal: 4), "omp-27-ask-a-dialog") }
         #expect(throws: message) { try plan(.respond(ordinal: 4, text: "kiwi"), "omp-27-ask-a-dialog") }
         #expect(throws: message) { try plan(.amend(ordinal: 1, note: "ripe"), "omp-27-ask-a-dialog") }
@@ -868,7 +868,7 @@ struct DialogActionPlannerTests {
                 == DialogActionPlan(steps: [.keys(["esc"])], confirmation: .fingerprintChangeOrUnblocked))
         #expect(
             throws: DialogPlanError.unsupported(
-                "Dismiss this question in the terminal: Heeler can't match it to OpenCode's call.")
+                "Dismiss this question in the terminal: Kevin can't match it to OpenCode's call.")
         ) {
             try plan(.dismiss, stem)
         }

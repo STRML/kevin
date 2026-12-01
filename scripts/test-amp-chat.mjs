@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout } from "node:timers/promises";
-import activate from "../integrations/amp/heeler-chat.js";
+import activate from "../integrations/amp/kevin-chat.js";
 
 test("Amp publishes the focused thread and scopes pages and sends to that selection", async t => {
-  const home = await mkdtemp(join(tmpdir(), "heeler-amp-protocol-"));
+  const home = await mkdtemp(join(tmpdir(), "kevin-amp-protocol-"));
   const originalHome = process.env.HOME;
   process.env.HOME = home;
   const sockets = [];
@@ -51,7 +51,7 @@ test("Amp publishes the focused thread and scopes pages and sends to that select
         const path = join(home, ".local/state/heeler/amp", process.ppid + ".json");
         const { uid, instance, contentRevision } = JSON.parse(await readFile(path, "utf8"));
         assert.equal(contentRevision, 2);
-        const socket = "/tmp/heeler-amp-" + uid + "/" + instance + ".sock";
+        const socket = "/tmp/kevin-amp-" + uid + "/" + instance + ".sock";
         if (!sockets.includes(socket)) { sockets.push(socket); return socket; }
       } catch (error) { if (error.code !== "ENOENT") throw error; }
       await setTimeout(5);

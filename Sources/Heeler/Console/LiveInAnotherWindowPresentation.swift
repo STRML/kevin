@@ -20,7 +20,7 @@ struct LiveInAnotherWindowPresentation: Equatable {
         showsTakeOver = canTakeOver
         message =
             canTakeOver
-            ? String(localized: "This Host's terminal is open in another Heeler window, and input continues there.")
-            : String(localized: "A Shell Terminal on this Host is open in another Heeler window, and input continues there. Close it to use the terminal here.")
+            ? String(localized: "This Host's terminal is open in another Kevin window, and input continues there.")
+            : String(localized: "A Shell Terminal on this Host is open in another Kevin window, and input continues there. Close it to use the terminal here.")
     }
 }

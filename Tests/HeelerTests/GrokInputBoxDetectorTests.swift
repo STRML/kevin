@@ -396,7 +396,7 @@ struct GrokInputBoxDetectorTests {
             try ScreenFixture.screen("grok-23-rewind-confirm"),
         ]
 
-        let unknown = InputBoxState.unknown("Heeler can't find Grok Build's input box on screen.")
+        let unknown = InputBoxState.unknown("Kevin can't find Grok Build's input box on screen.")
         for screen in screens {
             #expect(GrokInputBoxDetector.detect(screen) == unknown)
         }

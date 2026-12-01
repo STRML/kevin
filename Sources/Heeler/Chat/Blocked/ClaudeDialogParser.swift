@@ -294,7 +294,7 @@ private struct ClaudeDialogReader {
         let title = Self.title(of: header)
         guard let kind = Self.permissionTitles[title.text] else {
             guard !title.text.isEmpty else { return unrecognized(from: top, String(localized: "The dialog's title could not be read.")) }
-            return unrecognized(from: top, String(localized: "Heeler does not know the dialog \u{201C}\(title.text)\u{201D}."))
+            return unrecognized(from: top, String(localized: "Kevin does not know the dialog \u{201C}\(title.text)\u{201D}."))
         }
         return readPermission(
             kind: kind, top: top, titleRow: headerRow, title: title, firstOption: firstRow)
@@ -317,12 +317,12 @@ private struct ClaudeDialogReader {
             else {
                 return unrecognized(
                     from: top,
-                    String(localized: "Option \(draft.number ?? index + 1) reads \u{201C}\(label)\u{201D}, which is not a label Heeler knows."),
+                    String(localized: "Option \(draft.number ?? index + 1) reads \u{201C}\(label)\u{201D}, which is not a label Kevin knows."),
                     scan: scan)
             }
             if draft.field != nil, !draft.isFeedback {
                 return unrecognized(
-                    from: top, String(localized: "Option \(index + 1) is a text field Heeler does not expect here."),
+                    from: top, String(localized: "Option \(index + 1) is a text field Kevin does not expect here."),
                     scan: scan)
             }
             options.append(
@@ -405,7 +405,7 @@ private struct ClaudeDialogReader {
             else {
                 return unrecognized(
                     from: lowerRule,
-                    String(localized: "Option \(draft.number ?? index + 1) reads \u{201C}\(label)\u{201D}, which is not a label Heeler knows."),
+                    String(localized: "Option \(draft.number ?? index + 1) reads \u{201C}\(label)\u{201D}, which is not a label Kevin knows."),
                     scan: scan)
             }
             options.append(
@@ -427,7 +427,7 @@ private struct ClaudeDialogReader {
             progress: nil, options: options, top: upper.top ?? lowerRule, scan: scan, subject: subject)
     }
 
-    private static let previewsReason = String(localized: "Heeler could not read this question's previews.")
+    private static let previewsReason = String(localized: "Kevin could not read this question's previews.")
 
     private func readQuestion(top: Int, tabsRow: Int, tabs: QuestionTabs, firstOption: Int) -> DialogParseResult {
         let titleRows = (tabsRow + 1..<firstOption).drop { rows[$0].isBlank }.prefix { !rows[$0].isBlank }
@@ -465,7 +465,7 @@ private struct ClaudeDialogReader {
                 guard let role, draft.field == nil else {
                     return unrecognized(
                         from: top,
-                        String(localized: "The review page offers \u{201C}\(draft.label)\u{201D}, which Heeler does not know."),
+                        String(localized: "The review page offers \u{201C}\(draft.label)\u{201D}, which Kevin does not know."),
                         scan: scan)
                 }
                 options.append(
@@ -519,7 +519,7 @@ private struct ClaudeDialogReader {
                     isChecked: role == .answer ? (isMultiSelect ? (draft.isChecked ?? false) : draft.isChecked) : nil))
         }
         guard options.contains(where: { $0.role == .answer }) else {
-            return unrecognized(from: top, String(localized: "The question has no answers Heeler can read."), scan: scan)
+            return unrecognized(from: top, String(localized: "The question has no answers Kevin can read."), scan: scan)
         }
         subject.question = title
         return dialog(
@@ -673,7 +673,7 @@ private struct ClaudeDialogReader {
         if let rebinding = footer.rebinding {
             return unrecognized(
                 from: top,
-                String(localized: "The footer shows \u{201C}\(rebinding)\u{201D}; Heeler only sends Claude's default keys."),
+                String(localized: "The footer shows \u{201C}\(rebinding)\u{201D}; Kevin only sends Claude's default keys."),
                 scan: scan, offersDigits: false)
         }
         guard footer.opensNotes else { return unreadable(scan) }
@@ -793,11 +793,11 @@ private struct ClaudeDialogReader {
             scan.footer = footer
             if scan.problem == nil, let rebinding = footer.rebinding {
                 scan.problem = String(
-                    localized: "The footer shows \u{201C}\(rebinding)\u{201D}; Heeler only sends Claude's default keys.")
+                    localized: "The footer shows \u{201C}\(rebinding)\u{201D}; Kevin only sends Claude's default keys.")
             }
         }
         if scan.problem == nil, let stray = drafts.firstIndex(where: \.hasStrayRow) {
-            scan.problem = String(localized: "Option \(stray + 1) has a row Heeler could not place.")
+            scan.problem = String(localized: "Option \(stray + 1) has a row Kevin could not place.")
         }
         return scan
     }
@@ -1403,10 +1403,10 @@ private enum ClaudeTrustDialogReader {
         }
 
         guard footerStart > optionsEnd + 1, optionRows.count == 2 else {
-            return unrecognized(String(localized: "The trust dialog's options are not where Heeler expects them."))
+            return unrecognized(String(localized: "The trust dialog's options are not where Kevin expects them."))
         }
         if let rebinding = footer.rebinding {
-            return unrecognized(String(localized: "The footer shows \u{201C}\(rebinding)\u{201D}; Heeler only sends Claude's default keys."))
+            return unrecognized(String(localized: "The footer shows \u{201C}\(rebinding)\u{201D}; Kevin only sends Claude's default keys."))
         }
         var options: [DialogOption] = []
         for (index, row) in optionRows.enumerated() {
@@ -1422,7 +1422,7 @@ private enum ClaudeTrustDialogReader {
                     nil
                 }
             guard let role else {
-                return unrecognized(String(localized: "The trust dialog offers \u{201C}\(label)\u{201D}, which Heeler does not know."))
+                return unrecognized(String(localized: "The trust dialog offers \u{201C}\(label)\u{201D}, which Kevin does not know."))
             }
             options.append(DialogOption(ordinal: index + 1, number: nil, label: label, role: role, isFocused: isFocused))
         }

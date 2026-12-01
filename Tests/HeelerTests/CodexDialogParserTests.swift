@@ -245,7 +245,7 @@ struct CodexDialogParserTests {
         #expect(dialog.options.map(\.role) == [.trust, .decline])
     }
 
-    @Test("A trust screen offering an option Heeler does not know goes to the generic card (synthetic)")
+    @Test("A trust screen offering an option Kevin does not know goes to the generic card (synthetic)")
     func workspaceTrustUnknownOption() throws {
         let text = try ScreenFixture.text("codex-20-x8-trust").replacingOccurrences(of: "2. Quit", with: "2. Leave")
         let excerpt = try #require(CodexDialogParser.parse(ANSIScreenDecoder.decode(text)).excerpt)
@@ -273,7 +273,7 @@ struct CodexDialogParserTests {
 
     // MARK: Synthetic screens
 
-    @Test("An approval Heeler does not know goes to the generic card (synthetic)")
+    @Test("An approval Kevin does not know goes to the generic card (synthetic)")
     func unknownApproval() throws {
         let screen = ScreenFixture.synthetic(
             [
@@ -283,7 +283,7 @@ struct CodexDialogParserTests {
                 "",
             ] + CodexRows.approvalOptions + ["", CodexRows.approvalFooter])
         let excerpt = try #require(CodexDialogParser.parse(screen).excerpt)
-        #expect(excerpt.reason == "Heeler does not know the approval \u{201C}Allow the tool to read the file?\u{201D}.")
+        #expect(excerpt.reason == "Kevin does not know the approval \u{201C}Allow the tool to read the file?\u{201D}.")
         #expect(excerpt.numbered == [1: "Yes, proceed (y)", 2: "No, and tell Codex what to do differently (esc)"])
         #expect(excerpt.rows.first?.trimmedText == "Allow the tool to read the file?")
     }
@@ -317,7 +317,7 @@ struct CodexDialogParserTests {
     func mcpToolListAtPhoneWidth() throws {
         let result = CodexDialogParser.parse(try ScreenFixture.screen("codex-15-x6-mcp-tool-list"))
         let excerpt = try #require(result.excerpt, "parsed as \(result)")
-        #expect(excerpt.reason == "Heeler does not know this list.")
+        #expect(excerpt.reason == "Kevin does not know this list.")
         let texts = excerpt.rows.map(\.trimmedText)
         #expect(texts.first == "Field 1/1")
         #expect(texts.contains("Allow the probe MCP server to run"))
@@ -382,7 +382,7 @@ struct CodexDialogParserTests {
                 + [SGR.bold + SGR.reverse + "› 1. Allow" + SGR.reset] + details
                 + ["  2. Deny", "", "  " + SGR.dim + "enter to submit | esc to cancel" + SGR.reset])
         let excerpt = try #require(CodexDialogParser.parse(screen).excerpt, "parsed as \(CodexDialogParser.parse(screen))")
-        #expect(excerpt.reason == "Heeler does not know this list.")
+        #expect(excerpt.reason == "Kevin does not know this list.")
         #expect(excerpt.numbered.keys.sorted() == [1, 2])
     }
 
@@ -397,7 +397,7 @@ struct CodexDialogParserTests {
             "  " + SGR.dim + "Press enter to select" + SGR.reset,
         ])
         let excerpt = try #require(CodexDialogParser.parse(screen).excerpt)
-        #expect(excerpt.reason == "Heeler does not know this list.")
+        #expect(excerpt.reason == "Kevin does not know this list.")
         #expect(excerpt.numbered == [1: "gpt-5", 2: "gpt-5-mini"])
     }
 }

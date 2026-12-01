@@ -82,15 +82,15 @@ struct HostUpdatesView: View {
         switch (plugin, helper) {
         case (let plugin?, let helper?):
             carries = String(
-                localized: "Heeler \(app) carries Heeler Plugin \(plugin) and Host Helper \(helper).",
+                localized: "Kevin \(app) carries Heeler Plugin \(plugin) and Host Helper \(helper).",
                 comment: "Opens the Updates prompt. Arguments: the app's version, then the Plugin and Helper versions it carries.")
         case (let plugin?, nil):
             carries = String(
-                localized: "Heeler \(app) carries Heeler Plugin \(plugin).",
+                localized: "Kevin \(app) carries Heeler Plugin \(plugin).",
                 comment: "Opens the Updates prompt. Arguments: the app's version, then the Plugin version it carries.")
         case (nil, let helper?):
             carries = String(
-                localized: "Heeler \(app) carries Host Helper \(helper).",
+                localized: "Kevin \(app) carries Host Helper \(helper).",
                 comment: "Opens the Updates prompt. Arguments: the app's version, then the Helper version it carries.")
         case (nil, nil):
             carries = ""
@@ -269,7 +269,7 @@ struct HostUpdateRow: View {
         case .updateAvailable, .waiting, .updating:
             "\(item.scope) · \(item.installed) → \(item.bundled)"
         case .readingBack:
-            String(localized: "The Host did not finish in time. Heeler is reading what is installed there now.")
+            String(localized: "The Host did not finish in time. Kevin is reading what is installed there now.")
         case .failed(let failure), .damaged(let failure):
             failure.message
         case .current, .other, .updated:
@@ -692,7 +692,7 @@ struct HostUpdatesSection: View {
                 }
             } footer: {
                 Text(
-                    "What Heeler installed on \(machine.name). Newer versions arrive with updates to the app.",
+                    "What Kevin installed on \(machine.name). Newer versions arrive with updates to the app.",
                     comment: "Under Host detail's Plugin & Helper section. Argument: the Host's name.")
             }
         }

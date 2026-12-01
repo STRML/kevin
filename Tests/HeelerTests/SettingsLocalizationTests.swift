@@ -30,7 +30,7 @@ struct SettingsLocalizationTests {
     @Test func theFolderVariableMessageNamesTheFallbackOnlyWhenThereIsOne() {
         #expect(
             AccountsListing.variableMessage(for: .claude)
-                == "The environment variable Claude Code reads its settings folder from. Left empty, Heeler uses CLAUDE_CONFIG_DIR."
+                == "The environment variable Claude Code reads its settings folder from. Left empty, Kevin uses CLAUDE_CONFIG_DIR."
         )
         #expect(
             AccountsListing.variableMessage(for: .amp)

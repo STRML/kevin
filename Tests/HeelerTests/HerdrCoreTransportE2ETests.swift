@@ -84,7 +84,7 @@ struct HerdrCoreTransportE2ETests {
                     params: HerdrCoreWindowsExtensions.writeParams(folder: "\(parent)/extensions", contents: contents),
                     isMutation: true)
                 #expect(written["bytes"] == .number(Double(contents.count)))
-                #expect(try await fixture.contents(of: #"\#(parent)/extensions\heeler-session.js"#) == contents)
+                #expect(try await fixture.contents(of: #"\#(parent)/extensions\kevin-session.js"#) == contents)
                 try await transport.close()
             } catch {
                 try? await transport.close()
