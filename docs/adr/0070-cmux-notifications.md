@@ -176,11 +176,13 @@ JSON text, and its `plan` is what is shown), else from the agent's
   person's turn where it was: a working pane shows the newest words since the last
   person's prompt, else that prompt, else the newest words in the tail. An idle pane
   shows its last message wherever the tail holds it, and when the last 512 KB hold
-  none, the read steps back through 1, 2 and 4 MB once for that change of the pane (a
-  working pane is never read that far). A blocked pane with no request or open
+  none, or only a prompt, the read steps back through 1, 2 and 4 MB once for that
+  change of the pane (a working pane is never read that far, but Antigravity's, whose
+  step log is small, is). A prompt is shown only when no message is found. A blocked pane with no request or open
   question found shows its last message the same way, an idle one with no words its
   prompt, and an idle Claude pane whose transcript has none, or none newer than the
-  entry, the body cmux kept with its `Completed` notification. Antigravity's
+  entry, the body cmux kept with its `Completed` notification (only for a transcript
+  that was read, and only for the session the pane holds). Antigravity's
   words are the `PLANNER_RESPONSE` the model wrote and its prompt is `USER_INPUT`;
   `GENERIC` and `SYSTEM_MESSAGE` records are no words. OMP and Pi have no hook file
   naming a session, so they get no line.
@@ -195,20 +197,25 @@ JSON text, and its `plan` is what is shown), else from the agent's
   device is registered, and when the Helper stops.
 - **A pane's session without a hook.** cmux keeps `~/.cmuxterm/{claude,codex,
   antigravity}-hook-sessions.json`, each entry naming a surface, the Agent's `pid`
-  and `pidStartSeconds`, its session, its transcript and when it last changed. The
-  Helper takes, for each pane of one of those Agents, the newest of the surface's
-  eight newest entries whose process is alive and began when the entry says (one
-  `ps -o pid=,lstart= -p` for them all, taken again after ten seconds, and after lost
-  events), so a pane is known at once after the Helper starts. The process is judged
-  as a hook's would be (one-shot, nested, herdr-core), and its environment gives the
-  Agent's own config folder. A hook that came after the entry still wins. A pane no
-  signal has been seen for takes its status from the entry's lifecycle (`idle`,
-  `running`, `needsInput`, `backgroundWorkPending`). The seed gives alert details the
-  same session, though not the feed's workstream, so a request comes from the transcript.
-  A process that ends takes the line away. The file is read whole (at most 8 MB, a
-  regular file the user owns, no link), only when its size or time changed, and not
-  at all while `include_text` is off. An entry's own `transcriptPath` is never opened:
-  each transcript is found from the session id inside the Agent's folder.
+  and `pidStartSeconds`, its session, its transcript and when it last changed. For
+  each pane the Helper looks at the eight newest entries across the three files and
+  takes the newest whose process is alive, began when the entry says, and has a
+  process group that is the foreground group of its terminal (one `ps -o
+  pid=,pgid=,tpgid=,lstart= -p` for them all, taken again after ten seconds and after
+  lost events). An Agent put in the background of a pane another now holds is
+  thereby not taken for it. The file that holds the entry says which Agent the pane
+  runs, whatever cmux's own label says. The process is judged as a hook's would be
+  (one-shot, nested, herdr-core), and its environment gives the Agent's own config
+  folder. A hook that came after the entry still wins, and then the entry says
+  nothing of the pane unless it names the same session. A pane no signal has been
+  seen for takes its status from the entry's lifecycle (`idle`, `running`,
+  `needsInput`, `backgroundWorkPending`). The seed gives alert details the same
+  session, though not the feed's workstream, so a request comes from the transcript.
+  A process that ends or leaves the foreground takes the line away. The file is read
+  only through no link from the home folder, to at most 8 MB, as a regular file the
+  user owns, again when its device, inode, size or time changed, and not at all while
+  `include_text` is off. An entry's own `transcriptPath` is never opened: each
+  transcript is found from the session id inside the Agent's folder.
 - **Cost.** One process table answers for every event sent before it was taken. A
   snapshot is taken every two seconds, and at once for a new notification, a
   submitted prompt or a `blocked` program status. A change of focus waits for the
