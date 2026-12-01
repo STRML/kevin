@@ -1,0 +1,121 @@
+{
+  "format": "cmux.render-grid.v1",
+  "active_screen": "alternate",
+  "columns": 52,
+  "rows": 37,
+  "anchor": "screen",
+  "full": true,
+  "styles": [
+    {
+      "foreground_source": "default",
+      "background_source": "default",
+      "id": 0
+    },
+    {
+      "background_source": "default",
+      "foreground_source": "rgb",
+      "id": 8,
+      "foreground": "#888888"
+    }
+  ],
+  "row_spans": [
+    {
+      "cell_width": 52,
+      "text": "────────────────────────────────────────────────────",
+      "row": 28,
+      "style_id": 8,
+      "column": 0
+    },
+    {
+      "cell_width": 5,
+      "text": "❯ Use",
+      "row": 29,
+      "style_id": 0,
+      "column": 0
+    },
+    {
+      "text": "the",
+      "row": 29,
+      "style_id": 0,
+      "column": 6,
+      "cell_width": 3
+    },
+    {
+      "row": 29,
+      "text": "AskUserQuestion",
+      "cell_width": 15,
+      "style_id": 0,
+      "column": 10
+    },
+    {
+      "style_id": 0,
+      "column": 26,
+      "row": 29,
+      "text": "tool",
+      "cell_width": 4
+    },
+    {
+      "column": 31,
+      "style_id": 0,
+      "row": 29,
+      "cell_width": 4,
+      "text": "now,"
+    },
+    {
+      "text": "nothing",
+      "cell_width": 7,
+      "column": 36,
+      "style_id": 0,
+      "row": 29
+    },
+    {
+      "row": 29,
+      "style_id": 0,
+      "text": "else:",
+      "cell_width": 5,
+      "column": 44
+    },
+    {
+      "row": 30,
+      "column": 2,
+      "cell_width": 8,
+      "style_id": 0,
+      "text": "question"
+    },
+    {
+      "cell_width": 6,
+      "text": "'Which",
+      "column": 11,
+      "row": 30,
+      "style_id": 0
+    },
+    {
+      "style_id": 0,
+      "column": 18,
+      "row": 30,
+      "text": "color?',",
+      "cell_width": 8
+    },
+    {
+      "text": "header 'Color', options",
+      "style_id": 0,
+      "cell_width": 23,
+      "row": 30,
+      "column": 27
+    },
+    {
+      "column": 0,
+      "cell_width": 19,
+      "row": 31,
+      "text": "  Red, Green, Blue.",
+      "style_id": 0
+    },
+    {
+      "row": 33,
+      "style_id": 8,
+      "text": "────────────────────────────────────────────────────",
+      "cell_width": 52,
+      "column": 0
+    }
+  ]
+}

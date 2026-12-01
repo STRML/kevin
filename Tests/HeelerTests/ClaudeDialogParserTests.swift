@@ -12,6 +12,44 @@ struct ClaudeDialogParserTests {
         return try #require(result.dialog, "\(stem) parsed as \(result)")
     }
 
+    @Test("A cmux composer containing a question and its options is still a composer")
+    func cmuxQuestionInComposer() throws {
+        // DEV 0.65.2 and Claude 2.1.333, 52 columns. Only the composer rows are retained.
+        let grid = try ScreenFixture.cmuxQuestion("composer")
+        #expect(grid.showsLiveRows)
+        #expect(ClaudeInputBox.locate(in: grid.chatScreen) != nil)
+        #expect(ClaudeDialogParser.parse(grid.chatScreen) == .none)
+    }
+
+    @Test("Claude’s short phone question identifies the measured Green choice")
+    func cmuxShortQuestion() throws {
+        let grid = try ScreenFixture.cmuxQuestion("short")
+        let result = ClaudeDialogParser.parse(grid.chatScreen)
+        let question = try #require(result.dialog)
+        #expect(question.kind == .claudeQuestion)
+        #expect(question.title == "Which color?")
+        #expect(question.progress == "Color")
+        #expect(question.options.map(\.label) == ["Red", "Green", "Blue", "Type something.", "Chat about this"])
+        #expect(question.options.map(\.role) == [.answer, .answer, .answer, .otherText, .chat])
+        #expect(question.options.map(\.detail) == ["warm", "calm", "cold", nil, nil])
+        #expect(question.focus == DialogFocusState(focusedOrdinal: 1))
+    }
+
+    @Test("Claude’s long phone question retains its text, actions and focus across cmux span gaps")
+    func cmuxLongQuestion() throws {
+        let grid = try ScreenFixture.cmuxQuestion("long")
+        let result = ClaudeDialogParser.parse(grid.chatScreen)
+        let question = try #require(result.dialog)
+        let paragraph = "Should Claude upload the build to TestFlight? One-way door: it uploads an IPA and the number cannot be reused. Commit is fixed, all suites are green, live six of six."
+        #expect(question.kind == .claudeQuestion)
+        #expect(question.title == Array(repeating: paragraph, count: 6).joined(separator: " "))
+        #expect(question.progress == "Build")
+        #expect(question.options.map(\.label) == ["Upload build 45", "Hold", "Type something.", "Chat about this"])
+        #expect(question.options.map(\.role) == [.answer, .answer, .otherText, .chat])
+        #expect(question.options.first?.detail == "uploads it, watches processing, then pushes the branch and tag")
+        #expect(question.focus == DialogFocusState(focusedOrdinal: 1))
+    }
+
     @Test("A Bash permission dialog")
     func bash() throws {
         let dialog = try dialog("claude-02-c1-bash-blocked")
