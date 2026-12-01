@@ -11,10 +11,13 @@ import Testing
 /// without its configuration.
 ///
 /// Each test creates one workspace named `heeler-spike-live-*`, acts only on
-/// panes listed in it, and closes it. To read a pane's size and to disconnect
-/// this phone as the Mac would, it asks cmux's socket directly about those
-/// panes alone. It refuses every socket not named `cmux-debug*.sock`, the
-/// everyday cmux's among them.
+/// panes listed in it, and closes it. It calls cmux's socket directly for
+/// `workspace.create`, `workspace.close`, `mobile.workspace.list`,
+/// `mobile.terminal.replay` (a pane's size and who views it) and
+/// `terminal.participant.disconnect` (the Mac's Disconnect). It refuses every
+/// socket not named `cmux-debug*.sock`, the everyday cmux's among them.
+///
+/// The DEV window must be larger than 80x24, which typing claims.
 ///
 /// `HEELER_CMUX_LIVE_SOCKET` is the DEV app's socket and `HEELER_CMUX_LIVE_SSH`
 /// the configuration `scripts/fixtures/cmux-ssh.py start` writes, whose header
@@ -37,8 +40,7 @@ struct CmuxLiveTests {
             let listed = try #require(console.inventory?.workspaces.first(where: { $0.id == lab.workspace }))
             #expect(listed.title == lab.title)
             #expect(listed.terminals.map(\.id) == [lab.pane])
-            let desktop = try await lab.size(of: lab.pane)
-            try #require(desktop.columns > 80 && desktop.rows > 24, "Widen the DEV window: \(desktop)")
+            let desktop = try await lab.desktopSize()
 
             let terminal = try await lab.attach(console, to: lab.pane)
             try await terminal.type("hello")
@@ -62,10 +64,14 @@ struct CmuxLiveTests {
             try await lab.waitForSize(GridSize(columns: 50, rows: 20), of: lab.pane)
             let ownership = try #require(terminal.session.sizeOwnership)
             ownership.viewerLeft()
-            try await lab.waitForSize(desktop, of: lab.pane)
+            try await lab.waitForSize(desktop, of: lab.pane, within: Self.beforeALeaseLapses)
             try await terminal.end()
         }
     }
+
+    /// cmux restores a size nobody renews about 9 s after the last renewal, so
+    /// only a pane back sooner was given back by Kevin.
+    private static let beforeALeaseLapses = Duration.seconds(5)
 
     enum Loss: CaseIterable {
         /// The connection resets, and the Host sees it end.
@@ -77,8 +83,7 @@ struct CmuxLiveTests {
     @Test(arguments: Loss.allCases)
     func aLostSSHConnectionGivesThePaneBack(loss: Loss) async throws {
         try await withLab { lab in
-            let desktop = try await lab.size(of: lab.pane)
-            try #require(desktop.columns > 50 && desktop.rows > 20)
+            let desktop = try await lab.desktopSize()
             let relay = try Relay(to: lab.configuration.port)
             defer { relay.cut() }
             let console = try await lab.console(port: try await relay.start())
@@ -87,11 +92,18 @@ struct CmuxLiveTests {
             try await terminal.takeSize()
             try await lab.waitForSize(GridSize(columns: 50, rows: 20), of: lab.pane)
 
+            let lost = ContinuousClock.now
             switch loss {
-            case .reset: relay.cut()
-            case .silence: relay.goSilent()
+            case .reset:
+                relay.cut()
+                try await lab.waitForSize(desktop, of: lab.pane, within: Self.beforeALeaseLapses)
+            case .silence:
+                // The loop gives up on a silent link after 30 s, long after cmux's
+                // own lease. This checks the outcome and cannot say which did it.
+                relay.goSilent()
+                try await lab.waitForSize(desktop, of: lab.pane, within: .seconds(75))
             }
-            try await lab.waitForSize(desktop, of: lab.pane, within: .seconds(75))
+            print("cmux live: \(loss), the pane was back after \(ContinuousClock.now - lost)")
         }
     }
 
@@ -100,7 +112,7 @@ struct CmuxLiveTests {
             let client = "live-\(lab.suffix)"
             let console = try await lab.console(client: client)
             defer { console.end() }
-            let desktop = try await lab.size(of: lab.pane)
+            let desktop = try await lab.desktopSize()
             let terminal = try await lab.attach(console, to: lab.pane, columns: 50, rows: 20)
             // cmux lists a device to disconnect once it has sized the pane.
             try await terminal.takeSize()
@@ -295,13 +307,15 @@ private final class Lab {
             "initial_command": "/usr/bin/python3 -I \(script.path) \(lab.bytes.url.path)",
         ])
         lab.workspace = try #require(created["workspace_id"] as? String)
-        lab.pane = try #require(created["surface_id"] as? String)
-        // Nothing is typed or closed unless cmux lists the pane as the one just made.
-        try await lab.requireOwn(lab.pane)
+        // From here a failure closes the workspace, which `close` first checks
+        // is listed under this test's title.
         do {
+            lab.pane = try #require(created["surface_id"] as? String)
+            try await lab.requireOwn(lab.pane)
             try await eventually("the byte reader started") {
                 FileManager.default.fileExists(atPath: lab.bytes.url.path + ".ready")
             }
+            lab.bytes.startHere()
         } catch {
             try? await lab.close()
             throw error
@@ -390,6 +404,13 @@ private final class Lab {
         return try #require(found)
     }
 
+    /// The pane's size before a phone touches it, larger than any the tests ask for.
+    func desktopSize() async throws -> GridSize {
+        let desktop = try await size(of: pane)
+        try #require(desktop.columns > 80 && desktop.rows > 24, "Widen the DEV window past 80x24: \(desktop)")
+        return desktop
+    }
+
     func waitForSize(_ expected: GridSize, of pane: String, within limit: Duration = .seconds(30)) async throws {
         var last: GridSize?
         do {
@@ -408,7 +429,7 @@ private final class Lab {
         let prefix = "mobile:kevin-\(client)-"
         var participant: String?
         try await eventually("cmux lists this phone on the pane") {
-            let reply = try await control.call("terminal.size_state", ["surface_id": pane])
+            let reply = try await control.call("mobile.terminal.replay", ["surface_id": pane])
             let state = reply["size_state"] as? [String: Any]
             participant = (state?["participants"] as? [[String: Any]] ?? [])
                 .compactMap { $0["id"] as? String }.first { $0.hasPrefix(prefix) }
@@ -450,6 +471,11 @@ private final class ByteLog {
     }
 
     private var received: Data { (try? Data(contentsOf: url)) ?? Data() }
+
+    /// Checks only what arrives from now on.
+    func startHere() {
+        checked = received.count
+    }
 
     func expect(_ text: String) async throws {
         let expected = Data(text.utf8)
