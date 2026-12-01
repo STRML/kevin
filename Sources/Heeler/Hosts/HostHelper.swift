@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The Host Helper version this app build bundles.
@@ -71,6 +72,17 @@ struct HostHelperBundle: Sendable, Equatable {
             files[file.path] = data
         }
         return HostHelperBundle(manifest: manifest, manifestData: manifestData, files: files)
+    }
+
+    /// The folder an install of this Helper stages in, named by its manifest so
+    /// that another install of the same files resumes it and any other never
+    /// does.
+    var stagingName: String {
+        HostHelperScript.stagingPrefix + Self.sha256(manifestData)
+    }
+
+    static func sha256(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     /// The subfolders the files sit in, relative to the Helper's root.
@@ -694,6 +706,12 @@ struct HostHelperPresentation: Sendable, Equatable {
     }
 }
 
+/// How far an install has got, in files the Host still lacks.
+struct HostHelperInstallProgress: Sendable, Equatable {
+    var filesLeft: Int
+    var total: Int
+}
+
 enum HostHelperError: Error, Equatable {
     case bundleUnavailable
     case newerInstalled(version: PluginVersion)
@@ -708,6 +726,7 @@ enum HostHelperError: Error, Equatable {
     case foreignInstallRecord(record: String, entry: String)
     case unreadableInstallRecord(record: String)
     case sharedDirectory(directory: String)
+    case stagingForeign(path: String)
 
     var message: String {
         switch self {
@@ -737,6 +756,8 @@ enum HostHelperError: Error, Equatable {
             String(localized: "The Host Helper's install record at \(record) names \(entry), which Kevin did not install, so Kevin removes nothing by it. Delete that file on the Host, or install or repair the Host Helper to write it again.")
         case .unreadableInstallRecord(let record):
             String(localized: "Kevin could not read the Host Helper's install record at \(record), so it removes nothing by it. Delete that file on the Host, or install or repair the Host Helper to write it again.")
+        case .stagingForeign(let path):
+            String(localized: "The folder this install stages the Host Helper in holds \(path), which is not one of its files. Delete the staging folder on the Host, then install again.")
         case .sharedDirectory(let directory):
             String(localized: "The Host Helper folder \(directory) leads somewhere else, through a link or because stock Heeler's Helper uses the same folder, so Kevin changes nothing there. Give Kevin a folder of its own on the Host, then check again.")
         }

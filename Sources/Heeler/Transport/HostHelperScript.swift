@@ -15,11 +15,22 @@ struct HostHelperScript: Sendable, Equatable {
         /// Creates each folder that is missing, parents first, and says which.
         /// `privateFolder` ends at 0700 whether or not it was new.
         case makeFolders([String], privateFolder: String)
-        /// Clears what an interrupted install left, then makes a private
-        /// staging directory and its subfolders.
+        /// Clears a previous `app` an install replaced, then makes a private
+        /// staging directory and its subfolders, or finds the one a stopped install
+        /// left. Other staging folders stay: one of them may be the one this
+        /// install resumes. A staging folder that is a link is refused.
         case prepareStaging(directory: String, staging: String, folders: [String])
-        /// Each regular file's SHA-256 under `root`, but its `manifest.json`.
-        case hashTree(root: String)
+        /// Each regular file's SHA-256 under `root`, but its `manifest.json`. For an
+        /// install of the staging folder, its `manifest.json` too, and a `foreign`
+        /// line for each entry that is no plain file or folder, or is another
+        /// user's.
+        case hashTree(root: String, forInstall: Bool = false)
+        /// Puts each file in staging: copied from the Helper in place or written from
+        /// the script's own text, hashed where it lands and renamed into its place
+        /// only if the hash is the one given. Says `staged` or `mismatch` for each.
+        case stageFiles(staging: String, app: String, files: [StagedFile])
+        /// Removes every staging folder in the Helper directory.
+        case removeStaging(directory: String)
         /// Moves `staging` to `app`, replacing whatever was there.
         case promote(staging: String, app: String)
         case systemctl([String])
@@ -62,6 +73,28 @@ struct HostHelperScript: Sendable, Equatable {
         case refreshRexSocket(socketPath: String)
     }
 
+    /// One file for `stageFiles`.
+    struct StagedFile: Sendable, Equatable {
+        enum Source: Sendable, Equatable {
+            /// The file of the same path in the Helper in place.
+            case installed
+            /// The file's bytes, which travel in the script: UTF-8 text without NUL.
+            case inline(Data)
+        }
+
+        let path: String
+        let sha256: String
+        let source: Source
+
+        /// Whether `data` can travel in a script's own text.
+        static func canTravelInScript(_ data: Data) -> Bool {
+            data.count <= inlineLimit && !data.contains(0) && String(data: data, encoding: .utf8) != nil
+        }
+
+        /// The most one file may weigh to go in a script.
+        static let inlineLimit = 1_048_576
+    }
+
     /// What an install record names, for `tidyInterruptedInstall`.
     struct RecordedPaths: Sendable, Equatable {
         var files: [String]
@@ -82,6 +115,8 @@ struct HostHelperScript: Sendable, Equatable {
     static let appFolderName = "app"
     static let manifestFileName = "manifest.json"
     static let stagingPrefix = "staging-"
+    /// What `stageFiles` names a file until its hash has matched.
+    static let partSuffix = ".part-"
     /// The install record, which the Helper directory holds.
     static let recordFileName = "installed.json"
     /// What an SFTP write names its file until it renames it into place.
@@ -147,13 +182,20 @@ struct HostHelperScript: Sendable, Equatable {
                 + ["chmod 700 \(quote(privateFolder)) || return 1", "}", "__h_make"]
         case .prepareStaging(let directory, let staging, let folders):
             let dir = quote(directory)
+            let folder = quote(staging)
             lines = [
                 "umask 077",
-                "rm -rf -- \(dir)/\(stagingPrefix)* \(dir)/\(appFolderName).old-*",
+                "rm -rf -- \(dir)/\(appFolderName).old-*",
+                "if [ -h \(folder) ] || { [ -e \(folder) ] && [ ! -d \(folder) ]; }; then "
+                    + "printf '%s\\n' 'The staging folder is not a plain folder.' >&2; exit 1; fi",
                 "mkdir -p -- \(([staging] + folders).map(quote).joined(separator: " ")) || exit 1",
             ]
-        case .hashTree(let root):
-            lines = hashes(under: quote(root))
+        case .hashTree(let root, let forInstall):
+            lines = hashes(under: quote(root), forInstall: forInstall)
+        case .stageFiles(let staging, let app, let files):
+            lines = stageFiles(staging: staging, app: app, files: files, nonce: nonce)
+        case .removeStaging(let directory):
+            lines = ["rm -rf -- \(quote(directory))/\(stagingPrefix)*"]
         case .promote(let staging, let app):
             let old = quote("\(app).old-\(nonce)")
             lines = [
@@ -458,7 +500,7 @@ struct HostHelperScript: Sendable, Equatable {
     private static func tidyBody(directory: String, record: RecordedPaths?, quietMinutes: Int?) -> [String] {
         let files = record?.files ?? []
         let busy = "{ printf '\(busyLine)\\n'; return 0; }"
-        let leftovers = "./\(stagingPrefix)* ./\(appFolderName).old-* ./\(recordFileName)\(temporarySuffix)*"
+        let leftovers = "./\(appFolderName).old-* ./\(recordFileName)\(temporarySuffix)*"
         var lines = [
             "umask 077", "if \(leadsElsewhere(directory: directory)); then return 0; fi",
             "cd \(quote(directory)) 2>/dev/null || return 0",
@@ -488,7 +530,8 @@ struct HostHelperScript: Sendable, Equatable {
             ["[ -z \"$__h_others\" ]", "[ ! -e \(app) ]", "[ ! -h \(app) ]", "[ -f \(quote(recordFileName)) ]"]
             + files.map { "[ ! -e \(quote($0)) ]" } + files.map { "[ ! -h \(quote($0)) ]" }
         return lines + [
-            "__h_others=$(find . -mindepth 1 -maxdepth 1 ! -name \(quote(recordFileName)) ! -name 'tmux' -print) || __h_others=unread",
+            "__h_others=$(find . -mindepth 1 -maxdepth 1 ! -name \(quote(recordFileName)) ! -name 'tmux' "
+                + "! -name '\(stagingPrefix)*' -print) || __h_others=unread",
             "if \(conditions.joined(separator: " && ")); then",
             "rm -f -- \(quote(recordFileName)) || return 1",
             "cd /",
@@ -533,19 +576,73 @@ struct HostHelperScript: Sendable, Equatable {
         "__h_node_gone() { case \"$1\" in *\\\\*) return 1 ;; /*) "
         + "if [ -f \"$1\" ] && [ -x \"$1\" ]; then return 1; fi; return 0 ;; esac; return 1; }"
 
+    private static let pickHashTool =
+        "if command -v sha256sum >/dev/null 2>&1; then __h_sum=sha256sum; "
+        + "elif command -v shasum >/dev/null 2>&1; then __h_sum='shasum -a 256'; else __h_sum=; fi"
+
     /// A tree's hashes as `hash <sum> <path under root>` lines, or one
-    /// `hash-tool-missing` line on a Host with neither tool.
-    private static func hashes(under root: String) -> [String] {
-        [
-            "if command -v sha256sum >/dev/null 2>&1; then __h_sum=sha256sum; "
-                + "elif command -v shasum >/dev/null 2>&1; then __h_sum='shasum -a 256'; else __h_sum=; fi",
+    /// `hash-tool-missing` line on a Host with neither tool. For an install, its
+    /// `manifest.json` too, and `foreign <path>` for what is no plain file or
+    /// folder or is not the user's. At most 2000 of each, so a flood reads as
+    /// too many entries.
+    private static func hashes(under root: String, forInstall: Bool = false) -> [String] {
+        let manifest = forInstall ? "" : " ! -path \"$__h_root/\(manifestFileName)\""
+        let foreign =
+            forInstall
+            ? foreignScan("\\( ! -type f ! -type d \\) -print") + foreignScan("-type f ! -user \"$(id -un)\" -print") : ""
+        return [
+            pickHashTool,
             "if [ -z \"$__h_sum\" ]; then printf 'hash-tool-missing\\n'; else "
-                + "__h_root=\(root); "
-                + "find \"$__h_root\" -type f ! -path \"$__h_root/\(manifestFileName)\" -exec $__h_sum {} + 2>/dev/null "
+                + "__h_root=\(root); " + foreign
+                + "find \"$__h_root\" -type f\(manifest) -exec $__h_sum {} + 2>/dev/null "
                 + "| while read -r __h_hash __h_path; do "
                 + "printf 'hash %s %s\\n' \"$__h_hash\" \"${__h_path#\"$__h_root\"/}\"; done; fi",
             ":",
         ]
+    }
+
+    /// One `find` of entries an install must not take, as `foreign` lines.
+    private static func foreignScan(_ expression: String) -> String {
+        "find \"$__h_root\" \(expression) 2>/dev/null | head -n 2000 | while IFS= read -r __h_path; do "
+            + "printf 'foreign %s\\n' \"${__h_path#\"$__h_root\"/}\"; done; "
+    }
+
+    /// The script of `stageFiles`. Each file lands under a part name and is
+    /// renamed once its hash is the one asked for. A function, so that no path
+    /// ends the script before its closing frame.
+    private static func stageFiles(staging: String, app: String, files: [StagedFile], nonce: String) -> [String] {
+        var lines = [
+            "umask 077",
+            "__h_land() {",
+            "  __h_got=$($__h_sum < \"$3\" 2>/dev/null)",
+            "  __h_got=${__h_got%% *}",
+            "  if [ \"$__h_got\" = \"$2\" ] && mv -f -- \"$3\" \"$4\"; then printf 'staged %s\\n' \"$1\"; "
+                + "else rm -f -- \"$3\"; printf 'mismatch %s\\n' \"$1\"; fi",
+            "}",
+            "__h_stage_all() {",
+            pickHashTool,
+            "if [ -z \"$__h_sum\" ]; then printf 'hash-tool-missing\\n'; return 0; fi",
+        ]
+        for (index, file) in files.enumerated() {
+            let target = "\(staging)/\(file.path)"
+            let part = quote("\(target)\(partSuffix)\(nonce)")
+            let finish = "__h_land \(quote(file.path)) \(quote(file.sha256)) \(part) \(quote(target))"
+            switch file.source {
+            case .installed:
+                let source = quote("\(app)/\(file.path)")
+                lines.append(
+                    "if [ -f \(source) ] && [ ! -h \(source) ] && cp -- \(source) \(part) 2>/dev/null; then "
+                        + "\(finish); else rm -f -- \(part); printf 'mismatch %s\\n' \(quote(file.path)); fi")
+            case .inline(let data):
+                let delimiter = "__HEELER_FILE_\(nonce)_\(index)"
+                var text = String(decoding: data, as: UTF8.self)
+                if !text.hasSuffix("\n") { text += "\n" }
+                lines.append("cat <<'\(delimiter)' | head -c \(data.count) > \(part)")
+                lines.append(text + delimiter)
+                lines.append(finish)
+            }
+        }
+        return lines + ["}", "__h_stage_all", ":"]
     }
 
     private static let helperParentWord =
@@ -591,7 +688,7 @@ struct HostHelperScript: Sendable, Equatable {
             + "elif [ -e \"$__h_dir/\(recordFileName)\" ] || [ -h \"$__h_dir/\(recordFileName)\" ]; then printf 'record \\n'; fi",
         "if \(leadsElsewhere(parent: helperParentWord, root: "\"$__h_dir\"", stock: stockDirectoryWord)); then "
             + "printf '\(sharedDirectoryLine)\\n'; fi",
-        "for __h_left in \"$__h_dir\"/\(stagingPrefix)* \"$__h_dir\"/\(appFolderName).old-* "
+        "for __h_left in \"$__h_dir\"/\(appFolderName).old-* "
             + "\"$__h_dir\"/\(recordFileName)\(temporarySuffix)*; do "
             + "if [ -e \"$__h_left\" ] || [ -h \"$__h_left\" ]; then printf '\(leftoverLine)\\n'; break; fi; done",
         "if [ -e \"$__h_app\" ]; then printf 'app-present\\n'; "
@@ -858,6 +955,44 @@ struct HostHelperProbe: Sendable, Equatable {
             listing.folders.allSatisfy({ $0.path.hasPrefix("/") })
         else { throw Unreadable() }
         return listing.folders
+    }
+
+    /// What a `.hashTree` run of an install's staging folder found.
+    struct StagingTree: Equatable, Sendable {
+        var hashes: [String: String]
+        var foreign: [String]
+    }
+
+    /// The hashes and the `foreign` lines of a `.hashTree` run for an install;
+    /// nil when the Host cannot hash.
+    static func parseStagingTree(stdout: Data, nonce: String) throws -> StagingTree? {
+        guard let hashes = try parseHashes(stdout: stdout, nonce: nonce) else { return nil }
+        let foreign = try framedLines(stdout: stdout, nonce: nonce).compactMap { line -> String? in
+            let (key, value) = split(line)
+            return key == "foreign" ? value : nil
+        }
+        return StagingTree(hashes: hashes, foreign: foreign)
+    }
+
+    /// What a `.stageFiles` run said of each file: `staged` or `mismatch`.
+    struct StagedFiles: Equatable, Sendable {
+        var staged: Set<String>
+        var mismatched: Set<String>
+    }
+
+    /// Nil when the Host cannot hash.
+    static func parseStagedFiles(stdout: Data, nonce: String) throws -> StagedFiles? {
+        var result = StagedFiles(staged: [], mismatched: [])
+        for line in try framedLines(stdout: stdout, nonce: nonce) {
+            let (key, value) = split(line)
+            switch key {
+            case "hash-tool-missing": return nil
+            case "staged": result.staged.insert(value)
+            case "mismatch": result.mismatched.insert(value)
+            default: break
+            }
+        }
+        return result
     }
 
     /// `hash <sum> <path>` lines of a `.hashTree` run.

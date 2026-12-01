@@ -91,6 +91,13 @@ struct HostHelperSheet: View {
                 Text(action.title)
                 if store.running == .install {
                     ProgressView().controlSize(.small)
+                    if let progress = store.installProgress, progress.filesLeft > 0 {
+                        Text(
+                            progress.filesLeft == 1
+                                ? String(localized: "1 file left") : String(localized: "\(progress.filesLeft) files left"))
+                            .font(.footnote.monospacedDigit())
+                            .accessibilityIdentifier("hosts.helper.progress")
+                    }
                 }
             }
             .frame(maxWidth: .infinity)

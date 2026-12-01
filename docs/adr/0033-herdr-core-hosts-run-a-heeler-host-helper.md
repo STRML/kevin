@@ -362,14 +362,34 @@ Hosts are unchanged.
   SSH forward that dropped mid-upload left a staging folder holding a
   half-written `.tmp-` file, the install record and the empty extension folders
   it had made, until the next install. A first install that fails while its
-  link holds now takes all of that back at once, since nothing outside the
-  Helper directory is written before the Helper is in place. Otherwise the next
-  check of the Host clears the staging and `.tmp-` files and, with no Helper in
-  place, the record and the empty folders it names, but only once nothing of an
-  install has changed for five minutes, so that another device's install still
-  under way keeps its files. A record goes only while no file it names is on the
-  Host and nothing else is in the Helper directory, so a removal can still find
-  them.
+  link holds now takes all of that back at once, except its staging folder,
+  which stays so that the next install can resume from it (next item). Otherwise
+  the next check of the Host clears the `.tmp-` files and a previous `app`
+  and, with no Helper in place, the record and the empty folders it names, but
+  only once nothing of an install has changed for five minutes, so that another
+  device's install still under way keeps its files. A record goes only while no
+  file it names is on the Host and nothing else but staging is in the Helper
+  directory, so a removal can still find them.
+- An install resumes where an interrupted one stopped, as rsync would, over the
+  same SSH exec channel, since iOS has no rsync client. The staging folder is
+  named `staging-<SHA-256 of the manifest>`, so only an install of the same files
+  finds it. The install hashes everything in it in one exec, removes what the
+  manifest does not name, and refuses with `stagingForeign` any entry that is a
+  link, another kind of file or another user's. It then has the Host copy each
+  missing file that the Helper in place already has with the same hash, and
+  sends the rest as text inside scripts of about 160 KB each, so that 94 files
+  take a few execs instead of 94 SFTP writes. A file that is not UTF-8 text
+  without NUL goes over SFTP as before. Each file lands under a `.part-` name
+  and is renamed into place only when its hash is the one the manifest gives, so
+  a cut leaves whole files or a part file that the next try deletes. Before
+  anything is stopped or replaced, one more hash of the whole folder, now with
+  `manifest.json`, must equal the manifest exactly, so a resumed folder can
+  never install a mix of versions. A failure before the `promote` leaves the
+  running Helper as it was, and keeps the folder, except a final mismatch,
+  which deletes it. The largest file is 45,718 bytes (`shared/usage/pricing.json`),
+  so a try resumes at file granularity with no partial-file resume. After the
+  switch, every staging folder of another manifest goes. The sheet counts the
+  files the Host still lacks.
 - A Helper already running outlives the Node.js it started from, so neither
   service manager reports anything when an upgrade removes a versioned path, as
   Homebrew's and nvm's are, though a restart would fail and Usage, which runs the

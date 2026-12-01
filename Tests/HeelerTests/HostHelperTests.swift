@@ -1743,7 +1743,7 @@ struct HostHelperRefusalTests {
     }
 }
 
-/// A Helper install that stops partway picks up where it stopped (ADR 0070): the
+/// A Helper install that stops partway picks up where it stopped (ADR 0033): the
 /// staging folder is named by the manifest, each file is hashed on the Host, and
 /// only what is not there already is sent.
 @Suite("Host Helper resumable install")
