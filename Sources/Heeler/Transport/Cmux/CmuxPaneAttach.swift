@@ -97,6 +97,11 @@ final class CmuxPaneAttach {
 
     private func send(_ intent: Input) async throws {
         guard !closed else { throw TerminalAttachInputError.sessionEnded }
+        switch intent {
+        case .text, .paste, .key:
+            if visible, lostSizeOwnership, let size { try await claim(size) }
+        case .viewport, .clearViewport: break
+        }
         try await write(intent)
     }
 
