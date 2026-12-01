@@ -16,6 +16,7 @@ struct TerminalSizeNotice: Equatable {
     /// The size the terminal has, as the other device set it.
     var server: TerminalSizeReport.Grid
     var phase: Phase
+    var offersTakeOver = false
 
     /// The end of the terminal the notice sits at, away from where the
     /// output ends, which is where the prompt and cursor usually are: the
@@ -146,7 +147,9 @@ struct TerminalSizeNoticeView: View {
     private var actionButton: some View {
         switch notice.phase {
         case .offered:
-            Button("Fit to Screen", action: onTake)
+            Button(action: onTake) {
+                if notice.offersTakeOver { Text("Take Over") } else { Text("Fit to Screen") }
+            }
                 .buttonStyle(TerminalSizeNoticeButtonStyle())
                 .accessibilityHint(
                     "Resizes the terminal to fit this screen. Other devices show it at this size until you leave it.")

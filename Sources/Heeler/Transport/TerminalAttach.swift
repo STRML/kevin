@@ -943,6 +943,7 @@ struct TerminalSizeReport: Sendable, Equatable {
     /// one: while this client held it, or after a take of this client's went
     /// out. Only ever grows, so a view that missed a report still sees it.
     var takenAway = 0
+    var offersSizeTakeOver = false
 
     /// The view shows the terminal at another size than it asked for.
     var isMismatched: Bool {
