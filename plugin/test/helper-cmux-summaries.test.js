@@ -12,6 +12,7 @@ import { cmuxSummaries } from "../helper/cmux/summaries.js";
 
 const SESSION = "0199c1de-1111-7222-8333-444455556666";
 const BOOT = "boot-1";
+const PID = 4242;
 const START = Date.parse("2026-12-01T18:00:00.000Z");
 const at = (seconds) => new Date(START + seconds * 1000).toISOString();
 const workstream = (id) => `cmux-feed-v1:${Buffer.from("claude").toString("base64url")}:${Buffer.from(id).toString("base64url")}`;
@@ -84,6 +85,7 @@ const paneOf = (extra = {}) => {
     cwd: "/work/api",
     session: { id: SESSION, workstream: workstream(SESSION), cwd: "/work/api" },
     homes: {},
+    sessionPid: PID,
     notice: null,
     feed: async () => ({ items: [] }),
     ...extra,
@@ -102,14 +104,14 @@ suite("a working pane's summary", () => {
       v: 1,
       boot: BOOT,
       wrote: clock,
-      panes: { ABC: { session: SESSION, k: "said", text: "Now the importer changes.", at: START + 30_000 } },
+      panes: { ABC: { session: SESSION, pid: PID, k: "said", text: "Now the importer changes.", at: START + 30_000 } },
     });
   });
 
   test("is the prompt when the Agent has said nothing yet", async () => {
     transcript([prompt(0, "fix the importer\nand its tests")]);
     await summaries().refresh(BOOT, [item("working")]);
-    assert.deepEqual(written().panes.ABC, { session: SESSION, k: "prompt", text: "fix the importer and its tests", at: START });
+    assert.deepEqual(written().panes.ABC, { session: SESSION, pid: PID, k: "prompt", text: "fix the importer and its tests", at: START });
   });
 
   test("shows nothing of an earlier turn while a newer prompt is not yet in the transcript", async () => {
@@ -162,7 +164,7 @@ suite("an error pane's summary", () => {
   test("is the error the Agent printed", async () => {
     transcript([prompt(0, "go"), said(20, "API Error: 529 overloaded", { isApiErrorMessage: true })]);
     await summaries().refresh(BOOT, [item("error")]);
-    assert.deepEqual(written().panes.ABC, { session: SESSION, k: "error", text: "API Error: 529 overloaded", at: START + 20_000 });
+    assert.deepEqual(written().panes.ABC, { session: SESSION, pid: PID, k: "error", text: "API Error: 529 overloaded", at: START + 20_000 });
   });
 });
 
@@ -182,7 +184,7 @@ suite("a blocked pane's summary", () => {
       items: [pending("question", { questions: [{ header: "DB", prompt: "Which database?", options: [{ label: "Postgres" }] }] })],
     });
     await summaries().refresh(BOOT, [item("blocked", { notice: notice("waiting"), feed })]);
-    assert.deepEqual(written().panes.ABC, { session: SESSION, k: "ask", text: "Which database?", at: START + 30_000 });
+    assert.deepEqual(written().panes.ABC, { session: SESSION, pid: PID, k: "ask", text: "Which database?", at: START + 30_000 });
   });
 
   test("is the tool and command waiting for approval", async () => {
@@ -328,7 +330,7 @@ suite("which pane's words they are", () => {
     );
     const pane = paneOf({ kind: "codex", session: { id, workstream: workstream(id), cwd: "/work/api" } });
     await summaries().refresh(BOOT, [{ surface: "ABC", status: "working", counters: [1, 1], pane }]);
-    assert.deepEqual(written().panes.ABC, { session: id, k: "said", text: "Reading the diff.", at: START + 9000 });
+    assert.deepEqual(written().panes.ABC, { session: id, pid: PID, k: "said", text: "Reading the diff.", at: START + 9000 });
   });
 
   test("shows nothing for an Agent whose words are not on disk", async () => {
@@ -367,10 +369,16 @@ suite("the summaries file", () => {
     assert.deepEqual(written().panes, first.panes);
   });
 
-  test("names no process, which the loop knows better", async () => {
+  test("names the process whose hook reported the session", async () => {
     transcript([prompt(0, "go"), said(10, "hello")]);
-    await summaries().refresh(BOOT, [item("working", { pid: 4242 })]);
-    assert.equal("pid" in written().panes.ABC, false);
+    await summaries().refresh(BOOT, [item("working", { sessionPid: 777 })]);
+    assert.equal(written().panes.ABC.pid, 777);
+  });
+
+  test("has no line for a session no known process reported", async () => {
+    transcript([prompt(0, "go"), said(10, "hello")]);
+    await summaries().refresh(BOOT, [item("working", { sessionPid: null })]);
+    assert.deepEqual(written().panes, {});
   });
 
   test("lets a pane that is gone from cmux leave it", async () => {
@@ -415,7 +423,7 @@ suite("the summaries file", () => {
       items.push({ surface: `P${String(index).padStart(3, "0")}`, status: "idle", counters: [1, 0], pane });
     }
     await summaries().refresh(BOOT, items);
-    assert.ok(statSync(file()).size <= 256 * 1024);
+    assert.ok(statSync(file()).size <= 240 * 1024);
     const panes = written().panes;
     assert.ok(Object.keys(panes).length > 100);
     assert.ok(panes.P399 !== undefined);
@@ -558,7 +566,7 @@ suite("a Codex pane's second turn", () => {
   test("shows the second turn's prompt once it is written", async () => {
     rollout([...firstTurn, event(60, "task_started"), event(60, "user_message", { message: "second prompt" })]);
     await summaries().refresh(BOOT, [codex()]);
-    assert.deepEqual(written().panes.ABC, { session: id, k: "prompt", text: "second prompt", at: START + 60_000 });
+    assert.deepEqual(written().panes.ABC, { session: id, pid: PID, k: "prompt", text: "second prompt", at: START + 60_000 });
   });
 
   test("shows nothing when a hook reports a prompt the rollout does not hold yet", async () => {

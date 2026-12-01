@@ -19,7 +19,7 @@
     },
     {
       "path": "cmux/panes.js",
-      "sha256": "20bfcb7b90c16a7d69fab66d3c6507ff34dfea1575de3754746e9b31be9ed050"
+      "sha256": "377b20f49adff2ecb6a68bec9f94e895848914d23f5d077114931f266a37f1e8"
     },
     {
       "path": "cmux/signals.js",
@@ -31,7 +31,7 @@
     },
     {
       "path": "cmux/summaries.js",
-      "sha256": "6d031ea574f55a46dd663a598f95a877297a4e83c0ffe87658d6d15af40b663b"
+      "sha256": "1f6c6ee0f5ad1c911a32b93db69d467b7decae90b5271de439963beba25f2449"
     },
     {
       "path": "cmux/transcript.js",

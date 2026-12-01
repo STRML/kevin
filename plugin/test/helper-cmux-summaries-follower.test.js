@@ -103,6 +103,17 @@ suite("the follower's summaries", () => {
     assert.equal(statSync(file()).mode & 0o777, 0o600);
   });
 
+  test("names the process that reported the session, not one that reported later", async () => {
+    cmux.addPane("work");
+    prompting("work", 100);
+    transcript(SESSION, [{ type: "user", timestamp: new Date().toISOString(), message: { role: "user", content: "go" } }]);
+    startHelper();
+    await waitFor(() => existsSync(file()), "the summaries file");
+    cmux.running("work", 200);
+    await sleep(80);
+    assert.equal(JSON.parse(readFileSync(file(), "utf8")).panes[surfaceId("work")].pid, 100);
+  });
+
   test("leaves out a pane whose process is a one-shot run", async () => {
     cmux.addPane("batch");
     headless.add(300);

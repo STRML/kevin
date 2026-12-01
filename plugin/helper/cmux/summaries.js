@@ -24,7 +24,8 @@ import { includesText, wantsCmuxFollower } from "./notifier.js";
 import { claudeTail, codexTail } from "./transcript.js";
 
 const FILE = join("cmux", "summaries.json");
-const CAP_BYTES = 256 * 1024;
+// Under the 256 KB the loop reads at most, which it drops whole when over.
+const CAP_BYTES = 240 * 1024;
 // A file nothing has changed in is written again this often, so that a reader can
 // tell a Helper that is gone from one with nothing new to say.
 const HEARTBEAT_MS = 30_000;
@@ -218,7 +219,8 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
 
   async function summarize(item) {
     const { surface, status, pane } = item;
-    if (!pane.session?.id) return null;
+    // Which process named the session says whose line it is, and nothing else does.
+    if (!pane.session?.id || !Number.isSafeInteger(pane.sessionPid)) return null;
     const key = keyOf(item);
     let state = memory.get(surface);
     if (state?.key !== key) {
@@ -266,7 +268,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     for (const [item, words] of found) {
       // Not what a newer snapshot or a prompt since has moved on from.
       const isCurrent = latest.boot === next.boot && latest.keys.get(item.surface) === keyOf(item);
-      if (isCurrent && !hasMovedOn(item.pane)) panes[item.surface] = { session: item.pane.session.id, ...words };
+      if (isCurrent && !hasMovedOn(item.pane)) panes[item.surface] = { session: item.pane.session.id, pid: item.pane.sessionPid, ...words };
     }
     for (const surface of memory.keys()) if (!live.has(surface)) memory.delete(surface);
     if (mine !== epoch) return;
@@ -293,7 +295,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
       const next = { boot: newBoot, items };
       latest = {
         boot: newBoot,
-        keys: new Map(items.filter((entry) => entry.pane.session?.id).map((entry) => [entry.surface, keyOf(entry)])),
+        keys: new Map(items.filter((entry) => entry.pane.session?.id && Number.isSafeInteger(entry.pane.sessionPid)).map((entry) => [entry.surface, keyOf(entry)])),
       };
       if (running !== null) {
         queued = next;
