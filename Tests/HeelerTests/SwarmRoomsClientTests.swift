@@ -171,7 +171,7 @@ struct SwarmRoomsClientTests {
     }
 
     @Test func postChecksTheRoomAndSendsOnlyThroughImmediateAdmission() async throws {
-        let ssh = ScriptedSSH(replies: [Self.listing("test-room"), Self.listing("test-room")])
+        let ssh = ScriptedSSH(replies: [Self.listing("test-room"), Self.listing("test-room"), Self.listing("test-room")])
 
         try await ssh.client.post(room: "test-room", recipients: "all", body: "Hello")
         _ = try await ssh.client.rooms()
