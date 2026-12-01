@@ -3,7 +3,7 @@
   "files": [
     {
       "path": "cmux/follower.js",
-      "sha256": "68a416f870e6ba00e1d41c8d79fdd35e8bdcda7a21adfa84bf5961fbb2b866b9"
+      "sha256": "22e703bf2b1f414c556f4a7d4d2207fbc990cb86e8de7f2808109510b2b92ef0"
     },
     {
       "path": "cmux/host.js",
@@ -15,19 +15,19 @@
     },
     {
       "path": "cmux/panes.js",
-      "sha256": "2caff312bd05a7bdeabd322f5b818a1a281825c6c06bac0f991c949196f48f1a"
+      "sha256": "2cfa35e9b0f3bfefa552b2bfb5c424fda8da14ccc6d72bd90e3df23196f769d3"
     },
     {
       "path": "cmux/signals.js",
-      "sha256": "23c6fca6d979461fe404bacf920d4196f3acf31f88fa5e534be61a92c246dac8"
+      "sha256": "f1605514042bd491026e57853b68f3f24e621eefd0a4961cb09b9e9c97c168b5"
     },
     {
       "path": "cmux/socket.js",
-      "sha256": "01ebbf0e1c73793fcc175bc0abbe2d7ceded7e5e86b265e3a91bf2a36de3c6c6"
+      "sha256": "0c106379eae59d899a6f91d0540853396469b7f86d7df644a2a210711cbe74d4"
     },
     {
       "path": "cmux/turn-state.js",
-      "sha256": "3db85facd57cec5020211db81b0217b9ccf0773c5ceb8e21eb4394abc06aa7ba"
+      "sha256": "06bf73ef7ce85ce5ad446b9a129a384ef83894ce03ab519d7112cbf701c4f288"
     },
     {
       "path": "core/agent-rule.js",
