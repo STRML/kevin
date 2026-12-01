@@ -1302,6 +1302,10 @@ final class ConsoleStore {
             existing.end()
         }
         let corePin = self.corePin(on: hostID)
+        // A detail made while its Host recovers has no inventory to look at.
+        if projections[hostID] is CmuxConsoleProjection {
+            _ = corePin.admits(agent: agent.agent.kind, at: agent.agent.paneID)
+        }
         let checkedSend = projections[hostID]?.checkedComposerSend(
             for: agent.agent.paneID, keepingTo: corePin,
             live: { [weak self] in self?.projections[hostID] })
