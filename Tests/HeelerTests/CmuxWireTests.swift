@@ -157,6 +157,7 @@ enum CmuxWireVectors {
         }
         #expect(frame.surfaceID == Self.surface)
         #expect(frame.attachment == Self.attachment)
+        #expect(frame.sequence == 3)
         #expect(frame.generation == 1)
         struct Size: Decodable, Equatable {
             let columns: Int
@@ -187,6 +188,11 @@ enum CmuxWireVectors {
             try CmuxWireVectors.event("resultError")
                 == .result(
                     id: 3, .failure(CmuxCommandError(code: .disconnected, message: "cmux is not connected"))))
+    }
+
+    @Test func aSettleNamesTheScreenToWaitFor() throws {
+        let reply = CmuxReply(surfaceID: Self.surface, gridSequence: 4)
+        #expect(try CmuxWireVectors.event("resultSettled") == .result(id: 12, .success(reply)))
     }
 
     @Test func aRevokedAttachmentSaysTheMacDisconnectedIt() throws {
