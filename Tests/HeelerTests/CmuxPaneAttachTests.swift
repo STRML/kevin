@@ -34,6 +34,28 @@ struct CmuxPaneAttachTests {
         #expect(releases == 1)
     }
 
+    @Test(.timeLimit(.minutes(1))) func aPassiveViewerClipsLocallyAndRepaintsOnRotationWithoutTakingThePane() async throws {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        let viewer = CmuxPaneAttach(surfaceID: pane, write: { writes.append($0) }, release: {})
+        let session = viewer.open(columns: 4, rows: 2)
+        var output = session.output.makeAsyncIterator()
+        viewer.receive(CmuxGrid(surfaceID: pane, columns: 10, rows: 2,
+                                rowSpans: [.init(row: 0, column: 0, text: "abc"),
+                                           .init(row: 0, column: 4, text: "hidden")]))
+        let first = try #require(try await output.next())
+        #expect(!String(decoding: first, as: UTF8.self).contains("hid"))
+        let reports = try #require(session.sizeReports)
+        var sizes = reports.makeAsyncIterator()
+        let initial = try #require(await sizes.next())
+        #expect(initial.isSetElsewhere && initial.offersSizeTakeOver)
+        session.resize(cols: 12, rows: 2)
+        let expanded = try #require(try await output.next())
+        #expect(String(decoding: expanded, as: UTF8.self).contains("hid"))
+        await session.end()
+        #expect(writes.isEmpty)
+    }
+
     @Test func typingAfterAnotherViewerTakesTheSizeReclaimsTheLocalGrid() async throws {
         let pane = UUID().uuidString
         var writes: [CmuxPaneAttach.Input] = []
