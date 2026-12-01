@@ -1,8 +1,14 @@
 ---
-status: accepted
+status: superseded in Kevin, which never installs or updates the Herdr plugin
 ---
 
 # Update the Heeler plugin from the app
+
+> Kevin, this fork, removed everything below from the app: the Host page's plugin
+> notice and its commands, the install, update and enable actions, the Setup
+> Guide and the plugin item in Host updates. `AppIdentity.offersHerdrPlugin` is
+> false because the plugin's published branch belongs to another project. The
+> app still reads a Host's plugin status. The text below records what Heeler built.
 
 A Host's page shows a notice when its Heeler plugin is missing, outdated,
 disabled or left beside an old copy, with the commands to run on the Host.
