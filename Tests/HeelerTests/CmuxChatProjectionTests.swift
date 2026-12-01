@@ -134,7 +134,8 @@ extension CmuxChatProjectionTests {
         let text = ["1": "1", "2": "2", "9": "9", "a": "a", "f": "f", "k": "k", "n": "n", "G": "G",
                     "+": "+", "plus": "+", "space": " ", "ctrl+i": "\t", "ctrl+m": "\r",
                     "f1": "\u{1B}OP", "f5": "\u{1B}[15~", "f12": "\u{1B}[24~", "shift+f1": "\u{1B}[1;2P",
-                    "shift+home": "\u{1B}[1;2H", "ctrl+end": "\u{1B}[1;5F", "ctrl+page-up": "\u{1B}[5;5~"]
+                    "shift+home": "\u{1B}[1;2H", "ctrl+end": "\u{1B}[1;5F", "ctrl+page-up": "\u{1B}[5;5~",
+                    "insert": "\u{1B}[2~", "ctrl+_": "\u{1F}", "ctrl+/": "\u{1F}", "alt+.": "\u{1B}."]
         for (name, typed) in text {
             #expect(try await lease.write(.keys([name])) == .sent, "\(name)")
             #expect(await f.typed().last == .input(f.held, text: typed, paste: false), "\(name)")
