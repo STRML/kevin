@@ -10,6 +10,137 @@ import UIKit
 @MainActor
 @Suite("Blocked card store", .timeLimit(.minutes(1)))
 struct BlockedCardStoreTests {
+    @MainActor
+    private struct ScriptChat {
+        let pane: FakePane
+        let store: BlockedCardStore
+        let clock = ManualClock()
+        let poll = ChatPendingRequest(entryID: ChatEntryID("poll"), callID: "poll", kind: .command,
+                                      toolName: "Poll", summary: "Waiting for the script")
+        let stamp = CmuxDialogRead(holder: .init(surfaceID: "pane", connectionID: UUID(), pid: 42,
+                                                program: .claude, start: "birth"), showsLiveRows: true, localWrites: 0)
+
+        init(_ fixture: String, live: Bool = true) throws {
+            let pane = FakePane(try Self.screen(fixture, stamp: stamp, live: live))
+            self.pane = pane
+            let clock = self.clock
+            var io = BlockedScreenIO.unavailable
+            io.checksWorkingClaudeDialogs = true
+            io.readScreen = { try await pane.read() }
+            io.typeWhileShowing = { input, check in
+                guard try await check(pane.read()) else {
+                    throw HerdrCoreChatTyping.Refusal(message: BlockedCardStore.changedMessage)
+                }
+                switch input {
+                case .keys(let keys): await pane.send(keys)
+                case .paste(let text): await pane.paste(text)
+                }
+            }
+            store = BlockedCardStore(program: .claude, io: io, clock: .init(now: clock.clock.now, sleep: { duration in
+                if duration >= .seconds(1) { try await clock.parkedSleep(for: duration) }
+                else { try await clock.clock.sleep(duration) }
+            }))
+            let poll = self.poll
+            store.captureSessionCheck = { ("script", { true }) }
+            store.readRexRequests = { [poll] }
+            store.readRexRecordEnd = { 41 }
+            store.update(transcript: BlockedCardStoreTests.transcript(pending: [poll]), recordEnd: 41)
+            store.update(activity: .working)
+        }
+
+        static func screen(_ fixture: String, stamp: CmuxDialogRead, live: Bool = true, writes: Int = 0) throws -> ANSIScreen {
+            var screen = try ScreenFixture.screen(fixture)
+            screen.cmuxDialogRead = CmuxDialogRead(holder: stamp.holder, showsLiveRows: live, localWrites: writes)
+            return screen
+        }
+
+        func tick() async throws {
+            try #require(await clock.pass(.seconds(1)))
+            try #require(await clock.parks(for: .seconds(1)))
+        }
+    }
+
+    @Test(arguments: ["claude-39-c8-phone-question-titled-rule", "claude-41-c8-phone-question2-padded-rule",
+                      "claude-14-c4-review", "claude-02-c1-bash-blocked", "claude-16-c6-exitplan-1"])
+    func workingClaudeShowsOnlyTheDialogThatTwoReadsAgreeOn(fixture: String) async throws {
+        let chat = try ScriptChat(fixture)
+        let store = chat.store
+        defer { store.end() }
+        store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        #expect(await chat.pane.reads == 0)
+        try await chat.tick()
+        #expect(store.content == .none)
+        try await chat.tick()
+        guard case .card(let card) = store.content else {
+            Issue.record("Expected the script's dialog after two reads")
+            return
+        }
+        #expect(card.request == nil)
+        #expect(card.rexRecordEnd == 41)
+        await chat.pane.show(try ScreenFixture.screen("claude-01-ready"))
+        try await chat.tick()
+        #expect(store.content == .none)
+    }
+
+    @Test func aWorkingClaudeViewportShowsTheQuestionForTheTerminalAlone() async throws {
+        let chat = try ScriptChat("claude-39-c8-phone-question-titled-rule", live: false)
+        defer { chat.store.end() }
+        chat.store.show()
+        try await chat.tick()
+        try await chat.tick()
+        #expect(chat.store.content == .unreadable)
+        #expect(chat.store.unreadableNote?.contains("Answer in the terminal") == true)
+        await chat.store.perform(.choose(ordinal: 1))
+        await chat.store.sendKeys(["enter"])
+        #expect(await chat.pane.keys.isEmpty)
+    }
+
+    @Test(arguments: ["different dialog", "different write count", "viewport", "same live dialog"])
+    func theScriptCardRechecksItsDisplayedReadAtTheTap(change: String) async throws {
+        let fixture = "claude-02-c1-bash-blocked"
+        let chat = try ScriptChat(fixture)
+        defer { chat.store.end() }
+        chat.store.show()
+        try await chat.tick()
+        try await chat.tick()
+        guard case .card(let shown) = chat.store.content else {
+            Issue.record("Expected an actionable script card")
+            return
+        }
+        let tapped = try ScriptChat.screen(change == "different dialog" ? "claude-31-par-second" : fixture,
+                                           stamp: chat.stamp, live: change != "viewport",
+                                           writes: change == "different write count" ? 1 : 0)
+        await chat.pane.show(tapped)
+        await chat.pane.react(to: ["1"], with: try ScreenFixture.screen("claude-01-ready"))
+        await chat.store.perform(.choose(ordinal: 1), shownCard: shown)
+        #expect(await chat.pane.keys == (change == "same live dialog" ? [["1"]] : []))
+    }
+
+    @Test func scriptProbesBackOffResetOnNewRecordAndStopWhenHiddenOrResolved() async throws {
+        let chat = try ScriptChat("claude-01-ready")
+        let store = chat.store
+        defer { store.end() }
+        await store.refresh()
+        #expect(await chat.pane.reads == 0)
+        store.show()
+        for count in [1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4] {
+            try await chat.tick()
+            #expect(await chat.pane.reads == count)
+        }
+        store.update(transcript: Self.transcript(pending: [chat.poll]), recordEnd: 42)
+        try await chat.tick()
+        #expect(await chat.pane.reads == 5)
+        store.hide()
+        chat.clock.advance(.seconds(10))
+        await store.refresh()
+        #expect(await chat.pane.reads == 5)
+        store.update(transcript: Self.transcript(resolved: [chat.poll]), recordEnd: 57)
+        store.show()
+        await store.refresh()
+        #expect(await chat.pane.reads == 5)
+    }
+
     @Test func tmuxChecksFirstTrustAgainstTheForegroundAfterAWorkingReport() async throws {
         let screen = try ScreenFixture.screen("droid-trust")
         let path = try #require(DroidDialog.parse(screen).dialog?.subject.workspacePath)
