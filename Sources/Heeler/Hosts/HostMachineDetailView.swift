@@ -253,7 +253,7 @@ struct HostMachineDetailView: View {
             serversHeader
         } footer: {
             Text(
-                "Heeler shows the Agents, Terminals and notifications of every server that is on. Switching one off changes nothing on \(machine.name). Servers it finds later arrive switched off.")
+                "Kevin shows the Agents, Terminals and notifications of every server that is on. Switching one off changes nothing on \(machine.name). Servers it finds later arrive switched off.")
         }
     }
 
@@ -550,7 +550,7 @@ private struct HostServerNameSheet: View {
                             .foregroundStyle(.errorInk)
                     } else {
                         Text(
-                            "For a session or socket that Scan Again does not list. Heeler connects to it by this name once it runs on \(machine.name).")
+                            "For a session or socket that Scan Again does not list. Kevin connects to it by this name once it runs on \(machine.name).")
                     }
                 }
             }

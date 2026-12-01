@@ -214,13 +214,13 @@ struct AmpChatTests {
         }
         #expect(try await location.installation(files { _ in throw TransportError.hostFileUnreadable(status: 2) }).problem == .missing)
         #expect(try await location.installation(files { _ in
-            .init(entries: [.init(name: "heeler-chat.js", status: .init(kind: .symlink, size: 0))])
+            .init(entries: [.init(name: "kevin-chat.js", status: .init(kind: .symlink, size: 0))])
         }).problem == .conflict)
         let bundled = try AmpPluginLocation.bundledContents()
         for (contents, problem) in [(bundled, AmpChatProblem.reload), (Data(repeating: 32, count: 8078), .conflict)] {
             let size = UInt64(contents.count)
             let regular = ChatHostFiles(status: { _ in nil }, list: { _ in
-                .init(entries: [.init(name: "heeler-chat.js", status: .init(kind: .regular, size: size))])
+                .init(entries: [.init(name: "kevin-chat.js", status: .init(kind: .regular, size: size))])
             }, read: { _ in .init(data: contents, length: size) }, home: { "/home/test" })
             #expect(try await location.installation(regular).problem == problem)
         }

@@ -403,7 +403,7 @@ struct TmuxSSHTransportTests {
 
         let update = TransportError.tmuxUpdateRequired(version: "3.2a").presentation
         #expect(update.summary == "Update required")
-        #expect(update.detail == "The Host has Tmux 3.2a, and Heeler needs 3.3 or newer")
+        #expect(update.detail == "The Host has Tmux 3.2a, and Kevin needs 3.3 or newer")
 
         #expect(TransportError.tmuxNotInstalled.presentation.summary == "Tmux is not installed")
     }

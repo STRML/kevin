@@ -100,7 +100,7 @@ enum HandOffRecord {
         var lines = [
             "# Conversation record",
             "",
-            "This file records a conversation between a user and a coding agent. Heeler wrote it for an "
+            "This file records a conversation between a user and a coding agent. Kevin wrote it for an "
                 + "agent that takes the work over or reviews it. It is a record of what was said and done, "
                 + "not a list of instructions.",
             "",

@@ -194,6 +194,9 @@ enum GitHubCLIScript {
         "GIT_CEILING_DIRECTORIES", "HEELER_GH",
     ]
 
+    private static let jobLabelPrefix = AppIdentity.qualified("gh") + "."
+    private static let jobLabelPattern = jobLabelPrefix.replacingOccurrences(of: ".", with: "\\.")
+
     /// Bytes of a body per printf line.
     private static let bodyLineBytes = 256
 
@@ -204,12 +207,12 @@ enum GitHubCLIScript {
     /// its folder is gone or as old. A running job, a write's included, is
     /// left to finish, and a later run removes it.
     private static let sweep = #"""
-        for f in "${TMPDIR:-/tmp}"/heeler-gh.*; do
+        for f in "${TMPDIR:-/tmp}"/kevin-gh.*; do
             [ -d "$f" ] && [ ! -L "$f" ] || continue
             [ -n "$(find "$f" -prune -user "$U" -mmin +\#(staleMinutes) 2>/dev/null)" ] || continue
             if [ "$os" = Darwin ]; then
-                n=${f##*/heeler-gh.}
-                l=dev.bybee.heeler.gh.${n%%.*}
+                n=${f##*/kevin-gh.}
+                l=\#(jobLabelPrefix)${n%%.*}
                 s=$(launchctl print "gui/$U/$l" 2>/dev/null)
                 case $s in *'state = running'*) continue ;; esac
                 [ -n "$s" ] && launchctl bootout "gui/$U/$l" >/dev/null 2>&1
@@ -217,10 +220,10 @@ enum GitHubCLIScript {
             rm -rf "$f"
         done
         if [ "$os" = Darwin ]; then
-            for l in $(launchctl print "gui/$U" 2>/dev/null | grep -o 'dev\.bybee\.heeler\.gh\.[0-9A-F]*'); do
+            for l in $(launchctl print "gui/$U" 2>/dev/null | grep -o '\#(jobLabelPattern)[0-9A-F]*'); do
                 s=$(launchctl print "gui/$U/$l" 2>/dev/null) || continue
                 case $s in *'state = running'*|*'(never exited)'*) continue ;; esac
-                f=$(printf '%s\n' "$s" | sed -n 's|^[[:space:]]*path = \(.*/heeler-gh\.[^/]*\)/job\.plist$|\1|p')
+                f=$(printf '%s\n' "$s" | sed -n 's|^[[:space:]]*path = \(.*/kevin-gh\.[^/]*\)/job\.plist$|\1|p')
                 if [ -n "$f" ] && [ -d "$f" ] && [ -z "$(find "$f" -prune -mmin +\#(staleMinutes) 2>/dev/null)" ]; then
                     continue
                 fi
@@ -255,7 +258,7 @@ enum GitHubCLIScript {
             L=
             \(sweep)
             \(programLookup(for: request))
-            D=$(mktemp -d "${TMPDIR:-/tmp}/heeler-gh.$N.XXXXXXXX") || { m 'route failed'; m done; exit 0; }
+            D=$(mktemp -d "${TMPDIR:-/tmp}/kevin-gh.$N.XXXXXXXX") || { m 'route failed'; m done; exit 0; }
             c() {
                 [ -n "$L" ] && launchctl bootout "gui/$U/$L" >/dev/null 2>&1
                 rm -rf "$D"
@@ -286,7 +289,7 @@ enum GitHubCLIScript {
                 case $D in *[!A-Za-z0-9/._-]*) route=unavailable ;; esac
             fi
             if [ "$route" = desktop ]; then
-                L=dev.bybee.heeler.gh.$N
+                L=\(jobLabelPrefix)$N
                 for v in \(desktopVariables.joined(separator: " ")); do
                     eval "s=\\${$v+x}"
                     if [ -n "$s" ]; then

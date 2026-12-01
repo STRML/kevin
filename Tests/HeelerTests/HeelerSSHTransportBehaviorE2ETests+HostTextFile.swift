@@ -117,21 +117,21 @@ extension HeelerSSHTransportBehaviorE2ETests {
         #expect(try await host.entries() == ["tui.json"])
 
         let applied = try await editor.apply(change)
-        #expect(try await host.entries() == ["heeler-opencode", "tui.json"])
-        #expect(try await host.contents("heeler-opencode/tui.js") == Data("// tui.js\n".utf8))
-        #expect(try await host.listing("heeler-opencode") == "drwx------")
+        #expect(try await host.entries() == ["kevin-opencode", "tui.json"])
+        #expect(try await host.contents("kevin-opencode/tui.js") == Data("// tui.js\n".utf8))
+        #expect(try await host.listing("kevin-opencode") == "drwx------")
         #expect(
             try await host.contents("tui.json")
-                == Data("{\n  \"plugin\": [\"./heeler-opencode\"],\n  \"theme\": \"dark\"\n}\n".utf8))
+                == Data("{\n  \"plugin\": [\"./kevin-opencode\"],\n  \"theme\": \"dark\"\n}\n".utf8))
 
         // A file of the user's keeps the folder, and undoing again takes it once it goes.
-        try await host.seed("heeler-opencode/notes", Data("mine".utf8), mode: "600")
+        try await host.seed("kevin-opencode/notes", Data("mine".utf8), mode: "600")
         try await editor.undo(applied)
         #expect(try await host.contents("tui.json") == original)
         #expect(try await host.listing("tui.json") == "-rw-r-----")
-        #expect(try await host.shell("ls -A \"$d/heeler-opencode\"") == "notes\n")
+        #expect(try await host.shell("ls -A \"$d/kevin-opencode\"") == "notes\n")
 
-        try await host.shell("rm \"$d/heeler-opencode/notes\"")
+        try await host.shell("rm \"$d/kevin-opencode/notes\"")
         try await editor.undo(applied)
         #expect(try await host.entries() == ["tui.json"])
         #expect(try await host.contents("tui.json") == original)

@@ -171,7 +171,7 @@ private struct ChatCandidatePreviewView: View {
                 useButton
             case .outcomeUnknown:
                 Text(
-                    "Heeler sent your choice and got no answer, so it may or may not be saved. Chat shows this conversation if it was. To choose again, reopen this list.")
+                    "Kevin sent your choice and got no answer, so it may or may not be saved. Chat shows this conversation if it was. To choose again, reopen this list.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Button("Done", action: onDone)

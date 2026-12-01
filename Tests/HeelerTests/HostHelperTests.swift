@@ -233,7 +233,7 @@ struct HostHelperInstallTests {
     @Test func takingFoldersBackLeavesOneSomethingElseFilled() async throws {
         let mine = "/home/me/.pi/agent/mine.js"
         await host.configure { $0.folderRefusal = ("/home/me/.omp", "mkdir: Permission denied") }
-        await host.seedFolder("/home/me/.local/share/heeler")
+        await host.seedFolder("/home/me/.local/share/kevin")
         await host.seedFile(mine, Data("mine".utf8))
         await #expect(throws: HostHelperError.self) { _ = try await install() }
         #expect(await host.files[mine] != nil)
@@ -246,16 +246,34 @@ struct HostHelperInstallTests {
         let record = try JSONDecoder().decode(HostHelperInstallRecord.self, from: data)
         #expect(record.files == [
             ScriptedHelperHost.unitLink, ScriptedHelperHost.unit,
-            "/home/me/.omp/agent/extensions/heeler-session.js",
-            "/home/me/.pi/agent/extensions/heeler-session.js",
+            "/home/me/.omp/agent/extensions/kevin-session.js",
+            "/home/me/.pi/agent/extensions/kevin-session.js",
         ].sorted())
         #expect(record.folders == [
             "/home/me/.config/systemd", "/home/me/.config/systemd/user",
             "/home/me/.config/systemd/user/default.target.wants",
-            "/home/me/.local", "/home/me/.local/share", "/home/me/.local/share/heeler",
+            "/home/me/.local", "/home/me/.local/share", "/home/me/.local/share/kevin",
             "/home/me/.omp", "/home/me/.omp/agent", "/home/me/.omp/agent/extensions",
             "/home/me/.pi", "/home/me/.pi/agent", "/home/me/.pi/agent/extensions",
         ])
+    }
+
+    @Test func installingAndRemovingNeverTouchesTheStockHeelerExtensions() async throws {
+        let stock = [
+            "/home/me/.pi/agent/extensions/heeler-session.js",
+            "/home/me/.omp/agent/extensions/heeler-session.js",
+        ]
+        for path in stock { await host.seedFile(path, Data("stock heeler".utf8)) }
+        _ = try await install()
+        for path in stock { #expect(await host.files[path]?.contents == Data("stock heeler".utf8)) }
+        for folder in ["/home/me/.pi/agent/extensions", "/home/me/.omp/agent/extensions"] {
+            #expect(await host.files["\(folder)/kevin-session.js"] != nil)
+        }
+        try await installer.remove(over: try await installer.read())
+        for path in stock { #expect(await host.files[path]?.contents == Data("stock heeler".utf8)) }
+        for folder in ["/home/me/.pi/agent/extensions", "/home/me/.omp/agent/extensions"] {
+            #expect(await host.files["\(folder)/kevin-session.js"] == nil)
+        }
     }
 
     @Test func theRecordIsWrittenBeforeAnythingOutsideTheHelperDirectory() async throws {
@@ -274,7 +292,7 @@ struct HostHelperInstallTests {
         _ = try await installer.install(over: reading, bundle: updater)
         let data = try #require(await host.files["\(ScriptedHelperHost.helperDirectory)/installed.json"]?.contents)
         let record = try JSONDecoder().decode(HostHelperInstallRecord.self, from: data)
-        #expect(record.folders.contains("/home/me/.local/share/heeler"))
+        #expect(record.folders.contains("/home/me/.local/share/kevin"))
     }
 
     @Test func theSheetsFileListIsExactlyWhatTheInstallWrites() async throws {
@@ -321,7 +339,7 @@ struct HostHelperInstallTests {
 
         // The app folder and the record sit side by side, as they do on the Host.
         let helper = try #require(locations.first).folder
-        #expect(helper.displayPath == "~/.local/share/heeler/host-helper")
+        #expect(helper.displayPath == "~/.local/share/kevin/host-helper")
         #expect(helper.folders.map(\.name) == ["app"])
         #expect(helper.files == ["installed.json"])
         let app = try #require(helper.folders.first)
@@ -330,11 +348,11 @@ struct HostHelperInstallTests {
         // A folder holding only a folder folds into it.
         #expect(app.folders.map(\.name) == ["extensions", "shared/delivery"])
         #expect(app.folders.last?.files == ["push.js"])
-        #expect(app.folders.last?.displayPath == "~/.local/share/heeler/host-helper/app/shared/delivery")
+        #expect(app.folders.last?.displayPath == "~/.local/share/kevin/host-helper/app/shared/delivery")
 
         let unit = locations[1].folder
         #expect(unit.displayPath == "~/.config/systemd/user")
-        #expect(unit.files == ["heeler-host-helper.service"])
+        #expect(unit.files == ["kevin-host-helper.service"])
         #expect(unit.folders.map(\.name) == ["default.target.wants"])
 
         let extensions = locations[2]
@@ -522,9 +540,9 @@ struct HostHelperServiceTests {
         let calls = await host.journal.filter { $0.hasPrefix("systemctl") }
         #expect(calls == [
             "systemctl daemon-reload",
-            "systemctl reset-failed heeler-host-helper.service",
-            "systemctl enable heeler-host-helper.service",
-            "systemctl restart heeler-host-helper.service",
+            "systemctl reset-failed kevin-host-helper.service",
+            "systemctl enable kevin-host-helper.service",
+            "systemctl restart kevin-host-helper.service",
         ])
         #expect(after.status == .installed(version: HostHelperCompatibility.bundled, updateAvailable: false))
     }
@@ -863,7 +881,7 @@ struct HostHelperRemovalTests {
     @Test func worksInTheOrderTheDesignSays() async throws {
         try await installAndRemove()
         let steps = await host.journal
-        let disable = try #require(steps.firstIndex(of: "systemctl disable --now heeler-host-helper.service"))
+        let disable = try #require(steps.firstIndex(of: "systemctl disable --now kevin-host-helper.service"))
         let files = try #require(steps.firstIndex { $0.hasPrefix("removeFiles") })
         let folders = try #require(steps.firstIndex { $0.hasPrefix("removeEmptyFolders") })
         let tree = try #require(steps.firstIndex { $0.hasPrefix("removeTree") })
@@ -876,7 +894,7 @@ struct HostHelperRemovalTests {
     // MARK: The OpenCode edit
 
     private static let openCodeConfig = "/home/me/.config/opencode/tui.json"
-    private static let openCodeFolder = "/home/me/.config/opencode/heeler-opencode"
+    private static let openCodeFolder = "/home/me/.config/opencode/kevin-opencode"
     private static let openCodeOriginal = Data("{\n  \"theme\": \"dark\"\n}\n".utf8)
 
     /// An installed Helper on a Host where this device applied the OpenCode edit.
@@ -910,7 +928,7 @@ struct HostHelperRemovalTests {
         }
 
         let steps = await host.journal
-        let disable = try #require(steps.firstIndex(of: "systemctl disable --now heeler-host-helper.service"))
+        let disable = try #require(steps.firstIndex(of: "systemctl disable --now kevin-host-helper.service"))
         let files = try #require(steps.firstIndex { $0.hasPrefix("removeFiles") })
         let folders = try #require(steps.firstIndex { $0.hasPrefix("removeEmptyFolders") })
         let entry = try #require(steps.firstIndex(of: "writeText \(Self.openCodeConfig)"))
@@ -1102,8 +1120,8 @@ struct HostHelperRemovalTests {
         let tree = try #require(steps.firstIndex { $0.hasPrefix("removeTree") })
         let last = try #require(steps.lastIndex { $0.hasPrefix("removeEmptyFolders") })
         #expect(tree < last)
-        #expect(steps[last].contains("/home/me/.local/share/heeler"))
-        #expect(await host.folders["/home/me/.local/share/heeler"] == nil)
+        #expect(steps[last].contains("/home/me/.local/share/kevin"))
+        #expect(await host.folders["/home/me/.local/share/kevin"] == nil)
     }
 
     @Test func stopsBeforeDeletingWhenTheServiceCannotBeStopped() async throws {
@@ -1121,7 +1139,7 @@ struct HostHelperRemovalTests {
         await host.configure { $0.userManagerReachable = false }
         try await installer.remove(over: try await installer.read())
         #expect(await host.filePaths().isEmpty)
-        #expect(await !host.journal.contains("systemctl disable --now heeler-host-helper.service"))
+        #expect(await !host.journal.contains("systemctl disable --now kevin-host-helper.service"))
     }
 
     @Test func aRecordThatIsGoneStillClearsHeelersOwnFiles() async throws {
@@ -1147,10 +1165,10 @@ struct HostHelperExtensionTests {
     private let directory = ScriptedHelperHost.helperDirectory
     private var installer: HostHelperInstaller { HostHelperInstaller(host: host, bundle: { [bundle] in bundle }) }
 
-    private static let piFile = "/home/me/.pi/agent/extensions/heeler-session.js"
-    private static let ompFile = "/home/me/.omp/agent/extensions/heeler-session.js"
-    private static let workFile = "/home/me/.omp/profiles/work/agent/extensions/heeler-session.js"
-    private static let sideFile = "/home/me/.omp/profiles/side/agent/extensions/heeler-session.js"
+    private static let piFile = "/home/me/.pi/agent/extensions/kevin-session.js"
+    private static let ompFile = "/home/me/.omp/agent/extensions/kevin-session.js"
+    private static let workFile = "/home/me/.omp/profiles/work/agent/extensions/kevin-session.js"
+    private static let sideFile = "/home/me/.omp/profiles/side/agent/extensions/kevin-session.js"
 
     private func withProfiles() async {
         await host.seedFolder("/home/me/.omp/profiles/work")

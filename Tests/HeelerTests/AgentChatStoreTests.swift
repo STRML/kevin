@@ -658,7 +658,7 @@ struct AgentChatStoreTests {
             hostStatus: .connected, conversation: Self.snapshot(.unavailable(.notFound(searchedAll: true))),
             hasPendingEchoes: true)
         #expect(lines == [.unavailable(.notFound(searchedAll: true), showingSavedMessages: false)])
-        #expect(lines.map(\.text) == ["Heeler hasn't found this conversation's transcript yet."])
+        #expect(lines.map(\.text) == ["Kevin hasn't found this conversation's transcript yet."])
     }
 
     @Test func aBannerOverKeptEntriesSaysTheyAreSaved() {

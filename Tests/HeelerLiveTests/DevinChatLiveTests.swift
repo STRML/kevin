@@ -403,7 +403,7 @@ struct DevinChatLiveTests {
                 }
                 #expect(live.chat.conversation.transcript.recordedPrompts.filter { $0.text == rules.outgoingText(prompt) }.count == 1)
             }
-            let title = "Heeler file witness " + work.tag
+            let title = "Kevin file witness " + work.tag
             let childPrompt = "Call run_subagent exactly once with is_background true and title '" + title
                 + "'. Give the child this task: read only " + work.childFile
                 + "; if its first line is PENDING, read it again until it changes, without running commands or modifying files. Report exactly the changed first line."

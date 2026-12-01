@@ -420,7 +420,7 @@
         "identity": "ghostty",
         "keep": false,
         "labels": {
-          "heeler.launch-session": "00000000-0000-4000-8000-000000000003"
+          "kevin.launch-session": "00000000-0000-4000-8000-000000000003"
         },
         "name": "gk",
         "notify": true,
@@ -557,7 +557,7 @@
         "identity": "ghostty",
         "keep": false,
         "labels": {
-          "heeler.launch-session": "ses_e6a000000004Abcdefghijklmn"
+          "kevin.launch-session": "ses_e6a000000004Abcdefghijklmn"
         },
         "name": "oc",
         "notify": true,
@@ -646,7 +646,7 @@
         "identity": "ghostty",
         "keep": false,
         "labels": {
-          "heeler.launch-session": "00000000-0000-4000-8000-000000000005"
+          "kevin.launch-session": "00000000-0000-4000-8000-000000000005"
         },
         "name": "pi",
         "notify": true,

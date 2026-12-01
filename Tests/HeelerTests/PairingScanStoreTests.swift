@@ -133,7 +133,7 @@ struct PairingScanStoreTests {
         #expect(env.store.pairingCode == nil)
         let message = env.store.scanFailureMessage
         #expect(message?.contains("version 4") == true)
-        #expect(message?.contains("Update Heeler") == true)
+        #expect(message?.contains("Update Kevin") == true)
     }
 
     @Test func corruptCodesAskForRegeneration() throws {

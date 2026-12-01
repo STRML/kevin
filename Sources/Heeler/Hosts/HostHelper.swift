@@ -484,7 +484,7 @@ struct HostHelperPresentation: Sendable, Equatable {
             needsAttention = updateAvailable
         case .newer(let version):
             value = "\(version)"
-            detail = String(localized: "A newer version of Heeler installed this Host Helper. Update the app to change it.")
+            detail = String(localized: "A newer version of Kevin installed this Host Helper. Update the app to change it.")
             needsAttention = false
         case .damaged:
             value = String(localized: "Damaged")
@@ -494,7 +494,7 @@ struct HostHelperPresentation: Sendable, Equatable {
             value = String(localized: "Node.js Missing")
             let minimum = NodeToolchainProbe.minimumMajorVersion
             detail = tooOld.map { String(localized: "The Host Helper needs Node.js \(minimum) or newer, and this Host has \($0).") }
-                ?? String(localized: "The Host Helper needs Node.js \(minimum) or newer, and Heeler could not find it on this Host.")
+                ?? String(localized: "The Host Helper needs Node.js \(minimum) or newer, and Kevin could not find it on this Host.")
             needsAttention = true
         case .lingerOff:
             value = String(localized: "Linger Off")
@@ -526,9 +526,9 @@ struct HostHelperPresentation: Sendable, Equatable {
     private static func failure(_ health: HostHelperHealth?, canRepair: Bool) -> String {
         let remedy = canRepair
             ? String(localized: "Repair sets it up again with the Node.js this Host has now.")
-            : String(localized: "A newer version of Heeler installed this Host Helper. Update the app to change it.")
+            : String(localized: "A newer version of Kevin installed this Host Helper. Update the app to change it.")
         guard let health else {
-            return String(localized: "Heeler could not reach this Host's systemd user manager to ask about the service. \(remedy)")
+            return String(localized: "Kevin could not reach this Host's systemd user manager to ask about the service. \(remedy)")
         }
         let restarts = health.restarts == 1 ? String(localized: "1 restart") : String(localized: "\(health.restarts) restarts")
         guard health.launchd != nil else {
@@ -561,7 +561,7 @@ enum HostHelperError: Error, Equatable {
     var message: String {
         switch self {
         case .bundleUnavailable:
-            String(localized: "This build of Heeler does not carry the Host Helper.")
+            String(localized: "This build of Kevin does not carry the Host Helper.")
         case .newerInstalled(let version):
             String(localized: "This Host has Host Helper \(String(describing: version)), newer than this app's. Update the app to change it.")
         case .nodeMissing:
@@ -571,17 +571,17 @@ enum HostHelperError: Error, Equatable {
         case .unreadableHost:
             String(localized: "Could not read this Host's answer about the Host Helper.")
         case .extensionFoldersUnreadable:
-            String(localized: "Heeler could not find where this Host's Pi and Oh My Pi load extensions from.")
+            String(localized: "Kevin could not find where this Host's Pi and Oh My Pi load extensions from.")
         case .noHashTool:
-            String(localized: "This Host has neither sha256sum nor shasum, so Heeler cannot check the Host Helper's files.")
+            String(localized: "This Host has neither sha256sum nor shasum, so Kevin cannot check the Host Helper's files.")
         case .verificationFailed:
             String(localized: "The Host Helper's files did not match after the upload, so it was not put in place.")
         case .stepFailed(let step, let detail):
             detail.isEmpty ? String(localized: "\(step) failed.") : String(localized: "\(step) failed: \(detail)")
         case .lingerRefused(let user, let detail):
             detail.isEmpty
-                ? String(localized: "This Host did not let Heeler turn on linger. An administrator can run: sudo loginctl enable-linger \(user)")
-                : String(localized: "This Host did not let Heeler turn on linger: \(detail) An administrator can run: sudo loginctl enable-linger \(user)")
+                ? String(localized: "This Host did not let Kevin turn on linger. An administrator can run: sudo loginctl enable-linger \(user)")
+                : String(localized: "This Host did not let Kevin turn on linger: \(detail) An administrator can run: sudo loginctl enable-linger \(user)")
         }
     }
 }

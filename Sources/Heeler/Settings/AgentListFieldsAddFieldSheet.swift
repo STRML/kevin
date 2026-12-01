@@ -59,9 +59,9 @@ struct AgentListFieldsAddFieldSheet: View {
                                 MainActorContent { fieldButton(for: token) }
                             }
                         } header: {
-                            Text("Heeler fields")
+                            Text("Kevin fields")
                         } footer: {
-                            Text("These fields exist only in Heeler.")
+                            Text("These fields exist only in Kevin.")
                         }
                     }
                     if !offer.hostFields.isEmpty {

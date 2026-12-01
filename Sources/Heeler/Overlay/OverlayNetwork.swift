@@ -358,9 +358,9 @@ extension OverlayKind {
 }
 
 /// Keychain accounts for Overlay Network secrets, under their own service so
-/// they never mix with Host passwords (`dev.bybee.heeler.ssh`).
+/// they never mix with Host passwords (`AppIdentity.qualified("ssh")`).
 enum OverlaySecretAccount {
-    static let service = "dev.bybee.heeler.overlay"
+    static let service = AppIdentity.qualified("overlay")
 
     /// The typed secret for a network: a Tailscale auth key or an EasyTier
     /// network secret. ZeroTier networks have none.

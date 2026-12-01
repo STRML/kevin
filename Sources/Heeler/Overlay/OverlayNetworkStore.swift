@@ -36,7 +36,7 @@ enum OverlayNetworkStoreError: Error, Equatable {
         case .unknownNetwork:
             String(localized: "The network no longer exists.")
         case .catalogUnreadable:
-            String(localized: "The saved overlay networks could not be read, so nothing can be changed. They may have been saved by a newer version of Heeler.")
+            String(localized: "The saved overlay networks could not be read, so nothing can be changed. They may have been saved by a newer version of Kevin.")
         case .invalidZeroTierPlanet:
             String(localized: "That file is not a ZeroTier planet. Use the planet file your roots' operator provides (as made by mkworld); it is at most 16 KB.")
         case .zeroTierPlanetIsMoon:

@@ -166,7 +166,7 @@ extension TmuxTransportE2ETests {
 
     /// Heeler's session would keep the window, and its program, alive after
     /// the user ended every session of theirs that held it.
-    @Test("a window only Heeler's session holds is closed, and its Attach ends")
+    @Test("a window only Kevin's session holds is closed, and its Attach ends")
     func aWindowOnlyHeelersSessionHoldsIsClosed() async throws {
         try await TmuxSSHFixture.with { fixture in
             try await fixture.startServer()

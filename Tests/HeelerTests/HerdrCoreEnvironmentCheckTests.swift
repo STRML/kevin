@@ -411,7 +411,7 @@ struct HerdrCoreEnvironmentNoticeTests {
     @Test func theFixIsTheUsersOwnRestart() {
         #expect(
             HerdrCoreEnvironmentNotice.fix
-                == "Restarting the core from your own terminal fixes this. Heeler does not restart it.")
+                == "Restarting the core from your own terminal fixes this. Kevin does not restart it.")
     }
 
     @Test func nothingLeakedIsNoNotice() {

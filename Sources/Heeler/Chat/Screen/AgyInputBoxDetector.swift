@@ -25,7 +25,7 @@ enum AgyInputBoxDetector {
             }
             return agy.showsDialog
                 ? .dialog(title: nil)
-                : .unknown(String(localized: "Heeler can't find Antigravity CLI's input box on screen."))
+                : .unknown(String(localized: "Kevin can't find Antigravity CLI's input box on screen."))
         }
         if composer.mode == .bash { return .shellMode(composer.draft) }
         if !composer.draft.isEmpty { return .text(composer.draft) }

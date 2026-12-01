@@ -152,7 +152,7 @@ struct OverlayPeerPickerView: View {
                 }
             } footer: {
                 Text(
-                    String(localized: "Heeler stopped waiting for \(network.displayName). Choose again to connect it, or type the address yourself."))
+                    String(localized: "Kevin stopped waiting for \(network.displayName). Choose again to connect it, or type the address yourself."))
             }
         }
     }

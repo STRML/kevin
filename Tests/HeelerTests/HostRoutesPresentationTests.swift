@@ -72,7 +72,7 @@ struct HostRoutesPresentationTests {
         #expect(
             failed.footer
                 == .problem(
-                    "Heeler tried all 2 routes and none reached Studio. Check that it is awake and on a network this device can reach."
+                    "Kevin tried all 2 routes and none reached Studio. Check that it is awake and on a network this device can reach."
                 ))
     }
 

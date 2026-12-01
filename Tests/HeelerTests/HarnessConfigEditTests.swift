@@ -187,10 +187,10 @@ import Testing
     @Test func theUserIsToldWhy() {
         #expect(
             HarnessConfigEditError.changedSinceRead.errorDescription
-                == "The file changed after Heeler read it, so nothing was written. Review the change again.")
+                == "The file changed after Kevin read it, so nothing was written. Review the change again.")
         #expect(
             HarnessConfigEditError.changedSinceWritten.errorDescription
-                == "The file changed after Heeler edited it, so nothing was written. Undo the edit by hand if you still want to.")
+                == "The file changed after Kevin edited it, so nothing was written. Undo the edit by hand if you still want to.")
     }
 
     // MARK: What an edit can answer

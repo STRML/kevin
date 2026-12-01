@@ -358,7 +358,7 @@ final class HostUpdatesStore {
             guard wasRead, let base else {
                 return .failed(
                     HostUpdateFailure(
-                        message: String(localized: "The connection ended or the Host took too long, and Heeler could not read what is installed there now. Try again once the Host is connected."),
+                        message: String(localized: "The connection ended or the Host took too long, and Kevin could not read what is installed there now. Try again once the Host is connected."),
                         detail: failure?.detail))
             }
             return .failed(

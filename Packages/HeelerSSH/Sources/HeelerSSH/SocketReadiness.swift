@@ -135,7 +135,7 @@ final class SessionSocketMonitor: @unchecked Sendable {
 
     private let lock = NSLock()
     private let queue = DispatchQueue(
-        label: "dev.bybee.heeler.ssh.socket-readiness",
+        label: "com.samuelreed.kevin.ssh.socket-readiness",
         qos: .userInitiated)
     private let readSource: any DispatchSourceRead
     private let writeSource: any DispatchSourceWrite

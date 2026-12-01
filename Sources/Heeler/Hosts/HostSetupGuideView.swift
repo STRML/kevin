@@ -5,12 +5,12 @@ import SwiftUI
 enum HostSetupGuide {
     /// The README's Installation section, which flows straight into the
     /// pairing steps.
-    static let url = URL(string: "https://github.com/ZingerLittleBee/Heeler#installation")
+    static let url = URL(string: "\(AppIdentity.repositoryURL)#installation")
     static let herdrInstallURL = URL(string: "https://herdr.dev/docs/install/")
     static let windowsGuideURL = URL(
-        string: "https://github.com/ZingerLittleBee/Heeler/blob/main/docs/guides/windows-setup.md")
+        string: "\(AppIdentity.repositoryURL)/blob/main/docs/guides/windows-setup.md")
     /// The GitHub repository the plugin installs from.
-    static let pluginRepository = "ZingerLittleBee/Heeler"
+    static let pluginRepository = AppIdentity.repositorySlug
     /// The generated branch the plugin ships from (ADR 0026).
     static let pluginBranch = "plugin"
     static let pluginInstallArguments = [
@@ -65,7 +65,7 @@ struct HostSetupGuideView: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
             } footer: {
-                Text("Heeler connects over SSH to a machine that runs Herdr, Tmux or Rex.")
+                Text("Kevin connects over SSH to a machine that runs Herdr, Tmux or Rex.")
             }
 
             switch platform {

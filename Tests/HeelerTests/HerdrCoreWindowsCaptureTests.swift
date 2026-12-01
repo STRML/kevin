@@ -191,7 +191,7 @@ import Testing
         var cursor = HerdrCoreTypedEventCursor(sequence: 0)
         let heeler = try #require(vectors.events.first { $0.name == "finished-heeler-form" }).line
         guard case .finished(_, let end) = try #require(try cursor.decode(line: Data(heeler.utf8))) else {
-            Issue.record("the Heeler form's finish did not decode")
+            Issue.record("the Kevin form's finish did not decode")
             return
         }
         // choice.exe answered 2.

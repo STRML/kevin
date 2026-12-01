@@ -33,6 +33,6 @@ enum HerdrCoreSessionName {
                 && (CharacterSet.alphanumerics.contains(scalar) || "-_.".unicodeScalars.contains(scalar))
         }
         guard !plain || name.hasPrefix("-") || !isValid(name) else { return nil }
-        return String(localized: "Heeler cannot use the session name \"\(name)\" on native Windows. A name there uses letters, digits, \"-\", \"_\" and \".\", and does not start with \"-\".")
+        return String(localized: "Kevin cannot use the session name \"\(name)\" on native Windows. A name there uses letters, digits, \"-\", \"_\" and \".\", and does not start with \"-\".")
     }
 }

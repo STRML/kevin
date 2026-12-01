@@ -599,7 +599,7 @@
         },
         "keep": true,
         "labels": {
-          "heeler.session": "{\"session\":\"ccfe7187-4ea6-468d-9555-83c3827f9cd0\",\"file\":\"/Users/admin/lab/iso/pi085/agent/sessions/--Users-admin-lab-iso-projects-pi--/2026-11-01T22-42-44-916Z_ccfe7187-4ea6-468d-9555-83c3827f9cd0.jsonl\",\"pid\":2009,\"start\":\"Sun Nov  1 22:42:44 2026\"}"
+          "kevin.session": "{\"session\":\"ccfe7187-4ea6-468d-9555-83c3827f9cd0\",\"file\":\"/Users/admin/lab/iso/pi085/agent/sessions/--Users-admin-lab-iso-projects-pi--/2026-11-01T22-42-44-916Z_ccfe7187-4ea6-468d-9555-83c3827f9cd0.jsonl\",\"pid\":2009,\"start\":\"Sun Nov  1 22:42:44 2026\"}"
         },
         "name": "pi-a",
         "pid": 2009,
@@ -644,7 +644,7 @@
         "cwd": "/Users/admin/lab/iso/projects/omp",
         "keep": true,
         "labels": {
-          "heeler.session": "{\"session\":\"01a19949-05b1-77c6-ad62-e18bcc1b60f9\",\"file\":\"/Users/admin/lab/iso/omp/home/.omp/agent/sessions/--Users-admin-lab-iso-projects-omp--/2026-11-01T22-44-22-065Z_01a19949-05b1-77c6-ad62-e18bcc1b60f9.jsonl\",\"pid\":2564,\"start\":\"Sun Nov  1 22:44:21 2026\"}"
+          "kevin.session": "{\"session\":\"01a19949-05b1-77c6-ad62-e18bcc1b60f9\",\"file\":\"/Users/admin/lab/iso/omp/home/.omp/agent/sessions/--Users-admin-lab-iso-projects-omp--/2026-11-01T22-44-22-065Z_01a19949-05b1-77c6-ad62-e18bcc1b60f9.jsonl\",\"pid\":2564,\"start\":\"Sun Nov  1 22:44:21 2026\"}"
         },
         "name": null,
         "pid": 2564,

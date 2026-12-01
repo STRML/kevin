@@ -66,7 +66,7 @@ enum ClaudeCodeHooks: CommandHookSettings {
     }
 
     static let mixedFormReason =
-        String(localized: "This file sets Claude Code's hooks in a form Heeler won't change.")
+        String(localized: "This file sets Claude Code's hooks in a form Kevin won't change.")
 }
 
 /// Claude Code and Droid use the same command-hook JSON. A profile supplies
@@ -108,7 +108,7 @@ extension CommandHookSettings {
     // MARK: Reading
 
     private static var unreadableReason: String {
-        String(localized: "Heeler can't read this file as plain JSON, so it won't change it.")
+        String(localized: "Kevin can't read this file as plain JSON, so it won't change it.")
     }
     /// Nil when the file can't be read with certainty.
     static func presence(in settings: Data?, script: String) -> Presence? {

@@ -267,11 +267,11 @@ struct UsageWidgetView: View {
     }
 
     private func message(_ scope: UsageWidgetScope?) -> String {
-        guard let scope else { return String(localized: "Open Heeler to load Usage.") }
+        guard let scope else { return String(localized: "Open Kevin to load Usage.") }
         if let reason = scope.excluded.first?.excludedReason, scope.hostID != nil || reason == .usageOff {
-            return reason == .notReadYet ? String(localized: "Open Heeler to load Usage.") : reason.reason
+            return reason == .notReadYet ? String(localized: "Open Kevin to load Usage.") : reason.reason
         }
-        return String(localized: "Open Heeler to load Usage.")
+        return String(localized: "Open Kevin to load Usage.")
     }
 }
 
@@ -310,7 +310,7 @@ struct UsageLimitsWidgetView: View {
                 symbol: host?.excludedReason == .notConnected ? "wifi.slash" : "gauge.with.dots.needle.50percent",
                 title: (host?.name ?? String(localized: "Usage Limits"), nil),
                 message: host?.excludedReason.flatMap { $0 == .notReadYet ? nil : $0.reason }
-                    ?? String(localized: "Open Heeler to read Usage Limits."))
+                    ?? String(localized: "Open Kevin to read Usage Limits."))
         }
     }
 

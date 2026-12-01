@@ -210,23 +210,23 @@ struct RexHostServicesLiveTests {
         let originalHead = try await text(project + "/.git/refs/heads/main")
         try #require(originalHead == baseline)
         let first = try await console.createShellWorkspace(.init(directory: project, label: marker),
-                                                           tabLabel: "Heeler lab first", on: host.id)
+                                                           tabLabel: "Kevin lab first", on: host.id)
         try await wait("the named first tab") {
-            console.terminals.contains { $0.paneID == first.paneID && $0.tabLabel == "Heeler lab first" && $0.workspaceLabel == marker }
+            console.terminals.contains { $0.paneID == first.paneID && $0.tabLabel == "Kevin lab first" && $0.workspaceLabel == marker }
         }
         let initial = try #require(console.terminals.first { $0.paneID == first.paneID })
         let workspace = initial.workspaceID
         record["workspaceID"] = workspace
         try checkpoint()
-        let second = try await console.createShellTerminal(.init(workspaceID: workspace, cwd: project, label: "Heeler lab second"), on: host.id)
+        let second = try await console.createShellTerminal(.init(workspaceID: workspace, cwd: project, label: "Kevin lab second"), on: host.id)
         try await wait("the named second tab in the same Workspace") {
-            console.terminals.contains { $0.paneID == second.paneID && $0.tabLabel == "Heeler lab second" && $0.workspaceID == workspace }
+            console.terminals.contains { $0.paneID == second.paneID && $0.tabLabel == "Kevin lab second" && $0.workspaceID == workspace }
         }
         #expect(first.tabID != second.tabID)
         func agentName(_ side: String) -> String { "lab-" + side + "-" + String(marker.suffix(8)) }
         func launch(_ side: String) -> AgentLaunchRequest {
             AgentLaunchRequest(kind: "claude", name: agentName(side), arguments: ["--heeler-lab", side],
-                workspaceID: workspace, cwd: project, tabLabel: "Heeler lab " + side,
+                workspaceID: workspace, cwd: project, tabLabel: "Kevin lab " + side,
                 environment: ["PATH": bin + ":/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
                               "HOME": home, "CLAUDE_CONFIG_DIR": home + "/heeler-lab-herdr-management-tools",
                               "HEELER_LAB_HERDR_RECEIPT": receipts + "/" + marker + "-" + side + ".pid",
@@ -261,7 +261,7 @@ struct RexHostServicesLiveTests {
             let pane = side == "project" ? current.paneID : linked.paneID
             try await wait("the named Agent in its checkout") {
                 console.agents.contains { $0.agent.paneID == pane && $0.agent.workspaceID == expectedWorkspace &&
-                    $0.agent.kind == "claude" && $0.agent.name == agentName(side) && $0.tabLabel == "Heeler lab " + side }
+                    $0.agent.kind == "claude" && $0.agent.name == agentName(side) && $0.tabLabel == "Kevin lab " + side }
             }
             let recordedPID = try await text(receipts + "/" + marker + "-" + side + ".pid")
             let pid = try #require(Int(recordedPID))
@@ -325,7 +325,7 @@ extension RexHostServicesLiveTests {
         let before = try #require(tab.detailState(of: issue, on: machine).detail)
         try #require(before.item.url == address && before.viewer == listing.login)
 
-        let body = "Heeler private fixture " + UUID().uuidString + "\nSecond line."
+        let body = "Kevin private fixture " + UUID().uuidString + "\nSecond line."
         let presenter = UUID()
         tab.present(presenter)
         defer { tab.leave(presenter) }
@@ -414,7 +414,7 @@ extension RexHostServicesLiveTests {
         let presenter = UUID()
         tab.present(presenter)
         defer { tab.leave(presenter) }
-        let message = "Heeler private approval " + UUID().uuidString
+        let message = "Kevin private approval " + UUID().uuidString
         let head: String
         if approve {
             head = initialHead

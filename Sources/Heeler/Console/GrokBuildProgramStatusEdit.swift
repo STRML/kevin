@@ -37,9 +37,9 @@ enum GrokBuildProgramStatusEdit {
     }
 
     private static let unreadableReason =
-        String(localized: "Heeler can't tell where this file's settings belong, so it won't change it.")
+        String(localized: "Kevin can't tell where this file's settings belong, so it won't change it.")
     private static let mixedFormReason =
-        String(localized: "This file sets Grok Build's notifications in a form Heeler won't change.")
+        String(localized: "This file sets Grok Build's notifications in a form Kevin won't change.")
 
     private static let notifications = ["ui", "notifications"]
     private static let setting = notifications + ["program_status"]

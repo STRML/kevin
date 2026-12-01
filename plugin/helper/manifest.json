@@ -39,11 +39,11 @@
     },
     {
       "path": "extensions/extension-folders.js",
-      "sha256": "4133fcfa4749a1799e297dd3113dea7c11d703c487770b55e006cb19d756001c"
+      "sha256": "2c77d0cc21470bb4868aa1a790745411a8aaa8757e49175e3f646c6e5cc2624b"
     },
     {
-      "path": "extensions/heeler-session.js",
-      "sha256": "fdc549da3372b1c8aa5db9ddc3a77f9195dc908fd3a42bb0414f51a7974af476"
+      "path": "extensions/kevin-session.js",
+      "sha256": "beb4c36859cb49acd21dab929453031864f738812b24bca88ba848e51d457f67"
     },
     {
       "path": "extensions/opencode/index.js",
@@ -55,7 +55,7 @@
     },
     {
       "path": "extensions/opencode/tui.js",
-      "sha256": "1440f8ccf401e23ee72b631689d0918a2529ccf420bb5a61e3e76f79af7c0e72"
+      "sha256": "2c0508e4a9eff821070939873a1418b5d65a0b74895228167e7de95ad2415b5d"
     },
     {
       "path": "main.js",
@@ -127,7 +127,7 @@
     },
     {
       "path": "shared/notification-config.js",
-      "sha256": "40fc8dfc11a344159c4146c48a33625da88b586e738b9010361e9ab7c68b3e93"
+      "sha256": "1a5f82ddf7dc1ab49d83c6fa6167249c94ff6c2010c0f281e16a1e38023d36d3"
     },
     {
       "path": "shared/notification-envelope.js",
@@ -291,7 +291,7 @@
     },
     {
       "path": "usage/agy-limits-desktop.js",
-      "sha256": "7f2fd01a371f0e77781feb63d28ca5f4c1f56bb7cb323e4bfd383810b621541f"
+      "sha256": "7a099ecbd16be1ce110c91370f032ee4d7101e8b74ca5a5087a6735944f054c3"
     },
     {
       "path": "usage/layout.js",

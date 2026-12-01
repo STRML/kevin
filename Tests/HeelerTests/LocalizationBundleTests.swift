@@ -54,7 +54,7 @@ struct LocalizationBundleTests {
         let english = LocalizationTables.table("InfoPlist", localization: "en") ?? [:]
         for key in Self.usageDescriptionKeys {
             let purpose = try #require(Bundle.main.infoDictionary?[key] as? String)
-            #expect(purpose.hasPrefix("Heeler "), "\(key) in Info.plist")
+            #expect(purpose.hasPrefix("Kevin "), "\(key) in Info.plist")
             if let shown = english[key] {
                 #expect(shown != key, "\(key) in en.lproj")
             }

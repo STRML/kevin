@@ -376,12 +376,12 @@ struct NewHostWizardView: View {
                 } footer: {
                     if let existing = wizard.existing, wizard.replacesTrustedKey {
                         Text(
-                            "\(existing.name) is already in Heeler. Checked servers are turned on there. Its host key changed, and the key from the Pairing Code replaces the one trusted before.")
+                            "\(existing.name) is already in Kevin. Checked servers are turned on there. Its host key changed, and the key from the Pairing Code replaces the one trusted before.")
                     } else if let existing = wizard.existing {
-                        Text("\(existing.name) is already in Heeler. Checked servers are turned on there.")
+                        Text("\(existing.name) is already in Kevin. Checked servers are turned on there.")
                     } else {
                         Text(
-                            "Checked servers bring their Agents into Heeler. The rest stay on this Host, switched off.")
+                            "Checked servers bring their Agents into Kevin. The rest stay on this Host, switched off.")
                     }
                 }
             }
@@ -431,7 +431,7 @@ struct NewHostWizardView: View {
     /// `Heeler looked for Herdr TUI, herdr-core and tmux.`
     private func lookedForLine(_ scan: HostServerScan) -> String {
         let kinds = scan.missing.map(\.kind.displayName)
-        return String(localized: "Heeler looked for \(kinds.formatted(.list(type: .and))).")
+        return String(localized: "Kevin looked for \(kinds.formatted(.list(type: .and))).")
     }
 
     // MARK: Actions

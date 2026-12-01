@@ -53,7 +53,7 @@ actor HostFileCache: DeviceCache {
 
     static let defaultRoot = URL.cachesDirectory.appending(path: "HostFiles", directoryHint: .isDirectory)
 
-    private static let log = Logger(subsystem: "dev.bybee.heeler", category: "HostFileCache")
+    private static let log = Logger(subsystem: AppIdentity.bundleID, category: "HostFileCache")
     private static let versionDirectory = "v1"
     private static let downloadsDirectory = "Downloads"
     private static let openersFile = "openers.json"

@@ -80,7 +80,7 @@ struct RexChatTypingTests {
 
         let message = await refusal { try await rig.projection.sendAgentKeys(["esc"], to: RexChatRig.paneID) }
 
-        #expect(message == "The Agent no longer holds this terminal, so Heeler pressed nothing.")
+        #expect(message == "The Agent no longer holds this terminal, so Kevin pressed nothing.")
         #expect(await rig.inputs().isEmpty)
     }
 
@@ -97,7 +97,7 @@ struct RexChatTypingTests {
 
         let message = await refusal { try await rig.projection.sendAgentKeys(["esc"], to: RexChatRig.paneID) }
 
-        #expect(message == "Another process took over the terminal as Heeler reached it, so Heeler pressed nothing.")
+        #expect(message == "Another process took over the terminal as Kevin reached it, so Kevin pressed nothing.")
         #expect(await rig.inputs().isEmpty)
     }
 
@@ -114,7 +114,7 @@ struct RexChatTypingTests {
 
         #expect(
             message
-                == "Rex sent an answer Heeler cannot read: Rex's terminal modes could not be read. Check the Rex version on the Host."
+                == "Rex sent an answer Kevin cannot read: Rex's terminal modes could not be read. Check the Rex version on the Host."
         )
         #expect(await rig.inputs().isEmpty)
     }
@@ -237,7 +237,7 @@ struct RexChatTypingTests {
         #expect(await rig.written() == ["\u{1B}"])
 
         rig.block.update { $0.foregrounds = [FakeRexChatBlock.foreground("zsh", pid: 4300)] }
-        #expect(await stop.perform() == .failed("The Agent no longer holds this terminal, so Heeler pressed nothing."))
+        #expect(await stop.perform() == .failed("The Agent no longer holds this terminal, so Kevin pressed nothing."))
         #expect(await rig.written() == ["\u{1B}"])
 
         // The rig answers every block's foreground with the Agent, so only a
@@ -332,7 +332,7 @@ struct RexChatTypingTests {
         #expect(
             refused
                 == .inputNotReady(
-                    "Heeler couldn't check the Agent's input box. The terminal's screen couldn't be read through Rex: Nothing was typed."
+                    "Kevin couldn't check the Agent's input box. The terminal's screen couldn't be read through Rex: Nothing was typed."
                 ))
         #expect(!refused.message.localizedCaseInsensitiveContains("herdr"))
         #expect(!refused.message.localizedCaseInsensitiveContains("version"))
@@ -371,7 +371,7 @@ struct RexChatTypingTests {
 
         let message = await refusal { try await screen.type(.keys(["1"])) { _ in true } }
 
-        #expect(message == "Another process took over the terminal after Heeler read the screen, so Heeler pressed nothing.")
+        #expect(message == "Another process took over the terminal after Kevin read the screen, so Kevin pressed nothing.")
         #expect(await rig.inputs().isEmpty)
     }
 
@@ -426,7 +426,7 @@ struct RexChatTypingTests {
         #expect(held != nil)
         #expect(try rig.projection.chatTyping(at: RexChatRig.paneID) === held)
         let stale = await refusal { try await screen.type(.keys(["1"])) { _ in true } }
-        #expect(stale == "Another process took over the terminal after Heeler read the screen, so Heeler pressed nothing.")
+        #expect(stale == "Another process took over the terminal after Kevin read the screen, so Kevin pressed nothing.")
         _ = try await screen.readScreen()
         _ = try await screen.readScreen()
         try await screen.type(.keys(["1"])) { _ in true }

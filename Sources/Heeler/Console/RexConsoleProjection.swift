@@ -1903,7 +1903,7 @@ final class RexConsoleProjection: ConsoleHostProjection {
     }
 
     private nonisolated static var extensionFolderUnknown: TransportError {
-        .hostFeatureUnavailable(feature: String(localized: "Heeler's extension for this Agent"))
+        .hostFeatureUnavailable(feature: String(localized: "Kevin's extension for this Agent"))
     }
 
     // MARK: The Host's files, on the same SSH connection

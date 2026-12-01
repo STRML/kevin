@@ -15,7 +15,7 @@ const HELPER = fileURLToPath(new URL("../helper", import.meta.url));
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
 const EXTENSIONS = join(HELPER, "extensions");
 /** Runs inside Pi and Oh My Pi, not the Helper's process, and reads its own start on macOS (ADR 0033). */
-const SESSION_EXTENSION = join(EXTENSIONS, "heeler-session.js");
+const SESSION_EXTENSION = join(EXTENSIONS, "kevin-session.js");
 /** Runs inside OpenCode, and reads its own start the same way (ADR 0033). */
 const OPENCODE_PLUGIN = join(EXTENSIONS, "opencode", "tui.js");
 const MANIFEST = "manifest.json";
@@ -204,7 +204,7 @@ suite("Host Helper manifest", () => {
 
   test("covers the Pi and Oh My Pi extension and what finds its folders", () => {
     const listed = manifest().files.map((file) => file.path);
-    assert.ok(listed.includes("extensions/heeler-session.js"));
+    assert.ok(listed.includes("extensions/kevin-session.js"));
     assert.ok(listed.includes("extensions/extension-folders.js"));
   });
 

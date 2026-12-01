@@ -31,7 +31,7 @@ enum TailscaleLogFile {
         }
         let readEnd = ends[0]
         let thread = Thread { pump(from: readEnd, to: file) }
-        thread.name = "dev.bybee.heeler.overlay.tailscale.log"
+        thread.name = "com.samuelreed.kevin.overlay.tailscale.log"
         thread.start()
         return ends[1]
     }

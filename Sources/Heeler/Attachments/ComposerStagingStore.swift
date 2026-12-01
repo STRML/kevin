@@ -84,8 +84,8 @@ final class ComposerStagingStore {
 
         fileprivate var uploadPaused: String {
             self == .image
-                ? String(localized: "Image upload paused when Heeler moved to the background.")
-                : String(localized: "File upload paused when Heeler moved to the background.")
+                ? String(localized: "Image upload paused when Kevin moved to the background.")
+                : String(localized: "File upload paused when Kevin moved to the background.")
         }
 
         fileprivate var overCoreFileLimit: String {
@@ -716,7 +716,7 @@ final class ComposerStagingStore {
             Failure(
                 medium: medium,
                 message:
-                    String(localized: "Heeler couldn't read the clipboard. Tap Allow Paste when asked, or check Paste from Other Apps in Settings."),
+                    String(localized: "Kevin couldn't read the clipboard. Tap Allow Paste when asked, or check Paste from Other Apps in Settings."),
                 isRetryable: false)
         case ImagePreparationError.selectionUnavailable:
             Failure(
@@ -741,7 +741,7 @@ final class ComposerStagingStore {
         case ImagePreparationError.localStorageFailed:
             Failure(
                 medium: medium,
-                message: String(localized: "Heeler couldn't prepare the image in protected local storage."),
+                message: String(localized: "Kevin couldn't prepare the image in protected local storage."),
                 isRetryable: false)
         case FilePreparationError.selectionUnavailable:
             Failure(
@@ -752,7 +752,7 @@ final class ComposerStagingStore {
             Failure(
                 medium: medium,
                 message:
-                    String(localized: "Heeler couldn't read the clipboard. Tap Allow Paste when asked, or check Paste from Other Apps in Settings."),
+                    String(localized: "Kevin couldn't read the clipboard. Tap Allow Paste when asked, or check Paste from Other Apps in Settings."),
                 isRetryable: false)
         case FilePreparationError.sourceTooLarge:
             Failure(
@@ -762,7 +762,7 @@ final class ComposerStagingStore {
         case FilePreparationError.localStorageFailed:
             Failure(
                 medium: medium,
-                message: String(localized: "Heeler couldn't prepare the file in protected local storage."),
+                message: String(localized: "Kevin couldn't prepare the file in protected local storage."),
                 isRetryable: false)
         default:
             Failure(

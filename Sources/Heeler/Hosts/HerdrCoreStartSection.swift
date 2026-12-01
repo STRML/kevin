@@ -14,9 +14,9 @@ enum CoreStartOffer: Equatable, Sendable {
         case .start:
             nil
         case .instructions:
-            String(localized: "A core started over SSH would run outside the desktop login session, so Heeler does not start one here. In a terminal on that machine, run:")
+            String(localized: "A core started over SSH would run outside the desktop login session, so Kevin does not start one here. In a terminal on that machine, run:")
         case .windowsInstructions:
-            String(localized: "A core started over SSH would run outside your desktop session, so Heeler does not start one here. In a PowerShell window on that machine, not run as administrator, run:")
+            String(localized: "A core started over SSH would run outside your desktop session, so Kevin does not start one here. In a PowerShell window on that machine, not run as administrator, run:")
         }
     }
 }
@@ -203,7 +203,7 @@ enum TmuxStartOffer: Equatable, Sendable {
         case .start:
             nil
         case .instructions:
-            String(localized: "A Tmux server started over SSH would run outside the desktop login session, so Heeler does not start one here. In a terminal on that machine, run:")
+            String(localized: "A Tmux server started over SSH would run outside the desktop login session, so Kevin does not start one here. In a terminal on that machine, run:")
         }
     }
 }

@@ -1211,7 +1211,7 @@ struct HerdrCoreChatTests {
     @Test func aStaleHintIsClearedOnTheCore() async throws {
         let rig = Rig(
             host: host,
-            record: Self.record(labels: ["heeler.chat": #"{"session":"\#(Self.first)","pid":9,"start":"1"}"#]))
+            record: Self.record(labels: ["kevin.chat": #"{"session":"\#(Self.first)","pid":9,"start":"1"}"#]))
         try await rig.start()
         let chat = try rig.chat()
 
@@ -1222,7 +1222,7 @@ struct HerdrCoreChatTests {
 
         let write = try #require(await rig.transport.labelWrites.first)
         #expect(write["terminal"]?.stringValue == "t1")
-        #expect(write["labels"]?["heeler.chat"]?.stringValue == "")
+        #expect(write["labels"]?["kevin.chat"]?.stringValue == "")
         #expect(await rig.transport.mutations == ["terminal.label"])
         chat.end()
         rig.store.setHosts([])
@@ -1232,7 +1232,7 @@ struct HerdrCoreChatTests {
     @Test func aStaleHintIsNotClearedOnTheCoreThatCameDuringTheCheck() async throws {
         let rig = Rig(
             host: host,
-            record: Self.record(labels: ["heeler.chat": #"{"session":"\#(Self.first)","pid":9,"start":"1"}"#]))
+            record: Self.record(labels: ["kevin.chat": #"{"session":"\#(Self.first)","pid":9,"start":"1"}"#]))
         try await rig.start()
         let core = try #require(rig.store.coreProjection(on: host.id))
         let gate = ScriptedTransportCallGate()
@@ -1254,7 +1254,7 @@ struct HerdrCoreChatTests {
         let rig = Rig(
             host: host,
             record: Self.record(labels: [
-                "heeler.session": #"{"session":"\#(Self.first)","pid":\#(Self.pid),"start":"\#(Self.start)"}"#
+                "kevin.session": #"{"session":"\#(Self.first)","pid":\#(Self.pid),"start":"\#(Self.start)"}"#
             ]))
         try await rig.start()
         await rig.files.write(try Self.transcript(), at: Self.transcriptPath())

@@ -70,7 +70,7 @@ struct UnreadableDialogCard: View {
                 BlockedCardText(note)
             } else {
                 BlockedCardText(
-                    String(localized: "The Agent is waiting on something Heeler can't read. Answer with these keys or in the terminal."))
+                    String(localized: "The Agent is waiting on something Kevin can't read. Answer with these keys or in the terminal."))
                 BlockedKeyPad(store: store)
             }
             BlockedCardFooter(notice: store.notice, isReady: store.progress == .ready, openTerminal: openTerminal)

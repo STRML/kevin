@@ -13,12 +13,12 @@ struct DroidHookSheet: View {
             Form {
                 Section {
                     Text(host)
-                    Text(verbatim: "~/.factory/hooks/heeler-droid.py")
+                    Text(verbatim: "~/.factory/hooks/kevin-droid.py")
                         .font(.footnote.monospaced()).textSelection(.enabled)
                     Text(verbatim: "~/.factory/settings.json")
                         .font(.footnote.monospaced()).textSelection(.enabled)
                 } footer: {
-                    Text("Heeler adds its Python 3 hook to this SSH account’s Droid settings. The hook names the conversation open in each terminal and reports when a turn starts or ends.")
+                    Text("Kevin adds its Python 3 hook to this SSH account’s Droid settings. The hook names the conversation open in each terminal and reports when a turn starts or ends.")
                 }
                 if installed {
                     Text("Restart or resume Droid in the terminal, then return to Chat.")

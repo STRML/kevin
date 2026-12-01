@@ -126,7 +126,7 @@ struct DroidChatTests {
         let path = "/home/me/.factory/hooks/" + DroidChatHook.fileName
         let command = DroidChatHook.jsonString(DroidChatHook.command(script: path))
         let handler = #"{"type":"command","command":\#(command),"timeout":5}"#
-        let backup = #"{"type":"command","command":"python3 /home/me/.factory/hooks/heeler-droid.py.backup"}"#
+        let backup = #"{"type":"command","command":"python3 /home/me/.factory/hooks/kevin-droid.py.backup"}"#
         let original = #"{"hooks":{"Notification":[{"matcher":"permission_prompt","hooks":[\#(backup)]}],"Other":[{"hooks":[\#(handler)]}],"hooksDisabled":true},"custom":42}"#
         let mixed = original.replacingOccurrences(of: "[" + backup + "]", with: "[" + handler + "," + backup + "]")
         let old = Data(mixed.utf8)
@@ -199,7 +199,7 @@ struct DroidChatTests {
 
     @Test func customHookScriptSurvivesAnInstallAndOnlyProcessBoundHostsOfferIt() async throws {
         let script = "/home/dev/.factory/hooks/" + DroidChatHook.fileName
-        let edited = Data("# Heeler Droid Chat hook\nprint('customized')\n".utf8)
+        let edited = Data("# Kevin Droid Chat hook\nprint('customized')\n".utf8)
         let host = InMemoryHostFiles(files: [script: edited])
         await #expect(throws: HostTextFileError.self) {
             try await DroidChatHook.place(on: host, action: .register) { try await host.createHostFolder(path: $0) }

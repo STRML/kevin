@@ -716,11 +716,11 @@ struct AgyBackgroundTaskStopTests {
 
         #expect(
             AgyBackgroundTaskStop.unreadNotice(for: [Self.command("sleep 40", id: 6)])
-                == "Heeler couldn't read the Agent's screen after Stop, so \u{201C}sleep 40\u{201D} may still run in "
+                == "Kevin couldn't read the Agent's screen after Stop, so \u{201C}sleep 40\u{201D} may still run in "
                 + "the background. Stop it in the terminal: /tasks, then k.")
         #expect(
             AgyBackgroundTaskStop.unreadNotice(for: [Self.command("sleep 40", id: 6), unnamed])
-                == "Heeler couldn't read the Agent's screen after Stop, so 2 background commands may still run: "
+                == "Kevin couldn't read the Agent's screen after Stop, so 2 background commands may still run: "
                 + "\u{201C}sleep 40\u{201D}, a command. Stop them in the terminal: /tasks, then k.")
     }
 

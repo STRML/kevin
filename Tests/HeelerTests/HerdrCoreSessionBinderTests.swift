@@ -540,7 +540,7 @@ struct HerdrCoreSessionBinderTests {
         return #"{"session":"\#(session)","pid":\#(pid)\#(startField)}"#
     }
 
-    @Test(arguments: ["heeler.session", "heeler.chat"])
+    @Test(arguments: ["kevin.session", "kevin.chat"])
     func aHintIsAdoptedWhenItsPidAndStartMatchTheResolvedProcess(_ label: String) async throws {
         let rig = Rig()
         await rig.add(Self.claude())
@@ -549,7 +549,7 @@ struct HerdrCoreSessionBinderTests {
 
         let root = "\(Self.home)/.claude"
         #expect(
-            evidence == (label == "heeler.chat"
+            evidence == (label == "kevin.chat"
                 ? .picked(sessionID: Self.first, transcriptRoot: root)
                 : .bound(sessionID: Self.first, transcriptRoot: root, directory: nil)))
         #expect(await rig.labels.cleared.isEmpty)
@@ -561,7 +561,7 @@ struct HerdrCoreSessionBinderTests {
         await rig.files.write(Self.registryEntry(session: Self.second), at: Self.registryPath())
 
         let evidence = try await rig.binder.check(
-            try Self.record(labels: ["heeler.chat": Self.hint(session: Self.first)]))
+            try Self.record(labels: ["kevin.chat": Self.hint(session: Self.first)]))
 
         #expect(evidence == .bound(sessionID: Self.second, transcriptRoot: "\(Self.home)/.claude", directory: "/work/app"))
     }
@@ -574,10 +574,10 @@ struct HerdrCoreSessionBinderTests {
         let rig = Rig()
         await rig.add(Self.claude())
 
-        let evidence = try await rig.binder.check(try Self.record(labels: ["heeler.session": value]))
+        let evidence = try await rig.binder.check(try Self.record(labels: ["kevin.session": value]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.claude)))
-        #expect(await rig.labels.cleared == [["heeler.session"]])
+        #expect(await rig.labels.cleared == [["kevin.session"]])
     }
 
     /// The record is what the check began on. What counts is what stands once the
@@ -586,9 +586,9 @@ struct HerdrCoreSessionBinderTests {
         let rig = Rig()
         await rig.add(Self.claude())
         var binder = rig.binder
-        binder.currentLabels = { ["heeler.session": Self.hint()] }
+        binder.currentLabels = { ["kevin.session": Self.hint()] }
 
-        let evidence = try await binder.check(try Self.record(labels: ["heeler.session": Self.hint(pid: 9)]))
+        let evidence = try await binder.check(try Self.record(labels: ["kevin.session": Self.hint(pid: 9)]))
 
         #expect(evidence == .bound(sessionID: Self.first, transcriptRoot: "\(Self.home)/.claude", directory: nil))
         #expect(await rig.labels.cleared.isEmpty)
@@ -599,7 +599,7 @@ struct HerdrCoreSessionBinderTests {
         await rig.add(Self.claude())
 
         let evidence = try await rig.binder.check(
-            try Self.record(labels: ["heeler.session": Self.hint(session: "../../etc/passwd")]))
+            try Self.record(labels: ["kevin.session": Self.hint(session: "../../etc/passwd")]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.claude)))
     }
@@ -610,7 +610,7 @@ struct HerdrCoreSessionBinderTests {
         await rig.labels.setFailure(.cancelled)
         await rig.files.write(Self.registryEntry(), at: Self.registryPath())
 
-        let evidence = try await rig.binder.check(try Self.record(labels: ["heeler.chat": Self.hint(pid: 9)]))
+        let evidence = try await rig.binder.check(try Self.record(labels: ["kevin.chat": Self.hint(pid: 9)]))
 
         #expect(evidence == .bound(sessionID: Self.first, transcriptRoot: "\(Self.home)/.claude", directory: "/work/app"))
     }
@@ -619,7 +619,7 @@ struct HerdrCoreSessionBinderTests {
         let rig = Rig()
         await rig.add(Self.claude(environment: ["HC_SCOPE": ""]))
 
-        let evidence = try await rig.binder.check(try Self.record(labels: ["heeler.chat": Self.hint(pid: 9)]))
+        let evidence = try await rig.binder.check(try Self.record(labels: ["kevin.chat": Self.hint(pid: 9)]))
 
         #expect(evidence == .pickUnconfirmed(.cannotTellSession(.claude)))
         #expect(await rig.labels.cleared.isEmpty)
@@ -646,7 +646,7 @@ struct HerdrCoreSessionBinderTests {
         await rig.files.write(Self.registryEntry(pid: 101, procStart: "555"), at: Self.registryPath(pid: 101))
 
         _ = try await rig.binder.check(
-            try Self.record(pid: 100, foreground: 100, labels: ["heeler.session": Self.hint(pid: 9)]))
+            try Self.record(pid: 100, foreground: 100, labels: ["kevin.session": Self.hint(pid: 9)]))
 
         #expect(await rig.table.requests.count == 1)
         #expect(await rig.reads.count == 1)

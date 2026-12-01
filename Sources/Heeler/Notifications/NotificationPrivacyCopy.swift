@@ -49,7 +49,7 @@ enum NotificationPrivacyCopy {
     /// like every `URL(string:)` in the app (no force unwraps); a link that
     /// depends on it simply hides if the constant ever fails to parse.
     static let privacyPolicyURL = URL(
-        string: "https://github.com/ZingerLittleBee/Heeler/blob/main/PRIVACY.md")
+        string: "\(AppIdentity.repositoryURL)/blob/main/PRIVACY.md")
 
     /// Per-Host Live Activity toggle footer: counts are what the Lock Screen
     /// renders in the clear; names and titles stay inside the envelope.
@@ -59,5 +59,5 @@ enum NotificationPrivacyCopy {
     /// Shown under the Live Activity toggle when the system-wide permission
     /// is off. Mirrors the Agent Notifications denied-state wording.
     static let liveActivityDisabledHint =
-        String(localized: "Live Activities are turned off for Heeler. Enable them in Settings to show this Host on the Lock Screen.")
+        String(localized: "Live Activities are turned off for Kevin. Enable them in Settings to show this Host on the Lock Screen.")
 }

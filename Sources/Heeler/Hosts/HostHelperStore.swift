@@ -237,7 +237,7 @@ final class HostHelperStore {
             try? await transport.close()
             failure = planFailure
         } catch {
-            failure = String(localized: "Heeler could not connect to the Host, so nothing changed. \(Self.message(for: error))")
+            failure = String(localized: "Kevin could not connect to the Host, so nothing changed. \(Self.message(for: error))")
         }
     }
 
@@ -304,7 +304,7 @@ final class HostHelperStore {
         do {
             transport = try await connect()
         } catch {
-            failure = String(localized: "Heeler could not connect to the Host, so nothing changed. \(Self.message(for: error))")
+            failure = String(localized: "Kevin could not connect to the Host, so nothing changed. \(Self.message(for: error))")
             return
         }
         let installer = installer(transport)

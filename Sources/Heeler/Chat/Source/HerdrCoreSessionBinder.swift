@@ -28,16 +28,16 @@ enum ChatSessionEvidence: Equatable, Sendable {
     }
 }
 
-/// A `heeler.*` label naming a session (ADR 0034). It is a hint: anything may
+/// A `kevin.*` label naming a session (ADR 0034). It is a hint: anything may
 /// write a label, and one outlives the process that wrote it, so it counts only
 /// for the process it names, by pid and process start.
 struct HerdrCoreSessionHint: Equatable, Sendable {
     /// What a program's own extension or plugin writes. The labels hold this JSON.
-    /// `heeler.launch-session` is none of them: it holds the id alone, written
+    /// `kevin.launch-session` is none of them: it holds the id alone, written
     /// before any process exists (ADR 0034).
-    static let sessionLabel = "heeler.session"
+    static let sessionLabel = "kevin.session"
     /// A conversation the user confirmed from candidates.
-    static let pickLabel = "heeler.chat"
+    static let pickLabel = "kevin.chat"
 
     let session: String
     /// The session's file, in the label the Pi and Oh My Pi extension writes.
@@ -359,7 +359,7 @@ struct HerdrCoreSessionBinder: Sendable {
               case .value(let start) = process.start,
               case .value(let home)? = process.variables[Self.homeVariable],
               RemoteFilePath.isAcceptable(home) else { return cannotTell }
-        let path = RemoteFilePath.join(home, ".factory", "heeler-session", "\(pid).json")
+        let path = RemoteFilePath.join(home, ".factory", "kevin-session", "\(pid).json")
         let slice = try await files.read(RemoteFileRange(path: path, offset: 0, maxBytes: Self.entryLimit))
         guard slice.length != nil, slice.data.count < Self.entryLimit,
               let hint = HerdrCoreSessionHint(label: String(decoding: slice.data, as: UTF8.self)),

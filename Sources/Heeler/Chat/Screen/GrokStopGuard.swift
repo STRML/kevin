@@ -61,7 +61,7 @@ enum GrokStopGuard {
     private static let asking =
         String(localized: "Grok Build is asking something, so Stop pressed nothing. Answer it in Chat or the terminal.")
     private static let notWorking =
-        String(localized: "Heeler can't see Grok Build working, so Stop pressed nothing. Stop it in the terminal with Ctrl+C.")
+        String(localized: "Kevin can't see Grok Build working, so Stop pressed nothing. Stop it in the terminal with Ctrl+C.")
     private static let draft =
         String(localized: "Grok Build's input box has text, and Ctrl+C would only clear it. Stop it in the terminal.")
 }

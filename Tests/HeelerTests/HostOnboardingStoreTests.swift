@@ -160,7 +160,7 @@ struct HostOnboardingStoreTests {
         #expect(await transport.ranPluginSteps.isEmpty)
         #expect(await transport.isClosed)
         #expect(store.pluginAction == .failed(HeelerPluginActionFailure(
-            message: "The Host has plugin 0.6.1, newer than the published 0.6.0, so Heeler "
+            message: "The Host has plugin 0.6.1, newer than the published 0.6.0, so Kevin "
                 + "did not update it.")))
         #expect(store.pluginStatus == .installed(ahead))
     }
@@ -181,7 +181,7 @@ struct HostOnboardingStoreTests {
         #expect(await connector.transports.last?.ranPluginSteps == [.enable(pluginID: "heeler")])
         #expect(store.pluginStatus == .installed(enabled))
         #expect(store.pluginAction == .failed(HeelerPluginActionFailure(
-            message: "The Host has plugin 0.6.1, newer than the published 0.6.0, so Heeler "
+            message: "The Host has plugin 0.6.1, newer than the published 0.6.0, so Kevin "
                 + "did not update it.")))
     }
 
@@ -223,7 +223,7 @@ struct HostOnboardingStoreTests {
 
         #expect(await connector.transports.last?.ranPluginSteps == [])
         #expect(store.pluginAction == .failed(HeelerPluginActionFailure(
-            message: "Heeler could not read the Host's plugin before changing it, so nothing "
+            message: "Kevin could not read the Host's plugin before changing it, so nothing "
                 + "changed. Run the checks again.")))
     }
 
@@ -237,7 +237,7 @@ struct HostOnboardingStoreTests {
 
         #expect(await connector.transports.last?.ranPluginSteps == [])
         #expect(store.pluginAction == .failed(HeelerPluginActionFailure(
-            message: "Heeler could not check which plugin version the Host would install, so "
+            message: "Kevin could not check which plugin version the Host would install, so "
                 + "nothing changed. Check that the Host can reach github.com.",
             detail: "fatal: unable to access 'https://github.com/'")))
     }
@@ -362,7 +362,7 @@ struct HostOnboardingStoreTests {
             HeelerPluginPresentation.Notice.Action(title: "Update Plugin", steps: [.install]))
 
         #expect(store.pluginAction == .failed(HeelerPluginActionFailure(
-            message: "Heeler could not connect to the Host, so nothing changed.",
+            message: "Kevin could not connect to the Host, so nothing changed.",
             detail: TransportError.sshUnreachable(detail: "Connection refused")
                 .presentation.message)))
     }
@@ -378,7 +378,7 @@ struct HostOnboardingStoreTests {
             Issue.record("expected a failure, got \(store.pluginAction)")
             return
         }
-        #expect(failure.message == "Heeler could not connect to the Host, so nothing changed.")
+        #expect(failure.message == "Kevin could not connect to the Host, so nothing changed.")
     }
 
     @Test func cancellingChecksEndsThemAtOnceWithoutATimeout() async throws {

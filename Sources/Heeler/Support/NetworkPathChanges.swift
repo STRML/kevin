@@ -45,7 +45,7 @@ enum NetworkPathChanges {
                 if changed { continuation.yield(next) }
             }
             continuation.onTermination = { _ in monitor.cancel() }
-            monitor.start(queue: DispatchQueue(label: "dev.bybee.heeler.network-path"))
+            monitor.start(queue: DispatchQueue(label: AppIdentity.qualified("network-path")))
         }
     }
 }

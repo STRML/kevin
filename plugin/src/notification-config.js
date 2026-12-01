@@ -1,14 +1,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const DEFAULT_RELAY_URL = "https://heeler-apns.bybee.dev";
-
-// Endpoints that shipped as the default before. A config still naming one is
-// treated as unset, so it migrates to DEFAULT_RELAY_URL instead of being
-// honoured as a deliberate override.
-export const LEGACY_DEFAULT_RELAY_URLS = new Set([
-  "https://herdr-push-relay.69709991236.workers.dev",
-  "https://herdr-apns.bybee.dev",
+// The upstream project's relay, under every name it has had. This fork's app is
+// signed under another team, so none of them can reach it, and a config still
+// naming one reads as naming no relay.
+export const RETIRED_RELAY_HOSTS = new Set([
+  "heeler-apns.bybee.dev",
+  "herdr-apns.bybee.dev",
+  "herdr-push-relay.69709991236.workers.dev",
 ]);
 const DEFAULT_DEBOUNCE_MS = 5000;
 const DEFAULT_ACTIVITY_DEBOUNCE_MS = 1500;
@@ -17,15 +16,15 @@ const DEFAULT_RETRY_DELAY_MS = 1000;
 function normalizeRelayURL(value) {
   if (typeof value !== "string") return null;
   const normalized = value.trim().replace(/\/+$/, "");
-  if (normalized.length === 0 || LEGACY_DEFAULT_RELAY_URLS.has(normalized)) {
-    return null;
-  }
+  const host = URL.canParse(normalized) ? new URL(normalized).hostname : null;
+  if (normalized.length === 0 || RETIRED_RELAY_HOSTS.has(host)) return null;
   return normalized;
 }
 
 /**
- * Read the plugin-side `notify.json`. A missing relay URL uses the production
- * endpoint; an explicit URL remains available to self-built app deployments.
+ * Read the plugin-side `notify.json`. `relayUrl` is the self-built Push Relay
+ * the Herdr TUI hooks send through, or null, and then they send nothing. The
+ * Host Helper reads only the delays: it sends to APNs itself (ADR 0069).
  */
 export function readNotificationConfig(configDir) {
   let parsed;
@@ -37,7 +36,7 @@ export function readNotificationConfig(configDir) {
   const positiveInt = (value, fallback) =>
     Number.isInteger(value) && value >= 0 ? value : fallback;
   return {
-    relayUrl: normalizeRelayURL(parsed.relay_url) ?? DEFAULT_RELAY_URL,
+    relayUrl: normalizeRelayURL(parsed.relay_url),
     debounceMs: positiveInt(parsed.debounce_ms, DEFAULT_DEBOUNCE_MS),
     activityDebounceMs: positiveInt(parsed.activity_debounce_ms, DEFAULT_ACTIVITY_DEBOUNCE_MS),
     retryDelayMs: positiveInt(parsed.retry_delay_ms, DEFAULT_RETRY_DELAY_MS),

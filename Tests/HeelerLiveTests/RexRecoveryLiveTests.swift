@@ -143,7 +143,7 @@ struct RexRecoveryLiveTests {
         #expect(projection.admits(pin))
         #expect(pins.isPinned(hostID: host.id, paneID: original.paneID))
         let restoredRefusal = try await staleInputRefusal()
-        #expect(restoredRefusal == String(localized: "The Agent no longer holds this terminal, so Heeler pressed nothing."))
+        #expect(restoredRefusal == String(localized: "The Agent no longer holds this terminal, so Kevin pressed nothing."))
         let restoredScreens = try await lab.phase("inspect-restored", as: Observation.self)
         #expect(restoredScreens.instance == restored.instance && restoredScreens.rows.allSatisfy { !$0.containsMarker })
 

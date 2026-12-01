@@ -25,7 +25,7 @@ enum HostRouteUpgrade {
 /// address belongs to somebody else's machine.
 @MainActor
 final class HostRouteUpgrader {
-    private static let log = Logger(subsystem: "dev.bybee.heeler", category: "Routes")
+    private static let log = Logger(subsystem: AppIdentity.bundleID, category: "Routes")
 
     private let leases: HostRouteLeases
     private let machines: @MainActor () -> [HostMachine]

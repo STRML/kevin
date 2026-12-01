@@ -96,8 +96,8 @@ struct SettingsView: View {
     static let agentListDestination = SettingsAgentListDestination.fields
     static let overlayNetworksDestination = SettingsOverlayNetworksDestination.networks
 
-    static let repositoryURL = URL(string: "https://github.com/ZingerLittleBee/Heeler")
-    static let documentationURL = URL(string: "https://docs.heeler.bybee.dev")
+    static let repositoryURL = URL(string: AppIdentity.repositoryURL)
+    static let documentationURL = URL(string: AppIdentity.documentationURL)
 
     /// Semantic identity of the About → Acknowledgements route.
     ///
@@ -280,7 +280,7 @@ struct SettingsView: View {
                 Text("About")
             } footer: {
                 if Self.repositoryURL != nil {
-                    Text("Heeler is free and open source. If it helps you, a star on GitHub means a lot.")
+                    Text("Kevin is free and open source. If it helps you, a star on GitHub means a lot.")
                 }
             }
         }

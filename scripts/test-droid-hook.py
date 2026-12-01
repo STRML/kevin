@@ -15,7 +15,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 
-HOOK = Path(__file__).resolve().parents[1] / "integrations/droid/heeler-droid.py"
+HOOK = Path(__file__).resolve().parents[1] / "integrations/droid/kevin-droid.py"
 spec = importlib.util.spec_from_file_location("droid_hook", HOOK)
 hook = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hook)
@@ -37,7 +37,7 @@ class DroidHookTests(unittest.TestCase):
             self.addCleanup(self.tmux_run, socket, "kill-server")
             self.sockets.append(socket)
             saved = self.home / ("Library/Application Support" if sys.platform == "darwin" else ".local/share")
-            saved = saved / "heeler/host-helper/tmux/same"
+            saved = saved / "kevin/host-helper/tmux/same"
             saved.mkdir(parents=True, exist_ok=True)
             executable = folder / "configured tmux"
             executable.symlink_to(self.tmux)

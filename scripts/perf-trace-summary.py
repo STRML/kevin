@@ -24,7 +24,7 @@ import shutil
 import subprocess
 import sys
 
-BUNDLE_ID = "dev.bybee.heeler"
+BUNDLE_ID = "com.samuelreed.kevin"
 APP_IMAGES = ("Heeler", "Heeler.debug.dylib")
 
 
