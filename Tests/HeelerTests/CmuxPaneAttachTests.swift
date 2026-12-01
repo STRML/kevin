@@ -75,24 +75,31 @@ struct CmuxPaneAttachTests {
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: ["\u{1B}OP", "\u{1B}[15~", "\u{1B}[1;5H"])
-    func aKeyCmuxCannotPressIsSkippedAndTheTerminalStaysOpen(bytes: String) async throws {
+    func aKeyCmuxCannotPressEndsTheViewWithNothingBehindItSent(bytes: String) async throws {
         var writes: [CmuxPaneAttach.Input] = []
         let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
         let session = attach.open()
-        await #expect(throws: TerminalAttachInputError.notSent) {
+        var output = session.output.makeAsyncIterator()
+        await #expect(throws: CmuxPaneAttach.unpressableKey) {
             try await session.sendAcknowledged(Data(bytes.utf8))
         }
-        try await session.sendAcknowledged(Data("a".utf8))
-        #expect(writes == [.text("a")])
+        await #expect(throws: CmuxPaneAttach.unpressableKey) { _ = try await output.next() }
+        await #expect(throws: TerminalAttachInputError.sessionEnded) {
+            try await session.sendAcknowledged(Data([0x0D]))
+        }
+        #expect(writes.isEmpty)
         await session.end()
     }
 
-    @Test(.timeLimit(.minutes(1))) func textTypedBesideAKeyCmuxCannotPressStillArrives() async throws {
+    /// What came before the key went as typed; nothing after it may run it.
+    @Test(.timeLimit(.minutes(1))) func textAheadOfAKeyCmuxCannotPressArrivesAndNothingBehindIt() async throws {
         var writes: [CmuxPaneAttach.Input] = []
         let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
         let session = attach.open()
-        try await session.sendAcknowledged(Data("ab\u{1B}OPcd".utf8))
-        #expect(writes == [.text("ab"), .text("cd")])
+        await #expect(throws: CmuxPaneAttach.unpressableKey) {
+            try await session.sendAcknowledged(Data("ab\u{1B}OPcd\r".utf8))
+        }
+        #expect(writes == [.text("ab")])
         await session.end()
     }
 

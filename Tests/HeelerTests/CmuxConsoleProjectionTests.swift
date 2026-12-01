@@ -504,6 +504,83 @@ extension CmuxConsoleProjectionTests {
         }
     }
 
+    private func waitsFor(_ command: CmuxCommand, count: Int = 1, on link: RecordingCmuxTransport) async throws {
+        while await link.commands.filter({ $0.1 == command }).count < count {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// The Host may have applied a size whose answer never came, and renews it
+    /// for as long as the attachment stands.
+    @Test(.timeLimit(.minutes(1))) func aSizeWhoseAnswerWasLostIsStillGivenBack() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let view = try await watch(project, pane)
+        await link.script { command in
+            if case .viewport = command { throw CmuxFailure.deliveryUnknown }
+        }
+        let ownership = try #require(view.session.sizeOwnership)
+        #expect(await ownership.take() == .unknown)
+        ownership.viewerLeft()
+        try await waitsFor(.clearViewport(RecordingCmuxTransport.held(pane)), on: link)
+        await view.session.end()
+        try await view.run.value
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aSecondViewersRefusedSizeLeavesTheFirstToGiveItsOwnBack() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let first = try await watch(project, pane)
+        let second = try await watch(project, pane)
+        let firstSize = try #require(first.session.sizeOwnership)
+        let secondSize = try #require(second.session.sizeOwnership)
+        #expect(await firstSize.take() == .taken)
+        let failure = refusal(.busy)
+        await link.script { command in
+            if case .viewport = command { throw failure }
+        }
+        #expect(await secondSize.take() == .refused)
+        firstSize.viewerLeft()
+        try await waitsFor(.clearViewport(RecordingCmuxTransport.held(pane)), on: link)
+        await first.session.end()
+        await second.session.end()
+        try await first.run.value
+        try await second.run.value
+    }
+
+    /// The first viewer cannot clear while the second may hold the size, and
+    /// must not take that as done.
+    @Test(.timeLimit(.minutes(1))) func aClearAnotherViewerStandsInTheWayOfIsAskedAgain() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let first = try await watch(project, pane)
+        let second = try await watch(project, pane)
+        let firstSize = try #require(first.session.sizeOwnership)
+        let secondSize = try #require(second.session.sizeOwnership)
+        #expect(await firstSize.take() == .taken)
+        await link.script { command in
+            if case .viewport = command { throw CmuxFailure.deliveryUnknown }
+        }
+        #expect(await secondSize.take() == .unknown)
+        firstSize.viewerLeft()
+        try await Task.sleep(for: .milliseconds(200))
+        let clear = CmuxCommand.clearViewport(RecordingCmuxTransport.held(pane))
+        #expect(await link.commands.filter { $0.1 == clear }.isEmpty)
+        secondSize.viewerLeft()
+        // Once the second's is answered, the first's own question goes through.
+        try await waitsFor(clear, count: 2, on: link)
+        await first.session.end()
+        await second.session.end()
+        try await first.run.value
+        try await second.run.value
+    }
+
     @Test(.timeLimit(.minutes(1)), arguments: [1, 100])
     func aRefusedDetachIsAskedAgainAndTheSizeIsStillGivenBack(refusals: Int) async throws {
         let link = RecordingCmuxTransport()
