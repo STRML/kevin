@@ -350,16 +350,6 @@ struct HostHelperMacOSTests {
         #expect(await host.filePaths().isEmpty)
     }
 
-    @Test func removalBootsOutTheLabelTheRecordLists() async throws {
-        let host = try await installed()
-        let record = HostHelperInstallRecord(files: [agent], folders: [], launchAgentLabel: "com.samuelreed.kevin.other")
-        await host.seedFile("\(directory)/installed.json", try JSONEncoder().encode(record))
-        let installer = installer(host)
-        await host.configure { $0.bootoutRefusal = (0, "") }
-        try await installer.remove(over: try await installer.read())
-        #expect(await host.journal.contains("launchctl bootout user/501/com.samuelreed.kevin.other"))
-    }
-
     @Test func aRefusedBootoutStopsTheRemovalBeforeItDeletesAnything() async throws {
         let host = try await installed()
         await host.configure { $0.bootoutRefusal = (1, "Boot-out failed: 1: Operation not permitted") }

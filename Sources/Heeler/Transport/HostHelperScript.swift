@@ -73,6 +73,10 @@ struct HostHelperScript: Sendable, Equatable {
     static let unitName = "kevin-host-helper.service"
     /// The Helper directory under the user's data home.
     static let helperDirectorySuffix = "kevin/host-helper"
+    /// Where stock Heeler keeps its Helper under the same data directory.
+    static let stockHelperDirectorySuffix = "heeler/host-helper"
+    /// What the probe says of a Helper directory that leads elsewhere.
+    static let sharedDirectoryLine = "helper-directory-shared"
     /// Where the Helper's files sit in that directory, apart from the
     /// registrations and seen marks that outlive a replacement.
     static let appFolderName = "app"
@@ -192,7 +196,10 @@ struct HostHelperScript: Sendable, Equatable {
             } else {
                 let keep = keeping.map { "! -name \(quote($0))" }.joined(separator: " ")
                 lines = [
-                    "if [ -d \(quote(path)) ]; then",
+                    "if \(leadsElsewhere(directory: path)); then",
+                    "  printf '%s\\n' 'The Host Helper folder leads elsewhere, so nothing was removed.' >&2",
+                    "  (exit 1)",
+                    "elif [ -d \(quote(path)) ]; then",
                     "  (cd \(quote(path)) && find . -mindepth 1 -maxdepth 1 \(keep) -exec rm -rf -- {} +) || exit 1",
                     "  rmdir -- \(quote(path)) 2>/dev/null || :",
                     "fi",
@@ -452,7 +459,10 @@ struct HostHelperScript: Sendable, Equatable {
         let files = record?.files ?? []
         let busy = "{ printf '\(busyLine)\\n'; return 0; }"
         let leftovers = "./\(stagingPrefix)* ./\(appFolderName).old-* ./\(recordFileName)\(temporarySuffix)*"
-        var lines = ["umask 077", "cd \(quote(directory)) 2>/dev/null || return 0"]
+        var lines = [
+            "umask 077", "if \(leadsElsewhere(directory: directory)); then return 0; fi",
+            "cd \(quote(directory)) 2>/dev/null || return 0",
+        ]
         if let quietMinutes {
             let recent = "-mmin -\(quietMinutes) -print"
             lines += [
@@ -489,6 +499,21 @@ struct HostHelperScript: Sendable, Equatable {
         ]
     }
 
+    /// A shell test that is true when the Helper directory is not the app's own:
+    /// a link stands at it, at `kevin` above it, or at `tmux` or `rex` inside it,
+    /// or stock Heeler's directory is the same one. Takes shell words.
+    private static func leadsElsewhere(parent: String, root: String, stock: String) -> String {
+        "{ [ -h \(parent) ] || [ -h \(root) ] || [ -h \(root)/tmux ] || [ -h \(root)/rex ] "
+            + "|| { [ -d \(root) ] && [ \(root) -ef \(stock) ]; }; }"
+    }
+
+    private static func leadsElsewhere(directory: String) -> String {
+        let parent = (directory as NSString).deletingLastPathComponent
+        let data = (parent as NSString).deletingLastPathComponent
+        return leadsElsewhere(
+            parent: quote(parent), root: quote(directory), stock: quote("\(data)/\(stockHelperDirectorySuffix)"))
+    }
+
     /// Prints `$__h_print` without its nested dictionaries, whose values, the
     /// service's environment among them, never leave the Host.
     private static func ownFieldsOfPrint(prefix: String) -> String {
@@ -522,6 +547,10 @@ struct HostHelperScript: Sendable, Equatable {
             ":",
         ]
     }
+
+    private static let helperParentWord =
+        "\"$__h_data/\((helperDirectorySuffix as NSString).deletingLastPathComponent)\""
+    private static let stockDirectoryWord = "\"$__h_data/\(stockHelperDirectorySuffix)\""
 
     private static let probe: [String] = [
         "LC_ALL=C; export LC_ALL",
@@ -557,7 +586,11 @@ struct HostHelperScript: Sendable, Equatable {
         "__h_dir=\"$__h_data/\(helperDirectorySuffix)\"",
         "__h_app=\"$__h_dir/\(appFolderName)\"",
         "__h_hex() { od -An -v -tx1 \"$1\" | tr -d ' \\n'; }",
-        "if [ -f \"$__h_dir/\(recordFileName)\" ]; then printf 'record %s\\n' \"$(__h_hex \"$__h_dir/\(recordFileName)\")\"; fi",
+        // A record that is there and cannot be read still prints its line.
+        "if [ -f \"$__h_dir/\(recordFileName)\" ]; then printf 'record %s\\n' \"$(__h_hex \"$__h_dir/\(recordFileName)\")\"; "
+            + "elif [ -e \"$__h_dir/\(recordFileName)\" ] || [ -h \"$__h_dir/\(recordFileName)\" ]; then printf 'record \\n'; fi",
+        "if \(leadsElsewhere(parent: helperParentWord, root: "\"$__h_dir\"", stock: stockDirectoryWord)); then "
+            + "printf '\(sharedDirectoryLine)\\n'; fi",
         "for __h_left in \"$__h_dir\"/\(stagingPrefix)* \"$__h_dir\"/\(appFolderName).old-* "
             + "\"$__h_dir\"/\(recordFileName)\(temporarySuffix)*; do "
             + "if [ -e \"$__h_left\" ] || [ -h \"$__h_left\" ]; then printf '\(leftoverLine)\\n'; break; fi; done",
@@ -678,6 +711,11 @@ struct HostHelperProbe: Sendable, Equatable {
     var appPresent = false
     var manifest: Data?
     var record: Data?
+    /// The probe saw an `installed.json`, whether or not it could read it.
+    var recordPresent = false
+    var hasRecord: Bool { recordPresent || record != nil }
+    /// The Helper directory leads somewhere else, or is stock Heeler's too.
+    var helperDirectoryShared = false
     /// Something only an install stopped partway leaves is in the Helper directory.
     var leftovers = false
     var hashToolMissing = false
@@ -768,7 +806,10 @@ struct HostHelperProbe: Sendable, Equatable {
             case HostHelperScript.serviceNodeGoneLine: serviceNodeGone = true
             case "app-present": appPresent = true
             case "manifest": manifest = Self.bytes(hex: value)
-            case "record": record = Self.bytes(hex: value)
+            case "record":
+                recordPresent = true
+                record = Self.bytes(hex: value)
+            case HostHelperScript.sharedDirectoryLine: helperDirectoryShared = true
             case HostHelperScript.leftoverLine: leftovers = true
             case "hash-tool-missing": hashToolMissing = true
             case "hash":

@@ -95,6 +95,7 @@ struct HostHelperLayout: Sendable, Equatable {
     static let apnsStatusFileName = "apns-status.json"
 
     let directory: String
+    let home: String
     let manager: HostHelperServiceManager
     let unitDirectory: String
     let launchAgentDirectory: String
@@ -104,6 +105,7 @@ struct HostHelperLayout: Sendable, Equatable {
     init(locations: HostHelperProbe.Locations, manager: HostHelperServiceManager = .systemd) {
         hostNow = locations.macEpoch.map { Date(timeIntervalSince1970: TimeInterval($0)) }
         directory = "\(locations.dataHome)/\(HostHelperScript.helperDirectorySuffix)"
+        home = locations.home
         self.manager = manager
         unitDirectory = "\(locations.configHome)/systemd/user"
         launchAgentDirectory = "\(locations.home)/Library/LaunchAgents"
@@ -149,13 +151,70 @@ struct HostHelperLayout: Sendable, Equatable {
     func holdsDirectory(_ folder: String) -> Bool {
         directory.hasPrefix(folder + "/")
     }
+
+    /// Whether an install here writes `path` outside the Helper directory: a file
+    /// that registers this app's service, or its extension in a folder Pi or Oh
+    /// My Pi loads from under this home (`extension-folders.js`).
+    func writesFile(_ path: String) -> Bool {
+        guard let file = Self.components(of: path), let name = file.last else { return false }
+        if serviceFiles.compactMap(Self.components(of:)).contains(file) { return true }
+        guard name == HostHelperScript.extensionFileName, let folder = componentsUnderHome(file.dropLast()) else {
+            return false
+        }
+        return Self.extensionFolderShapes.contains { $0.count == folder.count && Self.begins($0, with: folder) }
+    }
+
+    /// Whether an install here may have created `path`: a folder on the way to
+    /// the Helper directory, the service's folder or an extension folder.
+    func createsFolder(_ path: String) -> Bool {
+        guard let folder = Self.components(of: path) else { return false }
+        let serviceFolder = manager == .systemd ? unitWantsDirectory : launchAgentDirectory
+        let ends = [directory, serviceFolder, home].compactMap(Self.components(of:))
+        if ends.contains(where: { $0.starts(with: folder) }) { return true }
+        guard let below = componentsUnderHome(folder[...]) else { return false }
+        return Self.extensionFolderShapes.contains { Self.begins($0, with: below) }
+    }
+
+    /// The names of an absolute path, nil for one that is relative or climbs.
+    private static func components(of path: String) -> [String]? {
+        guard path.hasPrefix("/") else { return nil }
+        let names = path.split(separator: "/").map(String.init)
+        return names.isEmpty || names.contains(".") || names.contains("..") ? nil : names
+    }
+
+    private func componentsUnderHome(_ names: ArraySlice<String>) -> [String]? {
+        guard let homeNames = Self.components(of: home), names.starts(with: homeNames) else { return nil }
+        return Array(names.dropFirst(homeNames.count))
+    }
+
+    /// Where the extension goes under a home, nil standing for a profile's name.
+    private static let extensionFolderShapes: [[String?]] = [
+        [".pi", "agent", "extensions"],
+        [".omp", "agent", "extensions"],
+        [".omp", "profiles", nil, "agent", "extensions"],
+    ]
+
+    /// Whether `names` are the first of `shape`'s.
+    private static func begins(_ shape: [String?], with names: [String]) -> Bool {
+        names.count <= shape.count
+            && zip(shape, names).allSatisfy { expected, name in
+                expected.map { $0 == name } ?? isProfileName(name)
+            }
+    }
+
+    private static func isProfileName(_ name: String) -> Bool {
+        name.wholeMatch(of: #/[a-z0-9][a-z0-9._-]{0,63}/#) != nil && !name.hasSuffix(".") && name != "default"
+    }
 }
 
 /// `installed.json`: what removal may delete. It lists every file written
 /// outside the Helper directory and every folder the install created, and on a
-/// Mac the label of the LaunchAgent to boot out first.
+/// Mac the LaunchAgent's label, which is only ever checked: removal stops this
+/// app's own service.
 struct HostHelperInstallRecord: Codable, Sendable, Equatable {
-    var version = 1
+    static let currentVersion = 1
+
+    var version = HostHelperInstallRecord.currentVersion
     var files: [String]
     var folders: [String]
     var launchAgentLabel: String?
@@ -166,14 +225,13 @@ struct HostHelperInstallRecord: Codable, Sendable, Equatable {
         self.launchAgentLabel = launchAgentLabel
     }
 
-    /// Paths this record may name for deletion.
-    private static func isSafe(_ path: String) -> Bool {
-        path.hasPrefix("/") && path.count > 1
-            && !path.split(separator: "/", omittingEmptySubsequences: false).contains("..")
+    /// The first entry that is not this app's at these locations, as in a record
+    /// copied from another app or restored from another Host. Such a record
+    /// removes nothing.
+    func foreignEntry(in layout: HostHelperLayout) -> String? {
+        if let launchAgentLabel, launchAgentLabel != HostHelperLaunchAgent.label { return launchAgentLabel }
+        return files.first { !layout.writesFile($0) } ?? folders.first { !layout.createsFolder($0) }
     }
-
-    var safeFiles: [String] { files.filter(Self.isSafe) }
-    var safeFolders: [String] { folders.filter(Self.isSafe) }
 
     func merged(files newFiles: [String], folders newFolders: [String]) -> HostHelperInstallRecord {
         HostHelperInstallRecord(
@@ -246,6 +304,30 @@ struct HostHelperReading: Sendable, Equatable {
         probe.map { HostHelperLayout(locations: $0.locations, manager: $0.manager) }
     }
 
+    /// Nil for no record, and for one this app cannot check: unreadable, or of a
+    /// version it does not write.
+    var installRecord: HostHelperInstallRecord? {
+        probe?.record.flatMap { try? JSONDecoder().decode(HostHelperInstallRecord.self, from: $0) }
+            .flatMap { $0.version == HostHelperInstallRecord.currentVersion ? $0 : nil }
+    }
+
+    /// Why the record on the Host removes nothing, nil for one that is this app's
+    /// or none at all.
+    var recordError: HostHelperError? {
+        guard let probe, probe.hasRecord, let layout else { return nil }
+        guard let record = installRecord else { return .unreadableInstallRecord(record: layout.record) }
+        return record.foreignEntry(in: layout).map { .foreignInstallRecord(record: layout.record, entry: $0) }
+    }
+
+    /// Why nothing may be written here at all.
+    var sharedDirectoryError: HostHelperError? {
+        guard let probe, probe.helperDirectoryShared, let layout else { return nil }
+        return .sharedDirectory(directory: layout.directory)
+    }
+
+    /// Why nothing of the Helper's may be stopped, loaded, tidied or removed.
+    var refusal: HostHelperError? { sharedDirectoryError ?? recordError }
+
     var unsupportedPlatform: HostHelperUnsupportedPlatform? {
         guard let probe else { return .nativeWindows }
         switch probe.kernel {
@@ -267,7 +349,8 @@ struct HostHelperReading: Sendable, Equatable {
     /// launchd simply does not hold it, so no one has to be asked to load it again.
     var agentNeedsLoading: Bool {
         guard let probe, unsupportedPlatform == nil, probe.manager == .launchd, probe.launchAgentFilePresent,
-            probe.record != nil, probe.health?.loadState == HostHelperHealth.launchdNotFound, nodeProblem == nil
+            probe.hasRecord, refusal == nil, probe.health?.loadState == HostHelperHealth.launchdNotFound,
+            nodeProblem == nil
         else { return false }
         switch integrity {
         case .intact, .newer: return true
@@ -351,7 +434,7 @@ struct HostHelperReading: Sendable, Equatable {
     /// What the install sheet offers. Nothing on a Host that cannot run it, or
     /// that has nothing to fix.
     var installAction: HostHelperInstallAction? {
-        guard unsupportedPlatform == nil, nodePath != nil else { return nil }
+        guard unsupportedPlatform == nil, nodePath != nil, sharedDirectoryError == nil else { return nil }
         switch integrity {
         case .absent: return .install
         case .damaged: return .repair
@@ -360,7 +443,8 @@ struct HostHelperReading: Sendable, Equatable {
             if version < bundled { return .update }
             switch status {
             case .damaged, .serviceFailed, .serviceNodeGone: return .repair
-            default: return lacksAnExtension ? .repair : nil
+            // An install writes this app's own record over one it cannot use.
+            default: return lacksAnExtension || recordError != nil ? .repair : nil
             }
         }
     }
@@ -375,13 +459,13 @@ struct HostHelperReading: Sendable, Equatable {
     /// file in the Helper directory, or a record with no Helper beside it.
     var leftInterruptedInstall: Bool {
         guard unsupportedPlatform == nil, let probe else { return false }
-        return probe.leftovers || (probe.record != nil && !probe.appPresent)
+        return probe.leftovers || (probe.hasRecord && !probe.appPresent)
     }
 
     /// Whether there is anything of the Helper's on this Host to remove.
     var offersRemoval: Bool {
         guard unsupportedPlatform == nil, let probe else { return false }
-        return probe.appPresent || probe.record != nil
+        return probe.appPresent || probe.hasRecord
     }
 
     /// Whether to offer turning linger on, which the Helper needs to run while
@@ -621,6 +705,9 @@ enum HostHelperError: Error, Equatable {
     case verificationFailed
     case stepFailed(step: String, detail: String)
     case lingerRefused(user: String, detail: String)
+    case foreignInstallRecord(record: String, entry: String)
+    case unreadableInstallRecord(record: String)
+    case sharedDirectory(directory: String)
 
     var message: String {
         switch self {
@@ -646,6 +733,12 @@ enum HostHelperError: Error, Equatable {
             detail.isEmpty
                 ? String(localized: "This Host did not let Kevin turn on linger. An administrator can run: sudo loginctl enable-linger \(user)")
                 : String(localized: "This Host did not let Kevin turn on linger: \(detail) An administrator can run: sudo loginctl enable-linger \(user)")
+        case .foreignInstallRecord(let record, let entry):
+            String(localized: "The Host Helper's install record at \(record) names \(entry), which Kevin did not install, so Kevin removes nothing by it. Delete that file on the Host, or install or repair the Host Helper to write it again.")
+        case .unreadableInstallRecord(let record):
+            String(localized: "Kevin could not read the Host Helper's install record at \(record), so it removes nothing by it. Delete that file on the Host, or install or repair the Host Helper to write it again.")
+        case .sharedDirectory(let directory):
+            String(localized: "The Host Helper folder \(directory) leads somewhere else, through a link or because stock Heeler's Helper uses the same folder, so Kevin changes nothing there. Give Kevin a folder of its own on the Host, then check again.")
         }
     }
 }

@@ -85,14 +85,14 @@ final class HostHelperStore {
         switch reading {
         case .checking: nil
         case .unavailable(let message): message
-        case .read(let reading): reading.presentation.detail
+        case .read(let reading): reading.refusal?.message ?? reading.presentation.detail
         }
     }
 
     var needsAttention: Bool {
         switch reading {
         case .checking, .unavailable: false
-        case .read(let reading): reading.presentation.needsAttention
+        case .read(let reading): reading.refusal != nil || reading.presentation.needsAttention
         }
     }
 

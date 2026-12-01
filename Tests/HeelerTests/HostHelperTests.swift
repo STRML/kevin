@@ -1094,7 +1094,8 @@ struct HostHelperRemovalTests {
 
     @Test func theRecordDecidesWhichFilesGo() async throws {
         _ = try await installer.install(over: try await installer.read(), bundle: bundle)
-        let recorded = "/home/me/.config/heeler-extension.conf"
+        // A profile deleted since an earlier install, so no probe lists it now.
+        let recorded = "/home/me/.omp/profiles/gone/agent/extensions/kevin-session.js"
         await host.seedFile(recorded, Data("recorded".utf8))
         let record = HostHelperInstallRecord(files: [recorded], folders: [])
         await host.seedFile("\(directory)/installed.json", try JSONEncoder().encode(record))
@@ -1163,14 +1164,6 @@ struct HostHelperRemovalTests {
         await host.removeFile("\(directory)/installed.json")
         try await installer.remove(over: try await installer.read())
         #expect(await host.filePaths().isEmpty)
-    }
-
-    @Test func aRecordEntryThatClimbsOutIsIgnored() throws {
-        let record = HostHelperInstallRecord(
-            files: ["/home/me/../../etc/passwd", "relative", "/home/me/ok"],
-            folders: ["/", "/home/me/../x", "/home/me/ok-folder"])
-        #expect(record.safeFiles == ["/home/me/ok"])
-        #expect(record.safeFolders == ["/home/me/ok-folder"])
     }
 }
 
@@ -1403,5 +1396,342 @@ struct HostHelperPlatformTests {
         #expect(reading.status == .notInstalled)
         #expect(reading.installAction == .install)
         #expect(!reading.offersRemoval)
+    }
+}
+
+/// An `installed.json` copied from stock Heeler, or restored from another Host,
+/// names things this app never installed. The scripted Host only records, so
+/// nothing here runs launchctl or touches a file.
+@Suite("Host Helper foreign install records")
+struct HostHelperForeignRecordTests {
+    struct Foreign: Sendable, CustomTestStringConvertible {
+        var name: String
+        var isMac = false
+        var files: [String] = []
+        var folders: [String] = []
+        var label: String?
+        var testDescription: String { name }
+        /// What the refusal names.
+        var entry: String { label ?? files.first ?? folders.first ?? "" }
+    }
+
+    static let cases: [Foreign] = [
+        Foreign(name: "stock launchd label", isMac: true, label: "dev.bybee.heeler.host-helper"),
+        Foreign(name: "another label of this app's", isMac: true, label: "com.samuelreed.kevin.other"),
+        Foreign(
+            name: "stock property list", isMac: true,
+            files: ["/Users/me/Library/LaunchAgents/dev.bybee.heeler.host-helper.plist"]),
+        Foreign(name: "stock unit", files: ["/home/me/.config/systemd/user/heeler-host-helper.service"]),
+        Foreign(name: "stock extension", files: ["/home/me/.pi/agent/extensions/heeler-session.js"]),
+        Foreign(name: "our file name elsewhere", files: ["/home/me/Documents/kevin-session.js"]),
+        Foreign(name: "another account's home", files: ["/home/other/.pi/agent/extensions/kevin-session.js"]),
+        Foreign(name: "a Mac's property list on Linux", files: [ScriptedHelperHost.launchAgent]),
+        Foreign(name: "any file", files: ["/etc/passwd"]),
+        Foreign(name: "a path that climbs", files: ["/home/me/.pi/agent/extensions/../../../kevin-session.js"]),
+        Foreign(name: "a relative path", files: ["kevin-session.js"]),
+        Foreign(
+            name: "no profile of this name",
+            files: ["/home/me/.omp/profiles/default/agent/extensions/kevin-session.js"]),
+        Foreign(name: "stock data folder", folders: ["/home/me/.local/share/heeler"]),
+        Foreign(name: "a folder of the user's", folders: ["/home/me/Documents"]),
+        Foreign(name: "the root", folders: ["/"]),
+    ]
+
+    private let bundle = HostHelperFixture.bundle()
+
+    /// A Host with this app's Helper, whose record has `foreign` in it too.
+    private func installed(_ foreign: Foreign) async throws -> (ScriptedHelperHost, HostHelperInstaller, String) {
+        let host: ScriptedHelperHost
+        if foreign.isMac {
+            host = await ScriptedHelperHost.macOS()
+        } else {
+            host = ScriptedHelperHost()
+        }
+        let installer = HostHelperInstaller(host: host, bundle: { HostHelperFixture.bundle() }, healthGap: {})
+        _ = try await installer.install(over: try await installer.read(), bundle: bundle)
+        let directory = foreign.isMac ? ScriptedHelperHost.macHelperDirectory : ScriptedHelperHost.helperDirectory
+        let path = "\(directory)/installed.json"
+        let written = try #require(await host.files[path]?.contents)
+        var record = try JSONDecoder().decode(HostHelperInstallRecord.self, from: written)
+        record.files += foreign.files
+        record.folders += foreign.folders
+        if let label = foreign.label { record.launchAgentLabel = label }
+        for file in foreign.files where Self.canExist(file) { await host.seedFile(file, Data("theirs".utf8)) }
+        for folder in foreign.folders { await host.seedFolder(folder) }
+        await host.seedFile(path, try JSONEncoder().encode(record))
+        await host.configure { $0.clearLog() }
+        return (host, installer, directory)
+    }
+
+    private static func canExist(_ path: String) -> Bool { path.hasPrefix("/") && !path.contains("..") }
+
+    @Test(arguments: HostHelperForeignRecordTests.cases)
+    func removalDoesNothingButNameTheEntry(_ foreign: Foreign) async throws {
+        let (host, installer, _) = try await installed(foreign)
+        let reading = try await installer.read()
+        await host.configure { $0.clearLog() }
+        let before = await (host.filePaths(), host.folders)
+
+        do {
+            try await installer.remove(over: reading) { Issue.record("an edit was undone") }
+            Issue.record("the removal ran")
+        } catch let error as HostHelperError {
+            #expect(error.message.contains(foreign.entry), "\(error.message)")
+        }
+
+        #expect(await host.journal.isEmpty)
+        #expect(await host.filePaths() == before.0)
+        #expect(await host.folders == before.1)
+    }
+
+    @Test(arguments: HostHelperForeignRecordTests.cases)
+    func tidyingDoesNothing(_ foreign: Foreign) async throws {
+        let (host, installer, directory) = try await installed(foreign)
+        // An app folder gone with the record left reads as an interrupted install.
+        await host.removeFolder("\(directory)/app")
+        let before = await (host.filePaths(), host.folders)
+
+        _ = try await installer.readLoadingAgent()
+
+        #expect(await !host.journal.contains { $0.hasPrefix("tidy") })
+        #expect(await host.filePaths() == before.0)
+        #expect(await host.folders == before.1)
+    }
+
+    @Test(arguments: HostHelperForeignRecordTests.cases)
+    func aRepairWritesOurOwnRecordAndLeavesTheirsAlone(_ foreign: Foreign) async throws {
+        let (host, installer, _) = try await installed(foreign)
+        let reading = try await installer.read()
+        #expect(reading.installAction == .repair)
+
+        _ = try await installer.install(over: reading, bundle: bundle)
+        try await installer.remove(over: try await installer.read())
+
+        for file in foreign.files where Self.canExist(file) {
+            #expect(await host.files[file]?.contents == Data("theirs".utf8), "\(file)")
+        }
+        for folder in foreign.folders where folder != "/" {
+            #expect(await host.folders[folder] != nil, "\(folder)")
+        }
+        // A bare file name also ends the paths this app writes itself.
+        if foreign.label != nil || (foreign.entry.hasPrefix("/") && foreign.entry.count > 1) {
+            #expect(await !host.journal.contains { $0.contains(foreign.entry) })
+        }
+    }
+
+    @MainActor
+    @Test func theSheetSaysWhyNothingWillBeRemoved() async throws {
+        let foreign = Foreign(name: "stock extension", files: ["/home/me/.pi/agent/extensions/heeler-session.js"])
+        let (host, _, _) = try await installed(foreign)
+        let core = ScriptedCoreHost(helper: host, channel: .refused)
+        let bundle = bundle
+        let store = HostHelperStore(connect: { core.transport() }, bundle: { bundle })
+
+        await store.refresh()
+        #expect(store.detail?.contains(foreign.entry) == true)
+        #expect(store.needsAttention)
+        #expect(store.installAction == .repair)
+
+        await store.remove()
+        #expect(store.failure?.contains(foreign.entry) == true)
+        #expect(await host.files[foreign.entry] != nil)
+    }
+}
+
+/// A record that is there but cannot be checked, and a Helper folder that leads
+/// into another app's. The scripted Host only records.
+@Suite("Host Helper records and folders it will not change")
+struct HostHelperRefusalTests {
+    enum Record: String, Sendable, CaseIterable {
+        case truncated, withoutFolders, ofALaterVersion, unreadable, notThisApps
+
+        var contents: Data {
+            let text =
+                switch self {
+                case .truncated: #"{"version":1,"files":["#
+                case .withoutFolders: #"{"version":1,"files":[]}"#
+                case .ofALaterVersion: #"{"version":2,"files":[],"folders":[]}"#
+                case .unreadable: #"{"version":1,"files":[],"folders":[]}"#
+                case .notThisApps: #"{"version":1,"files":["/etc/passwd"],"folders":[]}"#
+                }
+            return Data(text.utf8)
+        }
+    }
+
+    private let bundle = HostHelperFixture.bundle()
+
+    private func installed(onMac: Bool) async throws -> (ScriptedHelperHost, HostHelperInstaller, String) {
+        let host: ScriptedHelperHost
+        if onMac {
+            host = await ScriptedHelperHost.macOS()
+        } else {
+            host = ScriptedHelperHost()
+        }
+        let installer = HostHelperInstaller(host: host, bundle: { HostHelperFixture.bundle() }, healthGap: {})
+        _ = try await installer.install(over: try await installer.read(), bundle: bundle)
+        await host.configure { $0.clearLog() }
+        return (host, installer, onMac ? ScriptedHelperHost.macHelperDirectory : ScriptedHelperHost.helperDirectory)
+    }
+
+    private func spoil(_ record: Record, on host: ScriptedHelperHost, in directory: String) async {
+        await host.seedFile("\(directory)/installed.json", record.contents)
+        if record == .unreadable { await host.configure { $0.recordUnreadable = true } }
+        await host.configure { $0.clearLog() }
+    }
+
+    /// What a read alone may do: look.
+    private func changes(on host: ScriptedHelperHost) async -> [String] {
+        await host.journal.filter { line in
+            !["probe", "listExtensionFolders", "launchctl print"].contains { line.hasPrefix($0) }
+        }
+    }
+
+    private func refusedRemoval(
+        _ installer: HostHelperInstaller, on host: ScriptedHelperHost, naming part: String
+    ) async throws {
+        let reading = try await installer.read()
+        await host.configure { $0.clearLog() }
+        do {
+            try await installer.remove(over: reading) { Issue.record("an edit was undone") }
+            Issue.record("the removal ran")
+        } catch let error as HostHelperError {
+            #expect(error.message.contains(part), "\(error.message)")
+        }
+        #expect(await host.journal.isEmpty)
+    }
+
+    @Test(arguments: Record.allCases, [false, true])
+    func aRecordThatCannotBeCheckedRemovesNothing(_ record: Record, onMac: Bool) async throws {
+        let (host, installer, directory) = try await installed(onMac: onMac)
+        await spoil(record, on: host, in: directory)
+        let before = await (host.filePaths(), host.folders)
+
+        try await refusedRemoval(installer, on: host, naming: "installed.json")
+
+        #expect(await host.filePaths() == before.0)
+        #expect(await host.folders == before.1)
+    }
+
+    @Test(arguments: Record.allCases, [false, true])
+    func aRecordThatCannotBeCheckedIsNotTidiedBy(_ record: Record, onMac: Bool) async throws {
+        let (host, installer, directory) = try await installed(onMac: onMac)
+        await host.removeFolder("\(directory)/app")
+        await spoil(record, on: host, in: directory)
+        let before = await host.filePaths()
+
+        _ = try await installer.readLoadingAgent()
+
+        #expect(await changes(on: host).isEmpty)
+        #expect(await host.filePaths() == before)
+    }
+
+    @Test(arguments: Record.allCases)
+    func aRecordThatCannotBeCheckedLoadsNoAgent(_ record: Record) async throws {
+        let (host, installer, directory) = try await installed(onMac: true)
+        // With the app's own record, this fixture is one a read loads again.
+        await host.configure { $0.agentLoaded = false }
+        _ = try await installer.readLoadingAgent()
+        #expect(await host.agentLoaded)
+
+        await host.configure { $0.agentLoaded = false }
+        await spoil(record, on: host, in: directory)
+
+        let reading = try await installer.readLoadingAgent()
+
+        #expect(reading.refusal != nil)
+        #expect(await changes(on: host).isEmpty)
+        #expect(await !host.agentLoaded)
+    }
+
+    @Test(arguments: Record.allCases.filter { $0 != .unreadable })
+    func aRepairReplacesSuchARecord(_ record: Record) async throws {
+        let (host, installer, directory) = try await installed(onMac: false)
+        await spoil(record, on: host, in: directory)
+        let reading = try await installer.read()
+        #expect(reading.installAction == .repair)
+
+        _ = try await installer.install(over: reading, bundle: bundle)
+        try await installer.remove(over: try await installer.read())
+
+        #expect(await host.folders[directory] == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func aSharedFolderIsNeverChanged(onMac: Bool) async throws {
+        let (host, installer, directory) = try await installed(onMac: onMac)
+        await host.configure {
+            $0.helperDirectoryShared = true
+            $0.agentLoaded = false
+        }
+        let before = await host.filePaths()
+
+        let reading = try await installer.read()
+        #expect(reading.installAction == nil)
+        try await refusedRemoval(installer, on: host, naming: directory)
+
+        await host.configure { $0.clearLog() }
+        await #expect(throws: HostHelperError.self) {
+            _ = try await installer.install(over: reading, bundle: bundle)
+        }
+        let paths = try #require(TmuxPaths(executable: "/opt/homebrew/bin/tmux", socket: "/private/tmp/tmux-501/work"))
+        try await installer.writeTmuxPaths(paths, over: reading)
+        _ = try await installer.readLoadingAgent()
+
+        #expect(await changes(on: host).isEmpty)
+        #expect(await host.filePaths() == before)
+    }
+
+    @Test func aSharedFolderTakesNoFirstInstall() async throws {
+        let host = ScriptedHelperHost()
+        await host.configure { $0.helperDirectoryShared = true }
+        let installer = HostHelperInstaller(host: host, bundle: { HostHelperFixture.bundle() }, healthGap: {})
+        let reading = try await installer.read()
+        await host.configure { $0.clearLog() }
+
+        await #expect(throws: HostHelperError.self) {
+            _ = try await installer.install(over: reading, bundle: bundle)
+        }
+
+        #expect(await host.journal.isEmpty)
+    }
+
+    @Test func aSharedFolderInterruptedPartwayIsNotTidied() async throws {
+        let (host, installer, directory) = try await installed(onMac: false)
+        await host.removeFolder("\(directory)/app")
+        await host.configure { $0.helperDirectoryShared = true }
+
+        _ = try await installer.readLoadingAgent()
+
+        #expect(await changes(on: host).isEmpty)
+    }
+
+    @MainActor
+    @Test func theSheetSaysTheFolderIsShared() async throws {
+        let (host, _, directory) = try await installed(onMac: false)
+        await host.configure { $0.helperDirectoryShared = true }
+        let core = ScriptedCoreHost(helper: host, channel: .refused)
+        let bundle = bundle
+        let store = HostHelperStore(connect: { core.transport() }, bundle: { bundle })
+
+        await store.refresh()
+
+        #expect(store.detail?.contains(directory) == true)
+        #expect(store.needsAttention)
+        #expect(store.installAction == nil)
+    }
+
+    /// The scripted Host runs no shell, so this holds the scripts to carrying
+    /// the same test of the folder that the probe reports.
+    @Test func theScriptsThatEmptyTheFolderCheckWhereItLeads() {
+        let directory = ScriptedHelperHost.helperDirectory
+        let steps: [HostHelperScript.Step] = [
+            .probe, .removeTree(directory, keeping: ["tmux"]),
+            .tidyInterruptedInstall(directory: directory, record: nil, quietMinutes: nil),
+        ]
+        for step in steps {
+            let text = HostHelperScript(step, nonce: "n").text
+            #expect(text.contains("-ef"), "\(step)")
+            #expect(text.contains("heeler/host-helper"), "\(step)")
+        }
     }
 }

@@ -43,6 +43,7 @@ struct HostHelperInstallPlan: Sendable, Equatable {
         reading: HostHelperReading, bundle: HostHelperBundle, tmuxPaths: TmuxPaths? = nil,
         rexSocket: RexSocket? = nil
     ) throws {
+        if let shared = reading.sharedDirectoryError { throw shared }
         if case .newer(let version) = reading.integrity {
             throw HostHelperError.newerInstalled(version: version)
         }
@@ -142,9 +143,9 @@ struct HostHelperInstaller: Sendable {
         var reading = try await read()
         // Read again only for what a read shows: leftovers in the Helper directory,
         // or the record. A record whose files are all still there stays.
-        if reading.leftInterruptedInstall, let layout = reading.layout,
+        if reading.leftInterruptedInstall, reading.refusal == nil, let layout = reading.layout,
             let said = await tidy(
-                layout, record: Self.record(of: reading), quietMinutes: HostHelperScript.quietMinutesBeforeTidying),
+                layout, record: reading.installRecord, quietMinutes: HostHelperScript.quietMinutesBeforeTidying),
             !said.contains(HostHelperScript.busyLine),
             reading.probe?.leftovers == true || said.contains(HostHelperScript.recordRemovedLine)
         {
@@ -233,7 +234,8 @@ struct HostHelperInstaller: Sendable {
 
         // Written first, so a failure below leaves removal knowing about them.
         // Until it is, nothing else does, so a failure here takes them back.
-        let previous = Self.record(of: reading)
+        // A record this app cannot use is written over, none of it carried on.
+        let previous = reading.recordError == nil ? reading.installRecord : nil
         var record = (previous ?? HostHelperInstallRecord(files: [], folders: []))
             // The Helper directory goes as a whole, at the end of a removal,
             // while stored tmux paths under `tmux/` stay for Claude Code's hooks.
@@ -299,7 +301,7 @@ struct HostHelperInstaller: Sendable {
     /// for another Host on the same machine, or before `tmux` moved or its socket
     /// changed, follows this Host's server without another install (ADRs 0044 and 0046).
     func writeTmuxPaths(_ paths: TmuxPaths, over reading: HostHelperReading) async throws {
-        guard reading.hasInstalledHelper, let layout = reading.layout,
+        guard reading.hasInstalledHelper, reading.refusal == nil, let layout = reading.layout,
             let dataHome = reading.probe?.locations.dataHome, !dataHome.isEmpty
         else { return }
         let file = TmuxClaudeCodeHooks.storedPathsFile(dataHome: dataHome, paths: paths)
@@ -313,7 +315,7 @@ struct HostHelperInstaller: Sendable {
     }
 
     func writeRexSocket(_ socket: RexSocket, over reading: HostHelperReading) async throws {
-        guard reading.hasInstalledHelper, !socket.isWindowsPipe, let layout = reading.layout,
+        guard reading.hasInstalledHelper, reading.refusal == nil, !socket.isWindowsPipe, let layout = reading.layout,
             let contents = HostHelperScript.storedRexSocket(socket)
         else { return }
         let folder = "\(layout.directory)/rex"
@@ -326,7 +328,9 @@ struct HostHelperInstaller: Sendable {
             step: String(localized: "Writing the stored Rex socket path"))
     }
 
-    /// Stops the service, deletes the recorded files and then the created folders
+    /// Does nothing but throw over a record it cannot check, one that is not
+    /// this app's, or a Helper directory that leads elsewhere. Otherwise
+    /// stops the service, deletes the recorded files and then the created folders
     /// that are now empty, undoes the harness edits that go with the Helper, and
     /// finally deletes the Helper directory's own files, keeping `tmux/` so
     /// Claude Code's hooks continue to find the stored tmux (ADR 0046).
@@ -337,8 +341,9 @@ struct HostHelperInstaller: Sendable {
         guard reading.unsupportedPlatform == nil, let probe = reading.probe, let layout = reading.layout else {
             throw HostHelperError.unsupportedPlatform
         }
-        let record = Self.record(of: reading)
-            // With no record, only the files that are certainly Heeler's.
+        if let refusal = reading.refusal { throw refusal }
+        let record = reading.installRecord
+            // With no record, only the files that are certainly this app's.
             ?? HostHelperInstallRecord(
                 files: layout.serviceFiles
                     + (probe.extensionFolders ?? []).map { "\($0.path)/\(HostHelperScript.extensionFileName)" },
@@ -350,21 +355,19 @@ struct HostHelperInstaller: Sendable {
             if let health = probe.health, health.isLoaded {
                 try await systemctl(["disable", "--now", HostHelperScript.unitName], step: String(localized: "Stopping the service"))
             }
-            try await check(.removeFiles(record.safeFiles), step: String(localized: "Deleting the files"))
+            try await check(.removeFiles(record.files), step: String(localized: "Deleting the files"))
             if probe.health != nil {
                 _ = try await run(.systemctl(["daemon-reload"]))
                 _ = try await run(.systemctl(["reset-failed", HostHelperScript.unitName]))
             }
         case .launchd:
             guard !probe.uid.isEmpty else { throw HostHelperError.unreadableHost }
-            let label = record.launchAgentLabel ?? HostHelperLaunchAgent.label
             try await checkBootOut(
                 .bootOutAndRemove(
-                    service: "\(HostHelperLaunchAgent.domain(uid: probe.uid))/\(label)",
-                    propertyList: layout.launchAgent))
-            try await check(.removeFiles(record.safeFiles), step: String(localized: "Deleting the files"))
+                    service: HostHelperLaunchAgent.service(uid: probe.uid), propertyList: layout.launchAgent))
+            try await check(.removeFiles(record.files), step: String(localized: "Deleting the files"))
         }
-        let folders = record.safeFolders.sorted(by: Self.deepestFirst)
+        let folders = record.folders.sorted(by: Self.deepestFirst)
         try await check(
             .removeEmptyFolders(folders.filter { !layout.holdsDirectory($0) }), step: String(localized: "Deleting the folders"))
         try await undoingEdits()
@@ -416,17 +419,13 @@ struct HostHelperInstaller: Sendable {
     ) async -> [String]? {
         let paths = record.map {
             HostHelperScript.RecordedPaths(
-                files: $0.safeFiles, folders: ($0.safeFolders + [layout.directory]).sorted(by: Self.deepestFirst))
+                files: $0.files, folders: ($0.folders + [layout.directory]).sorted(by: Self.deepestFirst))
         }
         let script = HostHelperScript(
             .tidyInterruptedInstall(directory: layout.directory, record: paths, quietMinutes: quietMinutes),
             nonce: nonce())
         guard let result = try? await host.runHostHelperScript(script), result.exitStatus == 0 else { return nil }
         return try? HostHelperProbe.framedLines(stdout: result.stdout, nonce: script.nonce)
-    }
-
-    private static func record(of reading: HostHelperReading) -> HostHelperInstallRecord? {
-        reading.probe?.record.flatMap { try? JSONDecoder().decode(HostHelperInstallRecord.self, from: $0) }
     }
 
     /// Only ever removes what is still empty. A connection that has gone cannot

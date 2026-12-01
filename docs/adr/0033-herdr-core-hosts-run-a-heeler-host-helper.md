@@ -193,7 +193,23 @@ that Heeler can read from outside the process.
   app runs through the Host's Node.js by its text, since an install's file list
   comes before the Helper is there. The install screen lists every file.
   Removing the Helper removes them, its service and its directory, and any
-  folder the install created that is then empty. Both folders are made whether
+  folder the install created that is then empty. Removal, and the tidy after an
+  interrupted install, act on the install record only when every entry is this
+  app's: its own service, its extension in a folder Pi or Oh My Pi loads from,
+  the folders on the way to those, and on a Mac its own label. A record with any
+  other entry, such as one copied from stock Heeler or restored from another
+  Host, removes nothing, and the Host Helper sheet names the entry. A Repair
+  writes the app's own record over it. The app treats a record that is there
+  but cannot be read or decoded, or has another version, the same way. Only a
+  Host with no record at all still has the app's own files removed without one.
+  Neither kind of record loads a LaunchAgent that a restart left out. The app
+  also installs, repairs, tidies and removes nothing through a Helper directory
+  that is a link, sits under a linked `kevin` folder, holds a linked `tmux` or
+  `rex` folder, or is the same directory as stock Heeler's. A link higher up,
+  such as a moved data home, is fine. The probe reports such a directory, and
+  the scripts that tidy or empty it test it again as they run. On a Mac, removal
+  stops the app's own label, whatever the record says. Both folders are made
+  whether
   or not the program is on the Host yet, so a later install of either works. A
   profile made after the install is offered a repair, and until then it has no
   extension. (Amended by ADR 0056's update of 2026-11-18: inside a Rex
