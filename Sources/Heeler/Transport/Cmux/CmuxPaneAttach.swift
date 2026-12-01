@@ -148,11 +148,14 @@ final class CmuxPaneAttach {
         guard lastGrid?.tracksMouse == true else { return wheel.clear() }
         guard !closed, !isScrolling, let scroll = wheel.take(at: now()) else { return }
         isScrolling = true
+        let clears = wheel.clears
         Task { [weak self] in
-            // A scroll the Host did not take is simply not repeated.
-            try? await self?.send(scroll)
-            self?.isScrolling = false
-            self?.sendScroll()
+            guard let self else { return }
+            // Typing, leaving or the program letting go of the mouse can come
+            // first. A scroll the Host did not take is not repeated.
+            if clears == wheel.clears { try? await send(scroll) }
+            isScrolling = false
+            sendScroll()
         }
     }
 
@@ -325,6 +328,7 @@ final class CmuxPaneAttach {
             reports.continuation.yield(report)
         }
         lastGrid = grid
+        if !grid.tracksMouse { wheel.clear() }
         pendingGrid = grid
         guard let reader, let paint = paint() else { return }
         self.reader = nil
@@ -444,6 +448,8 @@ private struct CmuxWheel {
     private var notches = 0
     private var cell = (column: 0, row: 0)
     private var last: ContinuousClock.Instant?
+    /// How many times what waited was dropped.
+    private(set) var clears = 0
 
     mutating func turn(older: Bool, column: Int, row: Int, at now: ContinuousClock.Instant) {
         if let last, now - last > Self.rest { notches = 0 }
@@ -467,6 +473,7 @@ private struct CmuxWheel {
     mutating func clear() {
         notches = 0
         last = nil
+        clears += 1
     }
 }
 

@@ -57,7 +57,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         var viewers: [UUID: CmuxPaneAttach] = [:]
         var sizeOwner: UUID?
         var sizeWasSet = false
-        /// How many writes Terminal views have sent to the pane.
+        /// How many writes Terminal views have sent to the pane, the wheel's
+        /// included: it can move a list's selection.
         var localWrites = 0
         var grid: CmuxGrid?
         /// The loop's number for `grid`.
@@ -466,8 +467,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             // The Host sees one attachment for every view here, so another
             // view's take is refused by this check alone.
             guard previousOwner == user else { throw CmuxPaneAttach.SizeLost() }
-        case .text, .paste, .key: surface.localWrites += 1
-        case .scroll: break
+        case .text, .paste, .key, .scroll: surface.localWrites += 1
         }
         let command = try input.command(attachment(of: surface))
         do {
