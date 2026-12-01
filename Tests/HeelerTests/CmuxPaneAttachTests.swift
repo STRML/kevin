@@ -87,6 +87,27 @@ struct CmuxPaneAttachTests {
         await session.end()
     }
 
+    @Test(.timeLimit(.minutes(1))) func textTypedBesideAKeyCmuxCannotPressStillArrives() async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
+        let session = attach.open()
+        try await session.sendAcknowledged(Data("ab\u{1B}[1;5Dcd".utf8))
+        #expect(writes == [.text("ab"), .text("cd")])
+        await session.end()
+    }
+
+    /// cmux presses these two as kitty sequences even to a legacy program, so
+    /// they go as the bytes themselves.
+    @Test(.timeLimit(.minutes(1)), arguments: [("\u{1B}[105;5u", "\t"), ("\u{1B}[109;5u", "\r")])
+    func controlIAndControlMArriveAsTheirBytes(sent: String, typed: String) async throws {
+        var writes: [CmuxPaneAttach.Input] = []
+        let attach = CmuxPaneAttach(surfaceID: UUID().uuidString, write: { writes.append($0) }, release: {})
+        let session = attach.open()
+        try await session.sendAcknowledged(Data(sent.utf8))
+        #expect(writes == [.text(typed)])
+        await session.end()
+    }
+
     @Test func viewportsAndInputStayWithTheirOwnAttach() async throws {
         let pane = UUID().uuidString
         var first: [CmuxPaneAttach.Input] = []

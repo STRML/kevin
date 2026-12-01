@@ -134,7 +134,7 @@ extension CmuxChatProjectionTests {
         try await f.answerAttaches()
         let lease = try await p.openChat(f.pane)
         let text = ["1": "1", "2": "2", "9": "9", "a": "a", "f": "f", "k": "k", "n": "n", "G": "G",
-                    "+": "+", "plus": "+", "space": " "]
+                    "+": "+", "plus": "+", "space": " ", "ctrl+i": "\t", "ctrl+m": "\r"]
         for (name, typed) in text {
             #expect(try await lease.write(.keys([name])) == .sent, "\(name)")
             #expect(await f.typed().last == .input(f.held, text: typed, paste: false), "\(name)")
