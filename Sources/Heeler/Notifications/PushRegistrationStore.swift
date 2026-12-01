@@ -174,7 +174,9 @@ final class PushRegistrationDelegate: NSObject, UIApplicationDelegate {
         // Apple requires the notification delegate installed before launch
         // finishes; otherwise a tap that cold-starts the app never reaches
         // didReceive and the killed-state deep link is lost.
-        UNUserNotificationCenter.current().delegate = notificationCenterDelegate
+        let center = UNUserNotificationCenter.current()
+        center.delegate = notificationCenterDelegate
+        center.setNotificationCategories([AgentNotificationRenderer.category])
         return true
     }
 

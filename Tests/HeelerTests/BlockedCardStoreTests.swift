@@ -89,6 +89,27 @@ struct BlockedCardStoreTests {
         #expect(store.content == .none)
     }
 
+    @Test func aTapReadUsesChatsWorkingDialogConfirmationAndRejectsAnIdleOldPaint() async throws {
+        let stem = "claude-39-c8-phone-question-titled-rule"
+        let chat = try ScriptChat(stem)
+        defer { chat.store.end() }
+        let screen = try ScriptChat.screen(stem, stamp: chat.stamp)
+        chat.store.update(transcript: Self.transcript(pending: []), recordEnd: 41)
+        #expect(!chat.store.offersNotificationCard(on: screen, reported: .working))
+        chat.store.update(activity: .idle)
+        #expect(!chat.store.offersNotificationCard(on: screen, reported: .idle))
+        chat.store.update(activity: .working)
+        chat.store.update(transcript: Self.transcript(pending: [chat.poll]), recordEnd: 41)
+        #expect(!chat.store.offersNotificationCard(on: screen, reported: .working))
+        chat.store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        try await chat.tick()
+        try await chat.tick()
+        #expect(chat.store.offersNotificationCard(on: screen, reported: .working))
+        chat.store.hide()
+        #expect(!chat.store.offersNotificationCard(on: screen, reported: .working))
+    }
+
     @Test func aWorkingClaudeViewportShowsTheQuestionForTheTerminalAlone() async throws {
         let chat = try ScriptChat("claude-39-c8-phone-question-titled-rule", live: false)
         defer { chat.store.end() }

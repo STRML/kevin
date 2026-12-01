@@ -34,6 +34,14 @@ struct NotificationVectorFile: Decodable, Sendable {
         /// The optional display fields; absent from vectors predating them.
         let project: String?
         let title: String?
+        let detail: Detail?
+    }
+
+    struct Detail: Decodable, Sendable {
+        let k: String
+        let head: String?
+        let text: String?
+        let opts: [String]?
     }
 
     struct Invalid: Decodable, Sendable, CustomStringConvertible {

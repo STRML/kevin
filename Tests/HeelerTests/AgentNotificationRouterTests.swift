@@ -34,6 +34,68 @@ struct AgentNotificationRouterTests {
         #expect(condition(), comment)
     }
 
+    @Test func richTapChecksOnceAndOnlyTheCurrentLandingMayShowChat() async throws {
+        let router = AgentNotificationRouter()
+        let agent = consoleAgent(hostID: UUID(), paneID: "%1")
+        let target = AgentNotificationTarget(hostID: agent.hostID, paneID: "%1", checksForCard: true)
+        router.agentsDidChange([agent])
+        for foundCard in [false, true] {
+            router.open(target)
+            let ticket = try #require(router.cardLanding)
+            var reads = 0
+            let show = await router.checkCard(ticket, for: agent.id) { reads += 1; return foundCard }
+            #expect(show == foundCard)
+            let repeated = await router.checkCard(ticket, for: agent.id) { reads += 1; return true }
+            #expect(!repeated)
+            #expect(reads == 1)
+        }
+        router.open(target)
+        let old = try #require(router.cardLanding)
+        let stale = await router.checkCard(old, for: agent.id) {
+            router.open(AgentNotificationTarget(hostID: agent.hostID, paneID: "%1"))
+            return true
+        }
+        #expect(!stale)
+        #expect(router.cardLanding == nil)
+    }
+
+    @Test func onlyTheLatestRepeatTapCanPopAPreexistingShellOnce() {
+        let router = AgentNotificationRouter()
+        let row = consoleAgent(hostID: UUID(), paneID: "%1")
+        let target = AgentNotificationTarget(hostID: row.hostID, paneID: "%1")
+        router.agentsDidChange([row])
+        router.open(target)
+        router.open(target)
+        let first = router.repeatLandings
+        router.open(target)
+        let next = router.repeatLandings
+        #expect(!router.takeShellReturn(for: row.id, repeatLanding: first))
+        #expect(router.takeShellReturn(for: row.id, repeatLanding: next))
+        #expect(!router.takeShellReturn(for: row.id, repeatLanding: next))
+    }
+
+    @Test func openingACoverOnTheSamePaneWhileReadingKeepsTheCover() async throws {
+        let router = AgentNotificationRouter()
+        let row = consoleAgent(hostID: UUID(), paneID: "%1")
+        router.agentsDidChange([row])
+        router.open(AgentNotificationTarget(hostID: row.hostID, paneID: "%1", checksForCard: true))
+        let ticket = try #require(router.cardLanding)
+        let gate = ScriptedTransportCallGate()
+        var cover: UUID?
+        let before = cover
+        let reading = Task {
+            await router.checkCard(ticket, for: row.id, stillHere: { before == cover }) {
+                await gate.waitUntilOpen()
+                return true
+            }
+        }
+        await gate.waitForEntry()
+        cover = UUID()
+        await gate.open()
+        #expect(await !reading.value)
+        #expect(router.path == [row.id])
+    }
+
     @Test func tapOnAKnownAgentOpensItsDetail() {
         let router = AgentNotificationRouter()
         let hostID = UUID()

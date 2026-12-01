@@ -7,6 +7,7 @@ import Foundation
 struct AgentNotificationTarget: Hashable, Sendable {
     let hostID: UUID
     let paneID: String
+    var checksForCard = false
 
     /// The Console row this target lands on.
     var agentID: ConsoleAgent.ID {
@@ -27,7 +28,8 @@ enum AgentNotificationRouting {
     ) -> AgentNotificationTarget? {
         guard let (record, payload) = NotificationEnvelope.open(userInfo: userInfo, keys: keys)
         else { return nil }
-        return AgentNotificationTarget(hostID: record.hostID, paneID: payload.paneID)
+        return AgentNotificationTarget(hostID: record.hostID, paneID: payload.paneID,
+                                       checksForCard: payload.detail?.kind.status == "blocked")
     }
 
     /// The presentation-time rule (spec #68, user story 8), applied by the

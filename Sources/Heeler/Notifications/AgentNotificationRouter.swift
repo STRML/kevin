@@ -14,7 +14,46 @@ import Observation
 final class AgentNotificationRouter {
     /// The Console's NavigationStack path; ConsoleView binds to it, so user
     /// navigation and deep links share one source of truth.
-    var path: [ConsoleAgent.ID] = []
+    var path: [ConsoleAgent.ID] = [] {
+        didSet {
+            if let cardLanding, path.last != cardLanding.agentID { self.cardLanding = nil }
+            if path.last != shellReturnAgent { shellReturnAgent = nil }
+        }
+    }
+
+    struct CardLanding: Equatable {
+        let agentID: ConsoleAgent.ID
+        let id = UUID()
+    }
+
+    private(set) var cardLanding: CardLanding?
+    @ObservationIgnored private var checkedCard: UUID?
+    @ObservationIgnored private var shellReturnAgent: ConsoleAgent.ID?
+
+    /// The scene may build multiple details for its tabs. Only the visible recipient takes the read;
+    /// a second tap, navigation away, or a surface selected during it cancels the first landing.
+    func checkCard(_ ticket: CardLanding, for agentID: ConsoleAgent.ID,
+                   stillHere: @MainActor () -> Bool = { true },
+                   read: @MainActor () async -> Bool) async -> Bool {
+        guard cardLanding == ticket, ticket.agentID == agentID, path.last == agentID,
+              checkedCard != ticket.id else { return false }
+        // Keep the ticket stable through the caller's UI update: it is also SwiftUI's task ID.
+        checkedCard = ticket.id
+        let found = await read()
+        return found && !Task.isCancelled && cardLanding == ticket && path.last == agentID && stillHere()
+    }
+
+    /// A manual surface or cover choice wins even while a tap is waiting for inventory.
+    func userNavigated(in agentID: ConsoleAgent.ID) {
+        if cardLanding?.agentID == agentID { cardLanding = nil }
+        if shellReturnAgent == agentID { shellReturnAgent = nil }
+    }
+
+    func takeShellReturn(for agentID: ConsoleAgent.ID, repeatLanding: Int) -> Bool {
+        guard repeatLandings == repeatLanding, shellReturnAgent == agentID else { return false }
+        shellReturnAgent = nil
+        return true
+    }
 
     /// A tap still waiting for its pane to appear in the Console.
     private(set) var pendingTarget: AgentNotificationTarget?
@@ -60,6 +99,8 @@ final class AgentNotificationRouter {
             guard let target, isKnownAgent(target.agentID) else { return false }
         }
         cancelPending()
+        cardLanding = nil
+        shellReturnAgent = nil
         guard let target else {
             path = []
             return true
@@ -67,9 +108,11 @@ final class AgentNotificationRouter {
         if knownAgentIDs.contains(target.agentID) || awaitsHostReport(target.agentID) {
             if path == [target.agentID] {
                 repeatLandings += 1
+                shellReturnAgent = target.agentID
             } else {
                 path = [target.agentID]
             }
+            if target.checksForCard { cardLanding = CardLanding(agentID: target.agentID) }
         } else {
             path = []
             pendingTarget = target
@@ -88,6 +131,7 @@ final class AgentNotificationRouter {
         cancelPending()
         if path.isEmpty {
             path = [pending.agentID]
+            if pending.checksForCard { cardLanding = CardLanding(agentID: pending.agentID) }
         }
     }
 

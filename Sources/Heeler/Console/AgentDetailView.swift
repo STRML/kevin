@@ -29,6 +29,7 @@ struct AgentDetailView: View {
     /// Bumped when a notification lands on this Agent while it is already
     /// on the path: a pushed Shell Terminal steps back to it.
     private let repeatLandings: Int
+    private let notificationRouter: AgentNotificationRouter?
     /// This detail's own copy of the remembered surface, taken when it
     /// opens: a choice made in another window leaves this one alone.
     @State private var surface: AgentDetailSurface
@@ -104,6 +105,7 @@ struct AgentDetailView: View {
         onShowsChanges: ((Bool) -> Void)? = nil,
         onShowsChat: ((Bool) -> Void)? = nil,
         repeatLandings: Int = 0,
+        notificationRouter: AgentNotificationRouter? = nil,
         shellRoute: Binding<WorkspaceTerminalRoute?>? = nil,
         composerSession: AgentComposerSession? = nil,
         attachStore: AgentAttachStore? = nil,
@@ -131,6 +133,7 @@ struct AgentDetailView: View {
         self.onShowsChanges = onShowsChanges
         self.onShowsChat = onShowsChat
         self.repeatLandings = repeatLandings
+        self.notificationRouter = notificationRouter
         heldShellRoute = shellRoute
         let session = composerSession ?? console.composerSession(for: agent)
         _session = State(initialValue: session)
@@ -221,8 +224,14 @@ struct AgentDetailView: View {
             && !(inputMode.isDirect && effectiveSurface == .terminal)
     }
 
+    private func showChanges(directory: String? = nil) {
+        notificationRouter?.userNavigated(in: agent.id)
+        changes.open(directory: directory)
+    }
+
     private func showFiles() {
         guard files == nil, let directory = agent.directory else { return }
+        notificationRouter?.userNavigated(in: agent.id)
         let normalized =
             console.capabilities(for: agent.hostID).offersWindowsFiles
             ? RemoteFilePath.windowsForSFTP(directory)
@@ -373,6 +382,7 @@ struct AgentDetailView: View {
     /// Swaps Chat and the Agent terminal in place. A surface whose keyboard
     /// is up arms the handoff before calling this; only it knows.
     private func selectSurface(_ next: AgentDetailSurface) {
+        notificationRouter?.userNavigated(in: agent.id)
         guard next != effectiveSurface, next == .terminal || chatProgram != nil else { return }
         if let window = sceneWindow?.window { detailCrossfade?.beginSwap(in: window) }
         surface = next
@@ -382,6 +392,45 @@ struct AgentDetailView: View {
         // holds it, so the first build uses the retained Attach.
         sceneRouting?.chatSurfaceDidChange(agent: next == .chat ? agent.id : nil)
         if next == .terminal { applyTerminalAccess() }
+    }
+
+    private var pendingCardLanding: AgentNotificationRouter.CardLanding? {
+        guard let ticket = notificationRouter?.cardLanding, ticket.agentID == agent.id,
+              scenePhase == .active, isVisible(), chatProgram != nil,
+              console.notificationCardReady(for: agent, keepingTo: session.corePin) else { return nil }
+        return ticket
+    }
+
+    private func openNotificationCard(_ ticket: AgentNotificationRouter.CardLanding?) async {
+        guard let ticket, let notificationRouter, let program = chatProgram else { return }
+        let pin = session.corePin
+        let priorChanges = changes.store
+        let priorFiles = files
+        let priorShell = openTerminal.shell
+        var priorRoute = shellRoute
+        func stillHere() -> Bool {
+            scenePhase == .active && isVisible() && chatProgram == program
+                && changes.store === priorChanges && files === priorFiles
+                && openTerminal.shell === priorShell && shellRoute == priorRoute && !openTerminal.isOpening
+        }
+        guard stillHere(), console.notificationCardReady(for: agent, keepingTo: pin) else { return }
+        let found = await notificationRouter.checkCard(ticket, for: agent.id, stillHere: stillHere) {
+            // The normal repeat landing pops a pushed Shell Terminal. Apply it only when this
+            // visible detail actually claims the tap, before the asynchronous observation.
+            if priorRoute != nil, notificationRouter.takeShellReturn(for: agent.id, repeatLanding: repeatLandings) {
+                shellRoute = nil
+                priorRoute = nil
+            }
+            return await console.hasNotificationCard(for: agent, program: program, keepingTo: pin)
+        }
+        guard found, !Task.isCancelled, notificationRouter.cardLanding == ticket, stillHere(),
+              let chat = console.chatStore(for: agent, program: program) else { return }
+        chat.blocked.isCollapsed = false
+        if files != nil { closeFiles() }
+        changes.close()
+        shellRoute = nil
+        surface = .chat
+        if openTerminal.shell != nil { await openTerminal.returnToAgent() }
     }
 
     private func applyTerminalAccess() {
@@ -539,7 +588,7 @@ struct AgentDetailView: View {
                             canOpenTerminal: canOpenTerminal,
                             isOpeningTerminal: openTerminal.isOpening || isResolvingTerminal,
                             openTerminal: { openWorkspaceTerminal() },
-                            showChanges: offersChanges ? { changes.open() } : nil,
+                            showChanges: offersChanges ? { showChanges() } : nil,
                             showFiles: offersFiles ? { showFiles() } : nil,
                             workspaceDrawer: drawer,
                             selectSurface: { selectSurface($0) })
@@ -569,10 +618,10 @@ struct AgentDetailView: View {
                     canOpenTerminal: canOpenTerminal,
                     isOpeningTerminal: openTerminal.isOpening || isResolvingTerminal,
                     openTerminal: { openWorkspaceTerminal() },
-                    showChanges: offersChanges ? { changes.open() } : nil,
+                    showChanges: offersChanges ? { showChanges() } : nil,
                     showFiles: offersFiles ? { showFiles() } : nil,
                     showWorktreeChanges: { directory in
-                        changes.open(directory: directory)
+                        showChanges(directory: directory)
                     },
                     showChat: chatProgram == nil ? nil : { selectSurface(.chat) },
                     session: session,
@@ -636,6 +685,9 @@ struct AgentDetailView: View {
             session.detailDidAppear(presenceKey)
             prepareRetainedAgent()
             updateFocus()
+        }
+        .task(id: pendingCardLanding) { [ticket = pendingCardLanding] in
+            await openNotificationCard(ticket)
         }
         .task(id: visibleAntigravityPane) {
             guard visibleAntigravityPane != nil else { return }
@@ -728,6 +780,8 @@ struct AgentDetailView: View {
         // A notification for this Agent, tapped while its Shell Terminal is
         // pushed, lands on the Agent rather than leaving the shell up.
         .onChange(of: repeatLandings) {
+            guard shellRoute != nil,
+                  notificationRouter?.takeShellReturn(for: agent.id, repeatLanding: repeatLandings) ?? true else { return }
             shellRoute = nil
         }
         // A window widened beside its list: the list selects the terminal
@@ -813,6 +867,7 @@ struct AgentDetailView: View {
     }
 
     private func openWorkspaceTerminal() {
+        notificationRouter?.userNavigated(in: agent.id)
         guard onSelectTerminal != nil else { openTerminal.open(); return }
         _ = createdTerminal.resolve(in: console.terminals, hostID: agent.hostID)
         if createdTerminal.identity != nil { createWorkspaceTerminal(); return }
@@ -827,6 +882,7 @@ struct AgentDetailView: View {
     /// stands alone, selected in the list beside it otherwise. The drawer's
     /// picks always go through the list.
     private func showWorkspaceTerminal(_ target: ConsoleTerminal) {
+        notificationRouter?.userNavigated(in: agent.id)
         if isPushedOverList {
             shellRoute = WorkspaceTerminalRoute(terminal: target)
         } else {
@@ -872,6 +928,7 @@ struct AgentDetailView: View {
     /// without it.
     private func createWorkspaceTerminal(fresh: Bool = false) {
         guard !isResolvingTerminal, let request = agent.shellTerminalCreationRequest else { return }
+        notificationRouter?.userNavigated(in: agent.id)
         if createdTerminal.resolve(in: console.terminals, hostID: agent.hostID) != nil, fresh {
             createdTerminal.forget()
         }

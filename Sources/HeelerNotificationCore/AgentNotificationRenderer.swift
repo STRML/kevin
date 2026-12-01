@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import UserNotifications
 
@@ -6,6 +7,7 @@ import UserNotifications
 struct AgentNotificationAlert: Sendable, Equatable {
     let title: String
     let body: String
+    var subtitle = ""
 }
 
 /// The service extension's logic as a pure function (#71): take the push's
@@ -16,6 +18,10 @@ struct AgentNotificationAlert: Sendable, Equatable {
 /// extension applies unconditionally so a forged push can never render
 /// attacker-chosen text (spec #68, user story 20).
 enum AgentNotificationRenderer {
+    static var category: UNNotificationCategory {
+        UNNotificationCategory(identifier: "kevin.agent-update", actions: [], intentIdentifiers: [], options: [])
+    }
+
     /// Mirrors the relay's generic wrap copy; deliberately unalarming.
     static let fallback = AgentNotificationAlert(title: "Kevin", body: String(localized: "Agent update"))
 
@@ -24,8 +30,7 @@ enum AgentNotificationRenderer {
     ) -> AgentNotificationAlert {
         guard let (_, payload) = NotificationEnvelope.open(userInfo: userInfo, keys: keys)
         else { return fallback }
-        return alert(
-            workspace: payload.project, agentKind: payload.agentKind, status: payload.status)
+        return alert(for: payload)
     }
 
     /// What the extension hands back to iOS: the push's content with the
@@ -35,17 +40,32 @@ enum AgentNotificationRenderer {
     static func content(
         rewriting content: UNNotificationContent, keys: [NotificationKeyRecord]
     ) -> UNNotificationContent {
-        let alert = alert(userInfo: content.userInfo, keys: keys)
+        let opened = NotificationEnvelope.open(userInfo: content.userInfo, keys: keys)
+        let alert = opened.map { Self.alert(for: $0.payload) } ?? fallback
         guard let rewritten = content.mutableCopy() as? UNMutableNotificationContent else {
             return content
         }
         rewritten.title = alert.title
-        // Cleared, not left alone: the relay's generic wrap may have set a
-        // subtitle, and the decrypted copy has no use for one.
-        rewritten.subtitle = ""
+        rewritten.subtitle = alert.subtitle
+        rewritten.categoryIdentifier = opened == nil ? "" : category.identifier
+        rewritten.threadIdentifier = opened.map { record, payload in
+            let identity = Data((record.hostID.uuidString + "\0" + payload.paneID).utf8)
+            return Data(SHA256.hash(data: identity)).base64URLEncodedString()
+        } ?? ""
         rewritten.body = alert.body
         rewritten.sound = .default
         return rewritten
+    }
+
+    private static func alert(for payload: NotificationPayload) -> AgentNotificationAlert {
+        let base = alert(workspace: payload.project, agentKind: payload.agentKind, status: payload.status)
+        guard let detail = payload.detail else { return base }
+        let choices = detail.options.enumerated().map { index, label in
+            String(localized: "\(index + 1). \(label)", comment: "One numbered choice in an Agent notification")
+        }
+        let lines = [detail.text].compactMap { $0 } + choices
+        return AgentNotificationAlert(title: base.title, body: lines.isEmpty ? base.body : lines.joined(separator: "\n"),
+                                      subtitle: detail.head ?? "")
     }
 
     /// The one phrasing of an Agent Notification, shared by the push path

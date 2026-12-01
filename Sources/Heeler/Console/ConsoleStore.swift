@@ -1201,6 +1201,43 @@ final class ConsoleStore {
         return try await projection(for: hostID).readAgentScreen(paneID)
     }
 
+    /// A remembered or cached detail can mount before the new inventory arrives. The scene
+    /// observes these published values so opening that detail does not spend the tap's single read.
+    func notificationCardReady(for agent: ConsoleAgent, keepingTo pin: TerminalCorePin?) -> Bool {
+        guard hostStatuses[agent.hostID] == .connected, !hostsAwaitingSnapshot.contains(agent.hostID),
+              let row = agents.first(where: { $0.id == agent.id }), row.agent.kind == agent.agent.kind,
+              row.agent.terminalID == agent.agent.terminalID, row.agent.agentSession == agent.agent.agentSession,
+              !hasLeftCore(pin, on: agent.hostID), let origin = projections[agent.hostID] else { return false }
+        return origin.status == .connected && !origin.isAwaitingFreshSnapshot && origin.agentsByPane[agent.id.paneID] != nil
+    }
+
+    /// A push may outlive its prompt. Inspect this pane once for navigation alone; Chat's
+    /// normal card confirmation and pre-answer checks still own everything it shows and sends.
+    func hasNotificationCard(for agent: ConsoleAgent, program: ChatProgram, keepingTo pin: TerminalCorePin?) async -> Bool {
+        let id = agent.id
+        guard !hasLeftCore(pin, on: id.hostID), let origin = projections[id.hostID],
+              origin.status == .connected, !origin.isAwaitingFreshSnapshot,
+              let row = origin.agentsByPane[id.paneID]?.agent, row.kind == program.rawValue,
+              row.terminalID == agent.agent.terminalID, row.agentSession == agent.agent.agentSession else { return false }
+        let generation = origin.transportGeneration
+        let core = origin.inventoryCore
+        let cmux = origin as? CmuxConsoleProjection
+        let foreground = cmux?.chatForeground(id.paneID)
+        guard let screen = try? await AsyncDeadline.run(for: .seconds(2), operation: {
+            try await origin.readAgentScreen(id.paneID)
+        }), !Task.isCancelled, projections[id.hostID] === origin, origin.transportGeneration == generation,
+              origin.status == .connected, !origin.isAwaitingFreshSnapshot, origin.inventoryCore == core,
+              let current = origin.agentsByPane[id.paneID]?.agent, current.kind == row.kind,
+              current.terminalID == row.terminalID, current.agentSession == row.agentSession else { return false }
+        if let cmux {
+            guard let read = screen.cmuxDialogRead, read.showsLiveRows, read.holder.program == program,
+                  read.holder.connectionID == cmux.connectionID, let foreground,
+                  cmux.chatForeground(id.paneID) == foreground else { return false }
+        }
+        guard let chat = chatStore(for: agent, program: program) else { return false }
+        return chat.blocked.offersNotificationCard(on: screen, reported: ChatAgentActivity(current.status))
+    }
+
     /// Presses keys in the Agent's program (`agent.send_keys`): a Blocked
     /// card's answers and the Agent controls, never through the Attach PTY.
     func sendAgentKeys(

@@ -19,10 +19,11 @@ struct NotificationPayload: Sendable, Equatable {
     /// The Agent's terminal title, stripped of status glyphs: what the agent
     /// is working on. Nil under the same conditions as `project`.
     let title: String?
+    let detail: AgentNotificationDetail?
 
     init(
         paneID: String, agentKind: String, status: AgentStatus, timestamp: Date,
-        project: String? = nil, title: String? = nil
+        project: String? = nil, title: String? = nil, detail: AgentNotificationDetail? = nil
     ) {
         self.paneID = paneID
         self.agentKind = agentKind
@@ -30,6 +31,7 @@ struct NotificationPayload: Sendable, Equatable {
         self.timestamp = timestamp
         self.project = project
         self.title = title
+        self.detail = detail
     }
 }
 
@@ -136,7 +138,8 @@ enum NotificationEnvelope {
         return NotificationPayload(
             paneID: pane, agentKind: kind, status: AgentStatus(rawValue: status),
             timestamp: Date(timeIntervalSince1970: TimeInterval(timestamp)),
-            project: nonEmpty(wire.project), title: nonEmpty(wire.title))
+            project: nonEmpty(wire.project), title: nonEmpty(wire.title),
+            detail: wire.detail?.value.flatMap { $0.kind.status == status ? $0 : nil })
     }
 
     private static func nonEmpty(_ text: String?) -> String? {
@@ -154,6 +157,78 @@ enum NotificationEnvelope {
         var ts: Double?
         var project: String?
         var title: String?
+        var detail: OptionalDetail?
+    }
+
+    /// Keep an additive field with an unsupported shape from failing the authenticated base payload.
+    private struct OptionalDetail: Decodable {
+        let value: AgentNotificationDetail?
+
+        init(from decoder: Decoder) throws {
+            value = try? AgentNotificationDetail(from: decoder)
+        }
+    }
+}
+
+struct AgentNotificationDetail: Decodable, Sendable, Equatable {
+    enum Kind: String, Decodable, Sendable {
+        case question, permission, plan, done, error
+
+        var status: String {
+            switch self {
+            case .question, .permission, .plan: "blocked"
+            case .done, .error: rawValue
+            }
+        }
+    }
+
+    let kind: Kind
+    let head: String?
+    let text: String?
+    let options: [String]
+
+    private enum CodingKeys: String, CodingKey { case k, head, text, opts }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try fields.decode(Kind.self, forKey: .k)
+        // A present null or a mixed array is a malformed detail. Future keys are ignored.
+        let header = try fields.contains(.head) ? fields.decode(String.self, forKey: .head) : nil
+        let body = try fields.contains(.text) ? fields.decode(String.self, forKey: .text) : nil
+        let labels = try fields.contains(.opts) ? fields.decode([String].self, forKey: .opts) : []
+        head = header.flatMap { Self.display($0, characters: 100, bytes: 400) }
+        text = body.flatMap { Self.display($0, characters: .max, bytes: 700, multiline: true) }
+        options = Array(labels.lazy.compactMap { Self.display($0, characters: 60, bytes: 240) }.prefix(4))
+    }
+
+    private static func display(_ input: String, characters: Int, bytes: Int, multiline: Bool = false) -> String? {
+        var clean = ""
+        let normalized = input.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        for scalar in normalized.unicodeScalars {
+            switch scalar.value {
+            case 0x09: clean.append(" ")
+            case 0x0A, 0x2028, 0x2029: clean.append("\n")
+            case 0...0x1F, 0x7F...0x9F, 0x061C, 0x200B, 0x200E, 0x200F,
+                 0x202A...0x202E, 0x2060, 0x2066...0x2069, 0xFEFF: continue
+            default: clean.unicodeScalars.append(scalar)
+            }
+        }
+        if !multiline {
+            clean = clean.replacingOccurrences(of: #"\s*\n\s*"#, with: " ", options: .regularExpression)
+        }
+        clean = clean.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        guard clean.count > characters || clean.utf8.count > bytes else { return clean }
+        var result = ""
+        var remaining = bytes - "…".utf8.count
+        for char in clean.prefix(characters - 1) {
+            let count = char.utf8.count
+            guard count <= remaining else { break }
+            result.append(char)
+            remaining -= count
+        }
+        while result.last?.isWhitespace == true { result.removeLast() }
+        return result.isEmpty ? nil : result + "…"
     }
 }
 

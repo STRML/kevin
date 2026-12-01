@@ -5389,6 +5389,29 @@
         }
       }
     },
+    "%lld. %@" : {
+      "comment" : "One numbered choice in an Agent notification",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld. %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld. %2$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld. %2$@"
+          }
+        }
+      }
+    },
     "%lld-day" : {
       "comment" : "Usage Limits window name: a 3-day window",
       "localizations" : {

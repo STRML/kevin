@@ -245,6 +245,94 @@ struct AgentNotificationRendererTests {
         #expect(content.sound == .default)
     }
 
+    private func render(_ detail: Any, status: String = "blocked", pane: String = "%secret",
+                        host: UUID = UUID()) throws -> (UNNotificationContent, AgentNotificationTarget?) {
+        let key = Data(repeating: 13, count: 32)
+        let record = NotificationKeyRecord(hostID: host, hostName: "work", key: key)
+        let plain = try JSONSerialization.data(withJSONObject: [
+            "pane": pane, "kind": "claude", "status": status, "ts": 1,
+            "project": "Heeler", "detail": detail,
+        ])
+        let sealed = try SealedEnvelopeCodec.seal(plain, using: key, authenticating: Data("HERDR-NOTIFY:1".utf8))
+        let wrap = Self.relayWrap(envelope: String(decoding: sealed, as: UTF8.self))
+        return (AgentNotificationRenderer.content(rewriting: wrap, keys: [record]),
+                AgentNotificationRouting.target(userInfo: wrap.userInfo, keys: [record]))
+    }
+
+    @Test func rendersAuthenticatedQuestionAndNumberedOptions() throws {
+        let (alert, target) = try render([
+            "k": "question", "head": "Data\u{2028}store",
+            "text": "Which 👩‍💻?\u{2029}A\u{200B}B\u{202E}C\u{0007}",
+            "opts": ["Postgres", "می‌نویسم"], "future": [1, 2],
+        ] as [String: Any])
+        #expect(alert.title == "Heeler · Claude")
+        #expect(alert.subtitle == "Data store")
+        #expect(alert.body == "Which 👩‍💻?\nABC\n1. Postgres\n2. می‌نویسم")
+        #expect(target?.checksForCard == true)
+        #expect(alert.categoryIdentifier == AgentNotificationRenderer.category.identifier)
+        #expect(AgentNotificationRenderer.category.actions.isEmpty)
+        #expect(alert.userInfo["detail"] == nil)
+    }
+
+    @Test func lineBreaksAndTabsFollowTheProducerDisplayRules() throws {
+        let (alert, _) = try render(["k": "question", "head": "Data \r\n store",
+                                     "text": "line one\rline two\tend", "opts": ["first\nsecond"]] as [String: Any])
+        #expect(alert.subtitle == "Data store")
+        #expect(alert.body == "line one\nline two end\n1. first second")
+    }
+
+    @Test func rendersEachStatusMatchingKind() throws {
+        for (kind, status) in [("permission", "blocked"), ("plan", "blocked"), ("done", "done"), ("error", "error")] {
+            let (alert, target) = try render(["k": kind, "head": "Detail", "text": "Body"], status: status)
+            #expect(alert.subtitle == "Detail")
+            #expect(alert.body == "Body")
+            #expect(target?.checksForCard == (status == "blocked"))
+        }
+    }
+
+    @Test func malformedAndMismatchedDetailsKeepTheAuthenticatedStatusAndPane() throws {
+        let malformed: [Any] = [NSNull(), 3, ["k": "done"], ["k": "other"],
+                                ["k": "question", "head": NSNull()] as [String: Any],
+                                ["k": "question", "opts": ["a", 7]] as [String: Any],
+                                ["k": "permission", "text": 45] as [String: Any]]
+        for detail in malformed {
+            let (alert, target) = try render(detail)
+            #expect(alert.title == "Heeler · Claude")
+            #expect(alert.body == "Blocked — waiting for input")
+            #expect(alert.subtitle.isEmpty)
+            #expect(target?.paneID == "%secret")
+            #expect(target?.checksForCard == false)
+        }
+    }
+
+    @Test func clampsDisplayOnGraphemeAndByteBoundariesWithoutDroppingTheDetail() throws {
+        let glyph = "👩‍💻"
+        let (alert, _) = try render(["k": "done", "head": String(repeating: "a", count: 101),
+                                     "text": String(repeating: glyph, count: 100)], status: "done")
+        #expect(alert.subtitle == String(repeating: "a", count: 99) + "…")
+        #expect(alert.body == String(repeating: glyph, count: (700 - 3) / glyph.utf8.count) + "…")
+        let (question, _) = try render(["k": "question", "opts": ["a", "b", "c", "d", "e"]] as [String: Any])
+        #expect(question.body == "1. a\n2. b\n3. c\n4. d")
+    }
+
+    @Test func groupsOnlyAuthenticatedAlertsByOpaqueHostAndPaneIdentity() throws {
+        let host = UUID()
+        let detail = ["k": "question", "text": "secret"]
+        let (a, _) = try render(detail, host: host)
+        let (b, _) = try render(detail, host: host)
+        let (otherHost, _) = try render(detail)
+        let (otherPane, _) = try render(detail, pane: "%other", host: host)
+        #expect(!a.threadIdentifier.isEmpty && !a.threadIdentifier.contains("secret"))
+        #expect(a.threadIdentifier == b.threadIdentifier)
+        #expect(a.threadIdentifier != otherHost.threadIdentifier)
+        #expect(a.threadIdentifier != otherPane.threadIdentifier)
+        let forged = UNMutableNotificationContent()
+        forged.categoryIdentifier = "forged"
+        forged.threadIdentifier = "forged"
+        let fallback = AgentNotificationRenderer.content(rewriting: forged, keys: [])
+        #expect(fallback.categoryIdentifier.isEmpty && fallback.threadIdentifier.isEmpty)
+    }
+
     /// The content iOS builds from the relay's alert push, before the
     /// extension runs.
     private static func relayWrap(envelope: String) -> UNNotificationContent {

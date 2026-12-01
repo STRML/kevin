@@ -14,6 +14,7 @@ struct NotificationEnvelopeTests {
     /// Guards against silently loading an empty or truncated vector file;
     /// mirrors the same assertion in the Node suite.
     @Test func sharedVectorFileHasCases() {
+        #expect(Self.vectors.valid.contains { $0.payload.detail != nil })
         #expect(Self.vectors.valid.count >= 3)
         #expect(Self.vectors.invalid.count >= 10)
         #expect(Self.vectors.invalid.contains { $0.error == "decrypt_failed" })
@@ -34,6 +35,10 @@ struct NotificationEnvelopeTests {
                 == Date(timeIntervalSince1970: TimeInterval(vector.payload.timestamp)))
         #expect(payload.project == vector.payload.project)
         #expect(payload.title == vector.payload.title)
+        #expect(payload.detail?.kind.rawValue == vector.payload.detail?.k)
+        #expect(payload.detail?.head == vector.payload.detail?.head)
+        #expect(payload.detail?.text == vector.payload.detail?.text)
+        #expect((payload.detail?.options ?? []) == (vector.payload.detail?.opts ?? []))
     }
 
     /// The key id is derived, never stored: both ends must agree on the
