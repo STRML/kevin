@@ -121,10 +121,11 @@ export function openRequests(connect) {
 }
 
 /**
- * Subscribes to the event stream. `onAck`, `onEvent` and `onHeartbeat` are called
- * as the frames arrive, and `closed` resolves with `{reason, isAcknowledged}`.
+ * Subscribes to the event stream. `onAck` and `onEvent` are called as the frames
+ * arrive, and `closed` resolves with `{reason, isAcknowledged}`. A heartbeat only
+ * shows the stream is alive.
  */
-export function openEventStream(connect, params, { onAck, onEvent, onHeartbeat }) {
+export function openEventStream(connect, params, { onAck, onEvent }) {
   const socket = connect();
   let isAcknowledged = false;
   let silence = null;
@@ -141,7 +142,6 @@ export function openEventStream(connect, params, { onAck, onEvent, onHeartbeat }
           isAcknowledged = true;
           onAck(frame);
         } else if (frame?.type === "event") onEvent(frame);
-        else if (frame?.type === "heartbeat") onHeartbeat(frame);
         else if (frame?.ok === false) {
           drop(new CmuxRequestError("events.stream", String(frame.error?.code ?? "unknown error")));
         }

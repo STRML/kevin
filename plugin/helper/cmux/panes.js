@@ -5,6 +5,8 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
+import { UNCONFIRMED_DIALOG, isDialog } from "./signals.js";
+
 const VERSION = 1;
 const VERDICT_LIFE_MS = 60_000;
 const ACTIVITY_FIELDS = { strong: "strongAt", weak: "weakAt", request: "requestAt" };
@@ -166,10 +168,16 @@ export class PaneBook {
     }
   }
 
-  /** After lost events, what a program last said may no longer hold. */
+  /**
+   * After lost events, what a program last said may no longer hold. An open
+   * dialog stays, unconfirmed: a program reports only changes, so dropping it
+   * would leave one still open unannounced.
+   */
   forgetProgramStates(boot) {
     if (boot !== this.#book.boot) return;
-    for (const pane of Object.values(this.#book.panes)) pane.programState = null;
+    for (const pane of Object.values(this.#book.panes)) {
+      pane.programState = isDialog(pane.programState) ? UNCONFIRMED_DIALOG : null;
+    }
   }
 
   keepOnly(surfaces) {

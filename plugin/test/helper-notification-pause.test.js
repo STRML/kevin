@@ -12,7 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { start } from "../helper/cmux/follower.js";
 import { createApnsSender } from "../helper/shared/delivery/apns.js";
 import { startApnsFor } from "./support/fake-apns.js";
-import { FakeCmux } from "./support/fake-cmux.js";
+import { FakeCmux, surfaceId } from "./support/fake-cmux.js";
 
 const DEBOUNCE_MS = 15;
 const TIMINGS = { pollMs: 10, reconcileMs: 20, retryDelayMs: 20, refreshGapMs: 5, resubscribeMs: 15 };
@@ -166,6 +166,43 @@ suite("an alert APNs puts off for fifteen minutes", () => {
     await waitFor(() => delivered().length === 1, "the slow device's delivery");
     await clock.advance(3_600_000);
     assert.deepEqual([sentTo(slow).length, sentTo(failing).length], [2, 6]);
+  });
+
+  test("keeps a device's last try though another device's shorter wait comes first", async () => {
+    const slow = "a0".repeat(32);
+    const failing = "b0".repeat(32);
+    register(slow, failing);
+    const tries = { [slow]: 0, [failing]: 0 };
+    answer = (request) => {
+      const { token } = request.body;
+      tries[token] += 1;
+      if (token === failing) return { status: 429, headers: { "retry-after": "1" } };
+      // The fifth send, at 450 s, is put off for fifteen minutes; the sixth goes through.
+      if (tries[token] === 5) return { status: 429, headers: { "retry-after": "900" } };
+      return tries[token] < 5 ? { status: 429, headers: { "retry-after": "1" } } : { status: 200 };
+    };
+    cmux.notify("a", "Permission");
+    await waitFor(() => apns.requests.length === 2, "a send to each device");
+    await sleep(30);
+    await clock.advance(1_349_000);
+    assert.equal(tries[slow], 5);
+    await clock.advance(2_000);
+    await waitFor(() => delivered().length === 1, "the slow device's delivery");
+    await clock.advance(3_600_000);
+    assert.deepEqual([tries[slow], tries[failing]], [6, 6]);
+  });
+
+  test("is still sent when the pause ends though the pane was decided again during it", async () => {
+    cmux.notify("a", "Permission");
+    await waitFor(() => apns.requests.length === 1, "the first send");
+    await sleep(30);
+    await clock.advance(100_000);
+    for (const focused of [surfaceId("a"), null]) {
+      cmux.focused = focused;
+      await settle();
+    }
+    await clock.advance(801_000);
+    await waitFor(() => delivered().length === 1, "the delivery after the pause");
   });
 
   test("still gives up after five sends that APNs refused", async () => {

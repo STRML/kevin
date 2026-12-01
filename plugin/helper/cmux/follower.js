@@ -10,7 +10,7 @@ import { normalizeTmuxSocketName } from "../tmux/socket-name.js";
 import { processInspector, userActivityReader } from "./host.js";
 import { CMUX_SESSION, cmuxNotifier, wantsCmuxFollower } from "./notifier.js";
 import { PaneBook } from "./panes.js";
-import { agentKindNamed, noticesBySurface, paneSignal } from "./signals.js";
+import { agentKindNamed, isDialog, noticesBySurface, paneSignal } from "./signals.js";
 import { CmuxRequestError, isRefusal, openEventStream, openRequests, socketConnector } from "./socket.js";
 
 const TIMINGS = {
@@ -22,6 +22,8 @@ const TIMINGS = {
   resubscribeMs: 250,
   catchUpMs: 20,
   steadyMs: 60_000,
+  // How long a replay may go nowhere before it is given up.
+  stallSkipMs: 60_000,
 };
 // Only what `paneSignal` reads, and the one event that brings a push forward.
 // cmux closes a subscriber it cannot write to at once, so less is safer.
@@ -33,8 +35,8 @@ const EVENT_NAMES = [
   "program_status.changed",
   "notification.created",
 ];
-// A replay that gets nowhere this often is given up.
-const STALL_LIMIT = 2;
+// The longest wait between tries at a replay that gets nowhere.
+const STALL_WAIT_CEILING_MS = 5000;
 const NO_SERVER_CODES = new Set(["ENOENT", "ENOTDIR", "ECONNREFUSED", "ENOTSOCK"]);
 
 const coveredByTmux = (directory) => (verdict) =>
@@ -68,7 +70,7 @@ async function snapshot(requests, { userActive, complain, book }) {
   const notices = noticesBySurface(list?.notifications);
   // Presence only matters to a notice nobody has read, or an open dialog.
   const isInView = terminals.some((terminal) => terminal.id.toUpperCase() === focused);
-  const isWaiting = notices.get(focused)?.read === false || book.paneFor(focused).programState === "blocked";
+  const isWaiting = notices.get(focused)?.read === false || isDialog(book.paneFor(focused).programState);
   const watched = isInView && isWaiting && (await userActive()) ? focused : null;
   return { terminals, notices, watched };
 }
@@ -116,6 +118,33 @@ function alarm() {
 }
 
 /**
+ * A replay that delivers nothing, tried again with a growing wait. It may hold a
+ * dialog only an event reports, so it is given up only after a long while.
+ */
+function replayStall({ timings }) {
+  let since = null;
+  let tries = 0;
+  return {
+    /** The wait before the next try, or "skip" once the replay has been stuck too long. */
+    note(isStuck) {
+      if (!isStuck) {
+        since = null;
+        tries = 0;
+        return null;
+      }
+      since ??= Date.now();
+      if (Date.now() - since >= timings.stallSkipMs) {
+        since = null;
+        tries = 0;
+        return "skip";
+      }
+      tries += 1;
+      return Math.min(timings.resubscribeMs * 2 ** (tries - 1), STALL_WAIT_CEILING_MS);
+    },
+  };
+}
+
+/**
  * The event stream, subscribed again whenever it closes, from the last event
  * received. Throws when cmux is gone or will not serve this process.
  */
@@ -123,13 +152,24 @@ async function keepSubscribed({ connect, book, timings, signal, onAck, onEvent, 
   // Past what the book has saved, by the events still waiting to be read.
   let received = { boot: book.boot, seq: book.seq ?? 0 };
   let failureWait = timings.retryDelayMs;
-  let stalls = 0;
+  const stall = replayStall({ timings });
   const pause = (ms) => delay(ms, undefined, { signal }).catch(() => {});
+  // A replay read through covers every event up to the sequence its ack named,
+  // those not asked for included. A heartbeat's sequence covers no such thing:
+  // it counts events still waiting to be written here.
+  const advanceTo = (seq) => {
+    if (seq <= received.seq) return;
+    received.seq = seq;
+    health.covered(seq);
+  };
   while (!signal.aborted) {
     const after = received.seq;
     let ack = null;
     let delivered = 0;
     let isOutdated = false;
+    const finishReplay = () => {
+      if (delivered === (ack.replay_count ?? 0)) advanceTo(ack.resume?.latest_seq ?? 0);
+    };
     const stream = openEventStream(
       connect,
       { names: EVENT_NAMES, include_heartbeats: true, after_seq: after },
@@ -146,15 +186,14 @@ async function keepSubscribed({ connect, book, timings, signal, onAck, onEvent, 
           received = { boot: frame.boot_id, seq: after };
           health.opened();
           onAck(frame);
+          finishReplay();
         },
         onEvent(event) {
           if (ack === null || event.boot_id !== ack.boot_id) return;
           delivered += 1;
           received.seq = Math.max(received.seq, event.seq);
           onEvent(event);
-        },
-        onHeartbeat(frame) {
-          if (ack !== null && frame.boot_id === ack.boot_id) received.seq = Math.max(received.seq, frame.latest_seq ?? 0);
+          finishReplay();
         },
       },
     );
@@ -173,11 +212,13 @@ async function keepSubscribed({ connect, book, timings, signal, onAck, onEvent, 
     failureWait = timings.retryDelayMs;
     health.dropped();
     const replayCount = ack.replay_count ?? 0;
-    stalls = delivered === 0 && replayCount > 0 ? stalls + 1 : 0;
-    if (stalls >= STALL_LIMIT) {
+    const stuck = stall.note(delivered === 0 && replayCount > 0);
+    if (stuck === "skip") {
       received.seq = ack.resume?.latest_seq ?? received.seq;
       health.skipped(received.seq);
-      stalls = 0;
+    } else if (stuck !== null) {
+      await pause(stuck);
+      continue;
     }
     await pause(delivered > 0 && delivered < replayCount ? timings.catchUpMs : timings.resubscribeMs);
   }
@@ -201,7 +242,7 @@ function streamHealth({ steadyMs, log }) {
       clearTimeout(steady);
       if (isDropping) return;
       isDropping = true;
-      log("cmux: the event stream dropped and is being reopened; alerts still come from cmux's notification list");
+      log("cmux: the event stream dropped and is being reopened; cmux's notification list is still read while it answers");
     },
     stop: () => clearTimeout(steady),
   };
@@ -246,8 +287,12 @@ async function watch({ directory, connect, book, notifier, userActive, timings, 
       opened: health.opened,
       dropped: health.dropped,
       failed: (reason) => complain(`cannot subscribe to cmux's events: ${reason.message}`),
+      covered(seq) {
+        const boot = book.boot;
+        enqueue(() => book.noteSequence(seq, boot));
+      },
       skipped(seq) {
-        complain("some events could not be replayed and were skipped");
+        say(`events up to ${seq} could not be replayed and were skipped`);
         const boot = book.boot;
         enqueue(() => {
           book.noteSequence(seq, boot);

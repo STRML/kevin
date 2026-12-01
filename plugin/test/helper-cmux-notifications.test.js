@@ -24,6 +24,7 @@ const TIMINGS = {
   resubscribeMs: 15,
   catchUpMs: 2,
   steadyMs: 150,
+  stallSkipMs: 400,
 };
 
 let directory;
@@ -588,13 +589,67 @@ suite("cmux event stream drops", () => {
     assert.deepEqual(cursors, [...cursors].sort((left, right) => left - right));
   });
 
-  test("gives up a replay that gets nowhere and listens from now", async () => {
+  test("gives up a replay only after it has gone nowhere for a long while, and says so", async () => {
+    for (let prompt = 0; prompt < 5; prompt += 1) cmux.hook("a", "UserPromptSubmit");
+    cmux.replayLimit = 0;
+    const began = Date.now();
+    launch();
+    await waitFor(() => cmux.streaming, "a live subscription", 3000);
+    assert.ok(Date.now() - began >= slowRetries.stallSkipMs, `${Date.now() - began} ms`);
+    assert.equal(cmux.streamParams.at(-1).after_seq, cmux.seq);
+    assert.equal(lines("could not be replayed"), 1);
+  });
+
+  test("waits longer between tries at a replay that gets nowhere", async () => {
     for (let prompt = 0; prompt < 5; prompt += 1) cmux.hook("a", "UserPromptSubmit");
     cmux.replayLimit = 0;
     launch();
-    await waitFor(() => cmux.streaming, "a live subscription", 2000);
+    await sleep(350);
+    assert.ok(cmux.streamParams.length <= 6, `${cmux.streamParams.length} subscriptions in 350 ms`);
+  });
+
+  test("pushes an OMP dialog whose replay got nowhere for a while", async () => {
+    cmux.addPane("a", { source: "omp" });
+    launch();
+    await settle();
+    cmux.hook("a", "UserPromptSubmit", 100, "omp");
+    await settle();
+    cmux.replayLimit = 0;
+    const before = cmux.streamParams.length;
+    cmux.cutStreams();
+    cmux.program("a", "blocked");
+    await waitFor(() => cmux.streamParams.length >= before + 3, "three more subscriptions", 2000);
+    cmux.replayLimit = Infinity;
+    await waitFor(() => sent.length === 1, "the push", 2000);
+    assert.deepEqual(statuses(), ["blocked"]);
+  });
+
+  test("does not pass an unwritten event because a heartbeat counted it", async () => {
+    cmux.addPane("a", { source: "omp" });
+    launch();
+    await settle();
+    cmux.hook("a", "UserPromptSubmit", 100, "omp");
+    await settle();
+    cmux.holding = true;
+    cmux.program("a", "blocked");
+    cmux.heartbeat();
+    await sleep(30);
+    cmux.holding = false;
+    cmux.cutStreams();
+    await waitFor(() => sent.length === 1, "the push", 2000);
+    assert.deepEqual(statuses(), ["blocked"]);
+  });
+
+  test("moves a quiet cursor up to what a finished replay covered", async () => {
+    launch();
+    await settle();
+    // Events the helper does not ask for still move cmux's sequence.
+    for (let tool = 0; tool < 5; tool += 1) cmux.hook("a", "PreToolUse");
+    cmux.cutStreams();
+    await waitFor(() => cmux.streaming, "a new subscription", 1000);
+    cmux.cutStreams();
+    await waitFor(() => cmux.streaming, "another subscription", 1000);
     assert.equal(cmux.streamParams.at(-1).after_seq, cmux.seq);
-    assert.equal(lines("could not be replayed"), 1);
   });
 
   test("resumes after the last event received, though its process is still being read", async () => {

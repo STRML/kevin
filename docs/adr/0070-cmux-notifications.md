@@ -29,10 +29,12 @@ carries no subagent marker.
   enlarge the buffer, so it asks for less and recovers. It subscribes by event
   name, which cmux applies to replayed and live events: six agent hooks,
   `sidebar.metadata.updated`, `program_status.changed` and
-  `notification.created`. A closed stream is subscribed again after 250 ms, from
-  the last event received, and after 20 ms while a replay is being read through.
-  Only subscriptions that fail before their acknowledgement back off. A replay
-  that delivers nothing twice is skipped. The log says when the stream starts
+  `notification.created`. A closed stream is subscribed again after 250 ms, from the last event
+  received or, once a replay is read through, the sequence it covered (a
+  heartbeat's counts events not yet written), and after 20 ms while a replay is being read through.
+  Only subscriptions that fail before their acknowledgement back off. A replay that delivers
+  nothing is tried again with a growing wait, and skipped only after a minute,
+  with a log line. The log says when the stream starts
   dropping and when it has held for a minute.
 - **Snapshots outlive the stream.** They go on over the request connection while
   the stream is down. A request connection that cmux closed is reopened, and is
@@ -74,9 +76,11 @@ carries no subagent marker.
   `blocked` report is another dialog and pushes again. A tool running
   beside the dialog, a cleared notification and an old read notification leave it
   open. Other agents' records are not read, because their permission prompts
-  already arrive as notifications. After lost events the Helper forgets what was
-  last reported, and ends a Blocked episode that only that report held; one with
-  an unread prompt behind it stays. Its `error` state is not read.
+  already arrive as notifications. After lost events an open dialog
+  stays, unconfirmed, because a dialog still open is never reported again: a
+  later report, a submitted prompt or a newer notification ends it. A dialog
+  that closed in the lost events can therefore push once, which costs less than
+  an Agent left waiting unannounced. Its `error` state is not read.
 - **Seen.** A read notification is seen. So is a pane that is focused in a
   frontmost cmux window while the user is at the Mac: its screen is unlocked and
   it had input in the last two minutes. A finished turn seen that way pushes

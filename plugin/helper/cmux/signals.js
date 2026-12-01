@@ -104,8 +104,13 @@ const SIGNAL_READERS = [
   ["program_status.changed", programSignal],
 ];
 
+/** A dialog last reported open, in events lost since: nothing has said it closed. */
+export const UNCONFIRMED_DIALOG = "unconfirmed";
+
+export const isDialog = (programState) => programState === "blocked" || programState === UNCONFIRMED_DIALOG;
+
 /** Whether the pane's Agent itself says a dialog waits. Only OMP's word is taken (ADR 0070). */
-export const holdsDialog = (pane) => pane.kind === "omp" && pane.programState === "blocked";
+export const holdsDialog = (pane) => pane.kind === "omp" && isDialog(pane.programState);
 
 /** `{surface, kind, pid, lastingProcess, activity, at}`, with `programState` for a status report, or null. */
 export function paneSignal(event) {

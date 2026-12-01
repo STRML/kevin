@@ -27,6 +27,8 @@ export class FakeCmux {
   rejectStreams = false;
   afterAck = () => {};
   answerDelayMs = 0;
+  /** Events are retained and counted but not yet written to subscribers. */
+  holding = false;
   #requestSockets = new Set();
   #retained = [];
   #sockets = new Set();
@@ -141,7 +143,7 @@ export class FakeCmux {
     };
     this.#retained.push(frame);
     for (const [stream, accepts] of this.#streams) {
-      if (accepts(frame)) stream.write(`${JSON.stringify(frame)}\n`);
+      if (!this.holding && accepts(frame)) stream.write(`${JSON.stringify(frame)}\n`);
     }
   }
 
@@ -177,6 +179,12 @@ export class FakeCmux {
   cutRequests() {
     for (const socket of this.#requestSockets) socket.destroy();
     this.#requestSockets.clear();
+  }
+
+  heartbeat() {
+    this.sendRaw(
+      `${JSON.stringify({ type: "heartbeat", protocol: "cmux-events", version: 1, boot_id: this.bootId, latest_seq: this.seq })}\n`,
+    );
   }
 
   sendRaw(line) {

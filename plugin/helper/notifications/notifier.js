@@ -58,17 +58,15 @@ const realRetryTimers = {
   clear: clearTimeout,
 };
 
-const hasTriesLeft = (failure) => (failure?.armed ?? 0) < RETRY_ATTEMPT_LIMIT;
+const hasTriesLeft = (failure) => (failure?.retries ?? 0) < RETRY_ATTEMPT_LIMIT;
 
 /**
- * How long until one device's failed send is worth trying again, using up one of
- * its tries. A send refused during a pause asked nothing of APNs, so it costs
- * none and only waits the pause out.
+ * How long after its failure one device's send is due again. A send refused
+ * during a pause asked nothing of APNs, so it only waits the pause out.
  */
-function nextTryIn(failure) {
+function waitFor(failure) {
   if (failure.isRefused) return Math.max(failure.waitMs, REFUSED_RETRY_FLOOR_MS);
-  const backoffMs = Math.min(RETRY_FIRST_DELAY_MS * 2 ** failure.armed, RETRY_DELAY_CEILING_MS);
-  failure.armed += 1;
+  const backoffMs = Math.min(RETRY_FIRST_DELAY_MS * 2 ** failure.retries, RETRY_DELAY_CEILING_MS);
   return Math.max(backoffMs, failure.waitMs);
 }
 
@@ -95,12 +93,10 @@ class Terminal {
   /** The wait before trying a failed send again, apart from the debounce. */
   retryTimer = null;
   /**
-   * Each device the current state has yet to reach, by token: the waits armed for
-   * it, and what held its last send back.
+   * Each device the current state has yet to reach, by token: the retries it has
+   * used, what held its last send back, and how much of its wait is left.
    */
   failures = new Map();
-  /** The tokens the wait under way was armed for. */
-  retrying = new Set();
   /** A decision found nothing could be sent, so the next report decides again. */
   awaitsSender = false;
 
@@ -206,8 +202,10 @@ export function createNotifier({
     const gone = [];
     const failed = [];
     for (const device of devices) {
-      // A device out of tries waits for a report, and stays unsent until one.
-      if (isRetry && !terminal?.retrying.has(device.token) && !hasTriesLeft(failures.get(device.token))) {
+      // A retry sends to those due now: the rest keep their wait, or, out of
+      // tries, wait for a report.
+      const earlier = failures.get(device.token);
+      if (isRetry && earlier !== undefined && !(hasTriesLeft(earlier) && earlier.dueInMs === 0)) {
         failed.push(device.token);
         continue;
       }
@@ -218,11 +216,13 @@ export function createNotifier({
         failures.delete(device.token);
       } catch (error) {
         failed.push(device.token);
-        failures.set(device.token, {
-          armed: failures.get(device.token)?.armed ?? 0,
-          waitMs: error.retryInMs ?? 0,
-          isRefused: error.code === "backing_off",
-        });
+        const isRefused = error.code === "backing_off";
+        // Only a retry that reached APNs uses up one of the device's tries.
+        const used = isRetry && !isRefused ? 1 : 0;
+        const failure = { retries: (earlier?.retries ?? 0) + used, waitMs: error.retryInMs ?? 0, isRefused };
+        // A try between retries leaves the wait under way as it was.
+        if (!isRetry && earlier !== undefined) Object.assign(earlier, failure);
+        else failures.set(device.token, { ...failure, dueInMs: null });
         if (error.code !== "backing_off") say(key, `could not notify about ${JSON.stringify(address)}: ${error.message}`);
       }
     }
@@ -319,15 +319,23 @@ export function createNotifier({
     terminal.timer.unref?.();
   }
 
-  /** Decides again by itself, apart from the debounce and whatever it is waiting for. */
+  /**
+   * Decides again by itself, apart from the debounce and whatever it is waiting
+   * for, when the first unsent device is due.
+   */
   function retryLater(key, memory, address, terminal) {
     const unsent = new Set([...terminal.unsentStatus, ...terminal.unsentTurn]);
-    const due = [...terminal.failures].filter(([token, failure]) => unsent.has(token) && hasTriesLeft(failure));
-    if (due.length === 0) return;
-    const delayMs = Math.min(...due.map(([, failure]) => nextTryIn(failure)));
-    terminal.retrying = new Set(due.map(([token]) => token));
+    const waiting = [...terminal.failures]
+      .filter(([token, failure]) => unsent.has(token) && hasTriesLeft(failure))
+      .map(([, failure]) => failure);
+    if (waiting.length === 0) return;
+    for (const failure of waiting) failure.dueInMs ??= waitFor(failure);
+    const delayMs = Math.min(...waiting.map((failure) => failure.dueInMs));
     terminal.retryTimer = retryTimers.set(() => {
       terminal.retryTimer = null;
+      for (const failure of waiting) {
+        if (failure.dueInMs !== null) failure.dueInMs = Math.max(failure.dueInMs - delayMs, 0);
+      }
       // A debounce under way is about a change, and its decision tries this too.
       return terminal.timer === null ? decideNext(key, memory, address, terminal, true) : undefined;
     }, delayMs);
