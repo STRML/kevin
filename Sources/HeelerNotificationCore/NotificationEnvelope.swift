@@ -196,12 +196,16 @@ struct AgentNotificationDetail: Decodable, Sendable, Equatable {
         let header = try fields.contains(.head) ? fields.decode(String.self, forKey: .head) : nil
         let body = try fields.contains(.text) ? fields.decode(String.self, forKey: .text) : nil
         let labels = try fields.contains(.opts) ? fields.decode([String].self, forKey: .opts) : []
-        head = header.flatMap { Self.display($0, characters: 100, bytes: 400) }
-        text = body.flatMap { Self.display($0, characters: .max, bytes: 700, multiline: true) }
-        options = Array(labels.lazy.compactMap { Self.display($0, characters: 60, bytes: 240) }.prefix(4))
+        head = NotificationDisplayText.clean(header, characters: 100, bytes: 400)
+        text = NotificationDisplayText.clean(body, bytes: 700, multiline: true)
+        options = Array(labels.lazy.compactMap { NotificationDisplayText.clean($0, characters: 60, bytes: 240) }.prefix(4))
     }
+}
 
-    private static func display(_ input: String, characters: Int, bytes: Int, multiline: Bool = false) -> String? {
+/// Plain text shown from an authenticated notification, clamped at grapheme boundaries.
+enum NotificationDisplayText {
+    static func clean(_ input: String?, characters: Int = .max, bytes: Int = .max, multiline: Bool = false) -> String? {
+        guard let input else { return nil }
         var clean = ""
         let normalized = input.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         for scalar in normalized.unicodeScalars {
