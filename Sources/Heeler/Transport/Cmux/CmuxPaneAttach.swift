@@ -16,11 +16,12 @@ final class CmuxPaneAttach {
     private let input = TerminalAttachInputQueue()
     private var encoder = CmuxGridEncoder()
     private var pendingGrid: CmuxGrid?
+    private var lastGrid: CmuxGrid?
     private var reader: CheckedContinuation<Data?, any Error>?
     private var readID: UUID?
     private let reports = AsyncStream<TerminalSizeReport>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    private var report = TerminalSizeReport(client: "local")
-    private var lostSizeOwnership = false
+    private var report = TerminalSizeReport(owner: "other", client: "local", offersSizeTakeOver: true)
+    private var lostSizeOwnership = true
     private var inputTask: Task<Void, Never>?
     private var closed = false
     private var failure: (any Error)?
@@ -38,10 +39,10 @@ final class CmuxPaneAttach {
 
     func open(columns: Int? = nil, rows: Int? = nil, visible: Bool = true) -> TerminalAttachSession {
         self.visible = visible
-        let takesOpeningSize = visible && columns != nil && rows != nil
         if let columns, let rows {
             size = (columns, rows)
-            if visible { input.resize(cols: columns, rows: rows) }
+            report.local = .init(columns: columns, rows: rows)
+            reports.continuation.yield(report)
         }
         inputTask = Task {
             do {
@@ -60,8 +61,8 @@ final class CmuxPaneAttach {
             }),
             sizeReports: reports.stream,
             sizeOwnership: TerminalSizeOwnership(
-                take: { await self.takeSize() }, fit: { await self.takeSize() },
-                opened: { takesOpeningSize ? await self.openingSize() : nil },
+                take: { await self.takeSize() }, fit: { await self.showWithoutTakingSize() },
+                opened: { .notSent },
                 viewerLeft: { [input] in input.perform { try await self.leaveView() } }),
             ender: { await self.end() })
     }
@@ -107,7 +108,9 @@ final class CmuxPaneAttach {
 
     private func resize(_ columns: Int, _ rows: Int) async throws {
         guard columns > 0, rows > 0 else { return }
+        let changed = size?.0 != columns || size?.1 != rows
         size = (columns, rows)
+        if changed { receive(lastGrid) }
         report.local = .init(columns: columns, rows: rows)
         reports.continuation.yield(report)
         guard visible, !lostSizeOwnership else { return }
@@ -131,11 +134,9 @@ final class CmuxPaneAttach {
         try await resize(size.0, size.1)
     }
 
-    private func openingSize() async -> TerminalSizeTake {
-        do {
-            try await input.performAcknowledged {}
-            return claimedSize ? .taken : .refused
-        } catch { return .unknown }
+    private func showWithoutTakingSize() -> TerminalSizeTake {
+        visible = true
+        return claimedSize ? .taken : .notSent
     }
 
     func lostSize() {
@@ -148,9 +149,10 @@ final class CmuxPaneAttach {
 
     private func leaveView() async throws {
         visible = false
+        lostSizeOwnership = true
         guard claimedSize else { return }
         claimedSize = false
-        report.owner = nil
+        report.owner = "other"
         reports.continuation.yield(report)
         try await write(.clearViewport)
     }
@@ -162,6 +164,7 @@ final class CmuxPaneAttach {
             report.server = dimensions
             reports.continuation.yield(report)
         }
+        lastGrid = grid
         pendingGrid = grid
         guard let reader, let paint = paint() else { return }
         self.reader = nil
@@ -174,7 +177,7 @@ final class CmuxPaneAttach {
     private func paint() -> Data? {
         guard let grid = pendingGrid else { return nil }
         pendingGrid = nil
-        let bytes = encoder.encode(grid).bytes
+        let bytes = encoder.encode(grid, local: size.map { CmuxGrid.Size(columns: $0.0, rows: $0.1) }).bytes
         return bytes.isEmpty ? nil : bytes
     }
 
@@ -210,6 +213,7 @@ final class CmuxPaneAttach {
         let waiting = reader
         reader = nil
         pendingGrid = nil
+        lastGrid = nil
         if let error { waiting?.resume(throwing: error) } else { waiting?.resume(returning: nil) }
     }
 
