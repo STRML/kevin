@@ -1,6 +1,6 @@
 // Whether this Mac can send to Apple, for the app to show (ADR 0069). The
-// Helper writes `apns-status.json` beside the registrations: one word and the
-// time it last looked, never the key's content, path or id.
+// Helper writes `apns-status.json` beside the registrations: the version, one word
+// and the time it last looked, never the key's content, path or id.
 
 import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -18,7 +18,7 @@ export function apnsStateOf({ problem, state }) {
 function writeStatus(directory, apns) {
   const path = join(directory, STATUS_FILE);
   const temp = `${path}.${process.pid}.tmp`;
-  writeFileSync(temp, JSON.stringify({ apns, updated_at: Math.floor(Date.now() / 1000) }), { mode: 0o600 });
+  writeFileSync(temp, JSON.stringify({ v: 1, apns, updated_at: Math.floor(Date.now() / 1000) }), { mode: 0o600 });
   renameSync(temp, path);
 }
 

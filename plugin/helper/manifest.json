@@ -151,7 +151,7 @@
     },
     {
       "path": "shared/delivery/apns-status.js",
-      "sha256": "67731af483fe8a520b3eb91a2ceaea7daab8fbfb59b57ea762ad19a510494411"
+      "sha256": "e0f8543be6101f02fe118aa241f531f9417b5d7a02b30c4e888fa8c7a3433fcd"
     },
     {
       "path": "shared/delivery/apns-token.js",

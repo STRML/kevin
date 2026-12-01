@@ -66,7 +66,8 @@ suite("the status file", () => {
     const { keyPath } = writeApnsConfig(directory, undefined);
     const stop = keepApnsStatus({ directory, everyMs: 60_000 });
     try {
-      assert.deepEqual(Object.keys(reported()).sort(), ["apns", "updated_at"]);
+      assert.deepEqual(Object.keys(reported()).sort(), ["apns", "updated_at", "v"]);
+      assert.equal(reported().v, 1);
       assert.equal(reported().apns, "ready");
       const text = readFileSync(join(directory, STATUS_FILE), "utf8");
       for (const secret of [keyPath, KEY_ID, TEAM_ID, TOPIC]) assert.equal(text.includes(secret), false);
@@ -113,9 +114,9 @@ suite("the status file", () => {
     mock.timers.enable({ apis: ["setInterval", "Date"], now: 1_700_000_000_000 });
     const stop = keepApnsStatus({ directory, everyMs: 30_000 });
     try {
-      assert.deepEqual(reported(), { apns: "missing", updated_at: 1_700_000_000 });
+      assert.deepEqual(reported(), { v: 1, apns: "missing", updated_at: 1_700_000_000 });
       mock.timers.tick(60_000);
-      assert.deepEqual(reported(), { apns: "missing", updated_at: 1_700_000_060 });
+      assert.deepEqual(reported(), { v: 1, apns: "missing", updated_at: 1_700_000_060 });
     } finally {
       stop();
     }
