@@ -263,8 +263,8 @@ final class NotificationPreferencesStore {
                     if !standing.canRegister {
                         throw HostHelperRequirementError(message: standing.requirement ?? "")
                     }
-                    let reading = try? await files.readHelperApnsStatus()
-                    if let requirement = HostHelperApnsReport.requirement(of: reading) {
+                    let apns = try? await files.readHelperApnsStatus()
+                    if let requirement = HostHelperApnsReport.requirement(of: apns) {
                         throw HostHelperRequirementError(message: requirement)
                     }
                 }
