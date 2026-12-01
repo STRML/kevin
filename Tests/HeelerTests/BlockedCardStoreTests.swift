@@ -87,6 +87,8 @@ struct BlockedCardStoreTests {
         try await chat.tick()
         #expect(store.content == .card(card))
         try await chat.tick()
+        #expect(store.content == .card(card))
+        try await chat.tick()
         #expect(store.content == .none)
     }
 
@@ -122,6 +124,25 @@ struct BlockedCardStoreTests {
         try await chat.tick()
         #expect(store.content == .none)
         #expect(reports == [chat.stamp.holder.connectionID, nil])
+    }
+
+    @Test func aBlockedReportWakesAClearWatchAtTheNextEligibleSecond() async throws {
+        let chat = try ScriptChat("claude-01-ready")
+        defer { chat.store.end() }
+        chat.store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        let question = try ScriptChat.screen("claude-39-c8-phone-question-titled-rule", stamp: chat.stamp)
+        await chat.pane.show(question)
+        chat.store.update(activity: .blocked)
+        #expect(await chat.pane.reads == 1)
+        try await chat.tick()
+        #expect(await chat.pane.reads == 2)
+        #expect(chat.store.content == .none)
+        try await chat.tick()
+        guard case .card = chat.store.content else {
+            Issue.record("Expected the question on the second live sample")
+            return
+        }
     }
 
     @Test func statusAndTranscriptBurstsDoNotAccelerateVisibleDialogSampling() async throws {
@@ -306,9 +327,9 @@ struct BlockedCardStoreTests {
         await chat.pane.show(question)
         let end: UInt64 = transcriptAdvances ? 42 : 41
         if transcriptAdvances {
-            // Wakes the parked watcher without advancing its manual clock.
             store.update(transcript: Self.transcript(), recordEnd: end)
-            try #require(await chat.clock.parks(for: .seconds(1)))
+            #expect(await chat.pane.reads == 3)
+            try await chat.tick()
         } else {
             try await chat.tick()
             try await chat.tick()
@@ -391,6 +412,7 @@ struct BlockedCardStoreTests {
             try await chat.tick()
             #expect(reports == [run])
             try await chat.tick()
+            if change == "ready screen" { try await chat.tick() }
             if change == "different question" {
                 #expect(reports == [run])
                 return
