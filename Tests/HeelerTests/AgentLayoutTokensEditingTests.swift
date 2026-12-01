@@ -79,7 +79,7 @@ struct AgentLayoutTokensEditingTests {
         #expect(AgentLayoutTokensEditing.description(for: .statusBadge).contains("capsule"))
         #expect(AgentLayoutTokensEditing.description(for: .workspace) == "Workspace or repo folder name")
         #expect(AgentLayoutTokensEditing.description(for: .host) == "Host name")
-        #expect(AgentLayoutTokensEditing.description(for: .backend) == "Server backend (core, tui, rex, tmux)")
+        #expect(AgentLayoutTokensEditing.description(for: .backend) == "Server backend (cmux, core, tui, rex, tmux)")
         #expect(AgentLayoutTokensEditing.description(for: .status) == "Agent Status as text")
         #expect(AgentLayoutTokensEditing.description(for: .directory) == "Working directory name")
         #expect(AgentLayoutTokensEditing.description(for: .path) == "Working directory path")

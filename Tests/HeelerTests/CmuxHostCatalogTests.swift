@@ -29,6 +29,31 @@ struct CmuxHostCatalogTests {
         }
     }
 
+    private func output() throws -> ServerKindDetectionScript.Output {
+        let text = """
+            scan herdr-tui begin
+            {"sessions":[{"name":"default","default":true,"running":true}]}
+            scan herdr-tui status 0
+            scan cmux begin
+            {"t":"unavailable","reason":"not_running"}
+            scan cmux end
+            """
+        return try ServerKindDetectionScript.parse(stdout: Data(text.utf8), session: "/", nonce: "scan")
+    }
+
+    @Test func aScanListsCmuxAheadOfEveryOtherServer() throws {
+        let scan = HostServerScan(ServerKindDetection(try output(), session: "/"))
+
+        #expect(scan.servers.map(\.key.kind) == [.cmux, .herdrTUI])
+    }
+
+    @Test func addByNameDoesNotOfferCmuxOnNativeWindows() throws {
+        let scan = HostServerScan(ServerKindDetection(try output(), session: "/", isNativeWindows: true))
+
+        #expect(HostServerNameKinds(scan).offered == [.herdrTUI, .herdrCore, .tmux])
+        #expect(HostServerNameKinds(scan).initial == .herdrTUI)
+    }
+
     @Test func turningOnCmuxSurvivesRelaunchBesideAnotherServer() throws {
         let suite = "cmux-hosts-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
