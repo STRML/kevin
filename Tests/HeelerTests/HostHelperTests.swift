@@ -573,6 +573,18 @@ struct HostHelperServiceTests {
         #expect(updatedRex.requirement == nil)
     }
 
+    @Test func cmuxNotificationsRequireTheHelperThatCanFollowCmux() async throws {
+        _ = try await installer.install(
+            over: try await installer.read(), bundle: HostHelperFixture.bundle(version: "0.5.15"))
+        let older = try await installer.read()
+        #expect(!older.notificationStanding(for: .cmux).canRegister)
+
+        _ = try await installer.install(over: older, bundle: bundle)
+        let current = try await installer.read().notificationStanding(for: .cmux)
+        #expect(current.canRegister)
+        #expect(!current.drivesLiveActivity)
+    }
+
     /// An Update from `0.0.1`, ready to run.
     private func olderHelper() async throws -> HostHelperReading {
         _ = try await installer.install(

@@ -292,6 +292,7 @@ targets:
           # and screens keep their directory layout instead of flattening
           # (and colliding) at the bundle root.
           - ChatFixtures
+          - "Fixtures/*.py"
       - path: Tests/HeelerTests/ChatFixtures
         type: folder
         buildPhase: resources
@@ -352,6 +353,10 @@ targets:
         buildPhase: resources
       # Shared Host Helper version vector: the Helper the app bundles.
       - path: plugin/test-vectors/host-helper-version-v1.json
+        buildPhase: resources
+      - path: plugin/test-vectors/cmux-wire-v1.json
+        buildPhase: resources
+      - path: plugin/test-vectors/cmux-notify-v1.json
         buildPhase: resources
       # Shared push token vector (#415): read by the plugin's and the Push
       # Relay's Node tests. No Swift test reads it; every vector is bundled.
