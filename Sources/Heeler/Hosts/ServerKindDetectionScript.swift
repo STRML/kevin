@@ -42,7 +42,7 @@ enum ServerKindDetectionScript {
             printf '\\n%s cmux begin\\n' '\(nonce)'
             (
             \(CmuxProbe.script())
-            ) </dev/null
+            ) </dev/null | sed -n '/^{"t":"connected",/p; /^{"t":"unavailable",/p'
             printf '\\n%s cmux end\\n' '\(nonce)'
             fi
 

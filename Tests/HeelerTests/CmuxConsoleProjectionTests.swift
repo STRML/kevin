@@ -13,6 +13,10 @@ struct CmuxConsoleProjectionTests {
             var terminal: [String: Any] = ["id": id, "title": "Terminal \(index)", "current_directory": "/work/\(index)",
                                            "is_focused": false, "is_ready": true]
             if index == 2 { terminal["agent_source"] = "claude_code"; terminal["agent_state"] = "Running" }
+            if index == 3 { terminal["foreground_executable"] = "/Users/dev/bin/omp" }
+            if index == 4 { terminal["foreground_executable"] = "/opt/bin/agy" }
+            if index == 5 { terminal["foreground_executable"] = "/usr/local/bin/swarm" }
+            if index == 6 { terminal["foreground_executable"] = "/bin/zsh" }
             return terminal
         }
         func rows(_ workID: String, name: String) throws -> ConsolePaneRowBuilder {
@@ -34,7 +38,7 @@ struct CmuxConsoleProjectionTests {
             let agents = builder.agentRows(liveChange: { _ in nil })
             let panes = builder.terminalRows(agents: agents, liveChange: { _ in nil })
             #expect(Set(panes.keys) == Set(ids))
-            #expect(Set(agents.keys) == [ids[2]])
+            #expect(Set(agents.keys) == [ids[2], ids[3], ids[4]])
             #expect(agents[ids[2]]?.workspaceLabel == name)
             #expect(panes[ids[2]]?.pane.cwd == "/work/2")
             #expect(panes[ids[2]]?.displayTitle == "Terminal 2")
@@ -50,12 +54,14 @@ private actor RecordingCmuxTransport: CmuxTransport {
     nonisolated var hostServices: any HostServices { files }
     let isConnected = true
     nonisolated let eventsPipe = AsyncThrowingStream<CmuxEvent, any Error>.makeStream()
+    var reply = CmuxReply()
+    func setReply(_ reply: CmuxReply) { self.reply = reply }
     private(set) var commands: [(Int?, CmuxCommand)] = []
     func status() throws -> CmuxStatus { throw CmuxFailure.notConnected }
     func events() -> AsyncThrowingStream<CmuxEvent, any Error> { eventsPipe.stream }
     func send(_ command: CmuxCommand, generation: Int?) -> CmuxReply {
         commands.append((generation, command))
-        return CmuxReply()
+        return reply
     }
     func close() { eventsPipe.continuation.finish() }
     func abandon() { close() }
@@ -94,5 +100,44 @@ extension CmuxConsoleProjectionTests {
         try await project.closePane(pane)
         #expect(await link.commands.last?.0 == 2)
         #expect(await link.commands.last?.1 == .closeSurface(surfaceID: pane, force: true))
+    }
+}
+
+
+extension CmuxConsoleProjectionTests {
+    @Test(.timeLimit(.minutes(1))) func launchingUsesOneCreateWithTheRequestedDirectoryAndProgram() async throws {
+        let link = RecordingCmuxTransport()
+        let host = Host(address: "mac", username: "dev", serverKind: .cmux)
+        let project = CmuxConsoleProjection(host: host, connect: { link }, onChange: {})
+        defer { project.end() }
+        let workspace = UUID().uuidString
+        let pane = UUID().uuidString
+        let events = [
+            #"{"t":"connected","gen":8,"socket":"test.sock"}"#,
+            #"{"t":"inventory","gen":8,"groups":[],"workspaces":[{"id":"\#(workspace)","title":"work","terminals":[]}]}"#
+        ]
+        for event in events {
+            link.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(event.utf8))))
+        }
+        project.start(isActive: true)
+        while project.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+        await link.setReply(CmuxReply(surfaceID: pane, workspaceID: workspace))
+        let cwd = "/work/with spaces"
+        let shell = try await project.createShellTerminal(.init(workspaceID: workspace, cwd: cwd))
+        #expect(shell.paneID == pane)
+        let request = AgentLaunchRequest(kind: "omp", name: "build", arguments: ["--profile", "two words"],
+                                         workspaceID: workspace, cwd: cwd, environment: ["TEAM": "dev"])
+        let agent = try await project.startAgent(request)
+        #expect(agent.paneID == pane)
+        let sent = await link.commands
+        #expect(sent.map(\.0) == [8, 8])
+        #expect(sent.first?.1 == .createTerminal(workspaceID: workspace, cwd: cwd, argv: [], environment: [:]))
+        guard case .createTerminal(let target, let directory, let argv, let environment) = sent.last?.1 else {
+            Issue.record("Expected one atomic create for the agent")
+            return
+        }
+        #expect(target == workspace && directory == cwd)
+        #expect(argv == ["omp", "--profile", "two words"])
+        #expect(environment["TEAM"] == "dev")
     }
 }
