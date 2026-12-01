@@ -8,39 +8,18 @@ final actor FakeTransport: Transport {
     private let sessions: [HerdrSession]
     /// nil leaves the plugin read unscripted, like a transport without
     /// herdr's plugin registry.
-    private var plugin: Result<HeelerPluginInstallation?, TransportError>?
-    private let pluginSteps: FakePluginSteps
+    private let plugin: Result<HeelerPluginInstallation?, TransportError>?
     private(set) var isClosed = false
     /// Whether the connection was still open at each plugin read.
     private(set) var pluginReadsWhileOpen: [Bool] = []
-    /// The plugin steps run, in order.
-    private(set) var ranPluginSteps: [HeelerPluginStep] = []
-    private(set) var pluginBranchReads = 0
 
     init(
         pingResult: Result<ServerInfo, TransportError>, sessions: [HerdrSession] = [],
-        plugin: Result<HeelerPluginInstallation?, TransportError>? = nil,
-        pluginSteps: FakePluginSteps = FakePluginSteps()
+        plugin: Result<HeelerPluginInstallation?, TransportError>? = nil
     ) {
         self.pingResult = pingResult
         self.sessions = sessions
         self.plugin = plugin
-        self.pluginSteps = pluginSteps
-    }
-
-    func runHeelerPluginStep(_ step: HeelerPluginStep) async throws {
-        ranPluginSteps.append(step)
-        if let after = pluginSteps.pluginAfterStep[ranPluginSteps.count - 1] {
-            plugin = after
-        }
-        if let failure = pluginSteps.failures[ranPluginSteps.count - 1] {
-            throw failure
-        }
-    }
-
-    func readPluginBranchVersion() async throws -> PluginVersion {
-        pluginBranchReads += 1
-        return try pluginSteps.branchVersion.get()
     }
 
     func readHeelerPlugin() async throws -> HeelerPluginInstallation? {
@@ -191,7 +170,6 @@ final actor FakeTransportConnector: TransportConnector {
     private let presentedJumpKeyBlob: Data?
     private let sessions: [HerdrSession]
     private let plugin: Result<HeelerPluginInstallation?, TransportError>?
-    private let pluginSteps: FakePluginSteps
     private let core: ScriptedCoreHost?
     private let tmux: ScriptedTmuxHost?
     private let rex: ScriptedRexHost?
@@ -202,7 +180,6 @@ final actor FakeTransportConnector: TransportConnector {
         outcome: Outcome, presentedKeyBlob: Data? = nil, presentedJumpKeyBlob: Data? = nil,
         sessions: [HerdrSession] = [],
         plugin: Result<HeelerPluginInstallation?, TransportError>? = nil,
-        pluginSteps: FakePluginSteps = FakePluginSteps(),
         core: ScriptedCoreHost? = nil,
         tmux: ScriptedTmuxHost? = nil,
         rex: ScriptedRexHost? = nil
@@ -215,7 +192,6 @@ final actor FakeTransportConnector: TransportConnector {
         self.presentedJumpKeyBlob = presentedJumpKeyBlob
         self.sessions = sessions
         self.plugin = plugin
-        self.pluginSteps = pluginSteps
     }
 
     /// The Host changes between checks: it goes out of reach, say.
@@ -320,8 +296,7 @@ final actor FakeTransportConnector: TransportConnector {
             throw TransportError.timedOut
         case .connects(let pingResult):
             let transport = FakeTransport(
-                pingResult: pingResult, sessions: sessions, plugin: plugin,
-                pluginSteps: pluginSteps)
+                pingResult: pingResult, sessions: sessions, plugin: plugin)
             transports.append(transport)
             return transport
         }
@@ -377,15 +352,6 @@ final actor FakeTransportConnector: TransportConnector {
         }
         await policy.knownHosts.setFingerprint(fingerprint, host: key.host, port: key.port)
     }
-}
-
-/// How a `FakeTransport` answers plugin steps, by the step's index on
-/// that connection: the plugin a step leaves on the Host, and the error it
-/// throws after. `branchVersion` answers the plugin branch read.
-struct FakePluginSteps: Sendable {
-    var pluginAfterStep: [Int: Result<HeelerPluginInstallation?, TransportError>] = [:]
-    var failures: [Int: any Error] = [:]
-    var branchVersion: Result<PluginVersion, any Error> = .success(HeelerPluginCompatibility.bundled)
 }
 
 extension KnownHostsStore {
