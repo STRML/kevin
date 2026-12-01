@@ -37,16 +37,7 @@ enum ServerKindDetectionScript {
             )
 
             """.utf8)
-        script.append(Data("""
-            if [ "$(uname -s)" = Darwin ] && { [ -S "${CMUX_SOCKET_PATH:-$HOME/.local/state/cmux/cmux.sock}" ] || [ -d /Applications/cmux.app ] || [ -d "$HOME/Applications/cmux.app" ]; }; then
-            printf '\\n%s cmux begin\\n' '\(nonce)'
-            (
-            \(CmuxProbe.script())
-            ) </dev/null | sed -n '/^{"t":"connected",/p; /^{"t":"unavailable",/p'
-            printf '\\n%s cmux end\\n' '\(nonce)'
-            fi
-
-            """.utf8))
+        script.append(Data(cmuxPart(nonce: nonce).utf8))
         script.append(Data(RexProbe.script(nonce: nonce).utf8))
         if let locator = try? HerdrCoreLocator.script(session: session, nonce: nonce) {
             script.append(locator)
@@ -54,6 +45,20 @@ enum ServerKindDetectionScript {
             script.append(Data("exit 0\n".utf8))
         }
         return script
+    }
+
+    /// Asks a Mac that has cmux whether its socket answers.
+    static func cmuxPart(nonce: String) -> String {
+        """
+        if [ "$(uname -s)" = Darwin ] && { [ -S "${CMUX_SOCKET_PATH:-$HOME/.local/state/cmux/cmux.sock}" ] || [ -d /Applications/cmux.app ] || [ -d "$HOME/Applications/cmux.app" ]; }; then
+        printf '\\n%s cmux begin\\n' '\(nonce)'
+        (
+        \(CmuxProbe.script())
+        ) </dev/null | sed -n '/^{"t":"connected",/p; /^{"t":"unavailable",/p'
+        printf '\\n%s cmux end\\n' '\(nonce)'
+        fi
+
+        """
     }
 
     /// The same two parts for a native Windows Host, in one PowerShell, printing the
