@@ -75,6 +75,10 @@ TEXTS = [
     "\x7f", "\x03", "\x12", "é漢👩‍💻é", "one\ntwo", "\x1b[200~one\ntwo\x1b[201~",
 ]
 PASTES = ["one\ntwo", "é漢👩‍💻"]
+MODIFIED_KEYS = [
+    "ctrl+c", "ctrl+d", "ctrl+r", "ctrl+u", "ctrl+\\", "ctrl+enter", "shift+left", "ctrl+shift+up", "alt+e",
+    "alt+backspace",
+]
 KITTY_KEYS = ["enter", "shift+enter", "alt+enter", "ctrl+enter", "escape", "tab", "shift+tab", "ctrl+c"]
 
 
@@ -141,7 +145,8 @@ def measure_keys(pane) -> bool:
         ("paste `%s`" % shown(text), "mobile.terminal.paste", {"text": text, "submit_key": "none"})
         for text in PASTES]
     cases.append(("input `{bytes}`", "mobile.terminal.input", {"bytes": "Aw=="}))
-    cases += [pressed(key) for key in list(pane.host["KEYS"].values()) + ["ctrl+enter"]]
+    cases += [pressed(key) for key in list(pane.host["KEYS"].values()) + MODIFIED_KEYS]
+    cases += [typed(text) for text in pane.host["TYPED_KEYS"].values()]
     table(pane, "Bracketed paste on, legacy keyboard", cases)
 
     pane.cmux.call("mobile.terminal.input", {"surface_id": pane.surface, "text": KITTY})
