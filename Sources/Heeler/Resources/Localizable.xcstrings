@@ -64511,34 +64511,6 @@
         }
       }
     },
-    "Tailscale SSH answers port %lld at %@, not OpenSSH, so this device cannot be enrolled there. On the computer, run heeler-pair again with --port set to a port OpenSSH listens on, then scan the new Pairing Code." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Tailscale SSH answers port %1$lld at %2$@, not OpenSSH, so this device cannot be enrolled there. On the computer, run heeler-pair again with --port set to a port OpenSSH listens on, then scan the new Pairing Code."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailscale SSH は %2$@ のポート %1$lld に答えます。OpenSSH ではないため、このデバイスをそこで登録することはできません。コンピューターで、--port に OpenSSH がリッスンしているポートを指定して heeler-pair をもう一度実行し、新しいペアリングコードをスキャンしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%2$@ 的端口 %1$lld 由 Tailscale SSH 响应，而非 OpenSSH，因此无法在该端口注册此设备。请在电脑上重新运行 heeler-pair，并用 --port 指定 OpenSSH 监听的端口，然后扫描新的配对码。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailscale SSH 在 %2$@ 的連接埠 %1$lld 上回應，而不是 OpenSSH，因此無法在那裡註冊此裝置。請在電腦上重新執行 heeler-pair，並用 --port 指定 OpenSSH 所監聽的連接埠，然後掃描新的配對碼。"
-          }
-        }
-      }
-    },
     "Tailscale SSH answers port %lld at %@, not OpenSSH, so this device cannot be enrolled there. On the computer, set ssh_port in the pairing plugin's pair.json to a port OpenSSH listens on, then generate a new Pairing Code." : {
       "localizations" : {
         "ja" : {
@@ -64561,6 +64533,7 @@
         }
       }
     },
+    "Tailscale SSH answers port %lld at %@, not OpenSSH, so this device cannot be enrolled there. On the computer, start pairing again with a port OpenSSH listens on, then scan the new Pairing Code." : {},
     "Take Over" : {
       "localizations" : {
         "ja" : {
@@ -67428,28 +67401,7 @@
         }
       }
     },
-    "The Host accepted this Pairing Code, but its pairing command ended without answering. Check that OpenSSH, not another SSH server, answers this port, then run heeler-pair on the computer again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ホストはこのペアリングコードを受け入れましたが、ペアリングコマンドが応答せずに終了しました。このポートで応答しているのが他の SSH サーバーではなく OpenSSH であることを確認してから、コンピューターで heeler-pair をもう一度実行してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主机已接受此配对码，但配对命令未返回响应便已结束。请确认响应该端口的是 OpenSSH 而非其他 SSH 服务器，然后在电脑上重新运行 heeler-pair。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主機接受了此配對碼，但其配對指令結束時沒有回應。請確認由 OpenSSH（而不是其他 SSH 伺服器）回應此連接埠，然後在電腦上重新執行 heeler-pair。"
-          }
-        }
-      }
-    },
+    "The Host accepted this Pairing Code, but its pairing command ended without answering. Check that OpenSSH, not another SSH server, answers this port, then start pairing on the computer again." : {},
     "The Host accepted this Pairing Code, but its pairing command ended without answering. Check that the pairing plugin is installed and that OpenSSH, not another SSH server, answers this port, then generate a new Pairing Code." : {
       "comment" : "Pairing failure",
       "localizations" : {
@@ -67650,50 +67602,8 @@
         }
       }
     },
-    "The Host did not accept the Device Key, so it is not authorized there yet. Add this device's authorized_keys line on the Host, or run heeler-pair there again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ホストがデバイス鍵を受け入れなかったため、まだ承認されていません。ホストにこのデバイスの authorized_keys 行を追加するか、ホストで heeler-pair をもう一度実行してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主机未接受设备密钥，说明此设备尚未在主机上获得授权。请在主机上添加此设备的 authorized_keys 行，或在主机上重新运行 heeler-pair。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主機不接受裝置金鑰，因此尚未在那裡取得授權。請在主機上加入此裝置的 authorized_keys 行，或在主機上重新執行 heeler-pair。"
-          }
-        }
-      }
-    },
-    "The Host did not accept this device's key. Try again; if it keeps failing, update the app and run the latest heeler-pair." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ホストはこのデバイスの鍵を承認しませんでした。再試行し、繰り返すようならアプリを更新して最新の heeler-pair を実行してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主机未接受此设备的密钥。请重试；如果仍然失败，请更新 App 并运行最新版的 heeler-pair。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主機不接受此裝置的金鑰。請重試；若持續失敗，請更新 App 並執行最新版的 heeler-pair。"
-          }
-        }
-      }
-    },
+    "The Host did not accept the Device Key, so it is not authorized there yet. Add this device's authorized_keys line on the Host, or start pairing there again." : {},
+    "The Host did not accept this device's key. Try again; if it keeps failing, update the app and the pairing command so they match." : {},
     "The Host did not accept this device's key. Try again; if it keeps failing, update the app and the pairing plugin so they match." : {
       "localizations" : {
         "ja" : {
@@ -68677,6 +68587,7 @@
         }
       }
     },
+    "The Host refused Enrollment (%@). Update the app and the pairing command on the computer so they match, then scan the new Pairing Code." : {},
     "The Host refused Enrollment (%@). Update the app and the pairing plugin so they match, then generate a new Pairing Code." : {
       "localizations" : {
         "ja" : {
@@ -68695,28 +68606,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "主機拒絕註冊（%@）。請更新 App 和配對外掛，讓兩者相符，然後產生新的配對碼。"
-          }
-        }
-      }
-    },
-    "The Host refused Enrollment (%@). Update the app, then run the latest heeler-pair on the computer and scan the new Pairing Code." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ホストは登録を拒否しました（%@）。アプリを更新してから、コンピューターで最新の heeler-pair を実行し、新しいペアリングコードをスキャンしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主机拒绝了注册（%@）。请更新 App，然后在电脑上运行最新版的 heeler-pair 并扫描新的配对码。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主機拒絕註冊（%@）。請更新 App，然後在電腦上執行最新版的 heeler-pair 並掃描新的配對碼。"
           }
         }
       }
@@ -68899,28 +68788,6 @@
         }
       }
     },
-    "The Host rejected this Pairing Code. It may have been used already, expired, or heeler-pair was closed. Run heeler-pair on the computer again and scan the new Pairing Code." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ホストはこのペアリングコードを拒否しました。すでに使用されたか、期限切れか、heeler-pair が閉じられた可能性があります。コンピューターで heeler-pair をもう一度実行し、新しいペアリングコードをスキャンしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主机拒绝了此配对码。该配对码可能已被使用、已过期，或 heeler-pair 已被关闭。请在电脑上重新运行 heeler-pair 并扫描新的配对码。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主機拒絕了此配對碼。它可能已被使用、已過期，或 heeler-pair 已關閉。請在電腦上重新執行 heeler-pair 並掃描新的配對碼。"
-          }
-        }
-      }
-    },
     "The Host rejected this Pairing Code. It may have been used already, expired, or its popup was closed. Generate a new Pairing Code on the computer and scan it." : {
       "comment" : "Pairing failure",
       "localizations" : {
@@ -68944,6 +68811,7 @@
         }
       }
     },
+    "The Host rejected this Pairing Code. It may have been used already, expired, or the pairing command was closed. Start pairing on the computer again and scan the new Pairing Code." : {},
     "The Host speaks Herdr protocol %lld; this app needs at least %lld. %@" : {
       "localizations" : {
         "en" : {
