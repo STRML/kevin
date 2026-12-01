@@ -29,7 +29,8 @@ final class CmuxPaneAttach {
     private let sizeSettle: Duration
     private let write: @MainActor (Input) async throws -> Void
     private let release: @MainActor () async -> Void
-    private let input = TerminalAttachInputQueue()
+    private let input: TerminalAttachInputQueue
+    private let tally: TerminalInputTally
     private var encoder = CmuxGridEncoder()
     private var pendingGrid: CmuxGrid?
     private var lastGrid: CmuxGrid?
@@ -59,11 +60,17 @@ final class CmuxPaneAttach {
     private var wheel = CmuxWheel()
     private var isScrolling = false
 
-    init(surfaceID: String, sizeSettle: Duration = CmuxPaneAttach.defaultSizeSettle,
+    /// Whether input this view accepted can still reach the program.
+    var hasPendingInput: Bool { input.holdsTalliedInput || isScrolling }
+
+    init(surfaceID: String, tally: TerminalInputTally = TerminalInputTally(),
+         sizeSettle: Duration = CmuxPaneAttach.defaultSizeSettle,
          now: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now },
          write: @escaping @MainActor (Input) async throws -> Void,
          release: @escaping @MainActor () async -> Void) {
         self.surfaceID = surfaceID
+        self.tally = tally
+        input = TerminalAttachInputQueue(tally: tally)
         self.sizeSettle = sizeSettle
         self.now = now
         self.write = write
@@ -93,7 +100,7 @@ final class CmuxPaneAttach {
             output: { AsyncThrowingStream(unfolding: { try await self.next() }) },
             input: input, inputBeginsWithOutput: true,
             paster: TerminalAttachPaster(refusal: { _ in nil }, paste: { [input] text in
-                input.perform { try await self.sendPaste(text) }
+                input.perform(isInput: true) { try await self.sendPaste(text) }
             }),
             sizeReports: reports.stream,
             sizeOwnership: TerminalSizeOwnership(
@@ -148,6 +155,8 @@ final class CmuxPaneAttach {
         guard lastGrid?.takesWheel == true else { return wheel.clear() }
         guard !closed, !isScrolling, let scroll = wheel.take(at: now()) else { return }
         isScrolling = true
+        // Counted again as it leaves: a wheel report may have come as keystrokes.
+        tally.add()
         let clears = wheel.clears
         Task { [weak self] in
             guard let self else { return }

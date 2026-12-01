@@ -585,6 +585,25 @@ struct TmuxAttachSend: Sendable {
     let settle: @Sendable (@escaping Sleep) async -> TmuxSendWriteOutcome
 }
 
+/// How much input that can change the program a pane's views have accepted. It
+/// grows as input is taken in, before any writer has seen it.
+final class TerminalInputTally: Sendable {
+    private let total = Mutex(0)
+
+    var count: Int { total.withLock { $0 } }
+
+    func add() { total.withLock { $0 += 1 } }
+
+    /// Whether the program could act on `bytes`: anything but the view's own
+    /// reports, of which only the wheel counts.
+    static func changesProgram(_ bytes: Data) -> Bool {
+        TmuxKeyReader.read(bytes).contains { item in
+            guard case .reports(let reports) = item else { return true }
+            return reports.contains { $0.wheel != nil }
+        }
+    }
+}
+
 /// The live PTY's mixed-reliability input queue.
 ///
 /// Keystrokes and resizes are reliable and ordered. Touch scrolling is an
@@ -603,6 +622,7 @@ final class TerminalAttachInputQueue: Sendable {
         let sequence: Data
         var rows: Int
         let expiresAt: ContinuousClock.Instant
+        var isTallied = false
     }
 
     private typealias Acknowledgement = CheckedContinuation<Void, any Error>
@@ -615,6 +635,7 @@ final class TerminalAttachInputQueue: Sendable {
     private struct ReliableItem: Sendable {
         let payload: ReliablePayload
         var acknowledgement: Acknowledgement?
+        var isTallied = false
     }
 
     private struct State: ~Copyable {
@@ -626,6 +647,8 @@ final class TerminalAttachInputQueue: Sendable {
         var inFlightAcknowledgement: Acknowledgement?
         /// Nothing will write what is queued from now on.
         var hasStoppedPumping = false
+        /// The writer has tallied input in hand.
+        var isWritingTallied = false
     }
 
     private enum NextDecision {
@@ -636,13 +659,31 @@ final class TerminalAttachInputQueue: Sendable {
     private let state = Mutex(State())
     private let now: @Sendable () -> ContinuousClock.Instant
 
-    init(now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+    /// Nil for a Server Kind that asks nothing about what its views were given.
+    private let tally: TerminalInputTally?
+
+    init(tally: TerminalInputTally? = nil, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+        self.tally = tally
         self.now = now
+    }
+
+    /// Whether input that was tallied is neither written nor dropped yet.
+    var holdsTalliedInput: Bool {
+        state.withLock { state in
+            state.isWritingTallied || state.pendingScroll?.isTallied == true
+                || state.reliable.contains { $0.isTallied }
+        }
+    }
+
+    private func tallies(_ bytes: Data) -> Bool {
+        tally != nil && TerminalInputTally.changesProgram(bytes)
     }
 
     func send(_ keystrokes: Data) {
         guard !keystrokes.isEmpty else { return }
-        enqueueReliable(ReliableItem(payload: .input(.keystrokes(keystrokes))), discardingPendingScroll: true)
+        enqueueReliable(
+            ReliableItem(payload: .input(.keystrokes(keystrokes)), isTallied: tallies(keystrokes)),
+            discardingPendingScroll: true)
     }
 
     /// `send` that returns once the writer has written the bytes, in the same
@@ -657,7 +698,9 @@ final class TerminalAttachInputQueue: Sendable {
                 return
             }
             enqueueReliable(
-                ReliableItem(payload: .input(.keystrokes(keystrokes)), acknowledgement: continuation),
+                ReliableItem(
+                    payload: .input(.keystrokes(keystrokes)), acknowledgement: continuation,
+                    isTallied: tallies(keystrokes)),
                 discardingPendingScroll: true)
         }
     }
@@ -680,8 +723,11 @@ final class TerminalAttachInputQueue: Sendable {
 
     /// Runs `action` in FIFO order with queued keystrokes and resizes, for a
     /// caller that does not wait to hear of it. What it throws goes nowhere.
-    func perform(_ action: @escaping @Sendable () async throws -> Void) {
-        enqueueReliable(ReliableItem(payload: .action(action)), discardingPendingScroll: true)
+    /// `isInput` for an action that hands the program input, as a paste does.
+    func perform(isInput: Bool = false, _ action: @escaping @Sendable () async throws -> Void) {
+        enqueueReliable(
+            ReliableItem(payload: .action(action), isTallied: isInput && tally != nil),
+            discardingPendingScroll: true)
     }
 
     /// Takes the keystrokes queued at the head, each write whole, up to the
@@ -711,9 +757,11 @@ final class TerminalAttachInputQueue: Sendable {
     func scroll(_ sequence: Data, rows: Int) {
         guard !sequence.isEmpty, rows > 0 else { return }
 
+        let isTallied = tallies(sequence)
         var waiter: CheckedContinuation<Void, Never>?
         state.withLock { state in
             guard !state.isFinished else { return }
+            if isTallied { tally?.add() }
             let instant = now()
             if var pending = state.pendingScroll,
                 pending.expiresAt > instant, pending.sequence == sequence
@@ -728,7 +776,8 @@ final class TerminalAttachInputQueue: Sendable {
                 state.pendingScroll = PendingScroll(
                     sequence: sequence,
                     rows: min(rows, Self.maximumPendingScrollRows),
-                    expiresAt: instant + Self.scrollLifetime)
+                    expiresAt: instant + Self.scrollLifetime,
+                    isTallied: isTallied)
             }
             waiter = state.waiter
             state.waiter = nil
@@ -772,8 +821,11 @@ final class TerminalAttachInputQueue: Sendable {
     private func nextPayload() async -> ReliablePayload? {
         while true {
             let decision = state.withLock { state -> NextDecision in
+                // Asking for more means the last item is done with.
+                state.isWritingTallied = false
                 if !state.reliable.isEmpty {
                     let item = state.reliable.removeFirst()
+                    state.isWritingTallied = item.isTallied
                     state.inFlightAcknowledgement = item.acknowledgement
                     return .resume(item.payload)
                 }
@@ -786,8 +838,10 @@ final class TerminalAttachInputQueue: Sendable {
                     state.pendingScroll =
                         remainingRows > 0
                         ? PendingScroll(
-                            sequence: scroll.sequence, rows: remainingRows, expiresAt: scroll.expiresAt)
+                            sequence: scroll.sequence, rows: remainingRows, expiresAt: scroll.expiresAt,
+                            isTallied: scroll.isTallied)
                         : nil
+                    state.isWritingTallied = scroll.isTallied
                     return .resume(
                         .input(.scroll(Self.repeated(scroll.sequence, count: deliveredRows))))
                 }
@@ -841,6 +895,7 @@ final class TerminalAttachInputQueue: Sendable {
             if discardingPendingScroll {
                 state.pendingScroll = nil
             }
+            if item.isTallied { tally?.add() }
             state.reliable.append(item)
             waiter = state.waiter
             state.waiter = nil
@@ -861,6 +916,7 @@ final class TerminalAttachInputQueue: Sendable {
     private func stopPumping() {
         let abandoned = state.withLock { state -> [Acknowledgement] in
             state.hasStoppedPumping = true
+            state.isWritingTallied = false
             defer {
                 state.inFlightAcknowledgement = nil
                 state.reliable.removeAll()

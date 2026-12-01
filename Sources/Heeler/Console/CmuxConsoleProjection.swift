@@ -58,10 +58,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         var sizeOwner: UUID?
         var sizeWasSet = false
         let input: CmuxPaneInput
-        var localWrites: Int {
-            get { input.localWrites }
-            set { input.localWrites = newValue }
-        }
+        /// What Terminal views have been given to send to the pane.
+        var localWrites: Int { input.tally.count }
+        /// Whether some of it can still reach the program.
+        var hasPendingInput: Bool { viewers.values.contains { $0.hasPendingInput } }
         var writes: CmuxWriteOrder { input.writes }
         /// Takes of the size sent and not yet answered.
         var takesOut = 0
@@ -450,7 +450,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         let surface = try await openSurface(request.target.identifier, user: user,
                                             reopen: request.userAskedAgain)
         handler.transportDidBecomeReady(transportGeneration)
-        let viewer = CmuxPaneAttach(surfaceID: surface.id, write: { [weak self] input in
+        let viewer = CmuxPaneAttach(surfaceID: surface.id, tally: surface.input.tally, write: { [weak self] input in
             guard let self else { throw CmuxFailure.notConnected }
             try self.require(surface, user: user)
             try await self.write(input, from: user, on: surface)
@@ -480,7 +480,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
                 if surface.takesOut > 0 { throw TerminalAttachInputError.notSent }
                 throw CmuxPaneAttach.SizeLost()
             }
-        case .text, .paste, .key, .scroll: surface.localWrites += 1
+        case .text, .paste, .key, .scroll: break
         }
         let command = try input.command(attachment(of: surface))
         let isTake = if case .viewport(_, _, take: true) = input { true } else { false }
@@ -490,8 +490,6 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             switch input {
             case .viewport, .clearViewport: try await deliver(command, to: surface)
             case .text, .paste, .key, .scroll:
-                surface.input.unanswered += 1
-                defer { surface.input.unanswered -= 1 }
                 try await surface.writes.inTurn { try await self.deliver(command, to: surface) }
             }
         } catch let failure as CmuxFailure where failure.code == .notOwner {
@@ -555,11 +553,8 @@ extension CmuxViewportLedger {
 /// it, and the order its writes leave in.
 @MainActor
 final class CmuxPaneInput {
-    /// Writes Terminal views have sent, the wheel's included: it can move a
-    /// list's selection.
-    var localWrites = 0
-    /// Terminal writes counted above that the Host has yet to answer.
-    var unanswered = 0
+    /// Typing, pastes and the wheel, which can move a list's selection.
+    let tally = TerminalInputTally()
     let writes = CmuxWriteOrder()
     /// A count no pane reaches, for a read that nothing may rest on.
     static let unsettled = -1
