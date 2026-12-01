@@ -519,7 +519,7 @@ struct HerdrCorePiChatTests {
         let reason = ChatUnavailableReason.cannotTellSession(program)
         #expect(reason.title == "Can't Tell the Conversation")
         #expect(reason.explanation.contains("Host Helper"))
-        #expect(reason.guideURL(launchNotice: nil)?.fragment == "cant-tell-the-conversation")
+        #expect(reason.guideURL(launchNotice: nil) == nil)
         #expect(reason.offersRetry)
         #expect(await rig.checks == 1)
         #expect(await rig.files.listings.isEmpty)
@@ -549,7 +549,7 @@ struct HerdrCorePiChatTests {
         #expect(reason.title == "Can't Tell the Conversation")
         #expect(!reason.explanation.contains("Install the Host Helper"))
         #expect(reason.explanation.contains("extensions enabled"))
-        #expect(reason.guideURL(launchNotice: nil)?.fragment == "cant-tell-the-conversation")
+        #expect(reason.guideURL(launchNotice: nil) == nil)
         #expect(reason.offersRetry)
         #expect(chat.offersCandidates)
         let turnedOff = ChatUnavailableReason.extensionNotLoaded(program, turnedOff: true).explanation

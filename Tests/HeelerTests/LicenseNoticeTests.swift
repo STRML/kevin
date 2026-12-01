@@ -792,14 +792,13 @@ private struct PackageResolved: Decodable {
 struct BuildSourceRevisionTests {
     private static let commit = "f5f35846c0a1b2d3e4f5a6b7c8d9e0f1a2b3c4d5"
 
-    @Test func fullCommitIdLinksToThatTree() throws {
+    @Test func fullCommitIdNamesNoSourceLinkWhileKevinHasNoRepository() throws {
         let revision = try #require(BuildSourceRevision(
             infoDictionary: [BuildSourceRevision.infoKey: Self.commit.uppercased()]))
 
         #expect(revision.commit == Self.commit)
         #expect(revision.shortCommit == "f5f35846")
-        #expect(revision.sourceURL?.absoluteString
-            == "https://github.com/ZingerLittleBee/Heeler/tree/\(Self.commit)")
+        #expect(revision.sourceURL == nil)
     }
 
     /// Debug and test builds leave the setting empty; a build that never

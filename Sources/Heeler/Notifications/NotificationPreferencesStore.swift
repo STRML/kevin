@@ -364,6 +364,7 @@ final class NotificationPreferencesStore {
         if case .updating = states[host.id] { return }
         guard host.serverKind.usesHostHelper || registersHerdrPlugin else {
             await retireHerdrPluginEntry(for: host)
+            guard hosts.contains(host) else { return }
             states[host.id] = .unavailable(
                 message: String(localized: "Kevin sends notifications from a Host Helper, which a Herdr TUI Host does not have."))
             return

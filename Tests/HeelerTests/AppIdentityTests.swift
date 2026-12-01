@@ -69,9 +69,6 @@ struct AppIdentityTests {
     @Test func guideLinksOpenTheRepositoryNotAHostedDocsSite() throws {
         #expect(AppIdentity.guideURL(file: "updates.md", fragment: "when-an-update-fails") == nil)
         #expect(AppIdentity.documentationURL == nil)
-        let upstream = try #require(
-            AppIdentity.upstreamGuideURL(file: "chat-troubleshooting.md", fragment: "cant-tell-the-conversation"))
-        #expect(upstream.host == "github.com")
-        #expect(upstream.fragment == "cant-tell-the-conversation")
+        #expect(AppIdentity.guideURL(file: "chat-troubleshooting.md", fragment: "cant-tell-the-conversation") == nil)
     }
 }
