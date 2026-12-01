@@ -20,8 +20,9 @@ export function providerTokens(now) {
 
   return {
     for(config) {
-      const isStale = cached?.fingerprint !== config.fingerprint || now() - cached.signedAt >= REUSE_MS;
-      if (isStale) cached = { fingerprint: config.fingerprint, signedAt: now(), token: signToken(config, now()) };
+      // Only a different signer signs early: Apple throttles each key that signs often.
+      const isStale = cached?.signer !== config.signer || now() - cached.signedAt >= REUSE_MS;
+      if (isStale) cached = { signer: config.signer, signedAt: now(), token: signToken(config, now()) };
       return cached.token;
     },
     /** After APNs calls `token` expired: whether a new one may be signed yet. */

@@ -16,9 +16,11 @@ const DEFAULT_RETRY_DELAY_MS = 1000;
 function normalizeRelayURL(value) {
   if (typeof value !== "string") return null;
   const normalized = value.trim().replace(/\/+$/, "");
-  const host = URL.canParse(normalized) ? new URL(normalized).hostname : null;
-  if (normalized.length === 0 || RETIRED_RELAY_HOSTS.has(host)) return null;
-  return normalized;
+  if (!URL.canParse(normalized)) return null;
+  const { protocol, hostname } = new URL(normalized);
+  if (protocol !== "http:" && protocol !== "https:") return null;
+  // A trailing root dot names the same host.
+  return RETIRED_RELAY_HOSTS.has(hostname.replace(/\.+$/, "")) ? null : normalized;
 }
 
 /**

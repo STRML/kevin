@@ -4,7 +4,7 @@
 
 import { generateKeyPairSync, verify } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
-import { constants, createServer } from "node:http2";
+import { createServer } from "node:http2";
 import { join } from "node:path";
 
 export const TEAM_ID = "TEAMID1234";
@@ -33,7 +33,7 @@ function flattened(env, headers, token, payload) {
 
 /**
  * `respond(request, index)` answers `{status, body, headers}`; `{hang: true}`
- * never answers, and `{cutOff: true}` resets the stream partway through.
+ * never answers, and `{cutOff: true}` drops the connection partway through.
  */
 export async function startFakeApns(respond = () => ({ status: 200 })) {
   const requests = [];
@@ -42,6 +42,11 @@ export async function startFakeApns(respond = () => ({ status: 200 })) {
 
   async function listen(env) {
     const server = createServer();
+    const sockets = new Set();
+    server.on("connection", (socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+    });
     server.on("session", (session) => {
       sessions.add(session);
       session.on("error", () => {});
@@ -66,9 +71,11 @@ export async function startFakeApns(respond = () => ({ status: 200 })) {
         stream.respond({ ":status": answer.status, ...answer.headers });
         const text = answer.body === undefined ? "" : JSON.stringify(answer.body);
         if (!answer.cutOff) return stream.end(text);
-        // The headers and part of the body arrive, then the stream is reset.
+        // The headers and part of the body arrive, then the connection drops.
         stream.write(text.slice(0, 4));
-        setTimeout(() => stream.close(constants.NGHTTP2_INTERNAL_ERROR), 15);
+        setTimeout(() => {
+          for (const socket of sockets) socket.destroy();
+        }, 15);
       });
     });
     await new Promise((done) => server.listen(0, "127.0.0.1", done));
