@@ -1252,3 +1252,39 @@ extension CmuxConsoleProjectionTests {
         }
     }
 }
+
+extension CmuxConsoleProjectionTests {
+    /// What a detail opened on holds to is its own: each of its retries is
+    /// checked against it, and another detail opening between them is not.
+    @Test(.timeLimit(.minutes(1))) func everyRetryOfAnOldViewEndsWhileAnotherAgentHoldsThePane() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await started(link, pane: pane)
+        defer { project.end() }
+        let old = TerminalCorePin(joined: project.inventoryCore)
+        let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
+        func handler(keeping pin: TerminalCorePin) -> TerminalSessionHandler {
+            TerminalSessionHandler { session in
+                feed.yield(session)
+                for try await _ in session.output {}
+            }.keeping(to: pin)
+        }
+        let runner = project.terminalRunner()
+        let request = TerminalAttachRequest(target: .terminal(pane), cols: 80, rows: 24)
+        let oldHandler = handler(keeping: old)
+        let first = Task { try? await runner(request, oldHandler) }
+        var sessions = opened.makeAsyncIterator()
+        _ = await sessions.next()
+        try await reconnect(link, project, generation: 2, inventory: try agentInventory(pane, source: "codex"))
+        _ = await first.value
+        await #expect(throws: TerminalProgramEnd.finished) { try await runner(request, oldHandler) }
+        await #expect(throws: TerminalProgramEnd.finished) { try await runner(request, oldHandler) }
+        let freshHandler = handler(keeping: TerminalCorePin(joined: project.inventoryCore))
+        let fresh = Task { try? await runner(request, freshHandler) }
+        let attached = await sessions.next()
+        #expect(attached != nil)
+        await #expect(throws: TerminalProgramEnd.finished) { try await runner(request, oldHandler) }
+        project.end()
+        _ = await fresh.value
+    }
+}

@@ -789,3 +789,38 @@ extension CmuxChatProjectionTests {
         #expect(send.typing === now)
     }
 }
+
+extension CmuxChatProjectionTests {
+    enum Occupant { case same, another }
+
+    /// A Composer kept across a reconnect sends to what it was opened on, and
+    /// to nothing else.
+    @Test(.timeLimit(.minutes(1)), arguments: [Occupant.same, .another])
+    func aRetainedComposerSendsOnlyToTheAgentItWasOpenedOn(occupant: Occupant) async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.answerAttaches()
+        let offered = p.checkedComposerSend(for: f.pane, keepingTo: TerminalCorePin(joined: p.inventoryCore), live: { p })
+        let send = try #require(offered)
+        // Whatever now runs in the pane could take the draft.
+        await f.link.files.setProcessEnvironment(["CMUX_SURFACE_ID": f.pane], forProcess: 42, name: "codex", start: "one")
+        try f.emit(#"{"t":"connected","gen":2,"socket":"fixture.sock"}"#)
+        try f.list(2, program: occupant == .same ? "omp" : "codex")
+        while p.generation != 2 || p.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+        let outcome = await send.send("draft", route: .terminal, attach: nil, verifying: nil)
+        let typed = await f.typed()
+        switch occupant {
+        case .same:
+            #expect(outcome == .submitted)
+            #expect(typed == [.input(f.held, text: "draft", paste: true), .key(f.held, .enter)])
+        case .another:
+            guard case .failed = outcome else {
+                Issue.record("Sent to another agent: \(outcome)")
+                return
+            }
+            #expect(typed.isEmpty)
+        }
+    }
+}
