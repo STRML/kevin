@@ -64,11 +64,23 @@ actor RecordingCmuxTransport: CmuxTransport {
     func send(_ command: CmuxCommand, generation: Int?) async throws -> CmuxReply {
         commands.append((generation, command))
         try await beforeReply?(command)
-        guard case .attach(let surface, _) = command else { return reply }
         var answer = reply
-        answer.attachment = Self.held(surface)
+        switch command {
+        case .attach(let surface, _): answer.attachment = Self.held(surface)
+        case .settle: answer.gridSequence = screens + 1
+        default: return answer
+        }
+        if let screen {
+            screens += 1
+            if let event = screen(screens) { eventsPipe.continuation.yield(event) }
+        }
         return answer
     }
+    /// What the loop sends after an attach or a settle, under the number given.
+    private var screen: (@Sendable (Int) -> CmuxEvent?)?
+    private var screens = 0
+    var nextScreen: Int { screens + 1 }
+    func paint(_ screen: (@Sendable (Int) -> CmuxEvent?)?) { self.screen = screen }
     /// The attachment every attach of `surface` answers with.
     static func held(_ surface: String) -> CmuxAttachment {
         CmuxAttachment(surfaceID: surface, id: "held")
@@ -242,14 +254,67 @@ extension CmuxConsoleProjectionTests {
         #expect(await link.commands.map(\.1) == [.attach(surfaceID: pane), .attach(surfaceID: pane, reopen: true)])
     }
 
+    /// A screen that comes back builds a new terminal store without the user.
+    @Test(.timeLimit(.minutes(1))) func openingATerminalAgainDoesNotUndoADisconnectButReattachDoes() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        await link.script { command in
+            if case .attach(_, false) = command {
+                throw CmuxFailure.command(.init(code: .revoked, message: "disconnected on the Mac"))
+            }
+        }
+        let handler = TerminalSessionHandler { session in await session.end() }
+        func open(askingAgain: Bool) async throws {
+            var request = TerminalAttachRequest(target: .terminal(pane), cols: 80, rows: 24)
+            request.userAskedAgain = askingAgain
+            try await project.terminalRunner()(request, handler)
+        }
+        for _ in 0..<2 {
+            await #expect(throws: CmuxConsoleProjection.disconnectedOnTheMac) { try await open(askingAgain: false) }
+        }
+        try await open(askingAgain: true)
+        let attaches = await link.commands.map(\.1).filter { if case .attach = $0 { true } else { false } }
+        #expect(attaches == [.attach(surfaceID: pane), .attach(surfaceID: pane),
+                             .attach(surfaceID: pane, reopen: true)])
+    }
+
+    @Test(.timeLimit(.minutes(1))) func onlyAReattachSaysTheUserAskedAgain() async throws {
+        @MainActor final class Asked { var values: [Bool] = [] }
+        let asked = Asked()
+        let store = AttachTerminalStore(target: "pane") { request, _ in
+            await MainActor.run { asked.values.append(request.userAskedAgain) }
+            throw TransportError.hostFeatureUnavailable(feature: "refused")
+        }
+        func ended(after attempts: Int) async throws {
+            while true {
+                if asked.values.count == attempts, case .ended = store.status { return }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        store.viewDidResize(cols: 80, rows: 24)
+        try await ended(after: 1)
+        store.retry()
+        try await ended(after: 2)
+        #expect(asked.values == [false, true])
+        await store.stop()
+    }
+
     @Test func eachHostKeepsOneClientNameAcrossLaunches() throws {
         let suite = "cmux-client-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let first = UUID()
-        let name = CmuxViewportLedger.persisted(for: first, in: defaults).client
-        #expect(CmuxViewportLedger.persisted(for: first, in: defaults).client == name)
-        #expect(CmuxViewportLedger.persisted(for: UUID(), in: defaults).client != name)
+        let phone = UUID()
+        func client(_ host: Host.ID, on device: UUID) -> String {
+            CmuxViewportLedger.persisted(for: host, in: defaults, device: device).client
+        }
+        let name = client(first, on: phone)
+        #expect(client(first, on: phone) == name)
+        #expect(client(UUID(), on: phone) != name)
+        // A backup restored on another device brings the stored names with it.
+        #expect(client(first, on: UUID()) != name)
         #expect(name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })
     }
 }

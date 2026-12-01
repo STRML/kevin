@@ -133,27 +133,33 @@ extension CmuxConsoleProjection {
                                 blocked: blocked)
     }
 
-    /// The loop sends a grid only when the screen changes, and after a settle
-    /// it sends the next one regardless. A grid already on its way can answer
-    /// the first of two settles, so only one after the second request counts.
+    /// The loop sends a screen only when it changes. A settle has it send the
+    /// next one regardless and names its number, so an older one still on its
+    /// way cannot answer a check. A terminal's first screen is already current.
     private func awaitCurrentGrid(_ surface: Surface, user: UUID) async throws {
-        var stale = 0
+        var oldest = 0
         if surface.grid != nil {
-            try await settleChat(surface, user: user)
-            stale = surface.gridsReceived
-            try await settleChat(surface, user: user)
+            guard let named = try await receipt(surface, user: user).gridSequence else {
+                throw CmuxFailure.malformedResponse
+            }
+            oldest = named
         }
-        while surface.gridsReceived <= stale {
+        while surface.grid == nil || surface.gridSequence < oldest {
             try await Task.sleep(for: .milliseconds(25))
             try require(surface, user: user)
         }
     }
 
     private func settleChat(_ surface: Surface, user: UUID) async throws {
+        _ = try await receipt(surface, user: user)
+    }
+
+    private func receipt(_ surface: Surface, user: UUID) async throws -> CmuxReply {
         try require(surface, user: user)
         try Task.checkCancellation()
-        try await surface.transport.send(.settle(attachment(of: surface)), generation: surface.generation)
+        let reply = try await surface.transport.send(.settle(attachment(of: surface)), generation: surface.generation)
         try require(surface, user: user)
+        return reply
     }
 
     private func writeChat(_ typing: BlockedScreenIO.Typing, to surface: Surface,

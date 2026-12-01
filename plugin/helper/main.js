@@ -9,7 +9,7 @@ import { combineListeners, followRegisteredSessions } from "./core/follower.js";
 import { liveActivityListener, rexLiveActivityListener, tmuxLiveActivityListener } from "./notifications/activity.js";
 import { notificationListener, rexNotificationListener, tmuxNotificationListener } from "./notifications/notifier.js";
 import { combineRexListeners, followRexServer } from "./rex/follower.js";
-import { keepApnsState } from "./shared/delivery/apns-state.js";
+import { keepApnsStatus } from "./shared/delivery/apns-status.js";
 import { keepLogBounded } from "./shared/delivery/log-trim.js";
 import { combineTmuxListeners, followStoredTmuxServers } from "./tmux/follower.js";
 import { tmuxPipeReaderListener } from "./tmux/pipe-reader.js";
@@ -26,7 +26,7 @@ console.log(`Heeler Host Helper ${version} started`);
 const directory = fileURLToPath(new URL("..", import.meta.url));
 const log = (line) => console.log(line);
 keepLogBounded(directory);
-keepApnsState({ directory, log });
+keepApnsStatus({ directory, log });
 if (process.platform === "darwin") followCmux({ directory, log });
 followRegisteredSessions({
   directory,
