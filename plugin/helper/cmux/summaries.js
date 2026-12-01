@@ -163,7 +163,8 @@ function agyWords({ status, entries }) {
 }
 
 const READERS = {
-  agy: { tail: (pane, home, known, bytes) => agyTail({ agyHome: join(home, ".gemini", "antigravity-cli", "brain"), sessionId: pane.session.id, known, bytes }), words: agyWords },
+  // Antigravity's step log is small, so a working pane's is read back as an idle one's is.
+  agy: { stepsBackWhenWorking: true, tail: (pane, home, known, bytes) => agyTail({ agyHome: join(home, ".gemini", "antigravity-cli", "brain"), sessionId: pane.session.id, known, bytes }), words: agyWords },
   claude: { tail: (pane, home, known, bytes) => claudeTail({ configDir: pane.homes?.claude || join(home, ".claude"), sessionId: pane.session.id, cwd: pane.session.cwd, known, bytes }), words: claudeWords },
   codex: { tail: (pane, home, known, bytes) => codexTail({ codexHome: pane.homes?.codex || join(home, ".codex"), sessionId: pane.session.id, known, bytes }), words: codexWords },
 };
@@ -222,16 +223,19 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
   // An idle pane's last message may lie before the end of a large transcript, past tool output.
   async function wordsFurtherBack(item, state, reader, tail) {
     let readTo = tail.size - (tail.from ?? 0);
+    let prompted = null;
     for (const bytes of STEPS_BACK) {
-      if (tail.from === 0 || readTo >= tail.size) return null;
+      if (tail.from === 0 || readTo >= tail.size) break;
       const wider = await reader.tail(item.pane, home, { path: state.path, stamp: null }, bytes);
-      if (wider === null) return null;
+      if (wider === null) break;
       const words = reader.words({ status: item.status, entries: wider.entries, pane: item.pane });
-      if (words !== null) return words;
+      if (words !== null && words.k !== "prompt") return words;
+      prompted ??= words;
       readTo = wider.size - (wider.from ?? 0);
-      if (wider.from === 0) return null;
+      if (wider.from === 0) break;
     }
-    return null;
+    // A prompt is the last resort: the words may lie further back than the prompt was found.
+    return prompted;
   }
 
   // What cmux kept of a finished turn's message, for a transcript that has none to show.
@@ -249,15 +253,18 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     const tail = await reader.tail(pane, home, { path: state.path, stamp: state.stamp });
     if (tail === null) {
       missing.set(pane.session.id, now() + MISSING_FOR_MS);
-      return keptWords(item, 0);
+      return null;
     }
     missing.delete(pane.session.id);
     state.path = tail.path;
     state.stamp = tail.stamp;
     if (tail.unchanged) return state.words;
     const words = reader.words({ status, entries: tail.entries, pane });
-    if (words !== null || status === "working") return words;
-    return (await wordsFurtherBack(item, state, reader, tail)) ?? keptWords(item, tail.mtimeMs);
+    // A prompt stands only until the last message is found, and what cmux kept is better than it.
+    if ((words !== null && words.k !== "prompt") || (status === "working" && !reader.stepsBackWhenWorking)) return words;
+    const deeper = await wordsFurtherBack(item, state, reader, tail);
+    if (deeper !== null && deeper.k !== "prompt") return deeper;
+    return keptWords(item, tail.mtimeMs) ?? deeper ?? words;
   }
 
   const wordsFor = async (item, state) => {

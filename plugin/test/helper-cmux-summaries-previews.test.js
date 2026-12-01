@@ -280,3 +280,51 @@ suite("an Antigravity pane's preview", () => {
     assert.deepEqual(written().panes, {});
   });
 });
+
+suite("a prompt is the last resort for an idle or Antigravity pane", () => {
+  test("an idle Claude pane whose prompt is in the shallow tail still shows the reply before it", async () => {
+    const line = await lineOf("idle", [human(0, "first"), said(5, "The earlier answer."), ...padding(10, 14), human(60, "second, interrupted")]);
+    assert.deepEqual([line.k, line.text], ["said", "The earlier answer."]);
+  });
+
+  test("the prompt stands when no reply is found anywhere in the bounded window", async () => {
+    const line = await lineOf("idle", [human(0, "first"), ...padding(10, 14), human(60, "second, interrupted")]);
+    assert.deepEqual([line.k, line.text], ["prompt", "second, interrupted"]);
+  });
+
+  test("what cmux kept is better than a prompt", async () => {
+    const kept = { lastBody: "Kept words.", lastSubtitle: "Completed in api", lifecycle: "idle", updatedAt: Date.now() + 60_000 };
+    const line = await lineOf("idle", [human(0, "first"), ...padding(10, 14), human(60, "second")], { entry: kept });
+    assert.deepEqual([line.k, line.text], ["said", "Kept words."]);
+  });
+
+  test("a missing transcript is no reason to show what cmux kept", async () => {
+    const kept = { lastBody: "Kept words.", lastSubtitle: "Completed in api", lifecycle: "idle", updatedAt: Date.now() + 60_000 };
+    await summaries().refresh(BOOT, [item("idle", { entry: kept })]);
+    assert.deepEqual(written().panes, {});
+  });
+});
+
+suite("a working Antigravity pane", () => {
+  const AGY = "7c1e5d0a-aaaa-4bbb-8ccc-ddddeeeeffff";
+  const brain = () => join(home, ".gemini", "antigravity-cli", "brain", AGY, ".system_generated", "logs");
+  const record = (seconds, type, source, content) => ({ type, source, content, created_at: at(seconds).slice(0, 19) + "Z", status: "DONE" });
+  const bulk = (from, count) => Array.from({ length: count }, (_, i) => record(from + i, "GENERIC", "MODEL", "x".repeat(100_000)));
+
+  const agy = async (records) => {
+    mkdirSync(brain(), { recursive: true });
+    writeFileSync(join(brain(), "transcript_full.jsonl"), lines(records));
+    await summaries().refresh(BOOT, [item("working", { kind: "agy", session: { id: AGY, workstream: null, cwd: "/work/api" }, strongAt: 0 })]);
+    return written().panes.ABC;
+  };
+
+  test("shows its prompt when the prompt lies before the last 512 KB and nothing was said", async () => {
+    const line = await agy([record(0, "USER_INPUT", "USER_EXPLICIT", "plan the move"), ...bulk(1, 8)]);
+    assert.deepEqual([line.k, line.text], ["prompt", "plan the move"]);
+  });
+
+  test("shows the reply that follows a prompt which lies before the last 512 KB", async () => {
+    const line = await agy([record(0, "USER_INPUT", "USER_EXPLICIT", "plan the move"), record(1, "PLANNER_RESPONSE", "MODEL", "Reading the config."), ...bulk(2, 8)]);
+    assert.deepEqual([line.k, line.text], ["said", "Reading the config."]);
+  });
+});

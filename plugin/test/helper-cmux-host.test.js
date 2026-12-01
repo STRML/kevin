@@ -540,24 +540,25 @@ suite("a cmux registration", () => {
   });
 });
 
-suite("when processes began", () => {
-  const listing = "  4242 Tue Dec  1 17:47:47 2026\n    77 Mon Nov  2 08:05:09 2026\n";
+suite("when processes began, and whether they hold their terminal", () => {
+  const listing = "  4242  4242  4242 Tue Dec  1 17:47:47 2026\n    77    70    90 Mon Nov  2 08:05:09 2026\n   310   310    -1 Mon Nov  2 08:05:09 2026\n";
 
-  test("reads the start of each process listed, in whole seconds", () => {
+  test("reads each process's start in whole seconds, and whether its group is its terminal's foreground", () => {
     const starts = parseProcessStarts(listing);
-    assert.equal(starts.get(4242), Date.parse("2026-12-01T17:47:47") / 1000);
-    assert.equal(starts.get(77), Date.parse("2026-11-02T08:05:09") / 1000);
+    assert.deepEqual(starts.get(4242), { start: Date.parse("2026-12-01T17:47:47") / 1000, isForeground: true });
+    assert.deepEqual(starts.get(77), { start: Date.parse("2026-11-02T08:05:09") / 1000, isForeground: false });
+    assert.equal(starts.get(310).isForeground, false);
   });
 
-  test("leaves out a line that is not a pid and a start", () => {
-    assert.equal(parseProcessStarts("garbage\n  12 not a date\n").size, 0);
+  test("leaves out a line that is not a pid, its groups and a start", () => {
+    assert.equal(parseProcessStarts("garbage\n  12 not a date\n  12 3 4 not a date\n").size, 0);
   });
 
   test("asks ps for only the pids it is given, once", async () => {
     const asked = [];
     const starts = await processStarts({ ps: async (args) => (asked.push(args), listing) })([4242, 77, 1, 0, -3, 2.5]);
-    assert.deepEqual(asked, [["-o", "pid=,lstart=", "-p", "4242,77"]]);
-    assert.equal(starts.size, 2);
+    assert.deepEqual(asked, [["-o", "pid=,pgid=,tpgid=,lstart=", "-p", "4242,77"]]);
+    assert.equal(starts.size, 3);
   });
 
   test("asks nothing for no pids", async () => {

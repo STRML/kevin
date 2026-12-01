@@ -52,19 +52,20 @@ function whyNot(verdict) {
 
 /**
  * One row per pane: `{surface, kind, status, k, length, head, session, reason}`.
- * `terminals` is `[{surface, kind}]`, else every surface cmux's hook files list.
+ * `terminals` is `[{surface, kind}]` (cmux's own labels), else every surface cmux's
+ * hook files list. A live hook entry's Agent is the row's kind, whatever else says.
  */
 export async function previewRows({ home = homedir(), terminals = null, starts = processStarts(), inspect = processInspector(), now = Date.now } = {}) {
   const seeder = hookSessions({ home, starts, now });
-  const wanted = terminals ?? (await seeder.listed());
-  const seeds = await seeder.read(wanted);
+  const wanted = terminals ?? (await seeder.listed()).map((surface) => ({ surface, kind: null }));
+  const seeds = await seeder.read(wanted.map(({ surface }) => surface));
   const directory = mkdtempSync(join(tmpdir(), "cmux-preview-"));
   try {
     writeFileSync(join(directory, "notifications.json"), JSON.stringify({ v: 1, devices: [{ token: "a0".repeat(32), key: Buffer.alloc(32, 1).toString("base64url"), env: "sandbox", session: "cmux", notify: { blocked: true, done: true } }] }));
     const items = [];
     const rows = new Map();
     for (const { surface, kind } of wanted) {
-      const row = { surface, kind, status: "unknown", k: null, length: 0, head: "", session: null, reason: null };
+      const row = { surface, kind: seeds.get(surface)?.kind ?? kind ?? "unknown", status: "unknown", k: null, length: 0, head: "", session: null, reason: null };
       rows.set(surface, row);
       const seed = seeds.get(surface);
       if (seed === undefined) {
@@ -75,7 +76,7 @@ export async function previewRows({ home = homedir(), terminals = null, starts =
       const verdict = await inspect(seed.pid, now()).catch(() => null);
       row.reason = whyNot(verdict);
       if (row.reason !== null) continue;
-      const pane = withSeed({ ...basePane(kind), pid: verdict.pid, homes: verdict.homes ?? {}, cwd: seed.cwd }, seed);
+      const pane = withSeed({ ...basePane(seed.kind), pid: verdict.pid, homes: verdict.homes ?? {}, cwd: seed.cwd }, seed);
       pane.current = () => pane;
       row.status = statusOfEntry(pane.entry);
       if (row.status === "unknown") row.reason = `its status is unknown (cmux says ${JSON.stringify(seed.lifecycle)})`;

@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, suite, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,6 +17,7 @@ const NOW = 1_796_165_000_000;
 let home;
 let clock;
 let alive;
+let background;
 let asked;
 
 beforeEach(() => {
@@ -24,6 +25,7 @@ beforeEach(() => {
   mkdirSync(join(home, ".cmuxterm"));
   clock = NOW;
   alive = new Map();
+  background = new Set();
   asked = [];
 });
 
@@ -52,11 +54,11 @@ const sessions = () =>
     now: () => clock,
     starts: async (pids) => {
       asked.push([...pids]);
-      return new Map([...alive].filter(([pid]) => pids.includes(pid)));
+      return new Map([...alive].filter(([pid]) => pids.includes(pid)).map(([pid, start]) => [pid, { start, isForeground: !background.has(pid) }]));
     },
   });
 
-const wanted = (kind = "claude", surface = SURFACE) => [{ surface, kind }];
+const wanted = (surface = SURFACE) => [surface];
 
 suite("a pane's session from cmux's hook file", () => {
   test("is the entry for the pane whose process is alive and began when it says", async () => {
@@ -64,6 +66,7 @@ suite("a pane's session from cmux's hook file", () => {
     alive.set(4242, 1_796_100_000);
     const seeds = await sessions().read(wanted());
     assert.deepEqual(seeds.get(SURFACE), {
+      kind: "claude",
       id: ID,
       pid: 4242,
       cwd: "/work/api",
@@ -112,22 +115,44 @@ suite("a pane's session from cmux's hook file", () => {
     assert.equal((await sessions().read(wanted())).get(SURFACE).id, OTHER);
   });
 
-  test("is taken from the file of the pane's own Agent", async () => {
+  test("takes its Agent from the file that holds the entry", async () => {
     store([entry()], "codex-hook-sessions.json");
     alive.set(4242, 1_796_100_000);
-    assert.equal((await sessions().read(wanted("claude"))).size, 0);
-    assert.equal((await sessions().read(wanted("codex"))).get(SURFACE).id, ID);
-  });
-
-  test("reads Antigravity's file for an agy pane", async () => {
+    assert.equal((await sessions().read(wanted())).get(SURFACE).kind, "codex");
+    rmSync(join(home, ".cmuxterm", "codex-hook-sessions.json"));
     store([entry()], "antigravity-hook-sessions.json");
-    alive.set(4242, 1_796_100_000);
-    assert.equal((await sessions().read(wanted("agy"))).get(SURFACE).id, ID);
+    assert.equal((await sessions().read(wanted())).get(SURFACE).kind, "agy");
   });
 
-  test("is none for an Agent that has no file", async () => {
+  test("is the live entry of whichever file, not a stale one of another Agent in the same pane", async () => {
+    store([entry({ sessionId: OTHER, pid: 999, pidStartSeconds: 1_796_100_050, updatedAt: 1_796_164_990 })], "codex-hook-sessions.json");
+    store([entry()], "claude-hook-sessions.json");
     alive.set(4242, 1_796_100_000);
-    assert.equal((await sessions().read(wanted("omp"))).size, 0);
+    const seeds = await sessions().read(wanted());
+    assert.deepEqual([seeds.get(SURFACE).kind, seeds.get(SURFACE).id], ["claude", ID]);
+  });
+
+  test("is the newest of live entries in different files", async () => {
+    store([entry()], "claude-hook-sessions.json");
+    store([entry({ sessionId: OTHER, pid: 999, pidStartSeconds: 1_796_100_050, updatedAt: 1_796_164_990 })], "codex-hook-sessions.json");
+    alive.set(4242, 1_796_100_000);
+    alive.set(999, 1_796_100_050);
+    assert.deepEqual([(await sessions().read(wanted())).get(SURFACE).kind], ["codex"]);
+  });
+
+  test("is none for a process alive in the background of its terminal, which another Agent may hold now", async () => {
+    store([entry()]);
+    alive.set(4242, 1_796_100_000);
+    background.add(4242);
+    assert.equal((await sessions().read(wanted())).size, 0);
+  });
+
+  test("is the foreground one when an older Agent still lives in the background", async () => {
+    store([entry({ sessionId: OTHER, pid: 999, pidStartSeconds: 1_796_100_050, updatedAt: 1_796_164_990 }), entry()]);
+    alive.set(4242, 1_796_100_000);
+    alive.set(999, 1_796_100_050);
+    background.add(999);
+    assert.equal((await sessions().read(wanted())).get(SURFACE).id, ID);
   });
 
   test("skips an entry whose session id could name a path", async () => {
@@ -224,7 +249,7 @@ suite("how often the process table is asked", () => {
 });
 
 suite("a seed against what a hook reported", () => {
-  const seed = { id: ID, pid: 4242, cwd: "/work/api", updatedAt: 2_000_000, provenAt: 3_000_000, lastBody: "Hi", lastSubtitle: "Completed in api", lifecycle: "idle" };
+  const seed = { kind: "claude", id: ID, pid: 4242, cwd: "/work/api", updatedAt: 2_000_000, provenAt: 3_000_000, lastBody: "Hi", lastSubtitle: "Completed in api", lifecycle: "idle" };
   const kept = { lastBody: "Hi", lastSubtitle: "Completed in api", lifecycle: "idle", updatedAt: 2_000_000 };
   const hooked = (extra = {}) => ({ kind: "claude", session: { id: OTHER, workstream: "ws", cwd: "/x" }, sessionPid: 77, sessionAt: 1_000_000, ...extra });
 
@@ -235,6 +260,7 @@ suite("a seed against what a hook reported", () => {
       session: { id: ID, workstream: null, cwd: "/work/api" },
       sessionPid: 4242,
       sessionAt: 3_000_000,
+      isSeeded: true,
     });
   });
 
@@ -244,9 +270,20 @@ suite("a seed against what a hook reported", () => {
     assert.equal(pane.sessionPid, 4242);
   });
 
-  test("gives way to a hook that came later", () => {
+  test("gives way to a hook that came later, and says nothing of that pane", () => {
     const pane = hooked({ sessionAt: 2_500_000 });
+    assert.equal(withSeed(pane, seed), pane);
+    assert.equal(withSeed(pane, seed).entry, undefined);
+  });
+
+  test("lends what cmux kept to a later hook only when it names the same session", () => {
+    const pane = hooked({ sessionAt: 2_500_000, session: { id: ID, workstream: "ws", cwd: "/x" } });
     assert.deepEqual(withSeed(pane, seed), { ...pane, entry: kept });
+  });
+
+  test("takes the Agent of the entry along with its session", () => {
+    assert.equal(withSeed(hooked({ kind: "codex" }), seed).kind, "claude");
+    assert.equal(withSeed(hooked({ kind: "codex", sessionAt: 2_500_000 }), seed).kind, "codex");
   });
 
   test("keeps the hook's workstream when it names the same session", () => {
@@ -259,5 +296,49 @@ suite("a seed against what a hook reported", () => {
   test("is the pane itself when there is no seed", () => {
     const pane = hooked();
     assert.equal(withSeed(pane, undefined), pane);
+  });
+});
+
+suite("the file's own safety", () => {
+  test("is not read through a linked .cmuxterm", async () => {
+    store([entry()]);
+    rmSync(join(home, ".cmuxterm"), { recursive: true });
+    const elsewhere = mkdtempSync(join(tmpdir(), "hh-hooks-else-"));
+    try {
+      mkdirSync(join(elsewhere, "real"));
+      writeFileSync(join(elsewhere, "real", "claude-hook-sessions.json"), JSON.stringify({ sessions: [entry()] }));
+      symlinkSync(join(elsewhere, "real"), join(home, ".cmuxterm"));
+      alive.set(4242, 1_796_100_000);
+      assert.equal((await sessions().read(wanted())).size, 0);
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  test("is not read when it is larger than the cap", async () => {
+    store([entry({ cwd: "x".repeat(9 * 1024 * 1024) })]);
+    alive.set(4242, 1_796_100_000);
+    assert.equal((await sessions().read(wanted())).size, 0);
+  });
+
+  test("is read again when a replacement of the same size and time takes its place", async () => {
+    alive.set(4242, 1_796_100_000);
+    alive.set(999, 1_796_100_050);
+    const seen = sessions();
+    const path = join(home, ".cmuxterm", "claude-hook-sessions.json");
+    store([entry()]);
+    const fixed = new Date(1_796_000_000_000);
+    utimesSync(path, fixed, fixed);
+    assert.equal((await seen.read(wanted())).get(SURFACE).id, ID);
+    const same = JSON.stringify({ version: 1, sessions: { k0: entry({ sessionId: OTHER, pid: 999, pidStartSeconds: 1_796_100_050 }) } });
+    const original = JSON.stringify({ version: 1, sessions: { k0: entry() } });
+    // Same length, so a size and time cannot tell the two apart.
+    const padded = same + " ".repeat(original.length - same.length);
+    assert.equal(padded.length, original.length);
+    writeFileSync(`${path}.new`, padded);
+    renameSync(`${path}.new`, path);
+    utimesSync(path, fixed, fixed);
+    clock += 11_000;
+    assert.equal((await seen.read(wanted())).get(SURFACE)?.id, OTHER);
   });
 });

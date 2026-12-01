@@ -16,10 +16,12 @@ const surface = (n) => `0000000${n}-1111-4222-8333-444455556666`;
 
 let home;
 let alive;
+let background;
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "hh-preview-run-"));
   alive = new Map();
+  background = new Set();
   mkdirSync(join(home, ".cmuxterm"));
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
@@ -44,7 +46,7 @@ const at = (seconds) => new Date(Date.now() - seconds * 1000).toISOString();
 const run = (extra = {}) =>
   previewRows({
     home,
-    starts: async (pids) => new Map([...alive].filter(([pid]) => pids.includes(pid))),
+    starts: async (pids) => new Map([...alive].filter(([pid]) => pids.includes(pid)).map(([pid, start]) => [pid, { start, isForeground: !background.has(pid) }])),
     inspect: async (pid) => (alive.has(pid) ? { pid, interactive: true, core: false, homes: {} } : null),
     ...extra,
   });
@@ -93,6 +95,23 @@ suite("the preview dry run", () => {
     alive.set(4242, STARTED);
     const [row] = await run({ inspect: async (pid) => ({ pid, interactive: false, core: false, homes: {} }) });
     assert.match(row.reason, /one-shot/);
+  });
+
+  test("names the Agent of the live entry, even when several files list the surface", async () => {
+    keep("claude-hook-sessions.json", [entry(1, CLAUDE, 4242)]);
+    keep("codex-hook-sessions.json", [entry(1, "0199c1de-5555-7222-8333-444455556666", 777, { updatedAt: Date.now() / 1000 - 3600 })]);
+    keep("antigravity-hook-sessions.json", [entry(1, AGY, 888, { updatedAt: Date.now() / 1000 - 7200 })]);
+    alive.set(4242, STARTED);
+    const rows = await run();
+    assert.deepEqual(rows.map((row) => [row.surface, row.kind]), [[surface(1).toUpperCase(), "claude"]]);
+  });
+
+  test("shows no line for a process alive in the background of its terminal", async () => {
+    keep("claude-hook-sessions.json", [entry(1, CLAUDE, 4242)]);
+    alive.set(4242, STARTED);
+    background.add(4242);
+    const [row] = await run({ terminals: [{ surface: surface(1), kind: "claude" }] });
+    assert.match(row.reason, /no live hook entry/);
   });
 
   test("writes nothing under the home it reads", async () => {

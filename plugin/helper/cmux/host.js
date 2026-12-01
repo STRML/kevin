@@ -130,27 +130,31 @@ function runsUnderAnAgent(table, agent) {
 
 const tmuxSocketIn = (value) => (value ? basename(value.split(",")[0]) : null);
 
-/** The start times, in whole seconds, of the processes `ps -o pid=,lstart=` lists. */
+/**
+ * What `ps -o pid=,pgid=,tpgid=,lstart=` lists: when each process began, in whole
+ * seconds, and whether its process group is the foreground group of its terminal.
+ */
 export function parseProcessStarts(output) {
   const starts = new Map();
   for (const line of output.split("\n")) {
-    const match = /^\s*(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s*$/.exec(line);
-    const at = match === null ? NaN : Date.parse(match[2]);
-    if (Number.isFinite(at)) starts.set(Number(match[1]), Math.floor(at / 1000));
+    const match = /^\s*(\d+)\s+(\d+)\s+(-?\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s*$/.exec(line);
+    const at = match === null ? NaN : Date.parse(match[4]);
+    if (Number.isFinite(at)) starts.set(Number(match[1]), { start: Math.floor(at / 1000), isForeground: Number(match[3]) > 0 && match[2] === match[3] });
   }
   return starts;
 }
 
 /**
- * `starts(pids)` resolves to a Map of those processes that are alive to when they
- * began. A process gone is left out; a failed `ps` rejects, which proves nothing.
+ * `starts(pids)` resolves to a Map of those processes that are alive to
+ * `{start, isForeground}`. A process gone is left out; a failed `ps` rejects,
+ * which proves nothing.
  */
 export function processStarts({ ps = runPs } = {}) {
   return async (pids) => {
     const wanted = pids.filter((pid) => Number.isSafeInteger(pid) && pid > 1);
     if (wanted.length === 0) return new Map();
     // `ps -p` exits non-zero when none of them is alive, which is an answer.
-    const output = await ps(["-o", "pid=,lstart=", "-p", wanted.join(",")]).catch((error) => (error?.code === 1 ? (error.stdout ?? "") : Promise.reject(error)));
+    const output = await ps(["-o", "pid=,pgid=,tpgid=,lstart=", "-p", wanted.join(",")]).catch((error) => (error?.code === 1 ? (error.stdout ?? "") : Promise.reject(error)));
     return parseProcessStarts(output);
   };
 }

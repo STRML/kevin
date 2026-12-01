@@ -31,6 +31,7 @@ let cmux;
 let helper;
 let headless;
 let running;
+let backgrounded;
 
 const file = () => join(directory, "cmux", "summaries.json");
 
@@ -39,6 +40,7 @@ beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), "hh-summary-follow-home-"));
   headless = new Set();
   running = new Map();
+  backgrounded = new Set();
   cmux = new FakeCmux();
   await cmux.start();
   writeFileSync(
@@ -66,7 +68,7 @@ function startHelper() {
     inspectProcess: async (pid) => ({ interactive: !headless.has(pid), core: false, tmux: null }),
     userActive: async () => false,
     sendAlert: async () => ({ ok: true }),
-    startsOf: async (pids) => new Map([...running].filter(([pid]) => pids.includes(pid))),
+    startsOf: async (pids) => new Map([...running].filter(([pid]) => pids.includes(pid)).map(([pid, start]) => [pid, { start, isForeground: !backgrounded.has(pid) }])),
     timings: TIMINGS,
   });
 }
@@ -196,6 +198,28 @@ suite("a pane known from cmux's own hook file", () => {
     await waitFor(() => existsSync(file()), "the summaries file");
     await sleep(80);
     assert.deepEqual(JSON.parse(readFileSync(file(), "utf8")).panes, {});
+  });
+
+  test("shows no line for an entry whose process is in the background of its terminal", async () => {
+    cmux.addPane("work");
+    keep([entry("work")]);
+    running.set(4242, STARTED);
+    backgrounded.add(4242);
+    words("Words of an Agent another has replaced.");
+    startHelper();
+    await waitFor(() => existsSync(file()), "the summaries file");
+    await sleep(80);
+    assert.deepEqual(JSON.parse(readFileSync(file(), "utf8")).panes, {});
+  });
+
+  test("reads the Agent the live entry names, whatever cmux labels the pane", async () => {
+    cmux.addPane("work", { source: "antigravity" });
+    keep([entry("work")]);
+    running.set(4242, STARTED);
+    words("Claude's words.");
+    startHelper();
+    await waitFor(() => existsSync(file()) && Object.keys(JSON.parse(readFileSync(file(), "utf8")).panes).length > 0, "a line");
+    assert.equal(JSON.parse(readFileSync(file(), "utf8")).panes[surfaceId("work")].text, "Claude's words.");
   });
 
   test("takes the line away when the process ends", async () => {

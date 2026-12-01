@@ -16,7 +16,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const isSessionId = (value) => typeof value === "string" && SESSION_ID.test(value) && !value.includes("..");
 
 /** What stands at `path` under `root`, or null where any step to it is a link or leaves `root`. */
-async function reached(root, path) {
+export async function reached(root, path) {
   let step = root;
   let status = null;
   for (const name of relative(root, path).split(sep)) {

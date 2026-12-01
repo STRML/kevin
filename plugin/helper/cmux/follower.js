@@ -82,19 +82,15 @@ async function snapshot(requests, { userActive, complain, book }) {
  * The session each wanted pane holds by cmux's own hook files, with each process
  * the book has not judged yet judged as a report of it would be.
  */
-async function seedsFor(terminals, book, { directory, seeder, judged }) {
+async function seedsFor(terminals, { directory, seeder, judged, book }) {
   if (!includesText(directory)) return new Map();
-  const wanted = terminals
-    .map((terminal) => ({ surface: terminal.id.toUpperCase(), kind: agentKindNamed(terminal.agent_source) ?? book.paneFor(terminal.id.toUpperCase()).kind }))
-    .filter(({ kind }) => kind !== null);
-  const seeds = await seeder.read(wanted);
+  const seeds = await seeder.read(terminals.map((terminal) => terminal.id.toUpperCase()));
   const boot = book.boot;
-  for (const { surface, kind } of wanted) {
-    const seed = seeds.get(surface);
-    const key = `${boot}\u0000${seed?.pid}`;
-    if (seed === undefined || judged.get(surface) === key) continue;
+  for (const [surface, seed] of seeds) {
+    const key = `${boot}\u0000${seed.kind}\u0000${seed.pid}`;
+    if (judged.get(surface) === key) continue;
     judged.set(surface, key);
-    await book.note({ surface, kind, pid: seed.pid, lastingProcess: true, activity: null, session: null, at: seed.updatedAt });
+    await book.note({ surface, kind: seed.kind, pid: seed.pid, lastingProcess: true, activity: null, session: null, at: seed.updatedAt });
   }
   return seeds;
 }
@@ -108,7 +104,8 @@ function paneRecords({ terminals, notices, watched }, book, requests, seedOf) {
     const pane = withSeed(book.paneFor(surface), seedOf(surface));
     records.set(terminal.id, {
       ...pane,
-      kind: agentKindNamed(terminal.agent_source) ?? pane.kind,
+      // The Agent of a live hook entry is the pane's, whatever cmux's own label says.
+      kind: pane.isSeeded ? pane.kind : (agentKindNamed(terminal.agent_source) ?? pane.kind),
       cwd: terminal.current_directory || null,
       title: terminal.title,
       notice: notices.get(surface) ?? null,
@@ -418,7 +415,7 @@ async function watch({ directory, connect, book, notifier, summaries, seeder, us
       if (ending.signal.aborted) break;
       if (book.boot !== boot) continue;
       book.keepOnly(new Set(state.terminals.map((terminal) => terminal.id.toUpperCase())));
-      seeds = await seedsFor(state.terminals, book, { directory, seeder, judged }).catch(() => new Map());
+      seeds = await seedsFor(state.terminals, { directory, seeder, judged, book }).catch(() => new Map());
       if (book.boot !== boot) continue;
       const records = paneRecords(state, book, connection, (surface) => seeds.get(surface));
       report(notifier, book, records, isFirst);
