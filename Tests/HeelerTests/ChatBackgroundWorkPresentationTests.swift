@@ -386,6 +386,19 @@ struct ChatBackgroundWorkDismissalsTests {
         #expect(dismissals.nextExpiry(in: Self.work([Self.row("run")]), at: Self.start) == nil)
     }
 
+    @Test func everyFinishedRowStillShownHasItsOwnExpiryInOrder() {
+        var dismissals = ChatBackgroundWorkDismissals()
+        dismissals.note(Self.work([Self.row("a", .completed)]), at: Self.start)
+        let rows = Self.work([Self.row("a", .completed), Self.row("b", .stopped), Self.row("run")])
+        dismissals.note(rows, at: Self.start.addingTimeInterval(2))
+
+        #expect(
+            dismissals.expiries(in: rows, at: Self.start.addingTimeInterval(1)) == [
+                Self.start.addingTimeInterval(5), Self.start.addingTimeInterval(7),
+            ])
+        #expect(dismissals.expiries(in: rows, at: Self.start.addingTimeInterval(6)) == [Self.start.addingTimeInterval(7)])
+    }
+
     @Test func dismissingTouchesNothingButTheStripsOwnList() {
         var dismissals = ChatBackgroundWorkDismissals()
         let all = Self.work([Self.row("waiter"), Self.row("audit")])
