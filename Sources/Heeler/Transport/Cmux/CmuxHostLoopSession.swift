@@ -91,6 +91,8 @@ actor CmuxHostLoopSession {
         /// The attachment that stands for each surface.
         var attached: [String: CmuxAttachment] = [:]
         var pending: [Int: Pending] = [:]
+        /// Sent, and given up on before their answers: what one did still counts.
+        var abandoned: [Int: CmuxCommand] = [:]
         var lastID = 0
         var unwritten: [Outgoing] = []
         var isWriting = false
@@ -149,7 +151,7 @@ actor CmuxHostLoopSession {
     func events() async throws -> AsyncThrowingStream<CmuxEvent, any Error> {
         openings += 1
         let opening = openings
-        await stop()
+        if let live { await close(live.id) }
         let script = CmuxHostLoop.script(.loop, client: viewports.client)
         let channel = try await exec.openCmuxHostLoop(Data(script.utf8))
         guard opening == openings else {
@@ -163,8 +165,8 @@ actor CmuxHostLoopSession {
 
     /// Ends the loop. Commands already written end as unknown.
     func stop() async {
-        guard let current = live else { return }
-        await close(current.id)
+        openings += 1
+        if let live { await close(live.id) }
     }
 
     private func close(_ session: UUID) async {
@@ -291,6 +293,7 @@ actor CmuxHostLoopSession {
             return
         }
         if current.writing?.id == id { current.writing?.task.cancel() }
+        current.abandoned[id] = current.pending[id]?.command
         resolve(id, of: session, with: .failure(CmuxFailure.deliveryUnknown))
     }
 
@@ -330,8 +333,8 @@ actor CmuxHostLoopSession {
                     let events = reader.read(bytes)
                     if let time = reader.takeHostTime() { await self?.observe(hostTime: time, of: id) }
                     for event in events {
-                        guard await self?.receive(event, of: id) == true else { continue }
-                        await queue.put(event)
+                        guard let told = await self?.receive(event, of: id) else { continue }
+                        await queue.put(told)
                     }
                 }
             } catch {
@@ -365,9 +368,9 @@ actor CmuxHostLoopSession {
         current.hostClock = HostClock(offset: max(held, hostTime - time), readAt: time)
     }
 
-    /// Notes what an event changes, and says whether the caller is told of it.
-    private func receive(_ event: CmuxEvent, of session: UUID) -> Bool {
-        guard let current = live, current.id == session else { return false }
+    /// Notes what an event changes, and gives what the caller is told of it.
+    private func receive(_ event: CmuxEvent, of session: UUID) -> CmuxEvent? {
+        guard let current = live, current.id == session else { return nil }
         // Until the loop speaks, the shell may still be reading its input.
         if current.pinging == nil { current.pinging = pings(session) }
         switch event {
@@ -385,23 +388,41 @@ actor CmuxHostLoopSession {
             // The pane, or the Mac, has dropped its size with it.
             if reason != .disconnected { viewports.remove(attachment) }
         case .result(let id, let result):
-            note(result, of: id, on: current)
+            if let late = current.abandoned.removeValue(forKey: id) {
+                return settle(result, ofAbandoned: late, on: current)
+            }
+            if let command = current.pending[id]?.command { note(result, of: command, on: current) }
             resolve(id, of: session, with: result.mapError(Self.failure))
-            return false
+            return nil
         case .alive:
-            return false
+            return nil
         case .inventory, .grid, .viewportLost:
             break
         }
-        return true
+        return event
+    }
+
+    /// An attach nobody waits for is undone. The Host has by then replaced
+    /// whatever stood for the surface, which its owner is told.
+    private func settle(
+        _ result: Result<CmuxReply, CmuxCommandError>, ofAbandoned command: CmuxCommand, on current: Live
+    ) -> CmuxEvent? {
+        guard case .attach = command, let attachment = (try? result.get())?.attachment,
+            let generation = current.generation
+        else {
+            note(result, of: command, on: current)
+            return nil
+        }
+        let replaced = current.attached.removeValue(forKey: attachment.surfaceID)
+        enqueue(.detach(attachment), id: current.nextID(), on: current, generation: generation)
+        return replaced.map { .detached(generation: generation, attachment: $0, reason: .disconnected) }
     }
 
     private static func failure(_ error: CmuxCommandError) -> CmuxFailure {
         error.code == .unknownDelivery ? .deliveryUnknown : .command(error)
     }
 
-    private func note(_ result: Result<CmuxReply, CmuxCommandError>, of id: Int, on current: Live) {
-        guard let command = current.pending[id]?.command else { return }
+    private func note(_ result: Result<CmuxReply, CmuxCommandError>, of command: CmuxCommand, on current: Live) {
         let reply = try? result.get()
         switch command {
         case .attach:
@@ -450,8 +471,9 @@ private final class CmuxCancellation: Sendable {
 }
 
 /// Events waiting for their reader. A screen replaces the one still waiting for
-/// its attachment, and an inventory the one before it, so a slow reader holds a
-/// bounded amount. Nothing else is dropped.
+/// its surface, and goes with its attachment or its connection; an inventory
+/// replaces the one before it. So a slow reader holds a bounded number of
+/// screens. Nothing else is dropped.
 private actor CmuxEventQueue {
     private var waiting: [CmuxEvent] = []
     private var reader: CheckedContinuation<CmuxEvent?, any Error>?
@@ -467,13 +489,18 @@ private actor CmuxEventQueue {
         }
         switch event {
         case .grid(let frame):
-            if let index = waiting.firstIndex(where: { $0.paints(frame.attachment) }) {
+            if let index = waiting.firstIndex(where: { $0.screen?.attachment == frame.attachment }) {
                 waiting[index] = event
                 return
             }
+            waiting.removeAll { $0.screen?.surfaceID == frame.surfaceID }
+        case .detached(_, let attachment, _):
+            waiting.removeAll { $0.screen?.attachment == attachment }
+        case .connected, .unavailable:
+            waiting.removeAll { $0.screen != nil }
         case .inventory:
             waiting.removeAll { if case .inventory = $0 { true } else { false } }
-        case .connected, .unavailable, .detached, .viewportLost, .result, .alive:
+        case .viewportLost, .result, .alive:
             break
         }
         waiting.append(event)
@@ -519,9 +546,9 @@ private final class CmuxStreamLease: Sendable {
 }
 
 extension CmuxEvent {
-    fileprivate func paints(_ attachment: CmuxAttachment) -> Bool {
-        guard case .grid(let frame) = self else { return false }
-        return frame.attachment == attachment
+    fileprivate var screen: CmuxGridFrame? {
+        guard case .grid(let frame) = self else { return nil }
+        return frame
     }
 }
 

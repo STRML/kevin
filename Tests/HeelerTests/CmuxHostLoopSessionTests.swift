@@ -131,8 +131,20 @@ actor ScriptedCmuxChannel: WindowsTerminalExecChannel {
 actor ScriptedCmuxExec: CmuxHostExec {
     private var channels: [ScriptedCmuxChannel]
 
+    private var holds = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+    private(set) var opening = 0
+
     init(_ channels: [ScriptedCmuxChannel]) {
         self.channels = channels
+    }
+
+    func holdOpens() { holds = true }
+
+    func releaseOpens() {
+        holds = false
+        for open in held { open.resume() }
+        held = []
     }
 
     func runCmuxProbe(_ script: Data) async throws -> GitExecResult {
@@ -142,6 +154,8 @@ actor ScriptedCmuxExec: CmuxHostExec {
     func openCmuxHostLoop(_ script: Data) async throws -> any WindowsTerminalExecChannel {
         guard !channels.isEmpty else { throw TransportError.sshUnreachable(detail: "no channel") }
         let channel = channels.removeFirst()
+        opening += 1
+        if holds { await withCheckedContinuation { held.append($0) } }
         try await channel.write(script, timeout: .seconds(1))
         return channel
     }
@@ -703,7 +717,49 @@ final class SteppedClock: Sendable {
             default: seen.append("other")
             }
         }
-        #expect(seen == ["grid a 51", "grid c 50", "detached c", "inventory new"])
+        #expect(seen == ["grid a 51", "detached c", "inventory new"])
+    }
+
+    @Test func aSlowReaderHoldsNoScreenOfAnEndedAttachmentOrConnection() async throws {
+        let started = try await start()
+        try await connect(started)
+        func grid(_ attachment: CmuxAttachment) -> String {
+            #"{"t":"grid","gen":1,"surface_id":"\#(attachment.surfaceID)","attachment":"\#(attachment.id)""#
+                + #","seq":1,"grid":{"columns":1,"rows":1}}"#
+        }
+        let elsewhere = CmuxAttachment(
+            surfaceID: "22222222-2222-4222-8222-222222222222", id: String(repeating: "c", count: 32))
+        /// What waits for a reader that was away, up to a marker sent after it.
+        func seen() async throws -> [String] {
+            await started.channel.emit(detached(elsewhere, "closed"))
+            try await drained(started.channel)
+            try await Task.sleep(for: .milliseconds(50))
+            var seen: [String] = []
+            while let event = try await started.next() {
+                switch event {
+                case .grid(let frame): seen.append("grid \(frame.attachment.id.prefix(1))")
+                case .detached: return seen
+                case .connected: seen.append("connected")
+                case .unavailable: seen.append("unavailable")
+                default: seen.append("other")
+                }
+            }
+            return seen
+        }
+        // A later attachment of the surface paints.
+        await started.channel.emit(grid(Self.first))
+        await started.channel.emit(grid(Self.second))
+        let replaced = try await seen()
+        #expect(replaced == ["grid b"])
+        // The connection the screen came from is gone.
+        await started.channel.emit(grid(Self.first))
+        await started.channel.emit(#"{"t":"unavailable","reason":"not_running","detail":""}"#)
+        let lost = try await seen()
+        #expect(lost == ["unavailable"])
+        await started.channel.emit(grid(Self.first))
+        await started.channel.emit(#"{"t":"connected","gen":2,"socket":"/s","now":502}"#)
+        let again = try await seen()
+        #expect(again == ["connected"])
     }
 
     @Test func pingsKeepTheLoopAliveOnceItHasSpoken() async throws {
@@ -747,6 +803,93 @@ final class SteppedClock: Sendable {
             try await Task.sleep(for: .milliseconds(5))
         }
         _ = await reading.result
+    }
+
+    /// A reader cancelled while it renders, not while it waits.
+    @Test(arguments: [0, 1])
+    func cancellingABusyReaderClosesTheExec(eventsRead: Int) async throws {
+        let channel = ScriptedCmuxChannel()
+        let session = CmuxHostLoopSession(exec: ScriptedCmuxExec([channel]))
+        let events = try await session.events()
+        let busy = Outcome()
+        let reading = Task {
+            if eventsRead == 0 {
+                busy.record("busy")
+                while !Task.isCancelled { await Task.yield() }
+            }
+            for try await _ in events {
+                busy.record("busy")
+                while !Task.isCancelled { await Task.yield() }
+            }
+        }
+        await channel.emit(Self.connected)
+        #expect(try await soon { busy.value != nil })
+        reading.cancel()
+        #expect(try await soon { await channel.isClosed })
+        _ = await reading.result
+        _ = events
+    }
+
+    @Test func stoppingEndsAnExecStillOpening() async throws {
+        let channel = ScriptedCmuxChannel()
+        let exec = ScriptedCmuxExec([channel])
+        await exec.holdOpens()
+        let session = CmuxHostLoopSession(exec: exec)
+        let opening = Task { try await session.events() }
+        #expect(try await soon { await exec.opening == 1 })
+        await session.stop()
+        await exec.releaseOpens()
+        await #expect(throws: CancellationError.self) { _ = try await opening.value }
+        #expect(await channel.isClosed)
+    }
+
+    /// Sends a command, lets it reach the Host, and stops waiting for it.
+    private func abandon(_ command: CmuxCommand, as number: Int, of started: Started) async throws {
+        let sent = sending(command, on: started.session)
+        _ = try await written(number, to: started.channel)
+        sent.0.cancel()
+        #expect(try await soon { sent.1.value == "unknown" })
+    }
+
+    @Test func anAttachAnsweredTooLateIsDetached() async throws {
+        let started = try await start()
+        try await connect(started)
+        try await abandon(.attach(surfaceID: Self.surface), as: 1, of: started)
+        await started.channel.emit(ok(1, Self.first))
+        let commands = try await written(2, to: started.channel)
+        #expect(commands[1]["cmd"] == "detach")
+        #expect(commands[1]["attachment"] == Self.first.id)
+        #expect(await failure { try await started.session.send(input) }?.code == .notAttached)
+    }
+
+    @Test func anAttachAnsweredTooLateEndsTheOneItReplaced() async throws {
+        let started = try await start()
+        try await connect(started)
+        try await attach(started)
+        try await abandon(.attach(surfaceID: Self.surface), as: 2, of: started)
+        await started.channel.emit(ok(2, Self.second))
+        #expect(try await started.next() == .detached(generation: 1, attachment: Self.first, reason: .disconnected))
+        #expect(try await written(3, to: started.channel)[2]["attachment"] == Self.second.id)
+        #expect(await failure { try await started.session.send(input) }?.code == .notAttached)
+    }
+
+    @Test(arguments: ["detach", "close", "clear_viewport"])
+    func aLateAnswerStillSettlesWhatItReleased(name: String) async throws {
+        let ledger = CmuxViewportLedger()
+        let started = try await start(viewports: ledger)
+        try await connect(started)
+        try await attach(started)
+        ledger.insert(Self.first)
+        let commands: [String: CmuxCommand] = [
+            "detach": .detach(Self.first), "close": .closeSurface(Self.first, force: true),
+            "clear_viewport": .clearViewport(Self.first),
+        ]
+        try await abandon(try #require(commands[name]), as: 2, of: started)
+        await started.channel.emit(ok(2, Self.first, extra: #","released":true"#))
+        #expect(try await soon { ledger.attachments.isEmpty })
+        if name != "clear_viewport" {
+            #expect(await failure { try await started.session.send(input) }?.code == .notAttached)
+        }
     }
 
     @Test func openingAgainClosesTheEarlierExec() async throws {
