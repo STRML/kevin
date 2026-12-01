@@ -46,6 +46,8 @@ const ATTENTION_STATUSES = new Set(["blocked", "error"]);
 const RETRY_FIRST_DELAY_MS = 30_000;
 const RETRY_DELAY_CEILING_MS = 5 * 60_000;
 const RETRY_ATTEMPT_LIMIT = 5;
+// The least a send refused during a pause waits, should the pause be all but over.
+const REFUSED_RETRY_FLOOR_MS = 1000;
 
 const realRetryTimers = {
   set(run, delayMs) {
@@ -55,6 +57,18 @@ const realRetryTimers = {
   },
   clear: clearTimeout,
 };
+
+/**
+ * When the first of the failed sends can go, and whether all of them were refused
+ * during a pause, with no request made.
+ */
+function holdAfter(errors) {
+  if (errors.length === 0) return null;
+  return {
+    waitMs: Math.min(...errors.map((error) => error.retryInMs ?? 0)),
+    isRefused: errors.every((error) => error.code === "backing_off"),
+  };
+}
 
 const sameMark = (left, right) => left?.turn === right?.turn && left?.word === right?.word;
 const tokensFrom = (value) => (Array.isArray(value) ? value.filter((token) => typeof token === "string") : []);
@@ -80,6 +94,8 @@ class Terminal {
   retryTimer = null;
   /** Waits armed since a send last reached everyone or the state changed. */
   retryAttempts = 0;
+  /** What held the last failed send back: `{waitMs, isRefused}`, or null. */
+  hold = null;
   /** A decision found nothing could be sent, so the next report decides again. */
   awaitsSender = false;
 
@@ -182,6 +198,7 @@ export function createNotifier({
     };
     const gone = [];
     const failed = [];
+    const errors = [];
     for (const device of devices) {
       try {
         const envelope = encryptNotificationEnvelope(payload, device.key);
@@ -189,9 +206,12 @@ export function createNotifier({
         if (outcome !== "ok") gone.push(device);
       } catch (error) {
         failed.push(device.token);
+        errors.push(error);
         if (error.code !== "backing_off") say(key, `could not notify about ${JSON.stringify(address)}: ${error.message}`);
       }
     }
+    const terminal = sessions.get(key)?.terminals.get(address);
+    if (terminal !== undefined) terminal.hold = holdAfter(errors);
     // Housekeeping, which says nothing of who heard this: the next 410 tries it again.
     try {
       if (gone.length > 0) {
@@ -296,9 +316,12 @@ export function createNotifier({
 
   /** Decides again by itself, apart from the debounce and whatever it is waiting for. */
   function retryLater(key, memory, address, terminal) {
-    if (terminal.retryAttempts >= RETRY_ATTEMPT_LIMIT) return;
-    const delayMs = Math.min(RETRY_FIRST_DELAY_MS * 2 ** terminal.retryAttempts, RETRY_DELAY_CEILING_MS);
-    terminal.retryAttempts += 1;
+    const { waitMs = 0, isRefused = false } = terminal.hold ?? {};
+    // A refusal asked nothing of APNs, so it costs no attempt: it waits the pause out.
+    if (!isRefused && terminal.retryAttempts >= RETRY_ATTEMPT_LIMIT) return;
+    const backoffMs = Math.min(RETRY_FIRST_DELAY_MS * 2 ** terminal.retryAttempts, RETRY_DELAY_CEILING_MS);
+    const delayMs = isRefused ? Math.max(waitMs, REFUSED_RETRY_FLOOR_MS) : Math.max(backoffMs, waitMs);
+    if (!isRefused) terminal.retryAttempts += 1;
     terminal.retryTimer = retryTimers.set(() => {
       terminal.retryTimer = null;
       // A debounce under way is about a change, and its decision tries this too.

@@ -95,7 +95,7 @@
     },
     {
       "path": "notifications/notifier.js",
-      "sha256": "291e346b2ea40dedc64fe9a72a820dc655b7bbb6d901c7583558c457299dbf5f"
+      "sha256": "6e142c34507aed198816488b307c438cb58bd5d4021b802327b5c2fd428f135c"
     },
     {
       "path": "notifications/seen-marks.js",
@@ -159,7 +159,7 @@
     },
     {
       "path": "shared/delivery/apns.js",
-      "sha256": "afa43adabd8c76198548bb3b13084271de3ddcbefd85f11e6639c065a40bedd5"
+      "sha256": "44d7f8d765f5a340f0bdb9b9eb1479169efbfb66daf1e5dee99bd2bb2a95b96e"
     },
     {
       "path": "shared/delivery/collapse-key.js",
