@@ -15,11 +15,13 @@ struct CmuxChatSnapshot: Sendable {
     let blocked: Bool
 }
 
-/// A size-less lease on one surface and connection. A write returns after its
-/// acknowledgement. Losing an acknowledgement ends the operation on this lease.
+/// A size-less lease on one surface and connection. Only a write known never to
+/// have left may throw TerminalAttachInputError. Settle awaits a host-loop FIFO
+/// acknowledgement behind previous writes, even when another viewer kept the attach open.
 struct CmuxChatAttach: Sendable {
     let read: @MainActor @Sendable () async throws -> CmuxChatSnapshot
     let write: @MainActor @Sendable (BlockedScreenIO.Typing) async throws -> Void
+    let settle: @MainActor @Sendable () async throws -> Void
     let close: @MainActor @Sendable () async -> Void
 }
 
@@ -27,11 +29,22 @@ struct CmuxChatAttach: Sendable {
 final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     private typealias Refusal = HerdrCoreChatTyping.Refusal
     private let open: @MainActor () async throws -> CmuxChatAttach
-    private var writing = false
+    /// Lives with the pane, including while a reconnect replaces its typing lease.
+    @MainActor final class InputState {
+        fileprivate var writing = false
+        fileprivate var needsSettlement = false
+    }
+
+    private let state: InputState
+    private let clock: BlockedCardClock
     private var screenHolder: CmuxChatHolder?
     private var holderChangedAtRead = false
+    private var inputHolder: CmuxChatHolder? { holderChangedAtRead ? nil : screenHolder }
 
-    init(open: @escaping @MainActor () async throws -> CmuxChatAttach) {
+    init(state: InputState = InputState(), clock: BlockedCardClock = .live,
+         open: @escaping @MainActor () async throws -> CmuxChatAttach) {
+        self.state = state
+        self.clock = clock
         self.open = open
     }
 
@@ -57,6 +70,30 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         }
     }
 
+    private func withInput<T>(_ body: @MainActor (CmuxChatAttach) async throws -> T) async throws -> T {
+        guard !state.writing else { throw Refusal(message: Self.busy) }
+        state.writing = true
+        defer { state.writing = false }
+        return try await withAttach { lease in
+            if state.needsSettlement {
+                try await lease.settle()
+                _ = try await lease.read()
+                state.needsSettlement = false
+                throw Refusal(message: Self.checkLastInput)
+            }
+            return try await body(lease)
+        }
+    }
+
+    private func write(_ input: BlockedScreenIO.Typing, on lease: CmuxChatAttach) async throws {
+        do {
+            try await lease.write(input)
+        } catch {
+            if !(error is TerminalAttachInputError) { state.needsSettlement = true }
+            throw error
+        }
+    }
+
     func readScreen() async throws -> ANSIScreen {
         let sample = try await withAttach { try await $0.read() }
         holderChangedAtRead = screenHolder != nil && sample.holder != screenHolder
@@ -71,15 +108,11 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         _ input: BlockedScreenIO.Typing,
         whileShowing check: (@Sendable (ANSIScreen) async -> Bool)? = nil
     ) async throws {
-        guard !writing else { throw Refusal(message: Self.busy) }
-        writing = true
-        defer { writing = false }
-        let expected = screenHolder
-        let changed = holderChangedAtRead
-        try await withAttach { attach in
+        let expected = inputHolder
+        try await withInput { attach in
             let sample = try await attach.read()
             if let check {
-                guard !changed, sample.holder == expected, await check(sample.screen) else {
+                guard sample.holder == expected, await check(sample.screen), inputHolder == expected else {
                     throw Refusal(message: BlockedCardStore.changedMessage)
                 }
             }
@@ -87,27 +120,27 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 throw Refusal(message: ComposerRefusal.programNotAcceptingPaste.message)
             }
             try Task.checkCancellation()
-            try await attach.write(input)
+            try await write(input, on: attach)
         }
     }
 
     func send(
         _ text: String, route: ComposerRoute, attach: AgentAttachStore?, verifying: ComposerWriteVerification? = nil
     ) async -> CheckedSendOutcome {
-        guard !writing else { return .refused(.inputNotReady(Self.busy)) }
-        writing = true
-        defer { writing = false }
-        let expected = route == .chat ? screenHolder : nil
+        let expected = inputHolder
         do {
-            return try await withAttach { lease in
+            return try await withInput { lease in
                 if let refusal = await verifying?.refusal() { return .refused(refusal) }
                 let before = try await lease.read()
-                if let expected, expected != before.holder { return .refused(.inputNotReady(Self.agentChanged)) }
+                if route == .chat, expected != before.holder || inputHolder != before.holder {
+                    return .refused(.inputNotReady(Self.agentChanged))
+                }
                 guard !before.blocked else { return .refused(.agentBlocked) }
                 guard before.bracketedPaste else { return .refused(.programNotAcceptingPaste) }
                 try Task.checkCancellation()
+                let pasteStarted = clock.now()
                 do {
-                    try await lease.write(.paste(text))
+                    try await write(.paste(text), on: lease)
                 } catch is TerminalAttachInputError {
                     return .failed(Self.disconnected)
                 } catch {
@@ -115,11 +148,12 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 }
                 if let refusal = await verifying?.refusal(staged: text) { return .refused(refusal) }
                 guard let after = try? await lease.read(), after.holder == before.holder,
-                      !after.blocked, after.bracketedPaste, !Task.isCancelled else {
+                      !after.blocked, after.bracketedPaste, !Task.isCancelled,
+                      clock.now() - pasteStarted < .seconds(2) else {
                     return .refused(.notSubmitted(Self.pastedOnly))
                 }
                 do {
-                    try await lease.write(.keys(["enter"]))
+                    try await write(.keys(["enter"]), on: lease)
                     return .submitted
                 } catch is TerminalAttachInputError {
                     return .refused(.notSubmitted(Self.pastedOnly))
@@ -127,11 +161,14 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                     return .outcomeUnknown
                 }
             }
+        } catch let refusal as Refusal {
+            return .refused(.inputNotReady(refusal.message))
         } catch {
             return .failed(Self.disconnected)
         }
     }
 
+    private static let checkLastInput = String(localized: "The previous input may have reached the Agent. Check the terminal before sending again.")
     private static let busy = String(localized: "Another input is still being sent to this terminal.")
     private static let agentChanged = String(localized: "The foreground Agent changed. Reopen Chat before sending.")
     private static let disconnected = String(localized: "The cmux terminal is unavailable. Check the connection and try again.")
