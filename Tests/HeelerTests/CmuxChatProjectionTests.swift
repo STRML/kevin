@@ -132,10 +132,7 @@ extension CmuxChatProjectionTests {
         await f.answerAttaches()
         let lease = try await p.openChat(f.pane)
         let text = ["1": "1", "2": "2", "9": "9", "a": "a", "f": "f", "k": "k", "n": "n", "G": "G",
-                    "+": "+", "plus": "+", "space": " ", "ctrl+i": "\t", "ctrl+m": "\r",
-                    "f1": "\u{1B}OP", "f5": "\u{1B}[15~", "f12": "\u{1B}[24~", "shift+f1": "\u{1B}[1;2P",
-                    "shift+home": "\u{1B}[1;2H", "ctrl+end": "\u{1B}[1;5F", "ctrl+page-up": "\u{1B}[5;5~",
-                    "insert": "\u{1B}[2~", "ctrl+_": "\u{1F}", "ctrl+/": "\u{1F}", "alt+.": "\u{1B}."]
+                    "+": "+", "plus": "+", "space": " ", "ctrl+i": "\t", "ctrl+m": "\r"]
         for (name, typed) in text {
             #expect(try await lease.write(.keys([name])) == .sent, "\(name)")
             #expect(await f.typed().last == .input(f.held, text: typed, paste: false), "\(name)")
@@ -158,7 +155,7 @@ extension CmuxChatProjectionTests {
         await lease.close()
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["f13", "hyper+a", "hyper+f1", "ctrl+.", "\r", "\t", "\u{1B}", "", "nope"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["f1", "f12", "shift+home", "hyper+a", "\r", "\t", "\u{1B}", "", "nope"])
     func aKeyCmuxCannotPressIsRefusedBeforeAnythingIsWritten(name: String) async throws {
         let f = Fixture()
         let p = try await f.connect()
@@ -177,7 +174,7 @@ extension CmuxChatProjectionTests {
         await f.seed(start: "one")
         await f.answerAttaches()
         await #expect(throws: ChatKeysDropped.self) {
-            try await p.sendAgentKeys(["f13"], to: f.pane)
+            try await p.sendAgentKeys(["f1"], to: f.pane)
         }
         try await p.sendAgentKeys(["1"], to: f.pane)
         #expect(await f.typed() == [.input(f.held, text: "1", paste: false)])
@@ -327,11 +324,11 @@ extension CmuxChatProjectionTests {
         await f.answerAttaches()
         let pane = f.pane
         let keys = ChatAgentKeysStore { [weak p] names in try await p?.sendAgentKeys(names, to: pane) }
-        guard case .withheld(let reason) = await keys.deliver(["f13"]) else {
+        guard case .withheld(let reason) = await keys.deliver(["f1"]) else {
             Issue.record("A key that never left was reported as possibly sent")
             return
         }
-        #expect(reason.contains("f13"))
+        #expect(reason.contains("f1"))
         #expect(keys.failure == reason)
         #expect(await f.typed().isEmpty)
     }

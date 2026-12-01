@@ -298,46 +298,8 @@ extension CmuxPaneAttach.Input {
         case "ctrl-i": return .text("\t")
         case "ctrl-m": return .text("\r")
         case "esc": return .key(CmuxKey.escape.name)
-        case let wire:
-            if let key = CmuxKey(named: wire) { return .key(key.name) }
-            return (sequence(wire) ?? editingBytes(name.lowercased())).map { .text($0) }
+        case let wire: return CmuxKey(named: wire).map { .key($0.name) }
         }
-    }
-
-    /// The control byte of each punctuation key that has one.
-    private static let controlBytes: [Unicode.Scalar: Unicode.Scalar] = [
-        "/": "\u{1F}", "_": "\u{1F}", "^": "\u{1E}", "?": "\u{7F}", "[": "\u{1B}",
-    ]
-
-    /// Ctrl and Alt over punctuation or a digit as a legacy terminal sends them:
-    /// the control byte, behind Escape for Alt. cmux names none of these keys.
-    private static func editingBytes(_ name: String) -> String? {
-        var key = Substring(name)
-        var held: Set<String> = []
-        while let modifier = ["ctrl", "alt"].first(where: { key.hasPrefix($0 + "-") || key.hasPrefix($0 + "+") }) {
-            guard held.insert(modifier).inserted else { return nil }
-            key = key.dropFirst(modifier.count + 1)
-        }
-        guard !held.isEmpty, key.unicodeScalars.count == 1, var typed = key.unicodeScalars.first,
-              typed.value > 0x20, typed.value < 0x7F, !typed.properties.isAlphabetic else { return nil }
-        if held.contains("ctrl") {
-            guard let byte = controlBytes[typed] else { return nil }
-            typed = byte
-        }
-        return (held.contains("alt") ? "\u{1B}" : "") + String(typed)
-    }
-
-    /// Keys cmux names none for, or none with a modifier held.
-    private static let sequencedKeys: Set<String> = Set((1...12).map { "f\($0)" })
-        .union(["home", "end", "pageup", "pagedown", "insert"])
-
-    /// The bytes a legacy terminal sends for such a key, which cmux passes on
-    /// to the program as they are.
-    private static func sequence(_ wire: String) -> String? {
-        let spec = wire.replacingOccurrences(of: "page-", with: "page").replacingOccurrences(of: "-", with: "+")
-        guard let key = spec.split(separator: "+").last, sequencedKeys.contains(String(key)),
-              let bytes = TerminalKeyEncoder.encode(spec, modes: TerminalModeTracker()) else { return nil }
-        return String(decoding: bytes, as: UTF8.self)
     }
 
     private static func isTypable(_ scalar: Unicode.Scalar) -> Bool {
