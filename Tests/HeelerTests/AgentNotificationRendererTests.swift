@@ -267,7 +267,7 @@ struct AgentNotificationRendererTests {
         ] as [String: Any])
         #expect(alert.title == "Heeler · Claude")
         #expect(alert.subtitle == "Data store")
-        #expect(alert.body == "Which 👩‍💻?\nABC\n1. Postgres\n2. می‌نویسم")
+        #expect(alert.body == "Which 👩‍💻?\nABC\n1. Postgres\n2. \u{2068}می‌نویسم\u{2069}")
         #expect(target?.checksForCard == true)
         #expect(alert.categoryIdentifier == AgentNotificationRenderer.category.identifier)
         #expect(AgentNotificationRenderer.category.actions.isEmpty)
