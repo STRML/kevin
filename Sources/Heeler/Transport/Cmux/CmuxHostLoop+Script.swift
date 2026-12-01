@@ -4,6 +4,7 @@ extension CmuxHostLoop {
 import json
 import os
 import pwd
+import random
 import re
 import select
 import shlex
@@ -11,25 +12,33 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 
 TIMING = {
     "poll": 1.0 / 15,
     "list": 1.0,
     "renew": 1.0,
-    "grace": 1.5,
     "heartbeat": 5.0,
     "silence": 30.0,
     "backoff": [0.5, 1.0, 2.0, 4.0, 8.0, 10.0],
     "call": 5.0,
 }
 DEFAULT_SOCKET = "~/.local/state/cmux/cmux.sock"
+DEFAULT_STATE = "~/.cache/kevin-cmux"
 COMMAND_LIMIT = 4 * 1024 * 1024
+# Past this much unread output no further command is taken, so replies are never dropped.
+OUTPUT_LIMIT = 64 * 1024
+LAUNCH_LIFETIME = 24 * 60 * 60
+NAME = re.compile(r"[A-Za-z0-9-]{1,64}\Z")
+IDENTIFIER = re.compile(r"[0-9a-f]{32}\Z")
 EXIT_FLUSH_SECONDS = 1.0
 PS = ("/bin/ps", "-axo", "pid=,pgid=,tpgid=,tty=,comm=")
 VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 # One line that POSIX shells and fish read alike, so the login shell's PATH reaches the program.
-LAUNCH = "exec /bin/sh -c \"$KEVIN_LAUNCH\""
+# The variable holds a file's path; the environment's values stay in the file.
+LAUNCH = "exec /bin/sh \"$KEVIN_LAUNCH\""
 
 UUID = re.compile(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\Z")
 
@@ -105,6 +114,59 @@ REPORT_TTY = r"""if [ -n "$CMUX_PANEL_ID" ] && [ -n "$CMUX_SOCKET_PATH" ] && _ke
   printf 'report_tty %s --tab=%s --panel=%s\n' "${_kevin_tty##*/}" "$CMUX_TAB_ID" "$CMUX_PANEL_ID" |
     /usr/bin/nc -U -w 1 "$CMUX_SOCKET_PATH" >/dev/null 2>&1 &
 fi"""
+
+
+def host_now():
+    """Seconds on a clock every process of this Mac shares and sleep does not stop."""
+    return time.clock_gettime(time.CLOCK_MONOTONIC)
+
+
+class State:
+    """What the loops of one Mac tell each other, in a directory only its user reads."""
+
+    def __init__(self, directory):
+        self.directory = directory
+
+    def prepare(self):
+        os.makedirs(self.directory, mode=0o700, exist_ok=True)
+        os.chmod(self.directory, 0o700)
+        for name in os.listdir(self.directory):
+            path = os.path.join(self.directory, name)
+            try:
+                if name.startswith("launch-") and os.stat(path).st_mtime < time.time() - LAUNCH_LIFETIME:
+                    os.remove(path)
+            except FileNotFoundError:
+                pass
+
+    def create(self, text, prefix, suffix=""):
+        """A new 0600 file holding `text`."""
+        try:
+            descriptor, path = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=self.directory)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(text)
+        except OSError as error:
+            raise Failure("host_state", str(error))
+        return path
+
+    def write(self, name, text):
+        path = self.create(text, "new-")
+        try:
+            os.replace(path, os.path.join(self.directory, name))
+        except OSError as error:
+            raise Failure("host_state", str(error))
+
+    def read(self, name):
+        try:
+            with open(os.path.join(self.directory, name), encoding="utf-8") as handle:
+                return handle.read()
+        except OSError:
+            return None
+
+    def remove(self, path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def connect_socket():
@@ -256,22 +318,24 @@ class Output:
 
 
 class Attachment:
-    def __init__(self):
+    """One viewer's hold on one terminal. Its identity is also the name it sizes the pane under."""
+
+    def __init__(self, surface, client):
+        self.surface = surface
+        self.identifier = uuid.uuid4().hex
+        self.participant = participant_of(client, self.identifier)
         self.poll_at = 0.0
+        self.check_at = 0.0
         self.painted = None
-        # The size this phone wants, and whether its report is the one cmux holds.
+        # The size this viewer wants, whether it is renewing it, and whether cmux may hold it.
         self.size = None
         self.asserting = False
-        self.activated_at = 0.0
+        self.reported = False
         self.renew_at = 0.0
 
-    def activate(self):
-        if self.size is None:
-            return
-        self.asserting = True
-        self.activated_at = time.monotonic()
-        self.renew_at = 0.0
-        self.poll_at = 0.0
+
+def participant_of(client, identifier):
+    return "kevin-%s-%s" % (client, identifier)
 
 
 def uuid_of(command, key):
@@ -281,12 +345,20 @@ def uuid_of(command, key):
     return value
 
 
+def identifier_of(command):
+    value = command.get("attachment")
+    if not isinstance(value, str) or not IDENTIFIER.match(value):
+        raise Failure("invalid", "attachment must name an attachment")
+    return value
+
+
 def text_of(value):
     return isinstance(value, str) and "\0" not in value
 
 
-def launch_of(command):
-    """The `surface.create` fields that start a terminal with its program, in one request."""
+def launch_of(command, state):
+    """The `surface.create` fields that start a terminal with its program, in one request,
+    and the file that carries them, if any."""
     cwd = command.get("cwd")
     arguments = command.get("argv", [])
     environment = command.get("env", {})
@@ -299,15 +371,16 @@ def launch_of(command):
         raise Failure("invalid", "env must map variable names to strings")
     fields = {} if cwd is None else {"working_directory": cwd}
     if not arguments and not environment:
-        return fields
+        return fields, None
     shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/zsh"
-    script = ["unset KEVIN_LAUNCH"]
+    script = ["unset KEVIN_LAUNCH", 'rm -f -- "$0"']
     script += ["export %s=%s" % (name, shlex.quote(value)) for name, value in sorted(environment.items())]
     script += [SHIMS, REPORT_TTY]
     script.append("exec " + " ".join(map(shlex.quote, arguments or [shell, "-l"])))
     fields["initial_command"] = "%s -lic %s" % (shlex.quote(shell), shlex.quote(LAUNCH))
-    fields["startup_environment"] = {"KEVIN_LAUNCH": "\n".join(script)}
-    return fields
+    path = state.create("\n".join(script) + "\n", "launch-", ".sh")
+    fields["startup_environment"] = {"KEVIN_LAUNCH": path}
+    return fields, path
 
 
 def pick(value, keys):
@@ -335,14 +408,18 @@ def surfaces_of(inventory):
 
 
 class Loop:
-    def __init__(self, connect, processes, client, timing, output):
+    def __init__(self, connect, processes, client, timing, output, state, first_generation):
         self.connector = connect
         self.processes = processes
         self.client = client
         self.timing = timing
         self.output = output
+        self.state = state
+        self.execution = uuid.uuid4().hex
+        self.marker_at = 0.0
         self.cmux = None
-        self.generation = 0
+        # Unlike any other exec's, so a command meant for one never matches another.
+        self.generation = random.getrandbits(40) if first_generation is None else first_generation
         self.attached = {}
         self.listed = {}
         self.inventory = None
@@ -353,16 +430,26 @@ class Loop:
         self.heard_at = time.monotonic()
         self.pending = b""
         self.stopping = False
+        self.deadline = 0.0
         self.commands = {
             "attach": self.attach,
             "detach": self.detach,
             "input": self.input,
             "key": self.key,
+            "settle": self.settle,
             "viewport": self.viewport,
             "clear_viewport": self.clear_viewport,
             "create_terminal": self.create_terminal,
             "close": self.close_target,
         }
+
+    def claim_execution(self):
+        """Makes this the one exec of its client that may act."""
+        self.state.prepare()
+        self.state.write("exec-" + self.client, self.execution)
+
+    def superseded(self):
+        return self.state.read("exec-" + self.client) not in (None, self.execution)
 
     def emit(self, kind, **fields):
         self.output.emit(dict(t=kind, **fields))
@@ -388,7 +475,7 @@ class Loop:
             self.failures = 0
             self.reported = None
             self.inventory = None
-            self.event("connected", socket=path)
+            self.event("connected", socket=path, now=host_now())
             self.publish(listing)
 
     def unavailable(self, reason, detail, cmux):
@@ -426,8 +513,9 @@ class Loop:
             raise Failure("unknown_delivery", str(error))
 
     def drop(self, surface, reason):
-        if self.attached.pop(surface, None) is not None:
-            self.event("detached", surface_id=surface, reason=reason)
+        attachment = self.attached.pop(surface, None)
+        if attachment:
+            self.event("detached", surface_id=surface, attachment=attachment.identifier, reason=reason)
 
     def foregrounds(self):
         try:
@@ -467,46 +555,71 @@ class Loop:
             return
         self.publish(listing)
 
+    def authorize(self, attachment):
+        """Asks cmux whether the Mac disconnected this viewer, by a request that changes nothing.
+
+        The control socket refuses a disconnected viewer here only: its input, keys and replays
+        go through, so this runs before each of them.
+        """
+        surface = attachment.surface
+        try:
+            self.call(
+                "mobile.terminal.viewport", {"surface_id": surface, "client_id": attachment.participant})
+        except Failure as error:
+            if error.code == "detached":
+                attachment.reported = False
+                self.state.write(self.revocation(surface), "revoked")
+                self.drop(surface, "revoked")
+                raise Failure("revoked", error.message)
+            if error.code == "not_found":
+                self.drop(surface, "closed")
+            if error.code == "unknown_delivery":
+                # Only the question was lost; nothing was typed.
+                raise Failure("disconnected", error.message)
+            raise
+
+    def activate(self, attachment):
+        """Makes this the viewer used last, whose size the pane takes."""
+        if attachment.size is None:
+            return
+        self.state.write("claim-" + attachment.surface, attachment.participant)
+        attachment.asserting = True
+        attachment.renew_at = 0.0
+        attachment.poll_at = 0.0
+
+    def yield_if_claimed(self, attachment):
+        if attachment.asserting and self.state.read("claim-" + attachment.surface) != attachment.participant:
+            attachment.asserting = False
+            self.event(
+                "viewport", surface_id=attachment.surface, attachment=attachment.identifier, active=False,
+                reason="taken_over")
+            self.release(attachment)
+
     def poll(self, surface):
         attachment = self.attached[surface]
         now = time.monotonic()
         attachment.poll_at = now + self.timing["poll"]
-        renewing = attachment.asserting and now >= attachment.renew_at
+        self.yield_if_claimed(attachment)
+        if now >= attachment.check_at:
+            attachment.check_at = now + self.timing["renew"]
+            try:
+                self.authorize(attachment)
+            except Failure:
+                return
         params = {"surface_id": surface}
-        if renewing:
+        if attachment.asserting and now >= attachment.renew_at:
+            # Also after a refusal: cmux can refuse while it resizes, and plain replays must keep painting.
+            attachment.renew_at = now + self.timing["renew"]
+            attachment.reported = True
             columns, rows = attachment.size
-            params.update(client_id=self.client, viewport_columns=columns, viewport_rows=rows)
+            params.update(client_id=attachment.participant, viewport_columns=columns, viewport_rows=rows)
         try:
             result = self.call("mobile.terminal.replay", params)
         except Failure as error:
-            # cmux can refuse the size while it resizes; plain replays must keep painting.
-            if renewing:
-                attachment.renew_at = now + self.timing["renew"]
-            self.replay_failed(surface, attachment, error)
+            if error.code == "not_found":
+                self.drop(surface, "closed")
             return
-        in_grace = now < attachment.activated_at + self.timing["grace"]
-        if renewing:
-            attachment.renew_at = now if in_grace else now + self.timing["renew"]
-        elif attachment.asserting and not in_grace and self.taken_over(result, attachment.size):
-            attachment.asserting = False
-            self.event("viewport", surface_id=surface, active=False, reason="taken_over")
         self.paint(surface, attachment, result.get("render_grid"))
-
-    def replay_failed(self, surface, attachment, error):
-        if error.code == "not_found":
-            self.drop(surface, "closed")
-        elif error.code == "detached" and attachment.size:
-            attachment.asserting = False
-            attachment.size = None
-            self.event("viewport", surface_id=surface, active=False, reason="disconnected_on_mac")
-
-    def taken_over(self, result, size):
-        # Every phone reports under one client id, so a different size under it is another phone's.
-        for participant in (result.get("size_state") or {}).get("participants") or []:
-            if participant.get("id") == "mobile:" + self.client:
-                viewport = participant.get("viewport") or {}
-                return (viewport.get("cols"), viewport.get("rows")) != size
-        return False
 
     def paint(self, surface, attachment, grid):
         if not isinstance(grid, dict):
@@ -515,97 +628,141 @@ class Loop:
         content = json.dumps(content, sort_keys=True)
         if content != attachment.painted:
             attachment.painted = content
-            self.event("grid", surface_id=surface, grid=grid)
+            self.event("grid", surface_id=surface, attachment=attachment.identifier, grid=grid)
 
-    def clear(self, surface):
-        self.call("mobile.terminal.viewport", {"surface_id": surface, "client_id": self.client, "clear": True})
+    def clear(self, surface, participant):
+        try:
+            self.call(
+                "mobile.terminal.viewport", {"surface_id": surface, "client_id": participant, "clear": True})
+        except Failure as error:
+            # The Mac disconnected the viewer, which dropped its size.
+            if error.code != "detached":
+                raise
+
+    def release(self, attachment):
+        """Gives back the size this viewer may hold. cmux forgets it anyway once it lapses."""
+        if not attachment.reported or self.cmux is None:
+            return
+        try:
+            self.clear(attachment.surface, attachment.participant)
+        except Failure:
+            return
+        attachment.reported = False
 
     def release_all(self):
-        for surface, attachment in list(self.attached.items()):
-            if not attachment.asserting:
-                continue
-            try:
-                self.clear(surface)
-            except Failure:
-                continue
+        for attachment in list(self.attached.values()):
+            self.release(attachment)
 
     def attachment(self, command):
         surface = uuid_of(command, "surface_id")
-        if surface not in self.attached:
+        identifier = identifier_of(command)
+        attachment = self.attached.get(surface)
+        if attachment is None or attachment.identifier != identifier:
             raise Failure("not_attached", "The terminal is not attached")
-        return surface, self.attached[surface]
+        return attachment
+
+    def revocation(self, surface):
+        return "revoked-%s-%s" % (self.client, surface)
 
     def attach(self, command):
         surface = uuid_of(command, "surface_id")
         if surface not in self.listed:
             raise Failure("not_found", "Terminal surface not found")
-        attachment = self.attached.setdefault(surface, Attachment())
-        attachment.painted = None
-        attachment.poll_at = 0.0
-        return {"surface_id": surface}
+        # A new attachment is a new name to cmux, so only the user may undo a disconnect.
+        if command.get("reopen") is True:
+            self.state.remove(os.path.join(self.state.directory, self.revocation(surface)))
+        elif self.state.read(self.revocation(surface)) is not None:
+            raise Failure("revoked", "This device was disconnected from the terminal on the Mac")
+        if surface in self.attached:
+            self.release(self.attached[surface])
+        attachment = self.attached[surface] = Attachment(surface, self.client)
+        return {"surface_id": surface, "attachment": attachment.identifier}
 
     def detach(self, command):
-        surface = uuid_of(command, "surface_id")
-        attachment = self.attached.pop(surface, None)
-        if attachment and attachment.asserting:
-            self.clear(surface)
-        return {"surface_id": surface}
+        attachment = self.attachment(command)
+        self.release(attachment)
+        self.attached.pop(attachment.surface, None)
+        # False leaves the app to clear the size again later.
+        return {"surface_id": attachment.surface, "released": not attachment.reported}
 
-    def send(self, surface, attachment, method, params):
+    def send(self, attachment, method, params):
+        self.authorize(attachment)
+        self.still_wanted()
         try:
             result = self.call(method, params)
         except Failure as error:
             if error.code == "not_found":
-                self.drop(surface, "closed")
+                self.drop(attachment.surface, "closed")
             raise
-        attachment.activate()
+        try:
+            self.activate(attachment)
+        except Failure:
+            pass  # What was typed arrived; only the size stays as it was.
         attachment.poll_at = 0.0
-        reply = {"surface_id": surface}
+        reply = {"surface_id": attachment.surface}
         if result.get("queued"):
             reply["queued"] = True
         return reply
 
     def input(self, command):
-        surface, attachment = self.attachment(command)
+        attachment = self.attachment(command)
         text = command.get("text")
         if not isinstance(text, str) or not text:
             raise Failure("invalid", "text must be a non-empty string")
-        params = {"surface_id": surface, "client_id": self.client, "text": text}
+        params = {"surface_id": attachment.surface, "client_id": attachment.participant, "text": text}
         if command.get("paste") is True:
-            return self.send(surface, attachment, "mobile.terminal.paste", dict(params, submit_key="none"))
-        return self.send(surface, attachment, "mobile.terminal.input", params)
+            return self.send(attachment, "mobile.terminal.paste", dict(params, submit_key="none"))
+        return self.send(attachment, "mobile.terminal.input", params)
 
     def key(self, command):
-        surface, attachment = self.attachment(command)
+        attachment = self.attachment(command)
         name = command.get("key")
         if not isinstance(name, str) or name not in KEYS:
             raise Failure("invalid", "Unknown key")
-        return self.send(surface, attachment, "surface.send_key", {"surface_id": surface, "key": KEYS[name]})
+        return self.send(attachment, "surface.send_key", {"surface_id": attachment.surface, "key": KEYS[name]})
+
+    def settle(self, command):
+        """A receipt: every command before it has been answered, and the attachment stands.
+        The screen follows, changed or not."""
+        attachment = self.attachment(command)
+        self.authorize(attachment)
+        attachment.painted = None
+        attachment.poll_at = 0.0
+        return {"surface_id": attachment.surface}
 
     def viewport(self, command):
-        surface, attachment = self.attachment(command)
+        attachment = self.attachment(command)
         columns, rows = command.get("columns"), command.get("rows")
         if type(columns) is not int or type(rows) is not int or columns <= 0 or rows <= 0:
             raise Failure("invalid", "columns and rows must be positive integers")
-        # cmux's own limits, so a report reads back as it was sent.
+        self.authorize(attachment)
+        # cmux's own limits.
         attachment.size = (min(max(columns, 20), 300), min(max(rows, 5), 120))
-        attachment.activate()
-        return {"surface_id": surface}
+        self.activate(attachment)
+        return {"surface_id": attachment.surface}
 
     def clear_viewport(self, command):
+        """Releases one attachment's size, which may be one an earlier exec made."""
         surface = uuid_of(command, "surface_id")
+        identifier = identifier_of(command)
         attachment = self.attached.get(surface)
-        if attachment:
+        if attachment and attachment.identifier == identifier:
             attachment.size = None
             attachment.asserting = False
-        self.clear(surface)
+        self.clear(surface, participant_of(self.client, identifier))
         return {"surface_id": surface}
 
     def create_terminal(self, command):
-        params = launch_of(command)
-        if command.get("workspace_id") is not None:
-            params["workspace_id"] = uuid_of(command, "workspace_id")
-        result = self.call("surface.create", params)
+        workspace = None if command.get("workspace_id") is None else uuid_of(command, "workspace_id")
+        params, launch = launch_of(command, self.state)
+        if workspace:
+            params["workspace_id"] = workspace
+        try:
+            result = self.call("surface.create", params)
+        except Failure as error:
+            if launch and error.code != "unknown_delivery":
+                self.state.remove(launch)
+            raise
         surface, workspace = result.get("surface_id"), result.get("workspace_id")
         if not surface or not workspace:
             raise Failure("error", "cmux did not name the terminal it created")
@@ -621,7 +778,10 @@ class Loop:
             self.call("workspace.close", {"workspace_id": workspace, "force": force})
             self.list_at = 0.0
             return {"workspace_id": workspace}
-        surface = uuid_of(command, "surface_id")
+        attachment = self.attachment(command)
+        surface = attachment.surface
+        self.authorize(attachment)
+        self.still_wanted()
         workspace = self.listed.get(surface)
         if workspace is None:
             raise Failure("not_found", "Terminal surface not found")
@@ -629,6 +789,25 @@ class Loop:
         self.drop(surface, "closed")
         self.list_at = 0.0
         return {"surface_id": surface}
+
+    def admit(self, command):
+        if self.cmux is None:
+            raise Failure("disconnected", "cmux is not connected")
+        if command.get("gen") != self.generation:
+            raise Failure("stale", "The command was for an earlier cmux connection")
+        if self.superseded():
+            self.stopping = True
+            raise Failure("superseded", "A newer connection replaced this one")
+        deadline = command.get("deadline")
+        if type(deadline) not in (int, float):
+            raise Failure("invalid", "deadline must be a time on the Host's clock")
+        self.deadline = deadline
+        self.still_wanted()
+
+    def still_wanted(self):
+        """Asked again after any wait: past the deadline the app may have told the user it failed."""
+        if host_now() > self.deadline:
+            raise Failure("expired", "The command came too late and was not carried out")
 
     def handle(self, line):
         try:
@@ -640,18 +819,16 @@ class Loop:
         if identifier is None:
             return
         try:
-            if self.cmux is None:
-                raise Failure("disconnected", "cmux is not connected")
-            if command.get("gen") != self.generation:
-                raise Failure("stale", "The command was for an earlier cmux connection")
+            self.admit(command)
             run = self.commands.get(name) if isinstance(name, str) else None
             if run is None:
                 raise Failure("invalid", "Unknown command")
             reply = run(command)
         except Failure as error:
-            self.emit("result", id=identifier, ok=False, error={"code": error.code, "message": error.message})
+            failure = {"code": error.code, "message": error.message}
+            self.emit("result", id=identifier, ok=False, now=host_now(), error=failure)
         else:
-            self.emit("result", id=identifier, ok=True, **reply)
+            self.emit("result", id=identifier, ok=True, now=host_now(), **reply)
 
     def read(self, descriptor):
         try:
@@ -665,14 +842,25 @@ class Loop:
             return
         self.heard_at = time.monotonic()
         self.pending += data
-        while b"\n" in self.pending:
+        self.dispatch()
+        if b"\n" not in self.pending and len(self.pending) > COMMAND_LIMIT:
+            self.stopping = True
+
+    def backlogged(self):
+        return len(self.output.buffer) >= OUTPUT_LIMIT
+
+    def dispatch(self):
+        while b"\n" in self.pending and not self.stopping and not self.backlogged():
             line, self.pending = self.pending.split(b"\n", 1)
             self.handle(line)
-        if len(self.pending) > COMMAND_LIMIT:
-            self.stopping = True
 
     def work(self):
         """Does what is due and returns when the next thing is."""
+        if time.monotonic() >= self.marker_at:
+            self.marker_at = time.monotonic() + self.timing["renew"]
+            if self.superseded():
+                self.stopping = True
+                return None
         if self.cmux is None and time.monotonic() >= self.retry_at:
             self.connect()
         if self.output.buffer:
@@ -684,7 +872,7 @@ class Loop:
             if attachment and time.monotonic() >= attachment.poll_at:
                 self.poll(surface)
         if time.monotonic() >= self.output.written_at + self.timing["heartbeat"]:
-            self.emit("alive")
+            self.emit("alive", now=host_now())
         due = [self.output.written_at + self.timing["heartbeat"]]
         due.append(self.retry_at if self.cmux is None else self.list_at)
         due.extend(attachment.poll_at for attachment in self.attached.values())
@@ -694,13 +882,19 @@ class Loop:
         try:
             while not self.stopping and not self.output.broken:
                 due = self.work()
+                self.dispatch()
                 now = time.monotonic()
                 if now >= self.heard_at + self.timing["silence"]:
                     return
                 wait = 1.0 if due is None else min(max(due - now, 0.0), 1.0)
                 wait = min(wait, max(self.heard_at + self.timing["silence"] - now, 0.0))
                 writers = [self.output.descriptor] if self.output.buffer else []
-                readable, writable, _ = select.select([descriptor], writers, [], wait)
+                # With replies unread, or commands still waiting, nothing more is taken in.
+                waiting = b"\n" in self.pending
+                if waiting and not self.backlogged():
+                    wait = 0.0
+                readers = [] if waiting or self.backlogged() else [descriptor]
+                readable, writable, _ = select.select(readers, writers, [], wait)
                 if writable:
                     self.output.flush()
                 if readable and not self.stopping:
@@ -715,13 +909,22 @@ def probe(loop):
     loop.output.drain(EXIT_FLUSH_SECONDS)
 
 
-def main(argv, connect=None, timing=None, processes=None):
+def main(argv, connect=None, timing=None, processes=None, state_dir=None, first_generation=None):
     mode, client = argv[0], argv[1]
+    if not NAME.match(client):
+        return 2
+    output = Output(sys.stdout.fileno())
     loop = Loop(
-        connect or connect_socket, processes or list_processes, client, dict(TIMING, **(timing or {})),
-        Output(sys.stdout.fileno()))
+        connect or connect_socket, processes or list_processes, client, dict(TIMING, **(timing or {})), output,
+        State(state_dir or os.path.expanduser(DEFAULT_STATE)), first_generation)
     if mode == "probe":
         probe(loop)
+        return 0
+    try:
+        loop.claim_execution()
+    except (OSError, Failure) as error:
+        loop.emit("unavailable", reason="socket_error", detail="Host state: %s" % error)
+        output.drain(EXIT_FLUSH_SECONDS)
         return 0
 
     def stop(number, frame):

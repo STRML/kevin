@@ -64,7 +64,14 @@ actor RecordingCmuxTransport: CmuxTransport {
     func send(_ command: CmuxCommand, generation: Int?) async throws -> CmuxReply {
         commands.append((generation, command))
         try await beforeReply?(command)
-        return reply
+        guard case .attach(let surface, _) = command else { return reply }
+        var answer = reply
+        answer.attachment = Self.held(surface)
+        return answer
+    }
+    /// The attachment every attach of `surface` answers with.
+    static func held(_ surface: String) -> CmuxAttachment {
+        CmuxAttachment(surfaceID: surface, id: "held")
     }
     func close() { eventsPipe.continuation.finish() }
     func abandon() { close() }
@@ -134,8 +141,10 @@ extension CmuxConsoleProjectionTests {
         await project.release(old, user: reader)
         #expect(await link.commands.map(\.1) == [.attach(surfaceID: pane)])
         try await project.closePane(pane)
-        #expect(await link.commands.last?.0 == 2)
-        #expect(await link.commands.last?.1 == .closeSurface(surfaceID: pane, force: true))
+        let held = RecordingCmuxTransport.held(pane)
+        #expect(await link.commands.dropFirst().map(\.0) == [2, 2, 2])
+        #expect(await link.commands.dropFirst().map(\.1)
+            == [.attach(surfaceID: pane), .closeSurface(held, force: true), .detach(held)])
     }
 }
 
@@ -175,5 +184,72 @@ extension CmuxConsoleProjectionTests {
         #expect(target == workspace && directory == cwd)
         #expect(argv == ["omp", "--profile", "two words"])
         #expect(environment["TEAM"] == "dev")
+    }
+}
+
+extension CmuxConsoleProjectionTests {
+    private func listed(_ link: RecordingCmuxTransport, pane: String) async throws -> CmuxConsoleProjection {
+        let project = CmuxConsoleProjection(host: Host(address: "mac", username: "dev", serverKind: .cmux),
+                                            connect: { link }, onChange: {})
+        project.start(isActive: true)
+        for event in [#"{"t":"connected","gen":1,"socket":"test.sock"}"#,
+                      #"{"t":"inventory","gen":1,"groups":[],"workspaces":[{"id":"\#(UUID().uuidString)","title":"work","terminals":[{"id":"\#(pane)","title":"shell","is_ready":true}]}]}"#] {
+            link.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(event.utf8))))
+        }
+        while project.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+        return project
+    }
+
+    private func revoke(_ attachment: String, of pane: String, on link: RecordingCmuxTransport) throws {
+        let line = #"{"t":"detached","gen":1,"surface_id":"\#(pane)","attachment":"\#(attachment)","reason":"revoked"}"#
+        link.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(line.utf8))))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aDisconnectFromTheMacEndsTheAttachAndOnlyAUsersOpenUndoesIt() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let viewer = UUID()
+        let surface = try await project.openSurface(pane, user: viewer, reopen: true)
+        #expect(await link.commands.map(\.1) == [.attach(surfaceID: pane)])
+        try revoke("an earlier one", of: pane, on: link)
+        try revoke("held", of: pane, on: link)
+        while (try? project.require(surface, user: viewer)) != nil { try await Task.sleep(for: .milliseconds(5)) }
+        let reader = UUID()
+        let again = try await project.openSurface(pane, user: reader)
+        #expect(await link.commands.last?.1 == .attach(surfaceID: pane))
+        try revoke("held", of: pane, on: link)
+        while (try? project.require(again, user: reader)) != nil { try await Task.sleep(for: .milliseconds(5)) }
+        _ = try await project.openSurface(pane, user: UUID(), reopen: true)
+        #expect(await link.commands.last?.1 == .attach(surfaceID: pane, reopen: true))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func anAttachTheHostRefusesAsRevokedSaysSoAndTheNextUsersOpenReopens() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        await link.script { command in
+            if case .attach(_, false) = command {
+                throw CmuxFailure.command(.init(code: .revoked, message: "disconnected on the Mac"))
+            }
+        }
+        await #expect(throws: CmuxConsoleProjection.disconnectedOnTheMac) {
+            try await project.openSurface(pane, user: UUID(), reopen: true)
+        }
+        _ = try await project.openSurface(pane, user: UUID(), reopen: true)
+        #expect(await link.commands.map(\.1) == [.attach(surfaceID: pane), .attach(surfaceID: pane, reopen: true)])
+    }
+
+    @Test func eachHostKeepsOneClientNameAcrossLaunches() throws {
+        let suite = "cmux-client-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = UUID()
+        let name = CmuxViewportLedger.persisted(for: first, in: defaults).client
+        #expect(CmuxViewportLedger.persisted(for: first, in: defaults).client == name)
+        #expect(CmuxViewportLedger.persisted(for: UUID(), in: defaults).client != name)
+        #expect(name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })
     }
 }

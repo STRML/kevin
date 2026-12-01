@@ -249,15 +249,15 @@ extension CmuxPaneAttach.Input {
         }
     }
 
-    func command(_ id: String) throws -> CmuxCommand {
+    func command(_ attachment: CmuxAttachment) throws -> CmuxCommand {
         switch self {
-        case .text(let text): return .input(surfaceID: id, text: text, paste: false)
-        case .paste(let text): return .input(surfaceID: id, text: text, paste: true)
-        case .viewport(let cols, let rows): return .viewport(surfaceID: id, columns: cols, rows: rows)
-        case .clearViewport: return .clearViewport(surfaceID: id)
+        case .text(let text): return .input(attachment, text: text, paste: false)
+        case .paste(let text): return .input(attachment, text: text, paste: true)
+        case .viewport(let cols, let rows): return .viewport(attachment, columns: cols, rows: rows)
+        case .clearViewport: return .clearViewport(attachment)
         case .key(let name):
             guard let key = Self.cmuxKey(name) else { throw TerminalAttachInputError.notSent }
-            return .key(surfaceID: id, key)
+            return .key(attachment, key)
         }
     }
 
