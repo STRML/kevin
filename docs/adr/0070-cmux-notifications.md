@@ -33,8 +33,8 @@ carries no subagent marker.
   received or, once a replay is read through, the sequence it covered (a
   heartbeat's counts events not yet written), and after 20 ms while a replay is being read through.
   Only subscriptions that fail before their acknowledgement back off. A replay that delivers
-  nothing is tried again with a growing wait, and skipped only after a minute,
-  with a log line. The log says when the stream starts
+  nothing is tried again with a growing wait, and skipped only after a minute of one cmux
+  process's replay, with a log line. The log says when the stream starts
   dropping and when it has held for a minute.
 - **Snapshots outlive the stream.** They go on over the request connection while
   the stream is down. A request connection that cmux closed is reopened, and is

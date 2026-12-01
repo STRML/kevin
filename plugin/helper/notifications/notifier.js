@@ -50,6 +50,7 @@ const RETRY_ATTEMPT_LIMIT = 5;
 const REFUSED_RETRY_FLOOR_MS = 1000;
 
 const realRetryTimers = {
+  now: Date.now,
   set(run, delayMs) {
     const timer = setTimeout(run, delayMs);
     timer.unref?.();
@@ -59,6 +60,12 @@ const realRetryTimers = {
 };
 
 const hasTriesLeft = (failure) => (failure?.retries ?? 0) < RETRY_ATTEMPT_LIMIT;
+
+// A failed send's `dueAt` before a wait is armed for it, and once that wait ran out.
+const NOT_SCHEDULED = null;
+const DUE = 0;
+
+const isOver = (failure, at) => failure.dueAt !== NOT_SCHEDULED && failure.dueAt <= at;
 
 /**
  * How long after its failure one device's send is due again. A send refused
@@ -94,7 +101,7 @@ class Terminal {
   retryTimer = null;
   /**
    * Each device the current state has yet to reach, by token: the retries it has
-   * used, what held its last send back, and how much of its wait is left.
+   * used, what held its last send back, and when it is due.
    */
   failures = new Map();
   /** A decision found nothing could be sent, so the next report decides again. */
@@ -136,6 +143,7 @@ export function createNotifier({
   sendAlert,
 }) {
   const sessions = new Map();
+  const now = retryTimers.now ?? Date.now;
   const apns = sendAlert ? { ready: () => true, sendAlert } : apnsSender({ directory, log });
   // Says at once why nothing would be sent, not at the first Agent that blocks.
   apns.ready();
@@ -205,7 +213,7 @@ export function createNotifier({
       // A retry sends to those due now: the rest keep their wait, or, out of
       // tries, wait for a report.
       const earlier = failures.get(device.token);
-      if (isRetry && earlier !== undefined && !(hasTriesLeft(earlier) && earlier.dueInMs === 0)) {
+      if (isRetry && earlier !== undefined && !(hasTriesLeft(earlier) && earlier.dueAt === DUE)) {
         failed.push(device.token);
         continue;
       }
@@ -220,9 +228,10 @@ export function createNotifier({
         // Only a retry that reached APNs uses up one of the device's tries.
         const used = isRetry && !isRefused ? 1 : 0;
         const failure = { retries: (earlier?.retries ?? 0) + used, waitMs: error.retryInMs ?? 0, isRefused };
-        // A try between retries leaves the wait under way as it was.
-        if (!isRetry && earlier !== undefined) Object.assign(earlier, failure);
-        else failures.set(device.token, { ...failure, dueInMs: null });
+        // A try between retries leaves a wait still under way as it was. One that
+        // ran out meanwhile starts over, or the retry would follow at once.
+        if (!isRetry && earlier !== undefined && !isOver(earlier, now())) Object.assign(earlier, failure);
+        else failures.set(device.token, { ...failure, dueAt: NOT_SCHEDULED });
         if (error.code !== "backing_off") say(key, `could not notify about ${JSON.stringify(address)}: ${error.message}`);
       }
     }
@@ -249,7 +258,7 @@ export function createNotifier({
     // A device due now that this retry did not reach starts its wait over, never at once.
     if (isRetry) {
       for (const failure of terminal.failures.values()) {
-        if (failure.dueInMs === 0) failure.dueInMs = null;
+        if (failure.dueAt === DUE) failure.dueAt = NOT_SCHEDULED;
       }
     }
     const isNewState = terminal.notified !== notified || !sameMark(terminal.notifiedTurn, notifiedTurn);
@@ -337,16 +346,19 @@ export function createNotifier({
       .filter(([token, failure]) => unsent.has(token) && hasTriesLeft(failure))
       .map(([, failure]) => failure);
     if (waiting.length === 0) return;
-    for (const failure of waiting) failure.dueInMs ??= waitFor(failure);
-    const delayMs = Math.min(...waiting.map((failure) => failure.dueInMs));
+    // A due time is a moment, so time passed with no wait armed, as while a
+    // connection was down, counts too.
+    const at = now();
+    for (const failure of waiting) failure.dueAt ??= at + waitFor(failure);
+    const next = Math.min(...waiting.map((failure) => failure.dueAt));
     terminal.retryTimer = retryTimers.set(() => {
       terminal.retryTimer = null;
       for (const failure of waiting) {
-        if (failure.dueInMs !== null) failure.dueInMs = Math.max(failure.dueInMs - delayMs, 0);
+        if (isOver(failure, next)) failure.dueAt = DUE;
       }
       // A debounce under way is about a change, and its decision tries this too.
       return terminal.timer === null ? decideNext(key, memory, address, terminal, true) : undefined;
-    }, delayMs);
+    }, Math.max(next - at, 0));
   }
 
   /** A snapshot's Terminals. With `settled`, what they show already counts as notified. */
