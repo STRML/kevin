@@ -73,7 +73,7 @@ struct AgentDetailStatusChrome: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 if let store {
-                    TideGitPrompt(store: store)
+                    TideGitPrompt(store: store, font: chatFonts.caption2.weight(.medium))
                         .modifier(OpensChanges(open: open))
                         .layoutPriority(-1)
                 }
@@ -93,7 +93,6 @@ struct AgentDetailStatusChrome: View {
                     .layoutPriority(1)
             }
         }
-        .dynamicTypeSize(.xSmall ... .xxLarge)
         .padding(.horizontal, 16)
         .environment(\.colorScheme, chromeColorScheme)
         .modifier(AgentDetailChangesVisibility(changes: changes))
@@ -397,7 +396,6 @@ struct AgentPermissionModeLabel: View {
             .foregroundStyle(permissionInk(mode))
             .lineLimit(1)
             .fixedSize()
-            .dynamicTypeSize(.xSmall ... .xxLarge)
         if let controls, let setPermissionMode = controls.setPermissionMode {
             Menu {
                 Picker("Permission mode", selection: Binding(

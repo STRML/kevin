@@ -9,6 +9,8 @@ Entries reference the pull request that made the change.
 
 ### Added
 
+- Choose **Display** in an Agent’s menu to adjust Chat text, Terminal zoom, and spacing across the app. Compact is the default. The iPhone Composer puts its controls beside the draft and keeps more of the conversation visible with the keyboard open. (Kevin build 46)
+
 - Tap **Stop** in an Antigravity CLI Agent's **Chat** on macOS and Linux Rex Hosts once Heeler has identified its conversation, as on other Hosts. Stop interrupts the turn and then ends the background commands that turn started, through Antigravity CLI's `/tasks`. A command Heeler can't end is named under the Composer with how to stop it in the terminal. (PR #917)
 - See Changes totals in the Agents list, the branch and totals on the Agent detail's status line, and the branch on **By Workspace** repository cards for Rex Agents on macOS and Linux. (PR #909)
 - Use **Copy Pane ID** on Rex Hosts. It copies the terminal's block id (`block:<uuid>`), which `rex send -b`, `rex capture -b` and `rex focus` take; add `-s <session>` when running them from a Rex terminal in another session. (PR #909)

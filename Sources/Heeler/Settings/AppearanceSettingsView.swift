@@ -128,7 +128,6 @@ private struct ChatAppearanceSection: View {
                 String(localized: "Code stays monospaced, and the text size follows the system's from there. A finished turn's steps fold behind one line above its answer; a turn stays open while it runs or while its background work does."))
         }
     }
-
 }
 
 private struct ChatTextSizeControl: View {
@@ -140,9 +139,9 @@ private struct ChatTextSizeControl: View {
 
     var body: some View {
         Stepper(value: Binding(get: { percent }, set: { stored = $0 }), in: ChatTextSettings.percentRange, step: 5) {
-            LabeledContent("Chat text size") { Text(percent, format: .percent.scale(1)).monospacedDigit() }
+            LabeledContent("Chat text size") { Text(Double(percent) / 100, format: .percent).monospacedDigit() }
         }
-        .accessibilityValue(Text(percent, format: .percent.scale(1)))
+        .accessibilityValue(Text(Double(percent) / 100, format: .percent))
         .accessibilityIdentifier("settings.chat.textSize")
         Text("Agents reply here as they would in Chat.")
             .font(ChatSemanticFonts(size: category, percent: percent).body)
@@ -158,16 +157,16 @@ private struct TerminalTextSizeControl: View {
     var body: some View {
         Stepper(value: Binding(get: { zoom.fontSize }, set: { zoom.setFontSize($0) }),
                 in: TerminalZoomSettings.range, step: 1) {
-            LabeledContent("Terminal text size") { Text(zoom.percent, format: .percent.scale(1)).monospacedDigit() }
+            LabeledContent("Terminal text size") { Text(Double(zoom.percent) / 100, format: .percent).monospacedDigit() }
         }
-        .accessibilityValue(Text(zoom.percent, format: .percent.scale(1)))
+        .accessibilityValue(Text(Double(zoom.percent) / 100, format: .percent))
         Button("Reset Terminal text size") { zoom.setFontSize(TerminalZoomSettings.defaultFontSize) }
             .disabled(zoom.fontSize == TerminalZoomSettings.defaultFontSize)
     }
 }
 
 private struct AgentDensityPicker: View {
-    @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.comfortable
+    @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
     var body: some View {
         Picker("Density", selection: $density) {
             ForEach(AgentDisplayDensity.allCases, id: \.self) { value in

@@ -89,11 +89,11 @@ struct ChatMarkdownView: View {
 
     /// Every level is bold, as Claude Code's terminal draws them, and the
     /// top two are larger than the text.
-    nonisolated static func headingFont(_ level: Int) -> Font {
+    nonisolated static func headingFont(_ level: Int, fonts: ChatSemanticFonts? = nil) -> Font {
         switch level {
-        case 1: .title2.weight(.bold)
-        case 2: .title3.weight(.bold)
-        default: .body.weight(.bold)
+        case 1: (fonts?.title2 ?? .title2).weight(.bold)
+        case 2: (fonts?.title3 ?? .title3).weight(.bold)
+        default: (fonts?.body ?? .body).weight(.bold)
         }
     }
 
@@ -240,6 +240,7 @@ private struct ChatMessageLinks: ViewModifier {
 }
 
 private struct ChatMarkdownBlockView: View {
+    @Environment(\.agentDisplayDensity) private var density
     @Environment(\.chatFonts) private var chatFonts
     @Environment(\.chatFileOpener) private var fileOpener
     @Environment(\.themeColors) private var themeColors
@@ -281,7 +282,7 @@ private struct ChatMarkdownBlockView: View {
         case .paragraph:
             styledText(in: chatFonts.body)
         case .heading(let level):
-            styledText(in: (level == 1 ? chatFonts.title2 : level == 2 ? chatFonts.title3 : chatFonts.body).bold())
+            styledText(in: ChatMarkdownView.headingFont(level, fonts: chatFonts))
                 .accessibilityAddTraits(.isHeader)
         case .listItem(let marker):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -300,7 +301,7 @@ private struct ChatMarkdownBlockView: View {
                 Text(ChatMarkdownView.codeText(baseContent, opensImages: imageOpener != nil && block.hasImageLinks))
                     .font(chatFonts.footnote.monospaced())
             }
-            .padding(10)
+            .padding(density.codeInset)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(themeColors.raised, in: .rect(cornerRadius: 10))
         case .table:

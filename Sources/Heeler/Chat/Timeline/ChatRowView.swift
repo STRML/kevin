@@ -22,6 +22,7 @@ extension View {
 /// One timeline row. The user's messages sit in bubbles; everything the
 /// Agent did runs full width.
 struct ChatRowView: View {
+    @Environment(\.agentDisplayDensity) private var density
     @Environment(\.chatFonts) private var chatFonts
     let row: ChatRow
     let isExpanded: Bool
@@ -40,7 +41,7 @@ struct ChatRowView: View {
             .fixedSize(horizontal: false, vertical: true)
             // Under its group's header, as its member.
             .padding(.leading, row.isNested ? 20 : 0)
-            .padding(.top, row.topSpacing)
+            .padding(.top, row.topSpacing(in: density))
             .overlay(alignment: .leading) {
                 if row.isNested {
                     Rectangle()
@@ -183,6 +184,7 @@ private struct ChatRowAccessibility: ViewModifier {
 }
 
 private struct ChatBubble<Content: View>: View {
+    @Environment(\.agentDisplayDensity) private var density
     let content: Content
 
     init(@ViewBuilder content: () -> Content) {
@@ -193,8 +195,8 @@ private struct ChatBubble<Content: View>: View {
         HStack(spacing: 0) {
             Spacer(minLength: 48)
             content
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.horizontal, density.bubbleHorizontal)
+                .padding(.vertical, density.bubbleVertical)
                 .background(Color(uiColor: .secondarySystemFill), in: .rect(cornerRadius: 18))
         }
     }
@@ -210,25 +212,10 @@ private struct ChatUserBubble: View {
         let marked = precomputedMarked ?? markedContent
         ChatBubble {
             VStack(alignment: .trailing, spacing: 6) {
-                if let command = message.command {
-                    if command.arguments.isEmpty {
-                        Text("/\(command.name)").fontDesign(.monospaced).foregroundStyle(.tint)
-                            .font(chatFonts.body)
-                    } else {
-                        (Text("/\(command.name)").fontDesign(.monospaced).foregroundStyle(.tint)
-                            + Text(verbatim: " ")
-                            + ChatMarkdownView.text(marked, in: chatFonts.body, opensImages: imageOpener != nil))
-                            .font(chatFonts.body)
-                            .chatMessageLinks(opener: imageOpener)
-                    }
-                } else {
-                    // Image paths open as in the Agent's messages, and so do
-                    // the placeholders of images pasted from a file.
-                    ChatMarkdownView.text(marked, in: chatFonts.body, opensImages: imageOpener != nil)
-                        .font(chatFonts.body)
-                        .chatMessageLinks(opener: imageOpener)
-                }
-                if message.imageCount > 0 || !message.attachmentLabels.isEmpty || message.delivery == .queued {
+                messageText(marked)
+                    .font(chatFonts.body)
+                    .chatMessageLinks(opener: imageOpener)
+                if message.imageCount > 0 || !message.attachmentLabels.isEmpty {
                     ChatAttachmentChips(message: message)
                 }
             }
@@ -237,6 +224,23 @@ private struct ChatUserBubble: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityLabel(marked: marked))
         }
+    }
+
+    private func messageText(_ marked: AttributedString) -> Text {
+        let body = ChatMarkdownView.text(marked, in: chatFonts.body, opensImages: imageOpener != nil)
+        let text: Text
+        if let command = message.command {
+            let name = Text("/\(command.name)").fontDesign(.monospaced).foregroundStyle(.tint)
+            text = command.arguments.isEmpty ? name : name + Text(verbatim: " ") + body
+        } else {
+            text = body
+        }
+        guard message.delivery == .queued else { return text }
+        let label = Text(verbatim: ChatAttachmentChips.queuedText)
+        let clock = Text(Image(systemName: "clock"))
+        return text + Text(verbatim: "  ") + (clock + Text(verbatim: "\u{00a0}") + label)
+            .font(chatFonts.caption)
+            .foregroundStyle(.secondary)
     }
 
     private var markedContent: AttributedString {
@@ -350,10 +354,6 @@ private struct ChatAttachmentChips: View {
                         .lineLimit(1)
                 }
             }
-            if message.delivery == .queued {
-                Label(Self.queuedText, systemImage: "clock")
-                    .lineLimit(1)
-            }
         }
         .font(chatFonts.caption)
         .foregroundStyle(.secondary)
@@ -419,6 +419,7 @@ private struct ChatPendingBubble: View {
 }
 
 private struct ChatReasoningRow: View {
+    @Environment(\.agentDisplayDensity) private var density
     @Environment(\.chatFonts) private var chatFonts
     let reasoning: ChatReasoning
     let isExpanded: Bool
@@ -442,8 +443,8 @@ private struct ChatReasoningRow: View {
                 }
                 .font(chatFonts.subheadline)
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                .contentShape(.rect)
+                .frame(maxWidth: .infinity, minHeight: density.toolHeight, alignment: .leading)
+                .contentShape(Rectangle().inset(by: (density.toolHeight - 44) / 2))
             }
             .buttonStyle(.plain)
             .disabled(reasoning.text.isEmpty)
@@ -471,6 +472,7 @@ private struct ChatReasoningRow: View {
 /// the cell and never changes the row; "Worked for 35s" over a finished
 /// turn's folded steps. A hairline closes it, as the answer follows.
 private struct ChatTurnHeaderRow: View {
+    @Environment(\.agentDisplayDensity) private var density
     @Environment(\.chatFonts) private var chatFonts
     let header: ChatTurnHeader
     let toggle: () -> Void
@@ -492,7 +494,7 @@ private struct ChatTurnHeaderRow: View {
                 }
                 .font(chatFonts.subheadline)
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: density.toolHeight, alignment: .leading)
                 .accessibilityAddTraits(.updatesFrequently)
             case .worked(let duration):
                 Button(action: toggle) {
@@ -507,8 +509,8 @@ private struct ChatTurnHeaderRow: View {
                     }
                     .font(chatFonts.subheadline)
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                    .contentShape(.rect)
+                    .frame(maxWidth: .infinity, minHeight: density.toolHeight, alignment: .leading)
+                    .contentShape(Rectangle().inset(by: (density.toolHeight - 44) / 2))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(duration.map { String(localized: "Worked for \(Self.spoken($0))") } ?? String(localized: "Details"))
@@ -561,6 +563,7 @@ private struct ChatTurnHeaderRow: View {
 /// their lines changed, and whether any is running or failed. Opening it
 /// shows each call's own card below it.
 private struct ChatToolGroupRow: View {
+    @Environment(\.agentDisplayDensity) private var density
     @Environment(\.chatFonts) private var chatFonts
     let group: ChatToolGroup
     let toggle: () -> Void
@@ -596,8 +599,8 @@ private struct ChatToolGroupRow: View {
             }
             .font(chatFonts.subheadline)
             .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-            .contentShape(.rect)
+            .frame(maxWidth: .infinity, minHeight: density.toolHeight, alignment: .leading)
+            .contentShape(Rectangle().inset(by: (density.toolHeight - 44) / 2))
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
@@ -699,6 +702,7 @@ struct ChatSubagentPresentation {
 }
 
 private struct ChatSubagentActivityRow: View {
+    @Environment(\.agentDisplayDensity) private var density
     @Environment(\.chatFonts) private var chatFonts
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -731,8 +735,8 @@ private struct ChatSubagentActivityRow: View {
                 }
                 .font(chatFonts.subheadline)
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                .contentShape(.rect)
+                .frame(maxWidth: .infinity, minHeight: density.toolHeight, alignment: .leading)
+                .contentShape(Rectangle().inset(by: (density.toolHeight - 44) / 2))
             }
             .buttonStyle(.plain)
             .disabled(!hasExpandableContent)
@@ -776,6 +780,7 @@ private struct ChatSubagentActivityRow: View {
 }
 
 private struct ChatToolRow: View {
+    @Environment(\.agentDisplayDensity) private var density
     @Environment(\.chatFonts) private var chatFonts
     struct TextActions {
         var copy: () -> Void
@@ -833,8 +838,8 @@ private struct ChatToolRow: View {
                 }
                 .font(chatFonts.subheadline)
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                .contentShape(.rect)
+                .frame(maxWidth: .infinity, minHeight: density.toolHeight, alignment: .leading)
+                .contentShape(Rectangle().inset(by: (density.toolHeight - 44) / 2))
             }
             .buttonStyle(.plain)
             .disabled(!canExpand)

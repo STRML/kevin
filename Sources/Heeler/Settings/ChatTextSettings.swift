@@ -72,9 +72,20 @@ enum ChatTextSettings {
     }
 }
 
-enum AgentDisplayDensity: String, CaseIterable {
+enum AgentDisplayDensity: String, CaseIterable, Sendable {
     case comfortable, compact
     static let key = "agent.display-density"
+    static let defaultValue: Self = .compact
+    var toolHeight: CGFloat { self == .compact ? 28 : 36 }
+    var bubbleHorizontal: CGFloat { self == .compact ? 12 : 14 }
+    var bubbleVertical: CGFloat { self == .compact ? 8 : 10 }
+    var codeInset: CGFloat { self == .compact ? 8 : 10 }
+
+    func timelineGap(_ usual: CGFloat, startsTurn: Bool = false) -> CGFloat {
+        guard self == .compact, usual > 0 else { return usual }
+        return startsTurn || usual >= 20 ? 10 : 6
+    }
+
     var title: String { self == .compact ? String(localized: "Compact") : String(localized: "Comfortable") }
     var outerInset: CGFloat { self == .compact ? 1 : 3 }
     var rowInset: CGFloat { self == .compact ? 1 : 2 }
@@ -86,6 +97,17 @@ enum AgentDisplayDensity: String, CaseIterable {
     func composerHeight(editor: CGFloat, switcher: CGFloat) -> CGFloat {
         max(Self.controlHeight, editor) + max(Self.controlHeight, switcher) + 2 * (outerInset + rowInset)
     }
+}
+
+struct ChatDensityTrait: UITraitDefinition {
+    static let defaultValue = AgentDisplayDensity.defaultValue
+    static let identifier = AppIdentity.qualified("chat-display-density")
+}
+
+private struct ChatDensityKey: EnvironmentKey, UITraitBridgedEnvironmentKey {
+    static let defaultValue = AgentDisplayDensity.defaultValue
+    static func read(from traitCollection: UITraitCollection) -> AgentDisplayDensity { traitCollection[ChatDensityTrait.self] }
+    static func write(to mutableTraits: inout UIMutableTraits, value: AgentDisplayDensity) { mutableTraits[ChatDensityTrait.self] = value }
 }
 
 struct ChatPercentTrait: UITraitDefinition {
@@ -100,6 +122,11 @@ private struct ChatPercentKey: EnvironmentKey, UITraitBridgedEnvironmentKey {
 }
 
 extension EnvironmentValues {
+    var agentDisplayDensity: AgentDisplayDensity {
+        get { self[ChatDensityKey.self] }
+        set { self[ChatDensityKey.self] = newValue }
+    }
+
     var chatTextPercent: Int {
         get { self[ChatPercentKey.self] }
         set { self[ChatPercentKey.self] = newValue }

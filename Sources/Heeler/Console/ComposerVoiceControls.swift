@@ -106,6 +106,7 @@ struct ComposerVoiceBar: View {
 /// keeps its width as the phase changes. Transcribing holds the recording's
 /// length.
 struct ComposerVoiceElapsed: View {
+    @Environment(\.chatFonts) private var chatFonts
     let voice: ComposerVoiceInput
 
     var body: some View {
@@ -123,7 +124,7 @@ struct ComposerVoiceElapsed: View {
                     Text(verbatim: Self.format(0))
                 }
             }
-            .font(.subheadline.weight(.medium))
+            .font(chatFonts.subheadline.weight(.medium))
             .monospacedDigit()
             .accessibilityHidden(true)
     }
@@ -169,6 +170,7 @@ struct ComposerVoiceWaveform: View {
 /// Why a recording produced no text, with what can fix it. A kept recording
 /// can be sent again.
 struct ComposerVoiceFailureRow: View {
+    @Environment(\.chatFonts) private var chatFonts
     let failure: VoiceInputFailure
     let retry: () -> Void
     let openVoiceInputSettings: () -> Void
@@ -178,7 +180,7 @@ struct ComposerVoiceFailureRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(failure.message, systemImage: "mic.slash")
-                .font(.footnote)
+                .font(chatFonts.footnote)
                 .foregroundStyle(.secondary)
                 .lineLimit(4)
             HStack(spacing: 8) {

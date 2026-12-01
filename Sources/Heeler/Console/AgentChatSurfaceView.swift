@@ -50,14 +50,8 @@ struct AgentChatSurfaceView: View {
     /// and how far it is from there to the screen's bottom.
     @State private var bottomEdge = ChatTimelineBottomEdge()
     @State private var surfaceHeight: CGFloat = 0
-    @State private var jumpRequest = 0
-    @State private var previousMessageRequest = 0
-    @State private var nextMessageRequest = 0
-    @State private var topJumpRequest = 0
-    @State private var isHoldingTopJump = false
     @State private var followRequest = 0
     @State private var collapseRequest = 0
-    @State private var collapseControlHeight: CGFloat = 0
     /// Whether this Chat has offered the Workspace terminals drawer
     /// (`edgeHandleReserve`).
     @State private var hasOfferedWorkspaceDrawer = false
@@ -106,6 +100,7 @@ struct AgentChatSurfaceView: View {
     @AppStorage(ChatFoldSettings.defaultsKey) private var foldsFinishedTurns = true
     @AppStorage(ChatBackgroundWorkStyle.foldedDefaultsKey) private var foldsBackgroundWork = false
     @AppStorage(ChatTextSettings.sizeOffsetKey) private var storedChatSize = ChatTextSettings.defaultPercent
+    @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
     @AppStorage(ChatTextSettings.fontKey) private var chatFont = ChatFontOption.system
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.themeAppearance) private var themeAppearance
@@ -189,6 +184,7 @@ struct AgentChatSurfaceView: View {
         let _ = PerfTrace.count("AgentChatSurfaceView.body")
         GeometryReader { proxy in
             presentedSurface
+                .environment(\.agentDisplayDensity, density)
                 .environment(\.chatTextPercent, ChatTextSettings.percent(stored: storedChatSize))
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
@@ -298,7 +294,6 @@ struct AgentChatSurfaceView: View {
     private func watchStageExit() {
         stageExit?.cancel()
         stageExit = ChatStageExit.watch(isOnStage: isOnStage) { [chat, viewerID, composer] in
-            isHoldingTopJump = false
             chat?.hide(viewerID)
             composer.voice.composerDidLeaveScreen()
             answerSwitch(false)
@@ -588,21 +583,13 @@ struct AgentChatSurfaceView: View {
         .prioritizesVerticalDetailToolbar()
     }
 
-    /// Over the list's bottom edge, which keeps the floating controls' bottom
-    /// band clear of rows while either shows at the end.
+    /// The trajectory control floats over expanded steps without reserving a row.
     private var floatingTimelineControls: some View {
         ChatFloatingTimelineControlsOverlay(
             controls: floatingControls,
             timeline: activeTimeline,
             showsTimeline: presentation == .timeline,
-            isHoldingTopJump: isHoldingTopJump,
-            onCollapseHeightChange: { collapseControlHeight = $0 },
-            collapse: { collapseRequest += 1 },
-            jumpPrevious: { previousMessageRequest += 1 },
-            jumpTop: { topJumpRequest += 1 },
-            jumpTopHoldingChanged: { isHoldingTopJump = $0 },
-            jumpNext: { nextMessageRequest += 1 },
-            jumpLatest: { jumpRequest += 1 })
+            collapse: { collapseRequest += 1 })
         .onChange(of: workspaceDrawer != nil, initial: true) { _, offers in
             if offers, !hasOfferedWorkspaceDrawer { hasOfferedWorkspaceDrawer = true }
         }
@@ -627,20 +614,14 @@ struct AgentChatSurfaceView: View {
             ChatTimelineView(
                 state: activeTimeline.state,
                 timelineModel: activeTimeline,
-                jumpRequest: jumpRequest,
-                previousMessageRequest: previousMessageRequest,
-                nextMessageRequest: nextMessageRequest,
-                topJumpRequest: topJumpRequest,
-                isHoldingTopJump: isHoldingTopJump,
                 followRequest: followRequest,
                 collapseRequest: collapseRequest,
                 topObstruction: topInset + headerObstruction + bannerHeight,
                 bottomEdge: bottomEdge,
-                collapseControlClearance: collapseControlHeight,
-                jumpControlClearance: AgentDetailHeader.controlSize,
                 trailingReserve: edgeHandleReserve,
                 textSize: dynamicTypeSize,
                 textPercent: ChatTextSettings.percent(stored: storedChatSize),
+                density: density,
                 font: chatFont,
                 hidesFromAccessibility: presentation != .timeline,
                 actions: timelineActions)
@@ -1305,7 +1286,8 @@ struct AgentChatSurfaceView: View {
             keyboardPresentation: composerKeyboardPresentation,
             focusRequest: chat?.blocked.composerFocusRequest ?? 0,
             keyboardDismissRequest: composerKeyboardDismissRequest,
-            keyboardIsLeaving: keyboardIsLeaving)
+            keyboardIsLeaving: keyboardIsLeaving,
+            hasSoftwareKeyboard: keyboardInset.height > 0)
     }
 
     private var composerStatus: AgentStatus {
@@ -2456,20 +2438,14 @@ private struct ComposerChromeKey: Equatable, Sendable {
     var focusRequest: Int
     var keyboardDismissRequest: Int
     var keyboardIsLeaving: Bool
+    var hasSoftwareKeyboard: Bool
 }
 
 private struct ChatFloatingTimelineControlsOverlay: View {
     let controls: ChatFloatingControlsState
     let timeline: ChatTimelineModel
     let showsTimeline: Bool
-    let isHoldingTopJump: Bool
-    let onCollapseHeightChange: (CGFloat) -> Void
     let collapse: () -> Void
-    let jumpPrevious: () -> Void
-    let jumpTop: () -> Void
-    let jumpTopHoldingChanged: (Bool) -> Void
-    let jumpNext: () -> Void
-    let jumpLatest: () -> Void
 
     var body: some View {
         let isReady = timeline.state.isReady
@@ -2478,19 +2454,8 @@ private struct ChatFloatingTimelineControlsOverlay: View {
             ChatCollapseTrajectoryButton(
                 isVisible: showsTimeline && isReady && controls.canCollapseTrajectory,
                 action: collapse)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onCollapseHeightChange($0) }
-            ChatMessageJumpControl(
-                showsPrevious: showsTimeline && isReady
-                    && (controls.canJumpToPreviousMessage || isHoldingTopJump),
-                showsLatest: showsTimeline && isReady && !controls.isFollowing,
-                jumpPrevious: jumpPrevious,
-                jumpTop: jumpTop,
-                jumpTopHoldingChanged: jumpTopHoldingChanged,
-                jumpNext: jumpNext,
-                jumpLatest: jumpLatest)
         }
-        .padding(.leading, ChatTimelineMetrics.horizontalPadding)
-        .padding(.trailing, max(0, ChatTimelineMetrics.horizontalPadding - ChatMessageJumpControl.hitInset))
+        .padding(.horizontal, ChatTimelineMetrics.horizontalPadding)
         .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
         .frame(maxWidth: .infinity)
     }

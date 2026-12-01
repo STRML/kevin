@@ -328,12 +328,13 @@ struct AgentComposerView: View {
     @State private var isDropTargeted = false
     @Environment(\.themeColors) private var themeColors
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.comfortable
+    @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
     @Environment(\.chatFonts) private var chatFonts
     private var packsControls: Bool { UIDevice.current.userInterfaceIdiom == .phone || density == .compact }
     private var inlineActions: Bool { packsControls || isCollapsed }
     private var editorInset: CGFloat { packsControls ? density.spacing : 8 }
     private var showsStatus: Bool { !packsControls || !isKeyboardPresented }
+    private var canPullKeyboard: Bool { isKeyboardPresented && (hasSoftwareKeyboard || isToolsKeyboardPresented) }
 
     @State private var keyboardPull: CGFloat = 0
 
@@ -370,7 +371,8 @@ struct AgentComposerView: View {
                         isToolsKeyboardPresented: isToolsKeyboardPresented,
                         switchKeyboard: keyboardSwitchAction,
                         modeControl: modeControl,
-                        minimumHeight: packsControls ? AgentDisplayDensity.controlHeight : 0)
+                        minimumHeight: packsControls ? AgentDisplayDensity.controlHeight : 0,
+                        pullKeyboard: packsControls && canPullKeyboard ? hideKeyboardFromPull : nil)
                 }
                 // What the card holds keeps to its corners; the glass behind
                 // it draws its own edge.
@@ -385,7 +387,7 @@ struct AgentComposerView: View {
                         .stroke(composerCardStroke, lineWidth: composerCardStrokeWidth)
                 }
                 .overlay(alignment: .top) {
-                    if (hasSoftwareKeyboard || isToolsKeyboardPresented) && isKeyboardPresented {
+                    if !packsControls && canPullKeyboard {
                         keyboardGrabber
                     }
                 }
@@ -399,6 +401,7 @@ struct AgentComposerView: View {
             .padding(.vertical, packsControls ? density.outerInset : 8)
 
         }
+        .font(chatFonts.body)
         .modifier(ConsoleComposerCommandRegistration(
             agentID: switcher.selectedID,
             isFocused: isInputFocused,
@@ -514,7 +517,7 @@ struct AgentComposerView: View {
                 alignment: .top
             )
             .contentShape(Rectangle())
-            .offset(y: packsControls ? -AgentComposerKeyboardPull.touchHeight : -AgentComposerKeyboardPull.touchOverhang)
+            .offset(y: -AgentComposerKeyboardPull.touchOverhang)
             .opacity(isKeyboardPresented ? 1 : 0)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isKeyboardPresented)
             .allowsHitTesting(isKeyboardPresented)
@@ -1222,6 +1225,7 @@ private struct ComposerSwitcherSlot: View {
     let switchKeyboard: (() -> Void)?
     let modeControl: TerminalAgentSwitcherModeControl?
     let minimumHeight: CGFloat
+    let pullKeyboard: (() -> Void)?
 
     var body: some View {
         let base = provider?() ?? fallback
@@ -1242,7 +1246,8 @@ private struct ComposerSwitcherSlot: View {
             isToolsKeyboardPresented: isToolsKeyboardPresented,
             switchKeyboard: switchKeyboard,
             modeControl: modeControl,
-            minimumHeight: minimumHeight)
+            minimumHeight: minimumHeight,
+            pullKeyboard: pullKeyboard)
     }
 }
 
@@ -1273,6 +1278,7 @@ private struct ComposerCardSurface: ViewModifier {
 /// sent. Renders nothing when a loaded catalogue has no match, so prose that
 /// happens to contain a prefix is not nagged.
 private struct AgentComposerSkillSuggestions: View {
+    @Environment(\.chatFonts) private var chatFonts
     let skills: SkillsPaneStore
     let trigger: SkillSuggestionTrigger
     let onSelect: (AgentSkill) -> Void
@@ -1295,10 +1301,10 @@ private struct AgentComposerSkillSuggestions: View {
             VStack(alignment: .leading, spacing: 4) {
                 header {
                     Button("Retry") { Task { await skills.refresh() } }
-                        .font(.caption)
+                        .font(chatFonts.caption)
                 }
                 Text(message)
-                    .font(.caption)
+                    .font(chatFonts.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
@@ -1332,7 +1338,7 @@ private struct AgentComposerSkillSuggestions: View {
     private func header(@ViewBuilder trailing: () -> some View) -> some View {
         HStack(spacing: 8) {
             Text("Skills")
-                .font(.caption.weight(.semibold))
+                .font(chatFonts.caption.weight(.semibold))
                 .textCase(.uppercase)
                 .foregroundStyle(.secondary)
             trailing()
@@ -1341,7 +1347,7 @@ private struct AgentComposerSkillSuggestions: View {
                 onDismiss()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
+                    .font(chatFonts.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .frame(width: 28, height: 28)
                     .contentShape(.rect)
@@ -1357,13 +1363,13 @@ private struct AgentComposerSkillSuggestions: View {
         } label: {
             VStack(alignment: .leading, spacing: 1) {
                 Text(skill.command)
-                    .font(.subheadline.weight(.medium))
+                    .font(chatFonts.subheadline.weight(.medium))
                     .fontDesign(.monospaced)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 if let description = skill.description {
                     Text(description)
-                        .font(.caption)
+                        .font(chatFonts.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
