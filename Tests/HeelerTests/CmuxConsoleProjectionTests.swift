@@ -881,7 +881,6 @@ extension CmuxConsoleProjectionTests {
             if case .scroll = command { await gate.waitUntilOpen() }
         }
         let surface = try await project.openSurface(pane, user: UUID())
-        let read = surface.localWrites
         try await view.session.sendAcknowledged(threeNotches)
         await gate.waitForEntry()
         let held = RecordingCmuxTransport.held(pane)
@@ -898,15 +897,17 @@ extension CmuxConsoleProjectionTests {
         if case .scroll? = sent.first {} else { Issue.record("The key went ahead of the scroll") }
         #expect(sent.contains(.input(held, text: "a", paste: false)))
         #expect(sent.contains(.input(held, text: "b", paste: false)))
-        // The scroll is still out, so nothing checked may leave.
+        // The scroll is still out, so nothing checked may leave, not even over a
+        // read that counted both keys.
+        try await own.value
+        try await other.value
+        let read = surface.localWrites
         let lease = try await project.openChat(pane)
         await #expect(throws: CmuxChatTyping.TypedElsewhere.self) {
             try await lease.writeUnlessTyped(.keys(["1"]), read, { _ in })
         }
         await lease.close()
         await gate.open()
-        try await own.value
-        try await other.value
         await view.session.end()
         await second.session.end()
         try await view.run.value
@@ -937,5 +938,61 @@ extension CmuxConsoleProjectionTests {
         await second.session.end()
         try await view.run.value
         try await second.run.value
+    }
+}
+
+extension CmuxConsoleProjectionTests {
+    /// Neither later view ever held the size, whichever refusal comes first.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func twoTakesThatFailLeaveTheFirstViewItsSize(refusedInTheOrderAsked: Bool) async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let first = try await watch(project, pane)
+        let second = try await watch(project, pane)
+        let third = try await watch(project, pane)
+        let firstSize = try #require(first.session.sizeOwnership)
+        let secondSize = try #require(second.session.sizeOwnership)
+        let thirdSize = try #require(third.session.sizeOwnership)
+        #expect(await firstSize.take() == .taken)
+        let held = RecordingCmuxTransport.held(pane)
+        let secondTake = CmuxCommand.viewport(held, columns: 60, rows: 20, take: true)
+        let thirdTake = CmuxCommand.viewport(held, columns: 50, rows: 20, take: true)
+        let secondGate = ScriptedTransportCallGate()
+        let thirdGate = ScriptedTransportCallGate()
+        let failure = refusal(.expired)
+        await link.script { command in
+            guard command == secondTake || command == thirdTake else { return }
+            await (command == secondTake ? secondGate : thirdGate).waitUntilOpen()
+            throw failure
+        }
+        second.session.resize(cols: 60, rows: 20)
+        let secondTaken = Task { await secondSize.take() }
+        await secondGate.waitForEntry()
+        third.session.resize(cols: 50, rows: 20)
+        let thirdTaken = Task { await thirdSize.take() }
+        await thirdGate.waitForEntry()
+        if refusedInTheOrderAsked {
+            await secondGate.open()
+            #expect(await secondTaken.value == .refused)
+            await thirdGate.open()
+            #expect(await thirdTaken.value == .refused)
+        } else {
+            await thirdGate.open()
+            #expect(await thirdTaken.value == .refused)
+            await secondGate.open()
+            #expect(await secondTaken.value == .refused)
+        }
+        first.session.resize(cols: 70, rows: 20)
+        try await waitsFor(.viewport(held, columns: 70, rows: 20), on: link)
+        firstSize.viewerLeft()
+        try await waitsFor(.clearViewport(held), on: link)
+        await first.session.end()
+        await second.session.end()
+        await third.session.end()
+        try await first.run.value
+        try await second.run.value
+        try await third.run.value
     }
 }
