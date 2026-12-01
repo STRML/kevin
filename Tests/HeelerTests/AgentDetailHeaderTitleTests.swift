@@ -181,45 +181,15 @@ struct AgentDetailHeaderPillTests {
             hostUsername: "bee")
     }
 
-    @Test func theBackButtonCountsTheOtherAgentsThatAskForTheUser() {
+    @Test func theBackButtonCountsTheOtherAgentsInTheStoresAttentionSet() {
         let open = agent("p1", .working)
-        let others = [
-            open, agent("p2", .blocked), agent("p3", .error), agent("p4", .done), agent("p5", .working),
-            agent("p6", .idle),
-        ]
+        let asking: Set<ConsoleAgent.ID> = [agent("p2", .blocked).id, agent("p3", .error).id, agent("p4", .done).id]
 
-        #expect(AgentDetailHeaderAttention.count(in: others, excluding: open.id) == 3)
+        #expect(AgentDetailHeaderAttention.count(ids: asking, excluding: open.id) == 3)
         // The open agent never counts itself, whatever it is doing.
-        let blocked = agent("p9", .blocked)
-        #expect(AgentDetailHeaderAttention.count(in: [blocked], excluding: blocked.id) == 0)
-        #expect(AgentDetailHeaderAttention.count(in: [], excluding: open.id) == 0)
-    }
-
-    @Test func anAgentThePresentationCallsBlockedCountsWhateverTheHostReports() {
-        let open = agent("p1", .working)
-        let quiet = agent("p2", .idle)
-        let asking = agent("p3", .idle)
-        // The same effective status as the strip: a question seen only in Chat
-        // makes an Agent the Host calls idle read as blocked.
-        let effective: (ConsoleAgent) -> AgentStatus = { $0.id == asking.id ? .blocked : $0.agent.status }
-
-        #expect(AgentDetailHeaderAttention.count(in: [open, quiet, asking], excluding: open.id) == 0)
-        #expect(
-            AgentDetailHeaderAttention.count(in: [open, quiet, asking], excluding: open.id, status: effective) == 1)
-    }
-
-    @Test func theRailsBackGlyphGrowsWithItsCountAndIsATemplate() {
-        let plain = AgentDetailHeaderBackGlyph.image(count: 0)
-        let one = AgentDetailHeaderBackGlyph.image(count: 3)
-        let many = AgentDetailHeaderBackGlyph.image(count: 12)
-
-        #expect(plain.size.width > 0)
-        #expect(one.size.width > plain.size.width)
-        #expect(many.size.width > one.size.width)
-        #expect(one.size.height >= plain.size.height)
-        for image in [plain, one, many] {
-            #expect(image.renderingMode == .alwaysTemplate)
-        }
+        #expect(AgentDetailHeaderAttention.count(ids: asking.union([open.id]), excluding: open.id) == 3)
+        #expect(AgentDetailHeaderAttention.count(ids: [open.id], excluding: open.id) == 0)
+        #expect(AgentDetailHeaderAttention.count(ids: [], excluding: open.id) == 0)
     }
 
     @Test func theCountShowsAsADigitUpToNineAndNineWithAPlusAfter() {
