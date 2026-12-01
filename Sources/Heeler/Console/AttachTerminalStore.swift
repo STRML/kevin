@@ -592,6 +592,7 @@ final class AttachTerminalStore {
                 return
             }
             let outcome = await ownership.fit()
+            self.giveBackUnlessShowing(ownership)
             self.fitEnded(outcome, fit)
         }
     }
@@ -628,6 +629,12 @@ final class AttachTerminalStore {
             }
             self.fitEnded(outcome, fit)
         }
+        giveBackUnlessShowing(ownership)
+    }
+
+    /// A showing can end while its take is on the way, and the take can then
+    /// reach the attach behind the leave.
+    private func giveBackUnlessShowing(_ ownership: TerminalSizeOwnership) {
         if !isShowing { ownership.viewerLeft() }
     }
 
@@ -677,6 +684,7 @@ final class AttachTerminalStore {
         let takenAway = takenAwaySeen
         Task { [weak self] in
             let outcome = await ownership.take()
+            self?.giveBackUnlessShowing(ownership)
             self?.sizeTakeEnded(outcome, on: session, takenAwayAtTap: takenAway)
         }
     }

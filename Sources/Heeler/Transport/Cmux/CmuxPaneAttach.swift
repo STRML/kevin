@@ -197,7 +197,8 @@ final class CmuxPaneAttach {
         return openingOutcome ?? .notSent
     }
 
-    /// Asks once. A take made on its own sends nothing while the view holds the size.
+    /// Asks once. A take made on its own sends nothing while the view holds the
+    /// size. One refused or never answered leaves the view claiming nothing.
     private func claim(onItsOwn: Bool) async throws {
         clearing?.cancel()
         guard let size, !(onItsOwn && holdsSize) else { return }
@@ -205,7 +206,9 @@ final class CmuxPaneAttach {
         holdsSize = true
         report.owner = report.client
         reports.continuation.yield(report)
-        if try await !ask(size) { releaseSizeClaim() }
+        var accepted = false
+        defer { if !accepted { releaseSizeClaim() } }
+        accepted = try await ask(size)
     }
 
     /// Another viewer took the size.
