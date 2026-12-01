@@ -2,6 +2,7 @@ import Foundation
 import GhosttyTerminal
 import Observation
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -103,6 +104,23 @@ struct TerminalAgentSwitcherTests {
         #expect(custom.status == .blocked)
     }
 
+    @MainActor
+    @Test func aStatusFieldInRowOneNeverReachesAChipTitle() throws {
+        let suiteName = "hm-switcher-status-title-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let pins = PinnedAgentsStore(defaults: defaults)
+        let layout = AgentRowLayout(rows: [[.init(.stateText), .init(.workspace)]])
+        let host = UUID()
+        let idle = Self.makeAgent(pane: "p1", workspace: "alpha", status: .idle, host: host)
+        let working = Self.makeAgent(pane: "p1", workspace: "alpha", status: .working, host: host)
+        let before = TerminalAgentSwitcherItem(agent: idle, pins: pins, layout: layout)
+        let after = TerminalAgentSwitcherItem(agent: working, pins: pins, layout: layout)
+        #expect(before.title == after.title)
+        #expect(before.title == "alpha")
+        #expect(before.status == .idle && after.status == .working)
+    }
+
     /// The switcher only pays off if the keyboard survives the switch: it
     /// lives on the keyboard, so dropping it would take the switcher with it.
     @MainActor
@@ -190,4 +208,183 @@ struct TerminalAgentSwitcherTests {
         #expect(!handoff.isArmed)
     }
 
+}
+
+/// What the strip does under a stream of changes: build 45 force-closed with
+/// "the bottom agent switcher going nuts, fps got to 1".
+@MainActor
+@Suite("Agent switcher under churn")
+struct TerminalAgentSwitcherChurnTests {
+    private typealias Throttle = TerminalAgentSwitcherUpdateThrottle
+
+    @Test func theFirstUpdateAppliesAtOnce() {
+        let throttle = Throttle()
+        #expect(throttle.delay(at: .now) == .zero)
+    }
+
+    @Test func anUpdateWaitsForTheRestOfTheInterval() {
+        var throttle = Throttle()
+        let start = ContinuousClock.now
+        throttle.didApply(at: start)
+        #expect(throttle.delay(at: start + .milliseconds(100)) == Throttle.interval - .milliseconds(100))
+        #expect(throttle.delay(at: start + Throttle.interval) == .zero)
+        #expect(throttle.delay(at: start + .seconds(2)) == .zero)
+    }
+
+    @Test func twentyUpdatesASecondApplyAtMostFourAndTheLastOneLands() {
+        var throttle = Throttle()
+        let start = ContinuousClock.now
+        var applied: [Int] = []
+        var flushAt: Duration?
+        for tick in 0..<200 {
+            let now = start + .milliseconds(tick * 50)
+            if let due = flushAt, now >= start + due {
+                throttle.didApply(at: start + due)
+                applied.append(-1)
+                flushAt = nil
+            }
+            let delay = throttle.delay(at: now)
+            if delay == .zero {
+                throttle.didApply(at: now)
+                applied.append(tick)
+                flushAt = nil
+            } else if flushAt == nil {
+                flushAt = (now - start) + delay
+            }
+        }
+        #expect(applied.count <= 41)
+        #expect(applied.count >= 35)
+        #expect(flushAt.map { $0 <= .seconds(10) + Throttle.interval } ?? true)
+    }
+
+    private static func ids(_ host: UUID = UUID()) -> [ConsoleAgent.ID] {
+        (0..<13).map { ConsoleAgent.ID(hostID: host, paneID: "p\($0)") }
+    }
+
+    /// Every tick rotates the incoming order and moves every status and title.
+    private static func items(_ ids: [ConsoleAgent.ID], tick: Int) -> [TerminalAgentSwitcherItem] {
+        let statuses: [AgentStatus] = [.working, .idle, .blocked]
+        return (0..<ids.count).map { offset in
+            let index = (offset + tick) % ids.count
+            return TerminalAgentSwitcherItem(
+                id: ids[index], title: "agent \(index) step \(tick)",
+                status: statuses[(index + tick) % statuses.count], isPinned: false)
+        }
+    }
+
+    @Test func theStripShowsTheOrderItIsGivenAndANewPaneLandsInItsHostPosition() async throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let bar = TerminalAgentSwitcherBar(frame: CGRect(x: 0, y: 0, width: 402, height: 40))
+        window.addSubview(bar)
+        window.isHidden = false
+        let ids = Self.ids()
+        let all = Self.items(ids, tick: 0)
+        let withoutSecond = [all[0], all[2]]
+        bar.scheduleUpdate(items: withoutSecond, selectedID: ids[0])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(bar.chips.map(\.id) == [ids[0], ids[2]])
+        bar.scheduleUpdate(items: Array(all.prefix(3)), selectedID: ids[0])
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(bar.chips.map(\.id) == [ids[0], ids[1], ids[2]])
+    }
+
+    @Test func theStripSettlesWhenTheFeedStops() async throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let bar = TerminalAgentSwitcherBar(frame: CGRect(x: 0, y: 0, width: 402, height: 40))
+        window.addSubview(bar)
+        window.isHidden = false
+        let ids = Self.ids()
+        let last = ids[12]
+        bar.scheduleUpdate(items: Self.items(ids, tick: 0), selectedID: last)
+        for step in 0..<10 {
+            bar.frame.size.width = 402 - CGFloat(step * 25)
+            bar.scheduleUpdate(items: Self.items(ids, tick: step), selectedID: last)
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        try await Task.sleep(for: .milliseconds(700))
+        let settled = bar.layoutPassCount
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(bar.layoutPassCount == settled)
+
+        bar.frame.size.width = 150
+        try await Task.sleep(for: .milliseconds(700))
+        let afterResize = bar.layoutPassCount
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(bar.layoutPassCount == afterResize)
+    }
+
+    @Test func anEmptyBatchDoesNotBuyThePopulatedOneAnEarlyApply() async throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let bar = TerminalAgentSwitcherBar(frame: CGRect(x: 0, y: 0, width: 402, height: 40))
+        window.addSubview(bar)
+        window.isHidden = false
+        let ids = Self.ids()
+        bar.scheduleUpdate(items: Self.items(ids, tick: 0), selectedID: ids[0])
+        try await Task.sleep(for: .milliseconds(300))
+        bar.scheduleUpdate(items: [], selectedID: nil)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(bar.chips.isEmpty)
+        bar.scheduleUpdate(items: Self.items(ids, tick: 1), selectedID: ids[0])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(bar.chips.isEmpty)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(bar.chips.count == ids.count)
+    }
+
+    @Test func aHandScrolledStripStaysWhereItWasThroughAnEmptyInventory() async throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let bar = TerminalAgentSwitcherBar(frame: CGRect(x: 0, y: 0, width: 402, height: 40))
+        window.addSubview(bar)
+        window.isHidden = false
+        let ids = Self.ids()
+        bar.scheduleUpdate(items: Self.items(ids, tick: 0), selectedID: ids[0])
+        try await Task.sleep(for: .milliseconds(100))
+        bar.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        bar.layoutIfNeeded()
+        bar.scrollByHand(to: 120)
+        let handed = bar.contentOffsetX
+        #expect(handed > 0)
+        bar.scheduleUpdate(items: [], selectedID: ids[0])
+        try await Task.sleep(for: .milliseconds(400))
+        bar.layoutIfNeeded()
+        bar.scheduleUpdate(items: Self.items(ids, tick: 0), selectedID: ids[0])
+        try await Task.sleep(for: .milliseconds(400))
+        bar.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(abs(bar.contentOffsetX - handed) < 1)
+    }
+
+    @Test func aReorderNeverSlidesAndTheStripAppliesAtMostFourUpdatesASecond() async throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let bar = TerminalAgentSwitcherBar(frame: CGRect(x: 0, y: 0, width: 402, height: 40))
+        window.addSubview(bar)
+        window.isHidden = false
+        let ids = Self.ids()
+        func items(_ tick: Int) -> [TerminalAgentSwitcherItem] { Self.items(ids, tick: tick) }
+        bar.scheduleUpdate(items: items(0), selectedID: ids[0])
+        bar.layoutIfNeeded()
+        let appliedBefore = bar.appliedUpdateCount
+        let layoutsBefore = bar.layoutPassCount
+        let clock = ContinuousClock()
+        let start = clock.now
+        var tick = 1
+        while clock.now - start < .seconds(3) {
+            bar.scheduleUpdate(items: items(tick), selectedID: ids[0])
+            tick += 1
+            try await Task.sleep(for: .milliseconds(50))
+            for chip in bar.chips {
+                let keys = chip.layer.animationKeys() ?? []
+                #expect(!keys.contains { $0.hasPrefix("position") || $0.hasPrefix("bounds") })
+            }
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        let applied = bar.appliedUpdateCount - appliedBefore
+        #expect(applied <= 14)
+        #expect(applied >= 3)
+        #expect(bar.layoutPassCount - layoutsBefore <= applied * 3 + 10)
+        #expect(bar.chips.map(\.id) == items(tick - 1).map(\.id))
+        let chip = try #require(bar.chips.first { $0.id == ids[3] })
+        #expect(chip.accessibilityLabel?.contains("step \(tick - 1)") == true)
+    }
 }
