@@ -96,6 +96,8 @@ actor ScriptedHelperHost: HostHelperHost {
     /// `clearLog()`.
     private(set) var sentInline: [String] = []
     private(set) var copiedLocally: [String] = []
+    /// A scan of staging that failed, as a folder it could not read would.
+    var stagingScanFails = false
 
     /// The Node.js the service names has gone. Setting the service up again with
     /// the Host's current Node.js clears it.
@@ -272,7 +274,8 @@ actor ScriptedHelperHost: HostHelperHost {
         writes.append((path, privateDirectory))
         journal.append("write \(path)")
         if linkDown { throw Self.droppedLink }
-        let name = (path as NSString).lastPathComponent
+        var name = (path as NSString).lastPathComponent
+        if name.hasSuffix(HostHelperScript.uploadSuffix) { name = String(name.dropLast(HostHelperScript.uploadSuffix.count)) }
         if name == failUploadsNamed { throw uploadError }
         guard folders[(path as NSString).deletingLastPathComponent] != nil else { throw Failure() }
         if name == dropsLinkAtUploadNamed {
@@ -668,17 +671,22 @@ actor ScriptedHelperHost: HostHelperHost {
             guard let file = files[path] else { return nil }
             return "hash \(Self.sha256(file.contents)) \(path.dropFirst(root.count + 1))"
         }
-        return foreign + hashes
+        let ends = forInstall ? Array(repeating: "scan-end \(stagingScanFails ? 1 : 0)", count: HostHelperScript.stagingScanCount) : []
+        return foreign + hashes + ends
     }
 
     /// As `stageFiles` does on the Host: each file is hashed where it lands and
-    /// renamed into place only when it matches. A file named in `corruptUploadNamed`
-    /// arrives wrong, one in `failUploadsNamed` fails the whole run after the
-    /// files before it landed, and one in `dropsLinkAtUploadNamed` leaves its
-    /// part file and the link goes.
+    /// renamed into place only when it matches. The shell reads a whole script
+    /// before it runs any of it, so a script that fails or whose link drops
+    /// stages nothing: files land together or not at all. A file named in
+    /// `corruptUploadNamed` arrives wrong, one in `failUploadsNamed` fails the
+    /// script, and one in `dropsLinkAtUploadNamed` takes the link down.
     private func stage(_ items: [HostHelperScript.StagedFile], staging: String, app: String) throws -> [String] {
         if hashToolMissing { return ["hash-tool-missing"] }
         var lines: [String] = []
+        var landed: [String: File] = [:]
+        var sent: [String] = []
+        var copied: [String] = []
         for item in items {
             let target = "\(staging)/\(item.path)"
             let name = (item.path as NSString).lastPathComponent
@@ -686,16 +694,19 @@ actor ScriptedHelperHost: HostHelperHost {
             switch item.source {
             case .installed:
                 contents = linkPaths.contains("\(app)/\(item.path)") ? nil : files["\(app)/\(item.path)"]?.contents
-                if contents != nil { copiedLocally.append(item.path) }
+                if contents != nil { copied.append(item.path) }
+            case .uploaded:
+                let upload = "\(target)\(HostHelperScript.uploadSuffix)"
+                contents = linkPaths.contains(upload) ? nil : files[upload]?.contents
+                files[upload] = nil
             case .inline(let data):
                 if name == failUploadsNamed { throw uploadError }
                 if name == dropsLinkAtUploadNamed {
-                    files["\(target)\(HostHelperScript.partSuffix)0f1e2d3c"] = File(contents: Data(), mode: 0o600)
                     linkDown = true
                     throw NotificationRegistrationError.writeFailed(
                         detail: "The incomplete temporary file could not be removed safely.")
                 }
-                sentInline.append(item.path)
+                sent.append(item.path)
                 contents = name == corruptUploadNamed ? Data("corrupt".utf8) : data
             }
             guard let contents, Self.sha256(contents) == item.sha256 else {
@@ -703,9 +714,12 @@ actor ScriptedHelperHost: HostHelperHost {
                 continue
             }
             guard folders[(target as NSString).deletingLastPathComponent] != nil else { throw Failure() }
-            files[target] = File(contents: contents, mode: 0o600)
+            landed[target] = File(contents: contents, mode: 0o600)
             lines.append("staged \(item.path)")
         }
+        for (path, file) in landed { files[path] = file }
+        sentInline += sent
+        copiedLocally += copied
         return lines
     }
 

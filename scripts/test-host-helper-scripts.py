@@ -89,6 +89,7 @@ struct Staged: Decodable {
     var path: String
     var sha256: String
     var text: String?
+    var uploaded: Bool?
 }
 
 let arguments = CommandLine.arguments
@@ -110,7 +111,8 @@ case "stageFiles":
         staging: input.staging ?? "", app: input.app ?? "",
         files: (input.staged ?? []).map {
             HostHelperScript.StagedFile(
-                path: $0.path, sha256: $0.sha256, source: $0.text.map { .inline(Data($0.utf8)) } ?? .installed)
+                path: $0.path, sha256: $0.sha256,
+                source: $0.uploaded == true ? .uploaded : ($0.text.map { .inline(Data($0.utf8)) } ?? .installed))
         })
 case "removeStaging": step = .removeStaging(directory: input.directory ?? "")
 case "promote": step = .promote(staging: input.staging ?? "", app: input.app ?? "")
@@ -723,6 +725,36 @@ class InstallStepTests(HelperScriptCase):
         self.assertIn(f"hash {hashlib.sha256(b'{}\n').hexdigest()} manifest.json", result.stdout)
         self.assertIn("foreign sub/link.js", result.stdout)
         self.assertNotIn("hash " + hashlib.sha256(b"x").hexdigest(), result.stdout)
+        self.assertEqual(result.stdout.count("scan-end 0"), 4)
+
+    def test_hash_tree_for_an_install_flags_a_file_too_big_to_be_the_helpers(self) -> None:
+        staging = self.helper_dir / "staging-1"
+        staging.mkdir(parents=True)
+        with open(staging / "big.bin", "wb") as big:
+            big.truncate(5 * 1024 * 1024)
+        result = self.run_script(step="hashTree", path=str(staging), forInstall=True)
+        self.assertIn("foreign big.bin", result.stdout)
+
+    def test_hash_tree_for_an_install_fails_closed_on_a_file_it_cannot_read(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root reads everything")
+        staging = self.helper_dir / "staging-1"
+        staging.mkdir(parents=True)
+        (staging / "main.js").write_text("one\n")
+        (staging / "main.js").chmod(0)
+        self.addCleanup((staging / "main.js").chmod, 0o600)
+        result = self.run_script(step="hashTree", path=str(staging), forInstall=True)
+        self.assertNotEqual(result.stdout.count("scan-end 0"), 4)
+        self.assertRegex(result.stdout, r"scan-end [1-9]")
+
+    def test_hash_tree_for_an_install_cuts_a_flood_so_it_cannot_read_as_complete(self) -> None:
+        staging = self.helper_dir / "staging-1"
+        staging.mkdir(parents=True)
+        for number in range(2100):
+            (staging / f"f{number}.js").write_text("x")
+        result = self.run_script(step="hashTree", path=str(staging), forInstall=True)
+        self.assertLessEqual(result.stdout.count("hash "), 2001)
+        self.assertNotEqual(result.stdout.count("scan-end 0"), 4)
 
     def test_hash_tree_for_an_install_flags_a_staging_root_that_is_a_link(self) -> None:
         elsewhere = self.home / "elsewhere"
@@ -792,6 +824,50 @@ class InstallStepTests(HelperScriptCase):
         self.assertEqual((staging / "sub/two.js").read_text(), "two\n")
         self.assertFalse((staging / "via-link.js").exists())
         self.assertEqual(sorted(path.name for path in staging.iterdir()), ["main.js", "sub"])
+
+    def test_stage_files_refuses_a_copy_through_a_linked_folder(self) -> None:
+        self.install_tree({"real/two.js": "two\n"})
+        os.symlink(self.helper_dir / "app/real", self.helper_dir / "app/via")
+        staging = self.helper_dir / "staging-1"
+        (staging / "via").mkdir(parents=True)
+        result = self.stage(staging, [{"path": "via/two.js", "sha256": self.sha("two\n")}])
+        self.assertIn("mismatch via/two.js", result.stdout)
+        self.assertEqual(list((staging / "via").iterdir()), [])
+
+    def test_stage_files_takes_in_an_sftp_file_only_when_its_hash_matches(self) -> None:
+        staging = self.helper_dir / "staging-1"
+        staging.mkdir(parents=True)
+        (staging / "good.bin.upload").write_bytes(b"good")
+        (staging / "bad.bin.upload").write_bytes(b"bad")
+        result = self.stage(staging, [
+            {"path": "good.bin", "sha256": hashlib.sha256(b"good").hexdigest(), "uploaded": True},
+            {"path": "bad.bin", "sha256": hashlib.sha256(b"expected").hexdigest(), "uploaded": True},
+            {"path": "absent.bin", "sha256": hashlib.sha256(b"x").hexdigest(), "uploaded": True},
+        ])
+        self.assertIn("staged good.bin", result.stdout)
+        self.assertIn("mismatch bad.bin", result.stdout)
+        self.assertIn("mismatch absent.bin", result.stdout)
+        self.assertEqual(sorted(path.name for path in staging.iterdir()), ["good.bin"])
+
+    def test_a_stage_script_cut_short_stages_nothing(self) -> None:
+        staging = self.helper_dir / "staging-1"
+        staging.mkdir(parents=True)
+        files = [
+            {"path": "one.js", "sha256": self.sha("one\n"), "text": "one\n"},
+            {"path": "two.js", "sha256": self.sha("two\n"), "text": "two\n"},
+        ]
+        text = self.script(
+            step="stageFiles", staging=str(staging), app=str(self.helper_dir / "app"), staged=files)
+        whole = subprocess.run(["/bin/sh"], input=text, env=self.env, capture_output=True, text=True)
+        self.assertEqual(sorted(path.name for path in staging.iterdir()), ["one.js", "two.js"], whole.stderr)
+        for path in staging.iterdir():
+            path.unlink()
+        # Cut after the first file's complete record, as a link lost between files would.
+        cut = text[: text.index("__h_land 'two.js'")]
+        cut = cut[: cut.rindex("cat <<")]
+        result = subprocess.run(["/bin/sh"], input=cut, env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(staging.iterdir()), [])
 
     def test_remove_staging_clears_every_staging_folder_and_nothing_else(self) -> None:
         for name in ("staging-a", "staging-b"):
