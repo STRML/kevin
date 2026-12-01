@@ -19,9 +19,6 @@ struct NotificationDisclosureContent: View {
                 systemImage: "eye.slash",
                 items: NotificationPrivacyCopy.relayCannotSee)
 
-            Text(NotificationPrivacyCopy.customRelayCaveat)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
         }
     }
 

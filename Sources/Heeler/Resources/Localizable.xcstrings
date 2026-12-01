@@ -6576,28 +6576,6 @@
         }
       }
     },
-    "A custom relay only works with an app you build and sign yourself. It must use APNs credentials authorized for that app's bundle ID. Only the developer-hosted relay is configured to deliver notifications to this App Store or TestFlight build." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "カスタムリレーは、ご自身がビルド・署名したアプリでのみ動作します。そのアプリのバンドル ID 用に認可された APNs 認証情報を使う必要があります。開発者運用のリレーのみが、この App Store または TestFlight ビルドへの配信に設定されています。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自定义中继仅适用于你自行构建并签名的 App，且必须使用针对该 App 的 Bundle ID 授权的 APNs 凭据。只有开发者托管的中继才配置为向此 App Store 或 TestFlight 版本发送通知。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自訂中繼伺服器只適用於你自行建置並簽署的 App，且必須使用已授權給該 App bundle ID 的 APNs 憑證。只有開發者代管的中繼伺服器才設定為可將通知傳送到這個 App Store 或 TestFlight 版本。"
-          }
-        }
-      }
-    },
     "A deep sea-blue dark theme for both appearances" : {
       "localizations" : {
         "ja" : {
@@ -21689,28 +21667,6 @@
         }
       }
     },
-    "Custom Push Relay" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "カスタム Push Relay"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自定义推送中继"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自訂推播中繼"
-          }
-        }
-      }
-    },
     "Custom field" : {
       "localizations" : {
         "ja" : {
@@ -24768,28 +24724,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請輸入 udp://、tcp://、ws:// 或 wss:// URL，並以你的使用者名稱結尾，例如 wss://host/user。"
-          }
-        }
-      }
-    },
-    "Enter a valid HTTP or HTTPS URL." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "有効な HTTP または HTTPS の URL を入力してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请输入有效的 HTTP 或 HTTPS URL。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "請輸入有效的 HTTP 或 HTTPS URL。"
           }
         }
       }
@@ -29780,28 +29714,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Grok Build 的畫面顯示的是另一個工作階段。請在終端機中切換回這個對話，再重新傳送。"
-          }
-        }
-      }
-    },
-    "HTTP exposes the device token and notification metadata. Use HTTPS except for local development." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "HTTP ではデバイストークンと通知メタデータが平文になります。ローカル開発を除き HTTPS を使用してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "HTTP 会暴露设备 Token 和通知元数据。除本地开发外，请使用 HTTPS。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "HTTP 會暴露裝置 Token 與通知中繼資料。除了本機開發外，請使用 HTTPS。"
           }
         }
       }
@@ -38800,29 +38712,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "留空則由網路配發位址，或輸入含前綴長度的位址，例如 10.144.144.7/24。"
-          }
-        }
-      }
-    },
-    "Leave blank to use %@. %@" : {
-      "comment" : "Custom Push Relay footer. %1$@ is the default relay URL, %2$@ a localized caveat sentence.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "空欄のままにすると %1$@ を使います。%2$@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "留空则使用 %@。%@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "留空則使用 %@。%@"
           }
         }
       }

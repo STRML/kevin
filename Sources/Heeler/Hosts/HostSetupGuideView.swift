@@ -5,12 +5,14 @@ import SwiftUI
 enum HostSetupGuide {
     /// The README's Installation section, which flows straight into the
     /// pairing steps.
-    static let url = URL(string: "\(AppIdentity.repositoryURL)#installation")
+    static let url = AppIdentity.repositoryURL.flatMap { URL(string: "\($0)#installation") }
     static let herdrInstallURL = URL(string: "https://herdr.dev/docs/install/")
-    static let windowsGuideURL = URL(
-        string: "\(AppIdentity.repositoryURL)/blob/main/docs/guides/windows-setup.md")
-    /// The GitHub repository the plugin installs from.
-    static let pluginRepository = AppIdentity.repositorySlug
+    static let windowsGuideURL = AppIdentity.repositoryURL.flatMap {
+        URL(string: "\($0)/blob/main/docs/guides/windows-setup.md")
+    }
+    /// The repository a Host's plugin is recognized by when it was installed from
+    /// GitHub. Kevin installs nothing from it (`AppIdentity.offersHerdrPlugin`).
+    static let pluginRepository = "ZingerLittleBee/Heeler"
     /// The generated branch the plugin ships from (ADR 0026).
     static let pluginBranch = "plugin"
     static let pluginInstallArguments = [

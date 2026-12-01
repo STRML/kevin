@@ -512,7 +512,8 @@ struct HostStoreTests {
         let store = HostStore(volatileHosts: [tui, unconfirmed, core])
 
         #expect(store.consoleHosts == [tui, core])
-        #expect(store.supportsLiveActivities(for: tui.id))
+        // Kevin writes nothing into a Herdr plugin's files, so a Herdr TUI Host has no Live Activity.
+        #expect(!store.supportsLiveActivities(for: tui.id))
         #expect(!store.supportsLiveActivities(for: unconfirmed.id))
         #expect(store.supportsLiveActivities(for: core.id))
         #expect(!store.supportsLiveActivities(for: UUID()))

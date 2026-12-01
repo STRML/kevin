@@ -40,7 +40,6 @@ extension ConsoleView {
             appearance: appearance,
             pushRegistration: pushRegistration,
             notificationPreferences: notificationPreferences,
-            relaySettings: relaySettings,
             liveActivities: liveActivities,
             console: console,
             hosts: hosts.integratedHosts,

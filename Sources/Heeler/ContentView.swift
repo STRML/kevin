@@ -39,7 +39,6 @@ struct ContentView: View {
                 appearance: app.appearance,
                 pushRegistration: app.pushRegistration,
                 notificationPreferences: app.notificationPreferences,
-                relaySettings: app.relaySettings,
                 notificationRouter: notificationRouter,
                 bannerStore: app.bannerStore,
                 liveActivities: app.liveActivities,

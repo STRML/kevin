@@ -15,7 +15,6 @@ struct NotificationPrivacyCopyTests {
                 NotificationPrivacyCopy.summary,
                 NotificationPrivacyCopy.relaySeesTitle,
                 NotificationPrivacyCopy.relayCannotSeeTitle,
-                NotificationPrivacyCopy.customRelayCaveat,
                 NotificationPrivacyCopy.explainerTitle,
             ] + NotificationPrivacyCopy.relaySees + NotificationPrivacyCopy.relayCannotSee
         ).joined(separator: "\n")
@@ -49,16 +48,7 @@ struct NotificationPrivacyCopyTests {
         #expect(cannot.localizedCaseInsensitiveContains("Notification Key"))
     }
 
-    @Test func statesTheSelfBuiltAppCaveat() {
-        let caveat = NotificationPrivacyCopy.customRelayCaveat
-        #expect(caveat.localizedCaseInsensitiveContains("build and sign yourself"))
-        #expect(caveat.localizedCaseInsensitiveContains("bundle id"))
-        #expect(caveat.localizedCaseInsensitiveContains("APNs credentials"))
-        #expect(caveat.localizedCaseInsensitiveContains("App Store"))
-    }
-
     @Test func linksToThePrivacyPolicy() throws {
-        let url = try #require(NotificationPrivacyCopy.privacyPolicyURL)
-        #expect(url.absoluteString.hasSuffix("PRIVACY.md"))
+        #expect(NotificationPrivacyCopy.privacyPolicyURL == nil)
     }
 }

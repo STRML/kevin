@@ -1947,7 +1947,6 @@ struct HeelerSSHTransportBehaviorE2ETests {
         defer { Task { try? await transport.close() } }
 
         #expect(try await transport.readNotificationRegistration() == nil)
-        #expect(try await transport.readNotificationConfig() == nil)
         #expect(try await transport.readSidebarLayout() == nil)
 
         let snapshot = Data(
@@ -1962,13 +1961,6 @@ struct HeelerSSHTransportBehaviorE2ETests {
             #"{"v":1,"devices":[{"token":"private-device-token","key":"private-notification-key"}]}"#.utf8)
         try await transport.replaceNotificationRegistration(firstRegistration)
         #expect(try await transport.readNotificationRegistration() == firstRegistration)
-
-        let configuration = Data(
-            #"{"relay_url":"https://relay.example.test/","future_knob":"kept"}"#.utf8)
-        try await transport.replaceNotificationConfig(configuration)
-        let decodedConfiguration = try NotificationConfigFile.decode(
-            try await transport.readNotificationConfig())
-        #expect(decodedConfiguration.relayURL == "https://relay.example.test")
 
         let previousLive = Data(#"{"v":1,"devices":[]}"#.utf8)
         try await transport.replaceNotificationRegistration(previousLive)
@@ -2034,7 +2026,7 @@ struct HeelerSSHTransportBehaviorE2ETests {
             }
         }
         do {
-            try await transport.replaceNotificationConfig(Data("{}".utf8))
+            try await transport.replaceNotificationRegistration(Data("{}".utf8))
             Issue.record("A disconnected notification write unexpectedly succeeded.")
         } catch let error as NotificationRegistrationError {
             guard case .writeFailed = error else {

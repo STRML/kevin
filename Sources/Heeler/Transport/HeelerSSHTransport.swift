@@ -1724,7 +1724,6 @@ actor HeelerSSHTransport: Transport {
     // MARK: Notification plugin files
 
     static let notificationRegistrationFileName = "notifications.json"
-    static let notificationConfigFileName = "notify.json"
     static let sidebarLayoutFileName = "sidebar.json"
 
     func readNotificationRegistration() async throws -> Data? {
@@ -1734,16 +1733,6 @@ actor HeelerSSHTransport: Transport {
     func replaceNotificationRegistration(_ contents: Data) async throws {
         try await replacePluginConfigFile(
             named: Self.notificationRegistrationFileName,
-            contents: contents)
-    }
-
-    func readNotificationConfig() async throws -> Data? {
-        try await readPluginConfigFile(named: Self.notificationConfigFileName)
-    }
-
-    func replaceNotificationConfig(_ contents: Data) async throws {
-        try await replacePluginConfigFile(
-            named: Self.notificationConfigFileName,
             contents: contents)
     }
 

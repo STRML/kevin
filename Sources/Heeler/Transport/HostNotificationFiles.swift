@@ -18,17 +18,6 @@ protocol HostNotificationFiles: Sendable {
     /// absent. Same plugin gate as the read.
     func replaceNotificationRegistration(_ contents: Data) async throws
 
-    /// Reads the plugin's `notify.json` config from this Host's Heeler
-    /// plugin config dir (the registration file's sibling; `plugin/README.md`);
-    /// nil when the plugin has no config file yet. Same plugin gate as the
-    /// registration read. Carries the custom Push Relay base URL (#76).
-    func readNotificationConfig() async throws -> Data?
-
-    /// Atomically replaces the plugin's `notify.json` config with `contents`
-    /// (temp file + rename), creating it when absent. Same plugin gate as the
-    /// registration write.
-    func replaceNotificationConfig(_ contents: Data) async throws
-
     /// Runs the Usage query of the plugin installed at `pluginRoot`, which
     /// the caller resolved with `readHeelerPlugin()`. Reads aggregate usage,
     /// never credentials or Transcripts.
@@ -67,14 +56,6 @@ extension HostNotificationFiles {
     }
 
     func replaceNotificationRegistration(_ contents: Data) async throws {
-        throw NotificationRegistrationError.pluginNotInstalled
-    }
-
-    func readNotificationConfig() async throws -> Data? {
-        throw NotificationRegistrationError.pluginNotInstalled
-    }
-
-    func replaceNotificationConfig(_ contents: Data) async throws {
         throw NotificationRegistrationError.pluginNotInstalled
     }
 

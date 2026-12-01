@@ -35,10 +35,6 @@ enum NotificationPrivacyCopy {
         String(localized: "The relay cannot decrypt this content because it never receives your Notification Key."),
     ]
 
-    /// The self-built-app caveat for the custom relay setting.
-    static let customRelayCaveat =
-        String(localized: "A custom relay only works with an app you build and sign yourself. It must use APNs credentials authorized for that app's bundle ID. Only the developer-hosted relay is configured to deliver notifications to this App Store or TestFlight build.")
-
     /// The primary action label on the explainer sheet, right before the iOS
     /// permission prompt appears.
     static let explainerConfirm = String(localized: "Continue")
@@ -48,8 +44,9 @@ enum NotificationPrivacyCopy {
     /// The GitHub-hosted `PRIVACY.md` the settings section links to. Optional,
     /// like every `URL(string:)` in the app (no force unwraps); a link that
     /// depends on it simply hides if the constant ever fails to parse.
-    static let privacyPolicyURL = URL(
-        string: "\(AppIdentity.repositoryURL)/blob/main/PRIVACY.md")
+    static let privacyPolicyURL = AppIdentity.repositoryURL.flatMap {
+        URL(string: "\($0)/blob/main/PRIVACY.md")
+    }
 
     /// Per-Host Live Activity toggle footer: counts are what the Lock Screen
     /// renders in the clear; names and titles stay inside the envelope.
