@@ -92,11 +92,13 @@ struct CmuxGridReviewTests {
 
     // MARK: 3. Widths
 
-    @Test("an emoji modifier makes a text-default base wide, and VS15 makes an emoji narrow")
+    @Test("a skin-tone modifier leaves a text-default base at one column, and VS15 makes an emoji narrow")
     func modifierAndTextPresentationWidths() {
+        // Read back from Ghostty in the live test: the modifier does not widen the base.
         for cluster in ["✌🏻", "☝🏻", "✍🏻", "🖐🏻", "🏋🏻", "🕵🏻"] as [Character] {
-            #expect(CmuxCellWidth.of(cluster) == 2, "\(cluster)")
+            #expect(CmuxCellWidth.of(cluster) == 1, "\(cluster)")
         }
+        #expect(CmuxCellWidth.of("👍🏽") == 2)
         #expect(CmuxCellWidth.of("⚡\u{FE0E}") == 1)
     }
 

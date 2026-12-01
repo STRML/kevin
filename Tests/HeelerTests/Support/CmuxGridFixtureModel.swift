@@ -146,7 +146,6 @@ final class CmuxVTModel {
         if CmuxGridFixtureWidths.contains(CmuxGridFixtureWidths.wide, first.value) { return 2 }
         if first.properties.isEmojiPresentation { return 2 }
         if scalars.contains("\u{FE0F}"), first.properties.isEmoji { return 2 }
-        if first.properties.isEmoji, scalars.dropFirst().contains(where: { $0.properties.isEmojiModifier }) { return 2 }
         return 1
     }
 
