@@ -32,6 +32,13 @@ final class ConsoleDetailCores {
         return pin
     }
 
+    /// Whether the detail held for `agent` was opened on another agent than the
+    /// one listed there now. It is shown ended, and the replacement's Chat stays
+    /// unmounted until the list picks it.
+    func isOnAnotherAgent(_ agent: ConsoleAgent, console: ConsoleStore) -> Bool {
+        console.hasLeftAgent(sessions[agent.id]?.corePin, of: agent.id)
+    }
+
     /// What the list beside `shown` marks as selected. The row at the address of a
     /// detail left on a gone core is another Terminal, so it is not marked, and a tap
     /// on it is a new pick rather than this selection again.
@@ -60,7 +67,8 @@ final class ConsoleDetailCores {
 
     private func hasLeftCore(_ selection: ConsoleSelection, console: ConsoleStore) -> Bool {
         switch selection {
-        case .agent(let id): console.hasLeftCore(sessions[id]?.corePin, on: id.hostID)
+        case .agent(let id):
+            console.hasLeftCore(sessions[id]?.corePin, on: id.hostID) || console.hasLeftAgent(sessions[id]?.corePin, of: id)
         case .terminal(let id): console.hasLeftCore(pins[id], on: id.hostID)
         case .leftBehind: false
         }

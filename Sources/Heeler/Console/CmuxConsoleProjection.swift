@@ -69,7 +69,11 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     let usesProcessBoundChat = true
     let kernel: String? = HerdrCoreLocator.macOSKernel
     let keepsDetailsToInventory = true
-    var inventoryCore: String? { inventory == nil ? nil : connectionID.uuidString }
+    /// What a view opened on this Host holds to. A pane is the same pane after
+    /// a reconnect, so this outlives it: whether the pane carries on is for
+    /// the first inventory after it to say, which holds for cmux restarting too.
+    private let lineage = UUID()
+    var inventoryCore: String? { inventory == nil ? nil : lineage.uuidString }
     var isAwaitingSnapshot: Bool { inventory == nil }
     var routeID: UUID? { transport?.routeID }
     var leftInventoryMessage: String { String(localized: "The cmux connection changed. Reopen the terminal from the list.") }
@@ -141,6 +145,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private static let reattachLimit = 2
     private static let reattachWindow = Duration.seconds(30)
 
+    /// How long a view's retry waits for the Host to list its terminals again.
+    private static let inventoryWait = Duration.seconds(60)
+
     private var reattaches: [String: [ContinuousClock.Instant]] = [:]
     private var surfaces: [String: Surface] = [:]
     /// Terminals the Mac disconnected this device from. The Host refuses them
@@ -190,7 +197,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             }
             guard activation == token, !Task.isCancelled else { return }
             transport = nil
-            invalidate(failure)
+            invalidate(failure.isRetryable ? Self.closedUnderViews : failure)
             standingFailure = failure
             attempt += 1
             let delay = ReconnectPolicy.default.delay(beforeAttempt: attempt)
@@ -219,7 +226,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private func consume(_ event: CmuxEvent) throws {
         switch event {
         case .connected(let next, _):
-            invalidate(CmuxFailure.notConnected)
+            invalidate(Self.closedUnderViews)
             generation = next
             connectionID = UUID()
             transportGeneration &+= 1
@@ -228,7 +235,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         case .unavailable(let problem):
             let failure = Self.transportError(CmuxFailure.unavailable(problem))
             if !failure.isRetryable { throw failure }
-            invalidate(failure)
+            invalidate(Self.closedUnderViews)
             standingFailure = failure
             status = .reconnecting(attempt: 1, delay: ReconnectPolicy.default.initialDelay, failure: failure)
         case .inventory(let gen, let inventory) where generation == gen:
@@ -265,7 +272,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             if held == frame.attachment { show(grid, frame.sequence, on: surface) }
             return
         case .detached(let gen, _, .disconnected) where gen == generation:
-            invalidate(CmuxFailure.notConnected)
+            invalidate(Self.closedUnderViews)
             standingFailure = .cmuxNotRunning
             status = .reconnecting(attempt: 1, delay: ReconnectPolicy.default.initialDelay, failure: .cmuxNotRunning)
         case .detached(let gen, let attachment, let reason) where gen == generation:
@@ -373,6 +380,12 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         if let early = surface.earlyGrids[attachment] { show(early.grid, early.sequence, on: surface) }
         surface.earlyGrids = [:]
         surface.earlyEnds = [:]
+    }
+
+    /// What a view's session ends with when the connection under it is lost or
+    /// cmux stops: a loss it tries again after, as the terminal store does.
+    private static var closedUnderViews: TransportError {
+        .sshUnreachable(detail: String(localized: "The cmux connection closed."))
     }
 
     private func invalidate(_ reason: any Error) {
@@ -530,12 +543,22 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     }
 
     private func runTerminal(_ request: TerminalAttachRequest, _ handler: TerminalSessionHandler) async throws {
+        try await untilInventory()
         guard let inventoryCore else { throw CmuxFailure.notConnected }
         guard handler.admitsCore(inventoryCore) else { throw TerminalProgramEnd.finished }
+        let pane = request.target.identifier
+        guard handler.admitsAgent(agentsByPane[pane]?.agent.kind, at: pane, askedAgain: request.userAskedAgain) else {
+            throw TerminalProgramEnd.finished
+        }
         let user = UUID()
         if request.userAskedAgain { reattaches[request.target.identifier] = nil }
         let surface = try await openSurface(request.target.identifier, user: user,
                                             reopen: request.userAskedAgain)
+        // The Host may have listed another agent while the attach was out.
+        guard handler.admitsAgent(agentsByPane[pane]?.agent.kind, at: pane, askedAgain: false) else {
+            await release(surface, user: user)
+            throw TerminalProgramEnd.finished
+        }
         handler.transportDidBecomeReady(transportGeneration)
         let viewer = CmuxPaneAttach(surfaceID: surface.id, tally: surface.input.tally, write: { [weak self] input in
             guard let self else { throw CmuxFailure.notConnected }
@@ -547,6 +570,21 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         // Asked after the last wait, so the answer is the view's as it opens.
         let session = viewer.open(columns: request.cols, rows: request.rows, fitting: handler.takesSizeOnOpen())
         try await handler.runEndingSession(session)
+    }
+
+    /// A view whose connection was lost comes back before the Host's terminals
+    /// do. It waits for them, until the Host gives up or the wait does.
+    private func untilInventory() async throws {
+        let deadline = ContinuousClock.now + Self.inventoryWait
+        while inventory == nil {
+            switch status {
+            case .failed(let failure)?: throw failure
+            case .ended?: throw TransportError.sshUnreachable(detail: String(localized: "The Host is not connected."))
+            default: break
+            }
+            guard ContinuousClock.now < deadline else { throw TransportError.timedOut }
+            try await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     private func write(_ input: CmuxPaneAttach.Input, from user: UUID, on surface: Surface) async throws {
