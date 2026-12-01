@@ -1,0 +1,948 @@
+#!/usr/bin/env python3
+"""Run the cmux host loop against a fake cmux socket server.
+
+Extracts the Python program that CmuxHostLoop+Script.swift embeds and runs it
+under /usr/bin/python3 as a real subprocess. The fake server answers on the far
+end of inherited socketpairs, so nothing here binds a socket path or can reach a
+cmux of yours. The shell-wrapper checks also need swiftc and skip without it.
+Uses only Python's standard library.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import queue
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SOURCES = ROOT / "Sources/Heeler/Transport/Cmux"
+PROGRAM_FILE = SOURCES / "CmuxHostLoop+Script.swift"
+VECTORS = json.loads((ROOT / "plugin/test-vectors/cmux-wire-v1.json").read_text())
+SYSTEM_PYTHON = "/usr/bin/python3"
+
+ONE = "11111111-1111-4111-8111-111111111111"
+TWO = "22222222-2222-4222-8222-222222222222"
+NEW = "33333333-3333-4333-8333-333333333333"
+BROWSER = "44444444-4444-4444-8444-444444444444"
+WORKSPACE = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
+OTHER_WORKSPACE = "DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD"
+
+REFUSAL = "ERROR: Access denied - only processes started inside cmux can connect"
+
+TIMING = {
+    "poll": 0.02,
+    "list": 0.05,
+    "renew": 0.1,
+    "grace": 0.3,
+    "heartbeat": 0.2,
+    "silence": 20.0,
+    "backoff": [0.05, 0.1, 0.2],
+    "call": 0.5,
+}
+
+BOOTSTRAP = r"""
+import json, socket, sys, time
+source_path, plan, timing, argv = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4:]
+namespace = {"__name__": "cmux_host_loop"}
+with open(source_path, encoding="utf-8") as handle:
+    exec(compile(handle.read(), "cmux_host_loop", "exec"), namespace)
+
+def connect():
+    sys.stderr.write("connect %f\n" % time.monotonic())
+    sys.stderr.flush()
+    step = plan.pop(0) if plan else "missing"
+    if step == "missing":
+        raise FileNotFoundError(2, "No such file or directory")
+    return socket.socket(fileno=step), "/fake/cmux.sock"
+
+sys.exit(namespace["main"](argv, connect=connect, timing=timing))
+"""
+
+
+def program() -> str:
+    if not PROGRAM_FILE.exists():
+        raise AssertionError(f"{PROGRAM_FILE} does not exist")
+    text = PROGRAM_FILE.read_text(encoding="utf-8")
+    start = text.index('#"""\n') + len('#"""\n')
+    end = text.index('\n"""#', start)
+    return text[start:end] + "\n"
+
+
+def terminal(surface: str, title: str, **extra):
+    base = {
+        "id": surface, "title": title, "current_directory": "/tmp", "is_focused": False,
+        "is_ready": True, "agent_source": None, "agent_state": None,
+    }
+    base.update(extra)
+    return base
+
+
+def workspace(identifier: str, terminals: list):
+    surfaces = [{"surface_id": t["id"], "kind": "terminal", "title": t["title"]} for t in terminals]
+    surfaces.append({"surface_id": BROWSER, "kind": "browser", "title": "docs"})
+    return {
+        "id": identifier, "window_id": "CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCCC", "title": "ws",
+        "current_directory": "/tmp", "is_selected": False, "is_pinned": False, "group_id": None,
+        "has_unread": False, "unread_count": 0, "preview": None, "preview_at": None,
+        "last_activity_at": 1.0, "custom_color": None, "description": None,
+        "terminals": terminals, "surfaces": surfaces, "simulators": [],
+    }
+
+
+class FakeCmux:
+    """The behaviour of cmux 0.65.2 this loop depends on, over any number of sockets."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.workspaces = [workspace(WORKSPACE, [terminal(ONE, "one"), terminal(TWO, "two")])]
+        self.screens = {ONE: "first", TWO: "second", NEW: ""}
+        self.without_grid: set = set()
+        self.viewports: dict = {}
+        self.calls: list = []
+        self.refusal = None
+        self.auth_required = False
+        self.hang: set = set()
+        self.errors: dict = {}
+        self.revision = 0
+        self.connections: list = []
+
+    def called(self, method: str) -> list:
+        with self.lock:
+            return [params for name, params in self.calls if name == method]
+
+    def close_surface(self, surface: str):
+        with self.lock:
+            self.screens.pop(surface, None)
+            for entry in self.workspaces:
+                entry["terminals"] = [t for t in entry["terminals"] if t["id"] != surface]
+
+    def serve(self, connection: socket.socket):
+        self.connections.append(connection)
+        thread = threading.Thread(target=self._serve, args=(connection,), daemon=True)
+        thread.start()
+
+    def _serve(self, connection: socket.socket):
+        buffer = b""
+        try:
+            while True:
+                data = connection.recv(65536)
+                if not data:
+                    return
+                buffer += data
+                while b"\n" in buffer:
+                    line, buffer = buffer.split(b"\n", 1)
+                    if self.refusal:
+                        connection.sendall(self.refusal.encode() + b"\n")
+                        connection.shutdown(socket.SHUT_RDWR)
+                        return
+                    request = json.loads(line)
+                    reply = self._reply(request["method"], request.get("params", {}))
+                    if reply is None:
+                        continue
+                    reply["id"] = request["id"]
+                    connection.sendall(json.dumps(reply, ensure_ascii=False).encode() + b"\n")
+        except OSError:
+            return
+
+    def _reply(self, method: str, params: dict):
+        with self.lock:
+            self.calls.append((method, copy.deepcopy(params)))
+            if self.auth_required:
+                return error("auth_required", "Authentication required. Send auth <password> first.")
+            if method in self.hang:
+                return None
+            if method in self.errors:
+                return error(*self.errors[method])
+            handler = getattr(self, "_" + method.replace(".", "_"), None)
+            if handler is None:
+                return error("method_not_found", "Unknown method")
+            return handler(params)
+
+    def _surface(self, params):
+        surface = params.get("surface_id")
+        if surface is None:
+            raise AssertionError("a request without surface_id would reach the focused pane")
+        return surface if surface in self.screens else None
+
+    def _mobile_workspace_list(self, params):
+        return ok({"workspaces": copy.deepcopy(self.workspaces), "groups": []})
+
+    def _mobile_terminal_replay(self, params):
+        surface = self._surface(params)
+        if surface is None:
+            return error("not_found", "Terminal surface not found")
+        if "viewport_columns" in params:
+            self.viewports.setdefault(surface, {})[params["client_id"]] = (
+                params["viewport_columns"], params["viewport_rows"])
+        result = {"surface_id": surface, "workspace_id": WORKSPACE, "seq": 0}
+        if surface in self.without_grid:
+            return ok(result)
+        self.revision += 1
+        text = self.screens[surface]
+        result["render_grid"] = {
+            "format": "cmux.render-grid.v1", "surface_id": surface, "columns": 80, "rows": 24,
+            "render_revision": self.revision, "terminal_theme_revision": 1000 + self.revision,
+            "state_seq": self.revision, "render_epoch": "epoch",
+            "row_spans": [{"row": 0, "column": 0, "style_id": 0, "text": text}],
+        }
+        if self.viewports.get(surface):
+            result["size_state"] = {"participants": [
+                {"id": "mobile:" + client, "viewport": {"cols": size[0], "rows": size[1]}}
+                for client, size in self.viewports[surface].items()
+            ]}
+        return ok(result)
+
+    def _mobile_terminal_viewport(self, params):
+        surface = self._surface(params)
+        if surface is None:
+            return error("not_found", "Terminal surface not found")
+        if params.get("clear"):
+            self.viewports.get(surface, {}).pop(params["client_id"], None)
+        else:
+            raise AssertionError("a sticky viewport report outlives a dead loop")
+        return ok({"surface_id": surface})
+
+    def _mobile_terminal_input(self, params):
+        if self._surface(params) is None:
+            return error("not_found", "Terminal surface not found")
+        return ok({"surface_id": params["surface_id"], "queued": False})
+
+    _mobile_terminal_paste = _mobile_terminal_input
+    _surface_send_key = _mobile_terminal_input
+
+    def _mobile_terminal_create(self, params):
+        self.screens[NEW] = ""
+        self.workspaces[0]["terminals"].append(terminal(NEW, "new"))
+        return ok({"workspaces": copy.deepcopy(self.workspaces), "groups": [], "created_terminal_id": NEW})
+
+    def _surface_close(self, params):
+        surface = self._surface(params)
+        if surface is None:
+            return error("not_found", "Surface not found")
+        self.close_surface(surface)
+        return ok({"surface_id": surface})
+
+    def _workspace_close(self, params):
+        return ok({"workspace_id": params["workspace_id"]})
+
+
+def ok(result):
+    return {"ok": True, "result": result}
+
+
+def error(code, message):
+    return {"ok": False, "error": {"code": code, "message": message}}
+
+
+class Loop:
+    """One running host loop and the fake sockets it may connect to, in order."""
+
+    def __init__(self, test, fake=None, plan=("up",), timing=None, mode="loop", client="kevin"):
+        self.fake = fake or FakeCmux()
+        steps, inherited = [], []
+        for step in plan:
+            if step == "missing":
+                steps.append("missing")
+                continue
+            ours, theirs = socket.socketpair()
+            self.fake.serve(ours)
+            inherited.append(theirs)
+            steps.append(theirs.fileno())
+        self.directory = tempfile.TemporaryDirectory()
+        source = Path(self.directory.name) / "program.py"
+        source.write_text(program(), encoding="utf-8")
+        merged = dict(TIMING, **(timing or {}))
+        self.process = subprocess.Popen(
+            [SYSTEM_PYTHON, "-I", "-u", "-c", BOOTSTRAP, str(source), json.dumps(steps),
+             json.dumps(merged), mode, client],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            pass_fds=[s.fileno() for s in inherited],
+        )
+        for theirs in inherited:
+            theirs.close()
+        self.events: queue.Queue = queue.Queue()
+        self.seen: list = []
+        self.stderr: list = []
+        self.reading = threading.Event()
+        self.reading.set()
+        self.threads = [
+            threading.Thread(target=self._read_stdout, daemon=True),
+            threading.Thread(target=self._read_stderr, daemon=True),
+        ]
+        for thread in self.threads:
+            thread.start()
+        test.addCleanup(self.stop)
+
+    def _read_stdout(self):
+        while True:
+            self.reading.wait()
+            line = self.process.stdout.readline()
+            if not line:
+                return
+            event = json.loads(line)
+            self.seen.append(event)
+            self.events.put(event)
+
+    def _read_stderr(self):
+        for line in self.process.stderr:
+            self.stderr.append(line.decode(errors="replace"))
+
+    def send(self, **command):
+        self.process.stdin.write(json.dumps(command, ensure_ascii=False).encode() + b"\n")
+        self.process.stdin.flush()
+
+    def expect(self, kind, timeout=3.0, **fields):
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError(f"no {kind} {fields}; saw {self.seen[-12:]} {''.join(self.stderr[-30:])}")
+            try:
+                event = self.events.get(timeout=remaining)
+            except queue.Empty:
+                continue
+            if event["t"] == kind and all(event.get(k) == v for k, v in fields.items()):
+                return event
+
+    def result(self, identifier, timeout=3.0):
+        return self.expect("result", timeout=timeout, id=identifier)
+
+    def none(self, kind, duration=0.3, **fields):
+        deadline = time.monotonic() + duration
+        while time.monotonic() < deadline:
+            try:
+                event = self.events.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                break
+            if event["t"] == kind and all(event.get(k) == v for k, v in fields.items()):
+                raise AssertionError(f"unexpected {event}")
+
+    def attach(self, surface=ONE, identifier=1, gen=1):
+        self.send(id=identifier, gen=gen, cmd="attach", surface_id=surface)
+        self.assert_ok(self.result(identifier))
+
+    def assert_ok(self, event):
+        if not event["ok"]:
+            raise AssertionError(event)
+
+    def wait_exit(self, timeout=3.0):
+        return self.process.wait(timeout=timeout)
+
+    def connects(self) -> list:
+        return [float(line.split()[1]) for line in self.stderr if line.startswith("connect ")]
+
+    def stop(self):
+        self.reading.set()
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+        for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
+            try:
+                stream.close()
+            except OSError:
+                pass
+        for connection in self.fake.connections:
+            connection.close()
+        self.directory.cleanup()
+
+
+def until(predicate, timeout=3.0, what="condition"):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"{what} never became true")
+
+
+class InventoryTests(unittest.TestCase):
+    def test_lists_terminals_once_then_only_on_change(self):
+        loop = Loop(self)
+        loop.expect("connected", gen=1)
+        inventory = loop.expect("inventory")
+        ids = [t["id"] for w in inventory["workspaces"] for t in w["terminals"]]
+        self.assertEqual(ids, [ONE, TWO])
+        self.assertNotIn(BROWSER, json.dumps(inventory))
+        loop.none("inventory")
+        with loop.fake.lock:
+            loop.fake.workspaces[0]["terminals"][0]["agent_state"] = "Running"
+        changed = loop.expect("inventory")
+        self.assertEqual(changed["workspaces"][0]["terminals"][0]["agent_state"], "Running")
+
+    def test_inventory_keys_match_the_shared_vector(self):
+        expected = next(e["line"] for e in VECTORS["events"] if e["name"] == "inventory")
+        loop = Loop(self)
+        inventory = loop.expect("inventory")
+        self.assertEqual(set(inventory), set(expected))
+        self.assertEqual(set(inventory["workspaces"][0]), set(expected["workspaces"][0]))
+        self.assertEqual(
+            set(inventory["workspaces"][0]["terminals"][0]),
+            set(expected["workspaces"][0]["terminals"][0]))
+
+    def test_says_it_is_alive_while_nothing_changes(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.expect("alive")
+
+
+class PollingTests(unittest.TestCase):
+    def test_polls_only_the_attached_surface(self):
+        fake = FakeCmux()
+        many = ["%08d-1111-4111-8111-111111111111" % n for n in range(22)]
+        fake.workspaces = [workspace(WORKSPACE, [terminal(s, s) for s in many])]
+        fake.screens = {s: s for s in many}
+        loop = Loop(self, fake=fake)
+        loop.expect("inventory")
+        time.sleep(0.2)
+        self.assertEqual(fake.called("mobile.terminal.replay"), [])
+        loop.attach(many[7])
+        loop.expect("grid", surface_id=many[7])
+        time.sleep(0.2)
+        self.assertEqual({p["surface_id"] for p in fake.called("mobile.terminal.replay")}, {many[7]})
+
+    def test_emits_a_grid_only_when_its_content_differs(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.attach()
+        first = loop.expect("grid", surface_id=ONE)
+        self.assertEqual(first["grid"]["row_spans"][0]["text"], "first")
+        before = len(loop.fake.called("mobile.terminal.replay"))
+        loop.none("grid")
+        self.assertGreater(len(loop.fake.called("mobile.terminal.replay")), before + 2)
+        loop.fake.screens[ONE] = "changed"
+        self.assertEqual(loop.expect("grid")["grid"]["row_spans"][0]["text"], "changed")
+
+    def test_a_reply_without_a_grid_keeps_the_last_paint_and_retries(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.fake.without_grid.add(ONE)
+        loop.attach()
+        loop.none("grid")
+        loop.fake.without_grid.clear()
+        loop.expect("grid", surface_id=ONE)
+        loop.fake.without_grid.add(ONE)
+        loop.none("grid")
+        loop.fake.without_grid.clear()
+        loop.none("grid")
+
+    def test_a_resize_in_progress_is_retried(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.fake.errors["mobile.terminal.replay"] = ("viewport_transition", "still resizing")
+        loop.attach()
+        loop.none("grid")
+        loop.none("detached", duration=0.1)
+        loop.fake.errors.clear()
+        loop.expect("grid", surface_id=ONE)
+
+    def test_a_second_attach_repaints_in_full(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.attach()
+        loop.expect("grid")
+        loop.attach(identifier=2)
+        loop.expect("grid", surface_id=ONE)
+
+    def test_a_reader_that_stops_draining_gets_the_latest_grid_not_every_grid(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.attach()
+        loop.expect("grid")
+        loop.reading.clear()
+        for number in range(120):
+            loop.fake.screens[ONE] = "%d " % number + "x" * 20000
+            time.sleep(0.01)
+        loop.fake.screens[ONE] = "last"
+        time.sleep(0.2)
+        loop.reading.set()
+        until(lambda: any(
+            e["t"] == "grid" and e["grid"]["row_spans"][0]["text"] == "last" for e in loop.seen), what="last grid")
+        self.assertLess(sum(e["t"] == "grid" for e in loop.seen), 30)
+
+
+class ClosedPaneTests(unittest.TestCase):
+    def test_a_closed_pane_ends_the_attach_and_receives_no_input(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.attach()
+        loop.expect("grid")
+        loop.fake.close_surface(ONE)
+        loop.expect("detached", surface_id=ONE, reason="closed")
+        loop.send(id=2, gen=1, cmd="input", surface_id=ONE, text="rm -rf\r")
+        refused = loop.result(2)
+        self.assertEqual(refused["error"]["code"], "not_attached")
+        loop.send(id=3, gen=1, cmd="key", surface_id=ONE, key="enter")
+        self.assertEqual(loop.result(3)["error"]["code"], "not_attached")
+        self.assertEqual(loop.fake.called("mobile.terminal.input"), [])
+        self.assertEqual(loop.fake.called("surface.send_key"), [])
+
+    def test_input_that_finds_the_pane_gone_ends_the_attach(self):
+        loop = Loop(self, timing={"poll": 30, "list": 30})
+        loop.expect("connected")
+        loop.attach()
+        loop.expect("grid")
+        loop.fake.close_surface(ONE)
+        loop.send(id=2, gen=1, cmd="input", surface_id=ONE, text="a")
+        loop.expect("detached", surface_id=ONE, reason="closed")
+        self.assertEqual(loop.result(2)["error"]["code"], "not_found")
+        loop.send(id=3, gen=1, cmd="input", surface_id=ONE, text="b")
+        self.assertEqual(loop.result(3)["error"]["code"], "not_attached")
+        self.assertEqual(len(loop.fake.called("mobile.terminal.input")), 1)
+
+
+class ConnectionTests(unittest.TestCase):
+    def test_a_missing_socket_reads_as_not_running_without_a_busy_loop(self):
+        loop = Loop(self, plan=())
+        loop.expect("unavailable", reason="not_running")
+        time.sleep(1.0)
+        self.assertIsNone(loop.process.poll())
+        self.assertLessEqual(len(loop.connects()), 9)
+        loop.none("unavailable")
+
+    def test_cmux_starting_later_is_picked_up(self):
+        loop = Loop(self, plan=("missing", "missing", "up"))
+        loop.expect("unavailable", reason="not_running")
+        loop.expect("connected", gen=1)
+        loop.expect("inventory")
+
+    def test_a_refusing_socket_mode_is_reported_and_never_changed(self):
+        fake = FakeCmux()
+        fake.refusal = REFUSAL
+        loop = Loop(self, fake=fake, plan=("up", "up", "up"))
+        refused = loop.expect("unavailable", reason="refused")
+        self.assertEqual(refused["detail"], REFUSAL)
+        time.sleep(0.5)
+        self.assertEqual(fake.calls, [])
+        self.assertIsNone(loop.process.poll())
+
+    def test_password_mode_is_reported(self):
+        fake = FakeCmux()
+        fake.auth_required = True
+        loop = Loop(self, fake=fake)
+        loop.expect("unavailable", reason="auth_required")
+        self.assertEqual({name for name, _ in fake.calls}, {"mobile.workspace.list"})
+
+    def test_input_while_disconnected_is_refused_and_never_replayed(self):
+        loop = Loop(self, plan=("missing", "missing", "missing", "up"), timing={"backoff": [0.25]})
+        loop.expect("unavailable", reason="not_running")
+        loop.send(id=1, gen=1, cmd="input", surface_id=ONE, text="queued?\r")
+        self.assertEqual(loop.result(1, timeout=0.2)["error"]["code"], "disconnected")
+        loop.expect("connected", gen=1)
+        loop.expect("inventory")
+        time.sleep(0.2)
+        self.assertEqual(loop.fake.called("mobile.terminal.input"), [])
+
+    def test_a_cmux_restart_drops_every_attachment(self):
+        loop = Loop(self, plan=("up", "up"))
+        loop.expect("connected", gen=1)
+        loop.attach()
+        loop.expect("grid")
+        loop.fake.connections[0].shutdown(socket.SHUT_RDWR)
+        loop.expect("detached", surface_id=ONE, reason="disconnected")
+        loop.expect("connected", gen=2)
+        loop.expect("inventory", gen=2)
+        replays = len(loop.fake.called("mobile.terminal.replay"))
+        loop.send(id=2, gen=1, cmd="input", surface_id=ONE, text="old\r")
+        self.assertEqual(loop.result(2)["error"]["code"], "stale")
+        loop.send(id=3, gen=2, cmd="input", surface_id=ONE, text="unattached\r")
+        self.assertEqual(loop.result(3)["error"]["code"], "not_attached")
+        time.sleep(0.2)
+        self.assertEqual(len(loop.fake.called("mobile.terminal.replay")), replays)
+        self.assertEqual(loop.fake.called("mobile.terminal.input"), [])
+        loop.attach(identifier=4, gen=2)
+        loop.expect("grid", gen=2, surface_id=ONE)
+
+    def test_input_with_no_answer_is_never_sent_again(self):
+        loop = Loop(self, plan=("up", "up"))
+        loop.expect("connected", gen=1)
+        loop.attach()
+        loop.fake.hang.add("mobile.terminal.input")
+        loop.send(id=2, gen=1, cmd="input", surface_id=ONE, text="once\r")
+        self.assertEqual(loop.result(2)["error"]["code"], "unknown_delivery")
+        loop.expect("connected", gen=2)
+        time.sleep(0.3)
+        self.assertEqual(len(loop.fake.called("mobile.terminal.input")), 1)
+
+
+class InputTests(unittest.TestCase):
+    def setUp(self):
+        self.loop = Loop(self)
+        self.loop.expect("inventory")
+        self.loop.attach()
+        self.fake = self.loop.fake
+
+    def test_text_reaches_the_surface_by_uuid_alone_unchanged(self):
+        text = next(c["line"] for c in VECTORS["commands"] if c["name"] == "input")["text"]
+        self.loop.send(id=2, gen=1, cmd="input", surface_id=ONE, text=text)
+        self.loop.assert_ok(self.loop.result(2))
+        self.assertEqual(
+            self.fake.called("mobile.terminal.input"),
+            [{"surface_id": ONE, "client_id": "kevin", "text": text}])
+
+    def test_a_moved_surface_still_receives_input(self):
+        with self.fake.lock:
+            moved = self.fake.workspaces[0]["terminals"].pop(0)
+            self.fake.workspaces.append(workspace(OTHER_WORKSPACE, [moved]))
+        self.loop.expect("inventory")
+        self.loop.none("detached", duration=0.1)
+        self.loop.send(id=2, gen=1, cmd="input", surface_id=ONE, text="a")
+        self.loop.assert_ok(self.loop.result(2))
+        self.assertNotIn("workspace_id", self.fake.called("mobile.terminal.input")[0])
+
+    def test_anything_but_a_uuid_is_refused(self):
+        for number, surface in enumerate(["surface:3", "1", "", None], start=10):
+            self.loop.send(id=number, gen=1, cmd="input", surface_id=surface, text="a")
+            self.assertEqual(self.loop.result(number)["error"]["code"], "invalid")
+        self.loop.send(id=20, gen=1, cmd="close", surface_id="surface:3")
+        self.assertEqual(self.loop.result(20)["error"]["code"], "invalid")
+        self.assertEqual(self.fake.called("mobile.terminal.input"), [])
+        self.assertEqual(self.fake.called("surface.close"), [])
+
+    def test_paste_is_bracketed_by_cmux_and_not_submitted(self):
+        self.loop.send(id=2, gen=1, cmd="input", surface_id=ONE, text="one\ntwo", paste=True)
+        self.loop.assert_ok(self.loop.result(2))
+        self.assertEqual(
+            self.fake.called("mobile.terminal.paste"),
+            [{"surface_id": ONE, "client_id": "kevin", "text": "one\ntwo", "submit_key": "none"}])
+        self.assertEqual(self.fake.called("mobile.terminal.input"), [])
+
+    def test_keys_go_through_send_key(self):
+        expected = {
+            "enter": "enter", "escape": "escape", "tab": "tab", "shift-tab": "shift+tab",
+            "shift-enter": "shift+enter", "alt-enter": "alt+enter", "backspace": "backspace",
+            "delete": "delete", "up": "up", "down": "down", "left": "left", "right": "right",
+            "home": "home", "end": "end", "page-up": "pageup", "page-down": "pagedown",
+            "ctrl-c": "ctrl+c", "ctrl-d": "ctrl+d", "ctrl-r": "ctrl+r",
+        }
+        for number, name in enumerate(expected, start=10):
+            self.loop.send(id=number, gen=1, cmd="key", surface_id=ONE, key=name)
+            self.loop.assert_ok(self.loop.result(number))
+        sent = self.fake.called("surface.send_key")
+        self.assertEqual([p["key"] for p in sent], list(expected.values()))
+        self.assertEqual({p["surface_id"] for p in sent}, {ONE})
+        self.assertEqual(self.fake.called("mobile.terminal.input"), [])
+
+    def test_an_unknown_key_is_refused(self):
+        self.loop.send(id=2, gen=1, cmd="key", surface_id=ONE, key="ctrl-é")
+        self.assertEqual(self.loop.result(2)["error"]["code"], "invalid")
+        self.assertEqual(self.fake.called("surface.send_key"), [])
+
+    def test_cmux_errors_are_passed_on(self):
+        self.fake.errors["mobile.terminal.input"] = ("process_exited", "The process exited")
+        self.loop.send(id=2, gen=1, cmd="input", surface_id=ONE, text="a")
+        self.assertEqual(self.loop.result(2)["error"], {"code": "process_exited", "message": "The process exited"})
+
+    def test_a_line_that_is_not_a_command_does_not_stop_the_loop(self):
+        self.loop.process.stdin.write(b"nonsense\n[1]\n{\"cmd\":\"nope\",\"id\":5,\"gen\":1}\n")
+        self.loop.process.stdin.flush()
+        self.assertEqual(self.loop.result(5)["error"]["code"], "invalid")
+        self.loop.send(id=6, gen=1, cmd="input", surface_id=ONE, text="a")
+        self.loop.assert_ok(self.loop.result(6))
+
+    def test_every_shared_command_is_answered(self):
+        for entry in VECTORS["commands"]:
+            line = entry["line"]
+            self.loop.send(**line)
+            if "id" in line:
+                reply = self.loop.result(line["id"])
+                if not reply["ok"]:
+                    self.assertNotEqual(reply["error"]["code"], "invalid", entry["name"])
+
+
+class LifecycleTests(unittest.TestCase):
+    def test_creates_a_terminal(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.send(id=1, gen=1, cmd="create_terminal", workspace_id=WORKSPACE)
+        created = loop.result(1)
+        self.assertEqual(created["surface_id"], NEW)
+        self.assertEqual(loop.fake.called("mobile.terminal.create"), [{"workspace_id": WORKSPACE}])
+        loop.attach(NEW, identifier=2)
+        loop.expect("grid", surface_id=NEW)
+
+    def test_closes_a_listed_surface(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.attach()
+        loop.send(id=2, gen=1, cmd="close", surface_id=ONE, force=True)
+        loop.expect("detached", surface_id=ONE, reason="closed")
+        loop.assert_ok(loop.result(2))
+        self.assertEqual(
+            loop.fake.called("surface.close"),
+            [{"surface_id": ONE, "workspace_id": WORKSPACE, "force": True}])
+
+    def test_does_not_close_what_is_not_listed(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.send(id=2, gen=1, cmd="close", surface_id=NEW)
+        self.assertEqual(loop.result(2)["error"]["code"], "not_found")
+        self.assertEqual(loop.fake.called("surface.close"), [])
+
+    def test_closes_a_workspace_only_when_asked_by_workspace(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.send(id=2, gen=1, cmd="close", workspace_id=WORKSPACE)
+        loop.assert_ok(loop.result(2))
+        self.assertEqual(loop.fake.called("workspace.close"), [{"workspace_id": WORKSPACE, "force": False}])
+
+
+class ViewportTests(unittest.TestCase):
+    def start(self, **options):
+        loop = Loop(self, **options)
+        loop.expect("inventory")
+        loop.attach()
+        loop.send(id=2, gen=1, cmd="viewport", surface_id=ONE, columns=50, rows=30)
+        loop.assert_ok(loop.result(2))
+        until(lambda: loop.fake.viewports.get(ONE) == {"kevin": (50, 30)}, what="viewport")
+        return loop
+
+    def cleared(self, loop):
+        until(lambda: loop.fake.viewports.get(ONE) == {}, what="viewport clear")
+
+    def test_a_viewport_is_a_lease_renewed_through_replay(self):
+        loop = self.start()
+        renewals = lambda: sum("viewport_columns" in p for p in loop.fake.called("mobile.terminal.replay"))
+        before = renewals()
+        time.sleep(0.8)
+        self.assertGreater(renewals(), before + 2)
+        self.assertEqual(
+            [p for p in loop.fake.called("mobile.terminal.viewport") if not p.get("clear")], [])
+
+    def test_a_viewport_needs_an_attach_and_a_sane_size(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.send(id=1, gen=1, cmd="viewport", surface_id=ONE, columns=50, rows=30)
+        self.assertEqual(loop.result(1)["error"]["code"], "not_attached")
+        loop.attach(identifier=2)
+        loop.send(id=3, gen=1, cmd="viewport", surface_id=ONE, columns=0, rows="x")
+        self.assertEqual(loop.result(3)["error"]["code"], "invalid")
+        loop.send(id=4, gen=1, cmd="viewport", surface_id=ONE, columns=5, rows=900)
+        loop.assert_ok(loop.result(4))
+        until(lambda: loop.fake.viewports.get(ONE) == {"kevin": (20, 120)}, what="clamped viewport")
+
+    def test_clear_viewport_stops_the_lease(self):
+        loop = self.start()
+        loop.send(id=3, gen=1, cmd="clear_viewport", surface_id=ONE)
+        loop.assert_ok(loop.result(3))
+        self.cleared(loop)
+        time.sleep(0.4)
+        self.assertEqual(loop.fake.viewports[ONE], {})
+
+    def test_detach_clears_the_viewport(self):
+        loop = self.start()
+        loop.send(id=3, gen=1, cmd="detach", surface_id=ONE)
+        loop.assert_ok(loop.result(3))
+        self.cleared(loop)
+
+    def test_a_viewport_left_by_a_lost_connection_is_cleared_on_the_next(self):
+        fake = FakeCmux()
+        fake.viewports[ONE] = {"kevin": (50, 30)}
+        loop = Loop(self, fake=fake)
+        loop.expect("inventory")
+        loop.send(id=1, gen=1, cmd="clear_viewport", surface_id=ONE)
+        loop.assert_ok(loop.result(1))
+        self.cleared(loop)
+
+    def test_closing_input_clears_every_viewport(self):
+        loop = self.start()
+        loop.attach(TWO, identifier=3)
+        loop.send(id=4, gen=1, cmd="viewport", surface_id=TWO, columns=60, rows=20)
+        until(lambda: loop.fake.viewports.get(TWO) == {"kevin": (60, 20)}, what="second viewport")
+        loop.process.stdin.close()
+        self.assertEqual(loop.wait_exit(), 0)
+        self.assertEqual(loop.fake.viewports, {ONE: {}, TWO: {}})
+
+    def signalled(self, number):
+        loop = self.start()
+        loop.process.send_signal(number)
+        self.assertEqual(loop.wait_exit(), 0)
+        self.assertEqual(loop.fake.viewports[ONE], {})
+
+    def test_sighup_clears(self):
+        self.signalled(signal.SIGHUP)
+
+    def test_sigterm_clears(self):
+        self.signalled(signal.SIGTERM)
+
+    def test_sigint_clears(self):
+        self.signalled(signal.SIGINT)
+
+    def test_a_dead_output_pipe_clears(self):
+        loop = self.start()
+        loop.reading.clear()
+        loop.fake.screens[ONE] = "more"
+        loop.process.stdout.close()
+        self.assertEqual(loop.wait_exit(), 0)
+        self.assertEqual(loop.fake.viewports[ONE], {})
+
+    def test_a_silent_app_is_taken_for_gone(self):
+        loop = self.start(timing={"silence": 0.6})
+        self.assertEqual(loop.wait_exit(), 0)
+        self.assertEqual(loop.fake.viewports[ONE], {})
+
+    def test_pings_keep_the_loop_alive(self):
+        loop = Loop(self, timing={"silence": 0.5})
+        loop.expect("inventory")
+        for _ in range(8):
+            loop.send(cmd="ping")
+            time.sleep(0.2)
+        self.assertIsNone(loop.process.poll())
+
+    def test_the_phone_active_last_sets_the_size(self):
+        first = self.start()
+        second = Loop(self, fake=first.fake)
+        second.expect("inventory")
+        second.attach()
+        second.send(id=2, gen=1, cmd="viewport", surface_id=ONE, columns=90, rows=40)
+        first.expect("viewport", surface_id=ONE, active=False, reason="taken_over")
+        time.sleep(0.6)
+        self.assertEqual(first.fake.viewports[ONE], {"kevin": (90, 40)})
+        first.fake.screens[ONE] = "both see this"
+        for loop in (first, second):
+            until(lambda: any(
+                e["t"] == "grid" and e["grid"]["row_spans"][0]["text"] == "both see this" for e in loop.seen),
+                what="shared output")
+        first.send(id=3, gen=1, cmd="input", surface_id=ONE, text="a")
+        second.expect("viewport", surface_id=ONE, active=False, reason="taken_over")
+        time.sleep(0.6)
+        self.assertEqual(first.fake.viewports[ONE], {"kevin": (50, 30)})
+
+    def test_a_phone_that_yielded_clears_nothing(self):
+        first = self.start()
+        second = Loop(self, fake=first.fake)
+        second.expect("inventory")
+        second.attach()
+        second.send(id=2, gen=1, cmd="viewport", surface_id=ONE, columns=90, rows=40)
+        first.expect("viewport", surface_id=ONE, active=False, reason="taken_over")
+        first.process.stdin.close()
+        first.wait_exit()
+        self.assertEqual(second.fake.viewports[ONE], {"kevin": (90, 40)})
+
+    def test_a_phone_disconnected_on_the_mac_stops_asserting_its_size(self):
+        loop = self.start()
+        loop.fake.errors["mobile.terminal.replay"] = ("detached", "This device was disconnected")
+        loop.expect("viewport", surface_id=ONE, active=False, reason="disconnected_on_mac")
+        loop.fake.errors.clear()
+        count = sum("viewport_columns" in p for p in loop.fake.called("mobile.terminal.replay"))
+        time.sleep(0.4)
+        self.assertEqual(
+            sum("viewport_columns" in p for p in loop.fake.called("mobile.terminal.replay")), count)
+
+
+class ProbeTests(unittest.TestCase):
+    def test_a_probe_answers_once_and_exits(self):
+        loop = Loop(self, mode="probe")
+        loop.expect("connected")
+        self.assertEqual(loop.wait_exit(), 0)
+        self.assertEqual({name for name, _ in loop.fake.calls}, {"mobile.workspace.list"})
+
+    def test_a_probe_of_a_stopped_cmux_says_so(self):
+        loop = Loop(self, plan=(), mode="probe")
+        loop.expect("unavailable", reason="not_running")
+        self.assertEqual(loop.wait_exit(), 0)
+
+    def test_the_real_connector_reports_a_missing_socket(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "program.py"
+            source.write_text(program(), encoding="utf-8")
+            completed = subprocess.run(
+                [SYSTEM_PYTHON, "-I", str(source), "probe", "kevin"],
+                env={"HOME": directory, "CMUX_SOCKET_PATH": directory + "/none.sock"},
+                capture_output=True, timeout=10)
+        event = json.loads(completed.stdout)
+        self.assertEqual((event["t"], event["reason"]), ("unavailable", "not_running"), completed.stderr)
+        self.assertIn(directory + "/none.sock", event["detail"])
+
+
+DRIVER = """
+import Foundation
+
+let arguments = CommandLine.arguments
+let mode: CmuxHostLoop.Mode = arguments[1] == "probe" ? .probe : .loop
+let candidates = Array(arguments.dropFirst(3))
+FileHandle.standardOutput.write(
+    Data(CmuxHostLoop.script(mode, systemPython: arguments[2], otherPythons: candidates).utf8))
+"""
+
+
+@unittest.skipUnless(shutil.which("swiftc"), "needs swiftc")
+class ShellTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        root = Path(cls.directory.name)
+        (root / "main.swift").write_text(DRIVER)
+        cls.driver = root / "driver"
+        completed = subprocess.run(
+            ["swiftc", "-swift-version", "6", "-module-cache-path", str(root / "modules"),
+             str(SOURCES / "CmuxWire.swift"), str(SOURCES / "CmuxHostLoop.swift"), str(PROGRAM_FILE),
+             str(root / "main.swift"), "-o", str(cls.driver)],
+            capture_output=True, text=True)
+        if completed.returncode != 0:
+            raise AssertionError(completed.stderr)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def script(self, mode, system, *others):
+        return subprocess.run([str(self.driver), mode, system, *others], capture_output=True, check=True).stdout
+
+    def environment(self):
+        return {"HOME": self.directory.name, "PATH": "/nonexistent",
+                "CMUX_SOCKET_PATH": self.directory.name + "/none.sock"}
+
+    def run_shell(self, shell, script):
+        return subprocess.run(
+            [shell, "-s"], input=script, capture_output=True, timeout=15, env=self.environment())
+
+    def test_a_host_without_python_says_so(self):
+        for shell in ("/bin/sh", "/bin/bash", "/bin/dash"):
+            completed = self.run_shell(shell, self.script("loop", "/nonexistent/python3"))
+            self.assertEqual(
+                json.loads(completed.stdout), {"t": "unavailable", "reason": "python_missing"}, completed.stderr)
+
+    def test_the_program_reads_what_is_written_after_its_first_line(self):
+        command = json.dumps({"id": 9, "gen": 1, "cmd": "attach", "surface_id": ONE}).encode() + b"\n"
+        for shell in ("/bin/sh", "/bin/bash", "/bin/dash"):
+            process = subprocess.Popen(
+                [shell, "-s"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=self.environment())
+            watchdog = threading.Timer(15, process.kill)
+            watchdog.start()
+            try:
+                process.stdin.write(self.script("loop", SYSTEM_PYTHON))
+                process.stdin.flush()
+                first = process.stdout.readline()
+                self.assertTrue(first, shell)
+                self.assertEqual(json.loads(first)["t"], "unavailable", shell)
+                rest, stderr = process.communicate(command)
+            finally:
+                watchdog.cancel()
+            events = [json.loads(line) for line in rest.splitlines()]
+            self.assertEqual(
+                [e["error"]["code"] for e in events if e["t"] == "result"], ["disconnected"], stderr)
+            self.assertEqual(process.returncode, 0, stderr)
+
+    def test_a_python_without_developer_tools_is_not_run(self):
+        root = Path(self.directory.name)
+        shim = root / "shim"
+        shim.write_text("#!/bin/sh\necho ran-the-shim\n")
+        shim.chmod(0o755)
+        script = self.script("probe", str(shim)).replace(b"/usr/bin/xcode-select", b"/usr/bin/false")
+        completed = self.run_shell("/bin/sh", script)
+        self.assertEqual(json.loads(completed.stdout)["reason"], "python_missing")
+
+
+if __name__ == "__main__":
+    unittest.main()

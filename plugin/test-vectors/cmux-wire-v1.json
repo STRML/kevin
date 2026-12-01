@@ -1,0 +1,139 @@
+{
+  "version": 1,
+  "description": "The NDJSON the app and the cmux host loop exchange over one SSH exec. Synthetic values. Checked by scripts/cmux-host-loop-test.py and Tests/HeelerTests/CmuxWireTests.swift.",
+  "clientID": "kevin",
+  "commands": [
+    {
+      "name": "ping",
+      "line": {"cmd": "ping"}
+    },
+    {
+      "name": "attach",
+      "line": {"id": 1, "gen": 1, "cmd": "attach", "surface_id": "11111111-1111-4111-8111-111111111111"}
+    },
+    {
+      "name": "detach",
+      "line": {"id": 2, "gen": 1, "cmd": "detach", "surface_id": "11111111-1111-4111-8111-111111111111"}
+    },
+    {
+      "name": "input",
+      "line": {"id": 3, "gen": 1, "cmd": "input", "surface_id": "11111111-1111-4111-8111-111111111111", "text": "echo héllo 漢字 👩‍💻\r"}
+    },
+    {
+      "name": "paste",
+      "line": {"id": 4, "gen": 1, "cmd": "input", "surface_id": "11111111-1111-4111-8111-111111111111", "text": "one\ntwo", "paste": true}
+    },
+    {
+      "name": "key",
+      "line": {"id": 5, "gen": 1, "cmd": "key", "surface_id": "11111111-1111-4111-8111-111111111111", "key": "ctrl-c"}
+    },
+    {
+      "name": "viewport",
+      "line": {"id": 6, "gen": 1, "cmd": "viewport", "surface_id": "11111111-1111-4111-8111-111111111111", "columns": 50, "rows": 30}
+    },
+    {
+      "name": "clearViewport",
+      "line": {"id": 7, "gen": 1, "cmd": "clear_viewport", "surface_id": "11111111-1111-4111-8111-111111111111"}
+    },
+    {
+      "name": "createTerminal",
+      "line": {"id": 8, "gen": 1, "cmd": "create_terminal", "workspace_id": "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"}
+    },
+    {
+      "name": "closeSurface",
+      "line": {"id": 9, "gen": 1, "cmd": "close", "surface_id": "11111111-1111-4111-8111-111111111111", "force": true}
+    },
+    {
+      "name": "closeWorkspace",
+      "line": {"id": 10, "gen": 1, "cmd": "close", "workspace_id": "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "force": false}
+    }
+  ],
+  "events": [
+    {
+      "name": "connected",
+      "line": {"t": "connected", "gen": 1, "socket": "/Users/example/.local/state/cmux/cmux.sock"}
+    },
+    {
+      "name": "notRunning",
+      "line": {"t": "unavailable", "reason": "not_running", "detail": "No cmux socket"}
+    },
+    {
+      "name": "refused",
+      "line": {"t": "unavailable", "reason": "refused", "detail": "ERROR: Access denied - only processes started inside cmux can connect"}
+    },
+    {
+      "name": "pythonMissing",
+      "line": {"t": "unavailable", "reason": "python_missing"}
+    },
+    {
+      "name": "inventory",
+      "line": {
+        "t": "inventory",
+        "gen": 1,
+        "groups": [
+          {"id": "BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB", "name": "side", "is_collapsed": false, "is_pinned": false}
+        ],
+        "workspaces": [
+          {
+            "id": "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
+            "window_id": "CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCCC",
+            "title": "example",
+            "current_directory": "/Users/example/project",
+            "is_selected": false,
+            "is_pinned": true,
+            "group_id": "BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB",
+            "has_unread": true,
+            "unread_count": 2,
+            "preview": "Needs input",
+            "preview_at": 1796100000.5,
+            "last_activity_at": 1796100000.5,
+            "terminals": [
+              {
+                "id": "11111111-1111-4111-8111-111111111111",
+                "title": "claude",
+                "current_directory": "/Users/example/project",
+                "is_focused": true,
+                "is_ready": true,
+                "agent_source": "claude_code",
+                "agent_state": "Running"
+              },
+              {
+                "id": "22222222-2222-4222-8222-222222222222",
+                "title": "shell",
+                "current_directory": null,
+                "is_focused": false,
+                "is_ready": false,
+                "agent_source": null,
+                "agent_state": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "grid",
+      "line": {"t": "grid", "gen": 1, "surface_id": "11111111-1111-4111-8111-111111111111", "grid": {"format": "cmux.render-grid.v1", "columns": 2, "rows": 1}}
+    },
+    {
+      "name": "detached",
+      "line": {"t": "detached", "gen": 1, "surface_id": "11111111-1111-4111-8111-111111111111", "reason": "closed"}
+    },
+    {
+      "name": "viewportLost",
+      "line": {"t": "viewport", "gen": 1, "surface_id": "11111111-1111-4111-8111-111111111111", "active": false, "reason": "taken_over"}
+    },
+    {
+      "name": "resultOK",
+      "line": {"t": "result", "id": 8, "ok": true, "surface_id": "33333333-3333-4333-8333-333333333333"}
+    },
+    {
+      "name": "resultError",
+      "line": {"t": "result", "id": 3, "ok": false, "error": {"code": "disconnected", "message": "cmux is not connected"}}
+    },
+    {
+      "name": "alive",
+      "line": {"t": "alive"}
+    }
+  ]
+}
