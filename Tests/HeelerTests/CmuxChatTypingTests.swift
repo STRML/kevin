@@ -667,7 +667,7 @@ struct CmuxChatTypingTests {
         #expect(typing.withheldTicket != nil)
         #expect(await submit(typing, verifying: nil) == .submitted)
         #expect(pane.writes == [Self.imagePath, "enter"])
-        #expect(!typing.withheldTicket != nil)
+        #expect(typing.withheldTicket == nil)
         guard case .refused = await submit(typing, verifying: nil) else {
             Issue.record("Enter went in twice")
             return
@@ -714,14 +714,14 @@ struct CmuxChatTypingTests {
         let queued = CmuxChatTyping(open: { try queuedPane.open() })
         _ = try await queued.readScreen()
         _ = await queued.send("draft", route: .chat, attach: nil)
-        #expect(!queued.withheldTicket != nil)
+        #expect(queued.withheldTicket == nil)
 
         let pane = Pane()
         let typing = try await withheldPaste(pane)
         pane.paint = Self.claudeBox("")
         pane.echo = { Self.claudeBox($0) }
         #expect(await typing.send("next", route: .chat, attach: nil) == .submitted)
-        #expect(!typing.withheldTicket != nil)
+        #expect(typing.withheldTicket == nil)
     }
 
     @Test func aReconnectedTypingSharingThePaneStateStillHoldsTheDraftButNotForANewConnection() async throws {
@@ -867,13 +867,13 @@ struct CmuxChatTypingTests {
         #expect(typing.withheldTicket != nil)
         pane.afterWrite = { pane.loseAnswer = true }
         #expect(await submit(typing, verifying: nil) == .outcomeUnknown)
-        #expect(!typing.withheldTicket != nil)
+        #expect(typing.withheldTicket == nil)
 
         let second = Pane()
         let again = try await withheldPaste(second)
         second.afterWrite = { second.loseAnswer = true }
         #expect(await again.send("newer", route: .chat, attach: nil) == .outcomeUnknown)
-        #expect(!again.withheldTicket != nil)
+        #expect(again.withheldTicket == nil)
     }
 
     @Test func aTicketOfAnEarlierPasteDoesNotPressEnterForALaterOne() async throws {
