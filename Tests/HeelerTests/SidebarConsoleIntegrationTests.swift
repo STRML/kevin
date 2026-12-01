@@ -155,7 +155,7 @@ struct SidebarConsoleIntegrationTests {
             "tui-idle", "rex-idle", "rex-unknown",
         ]
         #expect(store.agents.map(name) == ordered)
-        #expect(store.chatDisplayAgents.map(name) == ordered)
+        try await waitForConsole(store) { store.chatDisplayAgents.map(name) == ordered }
         let m3 = Set([m3TUI.id, m3Rex.id])
         let m3Ordered = ordered.filter { !$0.hasPrefix("lab-") }
         #expect(store.chatDisplayAgents.filter { m3.contains($0.hostID) }.map(name) == m3Ordered)
@@ -176,6 +176,7 @@ struct SidebarConsoleIntegrationTests {
 
         let unknown = try #require(store.agents.first { name($0) == "rex-unknown" })
         store.togglePin(hostID: m3Rex.id, paneID: unknown.agent.paneID)
+        try await waitForConsole(store) { store.chatDisplayAgents.first?.id == unknown.id }
         #expect(store.agents.map(name) == ["rex-unknown"] + Array(ordered.dropLast()))
         #expect(presentation.sections(hosts: records, console: store).first?.agents.map(name)
             == ["rex-unknown"] + Array(m3Ordered.dropLast()))

@@ -885,6 +885,7 @@ final class AgentChatStore {
     /// A Chat view is on screen: follow the conversation. Each view passes
     /// its own token, so one window leaving does not stop another's.
     func show(_ viewer: UUID = AgentChatStore.soleViewer) {
+        guard !viewers.contains(viewer) else { return }
         if viewers.isEmpty {
             consecutiveAgentRefreshLinkFailures = 0
             // Background prefetches back off looking for a missing

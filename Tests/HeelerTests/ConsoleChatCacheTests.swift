@@ -523,7 +523,7 @@ struct ConsoleChatCacheTests {
         #expect(console.removeSavedChat(removed))
         await console.cachedChats.settled()
 
-        #expect(console.chatDisplayAgents.map(\.id) == [kept.id])
+        try await Self.waitUntil { console.chatDisplayAgents.map(\.id) == [kept.id] }
         #expect(console.savedChatEntries[removed.id] == nil)
         #expect(!console.isSavedChat(removed.id))
         #expect(!console.pins.isPinned(hostID: host.id, paneID: removed.agent.paneID))

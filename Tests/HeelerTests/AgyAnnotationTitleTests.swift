@@ -226,7 +226,7 @@ struct AgyAnnotationTitleTests {
         await store.suspend()
         #expect(store.agents.isEmpty)
         #expect(store.cachedChats.agents(on: host).first?.agent.title == "Second Topic")
-        #expect(store.chatDisplayAgents.first?.agent.title == "Second Topic")
+        try await waitUntil("saved title reaches the list") { store.chatDisplayAgents.first?.agent.title == "Second Topic" }
         #expect(store.chatDisplayAgents.first?.agent.terminalTitle == "Second Topic")
         #expect(store.chatDisplayAgents.first?.agent.terminalTitleStripped == "Second Topic")
 

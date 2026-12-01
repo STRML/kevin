@@ -69,6 +69,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     private let open: @MainActor () async throws -> CmuxChatAttach
     /// Lives with the pane, including while a reconnect replaces its typing lease.
     @MainActor final class InputState {
+        fileprivate let dialogProbePace = ClaudeDialogProbePace()
         fileprivate var writing = false
         fileprivate var needsSettlement = false
         fileprivate var withheld: Withheld?
@@ -110,6 +111,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         var io = BlockedScreenIO.unavailable
         io.readOpensAttach = true
         io.checksVisibleClaudeDialogs = true
+        io.dialogProbePace = state.dialogProbePace
         io.holdsDialogsWhileUnknown = true
         io.checksTrustWithStaleWorkingReport = true
         io.readScreen = { try await self.readScreen() }
