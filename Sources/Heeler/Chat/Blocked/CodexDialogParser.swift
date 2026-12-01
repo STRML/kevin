@@ -173,7 +173,7 @@ private struct CodexDialogReader {
         subject.filePath = subject.destinations.first
         return dialog(
             kind: kind, title: title.text, positionLabel: nil, body: entries, progress: nil, options: options,
-            rows: top..<(footer.upperBound + 1), subject: subject)
+            rows: top..<(footer.upperBound + 1), subject: subject, drafts: drafts)
     }
 
     private func readQuestion(headerRow: Int, footer: ClosedRange<Int>) -> DialogParseResult {
@@ -233,7 +233,7 @@ private struct CodexDialogReader {
         subject.question = title
         return dialog(
             kind: .codexQuestion, title: title, positionLabel: nil, body: [], progress: progress, options: options,
-            rows: headerRow..<(footer.upperBound + 1), subject: subject, notes: notes)
+            rows: headerRow..<(footer.upperBound + 1), subject: subject, drafts: drafts, notes: notes)
     }
 
     private func readAsyncQuestion(footer: ClosedRange<Int>) -> DialogParseResult {
@@ -271,7 +271,7 @@ private struct CodexDialogReader {
         subject.question = title
         return dialog(
             kind: .codexAsyncQuestion, title: title, positionLabel: positionLabel, body: [], progress: title,
-            options: options, rows: top..<(footer.upperBound + 1), subject: subject)
+            options: options, rows: top..<(footer.upperBound + 1), subject: subject, drafts: drafts)
     }
 
     /// Codex 0.165.0's folder-trust screen at startup: the bold `Folder
@@ -354,7 +354,7 @@ private struct CodexDialogReader {
         }
         return dialog(
             kind: .codexWorkspaceTrust, title: Self.trustTitle, positionLabel: nil, body: segments.map(\.text),
-            progress: nil, options: options, rows: titleRow..<(footer.upperBound + 1), subject: subject)
+            progress: nil, options: options, rows: titleRow..<(footer.upperBound + 1), subject: subject, drafts: drafts)
     }
 
     /// `? 2 questions` with `shift+← to answer` under Codex's queued inputs:
@@ -400,6 +400,7 @@ private struct CodexDialogReader {
 
     private struct OptionDraft {
         var number: Int
+        var firstRow: Int
         var labelColumn: Int
         var isFocused: Bool
         var label: String
@@ -422,7 +423,7 @@ private struct CodexDialogReader {
                 let (label, detail) = isQuestion ? splitColumns(runs, isSelected: numbered.isPointed) : (text(of: runs), nil)
                 drafts.append(
                     OptionDraft(
-                        number: numbered.number, labelColumn: numbered.labelColumn, isFocused: numbered.isPointed,
+                        number: numbered.number, firstRow: row.index, labelColumn: numbered.labelColumn, isFocused: numbered.isPointed,
                         label: label, detail: detail, lastRow: row, lastDetailRow: row))
             } else if var draft = drafts.popLast(), let indent = row.indent, indent >= draft.labelColumn {
                 let runs = DialogRowScanner.runs(of: row, from: draft.labelColumn)
@@ -561,7 +562,7 @@ private struct CodexDialogReader {
 
     private func dialog(
         kind: BlockedDialogKind, title: String, positionLabel: String?, body: [String], progress: String?,
-        options: [DialogOption], rows: Range<Int>, subject: DialogSubject, notes: String? = nil
+        options: [DialogOption], rows: Range<Int>, subject: DialogSubject, drafts: [OptionDraft] = [], notes: String? = nil
     ) -> DialogParseResult {
         let fingerprint = DialogFingerprint(
             program: .codex, kind: kind, title: title, sourceSuffix: nil, body: body, progress: progress,
@@ -571,7 +572,9 @@ private struct CodexDialogReader {
                 kind: kind, title: title, sourceSuffix: nil, positionLabel: positionLabel, body: body,
                 progress: progress, options: options, rows: rows, fingerprint: fingerprint,
                 focus: DialogFocusState(focusedOrdinal: options.first(where: \.isFocused)?.ordinal, notesText: notes),
-                subject: subject))
+                subject: subject, terminalChoices: TerminalDialogSpan.options(drafts.map {
+                    Array($0.firstRow...max($0.lastRow.index, $0.lastDetailRow.index))
+                })))
     }
 
     private func unrecognized(top: Int?, end: Int, footer: ClosedRange<Int>, _ reason: String) -> DialogParseResult {

@@ -85,7 +85,7 @@ enum AgyDialogParser {
             subject.isRequestCut ? String(command.dropLast()).trimmingCharacters(in: .whitespaces) : command
         return dialog(
             .agyCommand, title: commandQuestion, body: [command], progress: nil, options: options,
-            focus: sheet.focus, frame: frame, subject: subject)
+            focus: sheet.focus, frame: frame, subject: subject, optionRows: sheet.rows.map(\.screenRows))
     }
 
     private static let commandQuestion = "Run this command?"
@@ -127,7 +127,7 @@ enum AgyDialogParser {
         subject.cutChanges = Set(changeRows.indices.filter { changeRows[$0].contentWidth >= frame.edge })
         return dialog(
             kind, title: asked, body: [path] + changes, progress: nil, options: options, focus: sheet.focus,
-            frame: frame, subject: subject)
+            frame: frame, subject: subject, optionRows: sheet.rows.map(\.screenRows))
     }
 
     private static let editQuestion = "Accept this file edit?"
@@ -213,7 +213,7 @@ enum AgyDialogParser {
         subject.question = text
         return dialog(
             .agyQuestion, title: text, body: [text], progress: "Question \(match.1)/\(match.2)", options: options,
-            focus: focus, frame: frame, subject: subject)
+            focus: focus, frame: frame, subject: subject, optionRows: sheet.rows.map(\.screenRows))
     }
 
     private static let writeIn = "Write-in..."
@@ -258,7 +258,7 @@ enum AgyDialogParser {
         let focus = DialogFocusState(focusedOrdinal: options.first(where: \.isFocused)?.ordinal)
         return dialog(
             .agyWorkspaceTrust, title: trustTitle, body: [path, question, note], progress: nil, options: options,
-            focus: focus, frame: frame, subject: subject)
+            focus: focus, frame: frame, subject: subject, optionRows: blocks[3].map { [$0] })
     }
 
     private static let trustQuestion = "Do you trust the contents of this project?"
@@ -267,7 +267,7 @@ enum AgyDialogParser {
 
     private static func dialog(
         _ kind: BlockedDialogKind, title: String, body: [String], progress: String?, options: [DialogOption],
-        focus: DialogFocusState, frame: AgyDialogFrame, subject: DialogSubject
+        focus: DialogFocusState, frame: AgyDialogFrame, subject: DialogSubject, optionRows: [[Int]]
     ) -> BlockedDialog {
         BlockedDialog(
             kind: kind, title: title, sourceSuffix: nil, positionLabel: nil, body: body, progress: progress,
@@ -275,7 +275,7 @@ enum AgyDialogParser {
             fingerprint: DialogFingerprint(
                 program: .agy, kind: kind, title: title, sourceSuffix: nil, body: body, progress: progress,
                 options: options),
-            focus: focus, subject: subject)
+            focus: focus, subject: subject, terminalChoices: TerminalDialogSpan.options(optionRows))
     }
 
     /// The dialog's rows from its title, or the screen's last rows when no
@@ -378,6 +378,7 @@ private struct AgyDialogFrame {
 /// `Write-in...` opens under them.
 private struct AgyOptionSheet {
     struct Row {
+        var screenRows: [Int]
         let ordinal: Int
         let number: Int?
         let label: String
@@ -412,7 +413,7 @@ private struct AgyOptionSheet {
                     guard focused == nil else { return nil }
                     focused = option.number
                 }
-                rows.append(Row(ordinal: option.number, number: option.number, label: "", isFocused: isFocused))
+                rows.append(Row(screenRows: [row.index], ordinal: option.number, number: option.number, label: "", isFocused: isFocused))
                 labels.append(row.text(from: option.labelColumn).trimmingCharacters(in: .whitespaces))
                 index += 1
                 continue
@@ -431,6 +432,7 @@ private struct AgyOptionSheet {
                 field?.text.append(text)
             } else if !rows.isEmpty, row.indent == 0, screen[index - 1].isBlank == false {
                 // A label too long for its row continues at column 0.
+                rows[rows.count - 1].screenRows.append(row.index)
                 labels[labels.count - 1] += " " + text
             } else {
                 return nil
@@ -454,7 +456,7 @@ private struct AgyOptionSheet {
             focus.inputText = typed.isEmpty ? nil : typed
         }
         self.rows = zip(rows, labels).map { row, label in
-            Row(ordinal: row.ordinal, number: row.number, label: label, isFocused: row.isFocused)
+            Row(screenRows: row.screenRows, ordinal: row.ordinal, number: row.number, label: label, isFocused: row.isFocused)
         }
         self.focus = focus
     }

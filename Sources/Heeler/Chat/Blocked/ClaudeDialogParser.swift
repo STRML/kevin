@@ -158,6 +158,7 @@ enum FieldText: Sendable, Hashable {
 private struct OptionDraft {
     var number: Int?
     var rowIndex: Int
+    var continuationRows: [Int] = []
     var labelColumn: Int
     var isFocused: Bool
     var isChecked: Bool?
@@ -286,7 +287,14 @@ private struct ClaudeDialogReader {
         }
         let header = rows[headerRow]
         if let tabs = QuestionTabs(row: header) {
-            return readQuestion(top: top, tabsRow: headerRow, tabs: tabs, firstOption: firstRow)
+            let result = readQuestion(top: top, tabsRow: headerRow, tabs: tabs, firstOption: firstRow)
+            guard case .dialog(var dialog) = result else { return result }
+            if tabs.headers.count > 1 || header.text.contains("✔") {
+                dialog.terminalChoices += (tabs.headers + ["Submit"]).compactMap {
+                    TerminalDialogSpan.label($0, on: header, choice: .tab($0))
+                }
+            }
+            return .dialog(dialog)
         }
         if header.trimmedText.hasPrefix(Self.planQuestionPrefix) {
             return readPlan(lowerRule: top, questionRow: headerRow, firstOption: firstRow)
@@ -580,6 +588,7 @@ private struct ClaudeDialogReader {
                 last.label = DialogRowScanner.join(
                     last.label, left.trimmedText, wrap: .claude, previousRow: last.lastRow, columns: boxColumn,
                     boxColumn: last.labelColumn)
+                last.continuationRows.append(left.index)
                 last.lastRow = left
                 drafts.append(last)
             } else {
@@ -698,9 +707,14 @@ private struct ClaudeDialogReader {
         subject.showsPreviews = true
         subject.previewLines = lines
         subject.previewCutNote = cutNote
-        return dialog(
+        let result = dialog(
             kind: .claudeQuestion, title: title, sourceSuffix: nil, positionLabel: nil, body: [], progress: tabs.active,
             options: options, top: top, scan: scan, subject: subject, notesText: openNotes, savedNotes: savedNotes)
+        guard case .dialog(var parsed) = result else { return result }
+        if let note = (bottom + 1..<innerRule).first(where: { rightText(of: rows[$0], from: boxColumn).hasPrefix(label) }) {
+            parsed.terminalChoices.append(TerminalDialogSpan(choice: .notes, row: note, columns: boxColumn..<rows[note].contentWidth))
+        }
+        return .dialog(parsed)
     }
 
     /// The part of `row` left of `column`, without the blanks that pad it.
@@ -775,6 +789,7 @@ private struct ClaudeDialogReader {
             } else if var last = drafts.popLast(), !last.isButton, let indent = current.indent,
                 indent >= last.labelColumn
             {
+                last.continuationRows.append(current.index)
                 continueOption(&last, with: current)
                 drafts.append(last)
             } else {
@@ -1255,6 +1270,14 @@ private struct ClaudeDialogReader {
             },
             notesText: notesText, savedNotes: savedNotes,
             feedbackOrdinal: zip(options, scan.drafts).first { $0.1.isFeedback }?.0.ordinal)
+        let previewEdge = subject.showsPreviews ? scan.drafts.first.flatMap { previewBoxColumn(in: rows[$0.rowIndex]) } : nil
+        let spans = scan.drafts.enumerated().flatMap { index, draft in
+            ([draft.rowIndex] + draft.continuationRows).map { row in
+                let edge = draft.isChat ? nil : previewEdge
+                return TerminalDialogSpan(choice: .option(index + 1), row: row,
+                                          columns: edge.map { 0..<min($0, rows[row].contentWidth) })
+            }
+        }
         let fingerprint = DialogFingerprint(
             program: .claude, kind: kind, title: title, sourceSuffix: sourceSuffix, body: body, progress: progress,
             options: options)
@@ -1262,7 +1285,7 @@ private struct ClaudeDialogReader {
             BlockedDialog(
                 kind: kind, title: title, sourceSuffix: sourceSuffix, positionLabel: positionLabel, body: body,
                 progress: progress, options: options, rows: top..<(scan.lastRow + 1), fingerprint: fingerprint,
-                focus: focus, subject: subject))
+                focus: focus, subject: subject, terminalChoices: spans))
     }
 
     /// The generic card for the rows from `top`. Without `offersDigits` it
@@ -1472,7 +1495,7 @@ private enum ClaudeTrustDialogReader {
             BlockedDialog(
                 kind: .claudeWorkspaceTrust, title: title, sourceSuffix: nil, positionLabel: nil, body: body,
                 progress: nil, options: options, rows: top..<(last + 1), fingerprint: fingerprint, focus: focus,
-                subject: subject))
+                subject: subject, terminalChoices: TerminalDialogSpan.options(optionRows.map { [$0.index] })))
     }
 }
 

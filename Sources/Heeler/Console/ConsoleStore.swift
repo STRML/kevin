@@ -810,6 +810,12 @@ final class ConsoleStore {
         projections[hostID] as? HerdrCoreConsoleProjection
     }
 
+    func terminalDialogFrame(for agent: ConsoleAgent) -> TerminalDialogFrame? {
+        guard let cmux = projections[agent.hostID] as? CmuxConsoleProjection,
+              let program = ChatProgram(rawValue: agent.agent.kind) else { return nil }
+        return cmux.displayedDialogFrame(agent.id, program: program)
+    }
+
     func tmuxProjection(on hostID: Host.ID) -> TmuxConsoleProjection? {
         projections[hostID] as? TmuxConsoleProjection
     }

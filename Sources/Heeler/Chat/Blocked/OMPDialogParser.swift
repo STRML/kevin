@@ -86,7 +86,8 @@ enum OMPDialogParser {
                 fingerprint: DialogFingerprint(
                     program: .omp, kind: .ompApproval, title: title, sourceSuffix: nil, body: body, progress: nil,
                     options: options),
-                focus: DialogFocusState(focusedOrdinal: focused, composerDraftGuard: isGuarded), subject: subject))
+                focus: DialogFocusState(focusedOrdinal: focused, composerDraftGuard: isGuarded), subject: subject,
+                terminalChoices: TerminalDialogSpan.options(details.suffix(choices?.rows ?? 0).map { [$0.row.index] })))
     }
 
     /// Oh My Pi 18.12's choices, the details' last rows: `Approve`, then
@@ -191,7 +192,7 @@ enum OMPDialogParser {
                     progress: activeTab, options: options),
                 focus: DialogFocusState(
                     focusedOrdinal: focused.count == 1 ? focused.first?.ordinal : nil, composerDraftGuard: isGuarded),
-                subject: subject))
+                subject: subject, terminalChoices: TerminalDialogSpan.options(panel.sections[1].map { [$0.row.index] })))
     }
 
     /// `Review answers`: `1. fruit: apple` per question, then `Submit`.
@@ -228,7 +229,7 @@ enum OMPDialogParser {
                     progress: reviewTitle, options: [submit]),
                 focus: DialogFocusState(
                     focusedOrdinal: submit.isFocused ? submit.ordinal : nil, composerDraftGuard: isGuarded),
-                subject: subject))
+                subject: subject, terminalChoices: TerminalDialogSpan.options(panel.sections[1].suffix(1).map { [$0.row.index] })))
     }
 
     // MARK: HTML form dialog (OMP 19.2.1+)
@@ -280,10 +281,10 @@ enum OMPDialogParser {
         guard !blocks.isEmpty else { return unrecognized(panel, on: screen, unsupported) }
 
         // Trailing `Submit` block (`  Submit` or `❯ Submit`, optionally with `N flagged`).
-        var hasSubmitRow = false
+        var submitRow: Int?
         var submitFocused = false
         if let last = blocks.last, last.count == 1, let submit = parseHTMLSubmit(last[0]) {
-            hasSubmitRow = true
+            submitRow = last[0].row.index
             submitFocused = submit.isFocused
             blocks.removeLast()
         }
@@ -345,13 +346,13 @@ enum OMPDialogParser {
                         notesText: parsed.notesText, composerDraftGuard: isGuarded,
                         keysMissOptions: parsed.focusedOrdinal == nil, dropdownOpen: parsed.dropdownOpen,
                         notedOrdinals: parsed.notedOrdinals),
-                    subject: subject))
+                    subject: subject, terminalChoices: TerminalDialogSpan.options(parsed.optionRows)))
         }
 
         // No open field block: if every block (ignoring a clipped leading
         // fragment when scrolled) is a folded question above a Submit row,
         // this is the Submit / review view.
-        guard hasSubmitRow, !blocks.isEmpty else { return unrecognized(panel, on: screen, unsupported) }
+        guard let submitRow, !blocks.isEmpty else { return unrecognized(panel, on: screen, unsupported) }
         var reviewAnswers: [DialogSubject.ReviewAnswer] = []
         var headers: [String] = []
         var body: [String] = []
@@ -380,7 +381,7 @@ enum OMPDialogParser {
                 focus: DialogFocusState(
                     focusedOrdinal: submitFocused ? submit.ordinal : nil, composerDraftGuard: isGuarded,
                     keysMissOptions: !submitFocused),
-                subject: subject))
+                subject: subject, terminalChoices: TerminalDialogSpan.options([[submitRow]])))
     }
 
     private static let htmlSkipNoticePrefix = "⚠ "
@@ -464,6 +465,7 @@ enum OMPDialogParser {
         let dropdownOpen: Bool
         let fieldKind: DialogSubject.OMPFieldKind
         var notedOrdinals: Set<Int> = []
+        var optionRows: [[Int]] = []
     }
 
     private static func parseHTMLOpenBlock(
@@ -868,6 +870,7 @@ enum OMPDialogParser {
         let optionLines = Array(block[firstOptionIndex...])
 
         var rows: [HTMLChoiceRow] = []
+        var optionRows: [[Int]] = []
         var expectedCheckbox: Bool?
         var notesText: String?
         var noteTarget: String?
@@ -885,6 +888,7 @@ enum OMPDialogParser {
                 if !errorLines.isEmpty { return nil }
                 if let expected = expectedCheckbox, expected != choice.isCheckbox { return nil }
                 expectedCheckbox = choice.isCheckbox
+                optionRows.append([line.row.index])
                 rows.append(choice)
                 i += 1
             } else if line.indent >= 5, !rows.isEmpty, !rows[rows.count - 1].isOther, errorLines.isEmpty {
@@ -893,6 +897,7 @@ enum OMPDialogParser {
                 if line.text == "Required" || line.text == "Select at least one" {
                     errorLines.append(line.text)
                 } else {
+                    optionRows[optionRows.count - 1].append(line.row.index)
                     let last = rows[rows.count - 1]
                     let joined = stripHTMLOptionNoteMarker("\(last.label) \(line.text)")
                     rows[rows.count - 1] = HTMLChoiceRow(
@@ -966,7 +971,7 @@ enum OMPDialogParser {
             question: question, body: body, options: options, fingerprintOptions: options,
             focusedOrdinal: focusedOrdinal, checked: checked, inputText: focusedInputText,
             notesText: notesText, noteTarget: noteTarget, dropdownOpen: false,
-            fieldKind: .choice(error: error), notedOrdinals: noted)
+            fieldKind: .choice(error: error), notedOrdinals: noted, optionRows: optionRows)
     }
 
     private static func isBoldContentLine(_ line: OMPPanel.Line) -> Bool {

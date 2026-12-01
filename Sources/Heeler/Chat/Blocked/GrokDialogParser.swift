@@ -74,6 +74,7 @@ enum GrokDialogParser {
     private static func permission(_ card: GrokCard) -> BlockedDialog? {
         guard let first = card.lines.firstIndex(where: { $0.option != nil }) else { return nil }
         var options: [DialogOption] = []
+        var optionRows: [[Int]] = []
         var withheld: [String] = []
         var hidesRule = false
         for index in first..<card.lines.count {
@@ -95,6 +96,7 @@ enum GrokDialogParser {
                 withheld.append(label)
                 hidesRule = true
             case .offered(let label, let role):
+                optionRows.append([card.rows.lowerBound + index])
                 options.append(
                     DialogOption(
                         ordinal: options.count + 1, number: number, label: label,
@@ -142,7 +144,8 @@ enum GrokDialogParser {
             fingerprint: DialogFingerprint(
                 program: .grok, kind: .grokPermission, title: title, sourceSuffix: nil, body: body, progress: nil,
                 options: options),
-            focus: card.focus(of: options), subject: subject, note: hidesRule ? cutRuleNote : nil)
+            focus: card.focus(of: options), subject: subject, note: hidesRule ? cutRuleNote : nil,
+            terminalChoices: TerminalDialogSpan.options(optionRows))
     }
 
     private enum PermissionRow {
@@ -207,7 +210,10 @@ enum GrokDialogParser {
             fingerprint: DialogFingerprint(
                 program: .grok, kind: .grokQuestion, title: sheet.question, sourceSuffix: nil, body: body,
                 progress: nil, options: options),
-            focus: card.focus(of: options), subject: subject)
+            focus: card.focus(of: options), subject: subject,
+            terminalChoices: TerminalDialogSpan.options(sheet.answers.map { answer in
+                ([answer.line] + answer.continuation).map { card.rows.lowerBound + $0 }
+            } + [[card.rows.lowerBound + sheet.field]]))
     }
 
     /// A question card's rows: the question's text, then any description,
@@ -251,6 +257,7 @@ enum GrokDialogParser {
             } else if field == nil, let last = answers.last, line.column > last.column {
                 // The cursor's answer wraps: its label bold, its
                 // description not.
+                answers[answers.count - 1].continuation.append(index)
                 if line.isBold, answers[answers.count - 1].detail.isEmpty {
                     answers[answers.count - 1].label.append(line.text)
                 } else {
@@ -292,16 +299,19 @@ enum GrokDialogParser {
             card.cursor != nil || !card.hasKeyboard, sheet.answers.count >= 2, sheet.answers.count <= forkRows.count
         else { return nil }
         var options: [DialogOption] = []
+        var optionRows: [[Int]] = []
         var withheld: [String] = []
         for (answer, row) in zip(sheet.answers, forkRows) {
             guard answer.key == row.key, answer.label == [row.label] else { return nil }
             if row.offered {
+                optionRows.append([card.rows.lowerBound + answer.line])
                 options.append(answer.option(ordinal: options.count + 1, focused: answer.line == card.cursor))
             } else {
                 withheld.append(row.label)
             }
         }
         options.append(freeTextOption(ordinal: options.count + 1, focused: sheet.field == card.cursor))
+        optionRows.append([card.rows.lowerBound + sheet.field])
         let body = [sheet.question] + withheld
         return BlockedDialog(
             kind: .grokFork, title: sheet.question, sourceSuffix: nil, positionLabel: nil, body: body, progress: nil,
@@ -309,7 +319,7 @@ enum GrokDialogParser {
             fingerprint: DialogFingerprint(
                 program: .grok, kind: .grokFork, title: sheet.question, sourceSuffix: nil, body: body, progress: nil,
                 options: options),
-            focus: card.focus(of: options), subject: DialogSubject())
+            focus: card.focus(of: options), subject: DialogSubject(), terminalChoices: TerminalDialogSpan.options(optionRows))
     }
 
     /// Grok Build's own English question, matched against the card's text
@@ -325,6 +335,7 @@ enum GrokDialogParser {
         var label: [String]
         var detail: [String]
         var line: Int
+        var continuation: [Int] = []
         var column: Int
 
         func option(ordinal: Int, focused: Bool) -> DialogOption {
@@ -380,6 +391,7 @@ enum GrokDialogParser {
         let title = cancelTitle.hasPrefix(shown) ? cancelTitle : shown
         let body = card.lines[(top + 1)..<first].map(\.text).filter { !$0.isEmpty }
         var options: [DialogOption] = []
+        var optionRows: [[Int]] = []
         for index in first..<card.lines.count {
             let line = card.lines[index]
             guard let option = line.option else {
@@ -400,6 +412,7 @@ enum GrokDialogParser {
             } else {
                 return nil
             }
+            optionRows.append([card.rows.lowerBound + index])
             options.append(
                 DialogOption(
                     ordinal: options.count + 1, number: number, label: choice.label, detail: choice.detail,
@@ -412,7 +425,7 @@ enum GrokDialogParser {
             fingerprint: DialogFingerprint(
                 program: .grok, kind: .grokCancelTurn, title: title, sourceSuffix: nil, body: body, progress: nil,
                 options: options),
-            focus: card.focus(of: options), subject: DialogSubject())
+            focus: card.focus(of: options), subject: DialogSubject(), terminalChoices: TerminalDialogSpan.options(optionRows))
     }
 
     private static let cancelTitle = "Subagents are still running. Stop them?"
