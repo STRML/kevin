@@ -501,14 +501,37 @@ suite("a summary that must not outlive what it was read for", () => {
     assert.deepEqual(written().panes, {});
   });
 
-  test("is read again after a gap in cmux's events", async () => {
+  test("is not written by a read that was under way when events were lost", async () => {
+    const writer = summaries();
+    const held = gate();
+    const reading = writer.refresh(BOOT, [item("blocked", { notice: notice("n1"), feed: asking("Before the gap?", held) })]);
+    await sleep(5);
+    writer.forget();
+    held.release();
+    await reading;
+    assert.ok(!existsSync(file()) || !readFileSync(file(), "utf8").includes("Before the gap?"));
+  });
+
+  test("takes the file away at a gap, and brings a line back only after news of its pane", async () => {
     transcript([prompt(0, "go"), said(10, "first")]);
     const writer = summaries();
     await writer.refresh(BOOT, [item("idle")]);
-    transcript([prompt(0, "go"), said(10, "first"), said(11, "second")]);
+    assert.equal(written().panes.ABC.text, "first");
     writer.forget();
+    assert.equal(existsSync(file()), false);
+    transcript([prompt(0, "go"), said(10, "first"), said(11, "second")]);
     await writer.refresh(BOOT, [item("idle")]);
+    assert.deepEqual(written().panes, {});
+    await writer.refresh(BOOT, [item("idle", { weakAt: START + 5000 })]);
     assert.equal(written().panes.ABC.text, "second");
+  });
+
+  test("shows a pane that first appears after the gap", async () => {
+    const writer = summaries();
+    writer.forget();
+    transcript([prompt(0, "go"), said(10, "fresh")]);
+    await writer.refresh(BOOT, [item("idle")]);
+    assert.equal(written().panes.ABC.text, "fresh");
   });
 });
 
@@ -567,6 +590,24 @@ suite("a Codex pane's second turn", () => {
     rollout([...firstTurn, event(60, "task_started"), event(60, "user_message", { message: "second prompt" })]);
     await summaries().refresh(BOOT, [codex()]);
     assert.deepEqual(written().panes.ABC, { session: id, pid: PID, k: "prompt", text: "second prompt", at: START + 60_000 });
+  });
+
+  test("shows nothing of an earlier turn when the tail holds no start but a hook names a later one", async () => {
+    rollout([answer(1, "Earlier turn's words.")]);
+    await summaries().refresh(BOOT, [codex({ strongAt: START + 2000 })]);
+    assert.deepEqual(written().panes, {});
+  });
+
+  test("shows no words for a working pane whose turn the tail cannot place", async () => {
+    rollout([answer(1, "Whose words?")]);
+    await summaries().refresh(BOOT, [codex()]);
+    assert.deepEqual(written().panes, {});
+  });
+
+  test("shows words after the hook's own turn start when the tail holds no marker", async () => {
+    rollout([answer(1, "Earlier."), answer(3, "This turn.")]);
+    await summaries().refresh(BOOT, [codex({ strongAt: START + 2000 })]);
+    assert.equal(written().panes.ABC.text, "This turn.");
   });
 
   test("shows nothing when a hook reports a prompt the rollout does not hold yet", async () => {

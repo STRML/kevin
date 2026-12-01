@@ -115,7 +115,9 @@ function codexWords({ status, entries, pane }) {
   // A prompt a hook reported that the rollout does not hold yet: what it holds is an earlier turn's.
   const start = pane.strongAt ?? 0;
   if (start > 0 && begun >= 0 && stamped[begun].at + SAME_PROMPT_MS < start) return null;
-  const after = stamped.slice(begun + 1);
+  // With no start in the tail, only a hook's own turn start or a turn's completion places words.
+  if (begun < 0 && start === 0 && status === "working") return null;
+  const after = stamped.slice(begun + 1).filter((entry) => start === 0 || entry.at + SECOND_MS > start);
   const completion = after.findLast((entry) => entry.type === "event_msg" && entry.payload?.type === "task_complete");
   if (status === "error") {
     return typeof completion?.payload?.error?.message === "string"
@@ -125,7 +127,10 @@ function codexWords({ status, entries, pane }) {
   if (status === "idle" && typeof completion?.payload?.last_agent_message === "string") {
     return wordsOf("said", plain(completion.payload.last_agent_message), completion.at);
   }
-  const last = after.findLast((entry) => typeof assistantText(entry) === "string" && assistantText(entry).trim() !== "");
+  const canTrustWords = begun >= 0 || start > 0;
+  const last = canTrustWords
+    ? after.findLast((entry) => typeof assistantText(entry) === "string" && assistantText(entry).trim() !== "")
+    : undefined;
   if (last !== undefined) return wordsOf("said", plain(assistantText(last)), last.at);
   // Only a prompt that belongs to the turn that began last.
   const opened = stamped.findLastIndex(opensCodexTurn);
@@ -154,7 +159,10 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
   let running = null;
   let queued = null;
   // What the newest snapshot says of each pane, so a read that began on an older one publishes nothing.
-  let latest = { boot: null, keys: new Map() };
+  let latest = { boot: null, keys: new Map(), panes: new Map() };
+  // After lost events the book still holds what the pane was before them: a pane
+  // shows no line until news of it comes, which changes what is recorded here.
+  let quarantined = new Map();
 
   function remove() {
     rmSync(path, { force: true });
@@ -214,6 +222,9 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     (now() - state.readAt >= WORKING_EVERY_MS &&
       (state.isWorking || (state.words === null && state.tries < TRIES_WHEN_EMPTY)));
 
+  const newsOf = ({ status, pane }) =>
+    JSON.stringify([status, pane.session?.id, pane.sessionPid, pane.strongAt, pane.weakAt, pane.requestAt, pane.programAt]);
+
   const keyOf = ({ status, counters, pane }) =>
     [pane.session.id, pane.session.workstream, status, pane.notice?.id, pane.strongAt, pane.requestAt, ...counters].join("\u0000");
 
@@ -221,6 +232,10 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     const { surface, status, pane } = item;
     // Which process named the session says whose line it is, and nothing else does.
     if (!pane.session?.id || !Number.isSafeInteger(pane.sessionPid)) return null;
+    if (quarantined.has(surface)) {
+      if (quarantined.get(surface) === newsOf(item)) return null;
+      quarantined.delete(surface);
+    }
     const key = keyOf(item);
     let state = memory.get(surface);
     if (state?.key !== key) {
@@ -254,6 +269,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     }
     if (next.boot !== boot) {
       memory.clear();
+      quarantined = new Map();
       boot = next.boot;
     }
     const panes = {};
@@ -296,6 +312,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
       latest = {
         boot: newBoot,
         keys: new Map(items.filter((entry) => entry.pane.session?.id && Number.isSafeInteger(entry.pane.sessionPid)).map((entry) => [entry.surface, keyOf(entry)])),
+        panes: new Map(items.map((entry) => [entry.surface, newsOf(entry)])),
       };
       if (running !== null) {
         queued = next;
@@ -306,14 +323,18 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
       });
       return running;
     },
-    /** Reads everything again, after events were lost that may have moved panes on. */
+    /** Withdraws every line, after events were lost that may have moved panes on, until news of a pane comes. */
     forget() {
+      epoch += 1;
       memory.clear();
+      quarantined = new Map(latest.panes);
+      remove();
     },
     clear() {
       epoch += 1;
       queued = null;
       memory.clear();
+      quarantined = new Map();
       boot = null;
       remove();
     },
