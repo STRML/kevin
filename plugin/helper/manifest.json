@@ -115,7 +115,7 @@
     },
     {
       "path": "shared/delivery/push.js",
-      "sha256": "9cbec4370b580eabf3a708264fd862fd2fc82d88c823a33fb00b14900399746b"
+      "sha256": "bcad1b8233dc5df860547ef7d630aa1ee927e763e71bfcdbf8aa34607a509e40"
     },
     {
       "path": "shared/delivery/registrations.js",

@@ -251,7 +251,7 @@ async function main() {
 }
 
 async function updateLiveActivity(configDir, session, stateDir, binPath, event) {
-  const config = readNotificationConfig(configDir);
+  let config = readNotificationConfig(configDir);
 
   // Cheap exits before burning a debounce process on a no-op.
   if (readLiveActivityDevices(configDir, session).length === 0) return;
@@ -267,6 +267,11 @@ async function updateLiveActivity(configDir, session, stateDir, binPath, event) 
   await sleep(config.activityDebounceMs);
   if (claimSuperseded(claim, readClaim(stateDir))) return;
 
+  config = readNotificationConfig(configDir);
+  if (config.relayUrl === null) {
+    console.error("activity-hook: notify.json names no relay_url any more; sending nothing");
+    return;
+  }
   const devices = readLiveActivityDevices(configDir, session);
   if (devices.length === 0) return;
 
