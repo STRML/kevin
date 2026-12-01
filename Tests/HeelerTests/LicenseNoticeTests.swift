@@ -300,7 +300,7 @@ struct LicenseNoticeInventoryTests {
             discovered: Set(try loadHeelerAppProjectPackageNames()),
             mapped: coverage.projectPackages,
             inventoryIDs: inventoryIDs,
-            source: "project.yml Kevin package dependency")
+            source: "project.yml Heeler package dependency")
 
         try assertCoverage(
             discovered: Set(try loadBundledFontFamilyStems()),
@@ -562,14 +562,14 @@ struct LicenseNoticeInventoryTests {
             throw DiscoveryError.projectYML("missing targets:")
         }
         guard
-            let heelerIndex = lines[targetsIndex...].firstIndex(where: { $0 == "  Kevin:" })
+            let heelerIndex = lines[targetsIndex...].firstIndex(where: { $0 == "  Heeler:" })
         else {
-            throw DiscoveryError.projectYML("missing Kevin application target")
+            throw DiscoveryError.projectYML("missing Heeler application target")
         }
         guard
             let depsIndex = lines[heelerIndex...].firstIndex(where: { $0 == "    dependencies:" })
         else {
-            throw DiscoveryError.projectYML("Kevin target has no dependencies:")
+            throw DiscoveryError.projectYML("Heeler target has no dependencies:")
         }
 
         var names = Set<String>()
