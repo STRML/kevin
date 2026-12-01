@@ -269,6 +269,9 @@ final class AgentChatStore {
     /// The Subagents, Workflows, and background commands the conversation's
     /// program runs beside it, as last read.
     private(set) var backgroundWork = ChatBackgroundWork()
+    /// What the user swiped off the strip over the Composer, and when each
+    /// finished row was first seen finished.
+    private(set) var backgroundWorkDismissals = ChatBackgroundWorkDismissals()
     /// Antigravity CLI's native Swarm (`members.json`, `board.jsonl`, member
     /// transcripts, and narrator `view.json`), as last read.
     private(set) var agySwarm: AgySwarmSnapshot?
@@ -960,6 +963,7 @@ final class AgentChatStore {
         swarmBoard.reset()
         blocked.end()
         backgroundWork = ChatBackgroundWork()
+        backgroundWorkDismissals = ChatBackgroundWorkDismissals()
         rawAgySwarm = nil
         agySwarm = nil
         if isBackgroundWorkRunningForTurns { isBackgroundWorkRunningForTurns = false }
@@ -2424,6 +2428,7 @@ final class AgentChatStore {
         needsAgyScreenCheck = true
         lastAgyScreenCheck = nil
         backgroundWork = ChatBackgroundWork()
+        backgroundWorkDismissals = ChatBackgroundWorkDismissals()
         if isBackgroundWorkRunningForTurns { isBackgroundWorkRunningForTurns = false }
         hasReadLive = false
         notifyRunningBackgroundWorkIfNeeded()
@@ -2974,6 +2979,12 @@ final class AgentChatStore {
         return false
     }
 
+    /// Takes a task's row off the strip over the Composer for good. The task
+    /// goes on, and the sheet still lists it.
+    func dismissBackgroundWork(_ id: String) {
+        backgroundWorkDismissals.dismiss(id)
+    }
+
     private func refreshBackgroundWork() {
         var isLive = conversation.readFailure == nil && !conversation.isFromCache
         if case .following = conversation.phase {} else { isLive = false }
@@ -2986,6 +2997,9 @@ final class AgentChatStore {
                 staleness: timing.backgroundWorkStaleness)
             : ChatBackgroundWork()
         if next != backgroundWork { backgroundWork = next }
+        var dismissals = backgroundWorkDismissals
+        dismissals.note(next, at: now())
+        if dismissals != backgroundWorkDismissals { backgroundWorkDismissals = dismissals }
         let nextSwarm: AgySwarmSnapshot?
         if hasReadLive, var raw = rawAgySwarm {
             let effectiveLive = isLive && isHostConnected
