@@ -662,7 +662,7 @@ extension CmuxPaneAttachTests {
         var receipt: (@MainActor (Int) -> CmuxReply?)?
         /// Holds a scroll before it may be sent, as another write holds the pane's turn.
         var turn: ScriptedTransportCallGate?
-        /// Holds a scroll that was admitted, as the connection's own write queue does; cancelling it ends the wait.
+        /// Holds a scroll that was admitted, as the connection's own write queue does; withdrawing it ends the wait.
         var connectionHeld = false
         private(set) var attach: CmuxPaneAttach?
 
@@ -694,10 +694,11 @@ extension CmuxPaneAttachTests {
         ) async throws -> TerminalAttachSession {
             let attach = CmuxPaneAttach(surfaceID: pane, now: { self.now }, write: { input in
                 try await self.record(input)
-            }, scroll: { input, admits in
+            }, scroll: { input, withdrawal in
                 await self.turn?.waitUntilOpen()
-                guard admits() else { throw TerminalAttachInputError.notSent }
-                while self.connectionHeld { try await Task.sleep(for: .milliseconds(10)) }
+                guard !withdrawal.isCancelled else { throw TerminalAttachInputError.notSent }
+                while self.connectionHeld, !withdrawal.isCancelled { try await Task.sleep(for: .milliseconds(10)) }
+                guard !withdrawal.isCancelled else { throw TerminalAttachInputError.notSent }
                 try await self.record(input)
                 return self.receipt?(self.scrolls.count)
             }, release: {})
@@ -996,7 +997,7 @@ extension CmuxPaneAttachTests {
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: [true, false])
-    func aUnitAdmittedAtThePaneIsCalledBackOnTheConnectionWhenTheFingerLeavesIt(newDrag: Bool) async throws {
+    func aUnitAdmittedAtThePaneIsWithdrawnOnTheConnectionWhenTheFingerLeavesIt(newDrag: Bool) async throws {
         let wheel = Wheel()
         wheel.connectionHeld = true
         let session = try await wheel.open()
@@ -1010,7 +1011,7 @@ extension CmuxPaneAttachTests {
         }
         wheel.connectionHeld = false
         try await quiet()
-        #expect(wheel.writes.isEmpty, "the cancelled call never went out")
+        #expect(wheel.writes.isEmpty, "the withdrawn unit never went out")
         await session.end()
     }
 
@@ -1019,12 +1020,26 @@ extension CmuxPaneAttachTests {
         wheel.receipt = { _ in CmuxReply(queued: true, afterSeq: 1) }
         let session = try await wheel.open()
         session.beginScrollDrag()
-        try await session.sendAcknowledged(reports(64, 3))
+        session.scroll(reports(64, 3), rows: 3)
         try await settles { wheel.scrolls.count == 1 }
         wheel.now += .seconds(2)
-        try await session.sendAcknowledged(reports(64, 6))
+        session.scroll(reports(64, 6), rows: 3)
         try await quiet()
         #expect(wheel.scrolls.count == 1, "the finger is still down, so the stop stands")
+        await session.end()
+    }
+
+    /// A pointer wheel after a touch drag and its momentum is its own input.
+    @Test(.timeLimit(.minutes(1))) func aPointerWheelAfterAQueuedDragIsANewTouchOnceIdle() async throws {
+        let wheel = Wheel()
+        wheel.receipt = { _ in CmuxReply(queued: true, afterSeq: 1) }
+        let session = try await wheel.open()
+        session.beginScrollDrag()
+        session.scroll(reports(64, 3), rows: 3)
+        try await settles { wheel.scrolls.count == 1 }
+        wheel.now += .seconds(3)
+        try await session.sendAcknowledged(reports(64, 3))
+        try await settles { wheel.scrolls.count == 2 }
         await session.end()
     }
 

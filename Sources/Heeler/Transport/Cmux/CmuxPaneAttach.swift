@@ -70,9 +70,10 @@ final class CmuxPaneAttach {
     private let sizeSettle: Duration
     private let write: @MainActor (Input) async throws -> Void
     /// Carries a scroll and returns the Host's answer to it, when it gave one.
-    /// `admits` is asked again at the last moment before the write, once the
-    /// pane's turn is the scroll's, and says whether the finger still wants it.
-    private let scroll: @MainActor (Input, _ admits: @MainActor () -> Bool) async throws -> CmuxReply?
+    /// `withdrawal` is set when the finger no longer wants the unit, and is read
+    /// again where the unit waits to be written. A line already being written
+    /// is never cut short.
+    private let scroll: @MainActor (Input, _ withdrawal: CmuxCancellation) async throws -> CmuxReply?
     private let release: @MainActor () async -> Void
     private let input: TerminalAttachInputQueue
     private let tally: TerminalInputTally
@@ -105,7 +106,7 @@ final class CmuxPaneAttach {
     private var wheel: CmuxWheel
     private var isScrolling = false
     private var scrollWake: Task<Void, Never>?
-    private var inFlight: (id: Int, task: Task<Void, Never>)?
+    private var inFlight: (id: Int, withdrawal: CmuxCancellation)?
     private var lastSequence = 0
 
     /// Whether input this view accepted can still reach the program.
@@ -117,7 +118,7 @@ final class CmuxPaneAttach {
          paneHasPendingInput: @escaping @MainActor () -> Bool = { false },
          writeEdit: WriteEdit? = nil,
          write: @escaping @MainActor (Input) async throws -> Void,
-         scroll: (@MainActor (Input, _ admits: @MainActor () -> Bool) async throws -> CmuxReply?)? = nil,
+         scroll: (@MainActor (Input, _ withdrawal: CmuxCancellation) async throws -> CmuxReply?)? = nil,
          release: @escaping @MainActor () async -> Void) {
         self.surfaceID = surfaceID
         self.tally = tally
@@ -125,8 +126,8 @@ final class CmuxPaneAttach {
         self.sizeSettle = sizeSettle
         self.now = now
         self.write = write
-        self.scroll = scroll ?? { input, admits in
-            guard admits() else { throw TerminalAttachInputError.notSent }
+        self.scroll = scroll ?? { input, withdrawal in
+            guard !withdrawal.isCancelled else { throw TerminalAttachInputError.notSent }
             try await write(input)
             return nil
         }
@@ -261,7 +262,11 @@ final class CmuxPaneAttach {
                 // Ends the view, so nothing typed behind the key can run a line without it.
                 guard let input = Input.keystroke(Self.keyName(key.name)) else { throw Self.unpressableKey }
                 try await typed(input)
-            case .reports(let reports): turnWheel(reports)
+            case .reports(let reports):
+                // Wheel reports in the key stream are not a drag's: the drag's own
+                // reports come by `scrolled`, with a begin and a momentum.
+                wheel.endDrag()
+                turnWheel(reports)
             }
         }
     }
@@ -278,12 +283,11 @@ final class CmuxPaneAttach {
         cancelUnwantedUnit()
     }
 
-    /// The write queues, on the pane and on the connection, honour a cancelled
-    /// call that has not yet gone out, so a unit the finger has left is not
-    /// written late.
+    /// The write queues, on the pane and on the connection, drop a withdrawn
+    /// unit that has not started out, so one the finger has left is not written late.
     private func cancelUnwantedUnit() {
         guard let inFlight, !wheel.admits(inFlight.id) else { return }
-        inFlight.task.cancel()
+        inFlight.withdrawal.cancel()
     }
 
     private func typed(_ input: Input) async throws {
@@ -319,22 +323,23 @@ final class CmuxPaneAttach {
         isScrolling = true
         // Counted again as it leaves: a wheel report may have come as keystrokes.
         tally.add()
-        let task = Task { [weak self] in
+        let withdrawal = CmuxCancellation()
+        inFlight = (unit.id, withdrawal)
+        Task { [weak self] in
             guard let self else { return }
-            await deliver(unit)
+            await deliver(unit, withdrawal: withdrawal)
             inFlight = nil
             isScrolling = false
             sendScroll()
         }
-        inFlight = (unit.id, task)
     }
 
     /// Typing, leaving or the program letting go of the mouse can come first.
     /// A unit the Host did not take is not repeated.
-    private func deliver(_ unit: CmuxWheel.Unit) async {
+    private func deliver(_ unit: CmuxWheel.Unit, withdrawal: CmuxCancellation) async {
         guard !closed, wheel.admits(unit.id) else { return wheel.refused(unit.id, at: now()) }
         do {
-            let reply = try await scroll(unit.input) { [weak self] in self?.wheel.admits(unit.id) == true }
+            let reply = try await scroll(unit.input, withdrawal)
             wheel.replied(unit.id, reply?.queued == true ? .queued : .sent, afterSeq: reply?.afterSeq, at: now())
         } catch CmuxFailure.deliveryUnknown {
             wheel.replied(unit.id, .unknown, afterSeq: nil, at: now())
@@ -790,6 +795,11 @@ struct CmuxWheel {
     mutating func clear() {
         startOver(newTouch: true)
         last = nil
+        dragging = false
+    }
+
+    /// Input that is not a drag's: a later pause is a new touch again.
+    mutating func endDrag() {
         dragging = false
     }
 

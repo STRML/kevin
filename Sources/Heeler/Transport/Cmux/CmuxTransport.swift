@@ -29,6 +29,11 @@ protocol CmuxTransport: HostHelperConnection {
     @discardableResult
     func send(_ command: CmuxCommand, generation: Int?) async throws -> CmuxReply
 
+    /// As `send`, with a way to take the command back while it waits to be
+    /// written. A transport with no such wait ignores it.
+    @discardableResult
+    func send(_ command: CmuxCommand, generation: Int?, withdrawal: CmuxCancellation?) async throws -> CmuxReply
+
     /// Closes the connection.
     func close() async throws
 
@@ -38,6 +43,11 @@ protocol CmuxTransport: HostHelperConnection {
 }
 
 extension CmuxTransport {
+    @discardableResult
+    func send(_ command: CmuxCommand, generation: Int?, withdrawal: CmuxCancellation?) async throws -> CmuxReply {
+        try await send(command, generation: generation)
+    }
+
     @discardableResult
     func send(_ command: CmuxCommand) async throws -> CmuxReply {
         try await send(command, generation: nil)
@@ -103,8 +113,13 @@ actor CmuxSSHTransport: CmuxTransport {
 
     @discardableResult
     func send(_ command: CmuxCommand, generation: Int?) async throws -> CmuxReply {
+        try await send(command, generation: generation, withdrawal: nil)
+    }
+
+    @discardableResult
+    func send(_ command: CmuxCommand, generation: Int?, withdrawal: CmuxCancellation?) async throws -> CmuxReply {
         guard !closed else { throw CmuxFailure.notConnected }
-        return try await session.send(command, generation: generation)
+        return try await session.send(command, generation: generation, withdrawal: withdrawal)
     }
 
     func close() async throws {

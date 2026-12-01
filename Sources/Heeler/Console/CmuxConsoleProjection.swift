@@ -586,10 +586,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             guard let self else { throw CmuxFailure.notConnected }
             try self.require(surface, user: user)
             try await self.write(input, from: user, on: surface)
-        }, scroll: { [weak self] input, admits in
+        }, scroll: { [weak self] input, withdrawal in
             guard let self else { throw CmuxFailure.notConnected }
             try self.require(surface, user: user)
-            return try await self.write(input, from: user, on: surface, admits: admits)
+            return try await self.write(input, from: user, on: surface, withdrawal: withdrawal)
         }, release: { [weak self] in await self?.release(surface, user: user) })
         surface.viewers[user] = viewer
         viewer.receive(surface.grid, sequence: surface.gridSequence)
@@ -616,7 +616,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     /// What the Host answered, for a scroll: its fence says which screens could show it.
     @discardableResult
     private func write(
-        _ input: CmuxPaneAttach.Input, from user: UUID, on surface: Surface, admits: (@MainActor () -> Bool)? = nil
+        _ input: CmuxPaneAttach.Input, from user: UUID, on surface: Surface, withdrawal: CmuxCancellation? = nil
     ) async throws -> CmuxReply? {
         let owner = surface.sizeClaims.owner
         switch input {
@@ -661,9 +661,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
                     if let sendBy, ContinuousClock.now >= sendBy { throw TerminalAttachInputError.notSent }
                     try self.require(surface, user: user)
                     // Asked after the wait for the pane's turn: the finger may have moved on.
-                    if let admits, !admits() { throw TerminalAttachInputError.notSent }
+                    if withdrawal?.isCancelled == true { throw TerminalAttachInputError.notSent }
                     surface.willType(from: user)
-                    return try await self.deliver(command, to: surface)
+                    return try await self.deliver(command, to: surface, withdrawal: withdrawal)
                 }
             }
         } catch let failure as CmuxFailure where failure.code == .notOwner {
@@ -706,8 +706,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     }
 
     @discardableResult
-    private func deliver(_ command: CmuxCommand, to surface: Surface) async throws -> CmuxReply {
-        try await surface.transport.send(command, generation: surface.generation)
+    private func deliver(
+        _ command: CmuxCommand, to surface: Surface, withdrawal: CmuxCancellation? = nil
+    ) async throws -> CmuxReply {
+        try await surface.transport.send(command, generation: surface.generation, withdrawal: withdrawal)
     }
 
     func refreshTerminalInventory() async {}
