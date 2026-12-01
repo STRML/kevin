@@ -314,6 +314,7 @@
 		388FF444CBEFA9A99598D2DA /* HostHelperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B3A2EDF5103476B694BBA2C /* HostHelperTests.swift */; };
 		389242951AF2322478041BCF /* AgyBackgroundTaskStop.swift in Sources */ = {isa = PBXBuildFile; fileRef = 039F9ADB9FC1492503945ECC /* AgyBackgroundTaskStop.swift */; };
 		38CBB0CA232C64F55B4D57F8 /* AgentUsageStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E10757F567B36B5BF3D4553 /* AgentUsageStyle.swift */; };
+		38F80ABF309DB542CE37C081 /* CmuxLiveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7954D575CC7577F6BD63370 /* CmuxLiveTests.swift */; };
 		39005BD5A7E74CCF2293DE7B /* CodexLegacyReducer.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDDCAF5C8BE2B552065BA67E /* CodexLegacyReducer.swift */; };
 		3906DC024105C73C417CF1C5 /* HostRouteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A581B6727F3022144FB848 /* HostRouteTests.swift */; };
 		390D83535270A502EC558F86 /* RexTerminalLiveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C7E98BBFFE1277FE0D33B11 /* RexTerminalLiveTests.swift */; };
@@ -2608,6 +2609,7 @@
 		C73FDBDD1511161541878E55 /* RexTerminalAttachLiveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexTerminalAttachLiveTests.swift; sourceTree = "<group>"; };
 		C74A32020C9520EB5629B071 /* ConsoleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsoleView.swift; sourceTree = "<group>"; };
 		C74CE585C09A319294FB635B /* TransportErrorPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransportErrorPresentationTests.swift; sourceTree = "<group>"; };
+		C7954D575CC7577F6BD63370 /* CmuxLiveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CmuxLiveTests.swift; sourceTree = "<group>"; };
 		C80A20EF3C132BD85029F687 /* TmuxComposerSendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TmuxComposerSendTests.swift; sourceTree = "<group>"; };
 		C82C6169E59B0000AA3FF5CC /* RenameSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RenameSheetView.swift; sourceTree = "<group>"; };
 		C8412C2676721B4D077F8073 /* HerdrCoreWindowsSessionBinderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreWindowsSessionBinderTests.swift; sourceTree = "<group>"; };
@@ -3541,6 +3543,7 @@
 				13956EB331F485C9DB6FA056 /* AgySwarmLiveTests.swift */,
 				A7B0D16DB23D7A4635FFAA87 /* AmpChatLiveTests.swift */,
 				361E90332D53BD07AB4199EE /* CmuxGridGhosttyLiveTests.swift */,
+				C7954D575CC7577F6BD63370 /* CmuxLiveTests.swift */,
 				AA104875D677B0AD19A225AF /* DevinChatLiveTests.swift */,
 				0C739DB030959284BF560FC6 /* DroidBackendChatLiveTests.swift */,
 				1BBCAD0556F138AE6CC7236D /* DroidChatLiveTests.swift */,
@@ -5162,6 +5165,7 @@
 				E1FBAFA6A56BC3A9648FDCE3 /* AgySwarmLiveTests.swift in Sources */,
 				A1D7542246089979FA734D84 /* AmpChatLiveTests.swift in Sources */,
 				87C8F7B89081C7329AEB9925 /* CmuxGridGhosttyLiveTests.swift in Sources */,
+				38F80ABF309DB542CE37C081 /* CmuxLiveTests.swift in Sources */,
 				AA21380D4213A3A526DA1D8E /* DevinChatLiveTests.swift in Sources */,
 				D9D685DAA103B942F0A5F0D0 /* DroidBackendChatLiveTests.swift in Sources */,
 				070C3935BD5C41C1EAEA2B0C /* DroidChatLiveTests.swift in Sources */,
