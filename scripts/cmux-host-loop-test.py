@@ -1890,6 +1890,32 @@ class ReplacedExecTests(unittest.TestCase):
         self.assertEqual(refused.exception.code, "superseded")
         self.assertEqual([note.exists() for note in notes], [True, True])
 
+    def test_it_renews_no_size_lost_while_cmux_answered(self):
+        def taken(loop):
+            Path(self.fake.state.name, "claim-" + ONE).write_text("another viewer")
+
+        def replaced(loop):
+            self.start()
+
+        def told_to_stop(loop):
+            loop.stopping = True
+
+        for change in (taken, replaced, told_to_stop):
+            loop, attachment = self.sized()
+            real = loop.ask
+
+            def answered(surface, participant, real=real, loop=loop, change=change):
+                real(surface, participant)
+                change(loop)
+
+            loop.ask = answered
+            before = len(self.fake.calls)
+            self.due(loop)
+            renewed = [
+                p for m, p in self.fake.calls[before:]
+                if m == "mobile.terminal.replay" and p.get("client_id") == attachment.participant]
+            self.assertEqual(renewed, [], change.__name__)
+
     def test_a_size_is_recorded_for_as_long_as_it_is_renewed(self):
         loop, attachment = self.sized()
         path = Path(self.fake.state.name, "sized-%s-%s" % (ONE, attachment.participant))
@@ -1941,8 +1967,10 @@ class ViewportTests(unittest.TestCase):
         loop.assert_ok(loop.result(2))
         until(lambda: loop.size_held() == (50, 30), what="viewport")
         loop.fake.screens[ONE] = "typed while resizing"
-        painted = loop.expect("grid", timeout=1.0, surface_id=ONE)
-        self.assertEqual(painted["grid"]["row_spans"][0]["text"], "typed while resizing")
+        # The new size repaints the old text too, so look for the typed one among the screens.
+        until(lambda: any(
+            e["t"] == "grid" and e["grid"]["row_spans"][0]["text"] == "typed while resizing" for e in loop.seen),
+            timeout=10.0, what="painting")
         before = self.renewals(loop)
         time.sleep(0.6)
         self.assertIn(self.renewals(loop) - before, range(1, 6))
@@ -2378,10 +2406,14 @@ class BackpressureTests(unittest.TestCase):
 
         writer = threading.Thread(target=flood, daemon=True)
         writer.start()
-        time.sleep(1.5)
-        taken = len(loop.fake.called("mobile.terminal.input"))
-        time.sleep(0.5)
-        self.assertEqual(len(loop.fake.called("mobile.terminal.input")), taken)
+        deadline = time.monotonic() + 30
+        taken, before = 0, -1
+        # A loaded Mac fills the pipe slowly, so wait for the count to stop rather than for a time.
+        while taken == 0 or taken != before:
+            self.assertLess(time.monotonic(), deadline, "the loop never stopped taking commands")
+            before = taken
+            time.sleep(0.5)
+            taken = len(loop.fake.called("mobile.terminal.input"))
         self.assertLess(taken, 2000)
         loop.reading.set()
         until(
