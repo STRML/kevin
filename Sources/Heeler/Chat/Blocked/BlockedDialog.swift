@@ -363,6 +363,8 @@ struct BlockedDialog: Sendable, Hashable {
     /// Heeler's own line under the options, about a choice the card leaves
     /// to the terminal: Grok Build's lasting rule cut short to fit.
     var note: String? = nil
+    /// Only cells identified by the parser can accept a terminal dialog tap.
+    var terminalChoices: [TerminalDialogSpan] = []
 
     /// The option at a 1-based ordinal.
     func option(_ ordinal: Int) -> DialogOption? {

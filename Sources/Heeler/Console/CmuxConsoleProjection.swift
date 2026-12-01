@@ -235,6 +235,18 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         onChange()
     }
 
+    func displayedDialogFrame(_ id: ConsoleAgent.ID, program: ChatProgram) -> TerminalDialogFrame? {
+        let pane = id.paneID
+        guard status == .connected, agentsByPane[pane]?.agent.kind == program.rawValue,
+              let surface = surfaces[pane], !surface.viewers.isEmpty, let attachment = surface.attachment,
+              let grid = surface.grid, grid.showsLiveRows,
+              let pid = inventory?.workspaces.lazy.flatMap(\.terminals).first(where: { $0.id == pane })?.foregroundPID,
+              pid > 0 else { return nil }
+        return TerminalDialogFrame(agent: id, connection: surface.connectionID, attachment: attachment, pid: pid,
+                                   program: program, grid: grid, sequence: surface.gridSequence,
+                                   io: terminalDialogIO(pane))
+    }
+
     private func show(_ grid: CmuxGrid, _ sequence: Int, on surface: Surface) {
         surface.grid = grid
         surface.gridSequence = sequence

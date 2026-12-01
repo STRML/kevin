@@ -193,6 +193,7 @@ final class TerminalSurfaceRetention {
         surface?.updateCallbacks(
             onSizeChanged: nil, onViewportTextChanged: nil,
             onSend: nil, onScroll: nil, onPaste: nil)
+        surface?.setDialogSource(nil)
         surface?.onOpenLink = nil
         surface?.onFontSizeChanged = nil
         surface?.onKeyboardHandoffEnded = nil
@@ -232,6 +233,7 @@ struct TerminalScreenView: UIViewRepresentable {
     var keyboardControl: TerminalKeyboardControl?
     /// Handed the surface once it exists, so the message-jump chrome can
     /// drive remote scroll without holding the UIKit view itself.
+    var dialogSource: TerminalDialogSource?
     var scrollControl: TerminalScrollControl?
     var isLocalInputEnabled = true
     /// Independent of keyboard mode: Composer still permits remote scrolling.
@@ -288,6 +290,7 @@ struct TerminalScreenView: UIViewRepresentable {
         view.setTextInputStyle(textInputStyle)
         view.setLocalInputEnabled(isLocalInputEnabled)
         view.setRemoteScrollEnabled(isRemoteScrollEnabled)
+        view.setDialogSource(dialogSource)
         reportDisplayColors()
         view.onCellPixelsChange = { [weak feed] width, height in
             feed?.updateDisplayFacts { $0.cell = .init(width: width, height: height) }
@@ -370,6 +373,7 @@ struct TerminalScreenView: UIViewRepresentable {
         view.setTextInputStyle(textInputStyle)
         view.setLocalInputEnabled(isLocalInputEnabled)
         view.setRemoteScrollEnabled(isRemoteScrollEnabled)
+        view.setDialogSource(dialogSource)
         if claimsKeyboardOnEnable, let keyboardHandoffID {
             DispatchQueue.main.async { [weak view, weak keyboardControl] in
                 guard let view,
@@ -756,6 +760,26 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private let callbackBridge: TerminalSessionCallbackBridge
     private let terminalController: TerminalController
     private let clipboard: TerminalClipboard
+    private var dialogInteraction: TerminalDialogInteraction?
+    private var dialogScrollbar: TerminalScrollbar?
+    var dialogMetricsReady: Bool { hasTerminalGridMetrics && cellPixels != nil && gridReportPhase == .live }
+    var dialogSelectionActive: Bool { hasInlineSelection }
+    var dialogUsesAlternateScreen: Bool { modeTracker.isAlternateScreen }
+
+    func setDialogSource(_ source: TerminalDialogSource?) {
+        if let source {
+            if dialogInteraction == nil { dialogInteraction = TerminalDialogInteraction(self) }
+            let starting = dialogInteraction?.source?.session != source.session
+            if starting { dialogInteraction?.detach() }
+            dialogInteraction?.source = source
+            if let dialogScrollbar { dialogInteraction?.scrollbarChanged(dialogScrollbar) }
+            if starting { reportViewportTextSoon() }
+        } else if let dialogInteraction {
+            dialogInteraction.source = nil
+            dialogInteraction.detach()
+        }
+    }
+
     let terminalSession: InMemoryTerminalSession
     private(set) var appliedTheme: TerminalTheme
     private(set) var appliedFontSize: Float
@@ -1282,6 +1306,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     func reportViewportText() {
         guard callbackBridge.onViewportTextChanged != nil else { return }
         guard let text = terminalSession.readViewportText() else { return }
+        dialogInteraction?.refresh(text)
         callbackBridge.viewportTextDidChange(text)
     }
 
@@ -1521,6 +1546,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// and Shell treat Enter as PTY CR (`0x0D`), matching shortcut Enter and
     /// `AgentQuickKey.enter` — not LF.
     override func insertText(_ text: String) {
+        dialogInteraction?.clear()
         guard isLocalInputEnabled else { return }
         if consumeMatchingInsertEcho(text) {
             return
@@ -1587,6 +1613,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
 
     override func deleteBackward() {
+        dialogInteraction?.clear()
         if consumeMatchingBackspaceEcho() {
             return
         }
@@ -1915,6 +1942,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
+            dialogInteraction?.detach()
             stopTouchScrollMomentum()
             responderGate.invalidateTouches()
             surfaceScaleSettleTask?.cancel()
@@ -1965,6 +1993,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     override func gestureRecognizerShouldBegin(
         _ gestureRecognizer: UIGestureRecognizer
     ) -> Bool {
+        if gestureRecognizer is UIPanGestureRecognizer || gestureRecognizer is UIPinchGestureRecognizer {
+            dialogInteraction?.clear()
+        }
         if gestureRecognizer === inlineSelectionPan {
             return hasInlineSelection || inlineSelectionPan?.numberOfTouches == 2
         }
@@ -2239,6 +2270,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// otherwise local `scroll_page_lines`. Shared by touch and the jump
     /// control so they cannot drift. `refs #268`.
     private func applyScroll(towardOlderContent: Bool, rowCount: Int, at point: CGPoint? = nil) {
+        dialogInteraction?.clear()
         if let sequence = modeTracker.remoteScrollSequence(
             towardOlderContent: towardOlderContent,
             columns: terminalGridSize.columns,
@@ -2315,6 +2347,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// gets key presses before the scene's key commands, so a swallowed chord
     /// would leave every app shortcut dead while the terminal is focused.
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        dialogInteraction?.clear()
         let incoming = Set(presses.map(ObjectIdentifier.init))
         if let token = echoSuppression?.pressToken, !incoming.contains(token) {
             echoSuppression = nil
@@ -2741,6 +2774,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
 
     private func reliableInputDidBegin() {
+        dialogInteraction?.clear()
         stopTouchScrollMomentum()
         touchScrollAccumulator.reset()
     }
@@ -2754,8 +2788,13 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
 }
 
 extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
-    TerminalSurfaceLifecycleDelegate, TerminalSurfaceGridResizeDelegate
+    TerminalSurfaceLifecycleDelegate, TerminalSurfaceGridResizeDelegate, TerminalSurfaceScrollbarDelegate
 {
+    func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
+        dialogScrollbar = scrollbar
+        dialogInteraction?.scrollbarChanged(scrollbar)
+    }
+
     func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
         guard let url = TerminalLinkPolicy.url(for: url) else { return }
         onOpenLink?(url)
@@ -2768,6 +2807,7 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
     /// tap-to-cell mapping and touch-scroll row heights don't fall back to the
     /// 8×16 default.
     func terminalDidResize(_ size: TerminalGridMetrics) {
+        dialogInteraction?.clear()
         terminalGridSize = (Int(size.columns), Int(size.rows))
         hasTerminalGridMetrics = true
         guard size.cellWidthPixels > 0, size.cellHeightPixels > 0 else { return }

@@ -26,7 +26,7 @@ struct TerminalDialogTapTests {
         #expect(target(31, 74) == nil)
         #expect(target(31, scroll: true) == nil)
 
-        let clipped = Array(viewport.dropFirst(30).prefix(7))
+        let clipped = viewport.dropFirst(30).prefix(7).map { String($0.prefix(60)) }
         let partial = TerminalDialogLayout(dialog: dialog, screen: screen, viewport: clipped,
                                            columns: 60, firstRow: 30, live: true)
         #expect(partial.choice(row: 3, column: 5) == .option(2))
@@ -35,6 +35,48 @@ struct TerminalDialogTapTests {
         let changed = TerminalDialogLayout(dialog: dialog, screen: screen, viewport: stale,
                                            columns: 60, firstRow: 30, live: true)
         #expect(changed.choice(row: 3, column: 5) == nil)
+    }
+
+    @Test func wideCellsAndHorizontalClippingUseTheDisplayedColumns() throws {
+        let ansi = try ScreenFixture.text("claude-39-c8-phone-question-titled-rule")
+        let screen = ANSIScreenDecoder.decode(ansi.replacingOccurrences(of: "Large", with: "青色"))
+        let dialog = try #require(BlockedDialogParser.parse(screen, program: .claude).dialog)
+        let row = screen.rows[33].text
+        let layout = TerminalDialogLayout(dialog: dialog, screen: screen, viewport: [row],
+                                          columns: 50, firstRow: 33, live: true)
+        #expect(layout.choice(row: 0, column: 8) == .option(2))
+        #expect(layout.choice(row: 0, column: 9) == nil)
+        let cut = TerminalDialogLayout(dialog: dialog, screen: screen, viewport: ["  2. 青"],
+                                       columns: 8, firstRow: 33, live: true)
+        #expect(cut.targets.isEmpty)
+    }
+
+    @Test func screenAnchoredPrimaryCanBeActedOnWithLongHistory() {
+        var grid = CmuxGrid(columns: 90, rows: 30, scrollbackRows: 240, historyRows: 600)
+        #expect(!grid.showsLiveRows)
+        grid.anchor = "viewport"
+        #expect(!grid.showsLiveRows)
+        grid.anchor = "screen"
+        #expect(grid.showsLiveRows)
+        grid.activeScreen = .alternate
+        grid.anchor = nil
+        #expect(grid.showsLiveRows)
+        grid.isFull = false
+        #expect(!grid.showsLiveRows)
+    }
+
+    @Test func aMultiSelectToggleCannotSubmitAndTabsStopAtTheirPage() throws {
+        let screen = try ScreenFixture.screen("claude-08-c4-auq-q1")
+        let dialog = try #require(BlockedDialogParser.parse(screen, program: .claude).dialog)
+        let layout = TerminalDialogLayout(dialog: dialog, screen: screen, viewport: screen.rows.map(\.text),
+                                          columns: screen.columns, firstRow: 0, live: true)
+        #expect(layout.choice(row: 24, column: 15) == .tab("Size"))
+        #expect(try TerminalDialogAnswer.plan(.option(2), on: dialog).steps ==
+                [.keys(["2"]), .expect(.checked([2]))])
+        #expect(try TerminalDialogAnswer.plan(.tab("Submit"), on: dialog).steps ==
+                [.keys(["right"]), .expect(.page("Size")), .keys(["right"]), .expect(.page(ClaudeDialogParser.reviewPage))])
+        let review = try #require(ClaudeDialogParser.parse(ScreenFixture.screen("claude-14-c4-review")).dialog)
+        #expect(try TerminalDialogAnswer.plan(.option(1), on: review).steps == [.keys(["1"])])
     }
 
     @Test func armExpiresAndConfirmationConsumesIt() {
@@ -53,6 +95,12 @@ struct TerminalDialogTapTests {
         let screen = try question()
         let dialog = try #require(BlockedDialogParser.parse(screen, program: .claude).dialog)
         let moved = try ScreenFixture.screen("claude-11-c4-q2")
+        let raw = try ScreenFixture.text("claude-39-c8-phone-question-titled-rule")
+        let rows = raw.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var movedPointer = rows
+        movedPointer[31] = rows[31].replacingOccurrences(of: "❯", with: " ")
+        movedPointer[33] = "❯" + rows[33].dropFirst()
+        let changedFocus = ANSIScreenDecoder.decode(movedPointer.joined(separator: "\n"))
         let keys = KeyLog()
         func run(with final: ANSIScreen, connected: Bool) async throws {
             var io = BlockedScreenIO.unavailable
@@ -64,6 +112,7 @@ struct TerminalDialogTapTests {
             try await TerminalDialogAnswer.send(.option(2), on: dialog, io: io, current: { true })
         }
         await #expect(throws: (any Error).self) { try await run(with: moved, connected: true) }
+        await #expect(throws: (any Error).self) { try await run(with: changedFocus, connected: true) }
         await #expect(throws: (any Error).self) { try await run(with: screen, connected: false) }
         #expect(keys.values.isEmpty)
         try await run(with: screen, connected: true)

@@ -7,6 +7,7 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
     static let format = "cmux.render-grid.v1"
 
     var surfaceID: String
+    var anchor: String?
     var renderEpoch: String
     var columns: Int
     var rows: Int
@@ -47,6 +48,9 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
         (1...Limits.columns).contains(columns) && (1...Limits.rows).contains(rows)
             && (0...Limits.history).contains(scrollbackRows) && (theme?.palette.count ?? 0) <= Limits.palette
     }
+
+    /// A viewport-anchored primary frame can contain the Mac's scrollback.
+    var showsLiveRows: Bool { isFull && isPaintable && (activeScreen == .alternate || anchor == "screen") }
 
     enum Screen: String, Sendable, Equatable, Decodable {
         case primary
@@ -226,8 +230,9 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
         surfaceID: String = "", renderEpoch: String = "", columns: Int, rows: Int, isFull: Bool = true,
         activeScreen: Screen = .primary, cursor: Cursor? = nil, modes: [Mode] = [], rowSpans: [Span] = [],
         scrollbackSpans: [Span] = [], scrollbackRows: Int = 0, theme: Theme? = nil,
-        historyRows: UInt64? = nil, rowSpaceRevision: UInt64? = nil
+        historyRows: UInt64? = nil, rowSpaceRevision: UInt64? = nil, anchor: String? = nil
     ) {
+        self.anchor = anchor
         self.historyRows = historyRows
         self.rowSpaceRevision = rowSpaceRevision
         self.surfaceID = surfaceID
@@ -280,7 +285,8 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
             scrollbackRows: scrollbackRows,
             theme: overrides.merged(into: theme?.theme),
             historyRows: (try? container.decodeIfPresent(UInt64.self, forKey: .historyRows)) ?? nil,
-            rowSpaceRevision: (try? container.decodeIfPresent(UInt64.self, forKey: .rowSpaceRevision)) ?? nil)
+            rowSpaceRevision: (try? container.decodeIfPresent(UInt64.self, forKey: .rowSpaceRevision)) ?? nil,
+            anchor: try container.decodeIfPresent(String.self, forKey: .anchor))
         guard isPaintable else {
             throw DecodingError.dataCorruptedError(
                 forKey: .columns, in: container,
@@ -291,6 +297,7 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
     private enum Keys: String, CodingKey {
         case format, columns, rows, cursor, full, styles, modes
         case surfaceID = "surface_id"
+        case anchor
         case renderEpoch = "render_epoch"
         case activeScreen = "active_screen"
         case rowSpans = "row_spans"

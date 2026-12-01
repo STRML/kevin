@@ -66,6 +66,8 @@ extension CmuxConsoleProjection {
 
     func checkedChatTyping(at paneID: String) -> (any CheckedChatTyping)? { typing(paneID) }
 
+    func terminalDialogIO(_ paneID: String) -> BlockedScreenIO { typing(paneID).blockedScreen }
+
     func chatScreenIO(_ paneID: String) -> BlockedScreenIO {
         var io = typing(paneID).blockedScreen
         io.readScreen = { [weak self] in
@@ -249,7 +251,7 @@ final class CmuxComposerSend: CheckedComposerSend {
     }
 }
 
-private extension CmuxGrid {
+extension CmuxGrid {
     var chatScreen: ANSIScreen {
         let spans = Dictionary(grouping: rowSpans, by: \.row)
         let lines = (0..<rows).map { row in

@@ -104,7 +104,9 @@ enum OpenCodeDialogParser {
                     program: .opencode, kind: .openCodePermission, title: permissionTitle, sourceSuffix: nil,
                     body: body, progress: nil, options: options, requestLines: showsRule ? nil : notes,
                     ruleLines: showsRule ? notes : nil),
-                focus: DialogFocusState(focusedOrdinal: focused.map { $0 + 1 }), subject: subject))
+                focus: DialogFocusState(focusedOrdinal: focused.map { $0 + 1 }), subject: subject, terminalChoices: options.compactMap {
+                    TerminalDialogSpan.label($0.label, on: optionsLine.row, choice: .option($0.ordinal))
+                }))
     }
 
     private static let permissionTitle = "Permission required"
@@ -159,8 +161,9 @@ enum OpenCodeDialogParser {
         let sections = block.sections
         guard sections.count >= 4, let footer = sections.last, footer.count == 1,
             DialogRowScanner.comparable(footer[0].text) == DialogRowScanner.comparable(singleQuestionFooter),
-            let options = answers(sections[sections.count - 2], in: block)
+            let parsed = answers(sections[sections.count - 2], in: block)
         else { return unrecognized(block, on: screen, layout) }
+        let options = parsed.map(\.option)
         let texts = sections[1..<(sections.count - 2)].map { block.joined($0) }
         guard let question = texts.last else { return unrecognized(block, on: screen, layout) }
         var subject = DialogSubject()
@@ -174,7 +177,7 @@ enum OpenCodeDialogParser {
                     program: .opencode, kind: .openCodeQuestion, title: question, sourceSuffix: nil, body: texts,
                     progress: nil, options: options),
                 focus: DialogFocusState(focusedOrdinal: focused.count == 1 ? focused[0].ordinal : nil),
-                subject: subject))
+                subject: subject, terminalChoices: TerminalDialogSpan.options(parsed.map(\.rows))))
     }
 
     private static let singleQuestionFooter = "↑↓ select  enter submit  esc dismiss"
@@ -183,7 +186,7 @@ enum OpenCodeDialogParser {
     /// The numbered answers, 1 up, the last one OpenCode's own answer row.
     /// A deeper row continues the answer above: its label when drawn in the
     /// label's color, its description otherwise.
-    private static func answers(_ lines: [OpenCodeBlock.Line], in block: OpenCodeBlock) -> [DialogOption]? {
+    private static func answers(_ lines: [OpenCodeBlock.Line], in block: OpenCodeBlock) -> [(option: DialogOption, rows: [Int])]? {
         struct Answer {
             var number: Int
             var labelLines: [OpenCodeBlock.Line]
@@ -227,10 +230,11 @@ enum OpenCodeDialogParser {
             var label = block.joined(answer.labelLines)
             // A picked answer ends in a check.
             if label.hasSuffix("✓") { label = String(label.dropLast()).trimmingCharacters(in: .whitespaces) }
-            return DialogOption(
+            return (DialogOption(
                 ordinal: index + 1, number: answer.number, label: label,
                 detail: answer.detailLines.isEmpty ? nil : block.joined(answer.detailLines),
-                role: index == answers.count - 1 ? .otherText : .answer, isFocused: showsFocus && answer.isFocused)
+                role: index == answers.count - 1 ? .otherText : .answer, isFocused: showsFocus && answer.isFocused),
+                    (answer.labelLines + answer.detailLines).map { $0.row.index })
         }
     }
 

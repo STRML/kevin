@@ -491,6 +491,17 @@ struct AgentTerminalView: View {
 
     private var terminalScreen: TerminalScreenView {
         var screen = TerminalScreenView(feed: attach.terminalFeed)
+        if agent.backend == .cmux, let session = attach.input.readySession {
+            screen.dialogSource = TerminalDialogSource(session: session, frame: {
+                guard isOnStage(), attach.terminalStatus == .live, attach.input.isEnabled,
+                      attach.input.readySession == session else { return nil }
+                return console.terminalDialogFrame(for: agent)
+            }, focusInput: {
+                if !isDirectInput { applyInputMode(.direct) }
+                showDirectSystemKeyboard()
+                keyboardControl.requestKeyboard()
+            })
+        }
         screen.retention = retainedSurface
         #if DEBUG
         screen.onSurfaceAttached = {
