@@ -97,19 +97,69 @@ struct ChatTextSettingsTests {
         }
     }
 
-    @MainActor @Test func changingChatPercentRewrapsTheSameTimelineAtTheSameWidth() {
+    @MainActor private func makeWindow(hosting controller: UIViewController) throws -> UIWindow {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.isHidden = false
+        return window
+    }
+
+    @MainActor @Test func changingChatPercentResizesAnUnmeasuredRowEstimate() throws {
+        let owner = UIViewController()
+        let window = try makeWindow(hosting: owner)
+        defer { window.isHidden = true }
         let layout = ChatTimelineLayout()
         let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 390, height: 460),
                                           collectionViewLayout: layout)
+        // Inherit live traits without creating a cell that would replace the estimate.
+        collection.isHidden = true
+        owner.view.addSubview(collection)
         layout.itemIDs = { [.liveTurn] }
         layout.rowInfo = { _ in (.assistant, ChatRowExtent(textBytes: 2_000, blocks: 2), 0) }
-        collection.traitOverrides.preferredContentSizeCategory = .large
-        collection.traitOverrides[ChatPercentTrait.self] = 70
-        layout.prepare()
-        let small = layout.geometry.height(at: 0)
-        collection.traitOverrides[ChatPercentTrait.self] = 160
-        layout.prepare()
-        #expect(layout.geometry.height(at: 0) > small)
+        owner.traitOverrides.preferredContentSizeCategory = .large
+
+        func estimate(at percent: Int) -> CGFloat {
+            owner.traitOverrides[ChatPercentTrait.self] = percent
+            window.updateTraitsIfNeeded()
+            #expect(collection.traitCollection[ChatPercentTrait.self] == percent)
+            layout.prepare()
+            return layout.geometry.height(at: 0)
+        }
+        let small = estimate(at: 70)
+        let large = estimate(at: 160)
+        #expect(large > small)
+    }
+
+    @MainActor @Test func changingChatPercentRewrapsTheSameTimelineAtTheSameWidth() async throws {
+        let controller = ChatTimelineController(actions: ChatTimelineActions())
+        let window = try makeWindow(hosting: controller)
+        defer { window.isHidden = true }
+
+        let text = String(repeating: "This message wraps across several lines. ", count: 12)
+        let row = ChatRow(id: .entry(ChatEntryID("scale")), content: .user(ChatUserMessage(text: text)),
+                          revision: 1, topSpacing: 0)
+        controller.setTypography(size: .large, font: .system, percent: 70)
+        window.updateTraitsIfNeeded()
+        window.layoutIfNeeded()
+        #expect(controller.timeline.traitCollection[ChatPercentTrait.self] == 70)
+        controller.apply(ChatTimelineState(generation: 1, revision: 1, rows: [row], isReady: true))
+        let small = try #require(controller.cellFrame(of: row.id))
+        #expect(small.height > 0)
+
+        controller.setTypography(size: .large, font: .system, percent: 160)
+        window.updateTraitsIfNeeded()
+        #expect(controller.timeline.traitCollection[ChatPercentTrait.self] == 160)
+        // UIHostingConfiguration can report its changed intrinsic height on a later layout pass.
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            window.layoutIfNeeded()
+            if let frame = controller.cellFrame(of: row.id), frame.height > small.height { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let large = try #require(controller.cellFrame(of: row.id))
+        #expect(large.width == small.width)
+        #expect(large.height > small.height)
     }
 
     @Test func theOffsetStepsFromTheSystemSize() {
