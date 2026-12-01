@@ -68,6 +68,19 @@ private actor RecordingCmuxTransport: CmuxTransport {
 }
 
 extension CmuxConsoleProjectionTests {
+    @Test(.timeLimit(.minutes(1))) func aSocketModeRefusalStopsTheHostLoopUntilRetry() async throws {
+        let link = RecordingCmuxTransport()
+        let project = CmuxConsoleProjection(host: Host(address: "mac", username: "dev", serverKind: .cmux),
+                                            connect: { link }, onChange: {})
+        defer { project.end() }
+        project.start(isActive: true)
+        link.eventsPipe.continuation.yield(.unavailable(.init(reason: .refused, detail: "")))
+        while project.status != .failed(.cmuxAccessRefused) || project.transport != nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await link.commands.isEmpty)
+    }
+
     @Test(.timeLimit(.minutes(1))) func aRestartInvalidatesEveryOldWriterEvenWhenTheUUIDShowsUpAgain() async throws {
         let link = RecordingCmuxTransport()
         let host = Host(address: "mac", username: "dev", serverKind: .cmux)

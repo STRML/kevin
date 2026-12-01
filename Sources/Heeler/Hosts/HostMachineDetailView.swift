@@ -571,7 +571,7 @@ private struct HostServerNameSheet: View {
                         Text(refusal)
                             .foregroundStyle(.errorInk)
                     } else if kind == .cmux {
-                        Text("Heeler connects to this account’s cmux socket on the Mac.")
+                        Text("Uses this account’s cmux socket on the Mac.")
                     } else {
                         Text(
                             "For a session or socket that Scan Again does not list. Heeler connects to it by this name once it runs on \(machine.name).")

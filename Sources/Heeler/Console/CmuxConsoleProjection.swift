@@ -122,7 +122,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             switch failure.reason {
             case .notRunning: return .cmuxNotRunning
             case .refused, .authRequired: return .cmuxAccessRefused
-            default: return .malformedResponse(failure.message)
+            case .foreignSocket, .pythonMissing: return .hostFeatureUnavailable(feature: failure.message)
+            case .socketError: return .channelFailed(detail: failure.message)
             }
         }
         return .channelFailed(detail: error.localizedDescription)
@@ -139,10 +140,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             status = .connecting
         case .unavailable(let problem):
             let failure = Self.transportError(CmuxFailure.unavailable(problem))
+            if !failure.isRetryable { throw failure }
             invalidate(failure)
             standingFailure = failure
-            status = problem.reason == .notRunning
-                ? .reconnecting(attempt: 1, delay: ReconnectPolicy.default.initialDelay, failure: failure) : .failed(failure)
+            status = .reconnecting(attempt: 1, delay: ReconnectPolicy.default.initialDelay, failure: failure)
         case .inventory(let gen, let inventory) where generation == gen:
             self.inventory = inventory
             let rows = ConsolePaneRowBuilder(host: host, inventory: CmuxOrganization.snapshot(inventory))
@@ -166,6 +167,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             surface.grid = grid
             for viewer in surface.viewers.values { viewer.receive(grid) }
             return
+        case .detached(let gen, _, .disconnected) where gen == generation:
+            invalidate(CmuxFailure.notConnected)
+            standingFailure = .cmuxNotRunning
+            status = .reconnecting(attempt: 1, delay: ReconnectPolicy.default.initialDelay, failure: .cmuxNotRunning)
         case .detached(let gen, let id, _) where gen == generation:
             drop(id, reason: TerminalProgramEnd.finished)
         case .viewportLost(let gen, let id, _) where gen == generation:
