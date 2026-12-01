@@ -722,9 +722,12 @@ class Loop:
         return self.send(attachment, "surface.send_key", {"surface_id": attachment.surface, "key": KEYS[name]})
 
     def settle(self, command):
-        """A receipt: every command before it has been answered, and the attachment stands."""
+        """A receipt: every command before it has been answered, and the attachment stands.
+        The screen follows, changed or not."""
         attachment = self.attachment(command)
         self.authorize(attachment)
+        attachment.painted = None
+        attachment.poll_at = 0.0
         return {"surface_id": attachment.surface}
 
     def viewport(self, command):
