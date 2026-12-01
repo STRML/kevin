@@ -165,7 +165,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
   // What the newest snapshot says of each pane, so a read that began on an older one publishes nothing.
   let latest = { boot: null, keys: new Map(), panes: new Map() };
   // After lost events the book still holds what the pane was before them: a pane
-  // shows no line until news of it comes, which changes what is recorded here.
+  // shows no line until a report that names its session comes, which changes what is recorded here.
   let quarantined = new Map();
   // Events lost before any snapshot: the first one lists panes the book restored from before them.
   let isFirstHeld = false;
@@ -228,8 +228,8 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     (now() - state.readAt >= WORKING_EVERY_MS &&
       (state.isWorking || (state.words === null && state.tries < TRIES_WHEN_EMPTY)));
 
-  const newsOf = ({ pane }) =>
-    JSON.stringify([pane.session?.id, pane.sessionPid, pane.strongAt, pane.weakAt, pane.requestAt, pane.programAt]);
+  // Only a report that names a session says the pane still holds it: any other can come from a replacement process.
+  const newsOf = ({ pane }) => JSON.stringify([pane.session?.id, pane.sessionPid, pane.sessionAt]);
 
   const keyOf = ({ status, counters, pane }) =>
     [pane.session.id, pane.session.workstream, pane.sessionPid, status, pane.notice?.id, pane.strongAt, pane.requestAt, ...counters].join("\u0000");

@@ -24,8 +24,9 @@ const emptyPane = () => ({
   programAt: 0,
   /** The session the last accepted hook named, and where its Agent keeps its files. */
   session: null,
-  /** The process whose hook named that session. */
+  /** The process whose hook named that session, and when. */
   sessionPid: null,
+  sessionAt: 0,
   homes: {},
 });
 const emptyBook = () => ({ boot: null, since: 0, seq: null, isNotified: false, panes: {} });
@@ -132,6 +133,7 @@ export class PaneBook {
     if (session !== null && session !== undefined) {
       pane.session = session;
       pane.sessionPid = pid === null ? null : (judgedPid ?? pid);
+      pane.sessionAt = at;
     }
     if (programState !== undefined && programState !== pane.programState) {
       pane.programState = programState;

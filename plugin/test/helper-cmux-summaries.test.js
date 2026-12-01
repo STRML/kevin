@@ -531,7 +531,7 @@ suite("a summary that must not outlive what it was read for", () => {
     transcript([prompt(0, "go"), said(10, "first"), said(11, "second")]);
     await writer.refresh(BOOT, [item("idle")]);
     assert.deepEqual(written().panes, {});
-    await writer.refresh(BOOT, [item("idle", { weakAt: START + 5000 })]);
+    await writer.refresh(BOOT, [item("idle", { sessionAt: START + 5000 })]);
     assert.equal(written().panes.ABC.text, "second");
   });
 
@@ -550,8 +550,18 @@ suite("a summary that must not outlive what it was read for", () => {
     writer.forget();
     await writer.refresh(BOOT, [item("idle")]);
     assert.deepEqual(written().panes, {});
-    await writer.refresh(BOOT, [item("idle", { requestAt: START + 5000 })]);
+    await writer.refresh(BOOT, [item("idle", { sessionAt: START + 5000 })]);
     assert.equal(written().panes.ABC.text, "saved before the gap");
+  });
+
+  test("does not take a report that names no session for news of the saved one", async () => {
+    transcript([prompt(0, "go"), said(10, "saved before the gap")]);
+    const writer = summaries();
+    writer.forget();
+    await writer.refresh(BOOT, [item("idle")]);
+    const sessionless = { weakAt: START + 5000, requestAt: START + 5000, strongAt: START + 5000, programAt: START + 5000, pid: 200 };
+    await writer.refresh(BOOT, [item("idle", sessionless)]);
+    assert.deepEqual(written().panes, {});
   });
 
   test("does not take a change of status alone for news of a session", async () => {

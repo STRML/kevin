@@ -158,7 +158,9 @@ JSON text, and its `plan` is what is shown), else from the agent's
   from the notification's generic words, and a pane the Helper excludes has none.
   A working pane is read again after five seconds, and only if its transcript's size
   or time changed. A pane that is idle, blocked or in error is read when a hook or
-  notification moves it on, and all are read again after lost events. A line is
+  notification moves it on. After lost events every line is withdrawn, and a pane
+  shows one again only after a hook names its session, because any other report can
+  come from a replacement process. A line is
   written only if the newest snapshot still says what it was read for, and the
   owner's choice and the registration are asked again just before the write. The file is only written when its content changes, drops
   the oldest lines past 240 KB, and is removed when `include_text` is off, when no
