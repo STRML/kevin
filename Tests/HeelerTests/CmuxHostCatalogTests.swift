@@ -5,6 +5,28 @@ import Testing
 
 @MainActor
 struct CmuxHostCatalogTests {
+    @Test func scanningAStoppedOrRefusedCmuxShowsTheReason() throws {
+        for (reason, expectedRunning) in [("not_running", false), ("refused", false)] {
+            let text = """
+                scan herdr-tui begin
+                scan herdr-tui status 127
+                scan cmux begin
+                {"t":"unavailable","reason":"\(reason)"}
+                scan cmux end
+                """
+            let output = try ServerKindDetectionScript.parse(stdout: Data(text.utf8), session: "/", nonce: "scan")
+            let scan = HostServerScan(ServerKindDetection(output, session: "/"))
+            if reason == "not_running" {
+                let server = try #require(scan.servers.first { $0.key.kind.rawValue == "cmux" })
+                #expect(server.isRunning == expectedRunning)
+                #expect(!server.startsChecked)
+            } else {
+                let missing = try #require(scan.missing.first { $0.kind.rawValue == "cmux" })
+                #expect(missing.note?.contains("Automation") == true)
+            }
+        }
+    }
+
     @Test func turningOnCmuxSurvivesRelaunchBesideAnotherServer() throws {
         let suite = "cmux-hosts-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

@@ -809,6 +809,9 @@ struct HostListView: View {
             messages.append(
                 String(localized: "The saved Tmux Hosts could not be read. Their original data was preserved, and no Tmux Host can be added."))
         }
+        if store.cmuxCatalogLoadError != nil {
+            messages.append(String(localized: "The saved cmux Hosts could not be read."))
+        }
         if store.rexCatalogLoadError != nil {
             messages.append(
                 String(localized: "The saved Rex Hosts could not be read. Their original data was preserved, and no Rex Host can be added."))
