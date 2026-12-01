@@ -195,6 +195,33 @@ struct AgentDetailHeaderPillTests {
         #expect(AgentDetailHeaderAttention.count(in: [], excluding: open.id) == 0)
     }
 
+    @Test func anAgentThePresentationCallsBlockedCountsWhateverTheHostReports() {
+        let open = agent("p1", .working)
+        let quiet = agent("p2", .idle)
+        let asking = agent("p3", .idle)
+        // The same effective status as the strip: a question seen only in Chat
+        // makes an Agent the Host calls idle read as blocked.
+        let effective: (ConsoleAgent) -> AgentStatus = { $0.id == asking.id ? .blocked : $0.agent.status }
+
+        #expect(AgentDetailHeaderAttention.count(in: [open, quiet, asking], excluding: open.id) == 0)
+        #expect(
+            AgentDetailHeaderAttention.count(in: [open, quiet, asking], excluding: open.id, status: effective) == 1)
+    }
+
+    @Test func theRailsBackGlyphGrowsWithItsCountAndIsATemplate() {
+        let plain = AgentDetailHeaderBackGlyph.image(count: 0)
+        let one = AgentDetailHeaderBackGlyph.image(count: 3)
+        let many = AgentDetailHeaderBackGlyph.image(count: 12)
+
+        #expect(plain.size.width > 0)
+        #expect(one.size.width > plain.size.width)
+        #expect(many.size.width > one.size.width)
+        #expect(one.size.height >= plain.size.height)
+        for image in [plain, one, many] {
+            #expect(image.renderingMode == .alwaysTemplate)
+        }
+    }
+
     @Test func theCountShowsAsADigitUpToNineAndNineWithAPlusAfter() {
         #expect(AgentDetailHeaderAttention.badge(0) == nil)
         #expect(AgentDetailHeaderAttention.badge(1) == "1")
