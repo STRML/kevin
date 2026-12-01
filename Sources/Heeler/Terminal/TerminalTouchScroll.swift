@@ -510,3 +510,124 @@ struct RowShiftMatcher {
         return seen.filter { !repeated.contains($0.key) }
     }
 }
+
+/// What the phone may still ask of the Host while earlier scroll commands are
+/// unanswered or unseen. A reply says what was dispatched; only a grid shows
+/// movement, so a command stays unresolved until a matched shift credits it
+/// or its write-off time passes. Times are offsets on any monotonic clock.
+struct ScrollIntentLedger {
+    enum Direction: Equatable {
+        case older, newer
+    }
+
+    enum Delivery: Equatable {
+        case sent, queued, unknown
+    }
+
+    static let maximumUnresolved = 2
+    static let attemptsPerTarget = 2
+    static let minimumGap: Duration = .milliseconds(16)
+    static let firstWriteOff: Duration = .milliseconds(800)
+    static let laterWriteOff: Duration = .milliseconds(300)
+    static let ackGrace: Duration = .milliseconds(300)
+    static let pause: Duration = .seconds(1)
+
+    private enum State {
+        case awaitingReply, sent
+    }
+
+    private struct Token {
+        let id: Int
+        let direction: Direction
+        let target: Int
+        var state: State
+        var afterSeq: Int?
+        var writeOffAt: Duration
+    }
+
+    /// The most rows one command is credited with.
+    var maximumCredit = 3
+    private var tokens: [Token] = []
+    private var nextID = 0
+    private var attempts: [Int: Int] = [:]
+    private var pausedUntil: Duration?
+    private var lastReplyAt: Duration?
+    private var hasSeenGrid = false
+    private var isStopped = false
+
+    var unresolved: Int { tokens.count }
+
+    func canDispatch(target: Int, at now: Duration) -> Bool {
+        guard !isStopped, tokens.count < Self.maximumUnresolved else { return false }
+        guard !tokens.contains(where: { $0.state == .awaitingReply }) else { return false }
+        if let lastReplyAt, now - lastReplyAt < Self.minimumGap { return false }
+        if let pausedUntil, now < pausedUntil { return false }
+        return attempts[target, default: 0] < Self.attemptsPerTarget
+    }
+
+    mutating func dispatch(direction: Direction, target: Int, at now: Duration) -> Int {
+        nextID += 1
+        let window = hasSeenGrid ? Self.laterWriteOff : Self.firstWriteOff
+        tokens.append(
+            Token(
+                id: nextID, direction: direction, target: target, state: .awaitingReply,
+                afterSeq: nil, writeOffAt: now + window))
+        return nextID
+    }
+
+    mutating func reply(_ id: Int, _ delivery: Delivery, afterSeq: Int?, at now: Duration) {
+        lastReplyAt = now
+        guard let index = tokens.firstIndex(where: { $0.id == id }) else { return }
+        guard delivery == .sent else {
+            tokens.remove(at: index)
+            isStopped = true
+            return
+        }
+        tokens[index].state = .sent
+        tokens[index].afterSeq = afterSeq
+        tokens[index].writeOffAt = max(tokens[index].writeOffAt, now + Self.ackGrace)
+    }
+
+    /// The Host refused the command (paced, expired, not found): nothing
+    /// moved, and the refusal is not an attempt at its target.
+    mutating func refused(_ id: Int, at now: Duration) {
+        lastReplyAt = now
+        tokens.removeAll { $0.id == id }
+    }
+
+    /// A matched shift credits the oldest command only: it must be sent, its
+    /// fence must be older than the grid, and the shift must point its way
+    /// and be one it could have made.
+    mutating func observe(shift: Int, seq: Int, at now: Duration) -> Bool {
+        guard let oldest = tokens.first, oldest.state == .sent,
+            let afterSeq = oldest.afterSeq, seq > afterSeq,
+            shift != 0, abs(shift) <= maximumCredit,
+            (shift > 0) == (oldest.direction == .older)
+        else { return false }
+        tokens.removeFirst()
+        return true
+    }
+
+    mutating func gridArrived() {
+        hasSeenGrid = true
+    }
+
+    mutating func expire(at now: Duration) {
+        for token in tokens where token.writeOffAt <= now {
+            attempts[token.target, default: 0] += 1
+            if attempts[token.target, default: 0] >= Self.attemptsPerTarget {
+                pausedUntil = now + Self.pause
+            }
+        }
+        tokens.removeAll { $0.writeOffAt <= now }
+    }
+
+    /// A new touch: the stop, the attempt counts and the pause start over.
+    /// Commands still unanswered or unseen keep their place in the ledger.
+    mutating func beginGesture() {
+        isStopped = false
+        attempts = [:]
+        pausedUntil = nil
+        hasSeenGrid = false
+    }
+}
