@@ -3,9 +3,10 @@ import UIKit
 
 /// What runs beside the conversation, over the Composer: an Antigravity CLI
 /// Swarm's row when the Agent runs one, then Chat's Background Work
-/// (ADR 0024), up to three rows, running work first, then "+N more". Two
-/// rows or more stand under a line that counts them by state and folds
-/// them into itself, which the user's choice keeps. Each is one line while
+/// (ADR 0024), up to three rows, running work first. Two rows or more stand
+/// under a line that counts them by state and folds them into itself, which the
+/// user's choice keeps; with more tasks than rows the line opens the sheet
+/// that lists them all instead. Each is one line while
 /// the Composer is open or a Blocked card stands in its place, whatever
 /// that choice. Every row opens its sheet; nothing here stops work. Empty
 /// when there is nothing to list, so its height drops to zero. A swipe either
@@ -86,23 +87,59 @@ struct ChatBackgroundWorkStrip: View {
     /// folding moves the rows and not the line.
     private func content(_ presentation: ChatBackgroundWorkPresentation) -> some View {
         let isLed = swarm != nil
-        let role: ChatBackgroundWorkSummaryLine.Role? =
-            isCondensed ? .opensSheet : !isFoldable ? nil : isFolded ? .unfolds : .folds
+        let role = ChatBackgroundWorkSummaryRole.resolve(
+            isCondensed: isCondensed, isFoldable: isFoldable, isFolded: isFolded, overflow: presentation.overflow)
         return VStack(spacing: 0) {
             if let role, let summary = presentation.summary {
                 ChatBackgroundWorkSummaryLine(summary: summary, role: role, isLed: isLed) {
-                    if role == .opensSheet { open(nil) } else { toggleFold() }
+                    if role.opensSheet { open(nil) } else { toggleFold() }
                 }
                 // One task alone, in the line that stands for the rows, is
                 // still that task: it can be swiped away as its row can.
                 .dismissing(presentation.soleRowID.map { id -> () -> Void in { dismiss(id) } })
             }
-            if role == nil || role == .folds {
+            if role?.showsRows ?? true {
                 ChatBackgroundWorkRows(
                     presentation: presentation, isLed: isLed || role != nil, open: open, dismiss: dismiss
                 )
                 .transition(.opacity)
             }
+        }
+    }
+}
+
+/// What the strip's count line does, from the state of the strip.
+enum ChatBackgroundWorkSummaryRole: Equatable {
+    /// Over the rows, which it folds.
+    case folds
+    /// In the rows' place by the user's choice, which it undoes.
+    case unfolds
+    /// In the rows' place while the Composer is open or a Blocked card stands
+    /// in its place.
+    case opensSheet
+    /// Over rows that leave out some tasks: with no "+N more" row to say so,
+    /// the line opens the sheet, which lists them all.
+    case opensSheetOverRows
+
+    static func resolve(isCondensed: Bool, isFoldable: Bool, isFolded: Bool, overflow: Int) -> Self? {
+        if isCondensed { return .opensSheet }
+        guard isFoldable else { return nil }
+        if isFolded { return .unfolds }
+        return overflow > 0 ? .opensSheetOverRows : .folds
+    }
+
+    /// Whether the rows stand under the line.
+    var showsRows: Bool {
+        switch self {
+        case .folds, .opensSheetOverRows: true
+        case .unfolds, .opensSheet: false
+        }
+    }
+
+    var opensSheet: Bool {
+        switch self {
+        case .opensSheet, .opensSheetOverRows: true
+        case .folds, .unfolds: false
         }
     }
 }
@@ -202,24 +239,6 @@ private struct ChatBackgroundWorkRows: View {
                     .modifier(ChatStripSwipeToDismiss { dismiss(row.id) })
                 }
                 .transition(.opacity)
-            }
-            if presentation.overflow > 0 {
-                Button { open(nil) } label: {
-                    HStack(spacing: 4) {
-                        Text("+\(presentation.overflow) more")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.tint)
-                        Spacer(minLength: 0)
-                        ChatStripChevron()
-                    }
-                    .padding(.leading, glyphColumn + ChatBackgroundWorkStyle.glyphSpacing)
-                    .modifier(ChatStripRow(glyphColumn: glyphColumn, isDivided: true))
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .accessibilityLabel("\(presentation.overflow) more")
-                .accessibilityHint(ChatBackgroundWorkStyle.hint)
-                .accessibilityIdentifier("chat.background-work.more")
             }
         }
         .animation(.snappy, value: presentation.stripRows.map(\.id))
@@ -365,15 +384,7 @@ private struct ChatBackgroundWorkRowLabel: View {
 /// and folds them; in their place it shows their state as one glyph, and
 /// either brings them back or, with no room for them, opens the sheet.
 private struct ChatBackgroundWorkSummaryLine: View {
-    enum Role {
-        /// Over the rows, which it folds.
-        case folds
-        /// In the rows' place by the user's choice, which it undoes.
-        case unfolds
-        /// In the rows' place while the Composer is open or a Blocked card
-        /// stands in its place.
-        case opensSheet
-    }
+    typealias Role = ChatBackgroundWorkSummaryRole
 
     let summary: ChatBackgroundWorkPresentation.Summary
     let role: Role
@@ -390,7 +401,7 @@ private struct ChatBackgroundWorkSummaryLine: View {
                 // The rows under a heading each show their own. It shrinks
                 // into the line's edge as the counts take its place, so
                 // the two never cross.
-                if role != .folds {
+                if !role.showsRows {
                     ChatBackgroundWorkGlyph(status: summary.status, size: .regular)
                         .frame(width: glyphColumn)
                         .padding(.trailing, ChatBackgroundWorkStyle.glyphSpacing)
@@ -407,16 +418,16 @@ private struct ChatBackgroundWorkSummaryLine: View {
                     .rotationEffect(.degrees(role == .unfolds ? 90 : role == .folds ? -90 : 0))
                     .padding(.leading, ChatBackgroundWorkStyle.glyphSpacing)
             }
-            .modifier(ChatStripRow(glyphColumn: glyphColumn, isDivided: isLed, minHeight: role == .folds ? 36 : 44))
+            .modifier(ChatStripRow(glyphColumn: glyphColumn, isDivided: isLed, minHeight: role.showsRows ? 36 : 44))
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Background work")
         .accessibilityValue(spokenValue)
-        .accessibilityHint(role == .opensSheet ? ChatBackgroundWorkStyle.hint : "")
+        .accessibilityHint(role.opensSheet ? ChatBackgroundWorkStyle.hint : "")
         .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier(role == .opensSheet ? "chat.background-work.summary" : "chat.background-work.fold")
+        .accessibilityIdentifier(role.opensSheet ? "chat.background-work.summary" : "chat.background-work.fold")
     }
 
     /// Each count in its state's ink: a failure red wherever the line
@@ -433,7 +444,7 @@ private struct ChatBackgroundWorkSummaryLine: View {
             part.swiftUI.foregroundColor =
                 switch count.status {
                 case .failed: ChatBackgroundWorkPalette.statusInk(.failed)
-                case .running where role != .folds: .primary
+                case .running where !role.showsRows: .primary
                 default: .secondary
                 }
             line += part
@@ -445,7 +456,7 @@ private struct ChatBackgroundWorkSummaryLine: View {
         switch role {
         case .folds: [summary.accessibilityValue, String(localized: "Expanded")].joinedAsPhrases()
         case .unfolds: [summary.accessibilityValue, String(localized: "Collapsed")].joinedAsPhrases()
-        case .opensSheet: summary.accessibilityValue
+        case .opensSheet, .opensSheetOverRows: summary.accessibilityValue
         }
     }
 }
