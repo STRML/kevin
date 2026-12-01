@@ -91,8 +91,8 @@ struct HostHelperBundle: Sendable, Equatable {
 /// live in `directory`, whose `app` folder alone gets replaced.
 struct HostHelperLayout: Sendable, Equatable {
     static let recordFileName = HostHelperScript.recordFileName
-    /// Where the Helper reports whether it can send to Apple (`HostHelperApnsReport`).
-    static let apnsStatusFileName = "apns-status.json"
+    /// Where the Helper reports whether it can send to Apple (`HostHelperApnsState`).
+    static let apnsStateFileName = "apns-state.json"
 
     let directory: String
     let manager: HostHelperServiceManager
@@ -402,48 +402,35 @@ struct HostHelperReading: Sendable, Equatable {
     }
 }
 
-/// What a Helper says of its Mac's Apple push key in `apns-status.json`: one
-/// word and the time it last looked, never the key, its id, team or path. The
-/// Helper looks at start and every 30 seconds.
-struct HostHelperApnsReport: Sendable, Equatable {
-    enum State: String, Sendable, Equatable {
-        case ready
-        case missing
-        case unreadable
-    }
+/// Whether the Mac a Helper runs on can send to Apple: the one word it writes
+/// to `apns-state.json`, with no key, key id, team id or path. The Host page
+/// shows notifications as working only for `ready`.
+enum HostHelperApnsState: String, Sendable, Equatable {
+    case ready
+    case missing
+    case unreadable
 
-    /// A report older than this means the Helper is not running, or is older
-    /// than the report itself.
-    static let freshFor: TimeInterval = 120
-
-    let state: State
-    let updatedAt: Date
-
-    /// Nil for a file that is absent or does not say.
-    static func decode(_ data: Data?) -> HostHelperApnsReport? {
+    /// Nil for a file that is absent or does not say, as an older Helper's Host:
+    /// that leaves notifications as the rest of the Helper's standing has them.
+    static func decode(_ data: Data?) -> HostHelperApnsState? {
         guard let data,
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let word = object["apns"] as? String, let state = State(rawValue: word),
-            let seconds = object["updated_at"] as? Double
+            object["v"] as? Int == 1,
+            let word = object["apns"] as? String
         else { return nil }
-        return HostHelperApnsReport(state: state, updatedAt: Date(timeIntervalSince1970: seconds))
+        return HostHelperApnsState(rawValue: word)
     }
 
-    /// What the Host's notifications row says instead of on, with a line of
-    /// help. Nil when the Mac reported that it can send, a short while ago.
-    /// A missing, old or unreadable report reads as neither on nor a key
-    /// message: the Helper has not said.
-    static func requirement(of report: HostHelperApnsReport?, at now: Date) -> String? {
-        guard let report, now.timeIntervalSince(report.updatedAt) <= freshFor else {
-            return String(localized: "Waiting for the Host Helper to report its Apple push key. If this stays, check that the Host Helper is running and up to date.")
-        }
-        switch report.state {
+    /// What the Host's notifications row says instead of on, with a line of help.
+    /// Nil when the Mac can send.
+    var requirement: String? {
+        switch self {
         case .ready:
-            return nil
+            nil
         case .missing:
-            return String(localized: "Add an Apple push key on this Mac. Kevin sends notifications straight to Apple with a key from your own Apple Developer account, saved beside the Host Helper in apns.json.")
+            String(localized: "Add an Apple push key on this Mac. Kevin sends notifications straight to Apple with a key from your own Apple Developer account, saved beside the Host Helper in apns.json.")
         case .unreadable:
-            return String(localized: "The Apple push key on this Mac cannot be used. Check the permissions and contents of apns.json and its key file: only your account may read them.")
+            String(localized: "The Apple push key on this Mac cannot be read. Make apns.json and the key file readable by your account only, then check again.")
         }
     }
 }

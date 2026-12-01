@@ -117,8 +117,8 @@ struct HostHelperFiles: HostNotificationFiles {
         try await read(UsageAccountFile.fileName)
     }
 
-    func readHelperApnsStatus() async throws -> Data? {
-        try await read(HostHelperLayout.apnsStatusFileName)
+    func readHelperApnsState() async throws -> Data? {
+        try await read(HostHelperLayout.apnsStateFileName)
     }
 
     func replaceUsageAccountFile(_ contents: Data) async throws {
