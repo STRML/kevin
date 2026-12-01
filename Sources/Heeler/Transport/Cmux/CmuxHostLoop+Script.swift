@@ -186,6 +186,54 @@ class State:
         except OSError:
             pass
 
+    def discard(self, name):
+        self.remove(os.path.join(self.directory, name))
+
+    def names(self):
+        try:
+            return os.listdir(self.directory)
+        except OSError as error:
+            raise Failure("host_state", str(error))
+
+    def revoked(self, client, surface):
+        return self.read(revocation(client, surface)) is not None
+
+    def note_size(self, surface, participant):
+        """Kept until the size is known to be gone: only a viewer with one can be disconnected,
+        and any later exec can still ask cmux whether it was."""
+        self.write(size_record(surface, participant), "")
+
+    def forget_size(self, surface, participant):
+        self.discard(size_record(surface, participant))
+
+    def sizes(self, client, surface):
+        """The names this client may still size `surface` under."""
+        prefix = size_record(surface, participant_of(client, ""))
+        start = len(size_record(surface, ""))
+        return [name[start:] for name in self.names() if name.startswith(prefix)]
+
+    def disconnected(self, client, surface, participant):
+        """The Mac disconnected a size this client made, which counts unless the user has
+        reopened the terminal since."""
+        if self.read(size_record(surface, participant)) is None:
+            return False
+        self.write(revocation(client, surface), "revoked")
+        self.forget_size(surface, participant)
+        return True
+
+    def reopen(self, client, surface):
+        for participant in self.sizes(client, surface):
+            self.forget_size(surface, participant)
+        self.discard(revocation(client, surface))
+
+
+def revocation(client, surface):
+    return "revoked-%s-%s" % (client, surface)
+
+
+def size_record(surface, participant):
+    return "sized-%s-%s" % (surface, participant)
+
 
 def connect_socket():
     path = os.environ.get("CMUX_SOCKET_PATH") or os.path.expanduser(DEFAULT_SOCKET)
@@ -254,7 +302,7 @@ def restore(call, surface, participant, fresh=False):
     call("mobile.terminal.viewport", {"surface_id": surface, "client_id": participant, "clear": True})
 
 
-def watch(lines, connect, timing):
+def watch(lines, connect, timing, state, client):
     """Gives back the sizes a loop still held when its end of the pipe closed.
 
     Something has to outlive a loop that is killed or cannot reach cmux as it leaves, rather
@@ -283,8 +331,14 @@ def watch(lines, connect, timing):
             except Failure as error:
                 if error.code not in GONE:
                     continue
+                if error.code == "detached":
+                    try:
+                        state.disconnected(client, *key)
+                    except Failure:
+                        continue
             except (Lost, Unavailable):
                 break
+            state.forget_size(*key)
             held.discard(key)
         cmux.close()
 
@@ -635,10 +689,30 @@ class Loop:
     def drop(self, surface, reason):
         attachment = self.attached.pop(surface, None)
         if attachment:
-            # cmux dropped the size with the pane, or with the disconnect.
-            if reason != "disconnected":
+            # cmux dropped the size with the pane.
+            if reason == "closed":
                 self.unhold((surface, attachment.participant))
             self.event("detached", surface_id=surface, attachment=attachment.identifier, reason=reason)
+        return attachment
+
+    def revoke(self, surface, participant):
+        """Ends this client's hold on a terminal the Mac disconnected it from."""
+        try:
+            self.state.write(revocation(self.client, surface), "revoked")
+        except Failure:
+            pass  # The size's record stays, so the next attach asks cmux again.
+        else:
+            self.unhold((surface, participant))
+        attachment = self.drop(surface, "revoked")
+        if attachment and attachment.participant != participant:
+            self.release(attachment)
+
+    def disconnected_size(self, surface, participant):
+        """cmux said `detached` of a size, which a reopen since then makes old news."""
+        if self.state.read(size_record(surface, participant)) is None:
+            self.unhold((surface, participant))
+        else:
+            self.revoke(surface, participant)
 
     def environment_ttys_for(self, missing, claimed):
         """cmux learns a tty from a shell's prompt; the pane's processes show it sooner.
@@ -702,26 +776,30 @@ class Loop:
             return
         self.publish(listing)
 
-    def authorize(self, attachment):
+    def ask(self, surface, participant):
         """Asks cmux whether the Mac disconnected this viewer, by a request that changes nothing.
 
-        The control socket refuses a disconnected viewer here only: its input, keys and replays
-        go through, so this runs before each of them.
+        The control socket refuses a disconnected viewer here and on a clear only: its input,
+        keys and replays go through, so this runs before each of them.
         """
-        surface = attachment.surface
         try:
-            self.call(
-                "mobile.terminal.viewport", {"surface_id": surface, "client_id": attachment.participant})
+            self.call("mobile.terminal.viewport", {"surface_id": surface, "client_id": participant})
         except Failure as error:
-            if error.code == "detached":
-                self.state.write(self.revocation(surface), "revoked")
-                self.drop(surface, "revoked")
-                raise Failure("revoked", error.message)
-            if error.code == "not_found":
-                self.drop(surface, "closed")
             if error.code == "unknown_delivery":
                 # Only the question was lost; nothing was typed.
                 raise Failure("disconnected", error.message)
+            raise
+
+    def authorize(self, attachment):
+        surface = attachment.surface
+        try:
+            self.ask(surface, attachment.participant)
+        except Failure as error:
+            if error.code == "detached":
+                self.revoke(surface, attachment.participant)
+                raise Failure("revoked", error.message)
+            if error.code == "not_found":
+                self.drop(surface, "closed")
             raise
 
     def activate(self, attachment):
@@ -756,9 +834,13 @@ class Loop:
         if attachment.asserting and now >= attachment.renew_at:
             # Also after a refusal: cmux can refuse while it resizes, and plain replays must keep painting.
             attachment.renew_at = now + self.timing["renew"]
-            self.hold(attachment)
-            columns, rows = attachment.size
-            params.update(client_id=attachment.participant, viewport_columns=columns, viewport_rows=rows)
+            try:
+                self.hold(attachment)
+            except Failure:
+                pass  # A size that cannot be recorded is not set.
+            else:
+                columns, rows = attachment.size
+                params.update(client_id=attachment.participant, viewport_columns=columns, viewport_rows=rows)
         try:
             result = self.call("mobile.terminal.replay", params)
         except Failure as error:
@@ -781,10 +863,14 @@ class Loop:
     def hold(self, attachment):
         """Notes a size before cmux is told of it, here and with the watcher."""
         key = (attachment.surface, attachment.participant)
+        if key not in self.held:
+            self.state.note_size(*key)
         self.held[key] = time.monotonic()
         self.tell_guard({"hold": list(key)})
 
     def unhold(self, key):
+        """Forgets a size that is known to be gone."""
+        self.state.forget_size(*key)
         if self.held.pop(key, None) is not None and self.guard is not None:
             self.tell_guard({"drop": list(key)})
 
@@ -824,7 +910,7 @@ class Loop:
             if self.cmux:
                 self.cmux.close()
             with os.fdopen(readable, encoding="utf-8") as lines:
-                watch(lines, self.connector, self.timing)
+                watch(lines, self.connector, self.timing, self.state, self.client)
         finally:
             os._exit(0)
 
@@ -836,7 +922,10 @@ class Loop:
         try:
             restore(self.call, key[0], key[1], self.fresh(key))
         except Failure as error:
-            if error.code not in GONE:
+            if error.code == "detached":
+                self.disconnected_size(*key)
+                return
+            if error.code != "not_found":
                 return
         self.unhold(key)
 
@@ -867,20 +956,31 @@ class Loop:
             raise Failure("not_attached", "The terminal is not attached")
         return attachment
 
-    def revocation(self, surface):
-        return "revoked-%s-%s" % (self.client, surface)
+    def refuse_a_disconnected_client(self, surface):
+        """A disconnect nothing has heard of yet shows when cmux is asked about each size
+        this client may still have there."""
+        for participant in self.state.sizes(self.client, surface):
+            try:
+                self.ask(surface, participant)
+            except Failure as error:
+                if error.code != "detached":
+                    raise
+                self.disconnected_size(surface, participant)
+        if self.state.revoked(self.client, surface):
+            raise Failure("revoked", "This device was disconnected from the terminal on the Mac")
 
     def attach(self, command):
         surface = uuid_of(command, "surface_id")
         if surface not in self.listed:
             raise Failure("not_found", "Terminal surface not found")
-        # A new attachment is a new name to cmux, so only the user may undo a disconnect.
-        if command.get("reopen") is True:
-            self.state.remove(os.path.join(self.state.directory, self.revocation(surface)))
-        elif self.state.read(self.revocation(surface)) is not None:
-            raise Failure("revoked", "This device was disconnected from the terminal on the Mac")
         if surface in self.attached:
             self.release(self.attached[surface])
+        # A new attachment is a new name to cmux, so only the user may undo a disconnect.
+        if command.get("reopen") is True:
+            self.state.reopen(self.client, surface)
+        else:
+            self.refuse_a_disconnected_client(surface)
+        self.still_wanted()
         attachment = self.attached[surface] = Attachment(surface, self.client)
         return {"surface_id": surface, "attachment": attachment.identifier}
 
@@ -940,6 +1040,7 @@ class Loop:
         The screen follows, changed or not, and the reply names its number."""
         attachment = self.attachment(command)
         self.authorize(attachment)
+        self.still_wanted()
         attachment.painted = None
         attachment.poll_at = 0.0
         return {"surface_id": attachment.surface, "seq": attachment.screens + 1}
@@ -950,6 +1051,7 @@ class Loop:
         if type(columns) is not int or type(rows) is not int or columns <= 0 or rows <= 0:
             raise Failure("invalid", "columns and rows must be positive integers")
         self.authorize(attachment)
+        self.still_wanted()
         # cmux's own limits.
         attachment.size = (min(max(columns, 20), 300), min(max(rows, 5), 120))
         self.activate(attachment)
@@ -967,11 +1069,13 @@ class Loop:
         try:
             restore(self.call, key[0], key[1], self.fresh(key))
         except Failure as error:
-            if error.code in GONE:
+            if error.code == "detached":
+                # The disconnect dropped the size, so it is as clear as was asked.
+                self.disconnected_size(*key)
+                return {"surface_id": surface}
+            if error.code == "not_found":
                 self.unhold(key)
-            # The Mac disconnected the viewer, which dropped its size.
-            if error.code != "detached":
-                raise
+            raise
         self.unhold(key)
         return {"surface_id": surface}
 
