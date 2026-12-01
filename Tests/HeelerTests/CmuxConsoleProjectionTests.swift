@@ -895,7 +895,7 @@ extension CmuxConsoleProjectionTests {
             }
         }
         #expect(sent.count == 3)
-        if case .scroll = sent.first {} else { Issue.record("The key went ahead of the scroll") }
+        if case .scroll? = sent.first {} else { Issue.record("The key went ahead of the scroll") }
         #expect(sent.contains(.input(held, text: "a", paste: false)))
         #expect(sent.contains(.input(held, text: "b", paste: false)))
         // The scroll is still out, so nothing checked may leave.
