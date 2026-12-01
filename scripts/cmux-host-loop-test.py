@@ -41,7 +41,7 @@ WORKSPACE = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
 OTHER_WORKSPACE = "DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD"
 
 NOBODY = "0" * 32
-ATTACHED = {"detach", "input", "key", "viewport", "clear_viewport", "settle", "scroll"}
+ATTACHED = {"detach", "input", "key", "viewport", "clear_viewport", "settle", "scroll", "click"}
 REFUSAL = "ERROR: Access denied - only processes started inside cmux can connect"
 
 TIMING = {
@@ -56,6 +56,10 @@ TIMING = {
     "guard": [0.2, 0.2, 0.3, 0.5],
     "environments": 0.2,
     "launch": 30.0,
+    "summaries": 0.1,
+    "summary_gap": 0.5,
+    "boot_retry": 0.3,
+    "summary_age": 90.0,
 }
 
 BOOTSTRAP = r"""
@@ -189,6 +193,9 @@ class FakeCmux:
         self.revoked: set = set()
         self.slow: dict = {}
         self.state = tempfile.TemporaryDirectory()
+        # Where the Helper keeps what it writes, and the boot cmux reports to a stream.
+        self.helper = tempfile.TemporaryDirectory()
+        self.boot = "boot-1"
         self.discarded = False
         self.launched: list = []
         # The terminal modes every pane reports; its program reads the mouse unless a test says not.
@@ -204,6 +211,7 @@ class FakeCmux:
 
     def discard(self):
         self.state.cleanup()
+        self.helper.cleanup()
         for connection in self.connections:
             connection.close()
 
@@ -376,6 +384,11 @@ class FakeCmux:
 
     _surface_send_key = _mobile_terminal_input
 
+    def _mobile_terminal_mouse(self, params):
+        if self._surface(params) is None:
+            return error("not_found", "Terminal surface not found")
+        return ok({"surface_id": params["surface_id"], "queued": params["surface_id"] in self.cold})
+
     def _mobile_terminal_scroll(self, params):
         if self._surface(params) is None:
             return error("not_found", "Terminal surface not found")
@@ -387,6 +400,9 @@ class FakeCmux:
         self.screens[NEW] = ""
         self.workspaces[0]["terminals"].append(terminal(NEW, "new"))
         return ok({"workspace_id": params.get("workspace_id", WORKSPACE), "surface_id": NEW})
+
+    def _events_stream(self, params):
+        return {"type": "ack", "protocol": "cmux.events", "boot_id": self.boot, "replay_count": 0}
 
     def _surface_close(self, params):
         surface = self._surface(params)
@@ -419,7 +435,9 @@ class Loop:
         self.fake = fake or FakeCmux()
         self.client = client or uuid.uuid4().hex
         self.attachments: dict = {}
-        options = dict({"state_dir": self.fake.state.name, "first_generation": 0}, **(options or {}))
+        options = dict(
+            {"state_dir": self.fake.state.name, "helper_dir": self.fake.helper.name, "first_generation": 0},
+            **(options or {}))
         steps, inherited = [], []
         for step in plan:
             if step != "up":
@@ -1286,7 +1304,7 @@ class AttachmentTests(unittest.TestCase):
     def inputs(self, loop):
         return [m for m, _ in loop.fake.calls
                 if m in ("mobile.terminal.input", "mobile.terminal.paste", "mobile.terminal.scroll",
-                         "surface.send_key", "surface.close")]
+                         "mobile.terminal.mouse", "surface.send_key", "surface.close")]
 
     def test_each_attach_has_its_own_identity(self):
         loop = Loop(self)
@@ -1370,6 +1388,9 @@ class AttachmentTests(unittest.TestCase):
 
     def test_a_disconnected_phone_scrolls_nothing(self):
         self.disconnected({"cmd": "scroll", "lines": 1, "column": 0, "row": 0})
+
+    def test_a_disconnected_phone_clicks_nothing(self):
+        self.disconnected({"cmd": "click", "column": 0, "row": 0})
 
     def test_a_disconnected_phone_closes_nothing(self):
         self.disconnected({"cmd": "close"})
@@ -1457,7 +1478,7 @@ class AttachmentTests(unittest.TestCase):
 
     def test_an_exec_replaced_while_cmux_answers_carries_nothing_out(self):
         for fields in ({"cmd": "input", "text": "a"}, {"cmd": "key", "key": "enter"}, {"cmd": "close"},
-                       {"cmd": "viewport", "columns": 50, "rows": 30}, {"cmd": "settle"}, {"cmd": "scroll", "lines": 2, "column": 7, "row": 4}):
+                       {"cmd": "viewport", "columns": 50, "rows": 30}, {"cmd": "settle"}, {"cmd": "scroll", "lines": 2, "column": 7, "row": 4}, {"cmd": "click", "column": 7, "row": 4}):
             loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
             loop.fake.slow = {"mobile.terminal.viewport": 0.3}
             loop.send(id=2, gen=1, surface_id=ONE, **fields)
@@ -1481,7 +1502,7 @@ class AttachmentTests(unittest.TestCase):
     def test_a_command_that_expires_while_cmux_answers_is_not_carried_out(self):
         for number, fields in enumerate(
                 [{"cmd": "input", "text": "a"}, {"cmd": "key", "key": "enter"}, {"cmd": "close"},
-                 {"cmd": "scroll", "lines": 2, "column": 7, "row": 4}], start=2):
+                 {"cmd": "scroll", "lines": 2, "column": 7, "row": 4}, {"cmd": "click", "column": 7, "row": 4}], start=2):
             loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
             loop.fake.slow = {"mobile.terminal.viewport": 0.3}
             loop.send(id=number, gen=1, surface_id=ONE, deadline=host_now() + 0.15, **fields)
@@ -1617,6 +1638,48 @@ class ScrollTests(unittest.TestCase):
         self.assertEqual(loop.fake.called("mobile.terminal.scroll"), [])
         loop.fake.active_screen = "alternate"
         loop.assert_ok(self.scroll(loop, 3))
+
+    def click(self, loop, identifier, **fields):
+        command = dict({"column": 12, "row": 8}, **fields)
+        loop.send(id=identifier, gen=1, cmd="click", surface_id=ONE, **command)
+        return loop.result(identifier)
+
+    def test_clicks_where_asked_on_either_screen(self):
+        loop = self.start()
+        loop.fake.cold.add(ONE)
+        for number, screen in enumerate(("primary", "alternate"), start=2):
+            loop.fake.active_screen = screen
+            reply = self.click(loop, number)
+            self.assertEqual(
+                {key: reply[key] for key in reply if key not in ("t", "id", "now")},
+                {"ok": True, "surface_id": ONE}, screen)
+        self.assertEqual(loop.fake.called("mobile.terminal.mouse"), [{"surface_id": ONE, "col": 12, "row": 8}] * 2)
+
+    def test_clicks_only_while_the_program_reads_the_mouse(self):
+        loop = self.start()
+        for number, modes in enumerate(
+                ([], [mode(1000, on=False)], [mode(1000, ansi=True)], [mode(1006), mode(9)]), start=2):
+            loop.fake.modes = modes
+            self.assertEqual(self.click(loop, number)["error"]["code"], "no_mouse", modes)
+        for number, code in enumerate((1000, 1002, 1003), start=20):
+            loop.fake.modes = [mode(code)]
+            loop.assert_ok(self.click(loop, number))
+        self.assertEqual(len(loop.fake.called("mobile.terminal.mouse")), 3)
+
+    def test_refuses_what_is_not_a_cell(self):
+        loop = self.start()
+        for number, fields in enumerate(
+                [{"column": -1}, {"row": -1}, {"column": 1.0}, {"row": "4"}, {"column": None}, {"row": True}], start=2):
+            self.assertEqual(self.click(loop, number, **fields)["error"]["code"], "invalid", fields)
+        self.assertEqual(loop.fake.called("mobile.terminal.mouse"), [])
+
+    def test_a_click_takes_no_size_and_needs_the_attachment(self):
+        loop = self.start()
+        self.assertEqual(self.click(loop, 2, attachment=NOBODY)["error"]["code"], "not_attached")
+        loop.assert_ok(self.click(loop, 3))
+        time.sleep(0.3)
+        self.assertIsNone(loop.size_held())
+        self.assertEqual(list(Path(loop.fake.state.name).glob("claim-*")), [])
 
     def test_a_pane_that_shows_no_screen_is_not_scrolled(self):
         loop = self.start()
@@ -2423,6 +2486,289 @@ class BackpressureTests(unittest.TestCase):
         self.assertEqual(
             [e["id"] for e in loop.seen if e["t"] == "result" and e["id"] >= 1000],
             list(range(1000, 1000 + total)))
+
+
+SAID = {"k": "said", "text": "Screened 2% slower on build-host-1, reverting", "at": 1796100000500}
+
+
+def write_summaries(fake, panes, boot="boot-1", v=1, raw=None, wrote="now"):
+    directory = Path(fake.helper.name, "cmux")
+    directory.mkdir(exist_ok=True)
+    path = directory / "summaries.json"
+    new = directory / "new.json"
+    document = {"v": v, "boot": boot, "panes": panes}
+    if wrote is not None:
+        document["wrote"] = int(time.time() * 1000) if wrote == "now" else wrote
+    new.write_text(raw if raw is not None else json.dumps(document))
+    new.chmod(0o600)
+    os.replace(new, path)
+    return path
+
+
+class SummaryTests(unittest.TestCase):
+    """What the Helper writes about each pane, as the loop passes it on."""
+
+    def start(self, fake, **options):
+        options.setdefault("plan", ("up", "up", "up", "up"))
+        return Loop(self, fake=fake, **options)
+
+    def summaries(self, event):
+        return {
+            t["id"]: t.get("summary") for w in event["workspaces"] for t in w["terminals"]}
+
+    def test_a_terminal_carries_what_the_helper_wrote_about_it(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s1")})
+        event = self.start(fake).expect("inventory")
+        self.assertEqual(self.summaries(event), {ONE: SAID, TWO: None})
+        self.assertNotIn("summary", event["workspaces"][0]["terminals"][1])
+
+    def test_the_shape_is_the_shared_vector(self):
+        expected = next(e["line"] for e in VECTORS["events"] if e["name"] == "inventoryWithSummaries")
+        fake = FakeCmux()
+        summaries = {
+            t["id"]: {"session": "s", **t["summary"]}
+            for w in expected["workspaces"] for t in w["terminals"] if "summary" in t}
+        write_summaries(fake, summaries)
+        fake.workspaces = [loop_workspace(expected)]
+        event = self.start(fake).expect("inventory")
+        found = {t["id"]: t for w in event["workspaces"] for t in w["terminals"]}
+        for workspace in expected["workspaces"]:
+            for terminal in workspace["terminals"]:
+                self.assertEqual(found[terminal["id"]].get("summary"), terminal.get("summary"), terminal["id"])
+
+    def test_nothing_is_read_or_asked_without_a_file(self):
+        fake = FakeCmux()
+        loop = self.start(fake)
+        loop.expect("inventory")
+        time.sleep(0.4)
+        self.assertEqual(fake.called("events.stream"), [])
+
+    def test_a_file_that_cannot_be_trusted_gives_every_terminal_none(self):
+        big = json.dumps({"v": 1, "boot": "boot-1", "panes": {ONE: dict(SAID, session="s")}, "pad": "x" * 262144})
+        cases = {
+            "another version": lambda f: write_summaries(f, {ONE: dict(SAID, session="s")}, v=2),
+            "another boot": lambda f: write_summaries(f, {ONE: dict(SAID, session="s")}, boot="boot-0"),
+            "not json": lambda f: write_summaries(f, {}, raw="{nope"),
+            "not an object": lambda f: write_summaries(f, {}, raw="[]"),
+            "over its cap": lambda f: write_summaries(f, {}, raw=big),
+            "a directory": lambda f: Path(f.helper.name, "cmux", "summaries.json").mkdir(parents=True),
+            "a link": lambda f: (
+                write_summaries(f, {ONE: dict(SAID, session="s")}, boot="boot-1"),
+                Path(f.helper.name, "cmux", "real.json").write_text(
+                    Path(f.helper.name, "cmux", "summaries.json").read_text()),
+                Path(f.helper.name, "cmux", "summaries.json").unlink(),
+                Path(f.helper.name, "cmux", "summaries.json").symlink_to(Path(f.helper.name, "cmux", "real.json"))),
+        }
+        for name, make in cases.items():
+            fake = FakeCmux()
+            make(fake)
+            loop = self.start(fake)
+            event = loop.expect("inventory")
+            time.sleep(0.4)
+            self.assertEqual(self.summaries(event), {ONE: None, TWO: None}, name)
+            self.assertFalse(any("summary" in e.get("workspaces", [{}])[0]["terminals"][0]
+                                 for e in loop.seen if e["t"] == "inventory"), name)
+
+    def test_an_entry_that_cannot_be_trusted_is_left_out_alone(self):
+        bad = {
+            "kind": dict(SAID, k="thought"), "newline": dict(SAID, text="a\nb"), "control": dict(SAID, text="a\u0007b"),
+            "bidi": dict(SAID, text="a\u202eb"), "long": dict(SAID, text="x" * 701), "empty": dict(SAID, text=""),
+            "time": dict(SAID, at="soon"), "negative": dict(SAID, at=-1), "none": None, "text": dict(SAID, text=5),
+            "fraction": dict(SAID, at=1.5), "flag": dict(SAID, at=True),
+        }
+        for name, entry in bad.items():
+            fake = FakeCmux()
+            write_summaries(fake, {ONE: dict(SAID, session="s"), TWO: entry})
+            event = self.start(fake).expect("inventory")
+            self.assertEqual(self.summaries(event), {ONE: SAID, TWO: None}, name)
+
+    def test_a_pane_that_is_not_listed_is_not_sent(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s"), NEW: dict(SAID, session="s")})
+        self.assertNotIn(NEW, json.dumps(self.start(fake).expect("inventory")))
+
+    def test_a_boot_cmux_will_not_give_means_no_summaries_until_it_does(self):
+        fake = FakeCmux()
+        fake.errors["events.stream"] = ("method_not_found", "Unknown method")
+        write_summaries(fake, {ONE: dict(SAID, session="s")})
+        loop = self.start(fake)
+        self.assertEqual(self.summaries(loop.expect("inventory")), {ONE: None, TWO: None})
+        del fake.errors["events.stream"]
+        until(lambda: any(
+            e["t"] == "inventory" and self.summaries(e)[ONE] == SAID for e in loop.seen), what="summary")
+
+    def test_a_new_boot_drops_what_the_old_one_wrote(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s")})
+        loop = self.start(fake, plan=("up", "up", "up", "up", "up", "up"))
+        loop.expect("inventory")
+        fake.boot = "boot-2"
+        fake.connections[0].shutdown(socket.SHUT_RDWR)
+        loop.expect("connected", gen=2)
+        later = loop.expect("inventory")
+        time.sleep(0.4)
+        self.assertEqual(self.summaries(later), {ONE: None, TWO: None})
+
+    def test_a_change_alone_is_sent_once_in_a_while(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s")})
+        loop = self.start(fake)
+        loop.expect("inventory")
+        started = time.monotonic()
+        for number in range(12):
+            write_summaries(fake, {ONE: dict(SAID, text="edit %d" % number, session="s")})
+            time.sleep(0.1)
+        time.sleep(0.8)
+        sent = [e for e in loop.seen if e["t"] == "inventory"][1:]
+        self.assertGreaterEqual(len(sent), 2)
+        self.assertLessEqual(len(sent), 4, [self.summaries(e)[ONE] for e in sent])
+        self.assertEqual(self.summaries(sent[-1])[ONE]["text"], "edit 11")
+        self.assertLess(time.monotonic() - started, 4)
+
+    def test_any_other_change_is_not_held_back_by_a_summary(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s")})
+        loop = self.start(fake, timing={"summary_gap": 5.0})
+        loop.expect("inventory")
+        write_summaries(fake, {ONE: dict(SAID, text="again", session="s")})
+        until(lambda: any(
+            e["t"] == "inventory" and self.summaries(e)[ONE]["text"] == "again" for e in loop.seen), what="first change")
+        write_summaries(fake, {ONE: dict(SAID, text="and again", session="s")})
+        with fake.lock:
+            fake.workspaces[0]["terminals"][0]["agent_state"] = "Running"
+        until(lambda: any(
+            e["t"] == "inventory" and e["workspaces"][0]["terminals"][0]["agent_state"] == "Running"
+            for e in loop.seen), timeout=1.5, what="the other change")
+
+    def latest(self, loop):
+        return self.summaries([e for e in loop.seen if e["t"] == "inventory"][-1])
+
+    def test_a_new_program_in_a_pane_does_not_show_the_last_ones_line(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s1")})
+        loop = self.start(fake, timing={"summary_gap": 30.0})
+        self.assertEqual(self.summaries(loop.expect("inventory"))[ONE], SAID)
+        # The foreground of ttys001 was 200; now another process leads it.
+        loop.table.write_text(
+            "  100   100   300 ttys001  -zsh\n  300   300   300 ttys001  /opt/homebrew/bin/claude\n", encoding="utf-8")
+        until(lambda: self.latest(loop)[ONE] is None, timeout=3.0, what="the old line withdrawn")
+        # The Helper keeping its file is not news about the new program.
+        write_summaries(fake, {ONE: dict(SAID, session="s1")})
+        time.sleep(0.5)
+        self.assertIsNone(self.latest(loop)[ONE])
+        # Other words on the same record do not release it.
+        write_summaries(fake, {ONE: dict(SAID, text="reworded", session="s1")})
+        time.sleep(0.5)
+        self.assertIsNone(self.latest(loop)[ONE])
+        write_summaries(fake, {ONE: dict(SAID, text="new program", at=SAID["at"] + 1, session="s2")})
+        until(lambda: (self.latest(loop)[ONE] or {}).get("text") == "new program", timeout=3.0, what="the new line")
+
+    def test_a_program_that_stays_in_its_pane_keeps_its_line_through_the_helpers_rewrites(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s1")})
+        loop = self.start(fake, timing={"summary_gap": 30.0})
+        self.assertEqual(self.summaries(loop.expect("inventory"))[ONE], SAID)
+        for _ in range(4):
+            write_summaries(fake, {ONE: dict(SAID, session="s1")})
+            time.sleep(0.15)
+        self.assertEqual(self.latest(loop)[ONE], SAID)
+        self.assertEqual(len([e for e in loop.seen if e["t"] == "inventory"]), 1)
+
+    def test_a_file_the_helper_is_not_keeping_is_not_believed(self):
+        stale = int(time.time() * 1000) - 200_000
+        ahead = int(time.time() * 1000) + 10_000
+        for name, wrote in (("old", stale), ("ahead", ahead), ("missing", None), ("text", "now?"), ("float", 1.5e12)):
+            fake = FakeCmux()
+            write_summaries(fake, {ONE: dict(SAID, session="s")}, wrote=wrote)
+            loop = self.start(fake)
+            event = loop.expect("inventory")
+            time.sleep(0.3)
+            self.assertEqual(self.summaries(event), {ONE: None, TWO: None}, name)
+            self.assertIsNone(self.latest(loop)[ONE], name)
+
+    def test_a_file_that_goes_unkept_while_the_loop_runs_is_withdrawn_at_once(self):
+        fake = FakeCmux()
+        write_summaries(fake, {ONE: dict(SAID, session="s")})
+        loop = self.start(fake, timing={"summary_age": 1.0, "summary_gap": 30.0})
+        self.assertEqual(self.summaries(loop.expect("inventory"))[ONE], SAID)
+        # A change alone has just been sent, so another would wait half a minute.
+        write_summaries(fake, {ONE: dict(SAID, text="again", session="s")})
+        until(lambda: (self.latest(loop)[ONE] or {}).get("text") == "again", what="the change")
+        until(lambda: self.latest(loop)[ONE] is None, timeout=4.0, what="withdrawal")
+
+    def test_a_timestamp_or_a_document_that_cannot_be_read_costs_only_itself(self):
+        huge = '{"v":1,"boot":"boot-1","wrote":%d,"panes":{"%s":{"k":"said","text":"a","at":%s},"%s":{"k":"said","text":"b","at":5}}}'
+        now = int(time.time() * 1000)
+        for name, at in (("huge", "9" * 400), ("float", "1e999"), ("fraction", "1.5"), ("big", str(10 ** 15))):
+            fake = FakeCmux()
+            write_summaries(fake, {}, raw=huge % (now, ONE, at, TWO))
+            event = self.start(fake).expect("inventory")
+            self.assertEqual(self.summaries(event), {ONE: None, TWO: {"k": "said", "text": "b", "at": 5}}, name)
+        fake = FakeCmux()
+        write_summaries(fake, {}, raw="[" * 200000 + "]" * 200000)
+        loop = self.start(fake)
+        self.assertEqual(self.summaries(loop.expect("inventory")), {ONE: None, TWO: None})
+        loop.fake.workspaces[0]["terminals"][0]["agent_state"] = "Running"
+        until(lambda: any(
+            e["t"] == "inventory" and e["workspaces"][0]["terminals"][0]["agent_state"] == "Running"
+            for e in loop.seen), what="ordinary inventory still working")
+
+    def test_a_heartbeat_that_cannot_be_compared_withdraws_the_summaries_and_costs_nothing_else(self):
+        for name, wrote in (("huge", "9" * 400), ("beyond", str(10 ** 15)), ("negative", "-5")):
+            fake = FakeCmux()
+            raw = '{"v":1,"boot":"boot-1","wrote":%s,"panes":{"%s":{"k":"said","text":"a","at":5}}}' % (wrote, ONE)
+            write_summaries(fake, {}, raw=raw)
+            loop = self.start(fake)
+            self.assertEqual(self.summaries(loop.expect("inventory")), {ONE: None, TWO: None}, name)
+            with fake.lock:
+                fake.workspaces[0]["terminals"][0]["agent_state"] = "Running"
+            until(lambda: any(
+                e["t"] == "inventory" and e["workspaces"][0]["terminals"][0]["agent_state"] == "Running"
+                for e in loop.seen), what="ordinary inventory still working after " + name)
+
+    def test_a_boot_answer_that_cannot_be_parsed_means_no_boot(self):
+        namespace = {"__name__": "cmux_host_loop"}
+        exec(compile(program(), "cmux_host_loop", "exec"), namespace)
+        for line in (b"[" * 50000 + b"\n", b"not json\n", b'{"type":"ack","boot_id":5}\n', b'{"type":"ack"}\n'):
+            ours, theirs = socket.socketpair()
+            self.addCleanup(ours.close)
+            self.addCleanup(theirs.close)
+            # A long line fills the pipe, so it goes from a thread that peek_boot's read frees.
+            threading.Thread(target=ours.sendall, args=(line,), daemon=True).start()
+            self.assertIsNone(namespace["peek_boot"](lambda: (theirs, "/x"), 1.0), line[:20])
+
+    def test_a_file_that_is_removed_is_withdrawn_at_once(self):
+        fake = FakeCmux()
+        path = write_summaries(fake, {ONE: dict(SAID, session="s")})
+        loop = self.start(fake, timing={"summary_gap": 30.0})
+        self.assertEqual(self.summaries(loop.expect("inventory"))[ONE], SAID)
+        write_summaries(fake, {ONE: dict(SAID, text="again", session="s")})
+        until(lambda: self.summaries(
+            [e for e in loop.seen if e["t"] == "inventory"][-1])[ONE]["text"] == "again", what="the change")
+        path.unlink()
+        until(lambda: self.summaries(
+            [e for e in loop.seen if e["t"] == "inventory"][-1])[ONE] is None, timeout=2.0, what="withdrawal")
+
+    def test_the_helper_keeps_its_files_where_the_app_installs_it(self):
+        namespace = {"__name__": "cmux_host_loop"}
+        exec(compile(program(), "cmux_host_loop", "exec"), namespace)
+        directory = namespace["helper_directory"]
+        self.assertEqual(
+            directory({"HOME": "/Users/a"}, "darwin"), "/Users/a/Library/Application Support/kevin/host-helper")
+        self.assertEqual(directory({"HOME": "/home/a"}, "linux"), "/home/a/.local/share/kevin/host-helper")
+        self.assertEqual(
+            directory({"HOME": "/home/a", "XDG_DATA_HOME": "/data"}, "linux"), "/data/kevin/host-helper")
+        self.assertEqual(
+            directory({"HOME": "/home/a", "XDG_DATA_HOME": "relative"}, "linux"), "/home/a/.local/share/kevin/host-helper")
+
+
+def loop_workspace(expected):
+    """The fake's own listing of the terminals a vector names."""
+    terminals = [
+        terminal(t["id"], t["title"], **{k: t[k] for k in ("agent_source", "agent_state") if k in t})
+        for w in expected["workspaces"] for t in w["terminals"]]
+    return workspace(expected["workspaces"][0]["id"], terminals)
 
 
 class ProbeTests(unittest.TestCase):

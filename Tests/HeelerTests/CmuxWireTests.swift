@@ -55,6 +55,7 @@ enum CmuxWireVectors {
         ("viewport", 6, .viewport(attachment, columns: 50, rows: 30)),
         ("viewportTake", 16, .viewport(attachment, columns: 50, rows: 30, take: true)),
         ("scroll", 17, .scroll(attachment, lines: -3, column: 7, row: 4)),
+        ("click", 18, .click(attachment, column: 12, row: 8)),
         ("clearViewport", 7, .clearViewport(attachment)),
         ("settle", 12, .settle(attachment)),
         ("reopen", 13, .attach(surfaceID: surface, reopen: true)),

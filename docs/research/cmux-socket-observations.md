@@ -108,8 +108,9 @@ cmux refuses a disconnected viewer for either is **unverified**.
 In cmux's source, a wheel on an alternate screen whose program reads no mouse becomes arrow keys when mode 1007 is on,
 which can move a selection in a dialog (source, read in a September build by another reviewer; **unverified**). The
 loop's `scroll` command asks about a disconnect first, as for input, then reads the pane's modes, and refuses with
-`no_mouse` unless the alternate screen is active with 1000, 1002 or 1003 on. It sends at most 10 units. It has no click command, since a click can
-choose an option.
+`no_mouse` unless the alternate screen is active with 1000, 1002 or 1003 on. It sends at most 10 units. A `click` command presses and releases at one cell through `mobile.terminal.mouse`, after the
+same disconnect question and a fresh read of the modes, on either screen, and refuses with `no_mouse` unless 1000, 1002
+or 1003 is on. A click can choose an option, so the app decides when to send one.
 
 ## Screens
 
@@ -243,6 +244,27 @@ every 5 s. Until the loop leaves, it renews the size every second, so cmux's own
 
 The pane would then return about 7 to 12 s after the link goes silent. A false release would cost two resizes of the
 Mac pane and no key, attachment or session. A phone in the background would get the same early return.
+
+## Summaries
+
+The Host Helper writes one line about each pane for the app to show under its name, in `cmux/summaries.json` in its own
+directory: `~/Library/Application Support/kevin/host-helper` on a Mac, else `$XDG_DATA_HOME` or `~/.local/share` under
+the same `kevin/host-helper`. The loop does not read transcripts. It passes the line on as `summary` (`k`, `text`, `at`)
+on that pane's row of the inventory.
+
+| Rule in the loop | Why |
+|---|---|
+| The file is opened without following a link, must be a regular file of this user, 256 KB at most, and version 1 | the Helper's folder is writable by its user only, but a link or a pipe there must not be followed |
+| Its `boot` must be the boot cmux reports now, or no pane has a summary | a file from before a restart describes panes that may be gone |
+| An entry is left out alone unless `k` is `ask`, `said`, `prompt` or `error`, its text is one plain line of 700 bytes at most, and `at` is a number | the text is another program's |
+| The file is looked at once a second, and read only when it has changed | a Mac with many panes |
+| The file's `wrote`, whole epoch milliseconds, must be at most 90 s old and at most 5 s ahead, so the Helper rewrites it every 30 s while it runs | a Helper that stopped or was killed leaves its last words |
+| When a pane's foreground process changes, its line is withheld until the Helper's words for it change | a new program in the same pane must not show the last one's line |
+| A summary changing alone is sent at most once in 2 s, but one that is withdrawn goes at once | each inventory is a screenful of rows, and removing text must not wait |
+
+cmux reports its boot only in the acknowledgement of `events.stream`. Without `after_seq` that stream replays nothing, so
+the loop opens one, reads that line and closes it, once a connection and again after 30 s if cmux refused (source,
+`CmuxEventBus.subscribe`, not yet measured). The loop never asks without a file to read.
 
 ## Inventory
 

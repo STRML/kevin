@@ -93,6 +93,10 @@ enum CmuxCommand: Equatable, Sendable {
     /// alternate screen reads the mouse as the command arrives. A movement is stale soon, so one that has
     /// not started out by `sendBy` is dropped unsent.
     case scroll(CmuxAttachment, lines: Int, column: Int, row: Int, sendBy: ContinuousClock.Instant? = nil)
+    /// One press and release at the pane's cell, counted from 0. Refused `noMouse`
+    /// unless the program reads the mouse as the command arrives, on either screen.
+    /// Dropped unsent once `sendBy` has passed, like a scroll.
+    case click(CmuxAttachment, column: Int, row: Int, sendBy: ContinuousClock.Instant? = nil)
     /// Nil opens it in the workspace selected on the Mac. cmux starts `argv`
     /// as the terminal's own program under the login shell, so nothing is ever
     /// typed into a shell to launch it. No `argv` opens a shell.
@@ -139,7 +143,7 @@ enum CmuxCommand: Equatable, Sendable {
         switch self {
         case .detach(let attachment), .input(let attachment, _, _), .key(let attachment, _),
             .viewport(let attachment, _, _, _), .clearViewport(let attachment), .settle(let attachment),
-            .scroll(let attachment, _, _, _, _), .closeSurface(let attachment, _):
+            .scroll(let attachment, _, _, _, _), .click(let attachment, _, _, _), .closeSurface(let attachment, _):
             attachment
         case .attach, .createTerminal, .closeWorkspace:
             nil
@@ -172,6 +176,9 @@ enum CmuxCommand: Equatable, Sendable {
             line.lines = lines
             line.column = column
             line.row = row
+        case .click(_, let column, let row, _):
+            line.column = column
+            line.row = row
         case .createTerminal(let workspace, let cwd, let argv, let environment):
             line.workspaceID = workspace
             line.cwd = cwd
@@ -198,6 +205,7 @@ enum CmuxCommand: Equatable, Sendable {
         case .clearViewport: "clear_viewport"
         case .settle: "settle"
         case .scroll: "scroll"
+        case .click: "click"
         case .createTerminal: "create_terminal"
         case .closeSurface, .closeWorkspace: "close"
         }
@@ -427,7 +435,7 @@ struct CmuxCommandError: Error, Equatable, Sendable {
         static let busy = Code(rawValue: "busy")
         /// A resize from a viewer that does not own the size. Nothing was sent.
         static let notOwner = Code(rawValue: "not_owner")
-        /// A scroll while no full-screen program reads the mouse. Nothing was sent.
+        /// A scroll or a click while no program reads the mouse. Nothing was sent.
         static let noMouse = Code(rawValue: "no_mouse")
     }
 

@@ -486,7 +486,7 @@ actor CmuxHostLoopSession {
             guard reply != nil else { return }
             current.forget(attachment)
             viewports.remove(attachment)
-        case .input, .key, .viewport, .settle, .scroll, .createTerminal, .closeWorkspace:
+        case .input, .key, .viewport, .settle, .scroll, .click, .createTerminal, .closeWorkspace:
             break
         }
     }
@@ -615,15 +615,18 @@ extension Result<CmuxReply, CmuxCommandError> {
 extension CmuxCommand {
     /// The time it must have started out by, for one that does.
     fileprivate var sendBy: ContinuousClock.Instant? {
-        guard case .scroll(_, _, _, _, let sendBy) = self else { return nil }
-        return sendBy
+        switch self {
+        case .scroll(_, _, _, _, let sendBy), .click(_, _, _, let sendBy): return sendBy
+        default: return nil
+        }
     }
 
     /// Whether it only gives a size back.
     fileprivate var isRelease: Bool {
         switch self {
         case .detach, .clearViewport: true
-        case .attach, .input, .key, .viewport, .settle, .scroll, .createTerminal, .closeSurface, .closeWorkspace:
+        case .attach, .input, .key, .viewport, .settle, .scroll, .click, .createTerminal, .closeSurface,
+            .closeWorkspace:
             false
         }
     }
