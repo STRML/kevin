@@ -11,6 +11,17 @@ extension CmuxConsoleProjection {
         return HerdrCoreTerminalRecord(cmuxSurfaceID: id, foregroundPID: pid, kind: agent.kind, cwd: agent.cwd)
     }
 
+    private static func takesBracketedPaste(_ grid: CmuxGrid) -> Bool {
+        grid.modes.contains { !$0.ansi && $0.code == 2004 && $0.on }
+    }
+
+    private func chatForeground(_ id: String) -> CmuxChatForeground? {
+        guard let kind = agentsByPane[id]?.agent.kind,
+              let pid = inventory?.workspaces.lazy.flatMap(\.terminals).first(where: { $0.id == id })?.foregroundPID
+        else { return nil }
+        return CmuxChatForeground(pid: pid, kind: kind)
+    }
+
     private func binder(_ id: String, program: ChatProgram) throws -> HerdrCoreSessionBinder {
         guard let services = transport?.hostServices,
               let tty = inventory?.workspaces.lazy.flatMap(\.terminals).first(where: { $0.id == id })?.tty,
@@ -117,9 +128,9 @@ extension CmuxConsoleProjection {
             try await AsyncDeadline.run(for: self.chatDeadline) {
                 try await self.writeChat(typing, to: surface, user: user)
             }
-        }, writeUnlessTyped: { typing, mark in
+        }, writeUnlessTyped: { typing, mark, check in
             try await AsyncDeadline.run(for: self.chatDeadline) {
-                try await self.writeChat(typing, to: surface, user: user, unlessTypedSince: mark)
+                try await self.writeChat(typing, to: surface, user: user, unlessTypedSince: mark, passing: check)
             }
         }, settle: {
             try await AsyncDeadline.run(for: self.chatDeadline) {
@@ -144,15 +155,16 @@ extension CmuxConsoleProjection {
         guard let agent = agentsByPane[pane]?.agent, let program = ChatProgram(rawValue: agent.kind) else { throw unavailable }
         let record = try chatRecord(pane, program: program)
         guard let holder = try await binder(pane, program: program).cmuxChatHolder(of: record, connectionID: surface.connectionID),
-              record == (try? chatRecord(pane, program: program)), let grid = surface.grid else { throw unavailable }
+              record == (try? chatRecord(pane, program: program)), let foreground = chatForeground(pane),
+              let grid = surface.grid else { throw unavailable }
         try Task.checkCancellation()
         try require(surface, user: user)
         var screen = grid.chatScreen
         screen.cmuxDialogRead = CmuxDialogRead(holder: holder, showsLiveRows: grid.showsLiveRows, localWrites: localWrites)
         let blocked = BlockedDialogParser.parse(screen, program: program).fingerprint != nil
         return CmuxChatSnapshot(holder: holder, screen: screen,
-                                bracketedPaste: grid.modes.contains { !$0.ansi && $0.code == 2004 && $0.on },
-                                blocked: blocked, localWrites: localWrites, showsLiveRows: grid.showsLiveRows)
+                                bracketedPaste: Self.takesBracketedPaste(grid), blocked: blocked,
+                                localWrites: localWrites, showsLiveRows: grid.showsLiveRows, foreground: foreground)
     }
 
     /// The loop sends a screen only when it changes. A settle has it send the
@@ -184,8 +196,10 @@ extension CmuxConsoleProjection {
         return reply
     }
 
-    private func writeChat(_ typing: BlockedScreenIO.Typing, to surface: Surface,
-                           user: UUID, unlessTypedSince mark: Int? = nil) async throws -> CmuxChatDelivery {
+    private func writeChat(
+        _ typing: BlockedScreenIO.Typing, to surface: Surface, user: UUID, unlessTypedSince mark: Int? = nil,
+        passing check: CmuxChatCheck? = nil
+    ) async throws -> CmuxChatDelivery {
         let commands = try Self.chatCommands(typing, to: attachment(of: surface))
         var typed = mark
         var delivery = CmuxChatDelivery.sent
@@ -201,10 +215,18 @@ extension CmuxConsoleProjection {
                     }
                     try Task.checkCancellation()
                     try self.require(surface, user: user)
-                    // The newest screen, which may have changed since the read.
-                    guard mark == nil || surface.grid?.showsLiveRows == true else {
-                        if index == 0 { throw HerdrCoreChatTyping.Refusal(message: CmuxChatTyping.notLive) }
-                        throw CmuxFailure.deliveryUnknown
+                    // The newest the Host has sent, which may have moved since the
+                    // read. Later keys of one write move it themselves.
+                    if let check {
+                        guard let grid = surface.grid, grid.showsLiveRows else {
+                            if index == 0 { throw HerdrCoreChatTyping.Refusal(message: CmuxChatTyping.notLive) }
+                            throw CmuxFailure.deliveryUnknown
+                        }
+                        if index == 0 {
+                            try check(CmuxChatSight(
+                                screen: grid.chatScreen, bracketedPaste: Self.takesBracketedPaste(grid),
+                                foreground: self.chatForeground(surface.id)))
+                        }
                     }
                     return (try await surface.transport.send(command, generation: surface.generation), expected)
                 }

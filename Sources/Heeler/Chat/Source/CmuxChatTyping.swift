@@ -17,7 +17,25 @@ struct CmuxChatSnapshot: Sendable {
     var localWrites = 0
     /// False where the rows may be scrolled back from what the program shows.
     let showsLiveRows: Bool
+    let foreground: CmuxChatForeground
 }
+
+/// A pane's foreground process and Agent as the Host last listed them. The
+/// process a Chat is bound to can be a child of this one.
+struct CmuxChatForeground: Equatable, Sendable {
+    let pid: Int
+    let kind: String
+}
+
+/// The pane as a checked write is about to leave for it.
+struct CmuxChatSight: Sendable {
+    let screen: ANSIScreen
+    let bracketedPaste: Bool
+    let foreground: CmuxChatForeground?
+}
+
+/// Throws, so that nothing is sent, once the pane has moved on from what was read.
+typealias CmuxChatCheck = @MainActor @Sendable (CmuxChatSight) throws -> Void
 
 enum CmuxChatDelivery: Equatable, Sendable {
     case sent
@@ -31,10 +49,12 @@ enum CmuxChatDelivery: Equatable, Sendable {
 struct CmuxChatAttach: Sendable {
     let read: @MainActor @Sendable () async throws -> CmuxChatSnapshot
     let write: @MainActor @Sendable (BlockedScreenIO.Typing) async throws -> CmuxChatDelivery
-    /// As `write`, for input that rests on a snapshot: throws
-    /// `CmuxChatTyping.TypedElsewhere`, with nothing sent, once a Terminal view
-    /// has typed since the one that counted this many `localWrites`.
-    let writeUnlessTyped: @MainActor @Sendable (BlockedScreenIO.Typing, Int) async throws -> CmuxChatDelivery
+    /// As `write`, for input that rests on a snapshot. Nothing is sent, and it
+    /// throws, once a Terminal view has typed since the snapshot that counted
+    /// this many `localWrites` (`CmuxChatTyping.TypedElsewhere`), or the check
+    /// throws as the input leaves.
+    let writeUnlessTyped: @MainActor @Sendable (
+        BlockedScreenIO.Typing, Int, @escaping CmuxChatCheck) async throws -> CmuxChatDelivery
     let settle: @MainActor @Sendable () async throws -> Void
     let close: @MainActor @Sendable () async -> Void
 }
@@ -43,6 +63,9 @@ struct CmuxChatAttach: Sendable {
 final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     private typealias Refusal = HerdrCoreChatTyping.Refusal
     struct TypedElsewhere: Error, Equatable {}
+    struct ScreenChanged: Error, Equatable {}
+    private typealias Basis = (localWrites: Int, check: CmuxChatCheck)
+    private typealias ScreenTest = @MainActor @Sendable (ANSIScreen) -> Bool
     private let open: @MainActor () async throws -> CmuxChatAttach
     /// Lives with the pane, including while a reconnect replaces its typing lease.
     @MainActor final class InputState {
@@ -103,11 +126,11 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
 
     @discardableResult
     private func write(_ input: BlockedScreenIO.Typing, on lease: CmuxChatAttach,
-                       since mark: Int?) async throws -> CmuxChatDelivery {
+                       restingOn basis: Basis?) async throws -> CmuxChatDelivery {
         do {
             let delivery: CmuxChatDelivery
-            if let mark {
-                delivery = try await lease.writeUnlessTyped(input, mark)
+            if let basis {
+                delivery = try await lease.writeUnlessTyped(input, basis.localWrites, basis.check)
             } else {
                 delivery = try await lease.write(input)
             }
@@ -115,7 +138,8 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
             if delivery == .queued, case .paste = input { state.needsSettlement = true }
             return delivery
         } catch {
-            if !(error is TerminalAttachInputError || error is Refusal || error is TypedElsewhere) {
+            if !(error is TerminalAttachInputError || error is Refusal
+                || error is TypedElsewhere || error is ScreenChanged) {
                 state.needsSettlement = true
             }
             throw error
@@ -149,9 +173,16 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 throw Refusal(message: ComposerRefusal.programNotAcceptingPaste.message)
             }
             try Task.checkCancellation()
+            var basis: Basis?
+            if check != nil {
+                var multiline = false
+                if case .paste(let text) = input { multiline = text.contains(where: \.isNewline) }
+                basis = (sample.localWrites, Self.unmoved(
+                    since: sample, needsPasteMode: multiline, screen: Self.sameQuestion(as: sample)))
+            }
             do {
-                try await write(input, on: attach, since: check == nil ? nil : sample.localWrites)
-            } catch is TypedElsewhere {
+                try await write(input, on: attach, restingOn: basis)
+            } catch is TypedElsewhere, is ScreenChanged {
                 throw Refusal(message: BlockedCardStore.changedMessage)
             }
         }
@@ -175,9 +206,13 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 let pasteStarted = clock.now()
                 let pasted: CmuxChatDelivery
                 do {
-                    pasted = try await write(.paste(text), on: lease, since: before.localWrites)
+                    let unmoved = Self.unmoved(
+                        since: before, needsPasteMode: true, screen: Self.sameDialog(as: before))
+                    pasted = try await write(.paste(text), on: lease, restingOn: (before.localWrites, unmoved))
                 } catch is TypedElsewhere {
                     return .refused(.inputNotReady(Self.typedBeforePaste))
+                } catch is ScreenChanged {
+                    return .refused(.agentBlocked)
                 } catch is TerminalAttachInputError {
                     return .failed(Self.disconnected)
                 } catch let refusal as Refusal {
@@ -195,11 +230,14 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                     return .refused(.notSubmitted(Self.pastedOnly))
                 }
                 do {
-                    try await write(.keys(["enter"]), on: lease, since: before.localWrites)
+                    // The screen with the draft on it, and the input counted before it.
+                    let unmoved = Self.unmoved(since: after, needsPasteMode: false, screen: Self.sameDialog(as: after))
+                    try await write(.keys(["enter"]), on: lease, restingOn: (before.localWrites, unmoved))
                     return .submitted
                 } catch is TypedElsewhere {
                     return .refused(.notSubmitted(Self.typedAfterPaste))
-                } catch let error where error is TerminalAttachInputError || error is Refusal {
+                } catch let error
+                    where error is TerminalAttachInputError || error is Refusal || error is ScreenChanged {
                     return .refused(.notSubmitted(Self.pastedOnly))
                 } catch {
                     return .outcomeUnknown
@@ -210,6 +248,35 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         } catch {
             return .failed(Self.disconnected)
         }
+    }
+
+    private static func unmoved(
+        since sample: CmuxChatSnapshot, needsPasteMode: Bool, screen holds: @escaping ScreenTest
+    ) -> CmuxChatCheck {
+        { newest in
+            guard newest.foreground == sample.foreground else { throw Refusal(message: Self.agentChanged) }
+            guard !needsPasteMode || newest.bracketedPaste else {
+                throw Refusal(message: ComposerRefusal.programNotAcceptingPaste.message)
+            }
+            guard holds(newest.screen) else { throw ScreenChanged() }
+        }
+    }
+
+    /// Holds while no dialog has appeared, gone or changed since `sample`. The
+    /// text around it may move, as a working Agent's does.
+    private static func sameDialog(as sample: CmuxChatSnapshot) -> ScreenTest {
+        let program = sample.holder.program
+        let read = BlockedDialogParser.parse(sample.screen, program: program)
+        return { BlockedDialogParser.parse($0, program: program) == read }
+    }
+
+    /// As `sameDialog`, and where `sample` shows no dialog to compare, every row
+    /// has to be unchanged.
+    private static func sameQuestion(as sample: CmuxChatSnapshot) -> ScreenTest {
+        let dialogHolds = sameDialog(as: sample)
+        let showsDialog = BlockedDialogParser.parse(sample.screen, program: sample.holder.program).fingerprint != nil
+        let rows = sample.screen.rows
+        return { dialogHolds($0) && (showsDialog || $0.rows == rows) }
     }
 
     static let notLive = String(localized: "cmux did not say this is the live screen, so Kevin sent nothing. Check the terminal and type there.")

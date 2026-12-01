@@ -773,7 +773,7 @@ extension CmuxConsoleProjectionTests {
         // screen from before it is held.
         let lease = try await project.openChat(pane)
         await #expect(throws: CmuxChatTyping.TypedElsewhere.self) {
-            try await lease.writeUnlessTyped(.keys(["1"]), read)
+            try await lease.writeUnlessTyped(.keys(["1"]), read, { _ in })
         }
         await lease.close()
         try await view.session.sendAcknowledged(Data("a".utf8))
@@ -841,7 +841,7 @@ extension CmuxConsoleProjectionTests {
         try await view.run.value
         let lease = try await project.openChat(pane)
         await #expect(throws: CmuxChatTyping.TypedElsewhere.self) {
-            try await lease.writeUnlessTyped(.keys(["1"]), mark)
+            try await lease.writeUnlessTyped(.keys(["1"]), mark, { _ in })
         }
         await lease.close()
     }

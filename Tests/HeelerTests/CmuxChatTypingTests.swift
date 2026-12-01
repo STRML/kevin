@@ -29,6 +29,9 @@ struct CmuxChatTypingTests {
         var beforeCheckedWrite: (() -> Void)?
         /// Whether the screen read is the live one, not the Mac's scrolled view.
         var live = true
+        /// The pane's foreground process as the Host lists it.
+        var foregroundPID = 42
+        var foreground: CmuxChatForeground { CmuxChatForeground(pid: foregroundPID, kind: program.rawValue) }
 
         private func type(_ input: BlockedScreenIO.Typing) async throws -> CmuxChatDelivery {
             let sent: [String] =
@@ -56,12 +59,14 @@ struct CmuxChatTypingTests {
                         holder: CmuxChatHolder(surfaceID: "surface", connectionID: self.connectionID,
                                                pid: self.pid, program: self.program, start: self.start),
                         screen: ANSIScreenDecoder.decode(self.paint), bracketedPaste: self.bracketed, blocked: self.blocked,
-                        localWrites: self.localWrites, showsLiveRows: self.live)
+                        localWrites: self.localWrites, showsLiveRows: self.live, foreground: self.foreground)
                 },
                 write: { input in try await self.type(input) },
-                writeUnlessTyped: { input, mark in
+                writeUnlessTyped: { input, mark, stillShows in
                     self.beforeCheckedWrite?()
                     guard mark == self.localWrites else { throw CmuxChatTyping.TypedElsewhere() }
+                    try stillShows(CmuxChatSight(screen: ANSIScreenDecoder.decode(self.paint),
+                                                 bracketedPaste: self.bracketed, foreground: self.foreground))
                     return try await self.type(input)
                 },
                 settle: {
@@ -119,6 +124,55 @@ struct CmuxChatTypingTests {
             try await typing.blockedScreen.type(.keys(["1"]), whileShowing: { _ in true })
         }
         #expect(pane.writes == (afterThePaste ? ["one"] : []))
+    }
+
+    @Test(arguments: [false, true])
+    func aDialogThatArrivesAsASendLeavesGetsNothing(afterThePaste: Bool) async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        let dialog = try ScreenFixture.text("claude-02-c1-bash-blocked")
+        var leaving = 0
+        pane.beforeCheckedWrite = {
+            leaving += 1
+            if leaving == (afterThePaste ? 2 : 1) { pane.paint = dialog }
+        }
+        let outcome = await typing.send("one", route: .chat, attach: nil)
+        #expect(pane.writes == (afterThePaste ? ["one"] : []))
+        switch outcome {
+        case .refused(.agentBlocked) where !afterThePaste: break
+        case .refused(.notSubmitted) where afterThePaste: break
+        default: Issue.record("Reported as \(outcome)")
+        }
+        #expect(pane.settles == 0)
+    }
+
+    @Test(arguments: ["foreground", "paste mode"])
+    func aSendStopsWhenThePaneMovesOnAsItsPasteLeaves(moved: String) async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.beforeCheckedWrite = {
+            if moved == "foreground" { pane.foregroundPID = 99 } else { pane.bracketed = false }
+        }
+        let outcome = await typing.send("one", route: .chat, attach: nil)
+        if case .refused(.inputNotReady) = outcome {} else { Issue.record("Reported as \(outcome)") }
+        #expect(pane.writes.isEmpty)
+        #expect(pane.settles == 0)
+    }
+
+    @Test func aCardAnswerCheckedOnOneDialogIsNotTypedIntoTheNext() async throws {
+        let pane = Pane()
+        pane.paint = try ScreenFixture.text("claude-02-c1-bash-blocked")
+        let next = try ScreenFixture.text("claude-14-c4-review")
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.beforeCheckedWrite = { pane.paint = next }
+        await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
+            try await typing.blockedScreen.type(.keys(["1"]), whileShowing: { _ in true })
+        }
+        #expect(pane.writes.isEmpty)
+        #expect(pane.settles == 0)
     }
 
     @Test func aCardIsNotAnsweredOnceThePaneWasTypedIntoSinceItWasRead() async throws {
