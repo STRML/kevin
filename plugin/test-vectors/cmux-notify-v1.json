@@ -54,6 +54,44 @@
       ]
     },
     {
+      "name": "a second prompt after one answered off the Mac pushes again",
+      "steps": [
+        { "prompt": true },
+        { "hook": "PermissionRequest" },
+        { "notify": "Permission" },
+        { "expect": ["blocked"] },
+        { "running": true },
+        { "hook": "PermissionRequest" },
+        { "notify": "Permission" },
+        { "expect": ["blocked"] },
+        { "notify": "Waiting" },
+        { "expect": [] }
+      ]
+    },
+    {
+      "name": "a question asked after one answered off the Mac pushes again",
+      "steps": [
+        { "prompt": true },
+        { "notify": "Needs input" },
+        { "expect": ["blocked"] },
+        { "running": true },
+        { "hook": "AskUserQuestion" },
+        { "notify": "Needs input" },
+        { "expect": ["blocked"] }
+      ]
+    },
+    {
+      "name": "a request reported after its own prompt does not push twice",
+      "steps": [
+        { "prompt": true },
+        { "notify": "Permission" },
+        { "hook": "PermissionRequest" },
+        { "expect": ["blocked"] },
+        { "notify": "Permission" },
+        { "expect": [] }
+      ]
+    },
+    {
       "name": "a finished turn pushes Done once and the idle reminder adds nothing",
       "steps": [
         { "prompt": true },

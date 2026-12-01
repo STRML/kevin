@@ -12,6 +12,9 @@ const STREAM_SILENCE_MS = 45_000;
 const LINE_LIMIT = 8 * 1024 * 1024;
 const REFUSAL_CODES = /auth|denied|forbidden|unauthorized/i;
 
+/** cmux answered, and the answer was an error. */
+export class CmuxRequestError extends Error {}
+
 export class CmuxRefusedError extends Error {
   constructor(detail) {
     super(detail);
@@ -79,7 +82,7 @@ export function openRequests(connect) {
       if (waiting === undefined) return;
       pending.delete(frame.id);
       if (frame.ok === true) waiting.resolve(frame.result);
-      else waiting.reject(new Error(`cmux refused ${waiting.method}: ${frame.error?.code ?? "unknown error"}`));
+      else waiting.reject(new CmuxRequestError(`cmux refused ${waiting.method}: ${frame.error?.code ?? "unknown error"}`));
     },
     onClose(reason) {
       closed = reason;
@@ -107,14 +110,24 @@ export function openRequests(connect) {
   };
 }
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
 /**
  * Subscribes to the event stream. `acknowledged` resolves with the ack frame,
  * `closed` with why the stream ended.
  */
 export function openEventStream(connect, params, onEvent) {
   const socket = connect();
-  const acknowledged = Promise.withResolvers();
-  const closed = Promise.withResolvers();
+  const acknowledged = deferred();
+  const closed = deferred();
   let silence = null;
   let drop = () => {};
   const expectMore = () => {

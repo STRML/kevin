@@ -144,6 +144,8 @@ suite("cmux notification vectors", () => {
       processes = scenario.processes ?? {};
       if (scenario.agent === null) cmux.addPane("a", { source: null });
       for (const step of scenario.before ?? []) STEPS.notify(step, step.pane ?? "a");
+      // "Before" means an earlier millisecond than the watcher's first look.
+      await sleep(5);
       startHelper();
       await settle();
       let from = 0;
@@ -153,7 +155,9 @@ suite("cmux notification vectors", () => {
           continue;
         }
         await settle();
-        assert.deepEqual(sent.slice(from).map(({ payload }) => payload.status), step.expect, logs.join("\n"));
+        const pushed = sent.slice(from).map(({ payload }) => payload);
+        const context = [JSON.stringify(pushed), ...logs].join("\n");
+        assert.deepEqual(pushed.map((payload) => payload.status), step.expect, context);
         from = sent.length;
       }
     });
@@ -375,6 +379,39 @@ suite("cmux connection", () => {
     cmux.notify("a", "Completed");
     await settle();
     assert.deepEqual(sent.map(({ payload }) => payload.status), ["done"]);
+  });
+
+  for (const method of ["window.list", "system.identify"]) {
+    test(`keeps pushing with nothing counted as seen when ${method} fails, and says so once`, async () => {
+      cmux.failing.add(method);
+      cmux.focused = surfaceId("a");
+      startHelper();
+      await settle();
+      cmux.hook("a", "UserPromptSubmit");
+      await settle();
+      cmux.notify("a", "Completed");
+      await settle();
+      assert.deepEqual(sent.map(({ payload }) => payload.status), ["done"]);
+      assert.equal(logs.filter((line) => line.includes(method)).length, 1);
+    });
+  }
+
+  test("looks again for a notification or a prompt, not for every tool", async () => {
+    helper = start({
+      directory,
+      connect: cmux.connect,
+      inspectProcess: async (pid) => processVerdict(pid),
+      timings: { ...TIMINGS, pollMs: 60_000 },
+    });
+    await waitFor(() => cmux.snapshots === 1, "the first snapshot");
+    for (let tool = 0; tool < 5; tool += 1) {
+      cmux.hook("a", "PreToolUse");
+      cmux.running("a");
+      await sleep(20);
+    }
+    assert.equal(cmux.snapshots, 1);
+    cmux.notify("a", "Completed");
+    await waitFor(() => cmux.snapshots === 2, "a snapshot for the notification");
   });
 
   test("asks cmux for nothing but reads", async () => {
