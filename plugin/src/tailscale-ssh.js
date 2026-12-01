@@ -130,7 +130,7 @@ export function detectTailscaleSSH({ run = runTailscale } = {}) {
  * tailscaled instead of OpenSSH, or null when the selection is fine.
  *
  * `advice` says how to change the port where that is not `pair.json`:
- * `kevin-pair` takes it as an argument.
+ * `heeler-pair` takes it as an argument.
  *
  * @param {{addresses: string[], sshPort: number,
  *          tailscale: {enabled: boolean, addresses: string[]},

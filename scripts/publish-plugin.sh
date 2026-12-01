@@ -34,8 +34,9 @@ DEV_ONLY="test test-vectors"
 # never on the plugin branch (ADRs 0033 and 0046), so their files never count
 # as plugin changes. Optional: earlier sources lack them.
 HELPER_ONLY="helper claude-code"
-# kevin-pair's README (ADR 0057). Nothing publishes it; it stays off the
-# plugin branch. Optional likewise.
+# heeler-pair's npm manifest and README (ADR 0057), which
+# scripts/publish-pair-cli.sh publishes over src and a plugin test reads.
+# Optional likewise.
 NPM_ONLY="pair-cli"
 # Repository tools the plugin tests run, placed where they sit on main.
 TEST_TOOLS="scripts/generate-usage-pricing.mjs"

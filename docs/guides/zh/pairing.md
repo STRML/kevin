@@ -97,25 +97,18 @@ herdr plugin action invoke heeler.pair
 
 **运行位置：Mac 或 Linux**
 
-只运行 Herdr Core、Tmux 或 Rex、没有 Herdr 的机器没有插件可以显示配对码。按[步骤 1](#1-开启-ssh) 开启 SSH，然后以 Kevin 要登录的账户，在这台机器的终端中运行 `kevin-pair`。需要 [Node.js](https://nodejs.org/) 20 或更高版本，以及这台机器上的本仓库检出目录。在检出目录的顶层，先安装一次依赖，再启动命令：
+只运行 Herdr Core、Tmux 或 Rex、没有 Herdr 的机器没有插件可以显示配对码。按[步骤 1](#1-开启-ssh) 开启 SSH，然后以 Heeler 要登录的账户，在这台机器的终端中运行下面的命令。需要 [Node.js](https://nodejs.org/) 20 或更高版本，以及 0.1.20 之后的 Heeler 版本：
 
 ```sh
-npm ci --prefix plugin
-node plugin/src/pair-cli.js
+npx -y heeler-pair@latest
 ```
 
-想直接输入 `kevin-pair`，可以把该文件链接到 `PATH` 中的目录：
-
-```sh
-ln -s "$PWD/plugin/src/pair-cli.js" ~/.local/bin/kevin-pair
-```
-
-命令不会发布到 npm，也不会安装其他内容。它显示的界面与弹窗相同：勾选 iPhone 或 iPad 能访问到的地址，按 Enter，然后按[步骤 4](#4-在-heeler-中扫码) 扫描二维码。Kevin 会列出在这台机器上找到的 Server，例如 **Herdr Core** 和 **Tmux**。尚未运行的 Server 可以之后在 Host 页面上打开。
+`npx` 会下载并运行这条命令，不会留下任何安装内容。它显示的界面与弹窗相同：勾选 iPhone 或 iPad 能访问到的地址，按 Enter，然后按[步骤 4](#4-在-heeler-中扫码) 扫描二维码。Heeler 会列出在这台机器上找到的 Server，例如 **Herdr Core** 和 **Tmux**。尚未运行的 Server 可以之后在 Host 页面上打开。
 
 机器位于端口映射之后时，直接用参数传入 iPhone 或 iPad 实际访问的地址和端口，无需编写 `pair.json`：
 
 ```sh
-node plugin/src/pair-cli.js --port 2222 --address 192.168.1.10
+npx -y heeler-pair@latest --port 2222 --address 192.168.1.10
 ```
 
 在 **Herdr Core**、**Tmux** 和 **Rex** Server 上，Agent Notifications、Live Activity 和 Usage 需要 Host Helper，Heeler 会在对应 Server 的页面上提供安装入口，参见[连接 Herdr Core](herdr-core.md#host-helper)、[连接 Tmux](tmux.md#host-helper) 和[连接 Rex](rex.md#host-helper)。Rex 需要 Host Helper 0.5.14 或更新版本。
@@ -167,6 +160,6 @@ node plugin/src/pair-cli.js --port 2222 --address 192.168.1.10
 
 ## herdr-app / Herdr Core
 
-配对会列出在这台机器上找到的每个 Server。如果 Agent 是在 Herdr 桌面端中启动的，请在最后一步保持勾选 **Herdr Core**，或稍后在 Host 页面上打开它。安装了桌面端但没有 `herdr` 命令的机器，可以使用 [`kevin-pair`](#配对没有-herdr-的机器) 配对。在 Windows 上请[通过 SSH 添加 Host](herdr-core.md)。
+配对会列出在这台机器上找到的每个 Server。如果 Agent 是在 Herdr 桌面端中启动的，请在最后一步保持勾选 **Herdr Core**，或稍后在 Host 页面上打开它。安装了桌面端但没有 `herdr` 命令的机器，可以使用 [`heeler-pair`](#配对没有-herdr-的机器) 配对。在 Windows 上请[通过 SSH 添加 Host](herdr-core.md)。
 
 核对依据为 Heeler 插件 0.6.0（2026-10-14）。

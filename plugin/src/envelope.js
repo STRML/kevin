@@ -112,7 +112,7 @@ export function validateEndpoint({ socketPath, herdrPath }) {
 /**
  * Encode a Pairing Code payload into its canonical string: v2 when it
  * carries a Herdr Endpoint (`socketPath`, `herdrPath`), v3 when it is a
- * machine code (`machine: true`, from `kevin-pair`, which runs outside
+ * machine code (`machine: true`, from `heeler-pair`, which runs outside
  * herdr and so names no server), v1 otherwise.
  *
  * Key order is fixed so the same payload always yields the same code; the
