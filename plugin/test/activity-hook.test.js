@@ -778,3 +778,19 @@ suite("activity-hook: Claude Code Account suggestions", () => {
     assert.equal(Object.keys(file.panes).length, 3);
   });
 });
+
+suite("activity-hook: no relay of its own", () => {
+  for (const url of [undefined, "https://heeler-apns.bybee.dev"]) {
+    test(`sends nothing and says so with relay_url ${url}`, async () => {
+      writeHerdrStub([listedAgent()]);
+      writeRegistration([device()]);
+      writeConfig({ relay_url: url });
+
+      const result = await runHook(statusEvent("working"));
+
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stderr, /no relay_url; sending nothing/);
+      assert.equal(stubInvocations().length, 0);
+    });
+  }
+});

@@ -191,6 +191,10 @@ async function main() {
   if (notifyWorthy && lastNotified === event.status) return; // dedupe
   if (!notifyWorthy && lastNotified === null) return; // nothing to send or re-arm
   if (notifyWorthy && readAlertDevices(configDir, NOTIFY_FLAG_BY_STATUS[event.status], session).length === 0) return;
+  if (notifyWorthy && config.relayUrl === null) {
+    console.error("notify-hook: notify.json names no relay_url; sending nothing");
+    return;
+  }
   // Debounce: only a status that still holds after the sleep notifies
   // (or re-arms), so detection flapping never reaches the user.
   await sleep(config.debounceMs);
