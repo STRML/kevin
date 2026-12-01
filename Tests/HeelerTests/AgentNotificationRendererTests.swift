@@ -245,18 +245,61 @@ struct AgentNotificationRendererTests {
         #expect(content.sound == .default)
     }
 
-    private func render(_ detail: Any, status: String = "blocked", pane: String = "%secret",
-                        host: UUID = UUID()) throws -> (UNNotificationContent, AgentNotificationTarget?) {
+    private func render(_ detail: Any? = nil, status: String = "blocked", pane: String = "%secret",
+                        host: UUID = UUID(), project: String? = "Heeler", title: String? = nil,
+                        kind: String = "claude") throws -> (UNNotificationContent, AgentNotificationTarget?) {
         let key = Data(repeating: 13, count: 32)
         let record = NotificationKeyRecord(hostID: host, hostName: "work", key: key)
-        let plain = try JSONSerialization.data(withJSONObject: [
-            "pane": pane, "kind": "claude", "status": status, "ts": 1,
-            "project": "Heeler", "detail": detail,
-        ])
+        var fields: [String: Any] = ["pane": pane, "kind": kind, "status": status, "ts": 1]
+        fields["project"] = project
+        fields["title"] = title
+        fields["detail"] = detail
+        let plain = try JSONSerialization.data(withJSONObject: fields)
         let sealed = try SealedEnvelopeCodec.seal(plain, using: key, authenticating: Data("HERDR-NOTIFY:1".utf8))
         let wrap = Self.relayWrap(envelope: String(decoding: sealed, as: UTF8.self))
         return (AgentNotificationRenderer.content(rewriting: wrap, keys: [record]),
                 AgentNotificationRouting.target(userInfo: wrap.userInfo, keys: [record]))
+    }
+
+    @Test func authenticatedTabNameLeadsAndFolderPrecedesQuestionHead() throws {
+        let detail = ["k": "question", "head": "DB", "text": "Which database?"]
+        let (alert, target) = try render(detail, project: "demo-repo", title: "kevin")
+        #expect(alert.title == "kevin · Claude")
+        #expect(alert.subtitle == "demo-repo · DB")
+        #expect(alert.body == "Which database?")
+        #expect(target?.checksForCard == true)
+
+        let (plain, _) = try render(status: "done", project: "demo-repo", title: "mlx-kernel")
+        #expect(plain.title == "mlx-kernel · Claude")
+        #expect(plain.subtitle == "demo-repo")
+        #expect(plain.body == "Done")
+    }
+
+    @Test func absentFolderLeavesOnlyTheDetailHeading() throws {
+        let (rich, _) = try render(["k": "question", "head": "DB"], project: nil, title: "kevin")
+        #expect(rich.title == "kevin · Claude")
+        #expect(rich.subtitle == "DB")
+        let (plain, _) = try render(project: nil, title: "kevin")
+        #expect(plain.title == rich.title)
+        #expect(plain.subtitle.isEmpty)
+    }
+
+    @Test(arguments: [nil, " ", "aGy", " Antigravity ", "LOCAL-LLM", "\u{202E}"] as [String?])
+    func missingOrRedundantTitlesKeepFolderAndHead(title: String?) throws {
+        let (alert, _) = try render(["k": "permission", "head": "Bash"], project: "demo-repo", title: title, kind: "agy")
+        #expect(alert.title == "demo-repo · Antigravity")
+        #expect(alert.subtitle == "Bash")
+        #expect(alert.body == "Blocked — waiting for input")
+    }
+
+    @Test func titlesUseSingleLineDisplayTextAndKeepJoinedGraphemes() throws {
+        let name = "  π > 🧪\r\n IQ3:\u{202E} Resume\u{200B} 👩‍💻  "
+        let (alert, _) = try render(project: "  local\u{2029}llm  ", title: name)
+        #expect(alert.title == "π > 🧪 IQ3: Resume 👩‍💻 · Claude")
+        #expect(alert.subtitle == "local llm")
+        let limit = String(repeating: "e\u{301}", count: 79)
+        let (long, _) = try render(project: nil, title: limit + "ab")
+        #expect(long.title == limit + "… · Claude")
     }
 
     @Test func rendersAuthenticatedQuestionAndNumberedOptions() throws {
