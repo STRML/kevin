@@ -11,6 +11,7 @@ image's, whose /bin/sh is dash); uses only Python's standard library.
 
 import json
 import os
+import pty
 import shutil
 import subprocess
 import sys
@@ -37,6 +38,7 @@ struct Input: Decodable {
     var ordered: Bool?
     var descendants: String?
     var darwinChildPIDs: Bool?
+    var foregroundGroup: Bool?
     var root: String?
     var macOS: Bool?
 }
@@ -55,7 +57,8 @@ let request = HostProcessReader.Request(
     argumentsAmong: input.arguments ?? [],
     preservesArgumentOrder: input.ordered ?? false,
     descendantsOf: input.descendants,
-    prefersDarwinChildPIDs: input.darwinChildPIDs ?? false)
+    prefersDarwinChildPIDs: input.darwinChildPIDs ?? false,
+    requiresDarwinForegroundGroup: input.foregroundGroup ?? false)
 let nonce = "0123456789abcdef01234567"
 
 func reading<Value>(_ reading: HostProcessReader.Reading<Value>) -> Any {
@@ -745,6 +748,33 @@ class MacOSReadTests(ReaderTestCase):
         "HERDR_BLANK": "",
         "NOT_ASKED": "sekrit",
     }
+
+    def test_cmux_walk_requires_the_ttys_foreground_group_leader(self) -> None:
+        program = """
+import subprocess, sys
+with subprocess.Popen(['/bin/cat'], stdin=subprocess.PIPE, start_new_session=True) as worker:
+    print(worker.pid, flush=True)
+    sys.stdin.readline()
+    worker.stdin.close()
+"""
+        pid, master = pty.fork()
+        if pid == 0:
+            os.execve(sys.executable, [sys.executable, "-I", "-c", program], self.ENV)
+        try:
+            worker = os.read(master, 256).decode().strip()
+            self.assertTrue(worker.isdecimal())
+            for root in (str(pid), worker):
+                facts = self.read(["/bin/sh"], pids=[root], descendants=root, macOS=True, foregroundGroup=True)
+                if root == str(pid):
+                    self.assertIn("name", facts[root])
+                    self.assertEqual(facts[root]["descendants"], [])
+                    self.assertNotIn(worker, facts)
+                else:
+                    self.assertNotIn("name", facts[root])
+        finally:
+            os.write(master, b"\n")
+            os.waitpid(pid, 0)
+            os.close(master)
 
     @classmethod
     def setUpClass(cls) -> None:
