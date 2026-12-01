@@ -134,11 +134,11 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
         let viewport = text.components(separatedBy: "\n")
         let newLayout = screen.flatMap { read in dialog.map {
             TerminalDialogLayout(dialog: $0, screen: read, viewport: viewport, columns: mapper.columns,
-                                 firstRow: top, live: viewport.count == mapper.rows)
+                                 firstRow: top, live: viewport.count == mapper.rows, tracksMouse: grid.tracksMouse)
         } }
         if previous != dialog || newLayout != layout {
             let armed = arm.choice != nil
-            disarm()
+            if grid.tracksMouse && layout?.tracksMouse == false { clear() } else { disarm() }
             if down != nil { staleTouch = true }
             if let held = lastSent, held.attachment != next.attachment || held.dialog != dialog { lastSent = nil }
             layout = newLayout
@@ -185,7 +185,8 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
     }
 
     private func target(at point: CGPoint) -> TerminalDialogChoice? {
-        layout?.targets.first { rect($0).contains(point) }?.choice
+        guard view?.inputController?.liveCmuxPane?.tracksMouse != true else { return nil }
+        return layout?.keyTargets.first { rect($0).contains(point) }?.choice
     }
 
     private func rect(_ target: TerminalDialogLayout.Target) -> CGRect {
@@ -197,7 +198,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
     }
 
     private func activate(_ choice: TerminalDialogChoice) {
-        guard sending == nil, let frame, let dialog, let view,
+        guard sending == nil, let frame, !frame.grid.tracksMouse, let dialog, let view,
               let target = layout?.targets.first(where: { $0.choice == choice }) else { return }
         guard lastSent?.choice != choice else { notice(String(localized: "Waiting for the terminal to change.")); return }
         if arm.tap(choice, now: .now) {
@@ -213,7 +214,8 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
                     try await TerminalDialogAnswer.send(choice, on: dialog, io: frame.io,
                                                         deliveryMayHaveStarted: { mayHaveTyped = $0 }) { [weak self] in
                         guard let self, self.view?.window?.windowScene?.activationState == .foregroundActive,
-                              source?.frame()?.sameTerminal(as: frame) == true else { return false }
+                              let current = source?.frame(), !current.grid.tracksMouse,
+                              current.sameTerminal(as: frame) else { return false }
                         return !Task.isCancelled
                     }
                     if !Task.isCancelled, plan.focusesInput { source?.focusInput() }
@@ -282,6 +284,17 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
             button.activate = { [weak self, weak button] in
                 self?.refreshNow()
                 guard let self, let button, elements.contains(where: { $0 === button }) else { return false }
+                if layout.tracksMouse {
+                    guard let view = self.view, let frame = self.frame else { return false }
+                    let mapper = view.gridPointMapper
+                    let point = CGPoint(x: mapper.gridOrigin.x + (CGFloat(target.activationColumn) + 0.5) * mapper.cellSize.width,
+                                        y: rect(target).midY)
+                    guard view.clickAccessibleOption(at: point, grid: frame.grid) else { return false }
+                    if (try? TerminalDialogAnswer.plan(choice, on: dialog))?.focusesInput == true {
+                        source?.focusInput()
+                    }
+                    return true
+                }
                 activate(choice)
                 return true
             }

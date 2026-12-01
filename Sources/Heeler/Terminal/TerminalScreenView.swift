@@ -810,6 +810,14 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                                 size: .init(columns: mapper.columns, rows: mapper.rows),
                                 viewport: text.components(separatedBy: "\n"))
     }
+    func clickAccessibleOption(at point: CGPoint, grid: CmuxGrid) -> Bool {
+        guard let pane = inputController?.liveCmuxPane, let cell = mouseCell(at: point, in: pane),
+              cell.grid == grid else { return false }
+        pane.click(cell)
+        forgetTypedLine()
+        return true
+    }
+
     var dialogMetricsReady: Bool { hasTerminalGridMetrics && cellPixels != nil && gridReportPhase == .live }
     var dialogSelectionActive: Bool { hasInlineSelection }
     var dialogUsesAlternateScreen: Bool { modeTracker.isAlternateScreen }

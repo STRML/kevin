@@ -32,11 +32,15 @@ struct TerminalDialogLayout: Equatable {
         var choice: TerminalDialogChoice
         var row: Int
         var columns: Range<Int>
+        var activationColumn: Int
     }
+    let tracksMouse: Bool
     private(set) var targets: [Target] = []
+    var keyTargets: [Target] { tracksMouse ? [] : targets }
 
     init(dialog: BlockedDialog, screen: ANSIScreen, viewport: [String],
-         columns: Int, firstRow: Int, live: Bool) {
+         columns: Int, firstRow: Int, live: Bool, tracksMouse: Bool = false) {
+        self.tracksMouse = tracksMouse
         guard live, columns > 0, firstRow >= 0, !dialog.terminalChoices.isEmpty else { return }
         // The host-loop grid and Ghostty paint arrive independently. A matching option alone
         // cannot distinguish two questions with the same Yes/No rows.
@@ -61,7 +65,14 @@ struct TerminalDialogLayout: Equatable {
             if encountered.insert(span.choice).inserted, !visible { hiddenChoices.insert(span.choice) }
             guard visible, !hiddenChoices.contains(span.choice),
                   (try? TerminalDialogAnswer.plan(span.choice, on: dialog)) != nil else { continue }
-            targets.append(Target(choice: span.choice, row: local, columns: cells))
+            var activationColumn = cells.lowerBound + cells.count / 2
+            if tracksMouse, case .option(let ordinal) = span.choice, let option = dialog.option(ordinal),
+               let word = option.label.split(whereSeparator: \.isWhitespace).first,
+               let label = TerminalDialogSpan.label(String(word), on: screen.rows[span.row], choice: span.choice)?.columns,
+               cells.contains(label.lowerBound) {
+                activationColumn = label.lowerBound
+            }
+            targets.append(Target(choice: span.choice, row: local, columns: cells, activationColumn: activationColumn))
         }
     }
 
