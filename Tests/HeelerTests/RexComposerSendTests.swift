@@ -115,7 +115,7 @@ struct RexComposerSendTests {
             outcome
                 == .refused(
                     .inputNotReady(
-                        "Rex sent an answer Heeler cannot read: Rex's terminal modes could not be read. Check the Rex version on the Host."
+                        "Rex sent an answer Kevin cannot read: Rex's terminal modes could not be read. Check the Rex version on the Host."
                     )))
         #expect(await rig.inputs().isEmpty)
     }
@@ -147,7 +147,7 @@ struct RexComposerSendTests {
         let outcome = await send.send("hello", route: .chat, attach: nil)
 
         #expect(outcome == .refused(.inputNotReady(
-            "Another process took over the terminal as Heeler reached it, so nothing was sent.")))
+            "Another process took over the terminal as Kevin reached it, so nothing was sent.")))
         #expect(await rig.inputs().isEmpty)
     }
 

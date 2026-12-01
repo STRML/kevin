@@ -107,10 +107,10 @@ extension ComposerDeliveryPolicy {
 
     private static func unreadableScreenReason(_ error: any Error) -> String {
         guard let error = error as? TransportError else {
-            return String(localized: "Heeler couldn't check the Agent's input box.")
+            return String(localized: "Kevin couldn't check the Agent's input box.")
         }
         // The explanation follows as each language joins sentences.
-        return String(localized: "Heeler couldn't check the Agent's input box. \(error.presentation.explanation)")
+        return String(localized: "Kevin couldn't check the Agent's input box. \(error.presentation.explanation)")
     }
 }
 
@@ -165,7 +165,7 @@ extension InputBoxState {
         case .noComposer(let reason):
             reason
         case .unknown(let reason):
-            reason.isEmpty ? String(localized: "Heeler can't find the Agent's input box on screen.") : reason
+            reason.isEmpty ? String(localized: "Kevin can't find the Agent's input box on screen.") : reason
         }
     }
 }

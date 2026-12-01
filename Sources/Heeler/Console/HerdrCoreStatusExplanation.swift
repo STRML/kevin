@@ -73,7 +73,7 @@ struct HerdrCoreStatusExplanation: Equatable, Sendable {
         if Self.pipePanePrograms.contains(kind), hasUserPipe {
             text = String(
                 localized:
-                    "\(program) has no status because this Pane already has a pipe-pane of your own, which Heeler leaves alone.")
+                    "\(program) has no status because this Pane already has a pipe-pane of your own, which Kevin leaves alone.")
             offersGrokBuildEdit = false
             return
         }
@@ -99,7 +99,7 @@ struct HerdrCoreStatusExplanation: Equatable, Sendable {
             }
         case "claude":
             text = String(
-                localized: "Claude Code hasn't reported a status. In Tmux its status comes from Heeler's Claude Code hooks.")
+                localized: "Claude Code hasn't reported a status. In Tmux its status comes from Kevin's Claude Code hooks.")
         case "pi":
             text = String(
                 localized: "\(program) hasn't reported a status. In Tmux its status comes from the Host Helper's extension.")

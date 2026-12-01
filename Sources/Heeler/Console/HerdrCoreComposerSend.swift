@@ -455,7 +455,7 @@ final class HerdrCoreComposerSend: CheckedComposerSend {
     private static let coreGone = TransportError.herdrCoreTerminalGone.presentation.message
     private static let notConnected = String(localized: "The message could not be sent. Check the connection and retry.")
     private static let noLiveAttach = String(localized: "The terminal did not connect in time, so nothing was sent. Retry when it shows.")
-    private static let noChatViewer = String(localized: "Heeler couldn't reach the Agent's terminal in time, so nothing was sent. Retry.")
+    private static let noChatViewer = String(localized: "Kevin couldn't reach the Agent's terminal in time, so nothing was sent. Retry.")
     private static let becameBlocked =
         String(localized: "The Agent started asking something before the message was submitted, so nothing was submitted. The text may still be in the Agent's input.")
     private static let noAnswerBeforePaste = String(localized: "The Host did not answer, so nothing was sent. Check the connection and retry.")
@@ -466,11 +466,11 @@ final class HerdrCoreComposerSend: CheckedComposerSend {
     private static let answerTheQuestionFirst =
         String(localized: "The Agent is waiting on its question on screen, so nothing was sent. Answer it with the tools keyboard first, then send again.")
     private static let holderChangedWhileOpening =
-        String(localized: "Another process took over the terminal as Heeler reached it, so nothing was sent.")
+        String(localized: "Another process took over the terminal as Kevin reached it, so nothing was sent.")
     private static let notSampledYet = String(localized: "The Agent is still starting, so nothing was sent. Try again in a moment.")
     private static let shellStaysOpen =
         String(localized: "This terminal keeps a shell open after the Agent exits, so Send can't tell which would get your message, and nothing was sent. Type it with Direct Input.")
-    private static let unknownSubmitKey = String(localized: "This Terminal's Template names a submit key Heeler cannot press, so nothing was sent.")
+    private static let unknownSubmitKey = String(localized: "This Terminal's Template names a submit key Kevin cannot press, so nothing was sent.")
     private static let windowPassed =
         String(localized: "The Host answered too slowly to submit safely, so the text stayed in the Agent's input unsubmitted. Finish it in the terminal, or clear it there before sending again.")
     private static let programEnded = String(localized: "The Agent ended before the message was submitted, so nothing was submitted.")

@@ -22,7 +22,7 @@ enum AccountsListing {
     /// leaving it empty does.
     static func variableMessage(for kind: SupportedAgentKind) -> String {
         if let fallback = kind.configDirectoryVariable {
-            return String(localized: "The environment variable \(kind.displayName) reads its settings folder from. Left empty, Heeler uses \(fallback).")
+            return String(localized: "The environment variable \(kind.displayName) reads its settings folder from. Left empty, Kevin uses \(fallback).")
         }
         return String(localized: "The environment variable \(kind.displayName) reads its settings folder from. Launch Presets set it to an Account’s folder.")
     }

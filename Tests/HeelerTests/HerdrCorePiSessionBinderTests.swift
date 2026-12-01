@@ -6,7 +6,7 @@ import Testing
 /// Binding Pi and Oh My Pi from what a Host shows of them (ADR 0034), over the
 /// recordings in `ChatFixtures/host-evidence`. The extension's label is not in
 /// them, since no recording ran the extension, so it takes the shape
-/// `plugin/helper/extensions/heeler-session.js` writes.
+/// `plugin/helper/extensions/kevin-session.js` writes.
 @Suite("herdr-core Pi and Oh My Pi session binder")
 struct HerdrCorePiSessionBinderTests {
     private actor LabelLog {
@@ -106,7 +106,7 @@ struct HerdrCorePiSessionBinderTests {
         try await run.addScene(to: rig)
         let label = Self.label(session: run.id, file: run.file, pid: run.process.pid, start: run.process.start)
 
-        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["heeler.session": label]))
+        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["kevin.session": label]))
 
         #expect(evidence == .bound(sessionID: run.file, transcriptRoot: run.sessions, directory: nil))
         #expect(await rig.labels.cleared.isEmpty)
@@ -120,10 +120,10 @@ struct HerdrCorePiSessionBinderTests {
             try await run.addScene(to: rig)
             let label = Self.label(session: run.id, file: run.file, pid: pid, start: start)
 
-            let evidence = try await rig.binder(.pi).check(try run.record(labels: ["heeler.session": label]))
+            let evidence = try await rig.binder(.pi).check(try run.record(labels: ["kevin.session": label]))
 
             #expect(evidence == .unavailable(.cannotTellSession(.pi)))
-            #expect(await rig.labels.cleared == [["heeler.session"]])
+            #expect(await rig.labels.cleared == [["kevin.session"]])
         }
     }
 
@@ -133,7 +133,7 @@ struct HerdrCorePiSessionBinderTests {
         try await run.addScene(to: rig)
         let label = Self.label(session: run.id, pid: run.process.pid, start: run.process.start)
 
-        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["heeler.session": label]))
+        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["kevin.session": label]))
 
         #expect(evidence == .bound(sessionID: run.id, transcriptRoot: run.sessions, directory: nil))
     }
@@ -148,7 +148,7 @@ struct HerdrCorePiSessionBinderTests {
         try await run.addScene(to: rig)
         let label = Self.label(session: run.id, file: file, pid: run.process.pid, start: run.process.start)
 
-        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["heeler.session": label]))
+        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["kevin.session": label]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.pi)))
     }
@@ -160,7 +160,7 @@ struct HerdrCorePiSessionBinderTests {
         let afterNew = try #require(run.evidence.sessionFiles.keys.first { $0 != run.file })
         let newID = try #require(run.evidence.sessionFiles[afterNew]?.header.id)
         func label(_ id: String, _ file: String) -> [String: String] {
-            ["heeler.session": Self.label(session: id, file: file, pid: run.process.pid, start: run.process.start)]
+            ["kevin.session": Self.label(session: id, file: file, pid: run.process.pid, start: run.process.start)]
         }
 
         let before = try await rig.binder(.pi).check(try run.record(labels: label(run.id, run.file)))
@@ -198,7 +198,7 @@ struct HerdrCorePiSessionBinderTests {
                 argv: run.launch,
                 labels: [
                     HerdrCoreLaunch.sessionHintLabel: run.id,
-                    "heeler.session": Self.label(
+                    "kevin.session": Self.label(
                         session: newID, file: afterNew, pid: run.process.pid, start: run.process.start),
                 ]))
 
@@ -215,11 +215,11 @@ struct HerdrCorePiSessionBinderTests {
                 argv: run.launch,
                 labels: [
                     HerdrCoreLaunch.sessionHintLabel: run.id,
-                    "heeler.session": Self.label(session: Self.otherSession, pid: 9, start: "1"),
+                    "kevin.session": Self.label(session: Self.otherSession, pid: 9, start: "1"),
                 ]))
 
         #expect(evidence == .picked(sessionID: run.id, transcriptRoot: run.sessions))
-        #expect(await rig.labels.cleared == [["heeler.session"]])
+        #expect(await rig.labels.cleared == [["kevin.session"]])
     }
 
     /// `hc run` and a Template write no launch label, whatever their arguments say.
@@ -282,7 +282,7 @@ struct HerdrCorePiSessionBinderTests {
 
         #expect(evidence == .unavailable(.cannotTellSession(.pi)))
         // Only whether Heeler's extension is in place, never a Transcript.
-        #expect(await rig.reads == ["\(run.agentDir)/extensions/heeler-session.js"])
+        #expect(await rig.reads == ["\(run.agentDir)/extensions/kevin-session.js"])
         #expect(await rig.files.listings.isEmpty)
         #expect(await rig.files.statuses.isEmpty)
     }
@@ -297,7 +297,7 @@ struct HerdrCorePiSessionBinderTests {
         let run = try PiRun(version: "1.4.0")
         let rig = Rig()
         try await run.addScene(to: rig)
-        let path = "\(run.agentDir)/extensions/heeler-session.js"
+        let path = "\(run.agentDir)/extensions/kevin-session.js"
         await rig.files.write(Self.extensionText, at: path)
         await rig.files.failNext(.read, path: path, with: TransportError.hostFileTimedOut)
 
@@ -314,7 +314,7 @@ struct HerdrCorePiSessionBinderTests {
         let run = try PiRun(version: version)
         let rig = Rig()
         try await run.addScene(to: rig)
-        await rig.files.write(Self.extensionText, at: "\(run.agentDir)/extensions/heeler-session.js")
+        await rig.files.write(Self.extensionText, at: "\(run.agentDir)/extensions/kevin-session.js")
 
         let evidence = try await rig.binder(.pi).check(try run.record(argv: ["/bin/zsh"]))
 
@@ -326,7 +326,7 @@ struct HerdrCorePiSessionBinderTests {
         let run = try PiRun(version: "1.4.0")
         let rig = Rig()
         try await run.addScene(to: rig)
-        await rig.files.write(Self.extensionText, at: "\(run.agentDir)/extensions/heeler-session.js")
+        await rig.files.write(Self.extensionText, at: "\(run.agentDir)/extensions/kevin-session.js")
 
         let evidence = try await rig.binder(.pi).check(
             try run.record(argv: ["/usr/bin/fish", "-ic", "exec $argv[2..]", "fish", "pi", flag]))
@@ -343,7 +343,7 @@ struct HerdrCorePiSessionBinderTests {
         let environment = run.environment.merging(["HC_SCOPE": scope]) { $1 }
         await rig.table.add(.init(pid: 100, name: "sh", start: "5", environment: environment))
         await rig.table.add(.init(pid: 101, parent: 100, name: "pi", start: "6", environment: environment))
-        await rig.files.write(Self.extensionText, at: "\(run.agentDir)/extensions/heeler-session.js")
+        await rig.files.write(Self.extensionText, at: "\(run.agentDir)/extensions/kevin-session.js")
         var record = try run.record(argv: ["sh", "-c", "pi --no-extensions; exec sh", "--no-extensions"])
         record.pid = 100
         record.foreground = HerdrCoreForeground(pid: 100, name: "sh", argv: ["sh"], cwd: "/")
@@ -405,7 +405,7 @@ struct HerdrCorePiSessionBinderTests {
                 environment: run.process.environment.merging(run.environment) { $1 }))
         let label = Self.label(session: run.id, file: run.file, pid: 9, start: "1")
 
-        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["heeler.session": label]))
+        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["kevin.session": label]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.pi)))
         #expect(await rig.labels.cleared.isEmpty)
@@ -423,7 +423,7 @@ struct HerdrCorePiSessionBinderTests {
                 environment: ["HC_SCOPE": "another-terminal", "HOME": "/home/agent"]))
         let label = Self.label(session: run.id, file: run.file, pid: 500, start: "2")
 
-        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["heeler.session": label]))
+        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["kevin.session": label]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.pi)))
     }
@@ -437,7 +437,7 @@ struct HerdrCorePiSessionBinderTests {
         await rig.table.add(.init(pid: 502, parent: run.process.pid, name: "pi", start: "3", environment: environment))
         let label = Self.label(session: run.id, file: run.file, pid: 501, start: "2")
 
-        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["heeler.session": label]))
+        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["kevin.session": label]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.pi)))
     }
@@ -450,7 +450,7 @@ struct HerdrCorePiSessionBinderTests {
         await rig.table.add(.init(pid: 501, parent: run.process.pid, name: "pi", start: "2", environment: environment))
         let label = Self.label(session: run.id, file: run.file, pid: 501, start: "2")
 
-        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["heeler.session": label]))
+        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["kevin.session": label]))
 
         #expect(evidence == .bound(sessionID: run.file, transcriptRoot: run.sessions, directory: nil))
     }
@@ -467,7 +467,7 @@ struct HerdrCorePiSessionBinderTests {
         await rig.table.add(.init(pid: 501, parent: run.process.pid, name: "pi", start: "2", environment: environment))
         let label = Self.label(session: run.id, file: run.file, pid: 501, start: "2")
 
-        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["heeler.session": label]))
+        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["kevin.session": label]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.pi)))
         #expect(await rig.labels.cleared.isEmpty)
@@ -482,9 +482,9 @@ struct HerdrCorePiSessionBinderTests {
         await rig.table.add(.init(pid: 501, parent: run.process.pid, name: "pi", start: "2", environment: environment))
         let label = Self.label(session: run.id, file: run.file, pid: 501, start: "9")
 
-        _ = try await rig.binder(.pi).check(try run.record(labels: ["heeler.session": label]))
+        _ = try await rig.binder(.pi).check(try run.record(labels: ["kevin.session": label]))
 
-        #expect(await rig.labels.cleared == [["heeler.session"]])
+        #expect(await rig.labels.cleared == [["kevin.session"]])
     }
 
     // MARK: Roots
@@ -506,7 +506,7 @@ struct HerdrCorePiSessionBinderTests {
             try run.evidence.scene("at-prompt"), environment: ["HOME": "/home/agent"].merging(environment) { $1 })
         let label = Self.label(session: run.id, pid: run.process.pid, start: run.process.start)
 
-        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["heeler.session": label]))
+        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["kevin.session": label]))
 
         #expect(evidence == .bound(sessionID: run.id, transcriptRoot: root, directory: nil))
     }
@@ -522,7 +522,7 @@ struct HerdrCorePiSessionBinderTests {
             try run.evidence.scene("at-prompt"), environment: ["HOME": "/home/agent"].merging(environment) { $1 })
         let label = Self.label(session: run.id, pid: run.process.pid, start: run.process.start)
 
-        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["heeler.session": label]))
+        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["kevin.session": label]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.pi)))
     }
@@ -536,7 +536,7 @@ struct HerdrCorePiSessionBinderTests {
         await rig.add(try run.evidence.scene("at-prompt"), environment: environment)
         let label = Self.label(session: run.id, file: run.file, pid: run.process.pid, start: run.process.start)
 
-        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["heeler.session": label]))
+        let evidence = try await rig.binder(.pi).check(try run.record(labels: ["kevin.session": label]))
 
         #expect(evidence == .bound(sessionID: run.file, transcriptRoot: nil, directory: nil))
     }
@@ -562,7 +562,7 @@ struct HerdrCorePiSessionBinderTests {
         let evidence = try await rig.binder(.omp).check(
             try PiHostEvidence.terminal(
                 events: "omp/breadcrumb-core-events.ndjson", foregroundPid: process.pid,
-                labels: ["heeler.session": label]))
+                labels: ["kevin.session": label]))
 
         #expect(evidence == .bound(sessionID: Self.otherSession, transcriptRoot: root, directory: nil))
     }
@@ -579,7 +579,7 @@ struct HerdrCorePiSessionBinderTests {
         let evidence = try await rig.binder(.omp).check(
             try PiHostEvidence.terminal(
                 events: "omp/breadcrumb-core-events.ndjson", foregroundPid: process.pid,
-                labels: ["heeler.session": label]))
+                labels: ["kevin.session": label]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.omp)))
     }
@@ -639,7 +639,7 @@ struct HerdrCorePiSessionBinderTests {
         let label = Self.label(session: id, file: file, pid: process.pid, start: process.start)
 
         let evidence = try await rig.binder(.omp).check(
-            try run.record(scene: "at-prompt", labels: ["heeler.session": label]))
+            try run.record(scene: "at-prompt", labels: ["kevin.session": label]))
 
         #expect(evidence == .bound(sessionID: file, transcriptRoot: run.sessions, directory: nil))
         #expect(await rig.reads.isEmpty)
@@ -653,10 +653,10 @@ struct HerdrCorePiSessionBinderTests {
         let label = Self.label(session: Self.otherSession, pid: 9, start: "1")
 
         let evidence = try await rig.binder(.omp).check(
-            try run.record(scene: "after-first-reply", labels: ["heeler.session": label]))
+            try run.record(scene: "after-first-reply", labels: ["kevin.session": label]))
 
         #expect(evidence == .bound(sessionID: file, transcriptRoot: run.sessions, directory: nil))
-        #expect(await rig.labels.cleared == [["heeler.session"]])
+        #expect(await rig.labels.cleared == [["kevin.session"]])
     }
 
     @Test func aBreadcrumbTheProcessHoldsOpenBindsOMP() async throws {
@@ -772,7 +772,7 @@ struct HerdrCorePiSessionBinderTests {
             try run.evidence.scene("at-prompt"), environment: ["HOME": OMPRun.home],
             filesOf: [process.pid: [run.tty]], argvOf: [process.pid: ["omp", "--no-extensions"]])
         await rig.files.write(try run.evidence.breadcrumb("at-prompt"), at: run.crumbPath)
-        await rig.files.write(Self.extensionText, at: "\(OMPRun.agentDir)/extensions/heeler-session.js")
+        await rig.files.write(Self.extensionText, at: "\(OMPRun.agentDir)/extensions/kevin-session.js")
 
         let evidence = try await rig.binder(.omp).check(try run.record(scene: "at-prompt"))
 
@@ -824,7 +824,7 @@ struct HerdrCorePiSessionBinderTests {
         let label = Self.label(session: Self.otherSession, pid: process.pid, start: process.start)
 
         let evidence = try await rig.binder(.omp).check(
-            try run.record(scene: "after-new", labels: ["heeler.session": label]))
+            try run.record(scene: "after-new", labels: ["kevin.session": label]))
 
         #expect(evidence == .bound(sessionID: Self.otherSession, transcriptRoot: run.sessions, directory: nil))
         #expect(await rig.labels.cleared.isEmpty)
@@ -837,7 +837,7 @@ struct HerdrCorePiSessionBinderTests {
         let label = Self.label(session: Self.otherSession, pid: 9, start: "1")
 
         _ = try await rig.binder(.omp).check(
-            try run.record(scene: "after-first-reply", labels: ["heeler.session": label]))
+            try run.record(scene: "after-first-reply", labels: ["kevin.session": label]))
 
         #expect(await rig.table.requests.count == 1)
         #expect(await rig.reads.count == 1)

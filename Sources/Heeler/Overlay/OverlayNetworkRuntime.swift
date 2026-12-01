@@ -1007,7 +1007,7 @@ actor OverlayNetworkRuntime {
         }
     }
 
-    static let zeroTierRestartAdvice = String(localized: "Quit and reopen Heeler to apply it.")
+    static let zeroTierRestartAdvice = String(localized: "Quit and reopen Kevin to apply it.")
 
     // MARK: State directories
 

@@ -281,7 +281,7 @@ struct OMPDialogPlanner {
         for ordinal in ordinals.sorted() {
             guard let option = dialog.option(ordinal) else { throw .noSuchOption(ordinal) }
             guard option.role == .answer else {
-                throw .unsupported(String(localized: "Option \(ordinal) is not an answer Heeler can check."))
+                throw .unsupported(String(localized: "Option \(ordinal) is not an answer Kevin can check."))
             }
         }
         let toggles = dialog.options.filter {
@@ -311,7 +311,7 @@ struct OMPDialogPlanner {
     }
 
     private static let typedAnswer = DialogPlanError.unsupported(
-        String(localized: "Heeler doesn't type into Oh My Pi's questions. Write your own answer or a note in the terminal."))
+        String(localized: "Kevin doesn't type into Oh My Pi's questions. Write your own answer or a note in the terminal."))
 
     private static let unfocusedQuestion = DialogPlanError.unsupported(
         String(localized: "Oh My Pi's question doesn't have focus. Answer it in the terminal."))

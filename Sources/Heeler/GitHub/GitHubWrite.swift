@@ -90,20 +90,20 @@ enum GitHubWrite: Sendable, Equatable {
         if !Self.actions(for: detail).contains(action) {
             switch (item.kind, item.state) {
             case (.pullRequest, .merged):
-                return String(localized: "GitHub now shows this pull request as merged, so Heeler ran nothing.")
+                return String(localized: "GitHub now shows this pull request as merged, so Kevin ran nothing.")
             case (.pullRequest, .closed):
-                return String(localized: "GitHub now shows this pull request as closed, so Heeler ran nothing.")
+                return String(localized: "GitHub now shows this pull request as closed, so Kevin ran nothing.")
             case (.issue, .closed):
-                return String(localized: "GitHub now shows this issue as closed, so Heeler ran nothing.")
+                return String(localized: "GitHub now shows this issue as closed, so Kevin ran nothing.")
             case (.pullRequest, .draft):
-                return String(localized: "This pull request is a draft again, so Heeler ran nothing.")
+                return String(localized: "This pull request is a draft again, so Kevin ran nothing.")
             default:
-                return String(localized: "GitHub no longer offers this here, so Heeler ran nothing.")
+                return String(localized: "GitHub no longer offers this here, so Kevin ran nothing.")
             }
         }
         if case .merge(_, _, let headCommit) = self, detail.pullRequest?.headCommit != headCommit {
             return String(
-                localized: "New commits were pushed to this pull request after you opened it, so Heeler did not merge. Look at them, then merge again.")
+                localized: "New commits were pushed to this pull request after you opened it, so Kevin did not merge. Look at them, then merge again.")
         }
         return nil
     }

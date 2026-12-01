@@ -621,7 +621,7 @@ struct HerdrCoreAgentsTests {
         let id = host.id
 
         #expect(editor.layout(for: id).rows == Self.titleThenWorkspace)
-        #expect(AgentListFieldsSourceCaption.text(editor.underlyingSource(for: id)) == "Heeler's fields")
+        #expect(AgentListFieldsSourceCaption.text(editor.underlyingSource(for: id)) == "Kevin's fields")
 
         await editor.replaceWithPluginFields(id)
         #expect(fetches == 0)

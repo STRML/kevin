@@ -25,7 +25,7 @@ struct AgentUsageContent: View {
             Text("Use any Agent on this computer once, or restart Herdr, then refresh Usage.")
                 .foregroundStyle(.secondary)
         case .updateRequired:
-            Text("Update Heeler to read this Host's Usage format.")
+            Text("Update Kevin to read this Host's Usage format.")
                 .foregroundStyle(.secondary)
         case .failed(let message):
             Text(message).foregroundStyle(.secondary)
@@ -86,7 +86,7 @@ struct AgentUsageRefreshFailureNote: View {
                 .font(.subheadline.weight(.semibold))
             Text(message)
             Text(isRetrying
-                ? String(localized: "Showing the last report while Heeler retries.")
+                ? String(localized: "Showing the last report while Kevin retries.")
                 : String(localized: "Showing the last report. Pull to try again."))
         }
         .font(.subheadline)
@@ -309,8 +309,8 @@ struct ClaudeUsageLimitsNote: View {
 
     var body: some View {
         Text(readsOverHostHelper
-            ? String(localized: "The Host Helper asks Claude Code on this computer for your plan limits. Neither the Helper nor Heeler handles your sign-in. This automated use is not officially supported.")
-            : String(localized: "The plugin asks Claude Code on this computer for your plan limits. Neither the plugin nor Heeler handles your sign-in. This automated use is not officially supported."))
+            ? String(localized: "The Host Helper asks Claude Code on this computer for your plan limits. Neither the Helper nor Kevin handles your sign-in. This automated use is not officially supported.")
+            : String(localized: "The plugin asks Claude Code on this computer for your plan limits. Neither the plugin nor Kevin handles your sign-in. This automated use is not officially supported."))
     }
 }
 
@@ -321,7 +321,7 @@ struct AgyUsageLimitsNote: View {
 
     var body: some View {
         Text(readsOverHostHelper
-            ? String(localized: "The Host Helper asks Antigravity on this computer for your plan limits. Neither the Helper nor Heeler handles your sign-in.")
-            : String(localized: "The plugin asks Antigravity on this computer for your plan limits. Neither the plugin nor Heeler handles your sign-in."))
+            ? String(localized: "The Host Helper asks Antigravity on this computer for your plan limits. Neither the Helper nor Kevin handles your sign-in.")
+            : String(localized: "The plugin asks Antigravity on this computer for your plan limits. Neither the plugin nor Kevin handles your sign-in."))
     }
 }

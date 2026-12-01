@@ -111,7 +111,7 @@ struct HostAccountsStoreTests {
         let failure = NotificationRegistrationError.readFailed(detail: "permission denied")
         await transport.setUsageAccountFileReadFailure(failure)
         await #expect(throws: failure) { try await store.load() }
-        #expect(store.loadState == .failed("Heeler could not read this Host’s Accounts. Try again."))
+        #expect(store.loadState == .failed("Kevin could not read this Host’s Accounts. Try again."))
         #expect(store.rows(for: .claude) == rows)
 
         await transport.setUsageAccountFileReadFailure(nil)
@@ -277,7 +277,7 @@ struct HostAccountsStoreTests {
         await transport.setUsageAccountFileWriteFailure(
             NotificationRegistrationError.writeFailed(detail: "rename failed"))
         #expect(await store.add(try suggestion(store, "claude-work"), for: .claude) == false)
-        #expect(store.changeFailure?.message == "Heeler could not save this Host’s Accounts. Try again.")
+        #expect(store.changeFailure?.message == "Kevin could not save this Host’s Accounts. Try again.")
         #expect(store.rows(for: .claude) == before)
         #expect(store.pendingChanges.isEmpty)
         #expect(await transport.agentUsageReads == 1)
@@ -289,7 +289,7 @@ struct HostAccountsStoreTests {
         #expect(await store.add(try suggestion(store, "claude-work"), for: .claude) == false)
         #expect(
             store.changeFailure?.message
-                == "A newer version of Heeler saved this Host’s Accounts. Update Heeler to change them.")
+                == "A newer version of Kevin saved this Host’s Accounts. Update Kevin to change them.")
         #expect(await transport.replacedUsageAccountFiles.isEmpty)
     }
 

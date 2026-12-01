@@ -741,7 +741,7 @@ enum GitHubWriteWords {
             default: nil
             }
         let readFailed = result.readFailure.map {
-            String(localized: "Heeler could not read it again afterward. \(GitHubBannerText.message(for: $0))")
+            String(localized: "Kevin could not read it again afterward. \(GitHubBannerText.message(for: $0))")
         }
         let check =
             switch action {
@@ -766,8 +766,8 @@ enum GitHubWriteWords {
             if status == 0, result.detail == nil {
                 let unconfirmed =
                     isPullRequest
-                    ? String(localized: "gh reported success, but Heeler could not read the pull request again to confirm it.")
-                    : String(localized: "gh reported success, but Heeler could not read the issue again to confirm it.")
+                    ? String(localized: "gh reported success, but Kevin could not read the pull request again to confirm it.")
+                    : String(localized: "gh reported success, but Kevin could not read the issue again to confirm it.")
                 return Page(
                     style: .unread, title: String(localized: "gh Finished"),
                     summary: [unconfirmed, result.readFailure.map(GitHubBannerText.message(for:)), check]
@@ -789,7 +789,7 @@ enum GitHubWriteWords {
             return Page(
                 style: .unknown, title: String(localized: "Outcome Unknown"),
                 summary: [
-                    reason, String(localized: "It may have gone through. Heeler did not send it again."),
+                    reason, String(localized: "It may have gone through. Kevin did not send it again."),
                     stillOpen ?? readFailed, check,
                 ].compactMap { $0 }.joinedAsSentences())
         }

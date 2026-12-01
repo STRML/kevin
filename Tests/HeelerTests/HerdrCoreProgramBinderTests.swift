@@ -742,7 +742,7 @@ struct HerdrCoreProgramBinderTests {
         let (rig, row) = try await Self.openCodeRig()
         let hint = #"{"session":"\#(Self.otherID)","pid":\#(row.pid),"start":"\#(row.start)"}"#
 
-        let evidence = try await rig.binder.check(try Self.record(for: row, labels: ["heeler.session": hint]))
+        let evidence = try await rig.binder.check(try Self.record(for: row, labels: ["kevin.session": hint]))
 
         #expect(evidence == .bound(sessionID: Self.otherID, transcriptRoot: nil, directory: nil))
         #expect(await rig.cleared.isEmpty)
@@ -755,10 +755,10 @@ struct HerdrCoreProgramBinderTests {
             #"{"session":"\#(Self.otherID)","pid":1,"start":"\#(row.start)"}"#,
         ]
         for hint in hints {
-            let evidence = try await rig.binder.check(try Self.record(for: row, labels: ["heeler.session": hint]))
+            let evidence = try await rig.binder.check(try Self.record(for: row, labels: ["kevin.session": hint]))
             #expect(evidence == .unavailable(.cannotTellSession(.opencode)))
         }
-        #expect(await rig.cleared == [["heeler.session"], ["heeler.session"]])
+        #expect(await rig.cleared == [["kevin.session"], ["kevin.session"]])
     }
 
     /// What the plugin writes: the hint names a process, and each new conversation
@@ -767,7 +767,7 @@ struct HerdrCoreProgramBinderTests {
     func thePluginsLabelBindsAndANewOneRebinds(_ fixture: String) async throws {
         let (rig, row) = try await Self.openCodeRig(fixture)
         func label(_ session: String) -> [String: String] {
-            ["heeler.session": #"{"session":"\#(session)","pid":\#(row.pid),"start":"\#(row.start)"}"#]
+            ["kevin.session": #"{"session":"\#(session)","pid":\#(row.pid),"start":"\#(row.start)"}"#]
         }
         let argv = ["opencode"]
 
@@ -787,7 +787,7 @@ struct HerdrCoreProgramBinderTests {
         let evidence = try await rig.binder.check(
             try Self.record(
                 pid: row.pid, argv: ["opencode", "-s", Self.launchID],
-                labels: [Self.openCodeLabel: Self.launchID, "heeler.session": hint]))
+                labels: [Self.openCodeLabel: Self.launchID, "kevin.session": hint]))
 
         #expect(evidence == .bound(sessionID: Self.otherID, transcriptRoot: nil, directory: nil))
     }
@@ -796,7 +796,7 @@ struct HerdrCoreProgramBinderTests {
         let (rig, row) = try await Self.openCodeRig()
         let hint = #"{"session":"not-a-session","pid":\#(row.pid),"start":"\#(row.start)"}"#
 
-        let evidence = try await rig.binder.check(try Self.record(for: row, labels: ["heeler.session": hint]))
+        let evidence = try await rig.binder.check(try Self.record(for: row, labels: ["kevin.session": hint]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.opencode)))
     }
@@ -809,7 +809,7 @@ struct HerdrCoreProgramBinderTests {
             try HostEvidenceFixture.named("opencode/ses-flag-2.2.5").scene("first-terminal").processes?.last)
         let hint = #"{"session":"\#(Self.otherID)","pid":\#(service.pid),"start":"\#(service.start)"}"#
 
-        let evidence = try await rig.binder.check(try Self.record(for: row, labels: ["heeler.session": hint]))
+        let evidence = try await rig.binder.check(try Self.record(for: row, labels: ["kevin.session": hint]))
 
         #expect(evidence == .unavailable(.cannotTellSession(.opencode)))
     }

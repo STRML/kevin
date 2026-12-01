@@ -320,7 +320,7 @@ private struct PortPreviewFailureView: View {
             switch failure {
             case .portTaken:
                 Text(
-                    "Heeler shows a page from \(hostName) on the same port of this device, and something else here holds that port. Close the app that uses it, then try again.")
+                    "Kevin shows a page from \(hostName) on the same port of this device, and something else here holds that port. Close the app that uses it, then try again.")
             case .refused:
                 Text("\(hostName) refused the connection. The server may have stopped, or it may be using another port.")
             case .forwardingDenied:

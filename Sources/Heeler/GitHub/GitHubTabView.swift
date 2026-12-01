@@ -60,7 +60,7 @@ struct GitHubListScreen: View {
                     ContentUnavailableView {
                         Label("No Host Can Run gh", systemImage: "server.rack")
                     } description: {
-                        Text("The GitHub tab needs a macOS or Linux Host. Heeler reads pull requests and issues through the gh command there.")
+                        Text("The GitHub tab needs a macOS or Linux Host. Kevin reads pull requests and issues through the gh command there.")
                     }
                 }
             } else {
@@ -68,7 +68,7 @@ struct GitHubListScreen: View {
                     ContentUnavailableView {
                         Label("No Hosts", systemImage: "server.rack")
                     } description: {
-                        Text("Add a Host in Hosts. Heeler reads pull requests and issues through the gh command there.")
+                        Text("Add a Host in Hosts. Kevin reads pull requests and issues through the gh command there.")
                     }
                 }
             }
@@ -211,7 +211,7 @@ struct GitHubListScreen: View {
                 ContentUnavailableView {
                     Label("\(host.name) Is Offline", systemImage: "wifi.slash")
                 } description: {
-                    Text("Heeler reads GitHub through gh on \(host.name) once it connects.")
+                    Text("Kevin reads GitHub through gh on \(host.name) once it connects.")
                 }
             }
         case .failed:
@@ -325,7 +325,7 @@ struct GitHubListScreen: View {
                 ContentUnavailableView {
                     Label("\(host.name) Is Offline", systemImage: "wifi.slash")
                 } description: {
-                    Text("Heeler searches GitHub through gh on \(host.name). Until it connects, only the list read earlier can be shown.")
+                    Text("Kevin searches GitHub through gh on \(host.name). Until it connects, only the list read earlier can be shown.")
                 } actions: {
                     clearFilters
                 }
@@ -968,9 +968,9 @@ private struct GitHubSetupView: View {
     private var message: String {
         switch step {
         case .install(isMac: true):
-            String(localized: "Heeler reads pull requests and issues through the gh command on \(host.name). Install it there, then check again.")
+            String(localized: "Kevin reads pull requests and issues through the gh command on \(host.name). Install it there, then check again.")
         case .install(isMac: false):
-            String(localized: "Heeler reads pull requests and issues through the gh command on \(host.name). Install it there with GitHub's instructions for Linux, then check again.")
+            String(localized: "Kevin reads pull requests and issues through the gh command on \(host.name). Install it there with GitHub's instructions for Linux, then check again.")
         case .signIn:
             String(localized: "gh is installed on \(host.name) but isn't signed in. Run this in a terminal there, then check again.")
         }
@@ -1241,7 +1241,7 @@ struct GitHubBannerText: Equatable {
         case .offline: String(localized: "The Host is not connected.")
         case .notInstalled: String(localized: "gh is not installed on the Host.")
         case .notSignedIn: String(localized: "gh is not signed in on the Host.")
-        case .unsupported: String(localized: "This Host cannot run gh for Heeler.")
+        case .unsupported: String(localized: "This Host cannot run gh for Kevin.")
         }
     }
 }

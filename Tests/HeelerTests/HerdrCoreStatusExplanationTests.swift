@@ -149,7 +149,7 @@ import Testing
         let explanation = try #require(HerdrCoreStatusExplanation(pane: pane, agentStatus: .unknown))
         #expect(
             explanation.text
-                == "\(program) has no status because this Pane already has a pipe-pane of your own, which Heeler leaves alone.")
+                == "\(program) has no status because this Pane already has a pipe-pane of your own, which Kevin leaves alone.")
         #expect(!explanation.offersGrokBuildEdit)
         #expect(explanation.agentProcess == 91)
     }
@@ -187,7 +187,7 @@ import Testing
             command: "claude", hasPipe: true, pipeMark: "", arguments: ["claude"])
         #expect(
             HerdrCoreStatusExplanation(pane: claude, agentStatus: .unknown)?.text
-                == "Claude Code hasn't reported a status. In Tmux its status comes from Heeler's Claude Code hooks.")
+                == "Claude Code hasn't reported a status. In Tmux its status comes from Kevin's Claude Code hooks.")
 
         let pi = TmuxInventory.Pane.make(command: "pi", arguments: ["pi"])
         #expect(

@@ -415,7 +415,7 @@ struct HostMachineTests {
         #expect(
             unreachable.message
                 == "Its Agents, Terminals and notifications leave this device, and its Notification Key is "
-                + "deleted from the Keychain. Heeler can't reach this Host, so it may keep sending "
+                + "deleted from the Keychain. Kevin can't reach this Host, so it may keep sending "
                 + "notifications to this device. Connect to it first to stop them.")
     }
 

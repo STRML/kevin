@@ -716,7 +716,7 @@ struct HostHelperStoreMacOSTests {
         #expect(listed.contains("\(ScriptedHelperHost.macHelperDirectory)/helper.log"))
         #expect(listed.contains("\(ScriptedHelperHost.macHelperDirectory)/installed.json"))
         #expect(listed.contains("\(ScriptedHelperHost.macHelperDirectory)/app/main.js"))
-        #expect(listed.contains("/Users/me/.pi/agent/extensions/heeler-session.js"))
+        #expect(listed.contains("/Users/me/.pi/agent/extensions/kevin-session.js"))
         #expect(!listed.contains { $0.contains("systemd") })
 
         let before = await helper.filePaths()

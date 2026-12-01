@@ -313,7 +313,7 @@ enum HarnessConfigEditMessage {
         case let error as TransportError:
             error.presentation.message
         default:
-            String(localized: "Heeler couldn't reach the file, so nothing was written.")
+            String(localized: "Kevin couldn't reach the file, so nothing was written.")
         }
     }
 }

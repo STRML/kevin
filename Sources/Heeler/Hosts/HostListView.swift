@@ -36,8 +36,8 @@ struct HostRemovalRequest: Equatable {
         let reachesOneHost = machines.count == 1
         let unreachable =
             reachesOneHost
-            ? String(localized: "Heeler can't reach this Host, so it may keep sending notifications to this device. Connect to it first to stop them.")
-            : String(localized: "Heeler can't reach some of these Hosts, so they may keep sending notifications to this device. Connect to them first to stop those notifications.")
+            ? String(localized: "Kevin can't reach this Host, so it may keep sending notifications to this device. Connect to it first to stop them.")
+            : String(localized: "Kevin can't reach some of these Hosts, so they may keep sending notifications to this device. Connect to them first to stop those notifications.")
         if turnsOffServer != nil {
             var sentences = [
                 String(localized: "Its Agents, Terminals and notifications leave this device, and its Notification Key is deleted from the Keychain.")

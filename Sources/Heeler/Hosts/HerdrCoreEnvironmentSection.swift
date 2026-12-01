@@ -10,8 +10,8 @@ struct HerdrCoreEnvironmentNotice: Equatable, Sendable {
         var id: String { name }
     }
 
-    static let fix = String(localized: "Restarting the core from your own terminal fixes this. Heeler does not restart it.")
-    static let tmuxFix = String(localized: "Clear these variables with tmux set-environment -gu or restart the Tmux server from your own terminal. Heeler does not restart it.")
+    static let fix = String(localized: "Restarting the core from your own terminal fixes this. Kevin does not restart it.")
+    static let tmuxFix = String(localized: "Clear these variables with tmux set-environment -gu or restart the Tmux server from your own terminal. Kevin does not restart it.")
 
     static func fix(for serverKind: ServerKind) -> String {
         serverKind == .tmux ? tmuxFix : fix

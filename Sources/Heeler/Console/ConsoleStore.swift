@@ -4035,7 +4035,7 @@ final class ConsoleStore {
         }
         return HeelersExtensionFlow(
             readyFooter: String(
-                localized: "Expect this Agent's program to load what is in this folder for every session on this Host. In a Rex terminal the extension keeps which conversation a session is in, in a small file of its own under heeler-session beside this folder, and Chat reads it there."),
+                localized: "Expect this Agent's program to load what is in this folder for every session on this Host. In a Rex terminal the extension keeps which conversation a session is in, in a small file of its own under kevin-session beside this folder, and Chat reads it there."),
             locate: { [weak self] in
                 guard let self else { throw TransportError.cancelled }
                 return [try await rex(of: self).chatExtensionFolder(paneID: agentID.paneID)]

@@ -189,7 +189,7 @@ struct OpenCodeDialogParserTests {
         let several = Self.question(
             tabs: "Fruit  Size  Confirm", footer: "⇆ tab  ↑↓ select  enter confirm  esc dismiss")
         let excerpt = try #require(BlockedDialogParser.parse(several, program: .opencode).excerpt)
-        #expect(excerpt.reason == "Heeler answers only OpenCode's single questions. Answer this one in the terminal.")
+        #expect(excerpt.reason == "Kevin answers only OpenCode's single questions. Answer this one in the terminal.")
         #expect(excerpt.numbered.isEmpty)
     }
 

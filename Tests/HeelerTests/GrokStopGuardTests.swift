@@ -10,7 +10,7 @@ import Testing
 @Suite("Grok Build Stop guard")
 struct GrokStopGuardTests {
     private static let notWorking =
-        "Heeler can't see Grok Build working, so Stop pressed nothing. Stop it in the terminal with Ctrl+C."
+        "Kevin can't see Grok Build working, so Stop pressed nothing. Stop it in the terminal with Ctrl+C."
     private static let otherView =
         "Grok Build is showing a menu or another view, so Stop pressed nothing. Close it in the terminal first."
     private static let agentView =

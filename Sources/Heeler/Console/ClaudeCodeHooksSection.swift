@@ -26,7 +26,7 @@ struct ClaudeCodeHooksSection: View {
                     MainActorContent { ClaudeCodeHooksRootRow(root: root, flow: flow) }
                 }
                 if flow.accountsUnreadable {
-                    Text("Heeler couldn't read this Host's Accounts.")
+                    Text("Kevin couldn't read this Host's Accounts.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -34,7 +34,7 @@ struct ClaudeCodeHooksSection: View {
         } header: {
             Text("Claude Code Hooks")
         } footer: {
-            Text("Claude Code Agents Heeler starts report their status already. Adding the hooks does the same for ones you start yourself.")
+            Text("Claude Code Agents Kevin starts report their status already. Adding the hooks does the same for ones you start yourself.")
         }
         .task { await flow.loadIfNeeded() }
     }

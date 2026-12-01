@@ -99,7 +99,7 @@ enum HeelerPluginFeature: CaseIterable, Hashable, Sendable {
         case .sidebarFields:
             String(localized: "Sync from plugin and Herdr's sidebar fields need plugin \(String(describing: minimumVersion)) or newer; this Host has \(String(describing: installed)).")
         case .liveActivityUpdates:
-            String(localized: "Live Activity updates while Heeler is in the background may need plugin \(String(describing: minimumVersion)) or newer; this Host has \(String(describing: installed)).")
+            String(localized: "Live Activity updates while Kevin is in the background may need plugin \(String(describing: minimumVersion)) or newer; this Host has \(String(describing: installed)).")
         case .liveActivityRows:
             String(localized: "Background Live Activity updates may not follow your Agent List Fields before plugin \(String(describing: minimumVersion)); this Host has \(String(describing: installed)).")
         case .sessionScopedNotifications:
@@ -264,11 +264,11 @@ struct HeelerPluginActionFailure: Equatable, Sendable {
         switch problem {
         case .missing:
             self.init(
-                message: String(localized: "Heeler could not find Node.js \(NodeToolchainProbe.minimumMajorVersion) or newer on the Host, so nothing changed. Install it, or make it the default version in your version manager, then try again."),
+                message: String(localized: "Kevin could not find Node.js \(NodeToolchainProbe.minimumMajorVersion) or newer on the Host, so nothing changed. Install it, or make it the default version in your version manager, then try again."),
                 detail: String(localized: "Looked in \(NodeToolchainProbe.searchedPlaces)."))
         case .tooOld(let version):
             self.init(
-                message: String(localized: "The Node.js Heeler found on the Host is \(version), and the plugin needs \(NodeToolchainProbe.minimumMajorVersion) or newer, so nothing changed. Install a newer version or make it the default, then try again."))
+                message: String(localized: "The Node.js Kevin found on the Host is \(version), and the plugin needs \(NodeToolchainProbe.minimumMajorVersion) or newer, so nothing changed. Install a newer version or make it the default, then try again."))
         case .npmMissing(let nodeVersion):
             self.init(
                 message: String(localized: "The Host has Node.js \(nodeVersion) but no npm, so nothing changed. Install npm (a separate package on Debian and Ubuntu), then try again."))

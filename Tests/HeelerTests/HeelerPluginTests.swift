@@ -51,7 +51,7 @@ struct HeelerPluginListResultTests {
     /// herdr 0.9.3's `plugin.list` answer for a linked checkout, trimmed of
     /// nothing: manifest arrays and all.
     private static let liveResponse = #"""
-        {"id":"r1","result":{"plugins":[{"actions":[{"command":["node","src/pair-action.js"],"contexts":["global"],"description":"Show a Pairing Code QR for the Heeler app","id":"pair","title":"Pair a mobile device"}],"build":[{"command":["npm","ci"]}],"description":"Pair a Heeler device by scanning a QR Pairing Code","enabled":true,"events":[{"command":["node","src/activity-hook.js"],"on":"pane.agent_status_changed"}],"manifest_path":"/u/Heeler/plugin/herdr-plugin.toml","min_herdr_version":"0.7.5","name":"heeler","panes":[{"command":["node","src/pair-popup.js"],"height":"100%","id":"pair","placement":"popup","title":"Pair device","width":"100%"}],"platforms":["linux","macos"],"plugin_id":"heeler","plugin_root":"/u/Heeler/plugin","source":{"kind":"local"},"startup":[{"command":["node","src/sidebar-hook.js"]}],"version":"0.6.0"}],"type":"plugin_list"}}
+        {"id":"r1","result":{"plugins":[{"actions":[{"command":["node","src/pair-action.js"],"contexts":["global"],"description":"Show a Pairing Code QR for the Kevin app","id":"pair","title":"Pair a mobile device"}],"build":[{"command":["npm","ci"]}],"description":"Pair a Kevin device by scanning a QR Pairing Code","enabled":true,"events":[{"command":["node","src/activity-hook.js"],"on":"pane.agent_status_changed"}],"manifest_path":"/u/Heeler/plugin/herdr-plugin.toml","min_herdr_version":"0.7.5","name":"heeler","panes":[{"command":["node","src/pair-popup.js"],"height":"100%","id":"pair","placement":"popup","title":"Pair device","width":"100%"}],"platforms":["linux","macos"],"plugin_id":"heeler","plugin_root":"/u/Heeler/plugin","source":{"kind":"local"},"startup":[{"command":["node","src/sidebar-hook.js"]}],"version":"0.6.0"}],"type":"plugin_list"}}
         """#
 
     private func decode(_ plugins: String) throws -> HeelerPluginInstallation? {
@@ -634,7 +634,7 @@ struct HeelerPluginActionTests {
         let missing = failure("mise WARN noise\n\(NodeToolchainProbe.missingMarker)\n")
         #expect(missing.nodeProblem == .missing)
         #expect(HeelerPluginActionFailure(missing).message.hasPrefix(
-            "Heeler could not find Node.js 20 or newer on the Host"))
+            "Kevin could not find Node.js 20 or newer on the Host"))
         #expect(HeelerPluginActionFailure(missing).detail?.contains("nvm") == true)
         let old = failure("\(NodeToolchainProbe.tooOldMarker)18.19.0\n")
         #expect(old.nodeProblem == .tooOld(version: "18.19.0"))

@@ -8,7 +8,7 @@ import Testing
 /// asserted to stay.
 @Suite struct OpenCodePluginEditTests {
     private static let directory = "/home/dev/.config/opencode"
-    private static let folder = "/home/dev/.config/opencode/heeler-opencode"
+    private static let folder = "/home/dev/.config/opencode/kevin-opencode"
     private static let plugin = OpenCodePluginEdit.fileNames.map {
         HarnessConfigFolder.File(name: $0, contents: Data("// \($0)\n".utf8))
     }
@@ -74,7 +74,7 @@ import Testing
             configDirectory: Self.directory, fileName: "cli.json", form: .cliConfig, files: Self.plugin)
         #expect(edit.id == "opencode.plugin")
         #expect(edit.path == "/home/dev/.config/opencode/cli.json")
-        #expect(edit.listEntry == HarnessConfigListEntry(key: "plugins", value: "./heeler-opencode"))
+        #expect(edit.listEntry == HarnessConfigListEntry(key: "plugins", value: "./kevin-opencode"))
         #expect(edit.folder?.path == Self.folder)
         #expect(
             edit.folder?.filePaths == [
@@ -101,7 +101,7 @@ import Testing
             changed(nil, .tuiConfig) == """
                 {
                   "$schema": "https://opencode.ai/tui.json",
-                  "plugin": ["./heeler-opencode"]
+                  "plugin": ["./kevin-opencode"]
                 }
 
                 """)
@@ -109,7 +109,7 @@ import Testing
             changed(nil, .cliConfig) == """
                 {
                   "$schema": "https://opencode.ai/v2/cli.json",
-                  "plugins": ["./heeler-opencode"]
+                  "plugins": ["./kevin-opencode"]
                 }
 
                 """)
@@ -137,7 +137,7 @@ import Testing
                   // my plugins
                   "plugin": [
                     /* first */
-                    "./heeler-opencode",
+                    "./kevin-opencode",
                     "other.plugin",
                     ["with.options", { "a": 1 }],
                   ],
@@ -150,11 +150,11 @@ import Testing
     @Test func aListOnOneLineStaysOnOne() {
         #expect(
             changed(#"{"plugin": ["a", "b"], "theme": "dark"}"#)
-                == #"{"plugin": ["./heeler-opencode", "a", "b"], "theme": "dark"}"#)
+                == #"{"plugin": ["./kevin-opencode", "a", "b"], "theme": "dark"}"#)
     }
 
     @Test func anEmptyListGetsTheEntry() {
-        #expect(changed(#"{ "plugin": [] }"#) == #"{ "plugin": ["./heeler-opencode"] }"#)
+        #expect(changed(#"{ "plugin": [] }"#) == #"{ "plugin": ["./kevin-opencode"] }"#)
     }
 
     @Test func aFileWithNoListGetsOneLine() {
@@ -166,24 +166,24 @@ import Testing
                 }
                 """, .tuiConfig) == """
                 {
-                  "plugin": ["./heeler-opencode"],
+                  "plugin": ["./kevin-opencode"],
                   "$schema": "https://opencode.ai/tui.json",
                   "theme": "dark"
                 }
                 """)
-        #expect(changed(#"{"theme": "dark"}"#) == #"{"plugin": ["./heeler-opencode"], "theme": "dark"}"#)
-        #expect(changed("{}") == #"{"plugin": ["./heeler-opencode"]}"#)
+        #expect(changed(#"{"theme": "dark"}"#) == #"{"plugin": ["./kevin-opencode"], "theme": "dark"}"#)
+        #expect(changed("{}") == #"{"plugin": ["./kevin-opencode"]}"#)
     }
 
     @Test func windowsLineEndingsStay() {
         #expect(
             changed("{\r\n  \"plugin\": [\r\n    \"a\"\r\n  ]\r\n}\r\n")
-                == "{\r\n  \"plugin\": [\r\n    \"./heeler-opencode\",\r\n    \"a\"\r\n  ]\r\n}\r\n")
+                == "{\r\n  \"plugin\": [\r\n    \"./kevin-opencode\",\r\n    \"a\"\r\n  ]\r\n}\r\n")
     }
 
     @Test func theKeyOfTheOtherReleaseIsNotThisOnesList() {
         #expect(
-            changed(#"{"plugin": ["a"]}"#, .cliConfig) == #"{"plugins": ["./heeler-opencode"], "plugin": ["a"]}"#)
+            changed(#"{"plugin": ["a"]}"#, .cliConfig) == #"{"plugins": ["./kevin-opencode"], "plugin": ["a"]}"#)
     }
 
     /// `//` or a comma in a string, or a brace in a comment, is no structure.
@@ -203,7 +203,7 @@ import Testing
                   "note": "// not a comment, ] nor } this",
                   /* "plugin": ["commented out"], */
                   "plugin": [
-                    "./heeler-opencode",
+                    "./kevin-opencode",
                     "https://example.test/a,b"
                   ]
                 }
@@ -211,9 +211,9 @@ import Testing
     }
 
     @Test(arguments: [
-        #"{"plugin": ["./heeler-opencode"]}"#,
-        #"{"plugin": ["/home/dev/.config/opencode/heeler-opencode"]}"#,
-        #"{"plugin": ["file:///home/dev/.config/opencode/heeler-opencode"]}"#,
+        #"{"plugin": ["./kevin-opencode"]}"#,
+        #"{"plugin": ["/home/dev/.config/opencode/kevin-opencode"]}"#,
+        #"{"plugin": ["file:///home/dev/.config/opencode/kevin-opencode"]}"#,
     ])
     func aFileThatAlreadyListsTheFolderIsAlreadyApplied(_ file: String) {
         #expect(transformed(file, .tuiConfig) == .alreadyApplied)
@@ -253,14 +253,14 @@ import Testing
             Issue.record("expected a refusal")
             return
         }
-        #expect(changed(#"{"tui": 1}"#, .cliConfig) == #"{"plugins": ["./heeler-opencode"], "tui": 1}"#)
+        #expect(changed(#"{"tui": 1}"#, .cliConfig) == #"{"plugins": ["./kevin-opencode"], "tui": 1}"#)
     }
 
     // MARK: Taking it out of a file changed since
 
     private func removed(_ file: String) -> HarnessConfigJSONCList.Removal {
         HarnessConfigJSONCList.removing(
-            HarnessConfigListEntry(key: "plugin", value: "./heeler-opencode"), from: Data(file.utf8))
+            HarnessConfigListEntry(key: "plugin", value: "./kevin-opencode"), from: Data(file.utf8))
     }
 
     private func removedText(_ file: String, sourceLocation: SourceLocation = #_sourceLocation) -> String {
@@ -276,7 +276,7 @@ import Testing
             removedText("""
                 {
                   "plugin": [
-                    "./heeler-opencode",
+                    "./kevin-opencode",
                     "a"
                   ],
                   "theme": "light"
@@ -297,7 +297,7 @@ import Testing
                 {
                   "plugin": [
                     "a",
-                    "./heeler-opencode"
+                    "./kevin-opencode"
                   ]
                 }
                 """) == """
@@ -310,10 +310,10 @@ import Testing
     }
 
     @Test func removingFromOneLineLeavesTheRest() {
-        #expect(removedText(#"{"plugin": ["./heeler-opencode", "a"]}"#) == #"{"plugin": ["a"]}"#)
-        #expect(removedText(#"{"plugin": ["a", "./heeler-opencode"]}"#) == #"{"plugin": ["a"]}"#)
-        #expect(removedText(#"{"plugin": ["a", "./heeler-opencode", "b"]}"#) == #"{"plugin": ["a", "b"]}"#)
-        #expect(removedText(#"{"plugin": ["./heeler-opencode"]}"#) == #"{"plugin": []}"#)
+        #expect(removedText(#"{"plugin": ["./kevin-opencode", "a"]}"#) == #"{"plugin": ["a"]}"#)
+        #expect(removedText(#"{"plugin": ["a", "./kevin-opencode"]}"#) == #"{"plugin": ["a"]}"#)
+        #expect(removedText(#"{"plugin": ["a", "./kevin-opencode", "b"]}"#) == #"{"plugin": ["a", "b"]}"#)
+        #expect(removedText(#"{"plugin": ["./kevin-opencode"]}"#) == #"{"plugin": []}"#)
     }
 
     @Test func nothingToRemoveSaysSo() {
@@ -329,9 +329,9 @@ import Testing
 @Suite struct OpenCodePluginEditWriteTests {
     private static let directory = "/home/dev/.config/opencode"
     private static let config = "/home/dev/.config/opencode/tui.json"
-    private static let folder = "/home/dev/.config/opencode/heeler-opencode"
+    private static let folder = "/home/dev/.config/opencode/kevin-opencode"
     private static let original = Data("{\n  \"theme\": \"dark\"\n}\n".utf8)
-    private static let edited = Data("{\n  \"plugin\": [\"./heeler-opencode\"],\n  \"theme\": \"dark\"\n}\n".utf8)
+    private static let edited = Data("{\n  \"plugin\": [\"./kevin-opencode\"],\n  \"theme\": \"dark\"\n}\n".utf8)
     private static let plugin = OpenCodePluginEdit.fileNames.map {
         HarnessConfigFolder.File(name: $0, contents: Data("// \($0)\n".utf8))
     }
@@ -359,7 +359,7 @@ import Testing
         let change = try await pending(files)
 
         #expect(change.folder?.path == Self.folder)
-        #expect(change.shownLines == [.init(kind: .added, text: #"  "plugin": ["./heeler-opencode"],"#, endsWithoutNewline: false)])
+        #expect(change.shownLines == [.init(kind: .added, text: #"  "plugin": ["./kevin-opencode"],"#, endsWithoutNewline: false)])
         #expect(await files.journal.isEmpty)
     }
 
@@ -382,7 +382,7 @@ import Testing
             #expect(await files.files["\(Self.folder)/\(file.name)"] == file.contents)
         }
         #expect(record.folder == HarnessConfigAppliedFolder(path: Self.folder, fileNames: OpenCodePluginEdit.fileNames))
-        #expect(record.listEntry == HarnessConfigListEntry(key: "plugin", value: "./heeler-opencode"))
+        #expect(record.listEntry == HarnessConfigListEntry(key: "plugin", value: "./kevin-opencode"))
     }
 
     @Test func aFileChangedSinceItWasReadIsRefusedWithNothingWritten() async throws {
@@ -471,7 +471,7 @@ import Testing
         let files = InMemoryHostFiles(files: [Self.config: Self.original])
         let record = try await applied(files)
         await files.set(
-            Self.config, Data("{\n  \"plugin\": [\"./heeler-opencode\"],\n  \"theme\": \"light\"\n}\n".utf8))
+            Self.config, Data("{\n  \"plugin\": [\"./kevin-opencode\"],\n  \"theme\": \"light\"\n}\n".utf8))
 
         try await HarnessConfigEditor(files: files).undo(record)
 

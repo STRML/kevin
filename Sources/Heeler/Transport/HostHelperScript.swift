@@ -86,12 +86,12 @@ struct HostHelperScript: Sendable, Equatable {
     /// install writes each file within one SFTP request's deadline of the last.
     static let quietMinutesBeforeTidying = 5
     /// What the Helper places in each folder Pi and Oh My Pi load extensions from.
-    static let extensionFileName = "heeler-session.js"
+    static let extensionFileName = "kevin-session.js"
     /// That folder's name in an Agent's own directory.
     static let extensionFolderName = "extensions"
     /// Beside it, where the extension keeps a Rex terminal's session, one
     /// `<pid>.json` per process (ADR 0056).
-    static let rexSessionFolderName = "heeler-session"
+    static let rexSessionFolderName = "kevin-session"
     /// What every extension that reports inside a Rex terminal reads, so a
     /// copy without it is one from before it could.
     static let rexExtensionMark = "Rex session report format v2"

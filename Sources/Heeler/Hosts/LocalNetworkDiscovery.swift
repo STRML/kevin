@@ -34,7 +34,7 @@ enum LocalDiscoveryError: Error, Equatable, Sendable {
     var message: String {
         switch self {
         case .permissionDenied:
-            String(localized: "Heeler may not use the local network. Turn on Local Network for Heeler in Settings.")
+            String(localized: "Kevin may not use the local network. Turn on Local Network for Kevin in Settings.")
         case .noAddress:
             String(localized: "The machine did not give an IP address. Type its address instead.")
         case .linkLocalOnly:

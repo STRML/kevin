@@ -306,7 +306,7 @@ final class PairingScanStore {
         case .badPrefix:
             String(localized: "That QR code is not a Pairing Code.")
         case .unsupportedVersion(let found):
-            String(localized: "This Pairing Code uses version \(found), which this app does not understand. Update Heeler, then scan it again.")
+            String(localized: "This Pairing Code uses version \(found), which this app does not understand. Update Kevin, then scan it again.")
         case .badEncoding, .badPayload:
             String(localized: "The Pairing Code could not be read. Generate a new one on the computer and scan again.")
         }

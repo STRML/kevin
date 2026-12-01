@@ -28,7 +28,7 @@ enum AgentAccountError: Error, Equatable, Sendable {
     var message: String {
         switch self {
         case .unsupportedFileVersion:
-            String(localized: "A newer version of Heeler saved this Host’s Accounts. Update Heeler to change them.")
+            String(localized: "A newer version of Kevin saved this Host’s Accounts. Update Kevin to change them.")
         case .limitReached:
             String(localized: "A harness can have up to four Accounts on a Host. Remove one to add another.")
         case .alreadyListed:

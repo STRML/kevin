@@ -328,7 +328,7 @@ struct ChatDeliveryPolicyTests {
             Issue.record("Expected inputNotReady, got \(String(describing: refusal))")
             return
         }
-        #expect(reason.hasPrefix("Heeler couldn't check the Agent's input box."))
+        #expect(reason.hasPrefix("Kevin couldn't check the Agent's input box."))
         #expect(refusal?.suggestsTerminal == true)
     }
 
@@ -463,7 +463,7 @@ struct ChatDeliveryPolicyTests {
         let unknownPolicy = policy(screen: unknown)
         #expect(
             await unknownPolicy.preflight?("hello")
-                == .unconfirmedInputBox("Heeler can't find Antigravity CLI's input box on screen."))
+                == .unconfirmedInputBox("Kevin can't find Antigravity CLI's input box on screen."))
         #expect(await unknownPolicy.admittingUnconfirmedInputBox().preflight?("hello") == nil)
 
         // Safety checks still hold under Send Anyway.

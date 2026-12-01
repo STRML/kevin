@@ -38,6 +38,18 @@ enum HerdrHostPath {
     static let pathExport = "export PATH=\\"$PATH\\""
     static func isBareHerdrCommand(_ command: String) -> Bool { command.hasPrefix("herdr ") }
 }
+
+enum RemoteShellPath {
+    static func isQuotableAbsolute(_ path: String) -> Bool {
+        path.hasPrefix("/") && path.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value != 0x7F }
+    }
+}
+
+struct RexSocket {
+    let path: String
+    var isWindowsPipe: Bool { Self.isWindowsPipeAddress(path) }
+    static func isWindowsPipeAddress(_ path: String) -> Bool { path.hasPrefix("npipe:////./pipe/rex-") }
+}
 """
 
 MAIN = """
@@ -879,7 +891,7 @@ class ExtensionFolderStepTests(HelperScriptCase):
         (self.home / ".omp/profiles/side").mkdir()
         installed = self.home / ".pi/agent/extensions"
         installed.mkdir(parents=True)
-        (installed / "heeler-session.js").write_text("")
+        (installed / "kevin-session.js").write_text("")
         for shell in shells():
             with self.subTest(shell=shell):
                 self.assertEqual(self.list_folders(shell), [
@@ -967,11 +979,11 @@ class TidyStepTests(HelperScriptCase):
         self.unit = self.config / "systemd/user/kevin-host-helper.service"
         self.files = [
             str(self.unit), str(self.config / "systemd/user/default.target.wants/kevin-host-helper.service"),
-            *(str(folder / "heeler-session.js") for folder in self.extensions),
+            *(str(folder / "kevin-session.js") for folder in self.extensions),
         ]
         created = [
             self.config / "systemd", self.config / "systemd/user", self.config / "systemd/user/default.target.wants",
-            self.home / ".local", self.home / ".local/share", self.home / ".local/share/heeler",
+            self.home / ".local", self.home / ".local/share", self.home / ".local/share/kevin",
             self.home / ".pi", self.home / ".pi/agent", *self.extensions,
             self.home / ".omp", self.home / ".omp/agent",
         ]
@@ -1022,13 +1034,13 @@ class TidyStepTests(HelperScriptCase):
 
     def test_a_fresh_temporary_beside_a_recorded_file_counts_as_writing(self) -> None:
         self.age()
-        (self.extensions[0] / "heeler-session.js.tmp-77").write_text("still coming")
+        (self.extensions[0] / "kevin-session.js.tmp-77").write_text("still coming")
         self.assertIn("busy", self.tidy().stdout)
         self.assertTrue((self.helper_dir / "installed.json").exists())
 
     def test_a_recorded_file_on_the_host_keeps_the_record(self) -> None:
-        (self.extensions[0] / "heeler-session.js").write_text("export default 1;\n")
-        (self.extensions[1] / "heeler-session.js.tmp-77").write_text("half")
+        (self.extensions[0] / "kevin-session.js").write_text("export default 1;\n")
+        (self.extensions[1] / "kevin-session.js.tmp-77").write_text("half")
         self.age()
         result = self.tidy()
         self.assertNotIn("record-removed", result.stdout)

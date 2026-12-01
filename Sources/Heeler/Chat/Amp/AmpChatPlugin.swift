@@ -11,7 +11,7 @@ struct AmpPluginRecord: Codable, Equatable, Sendable {
     let uid: UInt32
     let instance: UUID
 
-    var socket: String { "/tmp/heeler-amp-\(uid)/\(instance.uuidString.lowercased()).sock" }
+    var socket: String { "/tmp/kevin-amp-\(uid)/\(instance.uuidString.lowercased()).sock" }
 }
 
 struct AmpChatBinding: Codable, Equatable, Sendable {
@@ -91,15 +91,15 @@ enum AmpChatProblem: Error, Equatable, Sendable {
     var explanation: String {
         switch self {
         case .readOnly: String(localized: "Read this Amp thread in Chat. Use its terminal to send messages or answer requests.")
-        case .missing: String(localized: "Install Heeler’s plugin on the Host to read the thread open in this Amp terminal.")
-        case .update: String(localized: "Update Heeler’s Amp plugin on this Host to read complete messages and tool output.")
-        case .reload: String(localized: "Make sure Heeler’s plugin is enabled in the Amp terminal. Press Ctrl+O, search for reload, choose Plugins › Reload, then check again here.")
+        case .missing: String(localized: "Install Kevin’s plugin on the Host to read the thread open in this Amp terminal.")
+        case .update: String(localized: "Update Kevin’s Amp plugin on this Host to read complete messages and tool output.")
+        case .reload: String(localized: "Make sure Kevin’s plugin is enabled in the Amp terminal. Press Ctrl+O, search for reload, choose Plugins › Reload, then check again here.")
         case .noThread: String(localized: "Start or open a thread in this Amp terminal. Chat will follow it here.")
         case .changed: String(localized: "The Amp terminal changed threads or reloaded its plugin. Check the current conversation before sending.")
         case .incompatible: String(localized: "This Amp plugin uses a different protocol version.")
-        case .unidentified: String(localized: "Heeler could not identify the foreground Amp process and its configuration on this Host.")
+        case .unidentified: String(localized: "Kevin could not identify the foreground Amp process and its configuration on this Host.")
         case .conflict: String(localized: "A different file already occupies the plugin path. Check it on the Host before installing.")
-        case .unreachable: String(localized: "Heeler could not reach the Amp plugin over SSH. Check that Amp is running and the SSH server allows Unix socket forwarding.")
+        case .unreachable: String(localized: "Kevin could not reach the Amp plugin over SSH. Check that Amp is running and the SSH server allows Unix socket forwarding.")
         }
     }
 }
@@ -124,10 +124,10 @@ struct AmpPluginLocation: Identifiable, Equatable, Sendable {
     let directory: String
     let serverInstance: String?
     var recordPath: String { "\(home)/.local/state/heeler/amp/\(pid).json" }
-    var pluginPath: String { "\(directory)/heeler-chat.js" }
+    var pluginPath: String { "\(directory)/kevin-chat.js" }
 
     static func bundledContents() throws -> Data {
-        guard let url = Bundle.main.url(forResource: "heeler-chat", withExtension: "js", subdirectory: "amp") else {
+        guard let url = Bundle.main.url(forResource: "kevin-chat", withExtension: "js", subdirectory: "amp") else {
             throw AmpChatProblem.incompatible
         }
         return try Data(contentsOf: url)
@@ -138,7 +138,7 @@ struct AmpPluginLocation: Identifiable, Equatable, Sendable {
     private static let previousSHA256 = "54232295c840090fc03ee053adddfae2848e24ae95f89547a28d876514def9a8"
 
     func installation(_ files: ChatHostFiles) async throws -> (problem: AmpChatProblem, previous: Data?) {
-        let filename = "heeler-chat.js"
+        let filename = "kevin-chat.js"
         let listing: RemoteFileListing?
         do {
             listing = try await files.list(.init(directory: directory, namePrefix: filename))
@@ -204,10 +204,10 @@ struct AmpPluginLocation: Identifiable, Equatable, Sendable {
             set -eu
             umask 077
             dir=\(HostHelperScript.quote(directory))
-            dest="$dir/heeler-chat.js"
+            dest="$dir/kevin-chat.js"
             mkdir -p "$dir"
             stage=$(mktemp -d "$dir/.heeler-chat.XXXXXXXX")
-            tmp="$stage/heeler-chat.js"
+            tmp="$stage/kevin-chat.js"
             trap 'rm -f "$tmp"; rmdir "$stage"' EXIT
             printf '%s' \(HostHelperScript.quote(contents)) > "$tmp"
             if ln "$tmp" "$dir" 2>/dev/null; then exit 0; fi

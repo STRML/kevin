@@ -244,7 +244,7 @@ struct RexConsoleTests {
         #expect(store.rowLayout(for: rex.id).rows == listed)
         #expect(store.rowLayout(for: rex.id).effectiveTrailing == [[.init(.host)], [.init(.changes)], []])
         #expect(editor.layout(for: rex.id) == store.rowLayout(for: rex.id))
-        #expect(AgentListFieldsSourceCaption.text(editor.underlyingSource(for: rex.id)) == "Heeler's fields")
+        #expect(AgentListFieldsSourceCaption.text(editor.underlyingSource(for: rex.id)) == "Kevin's fields")
 
         #expect(AgentLayoutTokensEditing.add(.backend, editor: editor, hostID: rex.id, rowIndex: 1))
         let withBackend: [AgentRow] = [[.init(.terminalTitleStripped)], [.init(.workspace), .init(.backend)]]

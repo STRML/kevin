@@ -104,7 +104,7 @@ struct GitHubSendSheet: View {
                         }
                     }
                 } footer: {
-                    Text("Heeler puts this message in that Agent's Composer. Nothing is sent until you send it.")
+                    Text("Kevin puts this message in that Agent's Composer. Nothing is sent until you send it.")
                 }
             }
             .contentMargins(.top, 8, for: .scrollContent)

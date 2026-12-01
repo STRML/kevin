@@ -396,13 +396,13 @@ struct AgyBackgroundTaskStop {
     /// What may still run when no command of the turn was known at the tap
     /// and no transcript read placed the turn by the wait's end.
     static let unplacedNotice = String(
-        localized: "Heeler couldn't tell after Stop which background commands the turn started, so one may still run. Check in the terminal: /tasks, then k.",
+        localized: "Kevin couldn't tell after Stop which background commands the turn started, so one may still run. Check in the terminal: /tasks, then k.",
         comment: "Under the Composer after Stop in Antigravity CLI: /tasks and k are typed in Antigravity CLI")
 
     /// What may still run when no screen showed the turn's end.
     static func unreadNotice(for commands: [ChatBackgroundCommand]) -> String {
         String(
-            localized: "Heeler couldn't read the Agent's screen after Stop, so \(commands.count) background commands may still run: \(list(commands)). Stop them in the terminal: /tasks, then k.",
+            localized: "Kevin couldn't read the Agent's screen after Stop, so \(commands.count) background commands may still run: \(list(commands)). Stop them in the terminal: /tasks, then k.",
             comment: "Under the Composer after Stop in Antigravity CLI: how many commands may still run, then the commands, each in quotes. /tasks and k are typed in Antigravity CLI")
     }
 
@@ -417,7 +417,7 @@ struct AgyBackgroundTaskStop {
             }
                 ?? String(
                     localized: "a command",
-                    comment: "Stands for a background command whose command line Heeler doesn't know, in the list of commands Stop left running")
+                    comment: "Stands for a background command whose command line Kevin doesn't know, in the list of commands Stop left running")
         }
         .joinedAsPhrases()
     }

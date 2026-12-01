@@ -81,14 +81,14 @@ struct AgentNotificationRendererTests {
         let alert = AgentNotificationRenderer.alert(
             workspace: "Heeler", agentKind: "codex", status: .done)
 
-        #expect(alert == AgentNotificationAlert(title: "Heeler · Codex", body: "Done"))
+        #expect(alert == AgentNotificationAlert(title: "Kevin · Codex", body: "Done"))
     }
 
     @Test func namesMuseFriendly() {
         let alert = AgentNotificationRenderer.alert(
             workspace: "Heeler", agentKind: "muse", status: .done)
 
-        #expect(alert.title == "Heeler · Muse")
+        #expect(alert.title == "Kevin · Muse")
     }
 
     /// Every kind New Agent can launch gets an explicit label; the raw

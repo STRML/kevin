@@ -19,7 +19,7 @@ enum DroidChatHook: CommandHookSettings {
         case launch, register, removeRegistration
     }
 
-    static let fileName = "heeler-droid.py"
+    static let fileName = "kevin-droid.py"
     static let marker = "/.factory/hooks/" + fileName
     private static let originalEntries = ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"].map {
         CommandHookEntry(event: $0, matcher: nil)
@@ -36,7 +36,7 @@ enum DroidChatHook: CommandHookSettings {
         "6f8751aef298f82ce629757cfaa2610fcd799b3ae4c3eb03e78dcbd4706e9107",
         "f4ebe67d5f79e808b7b8b233bb4b036b0986ba5223cb82caff4e42a43f299014",
     ]
-    static let mixedFormReason = String(localized: "Droid's settings contain a hooks entry Heeler couldn't update.")
+    static let mixedFormReason = String(localized: "Droid's settings contain a hooks entry Kevin couldn't update.")
 
     static func disabled(in data: Data) -> Bool {
         guard let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -107,8 +107,8 @@ enum DroidChatHook: CommandHookSettings {
         let config = RemoteFilePath.join(home, ".factory")
         let folder = RemoteFilePath.join(config, "hooks")
         let script = RemoteFilePath.join(folder, fileName)
-        let launch = RemoteFilePath.join(folder, "heeler-droid.json")
-        guard let url = Bundle.main.url(forResource: "heeler-droid", withExtension: "py", subdirectory: "droid")
+        let launch = RemoteFilePath.join(folder, "kevin-droid.json")
+        guard let url = Bundle.main.url(forResource: "kevin-droid", withExtension: "py", subdirectory: "droid")
         else { throw HostHelperBundle.LoadError.unreadable(fileName) }
         let contents = try Data(contentsOf: url)
         let editor = HarnessConfigEditor(files: host)

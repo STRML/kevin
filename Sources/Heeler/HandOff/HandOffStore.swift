@@ -62,16 +62,16 @@ enum HandOffError: Error, Equatable {
     var message: String {
         switch self {
         case .noChat:
-            String(localized: "Heeler does not read this Agent's conversation, so there is nothing to hand off.")
+            String(localized: "Kevin does not read this Agent's conversation, so there is nothing to hand off.")
         case .unavailable(let title, let explanation):
             // Chat's own words for it, as its empty state shows them.
             [title.asSentence, explanation].joinedAsSentences()
         case .notRead:
-            String(localized: "Heeler could not read this Agent's conversation in time. Open its Chat, then try again.")
+            String(localized: "Kevin could not read this Agent's conversation in time. Open its Chat, then try again.")
         case .empty:
             String(localized: "This conversation has no messages to hand off yet.")
         case .recordNotWritten:
-            String(localized: "Heeler could not write the conversation record on this device.")
+            String(localized: "Kevin could not write the conversation record on this device.")
         case .targetGone:
             String(localized: "That Agent is no longer listed.")
         case .composerBusy:
