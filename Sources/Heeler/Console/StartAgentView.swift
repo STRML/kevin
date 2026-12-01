@@ -116,6 +116,7 @@ struct StartAgentView: View {
                                 ? nil : store.newWorkspaceDirectory,
                             isNewWorkspaceSelected: store.launchTarget == .newWorkspace,
                             canBrowse: store.selectedHostID != nil,
+                            offersNewWorkspace: store.offersNewWorkspace,
                             onSelect: store.selectExistingWorkspace,
                             onSelectNewWorkspace: store.selectNewWorkspace,
                             onNewWorkspace: openDirectoryBrowser,
@@ -588,6 +589,7 @@ struct StartWorkspacePicker: View {
     let newDirectory: String?
     let isNewWorkspaceSelected: Bool
     let canBrowse: Bool
+    let offersNewWorkspace: Bool
     let onSelect: (String) -> Void
     let onSelectNewWorkspace: () -> Void
     let onNewWorkspace: () -> Void
@@ -637,10 +639,12 @@ struct StartWorkspacePicker: View {
         } else if isNewWorkspaceSelected {
             Text("Home").tag(Selection?.some(.newWorkspace))
         }
-        Divider()
-        Label("New Workspace", systemImage: "folder.badge.plus")
-            .tag(Selection?.some(.browse))
-            .accessibilityIdentifier("new-workspace")
+        if offersNewWorkspace {
+            Divider()
+            Label("New Workspace", systemImage: "folder.badge.plus")
+                .tag(Selection?.some(.browse))
+                .accessibilityIdentifier("new-workspace")
+        }
     }
 
     /// A menu picker, as the Host row above it is: the whole row opens it,

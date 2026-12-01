@@ -62,6 +62,22 @@ struct NewTerminalStoreTests {
             recents: recents ?? makeRecents())
     }
 
+    @Test func switchingToCmuxUsesAnExistingWorkspaceDespiteARememberedDirectory() async {
+        let cmux = Host(address: host.address, username: host.username, serverKind: .cmux)
+        let recorder = Recorder()
+        let store = makeStore(hosts: [host, cmux], recorder: recorder)
+        store.selectedHostID = host.id
+        store.applyBrowsedDirectory("/previously/browsed")
+        #expect(store.target == .newWorkspace)
+        store.selectedHostID = cmux.id
+        store.selectNewWorkspace()
+        store.applyBrowsedDirectory("/previously/browsed")
+        #expect(!store.offersNewWorkspace)
+        #expect(store.target == .existingWorkspace)
+        await store.submit()
+        #expect(recorder.destinations == [.existing(ShellTerminalCreationRequest(workspaceID: "w1", cwd: "/srv/api"))])
+    }
+
     @Test func singleHostIsPreselectedWithItsFirstWorkspaceInOrder() {
         let store = makeStore(recorder: Recorder())
         #expect(store.selectedHostID == host.id)

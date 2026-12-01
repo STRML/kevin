@@ -739,7 +739,7 @@ final class StartAgentStore {
     /// Whether the form offers Existing vs New Workspace. Origin launches
     /// inherit the origin agent's Workspace and directory, so the choice
     /// would contradict that inheritance.
-    var offersNewWorkspace: Bool { origin == nil }
+    var offersNewWorkspace: Bool { origin == nil && selectedHost?.serverKind != .cmux }
 
     /// The workspaces the selected Host knows; empty when no Host is picked.
     var workspaces: [ConsoleWorkspace] {
