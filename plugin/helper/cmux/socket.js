@@ -77,7 +77,7 @@ function readFrames(socket, { onFrame, onClose }) {
 
 const requestLine = (id, method, params) => `${JSON.stringify({ id, method, params })}\n`;
 
-/** `{request(method), close()}` over one connection. */
+/** `{request(method), isClosed, close()}` over one connection. */
 export function openRequests(connect) {
   const socket = connect();
   const pending = new Map();
@@ -99,6 +99,9 @@ export function openRequests(connect) {
   });
 
   return {
+    get isClosed() {
+      return closed !== null || socket.destroyed;
+    },
     request(method, params = {}) {
       if (closed !== null) return Promise.reject(closed);
       nextId += 1;
@@ -117,46 +120,39 @@ export function openRequests(connect) {
   };
 }
 
-function deferred() {
-  let resolve;
-  let reject;
-  const promise = new Promise((done, fail) => {
-    resolve = done;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
-}
-
 /**
- * Subscribes to the event stream. `acknowledged` resolves with the ack frame,
- * `closed` with why the stream ended.
+ * Subscribes to the event stream. `onAck`, `onEvent` and `onHeartbeat` are called
+ * as the frames arrive, and `closed` resolves with `{reason, isAcknowledged}`.
  */
-export function openEventStream(connect, params, onEvent) {
+export function openEventStream(connect, params, { onAck, onEvent, onHeartbeat }) {
   const socket = connect();
-  const acknowledged = deferred();
-  const closed = deferred();
+  let isAcknowledged = false;
   let silence = null;
   let drop = () => {};
   const expectMore = () => {
     clearTimeout(silence);
     silence = setTimeout(() => drop(new Error("the event stream went silent")), STREAM_SILENCE_MS);
   };
-  drop = readFrames(socket, {
-    onFrame(frame) {
-      expectMore();
-      if (frame?.type === "ack") acknowledged.resolve(frame);
-      else if (frame?.type === "event") onEvent(frame);
-      else if (frame?.ok === false) {
-        drop(new CmuxRequestError("events.stream", String(frame.error?.code ?? "unknown error")));
-      }
-    },
-    onClose(reason) {
-      clearTimeout(silence);
-      acknowledged.reject(reason);
-      closed.resolve(reason);
-    },
+  const closed = new Promise((resolve) => {
+    drop = readFrames(socket, {
+      onFrame(frame) {
+        expectMore();
+        if (frame?.type === "ack") {
+          isAcknowledged = true;
+          onAck(frame);
+        } else if (frame?.type === "event") onEvent(frame);
+        else if (frame?.type === "heartbeat") onHeartbeat(frame);
+        else if (frame?.ok === false) {
+          drop(new CmuxRequestError("events.stream", String(frame.error?.code ?? "unknown error")));
+        }
+      },
+      onClose(reason) {
+        clearTimeout(silence);
+        resolve({ reason, isAcknowledged });
+      },
+    });
   });
   expectMore();
   socket.write(requestLine("heeler-events", "events.stream", params));
-  return { acknowledged: acknowledged.promise, closed: closed.promise, close: () => socket.destroy() };
+  return { closed, close: () => socket.destroy() };
 }

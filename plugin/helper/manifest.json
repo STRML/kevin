@@ -1,9 +1,9 @@
 {
-  "version": "0.5.16",
+  "version": "0.5.17",
   "files": [
     {
       "path": "cmux/follower.js",
-      "sha256": "e8bafacbfb5a2fd27506dc989b6d8f9f7efd9aa433db1b826fc3a442a5758ec9"
+      "sha256": "98cfd5056b9d35267cd003f10ea2dce0a249a748d91771bc84eca75c1cea70bc"
     },
     {
       "path": "cmux/host.js",
@@ -15,7 +15,7 @@
     },
     {
       "path": "cmux/panes.js",
-      "sha256": "ab5ab82f7fd9db9aae6b239e5b002213ac47ca83daf0a39b712070cbd8f04acc"
+      "sha256": "71b58280ac6f6f60252c1fa111010f7aa12ef17885d1d67bed1ca97d6c09b3ff"
     },
     {
       "path": "cmux/signals.js",
@@ -23,11 +23,11 @@
     },
     {
       "path": "cmux/socket.js",
-      "sha256": "39d85af763ff92f1d8116d349836ea9f1b0ca84d7682c5f7e2f513dbf2e11fa6"
+      "sha256": "a6c4018b743abeba0d3dc3f199399f5114a832944bdfa4fdba101ae06cc76a7f"
     },
     {
       "path": "cmux/turn-state.js",
-      "sha256": "9e19f3d0057346136c24f00ed8321f16be9beb68bc9d0b45dacf74d2517af3bd"
+      "sha256": "9255d9f21c1c89cc199eb75465fa5ee5fce70c09a6c0018e3c9146f8dfae0a42"
     },
     {
       "path": "core/agent-rule.js",
@@ -359,7 +359,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "d0a1ad57dc76ddddd0f07db143dbf233e9e0deaa52528ec1507186d95610cb64"
+      "sha256": "eef1fdf0ff8b8c05abe6f524c9f07a2af35a7e5b625d648a27ab922b1f876d65"
     }
   ]
 }

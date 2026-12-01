@@ -548,7 +548,7 @@ suite("cmux event stream drops", () => {
     assert.deepEqual(statuses(), ["done"]);
     assert.equal(lines("stream dropped"), 1);
     assert.equal(lines("connected to cmux"), 1);
-    await waitFor(() => lines("stream steady") === 1, "the steady line");
+    await waitFor(() => lines("steady again") === 1, "the steady line");
     cmux.cutStreams();
     await waitFor(() => lines("stream dropped") === 2, "the next drop to be said");
   });

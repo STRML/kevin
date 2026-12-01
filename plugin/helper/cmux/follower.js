@@ -19,8 +19,22 @@ const TIMINGS = {
   retryDelayMs: 3000,
   retryCeilingMs: 60_000,
   refreshGapMs: 250,
+  resubscribeMs: 250,
+  catchUpMs: 20,
+  steadyMs: 60_000,
 };
-const EVENT_CATEGORIES = ["agent", "sidebar", "notification", "surface", "terminal"];
+// Only what `paneSignal` reads, and the one event that brings a push forward.
+// cmux closes a subscriber it cannot write to at once, so less is safer.
+const EVENT_NAMES = [
+  ...["SessionStart", "UserPromptSubmit", "Stop", "PermissionRequest", "AskUserQuestion", "ExitPlanMode"].map(
+    (hook) => `agent.hook.${hook}`,
+  ),
+  "sidebar.metadata.updated",
+  "program_status.changed",
+  "notification.created",
+];
+// A replay that gets nowhere this often is given up.
+const STALL_LIMIT = 2;
 const NO_SERVER_CODES = new Set(["ENOENT", "ENOTDIR", "ECONNREFUSED", "ENOTSOCK"]);
 
 const coveredByTmux = (directory) => (verdict) =>
@@ -30,10 +44,7 @@ const coveredByTmux = (directory) => (verdict) =>
   );
 
 const wakesALook = (event, signal) =>
-  event.name?.startsWith("notification.") ||
-  event.name?.startsWith("surface.") ||
-  signal?.activity === "strong" ||
-  signal?.programState === "blocked";
+  event.name === "notification.created" || signal?.activity === "strong" || signal?.programState === "blocked";
 
 async function snapshot(requests, { userActive, complain, book }) {
   // Focus only holds a push back, so a cmux that will not say counts nothing as seen.
@@ -105,95 +116,228 @@ function alarm() {
 }
 
 /**
- * The event stream of the cmux now running, from the cursor kept for it. A cmux
- * the cursor is not about is read from its start.
+ * The event stream, subscribed again whenever it closes, from the last event
+ * received. Throws when cmux is gone or will not serve this process.
  */
-async function subscribe(connect, book) {
-  const open = async (after) => {
-    const early = [];
-    let take = (event) => early.push(event);
+async function keepSubscribed({ connect, book, timings, signal, onAck, onEvent, health }) {
+  // Past what the book has saved, by the events still waiting to be read.
+  let received = { boot: book.boot, seq: book.seq ?? 0 };
+  let failureWait = timings.retryDelayMs;
+  let stalls = 0;
+  const pause = (ms) => delay(ms, undefined, { signal }).catch(() => {});
+  while (!signal.aborted) {
+    const after = received.seq;
+    let ack = null;
+    let delivered = 0;
+    let isOutdated = false;
     const stream = openEventStream(
       connect,
-      { categories: EVENT_CATEGORIES, include_heartbeats: true, after_seq: after },
-      (event) => take(event),
+      { names: EVENT_NAMES, include_heartbeats: true, after_seq: after },
+      {
+        onAck(frame) {
+          // A cursor from another cmux says nothing here: read this one from its start.
+          if (after > 0 && frame.boot_id !== received.boot) {
+            isOutdated = true;
+            received = { boot: frame.boot_id, seq: 0 };
+            stream.close();
+            return;
+          }
+          ack = frame;
+          received = { boot: frame.boot_id, seq: after };
+          health.opened();
+          onAck(frame);
+        },
+        onEvent(event) {
+          if (ack === null || event.boot_id !== ack.boot_id) return;
+          delivered += 1;
+          received.seq = Math.max(received.seq, event.seq);
+          onEvent(event);
+        },
+        onHeartbeat(frame) {
+          if (ack !== null && frame.boot_id === ack.boot_id) received.seq = Math.max(received.seq, frame.latest_seq ?? 0);
+        },
+      },
     );
-    const ack = await stream.acknowledged;
-    const listen = (listener) => {
-      take = listener;
-      early.splice(0).forEach(take);
-    };
-    return { ...stream, ack, listen };
-  };
-  const after = book.seq ?? 0;
-  const stream = await open(after);
-  if (after === 0 || stream.ack.boot_id === book.boot) return stream;
-  stream.close();
-  return open(0);
+    signal.addEventListener("abort", stream.close, { once: true });
+    const { reason, isAcknowledged } = await stream.closed;
+    signal.removeEventListener("abort", stream.close);
+    if (signal.aborted) return;
+    if (isOutdated) continue;
+    if (!isAcknowledged) {
+      if (isRefusal(reason) || NO_SERVER_CODES.has(reason.code)) throw reason;
+      await pause(failureWait);
+      failureWait = Math.min(failureWait * 2, timings.retryCeilingMs);
+      continue;
+    }
+    failureWait = timings.retryDelayMs;
+    health.dropped();
+    const replayCount = ack.replay_count ?? 0;
+    stalls = delivered === 0 && replayCount > 0 ? stalls + 1 : 0;
+    if (stalls >= STALL_LIMIT) {
+      received.seq = ack.resume?.latest_seq ?? received.seq;
+      health.skipped(received.seq);
+      stalls = 0;
+    }
+    await pause(delivered > 0 && delivered < replayCount ? timings.catchUpMs : timings.resubscribeMs);
+  }
 }
 
-/** One connection to cmux, from its ack until either side drops it. */
-async function watch({ directory, connect, book, notifier, userActive, timings, signal, say, complain, onSettled }) {
-  const due = alarm();
-  let queue = Promise.resolve();
-  let ended = null;
-  const sockets = new Set();
-  const tracked = () => {
-    const socket = connect();
-    sockets.add(socket);
-    return socket;
+/** Says when the stream starts dropping and when it has settled, not each time. */
+function streamHealth({ steadyMs, log }) {
+  let isDropping = false;
+  let steady = null;
+  return {
+    opened() {
+      clearTimeout(steady);
+      if (!isDropping) return;
+      steady = setTimeout(() => {
+        isDropping = false;
+        log("cmux: the event stream is steady again");
+      }, steadyMs);
+      steady.unref?.();
+    },
+    dropped() {
+      clearTimeout(steady);
+      if (isDropping) return;
+      isDropping = true;
+      log("cmux: the event stream dropped and is being reopened; alerts still come from cmux's notification list");
+    },
+    stop: () => clearTimeout(steady),
   };
-  const end = () => {
-    for (const socket of sockets) socket.destroy();
-    due.wake();
-  };
-  signal.addEventListener("abort", end, { once: true });
-  try {
-    const stream = await subscribe(tracked, book);
-    const { ack } = stream;
-    book.enter(ack.boot_id);
-    if (ack.resume?.gap === true) book.forgetProgramStates();
-    say(`connected to cmux ${ack.boot_id}`);
-    stream.listen((event) => {
-      if (event.boot_id !== ack.boot_id) return;
-      queue = queue
-        .then(async () => {
-          if (signal.aborted) return;
-          const news = paneSignal(event);
-          if (news !== null) await book.note(news);
-          book.noteSequence(event.seq);
-          if (wakesALook(event, news)) due.wake();
-        })
-        .catch((error) => say(`could not read an event: ${error.message}`));
-    });
-    stream.closed.then((reason) => {
-      ended = reason;
-      due.wake();
-    });
+}
 
-    const requests = openRequests(tracked);
+/**
+ * One cmux, for as long as it answers: snapshots on a request connection, woken
+ * by an event stream that may close and reopen under them without ending this.
+ */
+async function watch({ directory, connect, book, notifier, userActive, timings, signal, say, complain, health, onSettled }) {
+  const due = alarm();
+  const ending = new AbortController();
+  const end = () => ending.abort();
+  signal.addEventListener("abort", end, { once: true });
+  let queue = Promise.resolve();
+  const enqueue = (work) => {
+    queue = queue
+      .then(() => (ending.signal.aborted ? undefined : work()))
+      .catch((error) => say(`could not read an event: ${error.message}`));
+  };
+  // A request connection serves the cmux whose stream was live while it was open.
+  let requests = null;
+  let isStreamLive = false;
+  const openConnection = () => {
+    requests?.connection.close();
+    requests = { connection: openRequests(connect), boot: null };
+  };
+
+  let failure = null;
+  const subscribed = keepSubscribed({
+    connect: () => {
+      const socket = connect();
+      socket.once("close", () => {
+        isStreamLive = false;
+      });
+      return socket;
+    },
+    book,
+    timings,
+    signal: ending.signal,
+    health: {
+      opened: health.opened,
+      dropped: health.dropped,
+      skipped(seq) {
+        complain("some events could not be replayed and were skipped");
+        enqueue(() => {
+          book.noteSequence(seq);
+          book.forgetProgramStates();
+        });
+      },
+    },
+    onAck(ack) {
+      isStreamLive = true;
+      complain(`connected to cmux ${ack.boot_id}`);
+      book.enter(ack.boot_id);
+      if (ack.resume?.gap === true) book.forgetProgramStates();
+      const isUsable = requests !== null && !requests.connection.isClosed;
+      if (!isUsable || (requests.boot !== null && requests.boot !== ack.boot_id)) openConnection();
+      requests.boot = ack.boot_id;
+      due.wake();
+    },
+    onEvent(event) {
+      enqueue(async () => {
+        const news = paneSignal(event);
+        if (news !== null) await book.note(news);
+        book.noteSequence(event.seq);
+        if (wakesALook(event, news)) due.wake();
+      });
+    },
+  }).catch((error) => {
+    failure = error;
+    due.wake();
+  });
+
+  /** The connection to take a snapshot on, once it is known whose it is. */
+  const trusted = () => {
+    if (requests === null) return null;
+    // cmux closes an idle connection; the stream says the next one is the same cmux.
+    if (requests.connection.isClosed) openConnection();
+    if (requests.boot === null && isStreamLive) requests.boot = book.boot;
+    return requests.boot === book.boot ? requests.connection : null;
+  };
+
+  try {
     let isFirst = true;
-    while (!signal.aborted && ended === null && wantsCmuxFollower(directory)) {
+    while (!ending.signal.aborted && failure === null && wantsCmuxFollower(directory)) {
+      const connection = trusted();
+      if (connection === null) {
+        await due.wait(timings.pollMs);
+        continue;
+      }
       await queue;
-      const state = await snapshot(requests, { userActive, complain, book });
+      const boot = book.boot;
+      let state;
+      try {
+        state = await snapshot(connection, { userActive, complain, book });
+      } catch (error) {
+        if (isRefusal(error)) throw error;
+        complain(error.message);
+        // A closed connection is reopened at once; an answer that is an error waits.
+        const wait = connection.isClosed ? timings.refreshGapMs : timings.pollMs;
+        await delay(wait, undefined, { signal: ending.signal }).catch(() => {});
+        continue;
+      }
       await queue;
-      if (signal.aborted) break;
+      if (ending.signal.aborted) break;
+      if (book.boot !== boot) continue;
       book.keepOnly(new Set(state.terminals.map((terminal) => terminal.id.toUpperCase())));
-      const records = paneRecords(state, book);
-      if (isFirst) notifier.noteConnected(CMUX_SESSION, ack.boot_id, records);
-      else notifier.foldSnapshot(CMUX_SESSION, notifier.sessionNamed(CMUX_SESSION), records, { settled: false, armUnchanged: false });
+      report(notifier, book, paneRecords(state, book), isFirst);
       isFirst = false;
       book.save();
       onSettled();
-      await delay(timings.refreshGapMs, undefined, { signal }).catch(() => {});
-      if (!signal.aborted && ended === null) await due.wait(timings.pollMs);
+      await delay(timings.refreshGapMs, undefined, { signal: ending.signal }).catch(() => {});
+      if (!ending.signal.aborted && failure === null) await due.wait(timings.pollMs);
     }
-    if (ended !== null) throw ended;
+    if (failure !== null) throw failure;
   } finally {
     signal.removeEventListener("abort", end);
     end();
+    requests?.connection.close();
+    await subscribed;
     await queue;
     notifier.noteEnded(CMUX_SESSION);
   }
+}
+
+// The panes' own times say what is old news, so a cmux seen for the first time is
+// not settled wholesale: that would swallow a turn finished since the first look.
+// Only a notifier that has lost what it said of this cmux is settled.
+function report(notifier, book, records, isFirst) {
+  const known = notifier.sessionNamed(CMUX_SESSION).core;
+  if (known !== book.boot) notifier.noteConnected(CMUX_SESSION, book.boot, book.isNotified ? records : new Map());
+  notifier.foldSnapshot(CMUX_SESSION, notifier.sessionNamed(CMUX_SESSION), records, {
+    settled: false,
+    armUnchanged: isFirst,
+  });
+  book.noteNotified();
 }
 
 /**
@@ -236,6 +380,7 @@ export function start({
     isCoveredElsewhere: coveredByTmux(directory),
   });
   const notifier = cmuxNotifier({ directory, log, retryTimers, sendAlert });
+  const health = streamHealth({ steadyMs: pace.steadyMs, log });
 
   const describe = (error) => {
     if (isRefusal(error)) {
@@ -263,6 +408,7 @@ export function start({
           signal,
           say,
           complain,
+          health,
           onSettled: () => {
             wait = pace.retryDelayMs;
           },
@@ -280,6 +426,7 @@ export function start({
   return {
     stop() {
       stopping.abort();
+      health.stop();
       return done;
     },
   };

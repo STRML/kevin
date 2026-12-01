@@ -21,7 +21,7 @@ const emptyPane = () => ({
   programState: null,
   programAt: 0,
 });
-const emptyBook = () => ({ boot: null, since: 0, seq: null, panes: {} });
+const emptyBook = () => ({ boot: null, since: 0, seq: null, isNotified: false, panes: {} });
 
 const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -29,7 +29,7 @@ const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
 /** A saved book, or null for one that cannot be trusted whole. */
 function savedBook(path) {
   try {
-    const { v, boot, since, seq, panes } = JSON.parse(readFileSync(path, "utf8"));
+    const { v, boot, since, seq, isNotified = false, panes } = JSON.parse(readFileSync(path, "utf8"));
     const isSound =
       v === VERSION &&
       (boot === null || typeof boot === "string") &&
@@ -37,7 +37,7 @@ function savedBook(path) {
       (seq === null || isCount(seq)) &&
       isRecord(panes) &&
       Object.values(panes).every(isRecord);
-    return isSound ? { boot, since, seq, panes } : null;
+    return isSound ? { boot, since, seq, isNotified: isNotified === true, panes } : null;
   } catch {
     return null;
   }
@@ -83,6 +83,15 @@ export class PaneBook {
 
   noteSequence(seq) {
     if (isCount(seq)) this.#book.seq = seq;
+  }
+
+  /** Whether the notifier has been given this cmux's panes before. */
+  get isNotified() {
+    return this.#book.isNotified;
+  }
+
+  noteNotified() {
+    this.#book.isNotified = true;
   }
 
   paneFor(surface) {
