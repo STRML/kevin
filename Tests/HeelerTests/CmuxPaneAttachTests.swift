@@ -827,3 +827,18 @@ extension CmuxPaneAttachTests {
         await session.end()
     }
 }
+
+extension CmuxPaneAttachTests {
+    @Test(.timeLimit(.minutes(1))) func aNewDragStartsItsNotchesOver() async throws {
+        let wheel = Wheel()
+        let session = try await wheel.open()
+        try await session.sendAcknowledged(reports(64, 2))
+        session.beginScrollDrag()
+        try await session.sendAcknowledged(reports(64, 1))
+        try await quiet()
+        #expect(wheel.writes.isEmpty)
+        try await session.sendAcknowledged(reports(64, 2))
+        try await settles { wheel.moves == [.scroll(lines: 1, column: 7, row: 4)] }
+        await session.end()
+    }
+}
