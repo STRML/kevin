@@ -104,9 +104,11 @@ class Loop:
         argv, extra = probe.launch(probe.program, probe.client, probe.environment)
         self.label = label
         self.client = probe.client
-        self.process = subprocess.Popen(
-            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            env=probe.environment, **dict(popen, **extra))
+        self.errors = Path(probe.environment["HOME"], "%s-%s.stderr" % (label, uuid.uuid4().hex[:6]))
+        with open(self.errors, "wb") as errors:
+            self.process = subprocess.Popen(
+                argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+                env=probe.environment, **dict(popen, **extra))
         probe.loops.append(self)
         self.events: list = []
         self.lock = threading.Lock()
@@ -156,6 +158,13 @@ class Loop:
             self.label, cmd, " reopen" if fields.get("reopen") else "", json.dumps(result)))
         return result
 
+    def trouble(self):
+        """What a loop said last, for a check that did not finish."""
+        tail = self.errors.read_text(encoding="utf-8", errors="replace")[-2000:]
+        print("    %s exit %s, last events %s" % (self.label, self.process.poll(), json.dumps(self.events[-3:])))
+        if tail:
+            print("    %s stderr: %s" % (self.label, tail))
+
     def stop(self):
         self.closing.set()
         if self.process.poll() is None:
@@ -176,9 +185,11 @@ class Loop:
 
 
 class Probe:
-    def __init__(self, host, cmux, program, environment, launch):
+    def __init__(self, host, dial, program, environment, launch):
         self.host = host
-        self.cmux = cmux
+        self.dial = dial
+        self.cmux = None
+        self.reconnect()
         self.program = program
         self.environment = environment
         self.launch = launch
@@ -186,7 +197,14 @@ class Probe:
         self.surface = None
         self.desktop = None
         self.loops: list = []
+        # The viewers the probe sized itself, which no loop will give back.
+        self.named: list = []
         self.failed: list = []
+
+    def reconnect(self):
+        if self.cmux is not None:
+            self.cmux.close()
+        self.cmux = self.host["Cmux"](self.dial(), 10.0)
 
     def verdict(self, check, passed, what):
         print("%s %s %s" % ("PASS" if passed else "FAIL", check, what))
@@ -219,6 +237,13 @@ class Probe:
     def disconnect_on_the_mac(self, step, participant):
         return self.ask(step, "terminal.participant.disconnect", participant_id="mobile:" + participant)
 
+    def give_back_own(self):
+        while self.named:
+            try:
+                self.host["restore"](self.cmux.call, self.surface, self.named.pop())
+            except self.host["Failure"]:
+                pass  # Disconnected, or already gone.
+
     def sized_loop(self, label, **popen):
         require(self.desktop_again() is not None, "the pane was still sized before " + label)
         loop = Loop(self, label, **popen)
@@ -237,6 +262,7 @@ class Probe:
 
     def bare_viewport_of_a_disconnected_viewer(self):
         participant = "%s-sized-%s" % (self.client, uuid.uuid4().hex)
+        self.named.append(participant)
         # cmux may refuse the first report while the pane resizes, having taken it.
         self.ask("size it", "mobile.terminal.replay", client_id=participant,
                  viewport_columns=PHONE[0], viewport_rows=PHONE[1])
@@ -258,16 +284,17 @@ class Probe:
 
     def a_second_loop_retires_the_first(self):
         first, _ = self.sized_loop("exec1")
-        second = Loop(self, "exec2")
         started = time.monotonic()
-        stopped = eventually(lambda: first.process.poll() is not None)
+        second = Loop(self, "exec2")
+        left = eventually(lambda: first.process.poll() is not None)
+        stopped = None if left is None else time.monotonic() - started
         back = self.desktop_again()
-        print("    exec1 exit %s, %.2f s after exec2 connected; pane %s after a further %s s" % (
-            first.process.poll(), time.monotonic() - started, self.size(), back and round(back, 2)))
+        print("    exec1 exit %s; pane %s after a further %s s" % (
+            first.process.poll(), self.size(), back and round(back, 2)))
         self.verdict(
             "3a", stopped is not None and stopped <= STOP_LIMIT and back is not None and back <= BACK_LIMIT,
-            "exec1 leaves within %s s of exec2 and gives the pane back (took %s s)" % (
-                STOP_LIMIT, stopped and round(stopped, 2)))
+            "exec1 had left %s s after exec2 was started (limit %s s, Python's start included) and the "
+            "pane came back" % (stopped and round(stopped, 2), STOP_LIMIT))
         second.stop()
 
     def a_disconnect_while_the_first_loop_has_not_noticed(self):
@@ -318,9 +345,20 @@ class Probe:
             "after its whole process group is killed the pane is back (took %s s). This is only a local "
             "stand-in for sshd ending a session" % (back and round(back, 2)))
 
+    def settled_size(self):
+        """A new pane's size, once two readings a second apart agree."""
+        readings = [(None, None)]
+
+        def steady():
+            time.sleep(1.0)
+            readings.append(self.size())
+            return readings[-1][0] is not None and readings[-1] == readings[-2]
+
+        require(eventually(steady) is not None, "the new pane never settled: %s" % (readings[-3:],))
+        return readings[-1]
+
     def run(self):
-        require(eventually(lambda: self.size()[0] is not None) is not None, "the new pane never drew")
-        self.desktop = self.size()
+        self.desktop = self.settled_size()
         print("Desktop size %s, phone size %s, client %s" % (self.desktop, PHONE, self.client))
         require(
             self.desktop[0] > PHONE[0] and self.desktop[1] > PHONE[1], "the DEV window must be larger than 50x20")
@@ -337,9 +375,14 @@ class Probe:
         for name, check in checks:
             print("\nCheck %s" % name)
             try:
+                self.give_back_own()
                 check()
             except failures as error:
                 self.verdict(name, False, "did not finish: %s" % error)
+                for loop in self.loops:
+                    loop.trouble()
+                if isinstance(error, (OSError, self.host["Lost"], self.host["Unavailable"])):
+                    self.reconnect()
             finally:
                 for loop in self.loops:
                     loop.stop()
@@ -356,6 +399,22 @@ def owned(cmux, workspace, surface) -> bool:
 
 def real_launch(program, client, environment):
     return ["/usr/bin/python3", "-I", program, "loop", client], {}
+
+
+def close_workspace(probe, workspace):
+    """Closes it, over a new connection if the one in use has failed."""
+    for attempt in (1, 2):
+        try:
+            if attempt == 2:
+                probe.reconnect()
+            probe.cmux.call("workspace.close", {"workspace_id": workspace, "force": True})
+        except (OSError, probe.host["Failure"], probe.host["Lost"], probe.host["Unavailable"]) as error:
+            print("Closing the workspace failed: %s" % error, file=sys.stderr)
+        else:
+            print("\nClosed workspace %s." % workspace)
+            return
+    print("\nCLOSE WORKSPACE %s BY HAND." % workspace)
+    probe.failed.append("close")
 
 
 def interrupted(number, frame):
@@ -379,10 +438,12 @@ def main(argv, connect=None, launch=None) -> int:
         environment = {"HOME": home, "CMUX_SOCKET_PATH": path, "PATH": "/usr/bin:/bin"}
         if connect is None:
             os.environ["CMUX_SOCKET_PATH"] = path
-            connection, _ = host["connect_socket"]()
-        else:
-            connection, _ = connect(path)
-        cmux = host["Cmux"](connection, 10.0)
+
+        def dial():
+            return (host["connect_socket"]() if connect is None else connect(path))[0]
+
+        probe = Probe(host, dial, str(program), environment, launch or real_launch)
+        cmux = probe.cmux
         print("Loop %s, socket %s, state under %s" % (LOOP_COMMIT[:9], path, home))
         created = cmux.call("workspace.create", {
             "title": PREFIX + uuid.uuid4().hex[:6], "cwd": home, "focus": False, "eager_load_terminal": True})
@@ -392,7 +453,6 @@ def main(argv, connect=None, launch=None) -> int:
                 "Workspace %s does not list as the one just created. Nothing sized, nothing closed." % workspace,
                 file=sys.stderr)
             return 1
-        probe = Probe(host, cmux, str(program), environment, launch or real_launch)
         probe.surface = surface
         try:
             probe.run()
@@ -401,9 +461,8 @@ def main(argv, connect=None, launch=None) -> int:
         finally:
             for loop in probe.loops:
                 loop.stop()
-            cmux.call("workspace.close", {"workspace_id": workspace, "force": True})
-            cmux.close()
-            print("\nClosed workspace %s." % workspace)
+            close_workspace(probe, workspace)
+            probe.cmux.close()
         print("%d failed: %s" % (len(probe.failed), ", ".join(probe.failed) or "none"))
         return 1 if probe.failed else 0
 

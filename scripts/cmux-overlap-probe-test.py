@@ -94,7 +94,7 @@ class OverlapProbeTests(unittest.TestCase):
 
         def launch(program, client, environment):
             homes.append(environment["HOME"])
-            self.assertEqual(environment["CMUX_SOCKET_PATH"], connected[0])
+            self.assertEqual(environment["CMUX_SOCKET_PATH"], DEV)
             theirs = [pair() for _ in range(6)]
             inherited.extend(theirs)
             descriptors = [each.fileno() for each in theirs]
@@ -143,6 +143,16 @@ class OverlapProbeTests(unittest.TestCase):
         self.assertIn("FAIL 2 ", output)
         self.assertIn("PASS 4 ", output)
         self.assertEqual(fake.calls[-1][0], "workspace.close")
+
+    def test_goes_on_and_closes_the_workspace_over_a_new_connection_when_one_is_lost(self):
+        fake = ProbeCmux()
+        fake.cut = {"terminal.participant.disconnect"}
+        status, output, _, connected = self.run_probe(fake)
+        self.assertEqual(status, 1, output)
+        self.assertIn("FAIL 1 ", output)
+        self.assertIn("PASS 4 ", output)
+        self.assertEqual(fake.calls[-1][0], "workspace.close")
+        self.assertGreater(len(connected), 1)
 
     def test_closes_the_workspace_when_a_request_it_needs_is_unknown(self):
         fake = ProbeCmux()
