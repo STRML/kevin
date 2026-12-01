@@ -9,19 +9,20 @@ import Testing
 struct CmuxGridDifferentialTests {
     private func follow(
         _ grids: [CmuxGrid], names: [String]? = nil, historyCounts: Bool = true, exactHistory: Bool = false,
-        encoder start: CmuxGridEncoder = CmuxGridEncoder()
+        local: CmuxGrid.Size? = nil, encoder start: CmuxGridEncoder = CmuxGridEncoder()
     ) {
         var encoder = start
         guard let first = grids.first else { return }
-        let model = CmuxVTModel(columns: first.columns, rows: first.rows)
+        let model = CmuxVTModel(columns: local?.columns ?? first.columns, rows: local?.rows ?? first.rows)
         var held: Int?
         var lastTotal: UInt64?
         for (index, grid) in grids.enumerated() {
             let label = names?[index] ?? "step \(index)"
-            if model.columns != grid.columns || model.rows != grid.rows {
-                model.resize(columns: grid.columns, rows: grid.rows)
+            let size = local ?? CmuxGrid.Size(columns: grid.columns, rows: grid.rows)
+            if model.columns != size.columns || model.rows != size.rows {
+                model.resize(columns: size.columns, rows: size.rows)
             }
-            let paint = encoder.encode(grid)
+            let paint = encoder.encode(grid, local: local)
             model.feed(paint.bytes)
             if paint.kind == .full {
                 held = grid.scrollbackRows
@@ -29,14 +30,15 @@ struct CmuxGridDifferentialTests {
                 held = before + min(Int(total - last), grid.scrollbackRows)
             }
             lastTotal = grid.historyRows
-            let expectation = CmuxVTExpectation(grid)
+            let shown = local.map { grid.clipped(columns: $0.columns, rows: $0.rows) } ?? grid
+            let expectation = CmuxVTExpectation(shown)
             let wanted = exactHistory ? held : (historyCounts ? grid.scrollbackRows : nil)
             let found = model.differences(from: expectation, historyCount: wanted)
             #expect(found == [], "\(label) after the diff sequence")
 
             var fresh = CmuxGridEncoder()
-            let alone = CmuxVTModel(columns: grid.columns, rows: grid.rows)
-            alone.feed(fresh.encode(grid).bytes)
+            let alone = CmuxVTModel(columns: size.columns, rows: size.rows)
+            alone.feed(fresh.encode(grid, local: local).bytes)
             let freshFound = alone.differences(from: expectation, historyCount: historyCounts ? grid.scrollbackRows : nil)
             #expect(freshFound == [], "\(label) as a full paint")
         }
@@ -119,6 +121,21 @@ struct CmuxGridDifferentialTests {
                 grids.append(generator.grid)
             }
             follow(grids, names: (0..<grids.count).map { "seed \(seed) step \($0)" }, exactHistory: true)
+        }
+    }
+
+    @Test("a smaller or larger terminal shows the grid clipped or padded, across random sequences")
+    func randomLocalSizes() {
+        for seed in 400...440 {
+            var generator = CmuxGridGenerator(seed: UInt64(seed), columns: 16 + seed % 24, rows: 5 + seed % 8)
+            generator.randomizeAll()
+            var grids = [generator.grid]
+            for _ in 0..<20 {
+                generator.apply(CmuxGridGenerator.Step.allCases[generator.int(0..<CmuxGridGenerator.Step.allCases.count)])
+                grids.append(generator.grid)
+            }
+            let size = CmuxGrid.Size(columns: 4 + (seed * 7) % 40, rows: 2 + (seed * 3) % 14)
+            follow(grids, names: (0..<grids.count).map { "seed \(seed) step \($0) local \(size)" }, local: size)
         }
     }
 
