@@ -300,8 +300,31 @@ extension CmuxPaneAttach.Input {
         case "esc": return .key(CmuxKey.escape.name)
         case let wire:
             if let key = CmuxKey(named: wire) { return .key(key.name) }
-            return sequence(wire).map { .text($0) }
+            return (sequence(wire) ?? editingBytes(name.lowercased())).map { .text($0) }
         }
+    }
+
+    /// The control byte of each punctuation key that has one.
+    private static let controlBytes: [Unicode.Scalar: Unicode.Scalar] = [
+        "/": "\u{1F}", "_": "\u{1F}", "^": "\u{1E}", "?": "\u{7F}", "[": "\u{1B}",
+    ]
+
+    /// Ctrl and Alt over punctuation or a digit as a legacy terminal sends them:
+    /// the control byte, behind Escape for Alt. cmux names none of these keys.
+    private static func editingBytes(_ name: String) -> String? {
+        var key = Substring(name)
+        var held: Set<String> = []
+        while let modifier = ["ctrl", "alt"].first(where: { key.hasPrefix($0 + "-") || key.hasPrefix($0 + "+") }) {
+            guard held.insert(modifier).inserted else { return nil }
+            key = key.dropFirst(modifier.count + 1)
+        }
+        guard !held.isEmpty, key.unicodeScalars.count == 1, var typed = key.unicodeScalars.first,
+              typed.value > 0x20, typed.value < 0x7F, !typed.properties.isAlphabetic else { return nil }
+        if held.contains("ctrl") {
+            guard let byte = controlBytes[typed] else { return nil }
+            typed = byte
+        }
+        return (held.contains("alt") ? "\u{1B}" : "") + String(typed)
     }
 
     /// Keys cmux names none for, or none with a modifier held.
