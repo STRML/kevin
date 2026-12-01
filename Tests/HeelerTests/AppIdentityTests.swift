@@ -54,6 +54,6 @@ struct AppIdentityTests {
         let url = try #require(AppIdentity.guideURL(file: "updates.md", fragment: "when-an-update-fails"))
         #expect(url.host == "github.com")
         #expect(url.fragment == "when-an-update-fails")
-        #expect(!(SettingsView.documentationURL?.absoluteString.contains("bybee") ?? true))
+        #expect(!AppIdentity.documentationURL.contains("bybee"))
     }
 }
