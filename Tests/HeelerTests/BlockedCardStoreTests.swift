@@ -25,7 +25,7 @@ struct BlockedCardStoreTests {
             self.pane = pane
             let clock = self.clock
             var io = BlockedScreenIO.unavailable
-            io.checksWorkingClaudeDialogs = true
+            io.checksVisibleClaudeDialogs = true
             io.readScreen = { try await pane.read() }
             io.typeWhileShowing = { input, check in
                 var screen = try await pane.read()
@@ -56,7 +56,7 @@ struct BlockedCardStoreTests {
         static func screen(_ fixture: String, stamp: CmuxDialogRead, live: Bool = true, writes: Int = 0) throws -> ANSIScreen {
             var screen = try ScreenFixture.screen(fixture)
             screen.cmuxDialogRead = CmuxDialogRead(holder: stamp.holder, showsLiveRows: live, localWrites: writes)
-            screen.workingClaudeRun = stamp.holder.connectionID
+            screen.claudeRun = stamp.holder.connectionID
             return screen
         }
 
@@ -96,7 +96,7 @@ struct BlockedCardStoreTests {
         let store = chat.store
         defer { store.end() }
         var reports: [UUID?] = []
-        store.onWorkingClaudeDialogChange = { reports.append($0) }
+        store.onVisibleClaudeDialogChange = { reports.append($0) }
         store.update(transcript: Self.transcript(), recordEnd: 41)
         store.readRexRequests = { [] }
         store.update(activity: ChatAgentActivity(initial))
@@ -163,15 +163,15 @@ struct BlockedCardStoreTests {
         defer { chat.store.end() }
         chat.store.show()
         try await chat.tick()
+        let original = chat.store.content
+        try #require(original != .none)
         await chat.pane.show(try ScriptChat.screen("claude-14-c4-review", stamp: chat.stamp))
         try await chat.tick()
-        #expect(chat.store.content == .none)
+        #expect(chat.store.content == original)
         await chat.pane.failNextReads(1)
         try await chat.tick()
         try await chat.tick()
-        try await chat.tick()
-        try await chat.tick()
-        #expect(chat.store.content == .none)
+        #expect(chat.store.content == original)
         try await chat.tick()
         guard case .card(let review) = chat.store.content else {
             Issue.record("Expected the independently confirmed review page")
@@ -230,7 +230,7 @@ struct BlockedCardStoreTests {
         let grid = try ScreenFixture.cmuxQuestion(fixture)
         var question = grid.chatScreen
         question.cmuxDialogRead = chat.stamp
-        question.workingClaudeRun = chat.stamp.holder.connectionID
+        question.claudeRun = chat.stamp.holder.connectionID
         await chat.pane.show(question)
         let end: UInt64 = transcriptAdvances ? 42 : 41
         if transcriptAdvances {
@@ -265,7 +265,7 @@ struct BlockedCardStoreTests {
         #expect(await chat.pane.reads == reads)
     }
 
-    @Test(arguments: ["hide", "suspend", "ready screen", "different question", "failed read", "host idle",
+    @Test(arguments: ["hide", "suspend", "disconnect", "ready screen", "different question", "failed read", "host idle",
                       "session changed", "answer", "stale viewport"])
     func onlyVisibleConfirmedScriptDialogsReportBlocked(change: String) async throws {
         let fixture = "claude-39-c8-phone-question-titled-rule"
@@ -273,7 +273,7 @@ struct BlockedCardStoreTests {
         let store = chat.store
         defer { store.end() }
         var reports: [UUID?] = []
-        store.onWorkingClaudeDialogChange = { reports.append($0) }
+        store.onVisibleClaudeDialogChange = { reports.append($0) }
         store.show()
         try #require(await chat.clock.parks(for: .seconds(1)))
         #expect(reports.isEmpty)
@@ -292,6 +292,7 @@ struct BlockedCardStoreTests {
             await store.refresh()
             #expect(await chat.pane.reads == reads)
         case "suspend": store.suspend()
+        case "disconnect": store.cmuxConnectionChanged(false)
         case "host idle":
             store.update(activity: .idle)
             #expect(reports == [run])
