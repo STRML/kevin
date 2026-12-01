@@ -93,6 +93,9 @@ struct ChatBackgroundWorkStrip: View {
                 ChatBackgroundWorkSummaryLine(summary: summary, role: role, isLed: isLed) {
                     if role == .opensSheet { open(nil) } else { toggleFold() }
                 }
+                // One task alone, in the line that stands for the rows, is
+                // still that task: it can be swiped away as its row can.
+                .dismissing(presentation.soleRowID.map { id -> () -> Void in { dismiss(id) } })
             }
             if role == nil || role == .folds {
                 ChatBackgroundWorkRows(
@@ -223,6 +226,18 @@ private struct ChatBackgroundWorkRows: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Background work")
         .accessibilityIdentifier("chat.background-work")
+    }
+}
+
+extension View {
+    /// A swipe, and VoiceOver's Dismiss, run `action`; nothing when it is nil.
+    @ViewBuilder
+    fileprivate func dismissing(_ action: (() -> Void)?) -> some View {
+        if let action {
+            modifier(ChatStripSwipeToDismiss(dismiss: action))
+        } else {
+            self
+        }
     }
 }
 
