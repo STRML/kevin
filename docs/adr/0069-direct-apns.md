@@ -35,7 +35,8 @@ ciphertext, the counts and the Host's address. This decision supersedes ADR
   Error or with an unseen Done.
 - **One provider token.** The Helper reuses an ES256 JWT for 50 minutes: Apple
   refuses one older than an hour and throttles a key that signs more than once
-  in 20 minutes. After `ExpiredProviderToken`, it signs again only if the token
+  in 20 minutes. Only a different key, key id or team id signs sooner, so
+  editing the rest of `apns.json` does not. After `ExpiredProviderToken`, it signs again only if the token
   is older than 20 minutes.
 - **Which refusals remove a registration.** A 410 removes it. Apple answers
   400 `BadDeviceToken` both to a dead token and to a good one sent to the wrong
@@ -47,12 +48,24 @@ ciphertext, the counts and the Host's address. This decision supersedes ADR
   and so it does when the second environment cannot answer.
 - **No retry storm.** With no relay to rate-limit a Host, the sender limits
   itself. Sends to one token go one at a time. It tries a 429, a 5xx or a
-  connection failure three times. After a failed send it pauses the token. A
-  503 or a connection failure pauses the whole origin, and so does a provider
-  token refusal, since a key may be issued for one environment only. The pause doubles from 8 seconds to 15 minutes and
-  is never shorter than `Retry-After`, up to that ceiling. A send during a
-  pause fails without a request. A success, or a changed `apns.json` or key,
-  ends the pause.
+  connection failure three times, or once when the answer carries
+  `Retry-After`, in seconds or as a date. After a failed send it pauses the
+  token. A 5xx or a connection failure pauses the whole origin, and so does a
+  provider token refusal, since a key may be issued for one environment only.
+  The pause doubles from 8 seconds to 15 minutes and is never shorter than
+  `Retry-After`, up to that ceiling. A send during a pause fails without a
+  request. A changed `apns.json` or key ends every pause, and a success ends
+  only the pauses that began before it was sent.
+- **At most once through a GOAWAY.** Apple closes a connection with a GOAWAY
+  that names the last stream it may have acted on. The Helper opens a new
+  connection for what follows and lets the old one's pushes finish. It sends
+  again what the GOAWAY refused. A push inside the named range that never gets
+  an answer counts as sent, with a log line, because sending it again could
+  show it twice. A 200 counts as sent however its stream ends, and a refusal
+  whose reason is cut off is tried again rather than guessed at.
+- **A bad `apns.json` stops pushes only.** A directory, a named pipe, an open
+  file mode or a malformed field is logged and leaves the rest of the Helper
+  running.
 - **Same ciphertext.** Alerts and Live Activities keep the AES-256-GCM
   envelopes sealed with the device's Notification Key, and the `aps` bodies the
   relay built. Logs name a device by its key id and include no part of a token.
@@ -60,7 +73,7 @@ ciphertext, the counts and the Host's address. This decision supersedes ADR
   a `relay_url` set explicitly. There is no default, and the upstream relay's
   hosts read as unset.
 - **A bounded log.** Once `helper.log` passes 1 MiB, the Helper cuts it in
-  place to its newest 256 KiB. launchd holds the file open for appending, so a
+  place to its newest 256 KiB, and reports a failure to do so once. launchd holds the file open for appending, so a
   rename would not move that output, and a second file would survive the app's
   uninstall.
 

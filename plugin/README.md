@@ -1109,9 +1109,13 @@ outside it, so a reinstall needs `apns.json` written again.
 
 APNs answering 410 removes that registration. On 400 `BadDeviceToken` the Helper
 tries the other environment once: if that accepts, it stores that `env`, and if
-both refuse, it removes the registration. Every other refusal keeps it. 429, 5xx and connection failures are tried three times,
-then that token or APNs origin is left alone for a pause that doubles from
-8 seconds to 15 minutes; replacing `apns.json` or the key ends every pause.
+both refuse, it removes the registration. Every other refusal keeps it.
+
+429, 5xx and connection failures are tried three times, or once when the answer
+carries `Retry-After`. Then the token (429) or the APNs origin (5xx, connection
+failures) is left alone for a pause that doubles from 8 seconds to 15 minutes.
+Replacing `apns.json` or the key ends every pause. A push that a closing
+connection may already have delivered is logged and not sent again.
 
 ### Hook event JSON (verified against herdr 0.7.5)
 

@@ -5,6 +5,7 @@
 // what it failed on for a growing while, and a send during a pause is refused
 // without a request. Replacing `apns.json` or its key ends every pause.
 
+import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { readNotificationConfig } from "../notification-config.js";
@@ -27,8 +28,9 @@ const TOKEN_PATTERN = /^[0-9a-f]{16,1024}$/;
 const FALLBACK_ALERT = { title: "Kevin", body: "Agent update" };
 
 /**
- * `code` is "unconfigured", "bad_token", "too_large", "unreachable",
- * "rejected" or, for a send refused during a pause, "backing_off".
+ * `code` is "unconfigured", "bad_token", "bad_env", "too_large",
+ * "unreachable", "rejected" or, for a send refused during a pause,
+ * "backing_off".
  */
 export class ApnsError extends Error {
   constructor(code, message) {
@@ -61,9 +63,16 @@ function verdictOn({ status, body }) {
     return { failure: { ...failure, scope: "provider" }, isExpiredToken: reason === "ExpiredProviderToken" };
   }
   if (reason === "TooManyProviderTokenUpdates") return { failure: { ...failure, scope: "provider" } };
-  if (status === 503) return { failure: { ...failure, scope: "origin", canRetry: true } };
-  if (status === 429 || status >= 500) return { failure: { ...failure, canRetry: true } };
+  if (status >= 500) return { failure: { ...failure, scope: "origin", canRetry: true } };
+  if (status === 429) return { failure: { ...failure, canRetry: true } };
   return { failure };
+}
+
+/** The wait a `Retry-After` header asks, in seconds or as a date; null without one. */
+function retryAfterMs(header, nowMs) {
+  if (header === undefined) return null;
+  const wait = /^\s*\d+\s*$/.test(header) ? Number(header) * 1000 : Date.parse(header) - nowMs;
+  return wait > 0 ? wait : 0;
 }
 
 const deviceScope = ({ env, token }) => `${env} ${token}`;
@@ -95,6 +104,7 @@ export function createApnsSender({
   const lanes = new Map();
   let lastProblem = null;
   let fingerprint = null;
+  let pauseCount = 0;
 
   function currentConfig() {
     const { config, problem } = readApnsConfig(directory);
@@ -118,7 +128,16 @@ export function createApnsSender({
   function pause(scope, delayMs, atLeastMs) {
     const failures = (pauses.get(scope)?.failures ?? 0) + 1;
     const growing = Math.max(delayMs, 1) * 4 * 2 ** failures;
-    pauses.set(scope, { failures, until: now() + Math.min(Math.max(growing, atLeastMs), PAUSE_CEILING_MS) });
+    pauseCount += 1;
+    const until = now() + Math.min(Math.max(growing, atLeastMs), PAUSE_CEILING_MS);
+    pauses.set(scope, { failures, until, order: pauseCount });
+  }
+
+  /** A success ends the pauses it was sent after, and none set while it was on its way. */
+  function endPauses(scopes, sentAfter) {
+    for (const scope of scopes) {
+      if (pauses.get(scope)?.order <= sentAfter) pauses.delete(scope);
+    }
   }
 
   async function transmit({ env, token, key }, { headers, body }) {
@@ -141,19 +160,24 @@ export function createApnsSender({
         "apns-topic": config.topic,
         ...headers,
       };
+      const sentAfter = pauseCount;
       let verdict;
-      let retryAfterMs = 0;
+      let askedWaitMs = null;
       try {
         const answer = await connections.post(origin, request, body, requestTimeoutMs);
+        if (answer.unconfirmed) {
+          log(`APNs: ${who} got no answer on a closing connection; not sending it again`);
+          return "unconfirmed";
+        }
         verdict = verdictOn(answer);
-        retryAfterMs = Number(answer.headers["retry-after"] ?? 0) * 1000 || 0;
+        askedWaitMs = retryAfterMs(answer.headers["retry-after"], now());
       } catch (error) {
         const detail = `APNs unreachable: ${error.code ?? error.message}`;
         verdict = { failure: { code: "unreachable", detail, scope: "origin", canRetry: true } };
       }
       const { outcome, failure, isExpiredToken } = verdict;
       if (outcome !== undefined) {
-        if (outcome === "ok") for (const scope of Object.values(scopes)) pauses.delete(scope);
+        if (outcome === "ok") endPauses(Object.values(scopes), sentAfter);
         return outcome;
       }
       if (isExpiredToken && !hasSignedAgain && tokens.discard(jwt)) {
@@ -161,11 +185,11 @@ export function createApnsSender({
         attempt -= 1;
         continue;
       }
-      if (failure.canRetry && retryAfterMs === 0 && attempt < SEND_ATTEMPTS) {
+      if (failure.canRetry && askedWaitMs === null && attempt < SEND_ATTEMPTS) {
         await sleep(delayMs * 2 ** (attempt - 1));
         continue;
       }
-      pause(scopes[failure.scope], delayMs, retryAfterMs);
+      pause(scopes[failure.scope], delayMs, askedWaitMs ?? 0);
       throw new ApnsError(failure.code, `${who} failed: ${failure.detail}`);
     }
   }
@@ -200,11 +224,15 @@ export function createApnsSender({
     return { outcome: answer === "wrong_env" ? "pruned" : answer, env: other.env };
   }
 
+  function refusal(code, device, why) {
+    return Promise.reject(new ApnsError(code, `push for device ${deriveKeyId(device.key)} failed: ${why}`));
+  }
+
   /** One at a time per token, so the rest learn from the first before they ask. */
   function inTurn(device, request) {
-    if (!TOKEN_PATTERN.test(device.token)) {
-      const message = `push for device ${deriveKeyId(device.key)} failed: its token is not hex`;
-      return Promise.reject(new ApnsError("bad_token", message));
+    if (!TOKEN_PATTERN.test(device.token)) return refusal("bad_token", device, "its token is not hex");
+    if (!Object.hasOwn(OTHER_ENVIRONMENT, device.env)) {
+      return refusal("bad_env", device, "it names no APNs environment");
     }
     const lane = lanes.get(device.token) ?? { tail: Promise.resolve(), waiting: 0, isGone: false, env: null };
     lanes.set(device.token, lane);
@@ -214,7 +242,8 @@ export function createApnsSender({
       const { outcome, env } = await transmitToEither({ ...device, env: lane.env ?? device.env }, request);
       lane.isGone = outcome === "pruned";
       if (outcome === "ok") lane.env = env;
-      return outcome;
+      // It may have arrived, so the caller must not send it again.
+      return outcome === "unconfirmed" ? "ok" : outcome;
     });
     const leave = () => {
       lane.waiting -= 1;
@@ -269,12 +298,19 @@ export function createApnsSender({
 
 const shared = new Map();
 
-/** The process's one sender for `directory`, so every listener shares its token and pauses. */
+/**
+ * The process's one sender for `directory`, so every listener shares its token
+ * and pauses. It speaks through the last `log` any of them gave.
+ */
 export function apnsSender({ directory, log }) {
-  let sender = shared.get(directory);
-  if (sender === undefined) {
-    sender = createApnsSender({ directory, log });
-    shared.set(directory, sender);
+  const folder = resolve(directory);
+  let entry = shared.get(folder);
+  if (entry === undefined) {
+    const made = { log: () => {} };
+    made.sender = createApnsSender({ directory: folder, log: (line) => made.log(line) });
+    shared.set(folder, made);
+    entry = made;
   }
-  return sender;
+  if (log !== undefined) entry.log = log;
+  return entry.sender;
 }

@@ -557,10 +557,10 @@ suite("across connections", () => {
 });
 
 suite("one device's send that failed", () => {
-  /** An APNs that fails `token` while `failing.on`, and answers everyone else. */
+  /** An APNs that throttles `token` while `failing.on`, and answers everyone else. */
   async function apnsFailing(token) {
     const failing = { on: true };
-    apns = await startApns((request) => (failing.on && request.body.token === token ? { status: 500, body: {} } : { status: 200, body: {} }));
+    apns = await startApns((request) => (failing.on && request.body.token === token ? { status: 429, body: {} } : { status: 200, body: {} }));
     writeConfig();
     return failing;
   }
@@ -849,7 +849,7 @@ suite("one device's send that failed", () => {
       apns = await startApns(async () => {
         isAsked = true;
         await answered;
-        return { status: 500, body: {} };
+        return { status: 429, body: {} };
       });
       writeConfig();
       register(entry(KEY_A, TOKEN_A));
@@ -1038,7 +1038,7 @@ suite("a device APNs says is gone", () => {
     const failing = { on: true };
     apns = await startApns((request) => {
       if (request.body.token === TOKEN_A) return { status: 410, body: {} };
-      if (failing.on && request.body.token === TOKEN_B) return { status: 500, body: {} };
+      if (failing.on && request.body.token === TOKEN_B) return { status: 429, body: {} };
       return { status: 200, body: {} };
     });
     writeConfig();
