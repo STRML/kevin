@@ -918,6 +918,31 @@ final class SteppedClock: Sendable {
         #expect(await channel.isClosed)
     }
 
+    @Test func aCancelledOpenGivesNoStream() async throws {
+        let channel = ScriptedCmuxChannel()
+        let exec = ScriptedCmuxExec([channel])
+        await exec.holdOpens()
+        let session = CmuxHostLoopSession(exec: exec)
+        let opening = Task { try await session.events() }
+        #expect(try await soon { await exec.opening == 1 })
+        opening.cancel()
+        await exec.releaseOpens()
+        await #expect(throws: CancellationError.self) { _ = try await opening.value }
+        #expect(await channel.isClosed)
+    }
+
+    @Test func theDetachOfALateAttachWaitsItsTurnHoweverLong() async throws {
+        let started = try await start(replyLimit: .milliseconds(100))
+        try await connect(started)
+        try await abandon(.attach(surfaceID: Self.surface), as: 1, of: started)
+        await started.channel.holdWrites()
+        await started.channel.emit(ok(1, Self.first))
+        #expect(try await soon { await started.channel.stalled == 1 })
+        try await Task.sleep(for: .milliseconds(250))
+        await started.channel.releaseWrites()
+        #expect(try await written(2, to: started.channel)[1]["cmd"] == "detach")
+    }
+
     /// Sends a command, lets it reach the Host, and stops waiting for it.
     private func abandon(_ command: CmuxCommand, as number: Int, of started: Started) async throws {
         let sent = sending(command, on: started.session)

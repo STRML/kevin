@@ -115,7 +115,8 @@ more than a third.
 | `mobile.terminal.viewport` with a `client_id` and no size changes nothing | source |
 
 The loop does not rely on that expiry, and gives each size back itself. Unless it renewed the size in the last 4 s, it
-first names it again at the size the pane has then, so a pane cmux already restored does not move. It then clears it.
+first asks whether the viewer was disconnected, then names it again at the size the pane has then, so a pane cmux
+already restored does not move. It then clears it. A size that no record names is gone, and clearing it asks nothing.
 It does that on detach, takeover, exit, end of input and signals, on the next cmux connection after a lost one, and for
 each size the app's ledger asks it to clear. Neither the app nor the loop drops a detach or a clear for being late.
 
@@ -164,7 +165,9 @@ disconnect cannot end the new attachment. The live suite under "A silent link" a
 user reopened (measured, earlier loop). The records, and what a disconnect refuses on the control socket, are
 **unverified** live.
 
-The same directory holds `exec-<install>`, which retires an earlier loop of one install.
+The same directory holds `exec-<install>`, which retires an earlier loop of one install. A retired loop reads it before
+each poll, renews nothing and leaves. It gives its sizes back, and leaves any disconnect it hears of to its successor,
+since the user may have reopened the terminal meanwhile.
 
 ## Inventory
 
