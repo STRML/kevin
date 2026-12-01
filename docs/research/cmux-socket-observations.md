@@ -93,6 +93,21 @@ and the typed Ctrl-] are **unverified**.
 
 Without `surface_id`, a request acts on the focused terminal (source). The loop refuses anything but a UUID.
 
+## Scrolling and clicks
+
+The coordinator measured these on a DEV app of 0.65.2, both called without a `client_id` (measured, reported). Whether
+cmux refuses a disconnected viewer for either is **unverified**.
+
+| Request | What happened |
+|---|---|
+| `mobile.terminal.scroll` `{surface_id, delta_lines, col, row}` | `ok`. A positive `delta_lines` is toward older |
+| the same on the alternate screen with mouse reporting | each whole unit sent 3 wheel events at that cell. 0.1 and 1/3 sent 3 as well, and 1000 sent 3000 |
+| the same on the normal screen | 1 unit moved the pane's own view 3 rows, the Mac's view with it, and -100 went back to the end |
+| `mobile.terminal.mouse` `{surface_id, col, row}` | one press and release at that cell, counted from 0 |
+
+The loop's `scroll` command asks about a disconnect first, as for input, and sends at most 10 units. It has no click
+command, since a click can choose an option.
+
 ## Screens
 
 | Fact | Known by |

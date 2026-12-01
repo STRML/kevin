@@ -42,6 +42,9 @@ DEFAULT_STATE = "~/.cache/kevin-cmux"
 COMMAND_LIMIT = 4 * 1024 * 1024
 # Past this much unread output no further command is taken, so replies are never dropped.
 OUTPUT_LIMIT = 64 * 1024
+# The most one command scrolls. A unit moves a pane's own view three rows, the Mac's view with
+# it, or sends a program that reads the mouse three wheel events.
+SCROLL_LIMIT = 10
 NAME = re.compile(r"[A-Za-z0-9-]{1,64}\Z")
 IDENTIFIER = re.compile(r"[0-9a-f]{32}\Z")
 SURFACE_VARIABLE = re.compile(
@@ -645,6 +648,7 @@ class Loop:
             "input": self.input,
             "key": self.key,
             "settle": self.settle,
+            "scroll": self.scroll,
             "viewport": self.viewport,
             "clear_viewport": self.clear_viewport,
             "create_terminal": self.create_terminal,
@@ -1086,6 +1090,17 @@ class Loop:
         if pressed is None:
             raise Failure("invalid", "Unknown key")
         return self.send(attachment, "surface.send_key", {"surface_id": attachment.surface, "key": pressed})
+
+    def scroll(self, command):
+        attachment = self.attachment(command)
+        lines, column, row = (command.get(key) for key in ("lines", "column", "row"))
+        if type(lines) is not int or lines == 0 or any(type(cell) is not int or cell < 0 for cell in (column, row)):
+            raise Failure("invalid", "lines must be a whole number other than 0, at a cell of the pane")
+        # Positive is toward older.
+        lines = max(-SCROLL_LIMIT, min(SCROLL_LIMIT, lines))
+        params = {"surface_id": attachment.surface, "delta_lines": lines, "col": column, "row": row}
+        self.send(attachment, "mobile.terminal.scroll", params)
+        return {"surface_id": attachment.surface}
 
     def settle(self, command):
         """A receipt: every command before it has been answered, and the attachment stands.

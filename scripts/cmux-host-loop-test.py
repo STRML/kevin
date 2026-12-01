@@ -41,7 +41,7 @@ WORKSPACE = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
 OTHER_WORKSPACE = "DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD"
 
 NOBODY = "0" * 32
-ATTACHED = {"detach", "input", "key", "viewport", "clear_viewport", "settle"}
+ATTACHED = {"detach", "input", "key", "viewport", "clear_viewport", "settle", "scroll"}
 REFUSAL = "ERROR: Access denied - only processes started inside cmux can connect"
 
 TIMING = {
@@ -367,6 +367,11 @@ class FakeCmux:
         return ok({"surface_id": params["surface_id"], "delivery": delivery, "submitted": False})
 
     _surface_send_key = _mobile_terminal_input
+
+    def _mobile_terminal_scroll(self, params):
+        if self._surface(params) is None:
+            return error("not_found", "Terminal surface not found")
+        return ok({"surface_id": params["surface_id"]})
 
     def _surface_create(self, params):
         if self.unnamed:
@@ -1240,7 +1245,8 @@ class AttachmentTests(unittest.TestCase):
 
     def inputs(self, loop):
         return [m for m, _ in loop.fake.calls
-                if m in ("mobile.terminal.input", "mobile.terminal.paste", "surface.send_key", "surface.close")]
+                if m in ("mobile.terminal.input", "mobile.terminal.paste", "mobile.terminal.scroll",
+                         "surface.send_key", "surface.close")]
 
     def test_each_attach_has_its_own_identity(self):
         loop = Loop(self)
@@ -1322,6 +1328,9 @@ class AttachmentTests(unittest.TestCase):
     def test_a_disconnected_phone_presses_nothing(self):
         self.disconnected({"cmd": "key", "key": "ctrl-c"})
 
+    def test_a_disconnected_phone_scrolls_nothing(self):
+        self.disconnected({"cmd": "scroll", "lines": 1, "column": 0, "row": 0})
+
     def test_a_disconnected_phone_closes_nothing(self):
         self.disconnected({"cmd": "close"})
 
@@ -1358,7 +1367,7 @@ class AttachmentTests(unittest.TestCase):
 
     def test_an_exec_replaced_while_cmux_answers_carries_nothing_out(self):
         for fields in ({"cmd": "input", "text": "a"}, {"cmd": "key", "key": "enter"}, {"cmd": "close"},
-                       {"cmd": "viewport", "columns": 50, "rows": 30}, {"cmd": "settle"}):
+                       {"cmd": "viewport", "columns": 50, "rows": 30}, {"cmd": "settle"}, {"cmd": "scroll", "lines": 2, "column": 7, "row": 4}):
             loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
             loop.fake.slow = {"mobile.terminal.viewport": 0.3}
             loop.send(id=2, gen=1, surface_id=ONE, **fields)
@@ -1381,7 +1390,8 @@ class AttachmentTests(unittest.TestCase):
 
     def test_a_command_that_expires_while_cmux_answers_is_not_carried_out(self):
         for number, fields in enumerate(
-                [{"cmd": "input", "text": "a"}, {"cmd": "key", "key": "enter"}, {"cmd": "close"}], start=2):
+                [{"cmd": "input", "text": "a"}, {"cmd": "key", "key": "enter"}, {"cmd": "close"},
+                 {"cmd": "scroll", "lines": 2, "column": 7, "row": 4}], start=2):
             loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
             loop.fake.slow = {"mobile.terminal.viewport": 0.3}
             loop.send(id=number, gen=1, surface_id=ONE, deadline=host_now() + 0.15, **fields)
@@ -1448,6 +1458,52 @@ class AttachmentTests(unittest.TestCase):
             self.assertTrue(before <= event["now"] <= host_now(), event)
         loop.attach()
         self.assertIn("now", loop.seen[[e["t"] for e in loop.seen].index("result")])
+
+
+class ScrollTests(unittest.TestCase):
+    def start(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.attach()
+        return loop
+
+    def scroll(self, loop, identifier, **fields):
+        command = dict({"lines": 1, "column": 7, "row": 4}, **fields)
+        loop.send(id=identifier, gen=1, cmd="scroll", surface_id=ONE, **command)
+        return loop.result(identifier)
+
+    def test_scrolls_where_asked_and_answers_with_the_surface_alone(self):
+        loop = self.start()
+        loop.fake.cold.add(ONE)
+        reply = self.scroll(loop, 2, lines=-2)
+        self.assertEqual(
+            {key: reply[key] for key in reply if key not in ("t", "id", "now")}, {"ok": True, "surface_id": ONE})
+        self.assertEqual(
+            loop.fake.called("mobile.terminal.scroll"),
+            [{"surface_id": ONE, "delta_lines": -2, "col": 7, "row": 4}])
+
+    def test_caps_what_one_command_scrolls(self):
+        loop = self.start()
+        for number, (asked, sent) in enumerate([(1000, 10), (-1000, -10), (10, 10)], start=2):
+            loop.assert_ok(self.scroll(loop, number, lines=asked))
+            self.assertEqual(loop.fake.called("mobile.terminal.scroll")[-1]["delta_lines"], sent)
+
+    def test_refuses_what_is_not_a_scroll(self):
+        loop = self.start()
+        bad = [{"lines": 0}, {"lines": 1.5}, {"lines": "2"}, {"lines": True}, {"column": -1},
+               {"row": None}, {"column": 1.0}]
+        for number, fields in enumerate(bad, start=2):
+            self.assertEqual(self.scroll(loop, number, **fields)["error"]["code"], "invalid", fields)
+        self.assertEqual(loop.fake.called("mobile.terminal.scroll"), [])
+
+    def test_a_scroll_needs_the_attachment_and_takes_no_size(self):
+        loop = self.start()
+        reply = self.scroll(loop, 2, attachment=NOBODY)
+        self.assertEqual(reply["error"]["code"], "not_attached")
+        loop.assert_ok(self.scroll(loop, 3))
+        time.sleep(0.3)
+        self.assertIsNone(loop.size_held())
+        self.assertEqual(list(Path(loop.fake.state.name).glob("claim-*")), [])
 
 
 class DisconnectedViewerTests(unittest.TestCase):
