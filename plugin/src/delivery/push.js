@@ -50,7 +50,7 @@ async function postPush(relayUrl, body, retryDelayMs, { canResendSmaller }) {
     lastFailure = `relay answered ${response.status}: ${detail}`;
     if (response.status !== 429 && response.status < 500) break;
   }
-  throw new Error(`push for token ${body.token.slice(0, 8)}… failed: ${lastFailure}`);
+  throw new Error(`push failed: ${lastFailure}`);
 }
 
 /**

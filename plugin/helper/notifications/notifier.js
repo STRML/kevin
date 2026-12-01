@@ -168,7 +168,7 @@ function createNotifier({
   /** Sends one notification to each device, and returns the tokens whose send failed. */
   async function deliver(key, address, inspected, status, flag, wants = () => true) {
     const devices = readAlertDevices(directory, flag, registrationSession(key)).filter(wants);
-    if (devices.length === 0 || !apns.ready()) return [];
+    if (devices.length === 0) return [];
     const payload = {
       paneId: address,
       agentKind: inspected.kind,
@@ -219,6 +219,8 @@ function createNotifier({
   }
 
   async function send(key, memory, address, terminal, record) {
+    // Nothing reads as notified while nothing can be sent.
+    if (!apns.ready()) return;
     const inspected = inspectItem(record, terminal.turns);
     // A send that failed waits for the next decision while what it said still holds.
     // What was notified is noted only once `deliver` returns: a report during the send
