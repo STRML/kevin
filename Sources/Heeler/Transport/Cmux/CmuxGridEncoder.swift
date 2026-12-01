@@ -43,10 +43,19 @@ struct CmuxGridEncoder: Sendable {
         painted = nil
     }
 
+    /// Paints `grid` for a terminal of `local` cells, or of the grid's own size
+    /// when `local` is nil. A smaller terminal shows the grid clipped, never
+    /// wrapped or scaled: columns past its width are cut at the right (a wide
+    /// cell that would straddle the edge is dropped), and the rows kept are the
+    /// bottom ones, moved up only as far as the cursor needs. Rows above them
+    /// are not pushed into history. A larger terminal shows the grid at its top
+    /// left and leaves the rest blank.
     @discardableResult
-    mutating func encode(_ grid: CmuxGrid?) -> Paint {
+    mutating func encode(_ grid: CmuxGrid?, local: CmuxGrid.Size? = nil) -> Paint {
         guard let grid, grid.isFull, grid.isPaintable else { return Paint(bytes: Data(), kind: .skipped) }
-        let next = Painted(grid)
+        let size = local ?? CmuxGrid.Size(columns: grid.columns, rows: grid.rows)
+        guard size.isWithinLimits else { return Paint(bytes: Data(), kind: .skipped) }
+        let next = Painted(grid, size: size)
         defer { painted = next }
         guard let previous = painted, previous.canPatch(to: next) else {
             return Paint(bytes: bytes(Painted.blank(like: next), next, fresh: true), kind: .full)
@@ -95,21 +104,63 @@ extension CmuxGridEncoder {
         var historyTotal: UInt64?
         var rowSpace: UInt64?
 
-        init(_ grid: CmuxGrid) {
+        init(_ grid: CmuxGrid, size: CmuxGrid.Size) {
             historyTotal = grid.historyRows
             rowSpace = grid.rowSpaceRevision
             surfaceID = grid.surfaceID
             epoch = grid.renderEpoch
-            columns = grid.columns
-            rows = grid.rows
+            columns = size.columns
+            rows = size.rows
             screen = grid.activeScreen
-            lines = Self.lines(grid.rowSpans, count: grid.rows, columns: grid.columns)
+            let top = Self.firstRow(gridRows: grid.rows, localRows: size.rows, cursorRow: grid.cursor?.row)
+            let screenLines = Self.lines(grid.rowSpans, count: grid.rows, columns: grid.columns)
+            lines = (top..<min(grid.rows, top + size.rows)).map { Self.clip(screenLines[$0], to: size.columns) }
+                + Array(repeating: [], count: max(0, size.rows - grid.rows))
             history = Self.lines(grid.scrollbackSpans, count: grid.scrollbackRows, columns: grid.columns)
+                .map { Self.clip($0, to: size.columns) }
             modes = Dictionary(
                 grid.modes.filter { (0...65_535).contains($0.code) }.map { (ModeKey(code: $0.code, ansi: $0.ansi), $0.on) },
                 uniquingKeysWith: { _, last in last })
-            cursor = grid.cursor
+            cursor = grid.cursor.map {
+                CmuxGrid.Cursor(
+                    row: $0.row - top, column: $0.column, visible: $0.visible, shape: $0.shape,
+                    blinking: $0.blinking)
+            }
             theme = grid.theme
+        }
+
+        /// The first grid row a terminal of `localRows` shows: the bottom rows,
+        /// moved up when the cursor sits above them.
+        private static func firstRow(gridRows: Int, localRows: Int, cursorRow: Int?) -> Int {
+            guard localRows < gridRows else { return 0 }
+            let bottom = gridRows - localRows
+            guard let cursorRow else { return bottom }
+            return min(bottom, max(0, cursorRow))
+        }
+
+        /// A line cut to `columns`: runs past the edge are dropped or cut
+        /// between grapheme clusters, so a wide cell is never split.
+        private static func clip(_ line: Line, to columns: Int) -> Line {
+            guard line.contains(where: { $0.column + $0.width > columns }) else { return line }
+            var kept: Line = []
+            for run in line where run.column < columns {
+                if run.column + run.width <= columns {
+                    kept.append(run)
+                    continue
+                }
+                var edge = run.column
+                var text = ""
+                for cluster in run.text {
+                    let width = CmuxCellWidth.of(cluster)
+                    guard edge + width <= columns else { break }
+                    text.append(cluster)
+                    edge += width
+                }
+                if !text.isEmpty {
+                    kept.append(Run(column: run.column, width: edge - run.column, text: text, style: run.style))
+                }
+            }
+            return kept
         }
 
         private init(like other: Painted) {
