@@ -23,6 +23,7 @@ final class ConsoleStore {
         var isWorkingInBackgroundOnly = false
     }
 
+    @ObservationIgnored private var switcherOrder = TerminalAgentSwitcherOrder()
     private(set) var agents: [ConsoleAgent] = []
     /// Who `agents` lists. A view that only asks whether an Agent is there
     /// reads this, and is left alone by every change to what an Agent is doing.
@@ -543,6 +544,7 @@ final class ConsoleStore {
 
     /// Removes on-device caches owned by a Host explicitly removed by the user.
     func forgetRemovedHost(_ hostID: Host.ID) async {
+        switcherOrder.forget(hostID)
         dismissedLaunchNotices.removeHost(hostID)
         let previous = chatCacheRetention
         let task = Task { [chatCache, hostFileCache] in
@@ -3799,12 +3801,17 @@ final class ConsoleStore {
         Dictionary(catalog.enumerated().map { ($0.element.id, $0.offset) }) { first, _ in first }
     }
 
+    func agentsForSwitcher(includingSaved: Bool) -> [ConsoleAgent] {
+        switcherOrder.sorted(includingSaved ? chatDisplayAgents : agents, hosts: catalogServerOrder())
+    }
+
     private func rebuildAgentOrder() {
         let span = PerfTrace.begin("console.rebuild.order")
         defer { PerfTrace.end(span) }
         let unsorted = projections.values.flatMap { $0.agentsByPane.values }
             .map { applyingBackgroundWork(to: applyingClientTitles(to: $0)) }
         let serverOrder = catalogServerOrder()
+        switcherOrder.observe(unsorted)
         let pinRanks = Dictionary(uniqueKeysWithValues: unsorted.compactMap { agent in
             pins.pinRank(hostID: agent.hostID, paneID: agent.agent.paneID)
                 .map { (agent.id, $0) }

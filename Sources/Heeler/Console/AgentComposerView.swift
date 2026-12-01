@@ -398,7 +398,8 @@ struct AgentComposerView: View {
                 )
                 .padding(.horizontal, packsControls ? density.horizontalInset : 12)
             }
-            .padding(.vertical, packsControls ? density.outerInset : 8)
+            .padding(.top, packsControls ? density.outerInset : 8)
+            .padding(.bottom, canPullKeyboard && !packsControls ? 8 : density.cardBottomInset(keyboardVisible: canPullKeyboard))
 
         }
         .font(chatFonts.body)

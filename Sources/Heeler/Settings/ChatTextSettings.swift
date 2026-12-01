@@ -92,6 +92,9 @@ enum AgentDisplayDensity: String, CaseIterable, Sendable {
     var horizontalInset: CGFloat { self == .compact ? 4 : 6 }
     var spacing: CGFloat { self == .compact ? 2 : 4 }
 
+    /// The container already reserves the home indicator's area below the card.
+    func cardBottomInset(keyboardVisible: Bool) -> CGFloat { keyboardVisible ? outerInset : 0 }
+
     static let controlHeight: CGFloat = 44
 
     func composerHeight(editor: CGFloat, switcher: CGFloat) -> CGFloat {
