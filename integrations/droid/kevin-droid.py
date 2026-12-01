@@ -79,7 +79,7 @@ def label_core(record):
     terminal = os.environ["HC_TERMINAL_ID"]
     current = core_request("terminal.get", {"terminal": terminal})
     if (current.get("foreground") or {}).get("pid") == record["pid"]:
-        core_request("terminal.label", {"terminal": terminal, "labels": {"heeler.session": json.dumps(record)}})
+        core_request("terminal.label", {"terminal": terminal, "labels": {"kevin.session": json.dumps(record)}})
 
 
 def stored_tmux(socket_path):
@@ -174,7 +174,7 @@ def reap_sessions(folder):
 
 
 def session_file(pid):
-    return Path.home() / ".factory" / "heeler-session" / f"{pid}.json"
+    return Path.home() / ".factory" / "kevin-session" / f"{pid}.json"
 
 
 def watch_turn(pid, token, offset):

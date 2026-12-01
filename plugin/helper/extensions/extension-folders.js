@@ -6,7 +6,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-const EXTENSION = "heeler-session.js";
+const EXTENSION = "kevin-session.js";
 const PROFILE_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 const home = process.argv.at(-1);

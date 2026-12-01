@@ -255,6 +255,10 @@ async function updateLiveActivity(configDir, session, stateDir, binPath, event) 
 
   // Cheap exits before burning a debounce process on a no-op.
   if (readLiveActivityDevices(configDir, session).length === 0) return;
+  if (config.relayUrl === null) {
+    console.error("activity-hook: notify.json names no relay_url; sending nothing");
+    return;
+  }
   const lastState = readLastState(stateDir);
   if (lastState?.ended === true && !ELIGIBLE_STATUSES.has(event.status)) return;
 
