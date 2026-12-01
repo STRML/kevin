@@ -135,38 +135,25 @@ enum ClaudeBoxDraft {
     /// may be a full one.
     static func width(of screen: ANSIScreen) -> Int { max(8, screen.columns - 4) }
 
-    /// The box after `text` is pasted onto the box that showed `before`:
-    /// what was there, then one chip per image path with the lines that stay
-    /// text after them, or the text itself, or a `[Pasted text]` chip for it.
-    /// Nil for a program that is not Claude Code.
+    /// The box after `text`, a paste that holds image paths, lands on the box
+    /// that showed `before`: what was there, then one chip per image path,
+    /// then the lines that stay text. Nil for any other paste, whose box
+    /// cannot be told from what else might sit there, and for a program
+    /// that is not Claude Code.
     static func expectation(
         afterPasting text: String, onto before: [String], program: ChatProgram
     ) -> Expectation? {
-        guard program == .claude else { return nil }
-        let prefix = characters(before.joined(separator: " "))
-        if let paste = ClaudeImagePaste.parse(text, requiringPathSyntax: true) {
-            var shown = prefix
-            for _ in paste.imagePaths {
-                if !shown.isEmpty { shown.append(.optionalSpace) }
-                shown += imageChip
-            }
-            let rest = rows(of: paste.remainingLines.joined(separator: "\n"))
-            if !rest.isEmpty { shown += [.optionalSpace] + characters(rest.joined(separator: "\n")) }
-            return Expectation(alternatives: [shown])
+        guard program == .claude, let paste = ClaudeImagePaste.parse(text, requiringPathSyntax: true) else {
+            return nil
         }
-        let lines = rows(of: text)
-        guard !lines.isEmpty else { return nil }
-        let chip = characters("[Pasted text #")
-        let counts = characters(" +") + [.digits]
-        let chips = [
-            prefix + chip + [.digits] + characters("]"),
-            prefix + chip + [.digits] + counts + characters(" lines]"),
-            prefix + chip + [.digits] + counts + characters(" line]"),
-        ]
-        // A paste this long is always a chip, and matching it character by
-        // character would recurse as deep as it is long.
-        let literal = lines.joined(separator: "\n")
-        return Expectation(alternatives: literal.count > maximumLiteral ? chips : [prefix + characters(literal)] + chips)
+        var shown = characters(before.joined(separator: " "))
+        for _ in paste.imagePaths {
+            if !shown.isEmpty { shown.append(.optionalSpace) }
+            shown += imageChip
+        }
+        let rest = rows(of: paste.remainingLines.joined(separator: "\n"))
+        if !rest.isEmpty { shown += [.optionalSpace] + characters(rest.joined(separator: "\n")) }
+        return Expectation(alternatives: [shown])
     }
 
     /// Whether `rows`, as the box shows them, are one of the expected boxes.
@@ -176,8 +163,6 @@ enum ClaudeBoxDraft {
             Matcher(elements: elements, rows: shown, width: width).matches(0, 0, 0)
         }
     }
-
-    private static let maximumLiteral = 1500
 
     private static let imageChip = characters("[Image #") + [.digits] + characters("]")
 

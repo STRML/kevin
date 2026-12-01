@@ -76,13 +76,21 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
 
     /// A paste of this Send's own that is in the box and has had no Enter,
     /// with the pane as it was when it went in.
+    /// What proves the box holds the paste: the box the paste should leave,
+    /// derived from the paste, until a read has validated it, and from then
+    /// on the very rows that read showed, chip numbers included.
+    fileprivate enum Proof: Equatable {
+        case expected(ClaudeBoxDraft.Expectation)
+        case rows([String])
+    }
+
     fileprivate struct Withheld: Equatable {
         let id = UUID()
         let holder: CmuxChatHolder
         let foreground: CmuxChatForeground
         let localWrites: Int
         /// What the box must show for Enter alone to send the draft.
-        let expectation: ClaudeBoxDraft.Expectation
+        let proof: Proof
     }
 
     private let state: InputState
@@ -269,7 +277,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 // A session recheck rereads the evidence, so its age counts from there.
                 let evidenceStarted = clock.now()
                 if let refusal = await verifying?.refusal(staged: text) { return .refused(refusal) }
-                guard current?() ?? true else { return withholding(before, expectation: nil) }
+                guard current?() ?? true else { return withholding(before, expected: nil, accepted: nil) }
                 let want = Self.expectation(of: text, before: before)
                 let read = await readSettling(lease, want, since: evidenceStarted)
                 guard let after = read, after.holder == before.holder,
@@ -277,11 +285,14 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                       after.showsLiveRows, !after.blocked, after.bracketedPaste, !Task.isCancelled,
                       Self.boxMatches(want, after),
                       clock.now() - evidenceStarted < Self.enterWindow else {
-                    return withholding(before, expectation: want)
+                    return withholding(before, expected: want, accepted: accepted(read, want))
                 }
                 do {
                     // The screen with the draft on it, and the input counted before it.
-                    let unmoved = Self.unmoved(since: after, needsPasteMode: true, screen: Self.sameDraft(as: after))
+                    // An image send must still show the very rows it was accepted on.
+                    let unmoved = Self.unmoved(
+                        since: after, needsPasteMode: true,
+                        screen: want == nil ? Self.sameDialog(as: after) : Self.sameDraft(as: after))
                     try await write(.keys(["enter"]), on: lease, restingOn: (before.localWrites, unmoved))
                     state.withheld = nil
                     return .submitted
@@ -289,7 +300,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                     return .refused(.notSubmitted(Self.typedAfterPaste))
                 } catch let error
                     where error is TerminalAttachInputError || error is Refusal || error is ScreenChanged {
-                    return withholding(before, expectation: want)
+                    return withholding(before, expected: want, accepted: accepted(after, want))
                 } catch {
                     return .outcomeUnknown
                 }
@@ -361,18 +372,32 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         return { dialogHolds($0) && ClaudeBoxDraft.rows(in: $0, program: program) == rows }
     }
 
-    /// Keeps the paste as one Send it may press Enter for, when what the box
-    /// must show for it is known. Only where the paste went in and Enter is
-    /// known never to have left.
+    /// The rows of a read that showed what the paste should leave, which
+    /// nothing may differ from afterwards; nil for any other read.
+    private func accepted(_ snapshot: CmuxChatSnapshot?, _ want: ClaudeBoxDraft.Expectation?) -> [String]? {
+        guard let snapshot, want != nil, Self.boxMatches(want, snapshot) else { return nil }
+        return ClaudeBoxDraft.rows(in: snapshot.screen, program: snapshot.holder.program)
+    }
+
+    /// Keeps the paste as one Send it may press Enter for, only where the
+    /// box it should leave was derived from the paste (an image send), and
+    /// only where the paste went in and Enter is known never to have left.
     private func withholding(
-        _ before: CmuxChatSnapshot, expectation: ClaudeBoxDraft.Expectation?
+        _ before: CmuxChatSnapshot, expected: ClaudeBoxDraft.Expectation?, accepted: [String]?
     ) -> CheckedSendOutcome {
-        state.withheld = expectation.map {
+        let proof: Proof? = expected.map { expectation in accepted.map(Proof.rows) ?? .expected(expectation) }
+        state.withheld = proof.map {
             Withheld(
-                holder: before.holder, foreground: before.foreground, localWrites: before.localWrites,
-                expectation: $0)
+                holder: before.holder, foreground: before.foreground, localWrites: before.localWrites, proof: $0)
         }
         return .refused(.notSubmitted(Self.pastedOnly))
+    }
+
+    private static func proves(_ proof: Proof, _ snapshot: CmuxChatSnapshot) -> Bool {
+        switch proof {
+        case .expected(let expectation): boxMatches(expectation, snapshot)
+        case .rows(let rows): ClaudeBoxDraft.rows(in: snapshot.screen, program: snapshot.holder.program) == rows
+        }
     }
 
     var withheldTicket: UUID? { state.withheld?.id }
@@ -395,7 +420,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                     held.foreground, now.foreground, text: nil, verifying: verifying, current: current)
                 guard now.holder == held.holder, sameAgent, state.withheld?.id == ticket,
                       now.localWrites == held.localWrites, now.showsLiveRows, !now.blocked, now.bracketedPaste,
-                      Self.boxMatches(held.expectation, now)
+                      Self.proves(held.proof, now)
                 else {
                     state.withheld = nil
                     return .refused(.inputNotReady(Self.draftMoved))

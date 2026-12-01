@@ -56,6 +56,8 @@ struct ClaudeImagePasteTests {
 
 @Suite("Claude input box draft")
 struct ClaudeBoxDraftTests {
+    private let path = "/Users/me/staged/a.png"
+
     private func shows(_ pasted: String, onto before: [String] = [], rows: [String], width: Int = 48) -> Bool {
         guard let expected = ClaudeBoxDraft.expectation(afterPasting: pasted, onto: before, program: .claude) else {
             return false
@@ -63,24 +65,32 @@ struct ClaudeBoxDraftTests {
         return ClaudeBoxDraft.matches(expected, rows: rows, width: width)
     }
 
-    @Test func textIsComparedExactlyIncludingItsSpaces() {
-        #expect(shows("echo a b", rows: ["echo a b"]))
-        #expect(!shows("echo a b", rows: ["echo ab"]))
-        #expect(!shows("echo ab", rows: ["echo a b"]))
-        #expect(shows("one\ntwo", rows: ["one", "two"]))
-        #expect(!shows("one\ntwo", rows: ["onetwo"]))
-        #expect(shows("  one  \n\n two ", rows: ["one", "two"]))
+    private func literal(_ text: String) -> ClaudeBoxDraft.Expectation {
+        ClaudeBoxDraft.Expectation(alternatives: [text.map { .character($0) }])
+    }
+
+    @Test func textAfterAPathIsComparedExactlyIncludingItsSpaces() {
+        #expect(shows("\(path)\necho a b", rows: ["[Image #1] echo a b"]))
+        #expect(!shows("\(path)\necho a b", rows: ["[Image #1] echo ab"]))
+        #expect(!shows("\(path)\necho ab", rows: ["[Image #1] echo a b"]))
+        #expect(shows("\(path)\none\ntwo", rows: ["[Image #1] one", "two"]))
+        #expect(!shows("\(path)\none\ntwo", rows: ["[Image #1] onetwo"]))
+        #expect(shows("\(path)\n  one  \n\n two ", rows: ["[Image #1] one", "two"]))
     }
 
     @Test func aRowBreakIsOnlyAWrapWhereTheRowWidthProvesIt() {
-        #expect(shows("abcdefghijklm", rows: ["abcdefghij", "klm"], width: 10))
-        #expect(!shows("abcdefklm", rows: ["abcdef", "klm"], width: 10))
-        #expect(shows("hello world foo", rows: ["hello world", "foo"], width: 12))
-        #expect(!shows("hello world foo", rows: ["hello world", "foo"], width: 20))
+        func wraps(_ text: String, _ rows: [String], width: Int) -> Bool {
+            ClaudeBoxDraft.matches(literal(text), rows: rows, width: width)
+        }
+        #expect(wraps("abcdefghijklm", ["abcdefghij", "klm"], width: 10))
+        #expect(!wraps("abcdefklm", ["abcdef", "klm"], width: 10))
+        #expect(wraps("hello world foo", ["hello world", "foo"], width: 12))
+        #expect(!wraps("hello world foo", ["hello world", "foo"], width: 20))
+        #expect(wraps("one\ntwo", ["one", "two"], width: 20))
+        #expect(!wraps("onetwo", ["one", "two"], width: 20))
     }
 
     @Test func aPathAloneBecomesOneChipAndTheChipsThatWereThereKeepTheirNumbers() {
-        let path = "/Users/me/staged/a.png"
         #expect(shows(path, rows: ["[Image #1]"]))
         #expect(shows(path, rows: ["[Image #12]"]))
         #expect(!shows(path, rows: ["[Image]"]))
@@ -92,23 +102,22 @@ struct ClaudeBoxDraftTests {
     }
 
     @Test func aChipMayWrapAtItsSpaceWhereTheRowProvesIt() {
-        let path = "/Users/me/staged/a.png"
         #expect(shows(path, rows: ["[Image", "#1]"], width: 8))
         #expect(!shows(path, rows: ["[Image", "#1]"], width: 48))
     }
 
     @Test func textAfterAPathFollowsItsChip() {
-        let paste = "/Users/me/staged/a.png\nwhat is this"
+        let paste = "\(path)\nwhat is this"
         #expect(shows(paste, rows: ["[Image #1]what is this"]))
         #expect(shows(paste, rows: ["[Image #1] what is this"]))
         #expect(!shows(paste, rows: ["what is this [Image #1]"]))
     }
 
-    @Test func aLongPasteMayBeAChipAndOtherProgramsHaveNoExpectation() {
-        #expect(shows("some pasted text", rows: ["[Pasted text #1 +4 lines]"]))
-        #expect(shows("some pasted text", rows: ["[Pasted text #2]"]))
-        #expect(!shows("some pasted text", rows: ["[Pasted text #1 +4 rows]"]))
-        #expect(ClaudeBoxDraft.expectation(afterPasting: "text", onto: [], program: .codex) == nil)
+    @Test func onlyAnImageSendHasAnExpectedBox() {
+        #expect(ClaudeBoxDraft.expectation(afterPasting: "some pasted text", onto: [], program: .claude) == nil)
+        #expect(ClaudeBoxDraft.expectation(afterPasting: String(repeating: "x ", count: 900), onto: [], program: .claude) == nil)
+        #expect(ClaudeBoxDraft.expectation(afterPasting: "Please inspect cat.png", onto: [], program: .claude) == nil)
+        #expect(ClaudeBoxDraft.expectation(afterPasting: path, onto: [], program: .codex) == nil)
         #expect(ClaudeBoxDraft.expectation(afterPasting: " \n ", onto: [], program: .claude) == nil)
     }
 }
