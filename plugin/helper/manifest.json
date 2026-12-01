@@ -1,9 +1,9 @@
 {
-  "version": "0.5.19",
+  "version": "0.5.20",
   "files": [
     {
       "path": "cmux/detail.js",
-      "sha256": "3a1aa80ab8b66e76d712b1ccc18c1347a0b6307fb3dde9637ba450965c489048"
+      "sha256": "face1123c923f9c98016e2f1100d3e91fb75181476f99748c8ff0b0f4979d8fa"
     },
     {
       "path": "cmux/follower.js",
@@ -371,7 +371,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "d95c156327d7619524f2cade43771ecd7bec9e40a81b45d567889452d495862f"
+      "sha256": "aa9677532d97256b5f97e1886ebee18adbc35ecc884223f7ce71717d3487729c"
     }
   ]
 }

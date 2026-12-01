@@ -76,7 +76,16 @@ function questionDetail(questions, wordsKey) {
   };
 }
 
-const planDetail = (text) => (plain(text) === "" ? null : { k: "plan", text: plain(text) });
+// cmux sends ExitPlanMode's tool input as JSON text, the plan being its `plan`.
+const planIn = (text) => {
+  const wrapped = typeof text === "string" && text.startsWith("{") ? parsed(text) : null;
+  return typeof wrapped?.plan === "string" ? wrapped.plan : text;
+};
+
+const planDetail = (text) => {
+  const words = plain(planIn(text));
+  return words === "" ? null : { k: "plan", text: words };
+};
 
 const FEED_KINDS = {
   question: (item) => questionDetail(item.questions, "prompt"),
