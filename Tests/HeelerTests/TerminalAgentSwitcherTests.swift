@@ -240,22 +240,81 @@ struct TerminalAgentSwitcherChurnTests {
         #expect(flushAt.map { $0 <= .seconds(10) + Throttle.interval } ?? true)
     }
 
+    private static func ids(_ host: UUID = UUID()) -> [ConsoleAgent.ID] {
+        (0..<13).map { ConsoleAgent.ID(hostID: host, paneID: "p\($0)") }
+    }
+
+    /// Every tick rotates the incoming order and moves every status and title.
+    private static func items(_ ids: [ConsoleAgent.ID], tick: Int) -> [TerminalAgentSwitcherItem] {
+        let statuses: [AgentStatus] = [.working, .idle, .blocked]
+        return (0..<ids.count).map { offset in
+            let index = (offset + tick) % ids.count
+            return TerminalAgentSwitcherItem(
+                id: ids[index], title: "agent \(index) step \(tick)",
+                status: statuses[(index + tick) % statuses.count], isPinned: false)
+        }
+    }
+
+    private static func pinned(_ items: [TerminalAgentSwitcherItem], _ pinnedIDs: Set<ConsoleAgent.ID>)
+        -> [TerminalAgentSwitcherItem]
+    {
+        items.map {
+            TerminalAgentSwitcherItem(
+                id: $0.id, title: $0.title, status: $0.status, isPinned: pinnedIDs.contains($0.id))
+        }
+    }
+
+    @Test func aStatusOrTitleChangeNeverMovesAChip() {
+        let ids = Self.ids()
+        let shown = Self.items(ids, tick: 0)
+        let reordered = Self.items(ids, tick: 5)
+        let result = TerminalAgentSwitcherUpdateDiff.stableOrder(previous: shown, incoming: reordered)
+        #expect(result.map(\.id) == ids)
+        #expect(result.map(\.title) == ids.indices.map { "agent \($0) step 5" })
+    }
+
+    @Test func anAgentThatComesJoinsTheEndAndOneThatGoesLeavesNoGap() {
+        let ids = Self.ids()
+        let shown = Array(Self.items(ids, tick: 0).prefix(5))
+        let incoming = Array(Self.items(ids, tick: 0).dropFirst(1).prefix(6).reversed())
+        let result = TerminalAgentSwitcherUpdateDiff.stableOrder(previous: shown, incoming: incoming)
+        #expect(result.map(\.id) == [ids[1], ids[2], ids[3], ids[4], ids[6], ids[5]])
+    }
+
+    @Test func aPinOrUnpinTakesTheIncomingOrder() {
+        let ids = Self.ids()
+        let shown = Self.items(ids, tick: 0)
+        let incoming = Self.pinned(Self.items(ids, tick: 3), [ids[3]])
+        let result = TerminalAgentSwitcherUpdateDiff.stableOrder(previous: shown, incoming: incoming)
+        #expect(result.map(\.id) == incoming.map(\.id))
+    }
+
+    @Test func theStripSettlesWhenTheFeedStops() async throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let bar = TerminalAgentSwitcherBar(frame: CGRect(x: 0, y: 0, width: 402, height: 40))
+        window.addSubview(bar)
+        window.isHidden = false
+        let ids = Self.ids()
+        let last = ids[12]
+        bar.scheduleUpdate(items: Self.items(ids, tick: 0), selectedID: last)
+        for step in 0..<10 {
+            bar.frame.size.width = 402 - CGFloat(step * 25)
+            bar.scheduleUpdate(items: Self.items(ids, tick: step), selectedID: last)
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        try await Task.sleep(for: .milliseconds(700))
+        let settled = bar.layoutPassCount
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(bar.layoutPassCount == settled)
+    }
+
     @Test func aReorderNeverSlidesAndTheStripAppliesAtMostFourUpdatesASecond() async throws {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
         let bar = TerminalAgentSwitcherBar(frame: CGRect(x: 0, y: 0, width: 402, height: 40))
         window.addSubview(bar)
         window.isHidden = false
-        let host = UUID()
-        let ids = (0..<13).map { ConsoleAgent.ID(hostID: host, paneID: "p\($0)") }
-        let statuses: [AgentStatus] = [.working, .idle, .blocked]
-        func items(_ tick: Int) -> [TerminalAgentSwitcherItem] {
-            (0..<13).map { offset in
-                let index = (offset + tick) % 13
-                return TerminalAgentSwitcherItem(
-                    id: ids[index], title: "agent \(index) step \(tick)",
-                    status: statuses[(index + tick) % statuses.count], isPinned: false)
-            }
-        }
+        let ids = Self.ids()
+        func items(_ tick: Int) -> [TerminalAgentSwitcherItem] { Self.items(ids, tick: tick) }
         bar.scheduleUpdate(items: items(0), selectedID: ids[0])
         bar.layoutIfNeeded()
         let appliedBefore = bar.appliedUpdateCount
@@ -277,6 +336,6 @@ struct TerminalAgentSwitcherChurnTests {
         #expect(applied <= 14)
         #expect(applied >= 3)
         #expect(bar.layoutPassCount - layoutsBefore <= applied * 3 + 10)
-        #expect(bar.chips.map(\.id) == items(tick - 1).map(\.id))
+        #expect(bar.chips.map(\.id) == ids)
     }
 }

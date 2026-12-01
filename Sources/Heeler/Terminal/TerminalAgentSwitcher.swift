@@ -35,7 +35,6 @@ extension TerminalAgentSwitcherItem {
         let terminalTitleStripped: String?
         let cwd: String
         let tokens: [String: String]?
-        let status: AgentStatus?
     }
 
     @MainActor
@@ -61,19 +60,6 @@ extension TerminalAgentSwitcherItem {
     @MainActor private static var cachedResolved: [ResolvedEntry] = []
     @MainActor private static var cachedQualifiers: [ConsoleAgent.ID: String] = [:]
     @MainActor private static var cachedItems: (key: ItemsCacheKey, items: [TerminalAgentSwitcherItem])?
-
-    @MainActor
-    private static func layoutReadsStatus(_ layout: AgentRowLayout) -> Bool {
-        let firstRows = layout.rows.prefix(1) + layout.rowsByAgent.values.compactMap(\.first)
-        return firstRows.contains { row in
-            row.contains { field in
-                switch field.token {
-                case .status, .stateText, .stateIcon, .statusBadge: true
-                default: false
-                }
-            }
-        }
-    }
 
     /// Maps a Console row through the same pin store the list uses, so a pin
     /// made on either surface shows up on the other.
@@ -124,17 +110,11 @@ extension TerminalAgentSwitcherItem {
         let visibleAgents = hostFilter.isEmpty
             ? agents
             : agents.filter { hostFilter.contains($0.hostID) || $0.id == shownID }
-        var readsStatusByHost: [Host.ID: Bool] = [:]
         var resolved: [ResolvedEntry] = []
         resolved.reserveCapacity(visibleAgents.count)
 
         for agent in visibleAgents {
             let hostLayout = layoutsByHost[agent.hostID] ?? layout(agent.hostID)
-            let readsStatus = readsStatusByHost[agent.hostID] ?? {
-                let value = layoutReadsStatus(hostLayout)
-                readsStatusByHost[agent.hostID] = value
-                return value
-            }()
             let titleKey = TitleCacheKey(
                 layout: hostLayout,
                 hostName: agent.hostName,
@@ -153,8 +133,7 @@ extension TerminalAgentSwitcherItem {
                 terminalTitle: agent.agent.terminalTitle,
                 terminalTitleStripped: agent.agent.terminalTitleStripped,
                 cwd: agent.agent.cwd,
-                tokens: agent.agent.tokens,
-                status: readsStatus ? agent.agent.status : nil)
+                tokens: agent.agent.tokens)
             let shown: AgentTitleQualifier.Shown
             if cachedTitleKeyByAgent[agent.id] == titleKey,
                 let cached = cachedShownByAgent[agent.id]
@@ -219,6 +198,23 @@ enum TerminalAgentSwitcherUpdateDiff {
         let updatesStatus: Bool
         let updatesAccessibilityLabel: Bool
         let updatesAccessibilityValue: Bool
+    }
+
+    /// The strip keeps the order it shows. An Agent that comes or goes takes
+    /// its place at the end or leaves a gap that closes; a status or title
+    /// change never moves a chip. Only a Pin or Unpin adopts the incoming
+    /// order, since the Console sorts pinned Agents first.
+    static func stableOrder(
+        previous: [TerminalAgentSwitcherItem], incoming: [TerminalAgentSwitcherItem]
+    ) -> [TerminalAgentSwitcherItem] {
+        guard !previous.isEmpty else { return incoming }
+        let wasPinned = Dictionary(previous.map { ($0.id, $0.isPinned) }, uniquingKeysWith: { first, _ in first })
+        let pinsChanged = incoming.contains { item in wasPinned[item.id].map { $0 != item.isPinned } ?? false }
+        guard !pinsChanged else { return incoming }
+        let incomingByID = Dictionary(incoming.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let kept = previous.compactMap { incomingByID[$0.id] }
+        let known = Set(previous.map(\.id))
+        return kept + incoming.filter { !known.contains($0.id) }
     }
 
     static func shouldSkipScheduledUpdate(
@@ -477,6 +473,15 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
     private var throttle = TerminalAgentSwitcherUpdateThrottle()
     private var isFlushScheduled = false
     private var isWritingOffset = false
+    private struct RevealSignature: Equatable {
+        let offset: CGFloat
+        let contentWidth: CGFloat
+        let visibleWidth: CGFloat
+    }
+    private static let maximumRevealPasses = 8
+    private var userScrolled = false
+    private var lastReveal: RevealSignature?
+    private var revealPasses = 0
     /// Counted for the churn test and for a trace of a runaway strip.
     private(set) var appliedUpdateCount = 0
     private(set) var layoutPassCount = 0
@@ -542,7 +547,8 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
         update(items: pending.items, selectedID: pending.selectedID)
     }
 
-    func update(items: [TerminalAgentSwitcherItem], selectedID: ConsoleAgent.ID?) {
+    func update(items incoming: [TerminalAgentSwitcherItem], selectedID: ConsoleAgent.ID?) {
+        let items = TerminalAgentSwitcherUpdateDiff.stableOrder(previous: self.items, incoming: incoming)
         guard items != self.items || selectedID != self.selectedID else { return }
         appliedUpdateCount += 1
         let span = PerfTrace.begin("switcher.update")
@@ -589,7 +595,10 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
         }
 
         if selectionChanged {
+            userScrolled = false
             scrollsToSelectionOnLayout = true
+            lastReveal = nil
+            revealPasses = 0
             setNeedsLayout()
         }
     }
@@ -631,7 +640,6 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
         else { return }
         // The chips lay out inside the row's own pass, and they have no frame
         // to scroll to until that has run.
-        row.setNeedsLayout()
         row.layoutIfNeeded()
         let visibleWidth = scrollView.bounds.width
         let contentWidth = scrollView.contentSize.width
@@ -660,14 +668,43 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
             offsetX = leading
         }
         offsetX = min(max(offsetX, 0), maxOffsetX)
+        let scale = max(traitCollection.displayScale, 1)
+        offsetX = (offsetX * scale).rounded() / scale
         // A strip already taken off screen is no longer where the user is.
         if window != nil {
             scroll?.offset = offsetX
         }
-        guard offsetX != scrollView.contentOffset.x else { return }
+        disarmWhenSettled(offset: offsetX, contentWidth: contentWidth, visibleWidth: visibleWidth)
+        guard abs(offsetX - scrollView.contentOffset.x) >= 0.5 / scale else { return }
         isWritingOffset = true
         scrollView.contentOffset.x = offsetX
         isWritingOffset = false
+    }
+
+    /// A strip measured late (chips settle after fonts load) still reveals the
+    /// open Agent, as long as the user has not taken the strip over.
+    private func contentWidthChanged() {
+        if !userScrolled, selectedID != nil {
+            scrollsToSelectionOnLayout = true
+            lastReveal = nil
+            revealPasses = 0
+        }
+        setNeedsLayout()
+    }
+
+    /// Keeping the open Agent in view ends once two passes in a row agree on
+    /// where the strip belongs and how wide it is, or after eight passes: a
+    /// strip that never settles would otherwise lay itself out forever.
+    private func disarmWhenSettled(offset: CGFloat, contentWidth: CGFloat, visibleWidth: CGFloat) {
+        let signature = RevealSignature(offset: offset, contentWidth: contentWidth, visibleWidth: visibleWidth)
+        revealPasses += 1
+        if signature == lastReveal || revealPasses >= Self.maximumRevealPasses {
+            scrollsToSelectionOnLayout = false
+            lastReveal = nil
+            revealPasses = 0
+            return
+        }
+        lastReveal = signature
     }
 
     /// An Agent switch rebuilds the screen around the strip, which comes back
@@ -682,6 +719,7 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
     /// The user looking around the strip outranks keeping the open Agent in
     /// view; the next switch arms it again.
     func scrollViewWillBeginDragging(_: UIScrollView) {
+        userScrolled = true
         scrollsToSelectionOnLayout = false
         restoredOffset = nil
     }
@@ -766,7 +804,7 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
         scrollView.alwaysBounceHorizontal = true
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.delegate = self
-        scrollView.onContentWidthChange = { [weak self] in self?.setNeedsLayout() }
+        scrollView.onContentWidthChange = { [weak self] in self?.contentWidthChanged() }
         addSubview(scrollView)
 
         row.translatesAutoresizingMaskIntoConstraints = false
