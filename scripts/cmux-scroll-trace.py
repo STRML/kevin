@@ -11,14 +11,20 @@ can take 730 ms, the last five rows are a fixed footer. Replace them with record
 capture exists; the format stays.
 
 Line kinds (every line has "t"):
-  header  {format: "cmux-scroll-trace-v1", name, description, columns, rows, footer_rows}
-  wheel   {at, wheel_seq, sent, direction, column, row, reply}
-          `sent` is when the app wrote the command, `at` when the reply arrived. `reply` is
+  header  {format: "cmux-scroll-trace-v1", name, description, columns, rows, footer_rows,
+           uplink_ms, downlink_ms}: the link's delays, 0 unless a trace is about them
+  wheel   {at, wheel_seq, sent, dispatched, direction, column, row, reply}
+          `sent` is when the app wrote the command, `dispatched` when the loop sent it on to cmux
+          (sent + uplink), `at` when the reply reached the app. `reply` is
           {"delivery": "sent"|"queued", "after_seq": n} or {"error": {"code": ...}}.
-          `after_seq` is how many grids the loop had emitted when it dispatched the wheel.
-  grid    {at, seq, grid}: the loop's `grid` event for the attachment; `seq` counts only grids
-          emitted (an unchanged screen emits none), from 1. `grid` is a cmux.render-grid.v1 frame.
+          `after_seq` is how many grids the loop had emitted when it dispatched the wheel. The same
+          reply fields (delivery, after_seq) are what legacy `scroll` answers.
+  grid    {at, emitted, seq, grid}: the loop's `grid` event for the attachment. `emitted` is when
+          the loop sent it, `at` when it reached the app (emitted + downlink). `seq` counts only
+          grids emitted (an unchanged screen emits none), from 1. `grid` is a cmux.render-grid.v1 frame.
   mark    {at, name}: something the app does ("cancel", "lift", "tap"), not the host.
+A grid emitted before a wheel was dispatched can reach the app after the app sent it: its seq is
+then at most the wheel's after_seq, so it cannot show that wheel.
 """
 
 import json
@@ -57,22 +63,28 @@ class Trace:
     """Events collected out of order; `lines` puts them in time, numbers the grids that differ from
     the one before as the loop would, and says on each wheel how many it had emitted when sent."""
 
-    def __init__(self, name, description, transcript, top):
+    def __init__(self, name, description, transcript, top, uplink=0, downlink=0):
         self.header = {
             "t": "header", "format": "cmux-scroll-trace-v1", "name": name, "description": description,
-            "columns": COLUMNS, "rows": ROWS, "footer_rows": FOOTER}
+            "columns": COLUMNS, "rows": ROWS, "footer_rows": FOOTER, "uplink_ms": uplink, "downlink_ms": downlink}
+        self.uplink, self.downlink = uplink, downlink
         self.transcript, self.top = transcript, top
         self.grids, self.wheels, self.marks = [], [], []
         self.paint(0)
 
-    def paint(self, at, top=None, transcript=None):
+    def paint(self, emitted, top=None, transcript=None):
         grid = frame(transcript or self.transcript, self.top if top is None else top)
-        self.grids.append((at, grid))
+        self.grids.append((emitted, grid))
+
+    def dispatched(self, sent):
+        return sent + self.uplink
 
     def wheel(self, number, sent, direction, reply_after=40, delivery="sent", error=None):
+        dispatched = self.dispatched(sent)
         self.wheels.append({
-            "t": "wheel", "at": sent + reply_after, "wheel_seq": number, "sent": sent, "direction": direction,
-            "column": 20, "row": 10, "reply": {"error": {"code": error}} if error else {"delivery": delivery}})
+            "t": "wheel", "at": dispatched + reply_after + self.downlink, "wheel_seq": number, "sent": sent,
+            "dispatched": dispatched, "direction": direction, "column": 20, "row": 10,
+            "reply": {"error": {"code": error}} if error else {"delivery": delivery}})
 
     def clamp(self, top):
         return max(0, min(len(self.transcript) - SCROLLING, top))
@@ -82,14 +94,14 @@ class Trace:
 
     def lines(self):
         grids, shown, seq = [], None, 0
-        for at, grid in sorted(self.grids, key=lambda entry: entry[0]):
+        for emitted, grid in sorted(self.grids, key=lambda entry: entry[0]):
             text = json.dumps(grid, sort_keys=True)
             if text != shown:
                 shown, seq = text, seq + 1
-                grids.append({"t": "grid", "at": at, "seq": seq, "grid": grid})
+                grids.append({"t": "grid", "at": emitted + self.downlink, "emitted": emitted, "seq": seq, "grid": grid})
         for wheel in self.wheels:
             if "delivery" in wheel["reply"]:
-                wheel["reply"]["after_seq"] = sum(1 for grid in grids if grid["at"] <= wheel["sent"])
+                wheel["reply"]["after_seq"] = sum(1 for grid in grids if grid["emitted"] <= wheel["dispatched"])
         events = sorted(grids + self.wheels + self.marks, key=lambda event: (event["at"], event["t"]))
         return [json.dumps(entry, ensure_ascii=False, sort_keys=True) for entry in [self.header] + events]
 
@@ -102,7 +114,7 @@ def drive(trace, directions, pace=30, paint_after=80, first_paint=None, moves=(T
         sent = start + (number - 1) * pace
         trace.wheel(number, sent, direction)
         latency = first_paint if (first_paint and number == 1) else paint_after
-        applied = max(sent + latency, applied + 10)
+        applied = max(trace.dispatched(sent) + latency, applied + 10)
         if moves[(number - 1) % len(moves)]:
             top = trace.clamp(top + (-1 if direction == "up" else 1))
             trace.paint(applied, top)
@@ -163,6 +175,17 @@ def queued():
     return trace
 
 
+def pre_dispatch_grid_late():
+    trace = Trace(
+        "pre-dispatch-grid-late",
+        "A grid emitted before the wheel was dispatched reaches the app after it sent the wheel.",
+        lines(180), 100, uplink=40, downlink=60)
+    trace.wheel(1, 0, "up")
+    trace.paint(20, 101)
+    trace.paint(120, 99)
+    return trace
+
+
 def zero_overscan_reverse():
     trace = Trace("zero-overscan-reverse", "Up, up, then down, down: reversals with every wheel unobserved.", lines(180), 100)
     drive(trace, ["up", "up", "down", "down"], pace=20, paint_after=60, moves=(True,))
@@ -177,7 +200,7 @@ def quiet_pane():
 
 
 TRACES = [plain, duplicate_rows, first_paint_730, unrelated_redraw, omitted_frames, late_paint_after_cancel,
-          queued, zero_overscan_reverse, quiet_pane]
+          queued, pre_dispatch_grid_late, zero_overscan_reverse, quiet_pane]
 
 
 def build():

@@ -1593,6 +1593,18 @@ class ScrollTests(unittest.TestCase):
             loop.fake.called("mobile.terminal.scroll"),
             [{"surface_id": ONE, "delta_lines": -2, "col": 7, "row": 4}])
 
+    def test_a_scroll_says_how_it_was_delivered_and_how_many_screens_were_out(self):
+        loop = Loop(self, timing={"poll": 30, "list": 30, "renew": 30})
+        loop.expect("inventory")
+        loop.attach()
+        shown = loop.expect("grid")
+        reply = self.scroll(loop, 2)
+        self.assertEqual((reply["delivery"], reply["after_seq"]), ("sent", shown["seq"]))
+        loop.fake.cold.add(ONE)
+        queued = self.scroll(loop, 3)
+        self.assertEqual(queued["delivery"], "queued")
+        self.assertEqual(queued["queued"], True)
+
     def test_caps_what_one_command_scrolls(self):
         loop = self.start()
         for number, (asked, sent) in enumerate([(1000, 10), (-1000, -10), (10, 10)], start=2):
@@ -1923,20 +1935,23 @@ class TraceTests(unittest.TestCase):
             self.assertEqual([grid["seq"] for grid in grids], list(range(1, len(grids) + 1)), name)
             for first, second in zip(grids, grids[1:]):
                 self.assertNotEqual(first["grid"], second["grid"], name)
+                self.assertLess(first["emitted"], second["emitted"] + 1, name)
 
     def test_after_seq_is_the_number_of_grids_emitted_when_the_wheel_was_sent(self):
         for name, events in self.traces().items():
             grids = [event for event in events if event["t"] == "grid"]
             for wheel in (event for event in events if event["t"] == "wheel"):
-                self.assertLessEqual(wheel["sent"], wheel["at"], name)
+                self.assertLessEqual(wheel["sent"], wheel["dispatched"], name)
+                self.assertLessEqual(wheel["dispatched"], wheel["at"], name)
                 if "delivery" in wheel["reply"]:
-                    emitted = sum(1 for grid in grids if grid["at"] <= wheel["sent"])
+                    emitted = sum(1 for grid in grids if grid["emitted"] <= wheel["dispatched"])
                     self.assertEqual(wheel["reply"]["after_seq"], emitted, (name, wheel["wheel_seq"]))
 
     def test_the_cases_a_player_must_meet_are_there(self):
         traces = self.traces()
         for name in ("duplicate-rows", "first-paint-730", "unrelated-redraw", "omitted-frames",
-                     "late-paint-after-cancel", "queued", "zero-overscan-reverse", "quiet-pane", "plain"):
+                     "late-paint-after-cancel", "queued", "zero-overscan-reverse", "quiet-pane", "plain",
+                     "pre-dispatch-grid-late"):
             self.assertIn(name, traces)
         first = [event for event in traces["first-paint-730"] if event["t"] == "grid"][1]
         self.assertGreaterEqual(first["at"], 730)
@@ -1946,6 +1961,12 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(
             [event["reply"]["delivery"] for event in traces["queued"] if event["t"] == "wheel"], ["sent", "queued"])
         self.assertEqual([event for event in traces["quiet-pane"] if event["t"] == "grid"][1:], [])
+        late = traces["pre-dispatch-grid-late"]
+        wheel = next(event for event in late if event["t"] == "wheel")
+        arrived = [event for event in late if event["t"] == "grid" and event["at"] > wheel["sent"] and event["seq"] > 1]
+        self.assertTrue(arrived)
+        self.assertLessEqual(arrived[0]["seq"], wheel["reply"]["after_seq"])
+        self.assertLess(arrived[0]["emitted"], wheel["dispatched"])
 
 
 class DisconnectedViewerTests(unittest.TestCase):
