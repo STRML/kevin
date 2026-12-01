@@ -56,6 +56,8 @@ actor CmuxHostLoopSession {
     private static let hostShare = 0.95
     /// What an old reading of the Host's clock gives up each second, more than two clocks drift.
     private static let clockDrift = 0.001
+    /// What a command that must start by a time has to reach the Host in, beyond that time.
+    private static let transitAllowance = Duration.seconds(1)
 
     private struct Pending {
         let command: CmuxCommand
@@ -69,6 +71,8 @@ actor CmuxHostLoopSession {
         let line: Data
         /// When its sender stops waiting; nil for a line that is sent however late.
         let expiry: ContinuousClock.Instant?
+        /// A line not started by then is dropped. One started keeps its write time.
+        var sendBy: ContinuousClock.Instant?
         var cancellation: CmuxCancellation?
     }
 
@@ -123,6 +127,10 @@ actor CmuxHostLoopSession {
     private let epoch: ContinuousClock.Instant
     private var live: Live?
     private var openings = 0
+    /// Done when the latest `events()` call has, which the next one waits for.
+    private var latestOpening: Task<Void, Never>?
+    /// Done when every channel being closed is.
+    private var closing: Task<Void, Never>?
 
     init(
         exec: any CmuxHostExec,
@@ -152,11 +160,21 @@ actor CmuxHostLoopSession {
     func events() async throws -> AsyncThrowingStream<CmuxEvent, any Error> {
         openings += 1
         let opening = openings
+        // One exec is launched at a time, once the one before it is closed. A
+        // loop retires whichever of its client started before it, so one
+        // launched late would retire its own replacement.
+        let earlier = latestOpening
+        let (finished, finish) = AsyncStream.makeStream(of: Never.self)
+        latestOpening = Task { for await _ in finished {} }
+        defer { finish.finish() }
+        await earlier?.value
         if let live { await close(live.id) }
+        await closing?.value
+        guard isWanted(opening) else { throw CancellationError() }
         let script = CmuxHostLoop.script(.loop, client: viewports.client)
         let channel = try await exec.openCmuxHostLoop(Data(script.utf8))
-        guard opening == openings, !Task.isCancelled else {
-            try? await channel.close(timeout: Self.closeTimeout)
+        guard isWanted(opening) else {
+            await shut(channel)
             throw CancellationError()
         }
         let next = Live(channel: channel)
@@ -170,10 +188,24 @@ actor CmuxHostLoopSession {
         if let live { await close(live.id) }
     }
 
+    private func isWanted(_ opening: Int) -> Bool {
+        opening == openings && !Task.isCancelled
+    }
+
     private func close(_ session: UUID) async {
         guard let current = live, current.id == session else { return }
         end(session)
-        try? await current.channel.close(timeout: Self.closeTimeout)
+        await shut(current.channel)
+    }
+
+    private func shut(_ channel: any WindowsTerminalExecChannel) async {
+        let earlier = closing
+        let next = Task {
+            await earlier?.value
+            try? await channel.close(timeout: Self.closeTimeout)
+        }
+        closing = next
+        await next.value
     }
 
     /// Sends one command and waits for the loop's answer. `generation` pins it
@@ -230,7 +262,12 @@ actor CmuxHostLoopSession {
             return
         }
         let time = elapsed
-        let deadline = time + clock.offset(at: time) + replyLimit / .seconds(1) * Self.hostShare
+        var window = replyLimit / .seconds(1) * Self.hostShare
+        if let sendBy = command.sendBy {
+            let left = max(now().duration(to: sendBy), .zero) + Self.transitAllowance
+            window = min(window, left / .seconds(1))
+        }
+        let deadline = time + clock.offset(at: time) + window
         let line: Data
         do {
             line = try command.line(id: id, generation: generation, deadline: deadline)
@@ -238,7 +275,7 @@ actor CmuxHostLoopSession {
             continuation?.resume(throwing: error)
             return
         }
-        if case .viewport(let attachment, _, _) = command { viewports.insert(attachment) }
+        if case .viewport(let attachment, _, _, _) = command { viewports.insert(attachment) }
         current.pending[id] = Pending(command: command, continuation: continuation)
         let session = current.id
         current.pending[id]?.timeout = Task { [weak self, replyLimit] in
@@ -246,7 +283,9 @@ actor CmuxHostLoopSession {
             await self?.withdraw(id, of: session, unsent: CmuxFailure.notConnected)
         }
         let expiry = command.isRelease ? nil : now().advanced(by: replyLimit)
-        write(Outgoing(id: id, line: line, expiry: expiry, cancellation: cancellation), to: current)
+        write(
+            Outgoing(id: id, line: line, expiry: expiry, sendBy: command.sendBy, cancellation: cancellation),
+            to: current)
     }
 
     /// Writes one line at a time, so the Host reads them in the order sent and
@@ -264,7 +303,8 @@ actor CmuxHostLoopSession {
             let next = current.unwritten.removeFirst()
             let remaining = next.expiry.map { now().duration(to: $0) } ?? replyLimit
             let isCancelled = next.cancellation?.isCancelled == true
-            if isCancelled || remaining <= .zero {
+            let isStale = next.sendBy.map { now() >= $0 } ?? false
+            if isCancelled || isStale || remaining <= .zero {
                 let unsent: any Error = isCancelled ? CancellationError() : CmuxFailure.notConnected
                 if let id = next.id { resolve(id, of: session, with: .failure(unsent)) }
                 continue
@@ -346,13 +386,13 @@ actor CmuxHostLoopSession {
             } catch {
                 failure = error
             }
-            await self?.end(id)
+            await self?.close(id)
             try? await channel.close(timeout: Self.closeTimeout)
             await queue.finish(throwing: failure)
         }
         let lease = CmuxStreamLease { [weak self] in
             Task {
-                await self?.end(id)
+                await self?.close(id)
                 // A read in flight ends with its channel.
                 try? await channel.close(timeout: Self.closeTimeout)
                 await queue.finish(throwing: nil)
@@ -444,7 +484,7 @@ actor CmuxHostLoopSession {
             guard reply != nil else { return }
             current.forget(attachment)
             viewports.remove(attachment)
-        case .input, .key, .viewport, .settle, .createTerminal, .closeWorkspace:
+        case .input, .key, .viewport, .settle, .scroll, .createTerminal, .closeWorkspace:
             break
         }
     }
@@ -566,11 +606,18 @@ extension Result<CmuxReply, CmuxCommandError> {
 }
 
 extension CmuxCommand {
+    /// The time it must have started out by, for one that does.
+    fileprivate var sendBy: ContinuousClock.Instant? {
+        guard case .scroll(_, _, _, _, let sendBy) = self else { return nil }
+        return sendBy
+    }
+
     /// Whether it only gives a size back.
     fileprivate var isRelease: Bool {
         switch self {
         case .detach, .clearViewport: true
-        case .attach, .input, .key, .viewport, .settle, .createTerminal, .closeSurface, .closeWorkspace: false
+        case .attach, .input, .key, .viewport, .settle, .scroll, .createTerminal, .closeSurface, .closeWorkspace:
+            false
         }
     }
 
