@@ -1191,7 +1191,7 @@ final class TmuxConsoleProjection: ConsoleHostProjection {
             try await transport.runTmuxScript(script, throughLoginShell: false)
         }
         guard TmuxClaudeCodeHooks.isPlaced(result, nonce: nonce) else {
-            throw TransportError.malformedResponse(String(localized: "The Host refused Heeler's hook script."))
+            throw TransportError.malformedResponse(String(localized: "The Host refused Kevin's hook script."))
         }
     }
 
@@ -1218,7 +1218,7 @@ final class TmuxConsoleProjection: ConsoleHostProjection {
         guard result.exitStatus == 0,
             let locations = try? TmuxClaudeCodeHooks.locations(stdout: result.stdout, nonce: nonce)
         else {
-            throw TransportError.malformedResponse(String(localized: "Heeler couldn't read where this Host keeps its files."))
+            throw TransportError.malformedResponse(String(localized: "Kevin couldn't read where this Host keeps its files."))
         }
         hookLocations = locations
         return locations

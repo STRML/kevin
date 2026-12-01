@@ -550,7 +550,7 @@ struct RexSessionBinderTests {
         env["XDG_CONFIG_HOME"] = nil
         await table.add(.init(pid: 4000, parent: 3900, name: "opencode", start: Self.start, environment: env))
         let hint = Data(#"{"session":"\#(Self.openCodeSession)","pid":4000,"start":"\#(Self.start)"}"#.utf8)
-        await files.write(hint, at: "\(Self.home)/.config/opencode/heeler-session/4000.json")
+        await files.write(hint, at: "\(Self.home)/.config/opencode/kevin-session/4000.json")
 
         let binder = Self.binder(
             .opencode, table: table, files: files,
@@ -566,7 +566,7 @@ struct RexSessionBinderTests {
         await table.add(.init(pid: 4000, parent: 3900, name: "opencode", start: Self.start, environment: customEnv))
         await files.write(
             Data(#"{"session":"\#(otherSession)","pid":4000,"start":"\#(Self.start)"}"#.utf8),
-            at: "/srv/xdg/opencode/heeler-session/4000.json")
+            at: "/srv/xdg/opencode/kevin-session/4000.json")
 
         let customBound = try await binder.check(record)
         #expect(customBound == .bound(sessionID: otherSession, transcriptRoot: nil, directory: nil))
@@ -577,7 +577,7 @@ struct RexSessionBinderTests {
         let files = VirtualHostFiles(home: Self.home)
         await table.add(.init(pid: 4000, parent: 3900, name: "opencode", start: Self.start, environment: Self.rexEnvironment()))
         let stale = Data(#"{"session":"\#(Self.openCodeSession)","pid":4000,"start":"other-start"}"#.utf8)
-        await files.write(stale, at: "\(Self.home)/.config/opencode/heeler-session/4000.json")
+        await files.write(stale, at: "\(Self.home)/.config/opencode/kevin-session/4000.json")
 
         let binder = Self.binder(
             .opencode, table: table, files: files,

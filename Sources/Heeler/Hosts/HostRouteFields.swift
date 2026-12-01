@@ -188,13 +188,13 @@ struct HostRouteFields: View {
         let listsNoPeers = selectedOverlayNetwork.map { !OverlayPeerList.offersPeers($0.kind) } ?? false
         switch (route.usesJumpHost, listsNoPeers) {
         case (true, false):
-            return String(localized: "Heeler reaches the Jump Host through this network without turning on a VPN.")
+            return String(localized: "Kevin reaches the Jump Host through this network without turning on a VPN.")
         case (false, false):
-            return String(localized: "Heeler reaches this Host through this network without turning on a VPN.")
+            return String(localized: "Kevin reaches this Host through this network without turning on a VPN.")
         case (true, true):
-            return String(localized: "Heeler reaches the Jump Host through this network without turning on a VPN. ZeroTier does not report member addresses; copy the Jump Host's managed IP from ZeroTier Central or your controller.")
+            return String(localized: "Kevin reaches the Jump Host through this network without turning on a VPN. ZeroTier does not report member addresses; copy the Jump Host's managed IP from ZeroTier Central or your controller.")
         case (false, true):
-            return String(localized: "Heeler reaches this Host through this network without turning on a VPN. ZeroTier does not report member addresses; copy this Host's managed IP from ZeroTier Central or your controller.")
+            return String(localized: "Kevin reaches this Host through this network without turning on a VPN. ZeroTier does not report member addresses; copy this Host's managed IP from ZeroTier Central or your controller.")
         }
     }
 }

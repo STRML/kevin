@@ -361,7 +361,7 @@ private struct ClaudeDialogPlanner {
             throw .unsupported(String(localized: "Option \(ordinal) is not a text field."))
         }
         guard !isMultiSelect else {
-            throw .unsupported(String(localized: "Heeler does not type into a multi-select question's Other row."))
+            throw .unsupported(String(localized: "Kevin does not type into a multi-select question's Other row."))
         }
         let text = try DialogActionPlanner.fieldText(text)
         guard !dialog.hasTypedText else { throw .textFieldNotEmpty }
@@ -391,13 +391,13 @@ private struct ClaudeDialogPlanner {
             throw .unsupported(String(localized: "Only a multi-select question takes a set of answers."))
         }
         guard text == nil else {
-            throw .unsupported(String(localized: "Heeler does not type into a multi-select question's Other row."))
+            throw .unsupported(String(localized: "Kevin does not type into a multi-select question's Other row."))
         }
         guard !ordinals.isEmpty else { throw .emptySelection }
         for ordinal in ordinals.sorted() {
             guard let option = dialog.option(ordinal) else { throw .noSuchOption(ordinal) }
             guard option.role == .answer else {
-                throw .unsupported(String(localized: "Option \(ordinal) is not an answer Heeler can check."))
+                throw .unsupported(String(localized: "Option \(ordinal) is not an answer Kevin can check."))
             }
         }
         guard !dialog.hasTypedText else { throw .textFieldNotEmpty }
@@ -499,7 +499,7 @@ private struct CodexDialogPlanner {
         case .respond(let ordinal, let text):
             guard let option = dialog.option(ordinal) else { throw .noSuchOption(ordinal) }
             guard option.role == .otherText else {
-                throw .unsupported(String(localized: "Heeler adds notes only to None of the above."))
+                throw .unsupported(String(localized: "Kevin adds notes only to None of the above."))
             }
             let text = try DialogActionPlanner.fieldText(text)
             var builder = StepBuilder(dialog: dialog)
@@ -551,7 +551,7 @@ private struct CodexDialogPlanner {
         case .choose(let ordinal):
             guard let option = dialog.option(ordinal) else { throw .noSuchOption(ordinal) }
             guard option.role == .answer else {
-                throw .unsupported(String(localized: "Heeler does not answer with Codex's Other yet."))
+                throw .unsupported(String(localized: "Kevin does not answer with Codex's Other yet."))
             }
             var builder = StepBuilder(dialog: dialog)
             try builder.press(option)

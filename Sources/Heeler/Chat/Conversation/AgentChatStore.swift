@@ -433,8 +433,8 @@ final class AgentChatStore {
     }
 
     static let rexReadOnlyConversation = String(localized: "This conversation is open for reading. Use the terminal for input until Rex can verify the active conversation.")
-    static let rexUnconfirmedConversation = String(localized: "Heeler couldn't confirm that the terminal is still in this conversation, so it sent nothing. Check the terminal, then try again.")
-    static let rexUnconfirmedAfterPaste = String(localized: "Heeler couldn't confirm that the terminal is still in this conversation, so the message was not submitted. The text may still be in the Agent's input.")
+    static let rexUnconfirmedConversation = String(localized: "Kevin couldn't confirm that the terminal is still in this conversation, so it sent nothing. Check the terminal, then try again.")
+    static let rexUnconfirmedAfterPaste = String(localized: "Kevin couldn't confirm that the terminal is still in this conversation, so the message was not submitted. The text may still be in the Agent's input.")
 
     var composerSessionInputCheck: ChatSessionInputCheck? {
         if ampConnection?.isReadOnly == true { return { false } }
@@ -2526,7 +2526,7 @@ final class AgentChatStore {
                 candidates = .unavailable(ChatUnavailableReason.codexSharedDaemon.explanation)
             case .noProcess:
                 candidates = .unavailable(
-                    String(localized: "Heeler can't read this Agent's process, and a choice needs it. Check that the program still runs in its terminal. On a Mac, a program started through a script that Apple's /bin/sh or /bin/zsh keeps running can't be read, so start it directly instead."))
+                    String(localized: "Kevin can't read this Agent's process, and a choice needs it. Check that the program still runs in its terminal. On a Mac, a program started through a script that Apple's /bin/sh or /bin/zsh keeps running can't be read, so start it directly instead."))
             }
         } catch {
             candidates = .unavailable(Self.message(for: error))
@@ -2588,7 +2588,7 @@ final class AgentChatStore {
         if let refusal = error as? HerdrAPIError { return refusal.message }
         if let failure = error as? TransportError { return failure.presentation.message }
         if let failure = error as? ChatSourceUnavailable { return failure.reason.explanation }
-        return String(localized: "Heeler couldn't reach this Host. Try again.")
+        return String(localized: "Kevin couldn't reach this Host. Try again.")
     }
 
     private func forgetPick() {
@@ -2842,7 +2842,7 @@ final class AgentChatStore {
             return Self.cannotTellSessionReason(program)
         case .launching:
             return String(
-                localized: "\(name) is still starting, so Heeler sent nothing. Send again once it's running.",
+                localized: "\(name) is still starting, so Kevin sent nothing. Send again once it's running.",
                 comment: "Why a Chat send went nowhere: the program's name")
         case .bound, .picked:
             break
@@ -2892,12 +2892,12 @@ final class AgentChatStore {
     /// Why a send that couldn't be checked sent nothing: the Agent's record
     /// couldn't be read, or there is no Chat to check with.
     static func uncheckedSessionReason(_ program: ChatProgram) -> String {
-        String(localized: "Heeler couldn't check which conversation \(program.chatName) shows, so it sent nothing. Try again.")
+        String(localized: "Kevin couldn't check which conversation \(program.chatName) shows, so it sent nothing. Try again.")
     }
 
     /// Why a send that nothing on the Host could place sent nothing.
     static func cannotTellSessionReason(_ program: ChatProgram) -> String {
-        String(localized: "Heeler can't tell which conversation \(program.chatName) shows, so it sent nothing.")
+        String(localized: "Kevin can't tell which conversation \(program.chatName) shows, so it sent nothing.")
     }
 
     // MARK: Snapshots

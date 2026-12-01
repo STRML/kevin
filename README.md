@@ -1,130 +1,55 @@
 <div align="center">
 
-<img src="docs/images/logo.png" width="96" alt="Heeler logo" />
+<img src="docs/brand/kevin-dog.svg" width="120" alt="Kevin, a cartoon dog in a red collar" />
 
-# Heeler
+# Kevin
 
-<a href="https://apps.apple.com/us/app/id6797263135"><img src="https://toolbox.marketingtools.apple.com/api/badges/download-on-the-app-store/black/en-us?size=250x83" alt="Download on the App Store" height="40" /></a>
-<a href="https://testflight.apple.com/join/aXSxRn4r"><img src="docs/images/testflight-badge.svg" alt="Available on TestFlight" height="40" /></a>
+**An iPhone and iPad console for the coding agents running on your own Mac.**
 
-**The iPhone and iPad console for the coding agents running on your own machines.**
-
-Works with [Herdr TUI](https://herdr.dev), the Herdr desktop app (Herdr Core), Tmux, and Rex.
-
-[![GitHub stars](https://img.shields.io/github/stars/ZingerLittleBee/Heeler?style=flat-square&color=E8B923&logo=github&logoColor=white)](https://github.com/ZingerLittleBee/Heeler/stargazers)
-[![CI](https://img.shields.io/github/actions/workflow/status/ZingerLittleBee/Heeler/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/ZingerLittleBee/Heeler/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-6F42C1?style=flat-square)](LICENSE)
 [![Swift](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white&style=flat-square)](https://www.swift.org)
 [![iOS](https://img.shields.io/badge/iOS-18%2B-000000?logo=apple&logoColor=white&style=flat-square)](https://developer.apple.com/ios/)
-
-<a href="https://trendshift.io/repositories/151670?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-151670" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/151670" alt="ZingerLittleBee%2FHeeler | Trendshift" width="250" height="55"/></a>
-
-English | [简体中文](./README-zh.md) | [繁體中文](./README-zh-TW.md) | [日本語](./README-ja.md)
 
 </div>
 
 ---
 
-Heeler is an independent, open-source agent console and **Herdr mobile client** for Claude Code, Codex, and other coding Agents on iPhone and iPad. Agents keep running on your own machines in Herdr TUI, the Herdr desktop app (Herdr Core), or Tmux, and Heeler connects to them over SSH, so your code never passes through our servers. See which Agent needs you, answer in native Chat or the real terminal, and get an encrypted notification the moment one goes Blocked or Done.
+Kevin is a modified fork of [Heeler](https://github.com/ZingerLittleBee/Heeler), an open-source iOS console for coding agents, released under the Apache License 2.0. Kevin is not affiliated with Heeler or its author, [Herdr](https://herdr.dev), or [cmux](https://cmux.com). See [NOTICE](NOTICE).
 
-**[Website](https://heeler.bybee.dev)** · **[Quick Start](#adding-a-machine)** · **[Documentation](https://docs.heeler.bybee.dev)** ([Pairing](https://docs.heeler.bybee.dev/pairing) · [Tmux](https://docs.heeler.bybee.dev/tmux) · [Windows](https://docs.heeler.bybee.dev/windows-setup)) · [Privacy](PRIVACY.md) · [Changelog](CHANGELOG.md)
+Agents keep running on your Mac. Kevin reaches the Mac over SSH, lists the agents, mirrors a terminal, shows structured chat, and sends a push when an agent is blocked, failed, or done. No Kevin server sits in the path: the app has no accounts, no analytics, and no default relay. See [PRIVACY.md](PRIVACY.md).
 
-## Screenshots
+## How Kevin differs from Heeler
 
-| Agent Console | Chat | Live terminal |
-| --- | --- | --- |
-| <img src="docs/images/console-iphone.png" width="240" alt="Agent Console listing Agents across Hosts with their status on iPhone" /> | <img src="docs/images/chat-iphone.png" width="240" alt="Chat showing an Agent's conversation as native messages on iPhone" /> | <img src="docs/images/live-terminal-iphone.png" width="240" alt="Agent's live terminal with Direct Input on iPhone" /> |
+- **Identity:** the name Kevin, an original dog icon, and its own bundle IDs, app group, and `kevin://` URL scheme, so it installs beside Heeler.
+- **Host Helper:** its directory is `kevin/host-helper` and its LaunchAgent is `com.samuelreed.kevin.host-helper`, so it runs beside the stock Heeler Helper on one Mac.
+- **No default contact with the original developer's servers:** the push relay default and the hosted documentation links are removed. Pushes go from your Mac straight to APNs with your own key.
+- **cmux backend:** in development. See the [design](docs/superpowers/specs/2026-12-01-cmux-backend-design.md).
 
-| Live Activity | Usage | Widgets |
-| --- | --- | --- |
-| <img src="docs/images/live-activity-iphone.png" width="240" alt="Lock-screen Live Activity tracking Agents on iPhone" /> | <img src="docs/images/usage-iphone.png" width="240" alt="Usage tab with 30 days of estimated API cost, Usage Limits, and a daily chart on iPhone" /> | <img src="docs/images/widgets-iphone.png" width="240" alt="Home Screen with Usage and Usage Limits widgets in small and medium sizes on iPhone" /> |
+Everything else is Heeler's work.
 
-<details>
-<summary>More screenshots</summary>
+## Map
 
-| Keyboard | Changes | Terminals |
-| --- | --- | --- |
-| <img src="docs/images/agent-iphone.png" width="240" alt="Agent Direct Input with shortcuts and a full Terminal Keyboard on iPhone" /> | <img src="docs/images/changes-iphone.png" width="240" alt="Changes listing a Checkout's staged and unstaged files on iPhone" /> | <img src="docs/images/terminal-iphone.png" width="240" alt="Terminals tab listing shell panes by Host and Workspace on iPhone" /> |
-
-| Skills | Hosts | Lock Screen widgets |
-| --- | --- | --- |
-| <img src="docs/images/skills-iphone.png" width="240" alt="Composer Skills suggestions on iPhone" /> | <img src="docs/images/hosts-iphone.png" width="240" alt="Hosts tab listing each machine with its Servers and latency on iPhone" /> | <img src="docs/images/widgets-lock-iphone.png" width="240" alt="Lock Screen with Usage and Usage Limits accessory widgets on iPhone" /> |
-
-</details>
-
-<a href="docs/ipad-screenshots.md"><img src="docs/images/windowed-ipad.png" width="760" alt="Heeler in a floating iPad window" /></a>
-
-[View iPad screenshots](https://heeler.bybee.dev/ipad)
-
-## Features
-
-- **Console**: every Agent on every machine in one live list, sorted with Blocked first and filterable by Host.
-- **Chat**: an Agent's conversation as native messages, with buttons to answer a Blocked Agent. For Claude Code, Codex, Pi, Oh My Pi, Grok Build, OpenCode, Antigravity CLI, Droid, Amp, and Devin CLI on macOS and Linux, and for fewer programs on native Windows. [Chat guide](https://docs.heeler.bybee.dev/chat)
-- **Live terminal**: the Agent's real terminal, rendered by libghostty with native scrollback and selection, and a plain shell in the Agent's directory.
-- **Notifications and Live Activities**: an end-to-end encrypted push when an Agent goes Blocked or Done, and your Agents on the Lock Screen and Dynamic Island. The relay cannot read the content. [Privacy](PRIVACY.md)
-- **Usage**: Claude Code, Codex, and Antigravity CLI Usage Limits with their reset times, up to 30 days of Token Usage with its estimated API cost, and Home Screen and Lock Screen widgets. [Usage guide](https://docs.heeler.bybee.dev/usage)
-- **Composer**: draft with the full iOS keyboard or by voice, then Send once. The tools keyboard adds Agent control keys, Skills, and Snippets, and you can attach a photo or a file up to 64 MiB. [Voice Input guide](https://docs.heeler.bybee.dev/voice-input)
-- **Reach from anywhere**: Tailscale, ZeroTier, EasyTier, and tailcat are built into the app, so the phone needs no VPN app. A Jump Host covers machines you cannot route to, and a Host can have several routes. [Overlay networks](https://docs.heeler.bybee.dev/overlay-networks) · [Jump Host](https://docs.heeler.bybee.dev/vps-jump-host-setup) · [Routes](https://docs.heeler.bybee.dev/host-routes)
-- **Also**: QR pairing, Worktrees, a Changes view of staged and unstaged files, a read-only Files browser and localhost Port Preview (macOS/Linux), Hand Off between Agents, 30 themes, and iPad with Magic Keyboard shortcuts, multiwindow, and drag and drop.
+| Where | What |
+| --- | --- |
+| `Sources/Heeler` | The app. → [docs/agents/navigation.md](docs/agents/navigation.md) |
+| `Sources/HeelerNotificationCore` | Shared with the extensions, including `AppIdentity`, the one place bundle-ID names derive from |
+| `plugin/helper` | The Host Helper the app installs on a Mac |
+| `docs/guides` | Setup and usage guides inherited from Heeler |
+| `docs/guides/kevin-release.md` | Internal TestFlight release with `asc` |
+| `docs/brand` | Source drawing of the icon |
 
 ## Installation
 
-Install Heeler from the [App Store](https://apps.apple.com/us/app/id6797263135) or [TestFlight](https://testflight.apple.com/join/aXSxRn4r). The machine needs SSH turned on and one of these backends:
+Kevin ships through TestFlight to internal testers. To build it yourself:
 
-| Backend | Runs on | Guide |
-| --- | --- | --- |
-| [Herdr TUI](https://herdr.dev/docs/install/) | macOS, Linux | [Pair by scanning](https://docs.heeler.bybee.dev/pairing) |
-| Herdr TUI 0.9.3 or newer | Native Windows | [Windows setup](https://docs.heeler.bybee.dev/windows-setup) |
-| Herdr desktop app or Herdr Core | macOS, Linux, native Windows | [Connect Herdr Core](https://docs.heeler.bybee.dev/herdr-core) |
-| Tmux 3.3 or newer | macOS, Linux | [Connect Tmux](https://docs.heeler.bybee.dev/tmux) |
-| Rex (Heeler 0.1.21+ on macOS/Linux, 0.1.24+ for native Windows and New Terminal) | macOS, Linux, native Windows | [Connect Rex](https://docs.heeler.bybee.dev/rex) |
-
-## Adding a machine
-
-Turn on the machine's OpenSSH server first (macOS: **System Settings > General > Sharing > Remote Login**).
-
-**Scan a Pairing Code.** On a macOS or Linux machine running Herdr TUI (Herdr 0.7.5 or newer, Node 20 or newer), run:
-
-```bash
-herdr plugin install ZingerLittleBee/Heeler --ref plugin --yes
-herdr plugin action invoke heeler.pair
+```sh
+make help               # list tasks
+make build-ci-app-only  # compile the app and its two extensions
+make install            # Debug build onto a connected iPhone
 ```
 
-Scan the code it shows and the machine is added as a Host, with its addresses, host key fingerprint, and SSH key in place. On a machine without Herdr, such as one that runs only Herdr Core or Tmux, `npx -y heeler-pair@latest` shows the same code (Node 20 or newer, Heeler 0.1.21+). [Pairing guide](https://docs.heeler.bybee.dev/pairing)
+Building needs Xcode 27 and [XcodeGen](https://github.com/yonaskolb/XcodeGen). To build with your own Apple account, change the team and bundle IDs in `project.yml` and the names in `AppIdentity`.
 
-**Or enter the address.** This works for every backend. In **Hosts**, tap **+**, enter the address and your SSH user, and Heeler lists what the machine runs: Herdr TUI, Herdr Core, each Tmux server, and Rex. One Host can carry several of them. [Connect Herdr Core](https://docs.heeler.bybee.dev/herdr-core) · [Connect Tmux](https://docs.heeler.bybee.dev/tmux) · [Connect Rex](https://docs.heeler.bybee.dev/rex) · [Windows setup](https://docs.heeler.bybee.dev/windows-setup)
+## License
 
-**Away from home.** Reach the machine over a built-in [overlay network](https://docs.heeler.bybee.dev/overlay-networks) ([Tailscale](https://docs.heeler.bybee.dev/tailscale), [ZeroTier](https://docs.heeler.bybee.dev/zerotier), [EasyTier](https://docs.heeler.bybee.dev/easytier), [tailcat](https://docs.heeler.bybee.dev/tailcat)), a [Jump Host](https://docs.heeler.bybee.dev/vps-jump-host-setup), or [Cloudflare Tunnel](https://docs.heeler.bybee.dev/cloudflare-tunnel), and give the Host [several routes](https://docs.heeler.bybee.dev/host-routes) so it works at home and away.
-
-## How it connects
-
-Heeler needs only SSH access and a running backend: no server changes, and no extra packages to connect.
-
-- **Herdr TUI**: Herdr's JSON API over stream-local forwarding to `herdr.sock`, with terminals on an SSH PTY. OpenSSH allows the forwarding by default, though [SELinux on Fedora or RHEL](https://docs.heeler.bybee.dev/selinux) can deny it.
-- **Herdr Core**: one framed link to the core's socket.
-- **Tmux**: control mode, attached per Pane alongside your desktop clients, with Agent status reported by Claude Code hooks, Pi/Oh My Pi extensions, and the optional Host Helper.
-- **Rex**: one WebSocket link to a running Rex server (over its Unix socket on macOS/Linux, or Rex's stdio bridge on native Windows), plus one channel per open terminal. Heeler never starts a Rex server. On native Windows, Rex Chat supports Claude Code, Grok Build, Pi, and Oh My Pi.
-
-On macOS and Linux Hosts, notifications, Live Activities, and Usage come from the [Heeler plugin](plugin/README.md) on Herdr TUI and from the optional Host Helper on Herdr Core, Tmux, and Rex. [Update the plugin and Host Helper](https://docs.heeler.bybee.dev/updates)
-
-Private keys are generated on the device and stay in the Keychain. A Host's key is pinned by its Pairing Code or confirmed by fingerprint on first connect. The decisions behind the transport are recorded in [`docs/adr/`](docs/adr).
-
-## Opening an Agent from another app
-
-```text
-heeler://agent?host=my-mac&session=work&pane=w1%3Ap1
-```
-
-`host` is a saved Host's address or name (case is ignored), `session` is the Herdr session (leave it out for the default), and `pane` is the pane id (leave it out to open the Console). Percent-encode each value, with `%20` for a space rather than `+`. A Tmux pane id (`%` and a number) is looked up among the Tmux Hosts, where `session` is the socket name. A Rex pane id, `<session id>/<block id>`, is looked up among the Rex Hosts, and its link leaves `session` out, since a Rex Host has none. Any other pane id is looked up among the Herdr TUI Hosts, and only when none matches, among the Herdr Core Hosts, where `session` is the Herdr Core session. A link that matches no saved Host, or more than one, opens the Console.
-
-## Contributing
-
-Heeler is SwiftUI on iOS 18+, with SSH from the repository-local `Packages/HeelerSSH` (libssh2 and OpenSSL) and terminal rendering from [libghostty-spm](https://github.com/lakr233/libghostty-spm). Issues and PRs are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) covers layout, build, test, and conventions.
-
-## Status
-
-Released on the [App Store](https://apps.apple.com/us/app/id6797263135).
-It is not yet available in every country or region; where it is missing, the
-[TestFlight](https://testflight.apple.com/join/aXSxRn4r) build stays available.
-Built for personal use first and shaped by daily driving, so expect rough edges and
-fast iteration. Not affiliated with the Herdr project.
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The app lists bundled third-party software under Settings, About, Acknowledgements.

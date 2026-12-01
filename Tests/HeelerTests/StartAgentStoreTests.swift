@@ -1604,7 +1604,7 @@ struct StartAgentStoreTests {
         variable = "AMP_HOME"
         readFails = true
         await store.submit()
-        #expect(store.state == .failed("Heeler could not read this Host’s Accounts. Try again."))
+        #expect(store.state == .failed("Kevin could not read this Host’s Accounts. Try again."))
         #expect(recorder.params.isEmpty)
 
         readFails = false

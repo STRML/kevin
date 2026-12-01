@@ -183,7 +183,7 @@ extension TransportError {
                 detail: String(localized: "The named pipe \(socketPath) does not exist"),
                 recoverySuggestion:
                     String(localized:
-                        "Start the core on that machine in your desktop session, in a PowerShell window not run as administrator. Heeler keeps checking."))
+                        "Start the core on that machine in your desktop session, in a PowerShell window not run as administrator. Kevin keeps checking."))
         case .herdrCoreNotRunning(let socketPath, let socketFilePresent):
             socketFilePresent
                 ? TransportErrorPresentation(
@@ -231,20 +231,20 @@ extension TransportError {
             TransportErrorPresentation(
                 summary: String(localized: "Update required"),
                 detail: String(localized:
-                    "The Host has Tmux \(version), and Heeler needs \(TmuxVersion.minimum) or newer"),
+                    "The Host has Tmux \(version), and Kevin needs \(TmuxVersion.minimum) or newer"),
                 recoverySuggestion: String(localized: "Update Tmux on the Host, then check again."))
         case .tmuxStartOnMac:
             TransportErrorPresentation(
                 summary: String(localized: "Start Tmux on the Mac first"),
                 detail: String(localized: "A Tmux server started over SSH would run outside the Mac's login session"),
-                recoverySuggestion: String(localized: "Start Tmux in a terminal on the Mac. Heeler keeps checking."))
+                recoverySuggestion: String(localized: "Start Tmux in a terminal on the Mac. Kevin keeps checking."))
         case .tmuxServerNotRunning(let socketName):
             TransportErrorPresentation(
                 summary: String(localized: "No Tmux server running"),
                 detail: socketName == TmuxSocketName.defaultName
                     ? String(localized: "No Tmux server answers on the default socket")
                     : String(localized: "No Tmux server answers on the socket \"\(socketName)\""),
-                recoverySuggestion: String(localized: "Start Tmux on the Host. Heeler keeps checking."))
+                recoverySuggestion: String(localized: "Start Tmux on the Host. Kevin keeps checking."))
         case .tmuxPaneGone:
             TransportErrorPresentation(
                 summary: String(localized: "This Pane is gone"),
@@ -277,7 +277,7 @@ extension TransportError {
                 recoverySuggestion: String(localized: "Install Rex and start it, then check again."))
         case .rexLookupFailed(let reason):
             TransportErrorPresentation(
-                summary: String(localized: "Heeler could not look for Rex on this Host"),
+                summary: String(localized: "Kevin could not look for Rex on this Host"),
                 detail: Self.droppingTrailingPeriods(reason),
                 recoverySuggestion: nil)
         case .rexServerNotRunning(let socketPath):
@@ -285,7 +285,7 @@ extension TransportError {
                 summary: String(localized: "Rex is not running"),
                 detail: socketPath.map { String(localized: "Nothing is listening at \($0)") }
                     ?? String(localized: "No Rex server socket was found"),
-                recoverySuggestion: String(localized: "Start Rex on the Host, then check again. Heeler does not start it."))
+                recoverySuggestion: String(localized: "Start Rex on the Host, then check again. Kevin does not start it."))
         case .rexForwardingRefused(let socketPath):
             TransportErrorPresentation(
                 summary: String(localized: "The SSH server refuses socket forwarding"),
@@ -300,7 +300,7 @@ extension TransportError {
                     "SSH could not open \(socketPath): Rex stopped, or the SSH server refuses socket forwarding"),
                 recoverySuggestion:
                     String(localized:
-                        "Start Rex on the Host, or allow stream-local forwarding in its SSH server, then check again. Heeler does not start Rex."))
+                        "Start Rex on the Host, or allow stream-local forwarding in its SSH server, then check again. Kevin does not start Rex."))
         case .rexAccountRefused(let socketPath):
             TransportErrorPresentation(
                 summary: String(localized: "Rex did not let this account in"),
@@ -315,7 +315,7 @@ extension TransportError {
                 recoverySuggestion: nil)
         case .rexAnswerUnreadable(let detail):
             TransportErrorPresentation(
-                summary: String(localized: "Rex sent an answer Heeler cannot read"),
+                summary: String(localized: "Rex sent an answer Kevin cannot read"),
                 detail: Self.droppingTrailingPeriods(detail),
                 recoverySuggestion: String(localized: "Check the Rex version on the Host."))
         case .rexScreenUnreadable:
@@ -408,16 +408,16 @@ extension TransportError {
             return TransportErrorPresentation(
                 summary: String(localized: "This version of Rex is not supported"),
                 detail: String(localized:
-                    "Rex offered no API revision from \(oldest) to \(newest), the ones this build of Heeler works with"),
+                    "Rex offered no API revision from \(oldest) to \(newest), the ones this build of Kevin works with"),
                 recoverySuggestion: nil)
         }
         return TransportErrorPresentation(
             summary: String(localized: "This version of Rex is not supported"),
             detail: String(localized:
-                "Rex offers API revision \(offered), and this build of Heeler works with revisions \(oldest) to \(newest)"),
+                "Rex offers API revision \(offered), and this build of Kevin works with revisions \(oldest) to \(newest)"),
             recoverySuggestion: offered < oldest
                 ? String(localized: "Update Rex on the Host.")
-                : String(localized: "Update Heeler once a version for this Rex is available."))
+                : String(localized: "Update Kevin once a version for this Rex is available."))
     }
 
     /// herdr's own sentence, or a localized detail, may already end in a
@@ -490,7 +490,7 @@ extension TransportError {
             TransportErrorPresentation(
                 summary: String(localized: "The saved overlay networks could not be read"),
                 detail: nil,
-                recoverySuggestion: String(localized: "Update Heeler, then reconnect."))
+                recoverySuggestion: String(localized: "Update Kevin, then reconnect."))
         case .notReady(let detail):
             TransportErrorPresentation(
                 summary: String(localized: "Overlay network “\(network)” is not ready yet"),

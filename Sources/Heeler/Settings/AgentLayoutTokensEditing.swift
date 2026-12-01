@@ -151,7 +151,7 @@ enum AgentLayoutTokensEditing {
     static func slotRowName(_ slot: AgentRowSlot) -> String {
         switch slot {
         case .herdr: String(localized: "Herdr row")
-        case .heeler: String(localized: "Heeler row")
+        case .heeler: String(localized: "Kevin row")
         }
     }
 
@@ -161,11 +161,11 @@ enum AgentLayoutTokensEditing {
         case (nil, _):
             ""
         case (_, .trailing):
-            String(localized: "These fields end the row on the right. They are Heeler's own; Sync from plugin keeps them.")
+            String(localized: "These fields end the row on the right. They are Kevin's own; Sync from plugin keeps them.")
         case (.herdr?, .leading):
-            String(localized: "This row starts from Herdr's sidebar fields; Sync from plugin refills it. Heeler fields are welcome here too.")
+            String(localized: "This row starts from Herdr's sidebar fields; Sync from plugin refills it. Kevin fields are welcome here too.")
         case (.heeler?, .leading):
-            String(localized: "This is Heeler's row. Sync from plugin keeps it.")
+            String(localized: "This is Kevin's row. Sync from plugin keeps it.")
         }
     }
 
@@ -194,7 +194,7 @@ enum AgentLayoutTokensEditing {
         case .stateIcon:
             String(localized: "Status icon. The status_badge field or the Status Ring shows it; it is not offered as a field.")
         case .stateText:
-            String(localized: "Herdr's status text. Heeler shows the status with the status_badge field or the Status Ring, not in this row; add status to show it as text.")
+            String(localized: "Herdr's status text. Kevin shows the status with the status_badge field or the Status Ring, not in this row; add status to show it as text.")
         case .workspace:
             String(localized: "Workspace or repo folder name")
         case .tab:

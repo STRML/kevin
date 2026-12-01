@@ -46,7 +46,7 @@ struct NotificationSettingsView: View {
                 } header: {
                     Text("Rex In-App Banners")
                 } footer: {
-                    Text("While Heeler is open, show a banner when an Agent is blocked or reports an error.")
+                    Text("While Kevin is open, show a banner when an Agent is blocked or reports an error.")
                 }
             }
 
@@ -115,8 +115,8 @@ struct NotificationSettingsView: View {
             }
         case .denied:
             VStack(alignment: .leading, spacing: 6) {
-                Text("Notifications are turned off for Heeler.")
-                Button("Open Heeler Settings") {
+                Text("Notifications are turned off for Kevin.")
+                Button("Open Kevin Settings") {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
                         openURL(url)
                     }
@@ -173,7 +173,7 @@ struct NotificationSettingsView: View {
     private var customRelaySection: some View {
         Section {
             TextField(
-                NotificationRelayEndpoint.productionBaseURLString,
+                "https://relay.example.com",
                 text: $relaySettings.rawValue)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -194,7 +194,7 @@ struct NotificationSettingsView: View {
             Text("Custom Push Relay")
         } footer: {
             Text(
-                "Leave blank to use \(NotificationRelayEndpoint.productionBaseURLString). \(NotificationPrivacyCopy.customRelayCaveat)")
+                "Leave blank to use no relay. \(NotificationPrivacyCopy.customRelayCaveat)")
         }
     }
 }

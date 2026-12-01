@@ -194,7 +194,7 @@ extension HostCapabilities {
                 if hasKnownKernel && rexAPIRevision != nil {
                     rexAgentLaunchUnavailable = String(localized: "This Rex server has not confirmed support for launching commands. You can start the Agent in Terminal.")
                 } else {
-                    rexAgentLaunchUnavailable = String(localized: "Connect to the Rex server so Heeler can check whether it can start Agents.")
+                    rexAgentLaunchUnavailable = String(localized: "Connect to the Rex server so Kevin can check whether it can start Agents.")
                 }
             }
             offersDroidChatHook = rexChatPrograms?.contains(.droid) == true && coreKernel != HerdrCoreLocator.windowsKernel

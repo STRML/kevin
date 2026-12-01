@@ -71,8 +71,8 @@ extension ChatUnavailableReason {
             String(localized: "Herdr reports a session Chat doesn't read.")
         case .notFound(let searchedAll):
             searchedAll
-                ? String(localized: "Heeler couldn't find this conversation's transcript on the Host. It keeps looking while Chat is open.")
-                : String(localized: "Heeler hasn't found this conversation's transcript yet. It keeps looking while Chat is open.")
+                ? String(localized: "Kevin couldn't find this conversation's transcript on the Host. It keeps looking while Chat is open.")
+                : String(localized: "Kevin hasn't found this conversation's transcript yet. It keeps looking while Chat is open.")
         case .awaitingFirstMessage(let program):
             // Two whole sentences rather than a joined fragment: word order
             // for "saves … after …" differs by language.
@@ -90,7 +90,7 @@ extension ChatUnavailableReason {
         case .startScreen(let program):
             String(localized: "\(program.chatName) is on its home screen, so the conversation Herdr reported is no longer open there. Open a conversation in the terminal, or send a first message there to start one. Chat follows it once Herdr reports it.")
         case .cannotTellSession(.droid):
-            String(localized: "Install Heeler’s Droid hook, then restart or resume Droid in this terminal so Chat can follow its conversation.")
+            String(localized: "Install Kevin’s Droid hook, then restart or resume Droid in this terminal so Chat can follow its conversation.")
         case .cannotTellSession(.pi):
             String(localized: "Install the Host Helper from this Host's details, then restart Pi.")
         case .cannotTellSession(.omp):
@@ -123,35 +123,35 @@ extension ChatUnavailableReason {
                     comment: "In Chat's place when Oh My Pi started with --no-extensions: the flag")
             case (false, false):
                 String(
-                    localized: "Restart \(program.chatName) with extensions enabled so it loads Heeler's extension.",
-                    comment: "In Chat's place when Heeler's extension is installed but not loaded: program name")
+                    localized: "Restart \(program.chatName) with extensions enabled so it loads Kevin's extension.",
+                    comment: "In Chat's place when Kevin's extension is installed but not loaded: program name")
             case (false, true):
                 String(
                     localized: "Restart Oh My Pi with extensions enabled, or send a first message in the terminal.",
-                    comment: "In Chat's place when Heeler's extension is installed for Oh My Pi but not loaded")
+                    comment: "In Chat's place when Kevin's extension is installed for Oh My Pi but not loaded")
             }
         case .cannotTellSessionOnWindows(let program) where program == .pi || program == .omp:
-            String(localized: "Add Heeler's extension below, then restart \(program.chatName).")
+            String(localized: "Add Kevin's extension below, then restart \(program.chatName).")
         case .cannotTellSessionOnWindows(let program):
             program.sessionEvidenceHelp
         case .cannotReadProcessesOnWindows:
-            String(localized: "Heeler couldn't read this Agent's process. Run Herdr Core and SSH at the same elevation.")
+            String(localized: "Kevin couldn't read this Agent's process. Run Herdr Core and SSH at the same elevation.")
         case .cannotTellSessionOnRex(let program, let extensionInPlace):
             // One whole text per combination, so each language joins its
             // sentences its own way. Oh My Pi also binds without the extension.
             switch (extensionInPlace, program == .omp) {
             case (false, false):
-                String(localized: "Add Heeler's extension below, then restart \(program.chatName).")
+                String(localized: "Add Kevin's extension below, then restart \(program.chatName).")
             case (false, true):
-                String(localized: "Add Heeler's extension below and restart Oh My Pi, or send a first message in the terminal.")
+                String(localized: "Add Kevin's extension below and restart Oh My Pi, or send a first message in the terminal.")
             case (true, false):
                 String(
-                    localized: "Restart \(program.chatName) with extensions enabled so it loads Heeler's extension.",
-                    comment: "In Chat's place when Heeler's extension is installed but not loaded: program name")
+                    localized: "Restart \(program.chatName) with extensions enabled so it loads Kevin's extension.",
+                    comment: "In Chat's place when Kevin's extension is installed but not loaded: program name")
             case (true, true):
                 String(
                     localized: "Restart Oh My Pi with extensions enabled, or send a first message in the terminal.",
-                    comment: "In Chat's place when Heeler's extension is installed for Oh My Pi but not loaded")
+                    comment: "In Chat's place when Kevin's extension is installed for Oh My Pi but not loaded")
             }
         case .transcriptOff(let variable, let coreCarriesIt):
             variable.explanation(coreCarriesIt: coreCarriesIt)
@@ -288,7 +288,7 @@ extension ChatUnavailableReason {
         case .notFound:
             saved
                 ? String(localized: "The transcript isn't on the Host any more. Showing saved messages.")
-                : String(localized: "Heeler hasn't found this conversation's transcript yet.")
+                : String(localized: "Kevin hasn't found this conversation's transcript yet.")
         case .mismatched:
             saved
                 ? String(localized: "The transcript under this session's name holds another conversation. Showing saved messages.")
@@ -398,7 +398,7 @@ extension ChatSessionStoreProblem {
     var explanation: String {
         switch self {
         case .noStore(let path):
-            String(localized: "Heeler couldn't find OpenCode's database at \(path). Chat reads OpenCode's default database.")
+            String(localized: "Kevin couldn't find OpenCode's database at \(path). Chat reads OpenCode's default database.")
         case .sessionMissing(let otherStores) where otherStores.isEmpty:
             String(localized: "OpenCode's database has no conversation with this id. If this OpenCode uses another database, such as one set with OPENCODE_DB, Chat can't read it.")
         case .sessionMissing(let otherStores):
@@ -410,7 +410,7 @@ extension ChatSessionStoreProblem {
         case .storeClosed:
             String(localized: "OpenCode's database is closed, which usually means OpenCode isn't running. Chat shows saved messages and checks again.")
         case .olderOpenCode:
-            String(localized: "This OpenCode keeps conversations in its 1.x format, which Chat can't list. Heeler's plugin tells Chat which one OpenCode shows.")
+            String(localized: "This OpenCode keeps conversations in its 1.x format, which Chat can't list. Kevin's plugin tells Chat which one OpenCode shows.")
         case .unsupportedLayout(let detail):
             String(localized: "OpenCode's database has a layout Chat doesn't read (\(detail)). A newer OpenCode may have changed it.")
         case .subagentSession:
@@ -682,7 +682,7 @@ extension ChatProgram {
         case .codex, .grok:
             return String(localized: "Send a first message in the terminal.")
         case .opencode:
-            return String(localized: "Start OpenCode 2.1 or later from New Agent, or add Heeler's plugin.")
+            return String(localized: "Start OpenCode 2.1 or later from New Agent, or add Kevin's plugin.")
         case .claude, .pi, .omp, .droid:
             return String(localized: "Finish signing in or answer any prompt in the terminal.")
         case .agy:
@@ -701,23 +701,19 @@ enum ChatTroubleshootingGuide {
     }
 
     /// Each fragment is a heading of `docs/guides/chat-troubleshooting.md` or
-    /// `docs/guides/zh/chat-troubleshooting.md` as GitHub slugs it, which the
-    /// docs site keeps.
+    /// `docs/guides/zh/chat-troubleshooting.md` as GitHub slugs it.
     static func url(
         for section: Section,
         localization: String = Bundle.main.preferredLocalizations.first ?? "en"
     ) -> URL? {
         let isChinese = localization == "zh-Hans"
-        var url = URLComponents()
-        url.scheme = "https"
-        url.host = "docs.heeler.bybee.dev"
-        url.path = isChinese ? "/zh/chat-troubleshooting" : "/chat-troubleshooting"
-        url.fragment =
+        let fragment =
             switch section {
             case .codexSharedServer: "codex-started-without---no-daemon"
             case .cannotTellConversation: "cant-tell-the-conversation"
             }
-        return url.url
+        return AppIdentity.guideURL(
+            file: isChinese ? "zh/chat-troubleshooting.md" : "chat-troubleshooting.md", fragment: fragment)
     }
 }
 
@@ -813,7 +809,7 @@ struct ChatUnavailableView: View {
                 .accessibilityIdentifier("chat.unavailable.openCodeEdit")
         }
         if let addExtension, reason.offersHeelersExtension {
-            Button(action: addExtension) { Text("Add Heeler's Extension…") }
+            Button(action: addExtension) { Text("Add Kevin's Extension…") }
                 .buttonStyle(UnavailableCapsuleStyle(prominence: chooseConversation == nil ? .primary : .secondary))
                 .accessibilityIdentifier("chat.unavailable.addExtension")
         }

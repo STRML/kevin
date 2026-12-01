@@ -23,7 +23,7 @@ enum GrokInputBoxDetector {
             return grok.isMinimal
                 ? .disabled(
                     String(localized: "Grok Build is in minimal mode, which Chat can't read. Switch back with /fullscreen in the terminal."))
-                : .unknown(String(localized: "Heeler can't find Grok Build's input box on screen."))
+                : .unknown(String(localized: "Kevin can't find Grok Build's input box on screen."))
         }
         if composer.isMultiline {
             return .disabled(

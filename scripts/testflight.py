@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 VERSION_PATTERN = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 TAG_PATTERN = re.compile(rf"builds/({VERSION_PATTERN})/([1-9][0-9]*)")
 VERSION_FILES = ("project.yml", "Heeler.xcodeproj/project.pbxproj")
-BUNDLE_ID = "dev.bybee.heeler"
+BUNDLE_ID = "com.samuelreed.kevin"
 
 
 class ReleaseError(Exception):

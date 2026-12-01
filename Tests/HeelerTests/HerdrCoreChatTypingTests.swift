@@ -324,7 +324,7 @@ struct HerdrCoreChatTypingTests {
             refused
                 == .refused(
                     .inputNotReady(
-                        "Heeler couldn't check the Agent's input box. This Terminal belongs to a core that is gone: Nothing was sent."
+                        "Kevin couldn't check the Agent's input box. This Terminal belongs to a core that is gone: Nothing was sent."
                     )))
         #expect(fixture.composer.draft == "hello")
         #expect(await fixture.scripted.attaches.count == attaches)

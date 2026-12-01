@@ -547,8 +547,8 @@ struct RexChatTests {
 
     private static let piAgent = "/home/dev/.pi/agent"
     private static let piSession = "\(piAgent)/sessions/--home-dev-app--/2026-11-18T07-15-55-433Z_\(first).jsonl"
-    private static let piSessionRecord = "\(piAgent)/heeler-session/4242.json"
-    private static let piExtension = "\(piAgent)/extensions/heeler-session.js"
+    private static let piSessionRecord = "\(piAgent)/kevin-session/4242.json"
+    private static let piExtension = "\(piAgent)/extensions/kevin-session.js"
 
     /// The studio with Pi in its left terminal, reporting idle.
     private static func studioRunningPi() -> FakeRexWorld.Session {
@@ -816,7 +816,7 @@ struct RexChatTests {
                     "HOME": "/home/dev", "PATH": "/usr/local/bin:/usr/bin:/bin",
                 ]))
         let configPath = "/home/dev/.config/opencode/cli.json"
-        let folderPath = "/home/dev/.config/opencode/heeler-opencode"
+        let folderPath = "/home/dev/.config/opencode/kevin-opencode"
         let original = Data("{\n  \"theme\": \"dark\"\n}\n".utf8)
         let editFiles = InMemoryHostFiles(files: [configPath: original])
         let connection = ScriptedRexHost(
@@ -872,7 +872,7 @@ struct RexChatTests {
         #expect(await editFiles.files["\(folderPath)/tui.js"] == Data("// tui.js\n".utf8))
         #expect(
             await editFiles.files[configPath]
-                == Data("{\n  \"plugins\": [\"./heeler-opencode\"],\n  \"theme\": \"dark\"\n}\n".utf8))
+                == Data("{\n  \"plugins\": [\"./kevin-opencode\"],\n  \"theme\": \"dark\"\n}\n".utf8))
 
         await flow.undo()
         #expect(flow.applied == nil)

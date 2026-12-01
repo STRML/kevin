@@ -61,7 +61,7 @@ struct OverlayNetworksSettingsView: View {
                     }
                 } footer: {
                     Text(
-                        String(localized: "Hosts connect their network on their own; the switch keeps one connected. Heeler joins without turning on a VPN, and a network stays connected only while Heeler is open."))
+                        String(localized: "Hosts connect their network on their own; the switch keeps one connected. Kevin joins without turning on a VPN, and a network stays connected only while Kevin is open."))
                 }
             }
         }
@@ -130,7 +130,7 @@ struct OverlayNetworksSettingsView: View {
                 Label("No Networks", systemImage: OverlayKind.glyphSymbol)
             } description: {
                 Text(
-                    String(localized: "Reach a Mac outside your local network through Tailscale, ZeroTier, EasyTier, or tailcat. Heeler joins on its own, without a VPN."))
+                    String(localized: "Reach a Mac outside your local network through Tailscale, ZeroTier, EasyTier, or tailcat. Kevin joins on its own, without a VPN."))
             } actions: {
                 Button("Add Network") { isAdding = true }
                     .buttonStyle(.bordered)

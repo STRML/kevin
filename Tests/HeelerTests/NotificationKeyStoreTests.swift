@@ -269,7 +269,7 @@ private final class CountingSecretStore: SecretStore, @unchecked Sendable {
 struct SharedKeychainNotificationKeyStoreTests {
     @Test func roundTripsThroughTheSharedAccessGroup() throws {
         let secrets = KeychainSecretStore(
-            service: "dev.bybee.heeler.tests.notifications",
+            service: "com.samuelreed.kevin.tests.notifications",
             accessGroup: NotificationKeyStore.sharedAccessGroup)
         let store = NotificationKeyStore(secrets: secrets)
         let record = NotificationKeyRecord(

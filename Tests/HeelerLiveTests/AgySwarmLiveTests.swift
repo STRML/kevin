@@ -61,7 +61,7 @@ struct AgySwarmLiveTests {
             throw error
         }
 
-        #expect((swarmBar.accessibilityLabel ?? "").contains("Heeler Swarm QA"))
+        #expect((swarmBar.accessibilityLabel ?? "").contains("Kevin Swarm QA"))
         #expect((swarmBar.accessibilityValue ?? "").contains("#"))
         try await Task.sleep(for: .milliseconds(600))
         saveWindowSnapshot(window, dir: outputDir, name: "live-01-chatui-swarm-bar.png")
@@ -140,7 +140,7 @@ struct AgySwarmLiveTests {
             guard let snap = chat.agySwarm, !snap.members.isEmpty, snap.postCount >= 4 else { return nil }
             return snap
         }
-        #expect(swarm.displayTitle == "Heeler Swarm QA")
+        #expect(swarm.displayTitle == "Kevin Swarm QA")
         #expect(swarm.taskWorkers.count == 2)
         #expect(!swarm.taskWorkers.contains(where: { $0.name == "monitor" || $0.name == "coordinator" }))
 
@@ -422,7 +422,7 @@ struct AgySwarmLiveTests {
 
     private func findSwarmBar(in root: NSObject) -> NSObject? {
         accessibleElements(in: root).first {
-            ($0.accessibilityLabel ?? "").hasPrefix("Swarm: Heeler Swarm QA")
+            ($0.accessibilityLabel ?? "").hasPrefix("Swarm: Kevin Swarm QA")
         }
     }
 

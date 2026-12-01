@@ -184,7 +184,7 @@ struct AgentComposerChatRouteTests {
         let store = Self.store(transport)
         let ready = try ScreenFixture.screen("agy-02-idle-empty-120x40")
         let seen = Seen()
-        let refusal = "Heeler can't tell which conversation Antigravity CLI shows, so it sent nothing."
+        let refusal = "Kevin can't tell which conversation Antigravity CLI shows, so it sent nothing."
         func policy(held: String?) -> ComposerDeliveryPolicy {
             ComposerDeliveryPolicy.chat(
                 rules: ChatSendRules(

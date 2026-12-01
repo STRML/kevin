@@ -7,9 +7,9 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Where Chat looks for the session (ADR 0034). The value is a JSON object. */
-const SESSION_LABEL = "heeler.session";
+const SESSION_LABEL = "kevin.session";
 const TMUX_SESSION_OPTION = "@heeler-session";
-const REX_SESSION_FOLDER = "heeler-session";
+const REX_SESSION_FOLDER = "kevin-session";
 const REX_SWEEP_LIMIT = 256;
 const SOCKET_TIMEOUT_MS = 500;
 const PS_TIMEOUT_MS = 1000;
@@ -108,7 +108,7 @@ function resolveTmux(env, socket) {
       : isAbsolute(env.XDG_DATA_HOME ?? "")
         ? env.XDG_DATA_HOME
         : join(home, ".local", "share");
-  const file = join(data, "heeler", "host-helper", "tmux", basename(socket), "paths.json");
+  const file = join(data, "kevin", "host-helper", "tmux", basename(socket), "paths.json");
   let raw;
   try {
     raw = readFileSync(file, "utf8");
@@ -181,7 +181,7 @@ export function rexSessionFile(env, extension = import.meta.url) {
   if (!env.REX_BLOCK || env.TMUX) return null;
   try {
     const folder = dirname(fileURLToPath(extension));
-    return basename(folder) === "heeler-opencode"
+    return basename(folder) === "kevin-opencode"
       ? join(dirname(folder), REX_SESSION_FOLDER, `${process.pid}.json`)
       : null;
   } catch {
@@ -211,7 +211,7 @@ async function sweepRexSessions(folder) {
   }
 }
 
-const REX_EXIT_REMOVAL = Symbol.for("heeler.opencode.rex.exit-removal");
+const REX_EXIT_REMOVAL = Symbol.for("kevin.opencode.rex.exit-removal");
 
 function removeRexFiles(path) {
   for (const left of [path, `${path}.tmp`]) {
@@ -334,4 +334,4 @@ function tui(api) {
 
 // A plain object: each release's loader reads its own entry, and neither package
 // resolves from this folder.
-export default { id: "heeler.opencode.session", setup, tui };
+export default { id: "kevin.opencode.session", setup, tui };

@@ -62,7 +62,7 @@ struct RexTransportTests {
         (["kernel Darwin", "installed"], TransportError.rexServerNotRunning(socketPath: nil)),
         (["kernel Darwin"], .rexNotInstalled),
         (["kernel Linux", "socket 0 0 /run/rex/server.sock", "installed"], .rexAccountRefused(socketPath: "/run/rex/server.sock")),
-        (["kernel FreeBSD"], .rexLookupFailed(reason: "Heeler finds Rex on macOS, Linux and Windows Hosts only.")),
+        (["kernel FreeBSD"], .rexLookupFailed(reason: "Kevin finds Rex on macOS, Linux and Windows Hosts only.")),
     ])
     func aLookupThatFindsNoUsableSocketSaysWhy(probe: [String], expected: TransportError) async {
         let host = ScriptedRexHost(probe: probe)
@@ -82,7 +82,7 @@ struct RexTransportTests {
 
         #expect(
             error as? TransportError
-                == .rexLookupFailed(reason: "Heeler could not read whether Rex is on this Host."))
+                == .rexLookupFailed(reason: "Kevin could not read whether Rex is on this Host."))
         #expect(await host.log == ["probe", "close"])
     }
 
@@ -257,7 +257,7 @@ struct RexTransportTests {
 
     @Test func eachFailureSaysWhatToDo() {
         let notRunning = TransportError.rexServerNotRunning(socketPath: Self.path).presentation
-        #expect(notRunning.message.contains("Heeler does not start it"))
+        #expect(notRunning.message.contains("Kevin does not start it"))
         #expect(notRunning.message.contains(Self.path))
         #expect(TransportError.rexServerNotRunning(socketPath: nil).presentation.message.contains("No Rex server socket"))
 
@@ -269,7 +269,7 @@ struct RexTransportTests {
 
         #expect(TransportError.rexAccountRefused(socketPath: nil).presentation.summary == "Rex did not let this account in")
         let newer = TransportError.rexUnsupportedRevision(offered: 26).presentation.message
-        #expect(newer.contains("26") && newer.contains("revisions 12 to 24") && newer.contains("Update Heeler"))
+        #expect(newer.contains("26") && newer.contains("revisions 12 to 24") && newer.contains("Update Kevin"))
         #expect(TransportError.rexUnsupportedRevision(offered: 11).presentation.message.contains("Update Rex"))
         #expect(TransportError.rexUnsupportedRevision(offered: nil).presentation.message.contains("12 to 24"))
 
@@ -322,7 +322,7 @@ struct RexTransportTests {
         #expect(TransportError.rexRejected(code: "internal", message: "x").isRetryable)
 
         let unreadable = TransportError.rexAnswerUnreadable("Rex's status named no server instance.").presentation
-        #expect(unreadable.summary == "Rex sent an answer Heeler cannot read")
+        #expect(unreadable.summary == "Rex sent an answer Kevin cannot read")
         #expect(unreadable.detail == "Rex's status named no server instance")
         #expect(unreadable.recoverySuggestion == "Check the Rex version on the Host.")
         #expect(!TransportError.rexAnswerUnreadable("x").isRetryable)

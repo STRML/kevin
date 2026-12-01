@@ -169,7 +169,7 @@ enum InputBoxStateDetector {
         if lines.count == 1, !visible.isEmpty, visible.allSatisfy(\.style.isDim) {
             let shown = firstLine.hasSuffix("…") ? String(firstLine.dropLast()) : firstLine
             guard codexPlaceholders.contains(where: { $0.hasPrefix(shown) }) else {
-                return .unknown(String(localized: "The composer shows \u{201C}\(firstLine)\u{201D}, which Heeler does not know."))
+                return .unknown(String(localized: "The composer shows \u{201C}\(firstLine)\u{201D}, which Kevin does not know."))
             }
             if let overlay = codexOverlay(around: composer, in: screen) {
                 return .overlay(overlay)

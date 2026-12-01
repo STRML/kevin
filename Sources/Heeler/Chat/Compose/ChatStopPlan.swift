@@ -104,7 +104,7 @@ struct ChatStopPlan: Sendable {
     /// The request failed, so the keys may not have arrived.
     static let unreachableMessage = String(localized: "Couldn't reach the Agent, so it may still be working.")
     /// A guard had no screen to decide on, so nothing was pressed.
-    static let unreadableScreenMessage = String(localized: "Heeler couldn't check the Agent's screen, so Stop pressed nothing.")
+    static let unreadableScreenMessage = String(localized: "Kevin couldn't check the Agent's screen, so Stop pressed nothing.")
 
     /// The Composer's Stop for this plan, in line with the Agent page's keys.
     /// A tap calls `agentKeys.deliver(keys, unless: check)`. With a guard, the

@@ -244,7 +244,7 @@ actor TmuxSSHTransport: TmuxTransport {
             let found = TmuxPaths(executable: executable, socket: socket)
         else {
             throw TransportError.malformedResponse(
-                String(localized: "Tmux: The Host's Tmux or its socket is at a path Heeler cannot use."))
+                String(localized: "Tmux: The Host's Tmux or its socket is at a path Kevin cannot use."))
         }
         if found != paths {
             paths = found

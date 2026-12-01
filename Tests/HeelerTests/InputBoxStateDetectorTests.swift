@@ -176,7 +176,7 @@ struct InputBoxStateDetectorTests {
         #expect(codex([placeholder("Ask Codex to do a…")]) == .empty(placeholder: "Ask Codex to do a…"))
         #expect(
             codex([placeholder("Something else")])
-                == .unknown("The composer shows \u{201C}Something else\u{201D}, which Heeler does not know."))
+                == .unknown("The composer shows \u{201C}Something else\u{201D}, which Kevin does not know."))
     }
 
     @Test("Codex: shell mode and disabled input (synthetic)")

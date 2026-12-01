@@ -59,11 +59,11 @@ struct HostsTransportLocalizationTests {
     @Test func aRefusedLingerNamesTheReasonOnlyWhenThereIsOne() {
         #expect(
             HostHelperError.lingerRefused(user: "me", detail: "").message
-                == "This Host did not let Heeler turn on linger. "
+                == "This Host did not let Kevin turn on linger. "
                 + "An administrator can run: sudo loginctl enable-linger me")
         #expect(
             HostHelperError.lingerRefused(user: "me", detail: "Access denied").message
-                == "This Host did not let Heeler turn on linger: Access denied "
+                == "This Host did not let Kevin turn on linger: Access denied "
                 + "An administrator can run: sudo loginctl enable-linger me")
     }
 
@@ -75,7 +75,7 @@ struct HostsTransportLocalizationTests {
         #expect(
             HostHelperPresentation(.nodeMissing(tooOld: nil)).detail
                 == "The Host Helper needs Node.js \(minimum) or newer, "
-                + "and Heeler could not find it on this Host.")
+                + "and Kevin could not find it on this Host.")
         #expect(
             HostHelperPresentation(.unsupportedPlatform(.other("FreeBSD"))).detail
                 == "The Host Helper does not run on FreeBSD.")
@@ -93,7 +93,7 @@ struct HostsTransportLocalizationTests {
         #expect(
             request.message
                 == "This permanently deletes the Host configuration, its trusted host key, any "
-                + "saved password, and the Notification Key from the Keychain. Heeler can't "
+                + "saved password, and the Notification Key from the Keychain. Kevin can't "
                 + "reach some of these Hosts, so they may keep sending notifications to this "
                 + "device. Connect to them first to stop those notifications. This cannot be undone.")
     }

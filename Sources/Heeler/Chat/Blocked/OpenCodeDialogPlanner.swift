@@ -74,7 +74,7 @@ struct OpenCodeDialogPlanner {
             return DialogActionPlan(steps: [.keys([digit])], confirmation: .fingerprintChangeOrUnblocked)
         case .dismiss:
             guard toolUseID != nil else {
-                throw .unsupported(String(localized: "Dismiss this question in the terminal: Heeler can't match it to OpenCode's call."))
+                throw .unsupported(String(localized: "Dismiss this question in the terminal: Kevin can't match it to OpenCode's call."))
             }
             return DialogActionPlan(steps: [.keys(["esc"])], confirmation: .fingerprintChangeOrUnblocked)
         case .respond, .amend:

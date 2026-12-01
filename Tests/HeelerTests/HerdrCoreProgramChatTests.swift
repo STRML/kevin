@@ -483,7 +483,7 @@ struct HerdrCoreProgramChatTests {
 
         #expect(
             await chat.confirmSessionBeforeSend()
-                == "Antigravity CLI is still starting, so Heeler sent nothing. Send again once it's running.")
+                == "Antigravity CLI is still starting, so Kevin sent nothing. Send again once it's running.")
         #expect(chat.conversation.phase == .locating)
         #expect(!chat.offersCandidates)
 
@@ -514,7 +514,7 @@ struct HerdrCoreProgramChatTests {
         chat.show()
 
         try await rig.waitUntil("Chat to say so") { chat.conversation.phase == .unavailable(.cannotTellSession(.agy)) }
-        let refusal = "Heeler can't tell which conversation Antigravity CLI shows, so it sent nothing."
+        let refusal = "Kevin can't tell which conversation Antigravity CLI shows, so it sent nothing."
         #expect(await chat.confirmSessionBeforeSend() == refusal)
         // Chat follows nothing, so the check would refuse whatever it found: the
         // Send is refused before it, and a check follows.
@@ -875,7 +875,7 @@ struct HerdrCoreProgramChatTests {
         try await rig.start([Self.process(name: "opencode", environment: [:], argv: ["opencode"])])
         let chat = try rig.chat(.opencode)
         func label(_ session: String) -> [String: String] {
-            ["heeler.session": #"{"session":"\#(session)","pid":40,"start":"111"}"#]
+            ["kevin.session": #"{"session":"\#(session)","pid":40,"start":"111"}"#]
         }
 
         chat.show()
@@ -911,7 +911,7 @@ struct HerdrCoreProgramChatTests {
         await rig.transport.deliver(
             Self.labelsEvent(
                 sequence: 2,
-                labels: ["heeler.session": #"{"session":"ses_e6a000000009Abcdefghijklmn","pid":40,"start":"999"}"#]))
+                labels: ["kevin.session": #"{"session":"ses_e6a000000009Abcdefghijklmn","pid":40,"start":"999"}"#]))
 
         for _ in 0..<500 where await rig.transport.labelWrites.isEmpty {
             try await Task.sleep(for: .milliseconds(10))

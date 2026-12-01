@@ -45,7 +45,7 @@ export async function readAgyLimitsInDesktop(runtime, directory, version, { conf
   const uid = process.getuid?.();
   if (!Number.isInteger(uid) || await keychainUsable(runtime, directory)) return null;
   const domain = `gui/${uid}`;
-  const label = `dev.bybee.heeler.usage-agy.${basename(directory)}`;
+  const label = `com.samuelreed.kevin.usage-agy.${basename(directory)}`;
   const service = `${domain}/${label}`;
   const plist = join(directory, JOB_PLIST);
   const request = join(directory, AGY_REQUEST);

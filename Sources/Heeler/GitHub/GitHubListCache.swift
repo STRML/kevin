@@ -34,7 +34,7 @@ actor FileGitHubListCache: GitHubListCache {
     static let defaultRoot = URL.cachesDirectory.appending(path: "HeelerGitHubCache", directoryHint: .isDirectory)
     static let defaultMaxAge: TimeInterval = 30 * 24 * 60 * 60
 
-    private static let log = Logger(subsystem: "dev.bybee.heeler", category: "GitHubCache")
+    private static let log = Logger(subsystem: AppIdentity.bundleID, category: "GitHubCache")
     /// v2 holds each segment's one list and its searches' cursors; v1's
     /// four sections are deleted as leftovers.
     private static let versionDirectory = "v2"

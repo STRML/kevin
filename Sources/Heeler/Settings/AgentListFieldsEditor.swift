@@ -274,7 +274,7 @@ final class AgentListFieldsEditor {
         case .loaded(nil):
             drafts[hostID] = kept(AgentRowLayout.consoleDefault.withHeelerRow(thirdRow))
             syncStates[hostID] = .filled(
-                String(localized: "This Host has no plugin fields snapshot, so Heeler's fallback fields were used."))
+                String(localized: "This Host has no plugin fields snapshot, so Kevin's fallback fields were used."))
         case .unavailable:
             syncStates[hostID] = .failed(
                 hostName.map { String(localized: "Couldn't reach \($0). Rows unchanged.") }

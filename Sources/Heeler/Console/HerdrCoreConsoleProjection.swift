@@ -1476,7 +1476,7 @@ final class HerdrCoreConsoleProjection: ConsoleHostProjection {
         }
         if isNativeWindows(), !HerdrCoreAgentRule.windowsTerminalEndsWithItsProgram(foreground) {
             throw AgentTitleRenameError(
-                message: String(localized: "This terminal's PowerShell stays open after the Agent exits, so Heeler cannot rename it safely."),
+                message: String(localized: "This terminal's PowerShell stays open after the Agent exits, so Kevin cannot rename it safely."),
                 confirmedFailure: true)
         }
         if doneTerminals.contains(record.address) {
@@ -2145,7 +2145,7 @@ final class HerdrCoreConsoleProjection: ConsoleHostProjection {
     func windowsExtensionFolders() async throws -> [String] {
         let transport = try await session.withTransport { $0 }
         guard let home = await transport.locatedWindowsHome() else {
-            throw TransportError.hostFeatureUnavailable(feature: String(localized: "Heeler's extension on this Host"))
+            throw TransportError.hostFeatureUnavailable(feature: String(localized: "Kevin's extension on this Host"))
         }
         let services = transport.hostServices
         let profiles = RemoteFilePath.join(RemoteFilePath.windowsForSFTP(home), ".omp", "profiles")
@@ -2168,7 +2168,7 @@ final class HerdrCoreConsoleProjection: ConsoleHostProjection {
         let params = HerdrCoreWindowsExtensions.writeParams(folder: folder, contents: contents)
         let result = try await transport.call("file.write", params: params, isMutation: true)
         guard result["bytes"] == .number(Double(contents.count)) else {
-            throw TransportError.hostFeatureUnavailable(feature: String(localized: "Heeler's extension in \(folder)"))
+            throw TransportError.hostFeatureUnavailable(feature: String(localized: "Kevin's extension in \(folder)"))
         }
     }
 

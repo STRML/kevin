@@ -99,7 +99,7 @@ extension HerdrCoreSessionBinder {
     }
 
     /// What Heeler's extension wrote for this process in a Rex terminal:
-    /// `<agent directory>/heeler-session/<pid>.json`, holding what a label holds on
+    /// `<agent directory>/kevin-session/<pid>.json`, holding what a label holds on
     /// herdr-core. It names a session only for the process it was written by, by
     /// pid and start, so a file a reused pid left names nothing. The extension
     /// renames it into place, so a read never sees half of one.

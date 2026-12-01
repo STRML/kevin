@@ -122,7 +122,7 @@ export default function activate(amp) {
   const uid = process.getuid();
   const instance = randomUUID();
   const directory = join(homedir(), ".local/state/heeler/amp");
-  const sockets = "/tmp/heeler-amp-" + uid;
+  const sockets = "/tmp/kevin-amp-" + uid;
   privateDirectory(directory);
   privateDirectory(sockets);
   const record = join(directory, pid + ".json");

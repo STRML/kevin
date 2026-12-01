@@ -205,7 +205,7 @@ struct AgentActivityPresentationTests {
 
     @Test func narrationIncludesStatusForIslandAccessibility() {
         let agent = agentDetail(paneID: "w1:p1", status: "blocked")
-        #expect(AgentActivityNarration.rowLabel(for: agent) == "Heeler, Claude, Needs you")
+        #expect(AgentActivityNarration.rowLabel(for: agent) == "Kevin, Claude, Needs you")
     }
 
     @Test func identityIgnoresCustomAgentNameAndTerminalTitle() {
@@ -213,7 +213,7 @@ struct AgentActivityPresentationTests {
             paneID: "w1:p1", kind: "codex", name: "identityprobe", workspace: "Heeler",
             status: "working", title: "Developer · identityprobe")
 
-        #expect(agent.displayIdentity == "Heeler · Codex")
+        #expect(agent.displayIdentity == "Kevin · Codex")
         #expect(agent.displayWorkspace == "Heeler")
     }
 
@@ -270,7 +270,7 @@ struct AgentActivityPresentationTests {
         for (wire, word) in [("blocked", "Needs you"), ("working", "Working"), ("done", "Done")] {
             let agent = agentDetail(paneID: "w1:p1", status: wire)
             #expect(AgentActivityNarration.rowLabel(for: agent, on: .lockScreen)
-                == "Heeler, Claude, \(word)")
+                == "Kevin, Claude, \(word)")
         }
     }
 
@@ -456,7 +456,7 @@ struct AgentActivityPresentationTests {
         agentCount: Int, rowCount: Int = 3
     ) -> AgentActivityPresentation {
         let rows: [[AgentActivityDetails.Field]] = [
-            [.init(text: "Heeler · Claude", bold: true)],
+            [.init(text: "Kevin · Claude", bold: true)],
             [.init(text: "Fix the sidebar")],
             [.init(text: "/Users/developer/Heeler", dim: true)],
         ]

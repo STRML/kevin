@@ -218,7 +218,7 @@ struct OpenCodePluginEditSheet: View {
                 HarnessConfigEditOffer(
                     flow: flow,
                     offer:
-                        String(localized: "OpenCode says which conversation it shows through Heeler's plugin. Loading the plugin takes one change to OpenCode's configuration and a folder beside it. You see both first, and you can undo them."),
+                        String(localized: "OpenCode says which conversation it shows through Kevin's plugin. Loading the plugin takes one change to OpenCode's configuration and a folder beside it. You see both first, and you can undo them."),
                     actionTitle: String(localized: "Review the Change"),
                     afterApplying: String(localized: "Start OpenCode again to load the plugin. Chat then follows its conversation."))
             }
@@ -297,7 +297,7 @@ struct HarnessConfigEditsSection: View {
             } header: {
                 Text("Harness Edits")
             } footer: {
-                Text("Heeler made these changes. Removing the Host Helper undoes OpenCode's and leaves any other in place.")
+                Text("Kevin made these changes. Removing the Host Helper undoes OpenCode's and leaves any other in place.")
             }
         }
     }

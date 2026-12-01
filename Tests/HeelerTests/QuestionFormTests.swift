@@ -274,7 +274,7 @@ struct QuestionFormTests {
             Issue.record("Expected the generic card, got \(store.content)")
             return
         }
-        #expect(store.notice?.hasPrefix("Heeler stopped at question 1:") == true)
+        #expect(store.notice?.hasPrefix("Kevin stopped at question 1:") == true)
     }
 
     /// The keys took, so the notice names the next page, not the answered
@@ -290,7 +290,7 @@ struct QuestionFormTests {
         #expect(await tui.keys == colors)
         #expect(await tui.answers == ["Red, Blue", nil])
         #expect(
-            store.notice == "Heeler answered question 1 and can't read question 2. Finish here or in the terminal.")
+            store.notice == "Kevin answered question 1 and can't read question 2. Finish here or in the terminal.")
         #expect(store.progress == .ready)
 
         let review = FakeQuestionTUI(.claude, Self.claudeQuestions)
@@ -302,7 +302,7 @@ struct QuestionFormTests {
         #expect(await review.keys == colors + [["1"]])
         #expect(
             reviewStore.notice
-                == "Heeler answered question 2 and can't read Claude's review. Finish here or in the terminal.")
+                == "Kevin answered question 2 and can't read Claude's review. Finish here or in the terminal.")
     }
 
     @Test func aReviewListingOtherAnswersIsNeverSubmitted() async throws {

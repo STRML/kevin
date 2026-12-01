@@ -1001,8 +1001,8 @@ class AppleInventory(unittest.TestCase):
                 parsed = urlsplit(request.full_url)
                 query = parse_qs(parsed.query)
                 if parsed.path == "/v1/apps":
-                    self.assertEqual(query["filter[bundleId]"], ["dev.bybee.heeler"])
-                    data = {"data": [{"id": "app", "attributes": {"bundleId": "dev.bybee.heeler"}}]}
+                    self.assertEqual(query["filter[bundleId]"], ["com.samuelreed.kevin"])
+                    data = {"data": [{"id": "app", "attributes": {"bundleId": "com.samuelreed.kevin"}}]}
                 elif parsed.path.endswith("/appStoreVersions"):
                     data = {"data": [{"attributes": {"versionString": "0.2.0", "appVersionState": "READY_FOR_DISTRIBUTION"}}]}
                 else:
@@ -1020,7 +1020,7 @@ class AppleInventory(unittest.TestCase):
 
             with patch.dict(os.environ, ASC_API_KEY_ID="test-key", ASC_API_ISSUER_ID="test-issuer", ASC_API_KEY_P8=key.read_text()), \
                  patch("app_store_connect.urlopen", side_effect=respond):
-                inventory = AppStoreConnect().inventory("dev.bybee.heeler", "0.2.0", 38)
+                inventory = AppStoreConnect().inventory("com.samuelreed.kevin", "0.2.0", 38)
             self.assertEqual(inventory, Inventory(AppleBuild("target", "0.2.0", 38, "VALID"), 77, True))
             token = requests[0].get_header("Authorization").removeprefix("Bearer ")
             header, claims, signature = token.split(".")

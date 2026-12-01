@@ -10,7 +10,7 @@ import Testing
 @Suite(.timeLimit(.minutes(1)))
 struct HerdrCoreOpenCodeEditTests {
     private static let directory = "/home/dev/.config/opencode"
-    private static let folder = "/home/dev/.config/opencode/heeler-opencode"
+    private static let folder = "/home/dev/.config/opencode/kevin-opencode"
     private static let tuiConfig = "/home/dev/.config/opencode/tui.json"
     private static let tuiConfigC = "/home/dev/.config/opencode/tui.jsonc"
     private static let cliConfig = "/home/dev/.config/opencode/cli.json"
@@ -119,7 +119,7 @@ struct HerdrCoreOpenCodeEditTests {
         #expect(await files.files["\(Self.folder)/tui.js"] == Data("// tui.js\n".utf8))
         #expect(
             await files.files[Self.tuiConfig]
-                == Data("{\n  \"plugin\": [\"./heeler-opencode\"],\n  \"theme\": \"dark\"\n}\n".utf8))
+                == Data("{\n  \"plugin\": [\"./kevin-opencode\"],\n  \"theme\": \"dark\"\n}\n".utf8))
 
         await flow.undo()
 
@@ -220,7 +220,7 @@ struct HerdrCoreOpenCodeEditTests {
         let change = try await reviewed(flow(store, host))
 
         #expect(change.path == "/srv/cfg/opencode/cli.json")
-        #expect(change.folder?.path == "/srv/cfg/opencode/heeler-opencode")
+        #expect(change.folder?.path == "/srv/cfg/opencode/kevin-opencode")
         #expect(await transport.processVariableReads.contains("XDG_CONFIG_HOME of 70"))
     }
 
@@ -268,13 +268,13 @@ struct HerdrCoreOpenCodeEditTests {
     /// Chat doesn't know the release here, and shows a conversation of either.
     @Test func theUnavailableTextNamesThePluginForEveryRelease() {
         let text = ChatUnavailableReason.cannotTellSession(.opencode).explanation
-        #expect(text.contains("Heeler's plugin"), "\(text)")
+        #expect(text.contains("Kevin's plugin"), "\(text)")
         #expect(!text.contains("2.x"), "\(text)")
     }
 
     // MARK: Two files, one folder
 
-    private static let edited = Data("{\n  \"plugin\": [\"./heeler-opencode\"],\n  \"theme\": \"dark\"\n}\n".utf8)
+    private static let edited = Data("{\n  \"plugin\": [\"./kevin-opencode\"],\n  \"theme\": \"dark\"\n}\n".utf8)
 
     /// The same edit of `tui.jsonc`, and of `tui.json` once that exists: two records
     /// of the one folder.
@@ -466,7 +466,7 @@ struct HerdrCoreOpenCodeEditTests {
 
         #expect(
             flow.phase == .failed(
-                "Heeler took its change out of the file, but a file changed while Heeler was removing its folder, so the folder stays. Undo again to finish."))
+                "Kevin took its change out of the file, but a file changed while Kevin was removing its folder, so the folder stays. Undo again to finish."))
         #expect(!flow.canForget)
         #expect(await files.files[Self.tuiConfig] == Self.original)
         #expect(flow.applied != nil)
@@ -494,7 +494,7 @@ struct HerdrCoreOpenCodeEditTests {
 
         #expect(
             left
-                == "The Host Helper is gone. Heeler took its change out of the file, but a file changed while Heeler was removing its folder, so the folder stays. Undo again to finish.")
+                == "The Host Helper is gone. Kevin took its change out of the file, but a file changed while Kevin was removing its folder, so the folder stays. Undo again to finish.")
         #expect(store.harnessEdits.edits(on: host.id).count == 1)
     }
 

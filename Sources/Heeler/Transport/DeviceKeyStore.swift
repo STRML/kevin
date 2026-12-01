@@ -18,7 +18,7 @@ struct DeviceKeyStore: Sendable {
     private let account: String
 
     init(
-        secrets: any SecretStore = KeychainSecretStore(service: "dev.bybee.heeler.ssh"),
+        secrets: any SecretStore = KeychainSecretStore(service: AppIdentity.qualified("ssh")),
         account: String = "device-ed25519-private-key"
     ) {
         self.secrets = secrets

@@ -372,7 +372,7 @@ struct BlockedCardStoreTests {
 
         await store.sendKeys(["enter"])
 
-        #expect(store.notice?.hasPrefix("Heeler couldn't reach the Agent") == true)
+        #expect(store.notice?.hasPrefix("Kevin couldn't reach the Agent") == true)
     }
 
     @Test func aClaudeCardConfirmsByItsCallsResult() async throws {
@@ -921,7 +921,7 @@ struct BlockedCardStoreTests {
         #expect(await pane.keys == [["down"]])
         #expect(
             store.notice
-                == "The dialog didn't respond the way Heeler expected, so it stopped. Finish here or in the terminal.")
+                == "The dialog didn't respond the way Kevin expected, so it stopped. Finish here or in the terminal.")
         guard case .generic = store.content else {
             Issue.record("Expected the generic card, got \(store.content)")
             return
@@ -1700,7 +1700,7 @@ struct BlockedCardStoreTests {
         #expect(await stuck.keys == [["right"]])
         #expect(
             stuckStore.notice
-                == "The dialog didn't respond the way Heeler expected, so it stopped. Finish here or in the terminal.")
+                == "The dialog didn't respond the way Kevin expected, so it stopped. Finish here or in the terminal.")
     }
 
     /// From Reject, Allow once is two Lefts away, each checked, then Enter.
@@ -2822,7 +2822,7 @@ struct BlockedCardStoreTests {
         await store.perform(.choose(ordinal: 2))
 
         #expect(await pane.keys.isEmpty)
-        #expect(store.notice == "Heeler couldn't read the Agent's screen, so nothing was sent.")
+        #expect(store.notice == "Kevin couldn't read the Agent's screen, so nothing was sent.")
         #expect(await pane.reads == reads + 2)
         #expect(store.progress == .ready)
         guard case .card = store.content else {
@@ -2851,7 +2851,7 @@ struct BlockedCardStoreTests {
         await again.submit([.option(1), .skipped])
 
         #expect(await refused.keys.isEmpty)
-        #expect(again.notice == "Heeler couldn't read the Agent's screen, so nothing was sent.")
+        #expect(again.notice == "Kevin couldn't read the Agent's screen, so nothing was sent.")
     }
 
     /// An agy store whose reads show `screen` once `gate`, if any, opens,

@@ -57,7 +57,7 @@ struct CodexPendingEchoTests {
         #expect(ChatRecordedPrompt.pastedPath(in: "see /Users/me/shot.png") == nil)
     }
 
-    @Test("P2's first prompt is the echo of the text Heeler sent")
+    @Test("P2's first prompt is the echo of the text Kevin sent")
     func probeEcho() throws {
         let probe = try CodexProbe.probe2()
         let projection = probe.reducer().projection(ChatProjectionContext(activity: .idle))
@@ -102,7 +102,7 @@ enum CodexEchoKeyCase: CaseIterable, CustomTestStringConvertible {
 
     var testDescription: String {
         switch self {
-        case .trailingSpace: "Heeler's trailing space"
+        case .trailingSpace: "Kevin's trailing space"
         case .lineEndings: "CRLF and CR"
         case .tabsAndNewlines: "tabs and newlines kept"
         case .csiSequence: "CSI sequences"

@@ -96,7 +96,7 @@ function jsonl(...records) {
 function storePaths(name, paths) {
   const data =
     process.platform === "darwin" ? join(home, "Library", "Application Support") : join(home, ".local", "share");
-  const folder = join(data, "heeler", "host-helper", "tmux", name);
+  const folder = join(data, "kevin", "host-helper", "tmux", name);
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, "paths.json"), JSON.stringify(paths));
 }

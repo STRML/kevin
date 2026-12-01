@@ -598,7 +598,7 @@ enum AgentListFieldsSourceCaption {
         case .loading: String(localized: "Reading Herdr fields…")
         case .missing: String(localized: "No Herdr fields snapshot")
         case .unavailable: String(localized: "Herdr fields unavailable")
-        case .heeler: String(localized: "Heeler's fields")
+        case .heeler: String(localized: "Kevin's fields")
         }
     }
 }
@@ -631,13 +631,13 @@ enum AgentListFieldsCopy {
         String(localized: "The Heeler plugin couldn't read this Host's Herdr sidebar settings, so Herdr's default fields were used. Update the plugin, or run herdr config check.")
     static let unreadableCatalogTitle = String(localized: "Saved fields can’t be read")
     static let unreadableCatalog =
-        String(localized: "Heeler kept the saved data untouched. Every Host follows its Herdr fields, and editing is paused until you reset.")
+        String(localized: "Kevin kept the saved data untouched. Every Host follows its Herdr fields, and editing is paused until you reset.")
     static let unreadableCatalogEdit =
         String(localized: "The saved Agent List Fields could not be read. Nothing was changed. Reset Saved Fields to start over.")
     static let resetConfirmation =
         String(localized: "The unreadable saved fields are deleted. Every Host returns to its Herdr fields and can be edited again.")
     static let rowSlots =
-        String(localized: "Row 1 and Row 2 start from Herdr's sidebar fields; Sync from plugin refills them. Row 3 is Heeler's own row. Any row can use Herdr and Heeler fields. Fields on a row's right side end its line, and Sync from plugin keeps them. The ring around each Agent's mark shows its status; status_badge adds it in a capsule. Where the mark names the program, the Agent field leaves rows with other fields.")
+        String(localized: "Row 1 and Row 2 start from Herdr's sidebar fields; Sync from plugin refills them. Row 3 is Kevin's own row. Any row can use Herdr and Kevin fields. Fields on a row's right side end its line, and Sync from plugin keeps them. The ring around each Agent's mark shows its status; status_badge adds it in a capsule. Where the mark names the program, the Agent field leaves rows with other fields.")
 
     /// Hosts without a plugin start from Heeler's two-row default; only
     /// herdr-core Terminals carry labels.

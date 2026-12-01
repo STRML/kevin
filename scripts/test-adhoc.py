@@ -129,7 +129,7 @@ class AdHocTests(unittest.TestCase):
         item = document["items"][0]
         self.assertEqual(item["assets"][0]["url"], url + "Heeler.ipa")
         self.assertEqual(item["metadata"]["bundle-version"], "42")
-        self.assertEqual(item["metadata"]["bundle-identifier"], "dev.bybee.heeler")
+        self.assertEqual(item["metadata"]["bundle-identifier"], "com.samuelreed.kevin")
         link = html.unescape(page.read_text().split('href="')[1].split('"')[0])
         self.assertEqual(parse_qs(urlsplit(link).query), {
             "action": ["download-manifest"], "url": [url + "manifest.plist"]})

@@ -378,23 +378,18 @@ extension HostUpdatesSnapshot.PrimaryAction {
 enum HostUpdateGuide {
     /// The steps for `component`, or with none the guide's table of failures.
     /// Each fragment is a heading of `docs/guides/updates.md` or its
-    /// `zh/updates.md` as GitHub slugs it, which the docs site keeps. Apps
-    /// already released hold these links, so those headings stay as they are.
+    /// `zh/updates.md` as GitHub slugs it.
     static func url(
         for component: HostUpdateItem.Component?,
         localization: String = Bundle.main.preferredLocalizations.first ?? "en"
     ) -> URL? {
         let isChinese = localization == "zh-Hans"
-        var url = URLComponents()
-        url.scheme = "https"
-        url.host = "docs.heeler.bybee.dev"
-        url.path = isChinese ? "/zh/updates" : "/updates"
-        url.fragment =
+        let fragment =
             switch component {
             case .plugin?: isChinese ? "手动更新-heeler-插件" : "update-the-heeler-plugin-by-hand"
             case .helper?: isChinese ? "手动更新-host-helper" : "update-the-host-helper-by-hand"
             case nil: isChinese ? "更新失败时" : "when-an-update-fails"
             }
-        return url.url
+        return AppIdentity.guideURL(file: isChinese ? "zh/updates.md" : "updates.md", fragment: fragment)
     }
 }
