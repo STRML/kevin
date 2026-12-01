@@ -44,6 +44,15 @@ struct HostServerScan: Equatable, Sendable {
         var servers: [FoundServer] = []
         var missing: [Missing] = []
 
+        switch detection.cmux {
+        case .running, .notRunning:
+            servers.append(FoundServer(key: HostServerKey(kind: .cmux, name: ""), isRunning: detection.cmux == .running, version: nil))
+        case .unavailable(let message):
+            missing.append(Missing(kind: .cmux, note: message))
+        case .absent:
+            if detection.isMac { missing.append(Missing(kind: .cmux, note: nil)) }
+        }
+
         switch detection.herdrTUI {
         case .found(let sessions) where !sessions.isEmpty:
             // The default session first, as the Host's own list has it, then the
@@ -114,19 +123,12 @@ struct HostServerScan: Equatable, Sendable {
             break
         }
 
-        switch detection.cmux {
-        case .running, .notRunning:
-            servers.append(FoundServer(key: HostServerKey(kind: .cmux, name: ""), isRunning: detection.cmux == .running, version: nil))
-        case .unavailable(let message):
-            missing.append(Missing(kind: .cmux, note: message))
-        case .absent: break
-        }
-
         self.servers = servers
         self.missing = missing
     }
 
     var isNativeWindows: Bool { detection.isNativeWindows }
+    var isMac: Bool { detection.isMac }
 
     /// The same look at a Host known to run Herdr TUI: a Pairing Code shown
     /// inside one says so (ADR 0057) even where the look found no herdr, as
@@ -154,6 +156,19 @@ struct HostServerScan: Equatable, Sendable {
     func rexSocket(for server: HostServerKey) -> RexSocket? {
         guard server.kind == .rex else { return nil }
         return detection.rexSocket
+    }
+}
+
+/// The kinds Add by Name offers after a look, and the one it starts on. Rex is
+/// not among them: a Host's one Rex Server has no name to type, and a look
+/// lists it wherever Rex is installed (ADR 0049).
+struct HostServerNameKinds: Equatable, Sendable {
+    let offered: [ServerKind]
+    let initial: ServerKind
+
+    init(_ scan: HostServerScan?) {
+        offered = (scan?.isNativeWindows == true ? [] : [.cmux]) + [.herdrTUI, .herdrCore, .tmux]
+        initial = scan?.isMac == true ? .cmux : .herdrTUI
     }
 }
 

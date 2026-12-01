@@ -397,7 +397,7 @@ struct HostListView: View {
                     ContentUnavailableView {
                         Label("No Hosts", systemImage: "server.rack")
                     } description: {
-                        Text("Add a machine that runs Herdr, Tmux or Rex to get started.")
+                        Text("Add a machine that runs cmux, Herdr, Tmux or Rex to get started.")
                     } actions: {
                         Button("Scan to Pair", systemImage: "qrcode.viewfinder") {
                             isScanningToPair = true

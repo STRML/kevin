@@ -115,6 +115,8 @@ struct ServerKindDetection: Equatable, Sendable {
         }
     }
 
+    var isMac: Bool { !isNativeWindows && tmuxReport?.kernel == HerdrCoreLocator.macOSKernel }
+
     init(_ output: ServerKindDetectionScript.Output, session: String, isNativeWindows: Bool = false) {
         self.isNativeWindows = isNativeWindows
         herdrTUI = Self.herdrTUI(status: output.herdrStatus, output: output.herdrOutput)

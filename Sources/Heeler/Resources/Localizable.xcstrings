@@ -4826,6 +4826,7 @@
         }
       }
     },
+    "%lld online" : {},
     "%lld other tool" : {
       "localizations" : {
         "ja" : {
@@ -8363,51 +8364,52 @@
         }
       }
     },
-    "Add a machine that runs Herdr, Tmux or Rex to get started." : {
+    "Add a machine that runs cmux, Herdr, Tmux or Rex to get started." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "始めるには、Herdr、Tmux、または Rex を実行しているマシンを追加してください。"
+            "value" : "始めるには、cmux、Herdr、Tmux、または Rex を実行しているマシンを追加してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "添加一台运行 Herdr、Tmux 或 Rex 的主机以开始使用。"
+            "value" : "添加一台运行 cmux、Herdr、Tmux 或 Rex 的主机以开始使用。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新增一台執行 Herdr、Tmux 或 Rex 的機器即可開始使用。"
+            "value" : "新增一台執行 cmux、Herdr、Tmux 或 Rex 的機器即可開始使用。"
           }
         }
       }
     },
-    "Add a machine that runs Herdr, Tmux or Rex to see its Agents and Terminals here." : {
+    "Add a machine that runs cmux, Herdr, Tmux or Rex to see its Agents and Terminals here." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Herdr、Tmux、または Rex を実行しているマシンを追加すると、そのエージェントとターミナルがここに表示されます。"
+            "value" : "cmux、Herdr、Tmux、または Rex を実行しているマシンを追加すると、そのエージェントとターミナルがここに表示されます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "添加运行 Herdr、Tmux 或 Rex 的电脑，即可在此查看其 Agent 和终端。"
+            "value" : "添加运行 cmux、Herdr、Tmux 或 Rex 的电脑，即可在此查看其 Agent 和终端。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新增一台執行 Herdr、Tmux 或 Rex 的機器，就能在這裡看到它的 Agent 與終端機。"
+            "value" : "新增一台執行 cmux、Herdr、Tmux 或 Rex 的機器，就能在這裡看到它的 Agent 與終端機。"
           }
         }
       }
     },
     "Add a note" : {},
+    "Add an Apple push key on this Mac. Kevin sends notifications straight to Apple with a key from your own Apple Developer account, saved beside the Host Helper in apns.json." : {},
     "Add and Connect" : {
       "localizations" : {
         "ja" : {
@@ -9274,28 +9276,7 @@
         }
       }
     },
-    "Agent Notifications travel through a push relay: your Host encrypts each notification and the relay forwards it to Apple without ever holding the key to read it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "エージェント通知はプッシュリレーを経由します: あなたのホストが各通知を暗号化し、リレーは鍵を持たずに Apple へ転送するだけなので、読むことはできません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Agent 通知通过推送中继传输：你的主机会加密每条通知，中继仅将其转发给 Apple，从不持有用于读取内容的密钥。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Agent 通知會經由推播中繼傳送：你的主機會加密每則通知，中繼只會將其轉送給 Apple，完全沒有解密所需的金鑰。"
-          }
-        }
-      }
-    },
+    "Agent Notifications go from your Host straight to Apple, with no relay in between. Your Host encrypts each notification, and Apple forwards it to your device without the key to read it." : {},
     "Agent Status" : {
       "comment" : "Heading of the status section in the Agent filter popover.",
       "localizations" : {
@@ -10602,6 +10583,7 @@
         }
       }
     },
+    "Another input is still being sent to this terminal." : {},
     "Another preset is named %@." : {
       "localizations" : {
         "ja" : {
@@ -11000,6 +10982,7 @@
         }
       }
     },
+    "Apple cannot decrypt this content because it never receives your Notification Key." : {},
     "Apple's terminal palette for each appearance" : {
       "localizations" : {
         "ja" : {
@@ -19907,6 +19890,8 @@
         }
       }
     },
+    "Could not load Swarm rooms." : {},
+    "Could not load the roster." : {},
     "Could not load this Host's credentials. (%@)" : {
       "comment" : "Preflight hint and plugin action failure; %@ is the error",
       "localizations" : {
@@ -20174,6 +20159,7 @@
         }
       }
     },
+    "Could not read the cmux socket response." : {},
     "Could not read this Host's answer about the Host Helper." : {
       "localizations" : {
         "ja" : {
@@ -20372,6 +20358,7 @@
         }
       }
     },
+    "Could not send the message." : {},
     "Could not sync this Host. Retrying…" : {
       "localizations" : {
         "ja" : {
@@ -20482,6 +20469,7 @@
         }
       }
     },
+    "Could not watch this room." : {},
     "Couldn't Change Setting" : {
       "comment" : "Alert title when an Agent setting (model, effort, permission mode) could not be changed.",
       "localizations" : {
@@ -27118,28 +27106,7 @@
         }
       }
     },
-    "For Live Activities: aggregate status counts, the update or end event, priority, and event timing required by Apple." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ライブアクティビティ用: Apple が要求する、ステータスの集計件数、更新または終了イベント、優先度、イベントのタイミング。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "用于实时活动：Apple 要求的状态汇总数量、更新或结束事件、优先级以及事件时间。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "用於即時動態：Apple 要求的彙總狀態數量、更新或結束事件、優先順序及事件時間。"
-          }
-        }
-      }
-    },
+    "For Live Activities: the status counts (how many Agents are working, blocked or done) in plaintext, the update or end event, priority, and event timing required by Apple." : {},
     "For a controller on self-hosted roots: the planet file its operator made with mkworld. Only this network uses it." : {
       "localizations" : {
         "ja" : {
@@ -33194,6 +33161,7 @@
         }
       }
     },
+    "In cmux Settings, set Socket Control Mode to Automation, then try again." : {},
     "In progress" : {
       "localizations" : {
         "ja" : {
@@ -36985,6 +36953,7 @@
         }
       }
     },
+    "Kevin sends notifications from a Host Helper, which a Herdr TUI Host does not have." : {},
     "Kevin sent your choice and got no answer, so it may or may not be saved. Chat shows this conversation if it was. To choose again, reopen this list." : {
       "localizations" : {
         "ja" : {
@@ -42083,6 +42052,7 @@
         }
       }
     },
+    "No Members" : {},
     "No Members Yet" : {
       "localizations" : {
         "ja" : {
@@ -42371,6 +42341,7 @@
         }
       }
     },
+    "No Swarm Rooms" : {},
     "No Terminal Selected" : {
       "localizations" : {
         "ja" : {
@@ -44478,6 +44449,10 @@
         }
       }
     },
+    "Not sent: cmux is not connected." : {},
+    "Not sent: this device was disconnected from the terminal on the Mac." : {},
+    "Not sent: this terminal is no longer attached." : {},
+    "Not sent: too much input is still waiting." : {},
     "Not signed in" : {
       "localizations" : {
         "ja" : {
@@ -44831,6 +44806,7 @@
         }
       }
     },
+    "Nothing was sent. Try again." : {},
     "Nothing was typed" : {},
     "Nothing was written." : {
       "localizations" : {
@@ -46148,6 +46124,7 @@
         }
       }
     },
+    "Open cmux on the Mac." : {},
     "Open folder" : {
       "localizations" : {
         "ja" : {
@@ -52710,6 +52687,7 @@
         }
       }
     },
+    "Recipients (e.g. @agent)" : {},
     "Recognition" : {
       "localizations" : {
         "ja" : {
@@ -54887,7 +54865,7 @@
       }
     },
     "Restart Oh My Pi with extensions enabled, or send a first message in the terminal." : {
-      "comment" : "In Chat's place when Heeler's extension is installed for Oh My Pi but not loaded",
+      "comment" : "In Chat's place when Kevin's extension is installed for Oh My Pi but not loaded",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -55066,6 +55044,7 @@
         }
       }
     },
+    "Retired" : {},
     "Retry" : {
       "localizations" : {
         "ja" : {
@@ -55771,6 +55750,7 @@
         }
       }
     },
+    "Roster" : {},
     "Rosé Pine" : {
       "shouldTranslate" : false
     },
@@ -58006,24 +57986,24 @@
         }
       }
     },
-    "Server backend (core, tui, rex, tmux)" : {
+    "Server backend (cmux, core, tui, rex, tmux)" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "サーバーバックエンド（core、tui、rex、tmux）"
+            "value" : "サーバーバックエンド（cmux、core、tui、rex、tmux）"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "服务端后端（core、tui、rex、tmux）"
+            "value" : "服务端后端（cmux、core、tui、rex、tmux）"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "伺服器後端（core、tui、rex、tmux）"
+            "value" : "伺服器後端（cmux、core、tui、rex、tmux）"
           }
         }
       }
@@ -62688,6 +62668,7 @@
         }
       }
     },
+    "Swarm Rooms" : {},
     "Swarm Section" : {
       "localizations" : {
         "ja" : {
@@ -62732,6 +62713,9 @@
         }
       }
     },
+    "Swarm did not confirm delivery. Check the timeline before sending again." : {},
+    "Swarm is unavailable on this Host." : {},
+    "Swarm returned unreadable data." : {},
     "Swarm: %@" : {
       "localizations" : {
         "ja" : {
@@ -65337,6 +65321,7 @@
         }
       }
     },
+    "The Apple push key on this Mac cannot be used. Check the permissions and contents of apns.json and its key file: only your account may read them." : {},
     "The Checkout's path contains a line break, which Changes can't read." : {
       "localizations" : {
         "ja" : {
@@ -67698,6 +67683,8 @@
         }
       }
     },
+    "The Host's SSH channels are busy." : {},
+    "The Host's SSH connection was not ready for the Swarm command." : {},
     "The Host's Terminals are being read again" : {
       "localizations" : {
         "ja" : {
@@ -68270,28 +68257,7 @@
         }
       }
     },
-    "The Lock Screen shows aggregate status counts and update timing. Agent, Host, and task details stay encrypted." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ロック画面には、ステータスの集計件数と更新タイミングが表示されます。エージェント、ホスト、タスクの詳細は暗号化されたままです。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "锁定屏幕会显示状态汇总数量和更新时间。Agent、主机和任务详情保持加密。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "鎖定畫面會顯示彙總的狀態數量和更新時間。Agent、主機和任務的詳細資料仍保持加密。"
-          }
-        }
-      }
-    },
+    "The Lock Screen shows aggregate status counts and update timing. Apple sees those counts. Agent, Host, and task details stay encrypted." : {},
     "The Node.js the Host Helper was set up with has gone from this Host. Repair it from this Host's details." : {
       "localizations" : {
         "ja" : {
@@ -68608,6 +68574,7 @@
         }
       }
     },
+    "The Swarm command failed." : {},
     "The Usage query arguments are invalid." : {
       "localizations" : {
         "ja" : {
@@ -69080,6 +69047,10 @@
         }
       }
     },
+    "The cmux connection changed. Reopen the terminal from the list." : {},
+    "The cmux connection closed." : {},
+    "The cmux socket on this Host belongs to another user." : {},
+    "The cmux terminal is unavailable. Check the connection and try again." : {},
     "The command that reaches Rex did not start." : {},
     "The command that runs herdr-core connect did not start." : {
       "comment" : "Detail of a connection error.",
@@ -69194,6 +69165,7 @@
         }
       }
     },
+    "The connection dropped. Check the terminal before sending again." : {},
     "The connection ended before gh said how it went." : {
       "localizations" : {
         "ja" : {
@@ -69668,6 +69640,7 @@
         }
       }
     },
+    "The draft was pasted. Check the terminal before pressing Enter." : {},
     "The encrypted notification (ciphertext), which it forwards without decrypting." : {
       "localizations" : {
         "ja" : {
@@ -69913,6 +69886,7 @@
         }
       }
     },
+    "The foreground Agent changed. Reopen Chat before sending." : {},
     "The fork question has no such action." : {
       "comment" : "Planner refusal for Grok Build's fork question",
       "localizations" : {
@@ -70179,6 +70153,7 @@
         }
       }
     },
+    "The key may not have reached the Agent, so nothing after it was sent." : {},
     "The last change here is still being saved. Try again in a moment." : {
       "localizations" : {
         "ja" : {
@@ -70268,6 +70243,7 @@
         }
       }
     },
+    "The live message feed disconnected." : {},
     "The local branch %@ is kept." : {
       "comment" : "Worktree removal confirmation; %@ is a branch name",
       "localizations" : {
@@ -71184,6 +71160,7 @@
         }
       }
     },
+    "The previous input may have reached the Agent. Check the terminal before sending again." : {},
     "The private temporary file failed verification." : {
       "comment" : "Detail of a connection error.",
       "localizations" : {
@@ -71536,28 +71513,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法儲存錄音。"
-          }
-        }
-      }
-    },
-    "The relay cannot decrypt this content because it never receives your Notification Key." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "リレーは通知鍵を受け取ることがないため、この内容を復号できません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "中继无法解密此内容，因为它从不会收到你的通知密钥。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "中繼無法解密此內容，因為它從未收到你的通知金鑰。"
           }
         }
       }
@@ -71987,6 +71942,7 @@
       }
     },
     "The saved Tmux Hosts could not be read. Their original data was preserved, and no Tmux Host can be added." : {},
+    "The saved cmux Hosts could not be read." : {},
     "The saved overlay networks could not be read" : {
       "localizations" : {
         "ja" : {
@@ -73937,6 +73893,7 @@
         }
       }
     },
+    "This Host has no Python 3. Install the Command Line Tools with xcode-select --install, then try again." : {},
     "This Host has no other Workspace." : {
       "localizations" : {
         "ja" : {
@@ -74345,6 +74302,7 @@
         }
       }
     },
+    "This action on a cmux Host" : {},
     "This address has no pre-shared key: whoever runs its relay could open the tunnel too." : {
       "localizations" : {
         "ja" : {
@@ -74853,6 +74811,7 @@
         }
       }
     },
+    "This device was disconnected from the terminal on the Mac. Open the terminal and tap Reattach to reconnect." : {},
     "This device was enrolled, but the verifying reconnect did not get through. Try again to finish with the enrolled key." : {
       "localizations" : {
         "ja" : {
@@ -75992,6 +75951,7 @@
         }
       }
     },
+    "This room is no longer listed." : {},
     "This route's overlay network was removed. Choose another network or Direct." : {
       "localizations" : {
         "ja" : {
@@ -76707,6 +76667,7 @@
       }
     },
     "Tmux: The session name is already taken." : {},
+    "To" : {},
     "To see Agent banners while Kevin is open, use Settings → Notifications." : {},
     "Today" : {
       "localizations" : {
@@ -79790,6 +79751,7 @@
         }
       }
     },
+    "Use a valid recipient and a regular message." : {},
     "Use an Auth Key Instead" : {
       "localizations" : {
         "ja" : {
@@ -80189,6 +80151,7 @@
         }
       }
     },
+    "Uses this account’s cmux socket on the Mac." : {},
     "Uses this peer as the address" : {
       "comment" : "VoiceOver hint of a peer that has no address to show.",
       "localizations" : {
@@ -81073,6 +81036,7 @@
         }
       }
     },
+    "Waiting for messages…" : {},
     "Waiting for posts" : {
       "localizations" : {
         "ja" : {
@@ -81139,6 +81103,7 @@
         }
       }
     },
+    "Waiting for the Host Helper to report its Apple push key. If this stays, check that the Host Helper is running and up to date." : {},
     "Waiting for the Host connection" : {
       "localizations" : {
         "ja" : {
@@ -81408,6 +81373,7 @@
         }
       }
     },
+    "What Apple sees" : {},
     "What Kevin installed on %@. Newer versions arrive with updates to the app." : {
       "comment" : "Under Host detail's Host Helper section. Argument: the Host's name.",
       "localizations" : {
@@ -81471,28 +81437,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "它看不到的內容"
-          }
-        }
-      }
-    },
-    "What the push relay sees" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プッシュリレーに見えるもの"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "推送中继能看到的内容"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "推播中繼看得到的內容"
           }
         }
       }
@@ -81626,28 +81570,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請加寬終端機，以查看長期規則。"
-          }
-        }
-      }
-    },
-    "Windows" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Windows"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Windows"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Windows"
           }
         }
       }
@@ -82752,7 +82674,7 @@
       }
     },
     "a command" : {
-      "comment" : "Stands for a background command whose command line Heeler doesn't know, in the list of commands Stop left running"
+      "comment" : "Stands for a background command whose command line Kevin doesn't know, in the list of commands Stop left running"
     },
     "a rollout from Codex 0.30 or earlier" : {
       "localizations" : {
@@ -83028,6 +82950,22 @@
         }
       }
     },
+    "cmux Hosts" : {},
+    "cmux asks for a socket password. In cmux Settings, set Socket Control Mode to Automation mode, then try again." : {},
+    "cmux can't press %@, so Kevin pressed nothing. Use the Mac for this key." : {},
+    "cmux can't press that key, so nothing after it was sent. Check the terminal, then tap Reattach." : {},
+    "cmux did not answer: %@" : {},
+    "cmux didn't take that input in time, so nothing after it was sent. Check the terminal, then tap Reattach." : {},
+    "cmux installed" : {},
+    "cmux is not running" : {},
+    "cmux is not running on this Host." : {},
+    "cmux keeps ending this terminal's connection. Tap Reattach to try again." : {},
+    "cmux queued the draft. Check the terminal before pressing Enter." : {},
+    "cmux refused socket access" : {},
+    "cmux refused this connection. In cmux Settings, set Socket Control Mode to Automation mode, then try again." : {},
+    "cmux server running" : {},
+    "cmux: %@" : {},
+    "cmux: The Host's answer is unreadable." : {},
     "connected" : {},
     "connecting" : {},
     "context %@" : {

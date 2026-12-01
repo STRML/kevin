@@ -95,7 +95,7 @@ extension ConsoleView {
         ContentUnavailableView {
             Label("No Hosts", systemImage: "server.rack")
         } description: {
-            Text("Add a machine that runs Herdr, Tmux or Rex to see its Agents and Terminals here.")
+            Text("Add a machine that runs cmux, Herdr, Tmux or Rex to see its Agents and Terminals here.")
         } actions: {
             Button("Add Host") { presentHosts() }
                 .buttonStyle(.borderedProminent)

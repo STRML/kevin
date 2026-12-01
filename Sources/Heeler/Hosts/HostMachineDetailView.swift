@@ -230,7 +230,7 @@ struct HostMachineDetailView: View {
         rows += found.filter { !listed.contains($0.key) }.map {
             ServerRow(id: .server($0.key), key: $0.key, record: nil, found: $0)
         }
-        let kinds: [ServerKind] = [.herdrTUI, .herdrCore, .tmux, .rex, .cmux]
+        let kinds: [ServerKind] = [.cmux, .herdrTUI, .herdrCore, .tmux, .rex]
         return rows.sorted { lhs, rhs in
             let left = (
                 kinds.firstIndex(of: lhs.key.kind) ?? kinds.count, lhs.key.distinguishingName ?? "",
@@ -492,23 +492,31 @@ private struct HostMachineDetailSheets: ViewModifier {
                 HostFormView(store: catalog, editing: machine.formRecord)
             }
             .sheet(isPresented: $isAddingByName) {
-                HostServerNameSheet(machine: machine, isNativeWindows: scan?.isNativeWindows == true, onTurnOn: turnOn)
+                HostServerNameSheet(machine: machine, scan: scan, onTurnOn: turnOn)
             }
     }
 }
 
 /// Turns on a Server a look cannot find: a session or socket by a name the
-/// user knows, running or not. Rex is not among the kinds: a Host's one Rex
-/// Server has no name to type, and a look lists it wherever Rex is installed
-/// (ADR 0049).
+/// user knows, running or not.
 private struct HostServerNameSheet: View {
     let machine: HostMachine
     let isNativeWindows: Bool
+    let kinds: [ServerKind]
     let onTurnOn: (HostServerKey) -> Void
 
-    @State private var kind: ServerKind = .herdrTUI
+    @State private var kind: ServerKind
     @State private var name = ""
     @Environment(\.dismiss) private var dismiss
+
+    init(machine: HostMachine, scan: HostServerScan?, onTurnOn: @escaping (HostServerKey) -> Void) {
+        let named = HostServerNameKinds(scan)
+        self.machine = machine
+        isNativeWindows = scan?.isNativeWindows == true
+        kinds = named.offered
+        self.onTurnOn = onTurnOn
+        _kind = State(initialValue: named.initial)
+    }
 
     private var server: HostServerKey { HostServerKey(kind: kind, name: name) }
 
@@ -525,10 +533,8 @@ private struct HostServerNameSheet: View {
             Form {
                 Section {
                     Picker("Kind", selection: $kind) {
-                        Text(ServerKind.herdrTUI.displayName).tag(ServerKind.herdrTUI)
-                        Text(ServerKind.herdrCore.displayName).tag(ServerKind.herdrCore)
-                        Text(ServerKind.tmux.displayName).tag(ServerKind.tmux)
-                        if !isNativeWindows { Text(ServerKind.cmux.displayName).tag(ServerKind.cmux) }
+                        // Each row's tag is its id, the kind.
+                        ForEach(kinds, id: \.self) { @Sendable kind in Text(kind.displayName) }
                     }
                     if kind != .cmux {
                         TextField(kind == .tmux ? "Socket (blank for default)" : "Session (blank for default)", text: $name)

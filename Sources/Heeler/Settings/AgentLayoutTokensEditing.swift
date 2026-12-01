@@ -210,7 +210,7 @@ enum AgentLayoutTokensEditing {
         case .host:
             String(localized: "Host name")
         case .backend:
-            String(localized: "Server backend (core, tui, rex, tmux)")
+            String(localized: "Server backend (cmux, core, tui, rex, tmux)")
         case .status:
             String(localized: "Agent Status as text")
         case .directory:
