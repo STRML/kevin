@@ -98,19 +98,23 @@ struct ClaudeDialogParserTests {
         #expect(ClaudeDialogParser.parse(grid.chatScreen).dialog == nil)
     }
 
-    @Test(arguments: ["caption", "footer", "question style", "clipping marker"])
+    @Test(arguments: ["caption", "footer", "question style", "clipping marker", "other choice"])
     func clippedPhoneQuestionRejectsLookalikes(changed: String) throws {
         var grid = try ScreenFixture.cmuxQuestion("huge")
         let row = switch changed {
         case "caption": 34
+        case "other choice": 32
         case "footer": 36
         case "question style": 0
         default: 35
         }
-        let position = grid.rowSpans.lastIndex { $0.row == row }
+        let position = grid.rowSpans.lastIndex { $0.row == row && !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
         let index = try #require(position)
         switch changed {
         case "caption": grid.rowSpans[index].text = "that"
+        case "other choice":
+            grid.rowSpans[index].text = "3. Run everything."
+            grid.rowSpans[index].style = .default
         case "footer": grid.rowSpans[index].text = "Space to select · ↑/↓ to navigate · Esc to cancel"
         case "question style": grid.rowSpans[index].style = .default
         default: grid.rowSpans[index].text = " ↑ no more lines "
