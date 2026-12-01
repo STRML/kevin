@@ -1153,3 +1153,103 @@ extension CmuxConsoleProjectionTests {
         try await third.run.value
     }
 }
+
+extension CmuxConsoleProjectionTests {
+    /// A pane with an agent of `source` in it, or a bare shell.
+    private func agentInventory(_ pane: String, source: String? = "claude") throws -> CmuxInventory {
+        var terminal: [String: Any] = ["id": pane, "is_ready": true, "foreground_pid": 42]
+        if let source {
+            terminal["agent_source"] = source
+            terminal["agent_state"] = "working"
+        }
+        let space: [String: Any] = ["id": UUID().uuidString, "title": "work", "terminals": [terminal]]
+        let data = try JSONSerialization.data(withJSONObject: ["groups": [], "workspaces": [space]])
+        return try JSONDecoder().decode(CmuxInventory.self, from: data)
+    }
+
+    private func reconnect(
+        _ link: RecordingCmuxTransport, _ project: CmuxConsoleProjection, generation: Int, inventory: CmuxInventory?
+    ) async throws {
+        link.eventsPipe.continuation.yield(.connected(generation: generation, socket: "fixture"))
+        guard let inventory else { return }
+        link.eventsPipe.continuation.yield(.inventory(generation: generation, inventory))
+        while project.isAwaitingSnapshot || project.generation != generation { try await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    private func started(_ link: RecordingCmuxTransport, pane: String) async throws -> CmuxConsoleProjection {
+        let project = CmuxConsoleProjection(host: Host(address: "mac", username: "dev", serverKind: .cmux),
+                                            connect: { link }, onChange: {})
+        project.start(isActive: true)
+        try await reconnect(link, project, generation: 1, inventory: try agentInventory(pane))
+        return project
+    }
+
+    @Test(.timeLimit(.minutes(1))) func theInventoryCoreOutlivesAReconnect() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await started(link, pane: pane)
+        defer { project.end() }
+        let core = try #require(project.inventoryCore)
+        try await reconnect(link, project, generation: 2, inventory: nil)
+        #expect(project.inventoryCore == nil)
+        try await reconnect(link, project, generation: 2, inventory: try agentInventory(pane))
+        #expect(project.inventoryCore == core)
+    }
+
+    enum Return: CaseIterable {
+        case sameAgent, anotherAgent, shellOnly, gone
+    }
+
+    /// A reconnect is not the end of a terminal. A view held to the core it
+    /// opened on attaches again by itself once the Host lists the same agent,
+    /// and ends only when the Host lists none or another.
+    @Test(.timeLimit(.minutes(1)), arguments: Return.allCases)
+    func aTerminalAttachesAgainAfterAReconnectWhileItsAgentIsListed(returning: Return) async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await started(link, pane: pane)
+        defer { project.end() }
+        let pin = TerminalCorePin(joined: project.inventoryCore)
+        let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
+        let handler = TerminalSessionHandler { session in
+            feed.yield(session)
+            for try await _ in session.output {}
+        }.keeping(to: pin)
+        let runner = project.terminalRunner()
+        let request = TerminalAttachRequest(target: .terminal(pane), cols: 80, rows: 24)
+        let first = Task { () -> Bool in
+            do { try await runner(request, handler) } catch {
+                if case .sshUnreachable? = error as? TransportError { return true }
+            }
+            return false
+        }
+        var sessions = opened.makeAsyncIterator()
+        _ = await sessions.next()
+        try await reconnect(link, project, generation: 2, inventory: nil)
+        // What a view that lost its connection says, so that it tries again.
+        #expect(await first.value)
+        let second = Task { () -> Bool in
+            do { try await runner(request, handler) } catch TerminalProgramEnd.finished { return true } catch {}
+            return false
+        }
+        // The retry comes before the Host's inventory does, and waits for it.
+        try await Task.sleep(for: .milliseconds(200))
+        let inventory: CmuxInventory
+        switch returning {
+        case .sameAgent: inventory = try agentInventory(pane)
+        case .anotherAgent: inventory = try agentInventory(pane, source: "codex")
+        case .shellOnly: inventory = try agentInventory(pane, source: nil)
+        case .gone: inventory = try agentInventory(UUID().uuidString)
+        }
+        try await reconnect(link, project, generation: 2, inventory: inventory)
+        if returning == .sameAgent {
+            let attached = await sessions.next()
+            #expect(attached != nil)
+            project.end()
+            let ended = await second.value
+            #expect(!ended)
+        } else {
+            #expect(await second.value)
+        }
+    }
+}

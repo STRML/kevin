@@ -765,3 +765,21 @@ extension CmuxChatProjectionTests {
         #expect(await f.typed().isEmpty)
     }
 }
+
+extension CmuxChatProjectionTests {
+    /// A Composer lives across a reconnect, so what it sends through is read
+    /// when it sends.
+    @Test(.timeLimit(.minutes(1))) func aComposerSendMadeBeforeAReconnectTypesOnTheNewConnection() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        let offered = p.checkedComposerSend(for: f.pane, keepingTo: TerminalCorePin(joined: p.inventoryCore), live: { p })
+        let send = try #require(offered as? CmuxComposerSend)
+        let before = send.typing
+        try f.inventory(2)
+        while p.generation != 2 || p.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+        let now = try #require(p.checkedChatTyping(at: f.pane) as? CmuxChatTyping)
+        #expect(before !== now)
+        #expect(send.typing === now)
+    }
+}
