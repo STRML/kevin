@@ -1,5 +1,5 @@
 {
-  "description": "Shared notification envelope v1 test vectors (ADR 0008). Single source of truth for the encrypted Agent Notification payload, consumed by both the Node plugin tests (encrypt direction) and the Swift app tests (decrypt direction). Envelopes were generated with raw AES-256-GCM calls, independent of both implementations, and resealed the same way when `paneId` values were updated to observed-family herdr identifiers (opaque alphanumeric `w…:p…` strings, uppercase included — not tmux-style `%N`). `key` is the 32-byte Notification Key and `keyId` its derived id, both unpadded base64url. `envelope` is the exact canonical envelope string; non-`decodeOnly` valid vectors must be reproduced byte-for-byte by the encrypt side. `decodeOnly: true` marks envelopes that must decrypt to `payload` but are not a canonical encoding of it. `project` and `title` are the optional display fields, omitted from the plaintext when absent. Invalid vectors must fail decryption with the given typed error.",
+  "description": "Shared notification envelope v1 test vectors (ADR 0008). Single source of truth for the encrypted Agent Notification payload, consumed by both the Node plugin tests (encrypt direction) and the Swift app tests (decrypt direction). Envelopes were generated with raw AES-256-GCM calls, independent of both implementations, and resealed the same way when `paneId` values were updated to observed-family herdr identifiers (opaque alphanumeric `w…:p…` strings, uppercase included — not tmux-style `%N`). `key` is the 32-byte Notification Key and `keyId` its derived id, both unpadded base64url. `envelope` is the exact canonical envelope string; non-`decodeOnly` valid vectors must be reproduced byte-for-byte by the encrypt side. `decodeOnly: true` marks envelopes that must decrypt to `payload` but are not a canonical encoding of it. `project` and `title` are the optional display fields, omitted from the plaintext when absent. `detail` is the optional member after `title`: `{k, head?, text?, opts?}` with `k` one of question, permission, plan, done or error; a reader ignores members it does not know, trims lengths itself rather than rejecting them, and shows its plain wording for a detail whose `k` it does not know or whose members have the wrong type. Invalid vectors must fail decryption with the given typed error.",
   "valid": [
     {
       "name": "blocked claude agent",
@@ -88,6 +88,80 @@
         "agentKind": "claude",
         "status": "blocked",
         "timestamp": 1753305600
+      }
+    },
+    {
+      "name": "blocked on a question with options",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "keyId": "Yw3NKWbEM2Y",
+      "envelope": "{\"v\":1,\"kid\":\"Yw3NKWbEM2Y\",\"n\":\"0NHS09TV1tfY2drb\",\"ct\":\"V4WWDwbC05t6KH6Fhuelze1hNLskv4JkUOYv42tWDOv-ZBVt1mtMSxuGTpcWZe9saz5eIuCMm2Qdmrt5z-rp6Lo0Nw0BwbNr1qCccEa3p3MrofR31msLKMd0IzRBvcZfwLn_Egl6rYbE83s0rPRny5BL12hU46_WpXqMOGb97CqUVPSezYWtPncN0aqKmsjqu1owYSLWLNcPl6OP9zPUZHEthu92Jx2gBEXlj3LDx14FtoBvGZyVX0e4e1sXdkFircX3iKJLTy5LDtOWfjR7PhT5d1u4pR5UoQHyzxSpl1eODOFITIAP3gG77A\"}",
+      "payload": {
+        "paneId": "wV:p1",
+        "agentKind": "claude",
+        "status": "blocked",
+        "timestamp": 1796150000,
+        "project": "api",
+        "title": "Claude",
+        "detail": {
+          "k": "question",
+          "head": "Database",
+          "text": "Which store should the importer use?",
+          "opts": [
+            "Postgres",
+            "SQLite"
+          ]
+        }
+      }
+    },
+    {
+      "name": "blocked on a permission whose text has lines",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "keyId": "Yw3NKWbEM2Y",
+      "envelope": "{\"v\":1,\"kid\":\"Yw3NKWbEM2Y\",\"n\":\"4OHi4-Tl5ufo6err\",\"ct\":\"T-C54pulqBHidCh0Li3ar-fOUomapvc6_-0LCGhUCqZxkZWTDdCLQgvsx9xUOWjkAHD8ZWmQOaryjoCRw4K6HcQDxfW-nUUai6CB-QmRIXJ8wcUW3lONxge_8zAvdCAt81_BZzP8ABaSdnL7RhXCDItcq7FGebRAe5j98v0QEK-J_RiE28TU6rBKCW8mao0x0lg3bVRofqbqvEqAjpY-BBPVluidZp3C5apQfvxEQhEMD6u599pyVRM\"}",
+      "payload": {
+        "paneId": "wV:p1",
+        "agentKind": "claude",
+        "status": "blocked",
+        "timestamp": 1796150001,
+        "title": "Claude",
+        "detail": {
+          "k": "permission",
+          "head": "Bash",
+          "text": "rm -rf build && make\nClean build"
+        }
+      }
+    },
+    {
+      "name": "done with a duration and emoji",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "keyId": "Yw3NKWbEM2Y",
+      "envelope": "{\"v\":1,\"kid\":\"Yw3NKWbEM2Y\",\"n\":\"8PHy8_T19vf4-fr7\",\"ct\":\"EiQzYRJf8E69gKWg_glAmjKKMKxcJXW6NTlXxSER_iVvZHfwNfCTo7o8oR1yG9-tvy8lTkdDKbZ7417ubVnAhX9JHa5eCnBVC1JaCQvD9XM55EIjZ0mg3oIGb5JAr0E4qJF9reiHp9_nmmvPDJQmS2xQ6wR96HLErmTSN_UAPGVbYdzmlNiDJ2IqLNMGZqBbAKc8WKKWjJEWLOaGf91dIzeur3uJJxJvugambNl-r2NLQnvn46XJobtGXtIZtrctIw\"}",
+      "payload": {
+        "paneId": "wR:pC",
+        "agentKind": "codex",
+        "status": "done",
+        "timestamp": 1796150002,
+        "project": "web",
+        "detail": {
+          "k": "done",
+          "head": "Finished in 4m 12s",
+          "text": "Shipped 👩‍💻 and ran the tests."
+        }
+      }
+    },
+    {
+      "name": "a detail of its kind alone",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "keyId": "Yw3NKWbEM2Y",
+      "envelope": "{\"v\":1,\"kid\":\"Yw3NKWbEM2Y\",\"n\":\"EBESExQVFhcYGRob\",\"ct\":\"BtzodyesGInoAl4nf0ghcftyJWd1pnWLxZqOBiswMfl8yyR3lNIbnFwMsDT46nxpMZBlB5CpY8OLJwwAxqeUWzbUHUcsympdAaIPhfqqyoQf3ODfCe9wR_1gfHmvJvXS_ans_F6vlbA_\"}",
+      "payload": {
+        "paneId": "wV:p1H",
+        "agentKind": "claude",
+        "status": "error",
+        "timestamp": 1796150003,
+        "detail": {
+          "k": "error"
+        }
       }
     }
   ],

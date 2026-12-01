@@ -182,8 +182,12 @@
       "sha256": "c980655ea025a202e05b13dbffa22d01a3a623f83b608985a9c20b8c1f2f4db6"
     },
     {
+      "path": "shared/notification-detail.js",
+      "sha256": "90c186ff095119a770284f5a1d16516003b4463195f7e72533c5d2f93722ab67"
+    },
+    {
       "path": "shared/notification-envelope.js",
-      "sha256": "87351f0a432d780a373eef1d592aad3c556c5e5c3e99b9b6f3219c8d6ec9a5fc"
+      "sha256": "31c1182fb85068baf6f6c72cfdd86bd6e95c0929128e2d6b2583461692433ea7"
     },
     {
       "path": "shared/seal-envelope.js",
