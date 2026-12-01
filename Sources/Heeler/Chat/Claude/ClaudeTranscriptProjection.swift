@@ -1038,7 +1038,14 @@ private struct Builder {
         let entryID = "tool:\(callID ?? record.uuid)"
         let answer = callID.flatMap { answers[$0] }
         // A Poll with no event to report is the harness checking, not work.
-        if use.name == "Poll", !ClaudeToolSummary.showsPoll(answer?.result) { return }
+        // Open, it still counts as an open call for the screen reads that
+        // follow a working Agent, though it has no row for its entry id.
+        if use.name == "Poll", !ClaudeToolSummary.showsPoll(answer?.result) {
+            if answer == nil, !turnEnded(after: record.byteOffset) {
+                appendPendingRequest(for: use, entryID: entryID, callID: callID)
+            }
+            return
+        }
         let outcome = answer?.outcome
         let structured = answer?.record.toolResult?.result
         var status = outcome?.status ?? unansweredStatus(of: use, after: record.byteOffset)
@@ -1086,6 +1093,10 @@ private struct Builder {
             backgroundWork.append(item)
         }
         guard placed, answer == nil, !turnEnded(after: record.byteOffset) else { return }
+        appendPendingRequest(for: use, entryID: entryID, callID: callID)
+    }
+
+    private mutating func appendPendingRequest(for use: ClaudeToolUse, entryID: String, callID: String?) {
         let summary = ClaudeToolSummary(use)
         pendingRequests.append(
             ChatPendingRequest(
