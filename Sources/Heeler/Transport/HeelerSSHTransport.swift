@@ -3667,18 +3667,34 @@ actor HeelerSSHTransport: Transport {
 
     private func runExec(
         _ command: String,
+        input: Data = Data(),
         timeout: Duration? = nil,
         priority: SSHChannelAdmission.Priority = .normal
     ) async throws -> SSHExecResult {
         try await channelAdmission.withChannel(.ordinarySession, priority: priority) {
-            do {
-                return try await self.connection.execute(
-                    command,
-                    timeout: timeout ?? self.requestTimeout)
-            } catch {
-                throw await self.mapOperationError(error)
-            }
+            try await self.runAdmittedExec(command, input: input, timeout: timeout)
         }
+    }
+
+    private func runAdmittedExec(_ command: String, input: Data, timeout: Duration?) async throws -> SSHExecResult {
+        try requireConnected()
+        do {
+            return try await connection.execute(command, input: input, timeout: timeout ?? requestTimeout)
+        } catch {
+            throw await mapOperationError(error)
+        }
+    }
+
+    nonisolated func swarmRoomsClient() -> SwarmRoomsClient? {
+        SwarmRoomsClient(
+            execute: { command, input in
+                try await self.runExec(command, input: input)
+            },
+            openWatch: { command in
+                try await self.channelAdmission.admitSessionExec {
+                    try await self.openStdioExec(command: command)
+                }
+            })
     }
 
     private func withRequestDeadline<T: Sendable>(
@@ -4665,7 +4681,7 @@ extension HeelerSSHTransport: HerdrCoreHostConnection {
             throw TransportError.sshUnreachable(detail: String(localized: "The SSH connection is closed."))
         }
         return try await channelAdmission.admitCoreExec {
-            try await self.openCoreExec(command: command)
+            try await self.openStdioExec(command: command)
         }
     }
 
@@ -4674,11 +4690,12 @@ extension HeelerSSHTransport: HerdrCoreHostConnection {
             throw TransportError.sshUnreachable(detail: String(localized: "The SSH connection is closed."))
         }
         return try await channelAdmission.admitCoreCallExec {
-            try await self.openCoreExec(command: command)
+            try await self.openStdioExec(command: command)
         }
     }
 
-    private func openCoreExec(command: String) async throws -> any WindowsTerminalExecChannel {
+    private func openStdioExec(command: String) async throws -> any WindowsTerminalExecChannel {
+        try requireConnected()
         do {
             return try await connection.openExec(command: command, timeout: requestTimeout)
         } catch {
@@ -4854,7 +4871,7 @@ extension HeelerSSHTransport: RexHostConnection, RexHostProjects {
         await configureWindowsHost()
         return try await channelAdmission.admitCoreLink {
             BootstrappedExecChannel(
-                channel: try await self.openCoreExec(command: command),
+                channel: try await self.openStdioExec(command: command),
                 startupFailure: String(localized: "The command that reaches Rex did not start."))
         }
     }
@@ -4867,7 +4884,7 @@ extension HeelerSSHTransport: RexHostConnection, RexHostProjects {
         await configureWindowsHost()
         return try await channelAdmission.admitAttachLink {
             BootstrappedExecChannel(
-                channel: try await self.openCoreExec(command: command),
+                channel: try await self.openStdioExec(command: command),
                 startupFailure: String(localized: "The command that reaches Rex did not start."))
         }
     }

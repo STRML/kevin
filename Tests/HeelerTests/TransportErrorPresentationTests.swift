@@ -5,6 +5,19 @@ import Testing
 
 @Suite("Transport error presentation")
 struct TransportErrorPresentationTests {
+    @Test func stoppedCmuxCanRecoverAndSocketRefusalNamesAutomationMode() {
+        let stopped = TransportError.cmuxNotRunning
+        let denied = TransportError.cmuxAccessRefused
+
+        #expect(stopped.isRetryable)
+        #expect(stopped.presentation.summary == "cmux is not running")
+        #expect(stopped.presentation.recoverySuggestion?.contains("Open cmux") == true)
+        #expect(!denied.isRetryable)
+        #expect(denied.presentation.recoverySuggestion?.contains("Socket Control Mode to Automation") == true)
+        #expect(EventsSessionStatus.reconnecting(attempt: 4, delay: .seconds(8), failure: stopped).forRegistrationRead
+            == .reconnecting(attempt: 0, delay: .zero, failure: stopped))
+    }
+
     @Test func uncertainCoreMutationRequiresInspectionInsteadOfAutomaticRetry() {
         let failure = TransportError.coreMutationOutcomeUnknown
         #expect(!failure.isRetryable)

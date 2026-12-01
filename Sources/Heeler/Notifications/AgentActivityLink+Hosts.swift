@@ -68,7 +68,7 @@ extension Host {
             pane == .tmux && TmuxSocketName.normalized(sessionName) == TmuxSocketName.normalized(session ?? "")
         case .rex:
             pane == .rex && session == nil
-        case .unconfirmed:
+        case .cmux, .unconfirmed:
             false
         }
     }

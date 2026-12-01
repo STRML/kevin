@@ -255,6 +255,16 @@ extension TransportError {
                 summary: String(localized: "This Pane belongs to a Tmux server that is gone"),
                 detail: String(localized: "Nothing was sent"),
                 recoverySuggestion: String(localized: "Open it again from the list."))
+        case .cmuxNotRunning:
+            TransportErrorPresentation(
+                summary: String(localized: "cmux is not running"),
+                detail: nil,
+                recoverySuggestion: String(localized: "Open cmux on the Mac."))
+        case .cmuxAccessRefused:
+            TransportErrorPresentation(
+                summary: String(localized: "cmux refused socket access"),
+                detail: nil,
+                recoverySuggestion: String(localized: "In cmux Settings, set Socket Control Mode to Automation, then try again."))
         case .rexTerminalOutputUnavailable:
             TransportErrorPresentation(
                 summary: String(localized: "Rex stopped sending this terminal's output"),

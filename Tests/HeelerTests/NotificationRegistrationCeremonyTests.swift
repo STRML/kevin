@@ -379,6 +379,18 @@ struct NotificationRegistrationCeremonyTests {
         #expect(file.devices.first?["session"]?.stringValue == "work")
     }
 
+    @Test func cmuxRegistrationUsesItsOwnSessionAndLeavesRelayConfigAlone() async throws {
+        let transport = ScriptedTransport()
+        let cmux = Host(address: "studio.local", username: "dev", serverKind: .cmux)
+        let relay = try #require(URL(string: "https://relay.example.com"))
+
+        try await ceremony.register(host: cmux, deviceToken: token, relayBaseURL: relay, over: transport)
+
+        let file = try NotificationRegistrationFile.decode(await transport.notificationRegistration)
+        #expect(file.devices.first?["session"]?.stringValue == "cmux")
+        #expect(await transport.replacedNotificationConfigs.isEmpty)
+    }
+
     @Test func hostsOnDifferentSessionsKeepSeparateEntriesThroughEveryWrite() async throws {
         let transport = ScriptedTransport()
         let ceremony = sessionCeremony()
