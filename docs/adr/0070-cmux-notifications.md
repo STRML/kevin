@@ -92,8 +92,11 @@ carries no subagent marker.
 
 ## Not yet verified
 
-The mappings come from cmux source dated 2026-09-24 and one event sample from
-0.65.2 that holds no notification, `Stop` or permission event. Tests run against
-a fake socket. A live cmux 0.65.2, the real `ps` titles of Claude Code and
-Antigravity, `HIDIdleTime` as read by a launchd service, and an end-to-end push
-have not been exercised.
+On 0.65.2 the coordinator's capture showed the shape of `notification.list`, ISO
+8601 UTC creation times and the subtitles `Permission` and `Needs input`. The
+`Completed`, `Error` and `Waiting` subtitles and the `Stop` and
+`PermissionRequest` hooks are unverified: they come from cmux source dated
+2026-09-24, and the one event sample holds no notification, `Stop` or permission
+event. Tests run against a fake socket. A live cmux 0.65.2, the real `ps` titles
+of Claude Code and Antigravity, `HIDIdleTime` as read by a launchd service, and
+an end-to-end push have not been exercised.
