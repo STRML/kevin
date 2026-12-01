@@ -254,14 +254,20 @@ struct ConsoleWorkspaceCardHeader: View {
 
     var body: some View {
         let compactSubtitle = Self.abbreviatedSubtitle(subtitle)
-        let newest = AgentListMessageMember.latest(in: messageMembers)
+        let preview = AgentListMessageMember.workspacePreview(in: messageMembers, collapsed: card.isCollapsed)
         Button(action: onToggle) {
             HStack(alignment: .firstTextBaseline, spacing: iconColumn.spacing) {
                 ConsoleWorkspaceCardIcon(systemName: ConsoleWorkspaceCardIcon.folder)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.primary)
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(verbatim: title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.primary)
+                        if let preview {
+                            Spacer(minLength: 6)
+                            AgentListMessageTime(date: preview.date)
+                        }
+                    }
                     if compactSubtitle != subtitle {
                         ViewThatFits(in: .horizontal) {
                             Text(verbatim: subtitle)
@@ -280,7 +286,7 @@ struct ConsoleWorkspaceCardHeader: View {
                     if !card.isCollapsed, let counts = card.statusCountsLine {
                         Text(verbatim: counts).font(.caption).foregroundStyle(.secondary)
                     }
-                    if let newest { AgentListMessageLine(message: newest) }
+                    if let preview { AgentListMessageLine(text: preview.text) }
                 }
                 Spacer(minLength: 0)
                 ConsoleCardFoldButton(count: card.agents.count, isCollapsed: card.isCollapsed)
@@ -293,7 +299,7 @@ struct ConsoleWorkspaceCardHeader: View {
         .hoverEffect(.highlight)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: "\(title), \(subtitle)"))
-        .accessibilityValue(Text(verbatim: [accessibilityValue, newest?.displayText].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityValue(Text(verbatim: [accessibilityValue, preview?.text].compactMap { $0 }.joined(separator: ", ")))
         .accessibilityHint(card.isCollapsed ? String(localized: "Expands this Workspace.") : String(localized: "Collapses this Workspace."))
         .accessibilityAddTraits(.isHeader)
         .textCase(nil)

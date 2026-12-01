@@ -33,10 +33,14 @@ extension ComposerDeliveryPolicy {
         sendConcern: @escaping @MainActor (_ outgoing: String, _ screen: ANSIScreen) -> String? = { _, _ in nil },
         willReadScreen: @escaping @MainActor () -> Void = {},
         conversation: (@MainActor () -> Int)? = nil,
+        cardShown: (@MainActor () -> Bool)? = nil,
         pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) -> ComposerDeliveryPolicy {
         let program = rules.program
         let runPreflight: @MainActor (String, Bool) async -> ComposerRefusal? = { text, allowUnconfirmed in
+            // A card for the open dialog is up: the answer goes through it,
+            // whatever the Host reports or the screen reads as.
+            if cardShown?() == true { return .agentBlocked }
             let reported = activity()
             if reported == .blocked { return .agentBlocked }
             // The screen would hold too, but on herdr-core the session

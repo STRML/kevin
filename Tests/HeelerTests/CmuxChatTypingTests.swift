@@ -557,7 +557,7 @@ struct CmuxChatTypingTests {
         pane.paint = Self.claudeBox("[Image #1]")
         let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
         _ = try await typing.readScreen()
-        guard case .refused(.notSubmitted) = await typing.send(Self.imagePath, route: .chat, attach: nil) else {
+        guard case .refused(.notSubmitted) = await typing.send(Self.imagePath, route: .terminal, attach: nil) else {
             Issue.record("Enter went in on the old chip")
             return
         }
@@ -570,7 +570,7 @@ struct CmuxChatTypingTests {
         let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
         _ = try await typing.readScreen()
         Self.rewrites(pane, into: Self.claudeBox("[Image #1] [Image #2]"), afterReads: 2)
-        #expect(await typing.send(Self.imagePath, route: .chat, attach: nil) == .submitted)
+        #expect(await typing.send(Self.imagePath, route: .terminal, attach: nil) == .submitted)
         #expect(pane.writes == [Self.imagePath, "enter"])
     }
 
@@ -874,6 +874,7 @@ struct CmuxChatTypingTests {
 
         let second = Pane()
         let again = try await withheldPaste(second)
+        second.paint = Self.claudeBox("")
         second.afterWrite = { second.loseAnswer = true }
         #expect(await again.send("newer", route: .chat, attach: nil) == .outcomeUnknown)
         #expect(again.withheldTicket == nil)
@@ -1016,5 +1017,51 @@ struct CmuxChatTypingTests {
         }
         #expect(pane.writes == [Self.imagePath])
         #expect(typing.withheldTicket == nil)
+    }
+
+    @Test(arguments: ["draft in the box", "shell mode"])
+    func aChatSendIntoABoxThatIsNotEmptyOnTheFreshReadIsRefusedUnsent(state: String) async throws {
+        let pane = Pane()
+        pane.paint = state == "shell mode"
+            ? Self.claudeBox("").replacingOccurrences(of: "❯", with: "!") + ""
+            : Self.claudeBox("an earlier paste")
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        guard case .refused(.inputNotReady) = await typing.send("again", route: .chat, attach: nil) else {
+            Issue.record("A second paste went on top of what the box held")
+            return
+        }
+        #expect(pane.writes.isEmpty)
+        #expect(typing.withheldTicket == nil)
+    }
+
+    @Test func aTerminalSendStillGoesOnTopOfADraftInTheBox() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("an earlier paste")
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        #expect(await typing.send("more", route: .terminal, attach: nil) == .submitted)
+        #expect(pane.writes == ["more", "enter"])
+    }
+
+    @Test func aDraftThatAppearsBetweenTheReadAndThePasteStopsAChatSendNotATerminalOne() async throws {
+        for route in [ComposerRoute.chat, .terminal] {
+            let pane = Pane()
+            pane.paint = Self.claudeBox("")
+            let typing = CmuxChatTyping(open: { try pane.open() })
+            _ = try await typing.readScreen()
+            pane.beforeCheckedWrite = { pane.paint = Self.claudeBox("typed on the Mac") }
+            let outcome = await typing.send("new", route: route, attach: nil)
+            if route == .chat {
+                guard case .refused(.inputNotReady) = outcome else {
+                    Issue.record("A Chat paste went on top of a draft that appeared after the read: \(outcome)")
+                    return
+                }
+                #expect(pane.writes.isEmpty)
+            } else {
+                #expect(outcome == .submitted)
+                #expect(pane.writes == ["new", "enter"])
+            }
+        }
     }
 }

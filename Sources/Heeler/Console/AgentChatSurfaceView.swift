@@ -98,7 +98,7 @@ struct AgentChatSurfaceView: View {
     /// Shared with the terminal: one reading preference across surfaces.
     @AppStorage("agent.back-header-expanded") private var isBackHeaderExpanded = false
     @AppStorage(ChatFoldSettings.defaultsKey) private var foldsFinishedTurns = true
-    @AppStorage(ChatBackgroundWorkStyle.foldedDefaultsKey) private var foldsBackgroundWork = false
+    @AppStorage(ChatBackgroundWorkStyle.foldedDefaultsKey) private var foldsBackgroundWork = true
     @AppStorage(ChatTextSettings.sizeOffsetKey) private var storedChatSize = ChatTextSettings.defaultPercent
     @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
     @AppStorage(ChatTextSettings.fontKey) private var chatFont = ChatFontOption.system
@@ -519,6 +519,9 @@ struct AgentChatSurfaceView: View {
         }
         .padding(.top, topInset)
         .overlay(alignment: .top) {
+            AgentDetailHeaderBackdrop(color: themeColors.background, top: backHeaderTop)
+        }
+        .overlay(alignment: .top) {
             KeyedContent(key: headerChromeKey) {
                 AgentDetailHeader(
                     palette: themePalette,
@@ -684,7 +687,7 @@ struct AgentChatSurfaceView: View {
     /// The back header's band over the conversation's top edge. Level with
     /// the bar, the header can sit wholly above that edge.
     private var headerObstruction: CGFloat {
-        max(0, backHeaderTop + AgentDetailHeader.controlSize + 4 - topInset)
+        max(0, AgentDetailHeader.contentClearance(top: backHeaderTop) - topInset)
     }
 
     @ViewBuilder
@@ -1108,7 +1111,7 @@ struct AgentChatSurfaceView: View {
             rules: sendRules, activity: agentActivity, readScreen: readAgentScreen, droidTarget: chat?.droidScreen.droidTarget,
             displayedDroidTarget: { [chat] in chat?.displayedDroidTarget }, confirmSession: confirmSession,
             heldSession: heldSession, sendConcern: sendConcern, willReadScreen: registerSends,
-            conversation: conversationStamp)
+            conversation: conversationStamp, cardShown: { [chat] in chat?.blocked.replacesComposer == true })
         policy.sessionWrite = chat?.composerWriteCheck(for: composer)
         if let chat, chat.tracksConversationDraft, !program.pinsComposerToSession {
             policy.shownDraftOwner = { chat.composerSessionID }
@@ -2485,12 +2488,24 @@ private struct BackgroundWorkInset: View {
     let open: (String?) -> Void
 
     var body: some View {
-        let work = chat.backgroundWork
+        // A finished row leaves by itself: one redraw at the moment it is due.
+        let due = chat.backgroundWorkDismissals.expiries(in: chat.backgroundWork, at: .now)
+        if due.isEmpty {
+            strip(at: .now)
+        } else {
+            TimelineView(.explicit(due)) { context in
+                strip(at: max(context.date, .now))
+            }
+        }
+    }
+
+    private func strip(at now: Date) -> some View {
+        let work = chat.backgroundWorkDismissals.visible(chat.backgroundWork, at: now)
         let showsFinished = work.showsFinishedInStrip(
             agentStatus: chat.agent.status,
             isHostConnected: isHostConnected,
             turns: chat.conversation.transcript.turns)
-        ChatBackgroundWorkStrip(
+        return ChatBackgroundWorkStrip(
             work: work,
             isHostConnected: isHostConnected,
             isCondensed: isCondensed,
@@ -2498,6 +2513,7 @@ private struct BackgroundWorkInset: View {
             isFolded: isFolded,
             toggleFold: toggleFold,
             open: open,
+            dismiss: { chat.dismissBackgroundWork($0) },
             swarm: chat.agySwarm,
             openSwarm: openSwarm)
     }

@@ -204,3 +204,66 @@ struct ChatBackgroundWork: Equatable, Sendable {
         isLive && rows.contains { $0.isRunning && !$0.isStale }
     }
 }
+
+/// What the strip over the Composer keeps of the Background Work Chat lists: a
+/// row the user swiped away stays away for that task's id, and a finished row
+/// leaves by itself a few seconds after the strip first saw it finished. It
+/// changes only what the strip shows. The sheet lists everything, and nothing
+/// here stops work on the Host. A failure stays until it is swiped, since a
+/// failure that left unseen would say nothing.
+struct ChatBackgroundWorkDismissals: Equatable, Sendable {
+    /// How long a finished row stays in the strip.
+    static let finishedLinger: TimeInterval = 5
+
+    private(set) var dismissed: Set<String> = []
+    /// When the strip first saw each finished row finished, by id, on this
+    /// device's clock so a Host's skew cannot hold a row or drop it early.
+    private(set) var finishedSeen: [String: Date] = [:]
+
+    mutating func dismiss(_ id: String) {
+        dismissed.insert(id)
+    }
+
+    /// Notes which rows are finished as of `now`. A row seen finished keeps its
+    /// first time; one that runs again forgets it, and starts over when it ends.
+    mutating func note(_ work: ChatBackgroundWork, at now: Date) {
+        let finished = Set(work.rows.filter { $0.item.state != .running }.map(\.id))
+        finishedSeen = finishedSeen.filter { finished.contains($0.key) }
+        for id in finished where finishedSeen[id] == nil { finishedSeen[id] = now }
+    }
+
+    /// The work the strip lists as of `now`.
+    func visible(_ work: ChatBackgroundWork, at now: Date) -> ChatBackgroundWork {
+        var shown = work
+        shown.rows = work.rows.filter { !isGone($0, at: now) }
+        return shown
+    }
+
+    /// When each finished row still shown leaves by itself, soonest first, for
+    /// a redraw at each.
+    func expiries(in work: ChatBackgroundWork, at now: Date) -> [Date] {
+        work.rows.compactMap { row -> Date? in
+            guard !dismissed.contains(row.id), let expiry = expiry(of: row), expiry > now else { return nil }
+            return expiry
+        }.sorted()
+    }
+
+    /// When the next one leaves.
+    func nextExpiry(in work: ChatBackgroundWork, at now: Date) -> Date? {
+        expiries(in: work, at: now).first
+    }
+
+    private func isGone(_ row: ChatBackgroundWork.Row, at now: Date) -> Bool {
+        if dismissed.contains(row.id) { return true }
+        guard let expiry = expiry(of: row) else { return false }
+        return expiry <= now
+    }
+
+    /// Only a finished row without a failure has one.
+    private func expiry(of row: ChatBackgroundWork.Row) -> Date? {
+        switch row.item.state {
+        case .running, .failed: nil
+        case .completed, .stopped: finishedSeen[row.id].map { $0.addingTimeInterval(Self.finishedLinger) }
+        }
+    }
+}

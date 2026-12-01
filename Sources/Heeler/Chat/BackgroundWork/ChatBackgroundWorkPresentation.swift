@@ -229,6 +229,10 @@ struct ChatBackgroundWorkPresentation: Equatable, Sendable {
         rows = work.rows.map { style.row($0, isLive: isLive) }
     }
 
+    /// The task the strip's count line stands for when exactly one row is shown,
+    /// so that a swipe or Dismiss on that line takes that task off the strip.
+    var soleRowID: String? { rows.count == 1 ? rows.first?.id : nil }
+
     var stripRows: [Row] { Array(rows.prefix(Self.stripLimit)) }
     var overflow: Int { max(0, rows.count - Self.stripLimit) }
     var running: [Row] { rows.filter { $0.status == .running } }
