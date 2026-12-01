@@ -1024,6 +1024,14 @@ class AttachmentTests(unittest.TestCase):
         loop.send(id=4, gen=1, cmd="input", surface_id=ONE, text="b")
         loop.assert_ok(loop.result(4))
 
+    def test_a_barrier_is_followed_by_the_screen_even_when_it_is_unchanged(self):
+        loop = self.start()
+        loop.none("grid")
+        for number in (2, 3):
+            loop.send(id=number, gen=1, cmd="settle", surface_id=ONE)
+            loop.assert_ok(loop.result(number))
+            self.assertEqual(loop.expect("grid", surface_id=ONE)["grid"]["row_spans"][0]["text"], "first")
+
     def disconnected(self, command):
         loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
         loop.fake.disconnect_on_mac(ONE, loop.participant())
