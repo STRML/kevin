@@ -8,6 +8,12 @@ enum AppIdentity {
     static let appGroup = "group.\(bundleID).shared"
     static let urlScheme = "kevin"
 
+    /// Whether the app offers to install or update the Herdr plugin and shows
+    /// the Setup Guide that walks through it. Off: the plugin's published
+    /// branch is another project's, so no screen names its repository as
+    /// something to install. Hosts that already run a plugin stay readable.
+    static let offersHerdrPlugin = false
+
     static func qualified(_ suffix: String) -> String {
         "\(bundleID).\(suffix)"
     }

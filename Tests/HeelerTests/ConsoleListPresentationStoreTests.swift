@@ -421,7 +421,7 @@ struct ConsoleListPresentationStoreTests {
         let agents = [
             checkoutAgent(host: host, paneID: "p1", status: .working, workspaceID: "w1J", label: "PXD-5", repo: "plexus-Diagram", linked: true),
             checkoutAgent(host: host, paneID: "p2", status: .done, workspaceID: "wY", label: "plexus-Diagram", repo: "plexus-Diagram"),
-            checkoutAgent(host: host, paneID: "p3", status: .idle, workspaceID: "wT", label: "Kevin Home", repo: nil),
+            checkoutAgent(host: host, paneID: "p3", status: .idle, workspaceID: "wT", label: "Heeler Home", repo: nil),
             checkoutAgent(host: host, paneID: "p4", status: .blocked, workspaceID: "w1N", label: "PXD-7", repo: "plexus-Diagram", linked: true),
         ]
         let store = ConsoleListPresentationStore(defaults: defaults)
@@ -741,7 +741,7 @@ struct ConsoleListPresentationStoreTests {
         #expect(Title(label: "Heeler", isMainCheckout: true, branch: .named("main")).accessibilityLabel
             == "Branch main")
         #expect(Title(label: "Heeler", isMainCheckout: true, branch: .detached).accessibilityLabel
-            == "Kevin, detached")
+            == "Heeler, detached")
         #expect(Title(label: "Heeler", isMainCheckout: true, branch: nil).accessibilityLabel == "Heeler")
         #expect(Title(label: "nest", isMainCheckout: false, branch: .named("feat/nest")).accessibilityLabel
             == "nest, worktree, branch feat/nest")

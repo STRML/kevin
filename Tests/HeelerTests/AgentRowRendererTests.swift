@@ -62,9 +62,9 @@ struct AgentRowRendererTests {
         }
         #expect(texts(kindAgent("claude")) == ["Heeler", "claude"])
         #expect(texts(kindAgent("Codex")) == ["Heeler", "Codex"])
-        #expect(texts(kindAgent("claude", name: "reviewer")) == ["Kevin · reviewer", "reviewer"])
-        #expect(texts(kindAgent("droid")) == ["Kevin · droid", "droid"])
-        #expect(texts(kindAgent("claude"), omitting: false) == ["Kevin · claude", "claude"])
+        #expect(texts(kindAgent("claude", name: "reviewer")) == ["Heeler · reviewer", "reviewer"])
+        #expect(texts(kindAgent("droid")) == ["Heeler · droid", "droid"])
+        #expect(texts(kindAgent("claude"), omitting: false) == ["Heeler · claude", "claude"])
         #expect(texts(kindAgent("claude"), hiding: [.workspace]) == ["claude"])
     }
 
@@ -176,7 +176,7 @@ struct AgentRowRendererTests {
              .init(.agent), .init(.custom("missing"))],
         ])
         #expect(AgentRowRenderer.render(layout: layout, agent: agent()).map { $0.map(\.text).joined() }
-                == ["Kevin · Reviewer"])
+                == ["Heeler · Reviewer"])
     }
 
     @Test func kindOverrideReplacesRowsAndStylesDoNotReachSeparators() throws {
