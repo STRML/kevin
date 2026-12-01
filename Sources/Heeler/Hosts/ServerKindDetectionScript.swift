@@ -107,7 +107,8 @@ enum ServerKindDetectionScript {
     private static func cmuxFinding(lines: [Data.SubSequence], nonce: String) -> ServerKindDetection.CmuxFinding {
         guard let start = lines.lastIndex(where: { $0.elementsEqual("\(nonce) cmux begin".utf8) }),
               let end = lines.lastIndex(where: { $0.elementsEqual("\(nonce) cmux end".utf8) }), start < end else { return .absent }
-        let output = Data(lines[(start + 1)..<end].joined(separator: [UInt8(ascii: "\n")]))
+        var output = Data(lines[(start + 1)..<end].joined(separator: [UInt8(ascii: "\n")]))
+        output.append(UInt8(ascii: "\n"))
         do {
             _ = try CmuxProbe.parse(stdout: output)
             return .running
