@@ -12,6 +12,16 @@ struct ClaudeDialogParserTests {
         return try #require(result.dialog, "\(stem) parsed as \(result)")
     }
 
+    @Test("A cmux composer containing a question and its options is still a composer")
+    func cmuxQuestionInComposer() throws {
+        // DEV 0.65.2 and Claude 2.1.333, 52 columns. Only the composer rows are retained.
+        let data = try ChatFixture.data("screens/claude/cmux-phone-question-composer.json")
+        let grid = try JSONDecoder().decode(CmuxGrid.self, from: data)
+        #expect(grid.showsLiveRows)
+        #expect(ClaudeInputBox.locate(in: grid.chatScreen) != nil)
+        #expect(ClaudeDialogParser.parse(grid.chatScreen) == .none)
+    }
+
     @Test("A Bash permission dialog")
     func bash() throws {
         let dialog = try dialog("claude-02-c1-bash-blocked")
