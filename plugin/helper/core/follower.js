@@ -103,7 +103,9 @@ export function followRegisteredSessions({ directory, log = () => {}, pollMs = P
 
   const wantedSessions = () => {
     const wanted = new Set();
-    const registered = registeredSessions(directory).filter((raw) => !raw.startsWith("tmux/") && raw !== "rex" && raw !== "rex/");
+    // `rex` and `cmux` name other servers' registrations, not core sessions.
+    const others = new Set(["rex", "rex/", "cmux"]);
+    const registered = registeredSessions(directory).filter((raw) => !raw.startsWith("tmux/") && !others.has(raw));
     for (const raw of [...registered, ...alsoFollow()]) {
       if (raw.startsWith("tmux/")) continue;
       const session = normalizeSessionName(raw);

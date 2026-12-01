@@ -55,6 +55,9 @@ const realRetryTimers = {
   clear: clearTimeout,
 };
 
+const sendThroughRelay = (config, device, envelope, collapse) =>
+  sendAlertPush(config.relayUrl, device, envelope, collapse, config.retryDelayMs);
+
 const sameMark = (left, right) => left?.turn === right?.turn && left?.word === right?.word;
 const tokensFrom = (value) => (Array.isArray(value) ? value.filter((token) => typeof token === "string") : []);
 
@@ -101,7 +104,7 @@ class Terminal {
   }
 }
 
-function createNotifier({
+export function createNotifier({
   directory,
   say,
   memoryPath,
@@ -111,7 +114,8 @@ function createNotifier({
   foldItem,
   signatureOf,
   inspectItem,
-  retryTimers,
+  retryTimers = realRetryTimers,
+  sendAlert = sendThroughRelay,
 }) {
   const sessions = new Map();
 
@@ -178,7 +182,7 @@ function createNotifier({
     for (const device of devices) {
       try {
         const envelope = encryptNotificationEnvelope(payload, device.key);
-        const outcome = await sendAlertPush(config.relayUrl, device, envelope, collapseKeyFor(device.key, address), config.retryDelayMs);
+        const outcome = await sendAlert(config, device, envelope, collapseKeyFor(device.key, address));
         if (outcome !== "ok") gone.push(device);
       } catch (error) {
         failed.push(device.token);
