@@ -291,7 +291,7 @@ extension ConsoleView {
                         accessibilityValue: card.accessibilityValue,
                         checkouts: summarySlicesForCollapsed),
                     collapsedSummaries: summariesForCollapsed ?? [],
-                    messageMembers: card.agents.compactMap { listMessage(for: $0) })
+                    messageMembers: card.isCollapsed ? card.agents.compactMap { listMessage(for: $0) } : [])
             case .summary:
                 let summaries = summariesForCollapsed ?? (card.isRepository ? checkoutSummaries(card) : [])
                 let slices = summariesForCollapsed != nil

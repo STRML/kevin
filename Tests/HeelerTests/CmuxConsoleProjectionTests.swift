@@ -58,12 +58,14 @@ struct CmuxConsoleProjectionTests {
         #expect(refreshes == initialRefreshes)
         #expect(changed.withLock { $0 } == ["pane"])
         #expect(projection.summaryCells[neighbor] === other)
-        let members = [AgentListMessageMember(cell: other, status: .working), AgentListMessageMember(cell: cell, status: .working)]
-        #expect(AgentListMessageMember.latest(in: members)?.text == "Latest reply")
+        let members = [AgentListMessageMember(cell: other, status: .working, name: "mlx-kernel"),
+                       AgentListMessageMember(cell: cell, status: .working, name: "kevin")]
+        #expect(AgentListMessageMember.workspacePreview(in: members, collapsed: true)?.text == "kevin: Latest reply")
+        #expect(AgentListMessageMember.workspacePreview(in: members, collapsed: false) == nil)
         try send("Pick one", kind: "ask")
         try await waitFor { cell.value?.kind == .ask }
-        #expect(AgentListMessageMember.latest(in: members)?.displayText == "You: Trace the crash")
-        #expect(AgentListMessageMember(cell: cell, status: .blocked).message?.text == "Pick one")
+        #expect(AgentListMessageMember.workspacePreview(in: members, collapsed: true)?.text == "mlx-kernel: You: Trace the crash")
+        #expect(AgentListMessageMember(cell: cell, status: .blocked, name: "kevin").message?.text == "Pick one")
         try send(nil)
         try await waitFor { cell.value == nil }
         #expect(projection.summaryCells[pane] === cell)
@@ -72,6 +74,25 @@ struct CmuxConsoleProjectionTests {
         #expect(cell.value == nil)
         projection.end()
         #expect(other.value == nil)
+    }
+
+    @Test func compactPreviewTimeChangesAtElapsedMinuteHourAndDayBoundaries() {
+        let start = Date(timeIntervalSince1970: 1_796_155_000.125)
+        let style = AgentPreviewAge(since: start)
+        for (seconds, label, next) in [(-10.0, "now", 60.0), (0, "now", 60), (59.9, "now", 60),
+                                        (60, "1m", 120), (249, "4m", 300), (3_599, "59m", 3_600),
+                                        (3_600, "1h", 7_200), (7_200, "2h", 10_800),
+                                        (86_399, "23h", 86_400), (86_400, "1d", 172_800),
+                                        (259_200, "3d", 345_600)] {
+            let date = start.addingTimeInterval(seconds)
+            #expect(style.format(date) == label)
+            #expect(style.discreteInput(after: date) == start.addingTimeInterval(next))
+            if let prior = style.discreteInput(before: date) {
+                #expect(style.format(prior) != label)
+            } else {
+                #expect(label == "now")
+            }
+        }
     }
 
     @Test func onlyListedTerminalSurfacesBecomeRowsAndKeepTheirIDWhenMoved() throws {

@@ -155,6 +155,7 @@ struct AgentCardView: View {
                     .accessibilityLabel("Pinned")
             }
             Spacer(minLength: 8)
+            if let messageMember { AgentListMemberTime(member: messageMember) }
             if !trailing.isEmpty { trailingView(trailing) }
             if saved != nil {
                 // Whole at any text size; the title truncates instead.
@@ -690,31 +691,77 @@ private struct AgentListMessageRow: View {
     let member: AgentListMessageMember
 
     var body: some View {
-        if let message = member.message { AgentListMessageLine(message: message) }
+        if let message = member.message { AgentListMessageLine(text: message.displayText) }
     }
 }
 
 struct AgentListMessageLine: View {
-    let message: CmuxAgentSummary
-    @Environment(\.dynamicTypeSize) private var typeSize
+    let text: String
 
     var body: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
-        layout {
-            Text(verbatim: message.displayText)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text(.currentDate, format: .offset(to: message.date, allowedFields: [.year, .month, .day, .hour, .minute],
-                                               maxFieldCount: 1, sign: .never))
-                .monospacedDigit()
-                .fixedSize()
+        Text(verbatim: text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilitySortPriority(-1)
+    }
+}
+
+private struct AgentListMemberTime: View {
+    let member: AgentListMessageMember
+
+    var body: some View {
+        if let message = member.message { AgentListMessageTime(date: message.date) }
+    }
+}
+
+struct AgentListMessageTime: View {
+    let date: Date
+
+    var body: some View {
+        Text(.currentDate, format: AgentPreviewAge(since: date))
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .fixedSize()
+            .accessibilitySortPriority(-1)
+    }
+}
+
+/// SwiftUI schedules just the label's next change, at the message's minute, hour or day boundary.
+struct AgentPreviewAge: DiscreteFormatStyle {
+    let since: Date
+
+    func format(_ now: Date) -> String {
+        let seconds = max(0, now.timeIntervalSince(since))
+        guard seconds >= 60 else { return String(localized: "now", comment: "Agent message less than a minute old") }
+        let step = step(for: seconds)
+        let amount = Int(seconds / step)
+        switch step {
+        case 60: return String(localized: "\(amount)m", comment: "Compact elapsed minutes on an Agent row")
+        case 3_600: return String(localized: "\(amount)h", comment: "Compact elapsed hours on an Agent row")
+        default: return String(localized: "\(amount)d", comment: "Compact elapsed days on an Agent row")
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .accessibilityElement(children: .combine)
-        .accessibilitySortPriority(-1)
+    }
+
+    func discreteInput(after date: Date) -> Date? {
+        let seconds = max(0, date.timeIntervalSince(since))
+        let step = step(for: seconds)
+        return since.addingTimeInterval(((seconds / step).rounded(.down) + 1) * step)
+    }
+
+    func discreteInput(before date: Date) -> Date? {
+        let seconds = date.timeIntervalSince(since)
+        guard seconds >= 60 else { return nil }
+        let step = step(for: seconds)
+        let boundary = since.addingTimeInterval((seconds / step).rounded(.down) * step)
+        return input(before: boundary)
+    }
+
+    private func step(for seconds: TimeInterval) -> TimeInterval {
+        if seconds >= 86_400 { return 86_400 }
+        if seconds >= 3_600 { return 3_600 }
+        return 60
     }
 }
