@@ -36,7 +36,7 @@ struct BlockedScreenIO: Sendable {
     var holdsDialogsWhileUnknown = false
     /// A tmux Pane may retain the preceding process's Working report at first trust.
     var checksTrustWithStaleWorkingReport = false
-    var checksWorkingClaudeDialogs = false
+    var checksVisibleClaudeDialogs = false
     var readScreen: @Sendable () async throws -> ANSIScreen
     var readOpensAttach = false
     var sendKeys: @Sendable ([String]) async throws -> Void
@@ -210,7 +210,7 @@ final class BlockedCardStore {
         firstSeen = nil
         shownSessionCheck = nil
         if progress != .acting { clear() }
-        resetWorkingClaudeWatch()
+        resetClaudeDialogWatch()
     }
 
     private(set) var dialogGeneration = 0
@@ -270,23 +270,49 @@ final class BlockedCardStore {
         let read: CmuxDialogRead?
         let run: UUID?
     }
-    private struct WorkingClaudeWatch {
+    private struct ClaudeDialogWatch {
         let id = UUID()
         var nextRead: ContinuousClock.Instant
-        var previous: ClaudeDialogSample?
+        enum Evidence: Equatable {
+            case absent
+            case dialog(ClaudeDialogSample)
+            case viewport(ClaudeDialogSample)
+        }
+        var previous: Evidence?
         var confirmed: ClaudeDialogSample?
+        var viewportPreview: ClaudeDialogSample?
+        var displayed: ClaudeDialogSample? { confirmed ?? viewportPreview }
 
-        mutating func saw(_ sample: ClaudeDialogSample?, at time: ContinuousClock.Instant, interval unit: Duration) {
-            confirmed = sample == previous ? sample : nil
-            previous = sample
-            nextRead = time + unit * (sample == nil ? 3 : 1)
+        mutating func forgetOccupant() {
+            previous = nil
+            confirmed = nil
+            viewportPreview = nil
+        }
+
+        mutating func saw(_ evidence: Evidence?, at time: ContinuousClock.Instant, interval: Duration) {
+            if let evidence, evidence == previous {
+                switch evidence {
+                case .absent:
+                    confirmed = nil
+                    viewportPreview = nil
+                case .dialog(let sample):
+                    confirmed = sample
+                    viewportPreview = nil
+                case .viewport(let sample):
+                    if confirmed == nil { viewportPreview = sample }
+                }
+            }
+            previous = evidence
+            let clearScreen = evidence == .absent && displayed == nil
+            nextRead = time + interval * (clearScreen ? 3 : 1)
         }
     }
-    @ObservationIgnored private var workingClaudeWatch: WorkingClaudeWatch?
-    @ObservationIgnored var onWorkingClaudeDialogChange: (@MainActor (UUID?) -> Void)?
-    @ObservationIgnored private var visibleWorkingClaudeRun: UUID? {
+    @ObservationIgnored private var cmuxConnected = true
+    @ObservationIgnored private var claudeDialogWatch: ClaudeDialogWatch?
+    @ObservationIgnored var onVisibleClaudeDialogChange: (@MainActor (UUID?) -> Void)?
+    @ObservationIgnored private var visibleClaudeRun: UUID? {
         didSet {
-            if oldValue != visibleWorkingClaudeRun { onWorkingClaudeDialogChange?(visibleWorkingClaudeRun) }
+            if oldValue != visibleClaudeRun { onVisibleClaudeDialogChange?(visibleClaudeRun) }
         }
     }
     /// Antigravity CLI permission calls a confirmed answer went to, until
@@ -322,7 +348,7 @@ final class BlockedCardStore {
     @ObservationIgnored private var isSuspended = false
     @ObservationIgnored private var watcher: Task<Void, Never>?
     @ObservationIgnored private var watchSleep: Task<Void, Never>?
-    @ObservationIgnored private var workingReadRequested = false
+    @ObservationIgnored private var claudeReadRequested = false
     /// The dialog an answer showed no effect on, while it stays on screen.
     @ObservationIgnored private var unconfirmedFingerprint: DialogFingerprint?
     /// The dialog on screen and when it first showed.
@@ -402,7 +428,7 @@ final class BlockedCardStore {
         if progress != .acting {
             if !readsScreen {
                 clear()
-            } else if program == .claude, activity == .idle, !showsCard {
+            } else if program == .claude, !checksCmuxClaude, activity == .idle, !showsCard {
                 clear()
             }
         }
@@ -419,12 +445,8 @@ final class BlockedCardStore {
         pendingRequests = transcript.pendingRequests
         rexRecordEnd = recordEnd
         let openCalls = Set(pendingRequests.compactMap(\.callID))
-        if workingClaudeWatch != nil, transcriptAdvanced {
-            if waiting != openCalls, waiting.isDisjoint(with: openCalls) {
-                resetWorkingClaudeWatch()
-            } else {
-                requestWorkingRead()
-            }
+        if claudeDialogWatch != nil, transcriptAdvanced {
+            requestClaudeRead()
         }
         if openCalls != waiting { consecutiveCleanIdleReads = 0 }
         if let lastUserIndex = transcript.entries.lastIndex(where: {
@@ -541,23 +563,24 @@ final class BlockedCardStore {
             && activity == .working && awaitingSession && pendingRequests.isEmpty
     }
 
-    private var checksCmuxClaude: Bool { program == .claude && io.checksWorkingClaudeDialogs }
-
-    private var readsWorkingClaude: Bool {
-        // Code Mode can draw a question before it writes any tool call to this conversation.
-        checksCmuxClaude && activity == .working
-    }
+    private var checksCmuxClaude: Bool { program == .claude && io.checksVisibleClaudeDialogs }
 
     /// Coalesce transcript updates during a replay, and interrupt only the pause between reads.
-    private func requestWorkingRead() {
-        workingReadRequested = true
+    private func requestClaudeRead() {
+        claudeReadRequested = true
         watchSleep?.cancel()
     }
 
-    private func resetWorkingClaudeWatch() {
-        guard workingClaudeWatch != nil else { return }
-        visibleWorkingClaudeRun = nil
-        workingClaudeWatch = nil
+    func cmuxConnectionChanged(_ connected: Bool) {
+        guard checksCmuxClaude, cmuxConnected != connected else { return }
+        cmuxConnected = connected
+        updateWatching()
+    }
+
+    private func resetClaudeDialogWatch() {
+        guard claudeDialogWatch != nil else { return }
+        visibleClaudeRun = nil
+        claudeDialogWatch = nil
         if progress != .acting { clear() }
         updateWatching()
     }
@@ -566,7 +589,7 @@ final class BlockedCardStore {
     private var readsScreen: Bool {
         let canReadPending = activity != .unknown || (program == .devin && !io.holdsDialogsWhileUnknown)
         return (program.pinsComposerToSession && !pendingRequests.isEmpty && canReadPending) || activity == .blocked || readsIdleQuestion || readsIdleGatedCall || readsIdleTrust || readsUnknownTrust
-            || readsWorkingTrust || readsWorkingClaude || readsIdleOnce
+            || readsWorkingTrust || checksCmuxClaude || readsIdleOnce
     }
 
     /// Puts the reading sign in the Composer's place as an Antigravity CLI
@@ -855,7 +878,7 @@ final class BlockedCardStore {
     /// the card shows: its dialog, or still none where it could read none.
     func sendKeys(_ keys: [String]) async {
         guard progress != .acting else { return }
-        if checksCmuxClaude, !isVisible || isSuspended || readsWorkingClaude || content == .none || unreadableNote != nil { return }
+        if checksCmuxClaude, !isVisible || isSuspended || activity == .working || content == .none || unreadableNote != nil { return }
         progress = .acting
         notice = nil
         var refusal: String?
@@ -903,7 +926,7 @@ final class BlockedCardStore {
     // MARK: Watching
 
     private var currentWatchInterval: Duration {
-        if workingClaudeWatch != nil { return timing.watchInterval }
+        if claudeDialogWatch != nil { return timing.watchInterval }
         guard activity != .blocked, content == .none else { return timing.watchInterval }
         switch consecutiveCleanIdleReads {
         case ..<2: return timing.watchInterval
@@ -913,29 +936,29 @@ final class BlockedCardStore {
     }
 
     private func updateWatching() {
-        let shouldWatch = isVisible && !isSuspended && readsScreen
-        if shouldWatch && readsWorkingClaude {
-            if workingClaudeWatch == nil {
-                workingClaudeWatch = WorkingClaudeWatch(nextRead: clock.now())
-                requestWorkingRead()
+        let shouldWatch = isVisible && !isSuspended && cmuxConnected && readsScreen
+        if shouldWatch && checksCmuxClaude {
+            if claudeDialogWatch == nil {
+                claudeDialogWatch = ClaudeDialogWatch(nextRead: clock.now())
+                requestClaudeRead()
                 if progress != .acting { clear() }
             }
-        } else if workingClaudeWatch != nil {
-            visibleWorkingClaudeRun = nil
-            workingClaudeWatch = nil
+        } else if claudeDialogWatch != nil {
+            visibleClaudeRun = nil
+            claudeDialogWatch = nil
             if progress != .acting { clear() }
         }
         if shouldWatch, watcher == nil {
             watcher = Task { [weak self] in
                 while !Task.isCancelled {
                     guard let self else { return }
-                    if self.workingReadRequested {
-                        self.workingReadRequested = false
-                        self.workingClaudeWatch?.nextRead = self.clock.now()
+                    if self.claudeReadRequested {
+                        self.claudeReadRequested = false
+                        self.claudeDialogWatch?.nextRead = self.clock.now()
                     }
                     await self.refresh()
                     guard !Task.isCancelled else { return }
-                    if self.workingReadRequested { continue }
+                    if self.claudeReadRequested { continue }
                     let interval = self.currentWatchInterval
                     let sleep = Task<Void, Never> { [clock = self.clock] in try? await clock.sleep(interval) }
                     self.watchSleep = sleep
@@ -948,7 +971,7 @@ final class BlockedCardStore {
             watcher.cancel()
             watchSleep?.cancel()
             watchSleep = nil
-            workingReadRequested = false
+            claudeReadRequested = false
             self.watcher = nil
         }
     }
@@ -957,9 +980,9 @@ final class BlockedCardStore {
     /// tests, which drive reads directly.
     func refresh() async {
         guard progress != .acting, readsScreen else { return }
-        let watchID = workingClaudeWatch?.id
-        if readsWorkingClaude {
-            guard let watch = workingClaudeWatch, clock.now() >= watch.nextRead else { return }
+        let watchID = claudeDialogWatch?.id
+        if checksCmuxClaude {
+            guard let watch = claudeDialogWatch, clock.now() >= watch.nextRead else { return }
         }
         limitFirstUnknownRead()
         let observation = await observe()
@@ -967,14 +990,10 @@ final class BlockedCardStore {
         // shows holds the Composer's place itself, and no card gives the
         // Composer back.
         defer { endFirstUnknownRead() }
-        guard !Task.isCancelled, progress != .acting, readsScreen, workingClaudeWatch?.id == watchID else { return }
-        if workingClaudeWatch != nil {
-            let sample = observation.flatMap(workingClaudeSample)
-            workingClaudeWatch?.saw(sample, at: clock.now(), interval: timing.watchInterval)
-            guard observation != nil else {
-                clear()
-                return
-            }
+        guard !Task.isCancelled, progress != .acting, readsScreen, claudeDialogWatch?.id == watchID else { return }
+        if claudeDialogWatch != nil {
+            sampleClaudeDialog(observation)
+            guard let observation, claudeDialogWatch?.displayed == claudeDialogSample(observation) else { return }
         }
         guard let observation else {
             if activity == .blocked, content == .none, !isQuiet {
@@ -1385,7 +1404,7 @@ final class BlockedCardStore {
     }
 
     private func beginRexAnswer(_ current: BlockedCard, from displayed: BlockedCard?) -> Bool {
-        if checksCmuxClaude, !isVisible || isSuspended || readRexRequests == nil || current.cmuxRead?.showsLiveRows != true {
+        if checksCmuxClaude, !isVisible || isSuspended || !cmuxConnected || readRexRequests == nil || current.cmuxRead?.showsLiveRows != true {
             notice = Self.changedMessage
             return false
         }
@@ -1415,7 +1434,7 @@ final class BlockedCardStore {
     private static let recordedOnceAnswered: Set<BlockedDialogKind> = [.claudeQuestion, .claudeQuestionReview]
 
     private func unrecordedRexEnd(for dialog: BlockedDialog, on screen: ANSIScreen) -> UInt64? {
-        let unrecordedScriptDialog = readsWorkingClaude && !pendingRequests.isEmpty && screen.cmuxDialogRead?.showsLiveRows == true
+        let unrecordedScriptDialog = checksCmuxClaude && !pendingRequests.isEmpty && screen.cmuxDialogRead?.showsLiveRows == true
             && dialog.kind != .claudeWorkspaceTrust
         guard readRexRecordEnd != nil, Self.recordedOnceAnswered.contains(dialog.kind) || unrecordedScriptDialog,
               BlockedRequestMatch.requests(answering: dialog, in: pendingRequests).isEmpty else { return nil }
@@ -1428,8 +1447,8 @@ final class BlockedCardStore {
     }
 
     private func stillAnswersRex(_ card: BlockedCard) -> Bool {
-        !Task.isCancelled && activity != .unknown && actingRexCard == card
-            && (!checksCmuxClaude || (isVisible && !isSuspended && readsScreen))
+        !Task.isCancelled && (checksCmuxClaude || activity != .unknown) && actingRexCard == card
+            && (!checksCmuxClaude || (isVisible && !isSuspended && cmuxConnected && readsScreen))
             && card.conversationGeneration == inputConversationGeneration
             && canAnswerRex(Self.rexKey(of: card), in: actingSessionCheck)
     }
@@ -1437,7 +1456,7 @@ final class BlockedCardStore {
     private func holdAnsweredRexCall() {
         guard let card = actingRexCard, let key = Self.rexKey(of: card), let session = actingSessionCheck else { return }
         answeredRexKeys[session.sessionID, default: []].insert(key)
-        visibleWorkingClaudeRun = nil
+        visibleClaudeRun = nil
     }
 
     private func typeDroid(_ typing: BlockedScreenIO.Typing, on card: BlockedCard,
@@ -1630,13 +1649,11 @@ final class BlockedCardStore {
     var droidCallStillOpen: (@MainActor (ChatPendingRequest, String) async -> Bool)?
 
     private func observe() async -> DialogObservation? {
-        if checksCmuxClaude, !isVisible || isSuspended { return nil }
-        let watchID = workingClaudeWatch?.id
+        if checksCmuxClaude, !isVisible || isSuspended || !cmuxConnected { return nil }
+        let watchID = claudeDialogWatch?.id
         guard let screen = try? await io.readScreen() else {
-            if progress == .acting, let watchID, workingClaudeWatch?.id == watchID {
-                workingClaudeWatch?.previous = nil
-                workingClaudeWatch?.confirmed = nil
-                visibleWorkingClaudeRun = nil
+            if progress == .acting, let watchID, claudeDialogWatch?.id == watchID {
+                sampleClaudeDialog(nil)
             }
             if program == .devin, awaitingSession {
                 droidStartupGuidance = String(localized: "Chat could not read this terminal. Open it to check whether Devin has started.")
@@ -1663,11 +1680,8 @@ final class BlockedCardStore {
         }
         let observation = DialogObservation(
             screen: screen, program: program, activity: activity, resolvedToolUseIDs: resolvedToolUseIDs)
-        if progress == .acting, visibleWorkingClaudeRun != nil, workingClaudeWatch?.id == watchID,
-           workingClaudeSample(observation) != workingClaudeWatch?.confirmed {
-            workingClaudeWatch?.previous = nil
-            workingClaudeWatch?.confirmed = nil
-            visibleWorkingClaudeRun = nil
+        if progress == .acting, let watchID, claudeDialogWatch?.id == watchID {
+            sampleClaudeDialog(observation)
         }
         if program.pinsComposerToSession, let dialog = observation.result.dialog {
             guard let target = try? await io.droidTarget?(), target.shows(dialog) else {
@@ -1711,8 +1725,8 @@ final class BlockedCardStore {
         guard reported == .working || reported == .idle, readsScreen, case .card(let shown) = content,
               shown.dialog.fingerprint.matches(dialog.fingerprint),
               !checksCmuxClaude || shown.cmuxRead == screen.cmuxDialogRead else { return false }
-        if readsWorkingClaude {
-            guard let sample = workingClaudeSample(read), workingClaudeWatch?.confirmed == sample else { return false }
+        if checksCmuxClaude {
+            guard let sample = claudeDialogSample(read), claudeDialogWatch?.confirmed == sample else { return false }
         }
         if readRexRequests != nil {
             guard canAnswerRex(Self.rexKey(of: shown), in: captureSessionCheck?()) else { return false }
@@ -1720,22 +1734,44 @@ final class BlockedCardStore {
         return true
     }
 
-    private func workingClaudeSample(_ observation: DialogObservation) -> ClaudeDialogSample? {
-        guard let dialog = observation.result.dialog, dialog.kind != .claudeWorkspaceTrust,
+    private func claudeDialogSample(_ observation: DialogObservation) -> ClaudeDialogSample? {
+        guard let dialog = observation.result.dialog,
               observation.screen.cmuxDialogRead?.holder.program == .claude else { return nil }
         return ClaudeDialogSample(fingerprint: dialog.fingerprint, read: observation.screen.cmuxDialogRead,
-                                 run: observation.screen.workingClaudeRun)
+                                 run: observation.screen.claudeRun)
+    }
+
+    /// A failed replay or an unanchored view of history cannot confirm a dialog's disappearance.
+    private func sampleClaudeDialog(_ read: DialogObservation?) {
+        if let prior = claudeDialogWatch?.displayed, let read, let stamp = read.screen.cmuxDialogRead,
+           stamp.holder != prior.read?.holder || read.screen.claudeRun != prior.run {
+            // A replacement process must qualify independently, even if it draws the same dialog.
+            claudeDialogWatch?.forgetOccupant()
+            visibleClaudeRun = nil
+            if progress != .acting { clear() }
+        }
+        let evidence: ClaudeDialogWatch.Evidence?
+        if let read, let sample = claudeDialogSample(read) {
+            evidence = sample.read?.showsLiveRows == true ? .dialog(sample) : .viewport(sample)
+        } else if let read, case .none = read.result, let stamp = read.screen.cmuxDialogRead,
+                  stamp.showsLiveRows, stamp.holder.program == .claude {
+            evidence = .absent
+        } else {
+            evidence = nil
+        }
+        claudeDialogWatch?.saw(evidence, at: clock.now(), interval: timing.watchInterval)
     }
 
     private func present(_ read: DialogObservation) {
         let observation: DialogObservation
-        if readsWorkingClaude {
-            let sample = workingClaudeSample(read)
-            if workingClaudeWatch?.previous != sample {
-                workingClaudeWatch?.previous = nil
-                workingClaudeWatch?.confirmed = nil
-            }
-            observation = sample != nil && workingClaudeWatch?.confirmed == sample ? read : read.withoutDialog
+        if checksCmuxClaude {
+            // A tap always checks the actual screen. An inconclusive read leaves the last
+            // confirmed card in place, but cannot authorize input to a different dialog.
+            guard let watch = claudeDialogWatch, watch.displayed == claudeDialogSample(read) else { return }
+            if read.result.dialog != nil, watch.displayed == nil { return }
+            // Keep the host's existing generic Blocked fallback. An unsolicited
+            // excerpt alone does not open a card for an idle or working agent.
+            observation = read.result.excerpt != nil && activity != .blocked ? read.withoutDialog : read
         } else {
             observation = read
         }
@@ -1794,12 +1830,12 @@ final class BlockedCardStore {
         if next != .none, answerHandedTurnBack { answerHandedTurnBack = false }
         if next != content { content = next }
         if let key = rexKey, let session = shownSessionCheck, answeredRexKeys[session.sessionID]?.contains(key) == true {
-            visibleWorkingClaudeRun = nil
-        } else if let confirmed = workingClaudeWatch?.confirmed, confirmed.read?.showsLiveRows == true,
+            visibleClaudeRun = nil
+        } else if let confirmed = claudeDialogWatch?.confirmed, confirmed.read?.showsLiveRows == true,
                   let count = confirmed.read?.localWrites, count >= 0 {
-            visibleWorkingClaudeRun = confirmed.run
+            visibleClaudeRun = confirmed.run
         } else {
-            visibleWorkingClaudeRun = nil
+            visibleClaudeRun = nil
         }
     }
 
@@ -1846,7 +1882,7 @@ final class BlockedCardStore {
     }
 
     private func clear() {
-        visibleWorkingClaudeRun = nil
+        visibleClaudeRun = nil
         if content != .none { content = .none }
         if unreadableNote != nil { unreadableNote = nil }
         if progress != .ready { progress = .ready }

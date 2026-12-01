@@ -361,7 +361,7 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
 
     let groups: [Group]
     let workspaces: [Workspace]
-    /// For a queued replacement, the panes whose Agent reports agreed in every
+    /// For a queued replacement, the panes whose foreground identities agreed in every
     /// inventory it replaced. Nil on a snapshot read directly from the wire.
     private(set) var continuousAgentPanes: Set<String>?
     private enum CodingKeys: String, CodingKey { case groups, workspaces }
@@ -371,7 +371,7 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
         var next = self
         next.continuousAgentPanes = Set(uniqueTerminals.compactMap { id, terminal -> String? in
             guard previous.continuousAgentPanes?.contains(id) != false, let old = prior[id],
-                  terminal.foregroundPID == old.foregroundPID, terminal.agentState == old.agentState,
+                  terminal.foregroundPID == old.foregroundPID,
                   terminal.agentSource == old.agentSource, terminal.foregroundExecutable == old.foregroundExecutable
             else { return nil }
             return id

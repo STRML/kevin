@@ -1664,7 +1664,7 @@ final class ConsoleStore {
             dismissedLaunchNotices: dismissedLaunchNotices, timing: chatTiming, now: chatNow)
         if hostProjection is CmuxConsoleProjection, program == .claude {
             let id = agent.id
-            store.blocked.onWorkingClaudeDialogChange = { [weak self, weak store] run in
+            store.blocked.onVisibleClaudeDialogChange = { [weak self, weak store] run in
                 guard let self, let store, self.chatStores[id] === store,
                       self.visibleClaudeDialogs[id] != run else { return }
                 self.visibleClaudeDialogs[id] = run
@@ -3905,7 +3905,7 @@ final class ConsoleStore {
     private func agentsWithVisibleClaudeDialogs() -> [ConsoleAgent] {
         guard !visibleClaudeDialogs.isEmpty else { return agents }
         let liveDialogs = visibleClaudeDialogs.filter { id, run in
-            (projections[id.hostID] as? CmuxConsoleProjection)?.workingClaudeRuns[id.paneID]?.id == run
+            (projections[id.hostID] as? CmuxConsoleProjection)?.claudeRuns[id.paneID]?.id == run
         }
         guard !liveDialogs.isEmpty else { return agents }
         return agents.map { agent in

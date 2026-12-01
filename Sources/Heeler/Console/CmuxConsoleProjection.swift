@@ -64,9 +64,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private(set) var terminalsByPane: [String: ConsoleTerminal] = [:]
     private(set) var agentsByPane: [String: ConsoleAgent] = [:]
     private(set) var lastKnownAgentsByPane: [String: ConsoleAgent] = [:]
-    /// A PID or status can change and change back between two Chat reads.
-    /// Only uninterrupted Working reports from this connection share a run.
-    private(set) var workingClaudeRuns: [String: (pid: Int, id: UUID)] = [:]
+    /// A Claude foreground process can leave and return between Chat reads.
+    /// Its run follows the process on this connection across status reports.
+    private(set) var claudeRuns: [String: (pid: Int, id: UUID)] = [:]
     private(set) var sidebarRevision: UInt64 = 0
     let latency: Duration? = nil
     let syncError: String? = nil
@@ -254,7 +254,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             let previous = self.inventory
             self.inventory = inventory
             if status == .connected, let previous, inventory.hasSameRows(as: previous),
-               inventory.continuousAgentPanes?.isSuperset(of: workingClaudeRuns.keys) != false {
+               inventory.continuousAgentPanes?.isSuperset(of: claudeRuns.keys) != false {
                 updateSummaryCells(inventory)
                 return
             }
@@ -263,7 +263,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             terminalsByPane = rows.terminalRows(agents: agents, liveChange: { _ in nil })
             agentsByPane = agents
             updateSummaryCells(inventory)
-            updateWorkingClaudeRuns(inventory)
+            updateClaudeRuns(inventory)
             lastKnownAgentsByPane = agents
             let paths = Dictionary(inventory.workspaces.compactMap { space in
                 space.currentDirectory.map { (space.id, $0) }
@@ -321,19 +321,19 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         }
     }
 
-    private func updateWorkingClaudeRuns(_ inventory: CmuxInventory) {
+    private func updateClaudeRuns(_ inventory: CmuxInventory) {
         var runs: [String: (pid: Int, id: UUID)] = [:]
         for terminal in inventory.workspaces.lazy.flatMap(\.terminals) {
             guard let agent = agentsByPane[terminal.id]?.agent, agent.kind == ChatProgram.claude.rawValue,
-                  agent.status == .working, let pid = terminal.foregroundPID, pid > 0 else { continue }
-            if let current = workingClaudeRuns[terminal.id], current.pid == pid,
+                  let pid = terminal.foregroundPID, pid > 0 else { continue }
+            if let current = claudeRuns[terminal.id], current.pid == pid,
                inventory.continuousAgentPanes?.contains(terminal.id) != false {
                 runs[terminal.id] = current
             } else {
                 runs[terminal.id] = (pid, UUID())
             }
         }
-        workingClaudeRuns = runs
+        claudeRuns = runs
     }
 
     func displayedDialogFrame(_ id: ConsoleAgent.ID, program: ChatProgram) -> TerminalDialogFrame? {
@@ -405,7 +405,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         inventory = nil
         for cell in summaryCells.values { cell.value = nil }
         summaryCells.removeAll()
-        workingClaudeRuns.removeAll()
+        claudeRuns.removeAll()
         for id in Array(surfaces.keys) { drop(id, reason: reason) }
         detaching.removeAll()
         chatTypings.removeAll()
