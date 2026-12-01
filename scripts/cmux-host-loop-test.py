@@ -1405,6 +1405,56 @@ class AttachmentTests(unittest.TestCase):
         later.assert_ok(self.reattach(later, 4, reopen=True))
         later.assert_ok(self.reattach(later, 5))
 
+    def test_nothing_waiting_is_typed_once_the_reply_pipe_is_dead(self):
+        loop = self.start(timing={"poll": 30, "list": 30, "renew": 30, "heartbeat": 30})
+        self.size(loop)
+        time.sleep(0.2)
+        loop.reading.clear()
+        # One line of output frees the reader, which then waits, so the pipe can be closed.
+        loop.send(id=2, gen=1, cmd="settle", surface_id=ONE)
+        time.sleep(0.3)
+        loop.process.stdout.close()
+        batch = b"".join(
+            json.dumps({
+                "id": number, "gen": 1, "cmd": "input", "surface_id": ONE, "text": text,
+                "attachment": loop.attachments[ONE], "deadline": host_now() + 30}).encode() + b"\n"
+            for number, text in ((3, "a"), (4, "b"), (5, "c")))
+        loop.process.stdin.write(batch)
+        loop.process.stdin.flush()
+        self.assertEqual(loop.wait_exit(), 0)
+        self.assertEqual([p["text"] for p in loop.fake.called("mobile.terminal.input")], ["a"])
+        self.assertIsNone(loop.fake.pane_size())
+
+    def test_a_loop_told_to_stop_while_cmux_answers_types_nothing(self):
+        for number in (signal.SIGHUP, signal.SIGTERM):
+            loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
+            self.size(loop)
+            loop.fake.slow = {"mobile.terminal.viewport": 0.3}
+            loop.send(id=2, gen=1, cmd="key", surface_id=ONE, key="enter")
+            time.sleep(0.1)
+            loop.process.send_signal(number)
+            self.assertEqual(loop.result(2)["error"]["code"], "disconnected", number)
+            self.assertEqual(loop.wait_exit(), 0)
+            self.assertEqual(self.inputs(loop), [])
+            self.assertIsNone(loop.fake.pane_size())
+
+    def test_a_loop_that_cannot_tell_whether_it_was_replaced_types_nothing(self):
+        loop = self.start(timing={"poll": 30, "list": 30, "renew": 30})
+        self.size(loop)
+        marker = Path(loop.fake.state.name, "exec-" + loop.client)
+        marker.unlink()
+        marker.mkdir()
+        for number, fields in enumerate(
+                [{"cmd": "input", "text": "a"}, {"cmd": "key", "key": "enter"}, {"cmd": "close"},
+                 {"cmd": "create_terminal"}], start=2):
+            loop.send(id=number, gen=1, surface_id=ONE, **fields)
+            self.assertEqual(loop.result(number)["error"]["code"], "host_state", fields)
+        self.assertEqual(self.inputs(loop), [])
+        self.assertEqual(loop.fake.called("surface.create"), [])
+        loop.send(id=9, gen=1, cmd="detach", surface_id=ONE)
+        loop.assert_ok(loop.result(9))
+        self.assertIsNone(loop.fake.pane_size())
+
     def test_an_exec_replaced_while_cmux_answers_carries_nothing_out(self):
         for fields in ({"cmd": "input", "text": "a"}, {"cmd": "key", "key": "enter"}, {"cmd": "close"},
                        {"cmd": "viewport", "columns": 50, "rows": 30}, {"cmd": "settle"}, {"cmd": "scroll", "lines": 2, "column": 7, "row": 4}):

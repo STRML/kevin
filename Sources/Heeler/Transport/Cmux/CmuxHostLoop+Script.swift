@@ -1255,10 +1255,19 @@ class Loop:
             self.stopping = True
             raise Failure("superseded", "A newer connection replaced this one")
 
+    def leaving(self):
+        """Whether this loop is on its way out: told to stop, or with nobody left to answer."""
+        return self.stopping or self.output.broken
+
     def still_wanted(self):
-        """Asked again after any wait: a newer loop may have started, and past the deadline the
-        app may have told the user the command failed."""
+        """Asked before anything is done, and again after any wait. A newer loop may have started,
+        this one may be leaving, and past the deadline the app may have told the user it failed."""
         self.require_current()
+        if self.state.read("exec-" + self.client) != self.execution:
+            # A marker that cannot be read is no leave to act.
+            raise Failure("host_state", "Could not tell whether a newer connection replaced this one")
+        if self.leaving():
+            raise Failure("disconnected", "This connection is closing")
         if host_now() > self.deadline:
             raise Failure("expired", "The command came too late and was not carried out")
 
@@ -1303,7 +1312,7 @@ class Loop:
         return len(self.output.buffer) >= OUTPUT_LIMIT
 
     def dispatch(self):
-        while b"\n" in self.pending and not self.stopping and not self.backlogged():
+        while b"\n" in self.pending and not self.leaving() and not self.backlogged():
             line, self.pending = self.pending.split(b"\n", 1)
             self.handle(line)
 

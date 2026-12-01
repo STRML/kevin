@@ -217,8 +217,9 @@ Of what the loop sends, the viewport request with no size is therefore what stop
 disconnect can still land between that question and the key. What a clear answers after a disconnect is read in source
 only.
 
-The same directory holds `exec-<install>`, which retires an earlier loop of one install. A retired loop reads it before
-each poll, renews nothing and leaves. It gives its sizes back, and leaves any disconnect it hears of to its successor,
+The same directory holds `exec-<install>`, which retires an earlier loop of one install. A loop acts on a command only
+while that file names it, and takes nothing more once it is told to stop or its output is gone. A retired loop reads
+the file before each poll, renews nothing and leaves. It gives its sizes back, and leaves any disconnect it hears of to its successor,
 since the user may have reopened the terminal meanwhile. In the overlap probe a replaced loop had exited 0.17 s after
 its successor was started, and a resumed one 0.89 s after it resumed (measured, one run).
 
