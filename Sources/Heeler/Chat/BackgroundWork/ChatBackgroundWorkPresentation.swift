@@ -6,7 +6,7 @@ import Foundation
 /// to run: with the Host away or the read failing its row freezes, and work
 /// silent for longer than it runs says when it was last seen.
 struct ChatBackgroundWorkPresentation: Equatable, Sendable {
-    /// The rows the strip shows before "+N more".
+    /// The rows the strip shows; the sheet lists them all.
     static let stripLimit = 3
 
     enum Status: Equatable, Sendable {
