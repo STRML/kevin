@@ -75,7 +75,8 @@ async function snapshot(requests, { userActive, complain, book }) {
   return { terminals, notices, watched };
 }
 
-function paneRecords({ terminals, notices, watched }, book) {
+function paneRecords({ terminals, notices, watched }, book, requests) {
+  const feed = () => requests.request("feed.list", { pending_only: true });
   const records = new Map();
   for (const terminal of terminals) {
     const surface = terminal.id.toUpperCase();
@@ -87,6 +88,9 @@ function paneRecords({ terminals, notices, watched }, book) {
       notice: notices.get(surface) ?? null,
       watched: surface === watched,
       since: book.since,
+      surface,
+      feed,
+      current: () => book.paneFor(surface),
     });
   }
   return records;
@@ -365,7 +369,7 @@ async function watch({ directory, connect, book, notifier, userActive, timings, 
       if (ending.signal.aborted) break;
       if (book.boot !== boot) continue;
       book.keepOnly(new Set(state.terminals.map((terminal) => terminal.id.toUpperCase())));
-      report(notifier, book, paneRecords(state, book), isFirst);
+      report(notifier, book, paneRecords(state, book, connection), isFirst);
       isFirst = false;
       book.save();
       onSettled();

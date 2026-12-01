@@ -187,13 +187,80 @@ suite("cmux push contents", () => {
     await settle();
   };
 
-  test("carries the surface, kind and folder, and no cmux text", async () => {
+  test("carries the surface, kind, folder and what the notice says", async () => {
     startHelper();
     await finishTurn();
     assert.equal(sent.length, 1);
-    const { ts, ...payload } = sent[0].payload;
+    const { ts, detail, ...payload } = sent[0].payload;
     assert.ok(Number.isInteger(ts));
     assert.deepEqual(payload, { pane: surfaceId("a"), kind: "claude", status: "done", project: "a", title: "Claude" });
+    assert.deepEqual([detail.k, detail.text], ["done", "secret transcript text"]);
+  });
+
+  const session = "0199c1de-1111-7222-8333-444455556666";
+  const workstream = `cmux-feed-v1:${Buffer.from("claude").toString("base64url")}:${Buffer.from(session).toString("base64url")}`;
+  const ask = async () => {
+    await settle();
+    cmux.hook("a", "UserPromptSubmit", 100, "claude", { session_id: workstream });
+    await settle();
+    cmux.feedItems = [
+      {
+        id: "item",
+        workstream_id: workstream,
+        status: "pending",
+        kind: "question",
+        created_at: new Date().toISOString(),
+        questions: [{ header: "Database", prompt: "Which store?", options: [{ label: "Postgres" }] }],
+      },
+    ];
+    cmux.notify("a", "Permission");
+  };
+
+  test("carries the question and its options from cmux's feed", async () => {
+    startHelper();
+    await ask();
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => payload.detail), [
+      { k: "question", head: "Database", text: "Which store?", opts: ["Postgres"] },
+    ]);
+    assert.ok(!logs.join("\n").includes("Which store"));
+  });
+
+  test("says nothing beyond the status, and looks nothing up, with include_text false", async () => {
+    writeFileSync(join(directory, "cmux-notify.json"), JSON.stringify({ include_text: false }));
+    startHelper();
+    await ask();
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => [payload.title, payload.detail]), [["Claude", undefined]]);
+    assert.ok(!cmux.requests.includes("feed.list"));
+  });
+
+  test("says nothing beyond the status when the options file cannot be read as JSON", async () => {
+    writeFileSync(join(directory, "cmux-notify.json"), "{include_text: false");
+    startHelper();
+    await finishTurn();
+    assert.deepEqual(sent.map(({ payload }) => payload.detail), [undefined]);
+  });
+
+  test("sends without a detail that takes more than a second to find", async () => {
+    startHelper();
+    await settle();
+    cmux.slow.set("feed.list", 4000);
+    const began = Date.now();
+    await ask();
+    await waitFor(() => sent.length === 1, "the push", 2500);
+    assert.ok(Date.now() - began < 2200, `${Date.now() - began} ms`);
+    assert.equal(sent[0].payload.detail, undefined);
+  });
+
+  test("sends the plain alert when the one with a detail is too large", async () => {
+    sendResult = (count) => {
+      if (count === 1) throw Object.assign(new Error("payload too large"), { code: "too_large" });
+      return "ok";
+    };
+    startHelper();
+    await finishTurn();
+    assert.deepEqual(sent.map(({ payload }) => payload.detail?.k), ["done", undefined]);
   });
 
   for (const [source, kind] of [["codex", "codex"], ["omp", "omp"], ["antigravity", "agy"]]) {
@@ -216,14 +283,7 @@ suite("cmux push contents", () => {
     assert.deepEqual(sent.map(({ payload }) => payload.kind), ["omp"]);
   });
 
-  test("includes the notification text only when the owner opts in", async () => {
-    writeFileSync(join(directory, "cmux-notify.json"), JSON.stringify({ include_text: true }));
-    startHelper();
-    await finishTurn();
-    assert.equal(sent[0].payload.title, "secret transcript text");
-  });
-
-  test("logs no notification text", async () => {
+  test("logs nothing the alert says", async () => {
     startHelper();
     await finishTurn();
     assert.ok(!logs.join("\n").includes("secret transcript text"));

@@ -1,6 +1,8 @@
 // What cmux's notification list and event stream say about a pane (ADR 0070).
 // cmux words these for display, so anything not listed here means nothing.
 
+import { isSessionId } from "./transcript.js";
+
 const NOTICE_WORDS = [
   ["permission", "permission"],
   ["error", "error"],
@@ -45,6 +47,16 @@ const processId = (value) => {
 
 const surfaceNamed = (value) => (typeof value === "string" && value !== "" ? value.toUpperCase() : null);
 
+// cmux names a session `cmux-feed-v1:<base64 source>:<base64 agent session id>`.
+function sessionIn(payload) {
+  if (typeof payload.session_id !== "string") return null;
+  const [scheme, , encoded] = payload.session_id.split(":");
+  if (scheme !== "cmux-feed-v1" || !encoded) return null;
+  const id = Buffer.from(encoded, "base64url").toString("utf8");
+  if (!isSessionId(id)) return null;
+  return { id, workstream: payload.session_id, cwd: typeof payload.cwd === "string" ? payload.cwd : null };
+}
+
 // Only a submitted prompt proves the Agent moved on. A subagent's tools run
 // beside a prompt that still waits, so no tool hook counts as work.
 function hookSignal(event) {
@@ -58,6 +70,7 @@ function hookSignal(event) {
     // name a shell that is gone at once.
     lastingProcess: payload._source === "claude",
     activity: HOOK_ACTIVITY.get(payload.hook_event_name) ?? null,
+    session: sessionIn(payload),
   };
 }
 

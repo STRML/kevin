@@ -195,6 +195,22 @@ Notification service (APNs), signed with an APNs key that you create in your
 own Apple Developer account and keep on that Mac in a file only you can read.
 With no key configured, the Host sends nothing.
 
+### What a notification says
+
+For an agent in cmux, a notification says what the agent is asking or said:
+a question and its options, the command, file path or web address it wants
+permission for, a plan's summary, the opening of its last answer, or an error's
+text. The Host Helper takes this from cmux on your Mac, from the end of that
+session's Claude Code or Codex transcript, or from cmux's own notification. It
+reads nothing else of those files and logs none of it.
+
+This text is carried only inside the encrypted envelope described below, and the
+alert text Apple can read stays generic. Your device decrypts it and shows it in
+the notification, so it can appear on your lock screen. To control that, use
+iOS Settings > Notifications > Kevin > Show Previews. To stop the Host from
+including it, put `{"include_text": false}` in the file `cmux-notify.json` in
+the Host Helper's folder on your Mac.
+
 ### Data sent to APNs
 
 For every notification, the Host sends Apple:

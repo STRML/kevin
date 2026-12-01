@@ -1,31 +1,56 @@
 // Sends cmux panes' Blocked, Error and Done through the Helper's notifier
-// (ADR 0070). A push names the Agent and the folder and carries nothing cmux
-// wrote, unless the owner asks for the notification's text.
+// (ADR 0070). A push names the Agent and the folder, and inside its sealed
+// envelope says what the Agent asks or said, unless the owner turns that off.
 
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 import { createNotifier } from "../notifications/notifier.js";
 import { registeredSessions } from "../shared/delivery/registrations.js";
-import { forDisplay } from "../shared/display-text.js";
 import { tmuxKindLabel } from "../tmux/turn-state.js";
+import { cmuxDetail } from "./detail.js";
 import { holdsDialog, isReadNotice } from "./signals.js";
 import { CmuxTurnState, cmuxDecisionSignature } from "./turn-state.js";
 
 export const CMUX_SESSION = "cmux";
 const OPTIONS_FILE = "cmux-notify.json";
 
+// On unless the owner turns it off. A file that cannot be understood may be the
+// owner turning it off, so it counts as off.
 function includesText(directory) {
+  let text;
   try {
-    return JSON.parse(readFileSync(join(directory, OPTIONS_FILE), "utf8"))?.include_text === true;
+    text = readFileSync(join(directory, OPTIONS_FILE), "utf8");
+  } catch (error) {
+    return error.code === "ENOENT";
+  }
+  try {
+    return JSON.parse(text)?.include_text !== false;
   } catch {
     return false;
   }
 }
 
+const REMEMBERED_DETAILS = 200;
+
+/** Each decision's detail, so a send tried again says what the first one did. */
+function detailMemory() {
+  const found = new Map();
+  return async (decision, look) => {
+    if (found.has(decision)) return found.get(decision);
+    const detail = await look();
+    if (detail !== null) {
+      if (found.size >= REMEMBERED_DETAILS) found.clear();
+      found.set(decision, detail);
+    }
+    return detail;
+  };
+}
+
 export const wantsCmuxFollower = (directory) => registeredSessions(directory).includes(CMUX_SESSION);
 
 export function cmuxNotifier({ directory, log, retryTimers, sendAlert }) {
+  const remembered = detailMemory();
   return createNotifier({
     directory,
     log,
@@ -39,7 +64,9 @@ export function cmuxNotifier({ directory, log, retryTimers, sendAlert }) {
     inspectItem(pane, turns) {
       if (pane.kind === null) return null;
       const status = turns.agentStatus;
-      const text = includesText(directory) ? forDisplay(pane.notice?.body) : null;
+      const wanted = status === "idle" ? "done" : status;
+      const decision = [pane.surface, pane.session?.id, wanted, turns.episode, turns.turn, pane.notice?.id].join(" ");
+      const look = () => cmuxDetail({ status: wanted, pane, notice: pane.notice, feed: pane.feed, current: pane.current });
       return {
         kind: pane.kind,
         status,
@@ -50,7 +77,8 @@ export function cmuxNotifier({ directory, log, retryTimers, sendAlert }) {
         }),
         wireAttention: status,
         project: pane.cwd === null ? null : basename(pane.cwd),
-        title: text || tmuxKindLabel(pane.kind),
+        title: tmuxKindLabel(pane.kind),
+        detail: includesText(directory) ? () => remembered(decision, look) : undefined,
       };
     },
     retryTimers,

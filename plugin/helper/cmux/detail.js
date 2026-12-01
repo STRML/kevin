@@ -1,0 +1,252 @@
+// What a cmux alert says beyond the status (ADR 0070). A detail must belong to
+// the pane's session and to the turn its notification is about: where nothing
+// certainly does, the notification's own words are all that is said.
+
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+import { claudeEntries, codexEntries } from "./transcript.js";
+
+// A request and the notification that shows it are made about together.
+const REQUEST_LEAD_MS = 10_000;
+const NOTICE_LAG_MS = 5000;
+// cmux writes some times to the second.
+const SECOND_MS = 1000;
+// With no turn start known, only what was said just before the notification counts.
+const RECENT_MS = 120_000;
+
+const NOTICE_CLASSES = { blocked: ["permission", "waiting"], error: ["error"], done: ["completed"] };
+
+const parsed = (text) => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+};
+
+const instant = (value) => {
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? at : null;
+};
+
+const textIn = (value) => (typeof value === "string" ? value : "");
+const listIn = (value) => (Array.isArray(value) ? value : []);
+
+/** Markdown as the plain text a notification can show. */
+const plain = (markdown) =>
+  textIn(markdown)
+    .replace(/^\s*```.*$/gm, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^\s{0,3}(#{1,6}|>)\s*/gm, "")
+    .replace(/(\*\*|__|`)/g, "")
+    .replace(/\n{2,}/g, "\n")
+    .trim();
+
+function permissionDetail(tool, input) {
+  const fields = typeof input === "string" ? parsed(input) : input;
+  if (typeof fields !== "object" || fields === null) {
+    // cmux cuts a long input, which then no longer parses.
+    return { k: "permission", head: tool, text: textIn(input) };
+  }
+  const command = Array.isArray(fields.command) ? fields.command.join(" ") : fields.command;
+  const target = [command, fields.file_path, fields.url, fields.path].find((value) => typeof value === "string");
+  const text = [target, fields.description].filter((value) => typeof value === "string" && value !== "").join("\n");
+  return { k: "permission", head: tool, text };
+}
+
+function questionDetail(questions, wordsKey) {
+  const first = listIn(questions)[0];
+  if (typeof first?.[wordsKey] !== "string") return null;
+  return {
+    k: "question",
+    head: first.header,
+    text: first[wordsKey],
+    opts: listIn(first.options).map((option) => option?.label),
+  };
+}
+
+const planDetail = (text) => (plain(text) === "" ? null : { k: "plan", text: plain(text) });
+
+const FEED_KINDS = {
+  question: (item) => questionDetail(item.questions, "prompt"),
+  permissionRequest: (item) => permissionDetail(item.tool_name, item.tool_input),
+  exitPlan: (item) => planDetail(item.plan_summary || item.plan),
+};
+
+async function fromFeed({ feed, pane, turn }) {
+  const workstream = pane.session?.workstream;
+  if (!workstream || feed === undefined) return null;
+  const answer = await feed();
+  const fitting = listIn(answer?.items).filter((item) => {
+    const at = instant(item?.created_at);
+    return (
+      item.workstream_id === workstream &&
+      item.status === "pending" &&
+      Object.hasOwn(FEED_KINDS, item.kind) &&
+      at !== null &&
+      at + SECOND_MS > Math.max(turn.start, turn.end - REQUEST_LEAD_MS) &&
+      at <= turn.end + NOTICE_LAG_MS
+    );
+  });
+  // Two that fit leave no telling which the notification is about.
+  return fitting.length === 1 ? FEED_KINDS[fitting[0].kind](fitting[0]) : null;
+}
+
+const blocksOf = (entry) => listIn(entry.message?.content);
+
+const isPrompt = (entry) =>
+  entry.type === "user" &&
+  (typeof entry.message?.content === "string" ||
+    (blocksOf(entry).some((block) => block.type === "text") && !blocksOf(entry).some((block) => block.type === "tool_result")));
+
+/** The conversation's own entries up to the notification, each with its time. */
+function claudeConversation(entries, sessionId, turn) {
+  return entries
+    .filter((entry) => !entry.isSidechain && !entry.isMeta && (entry.sessionId ?? sessionId) === sessionId)
+    .map((entry) => ({ ...entry, at: instant(entry.timestamp) }))
+    .filter((entry) => entry.at !== null && entry.at <= turn.end + NOTICE_LAG_MS);
+}
+
+/** What was written in this turn: after its prompt, and not before it began. */
+function ofThisTurn(conversation, turn) {
+  const promptAt = conversation.findLastIndex(isPrompt);
+  const after = conversation.slice(promptAt + 1);
+  if (turn.start > 0) return after.filter((entry) => entry.at + SECOND_MS > turn.start);
+  return promptAt < 0 ? [] : after.filter((entry) => turn.end - entry.at <= RECENT_MS);
+}
+
+function openToolDetail(entries) {
+  const results = new Set(entries.flatMap(blocksOf).filter((block) => block.type === "tool_result").map((block) => block.tool_use_id));
+  const open = entries
+    .filter((entry) => entry.type === "assistant")
+    .flatMap(blocksOf)
+    .filter((block) => block.type === "tool_use" && !results.has(block.id));
+  const asked = open.findLast((block) => block.name === "AskUserQuestion" || block.name === "ExitPlanMode");
+  if (asked?.name === "AskUserQuestion") return questionDetail(asked.input?.questions, "question");
+  if (asked !== undefined) return planDetail(asked.input?.plan);
+  // Of two tools still open, either may be the one that waits.
+  return open.length === 1 ? permissionDetail(open[0].name, open[0].input) : null;
+}
+
+const textOf = (entry) =>
+  blocksOf(entry)
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("\n");
+
+const lastWords = (entries, wants) =>
+  entries.filter((entry) => entry.type === "assistant" && wants(entry) && textOf(entry) !== "").at(-1);
+
+const CLAUDE_READERS = {
+  blocked: (entries) => openToolDetail(entries),
+  done(entries) {
+    const last = lastWords(entries, (entry) => !entry.isApiErrorMessage);
+    return last === undefined ? null : { k: "done", text: plain(textOf(last)) };
+  },
+  error(entries) {
+    const last = lastWords(entries, (entry) => entry.isApiErrorMessage === true);
+    return last === undefined ? null : { k: "error", text: textOf(last) };
+  },
+};
+
+const completion = (entries) =>
+  entries.findLast((entry) => entry.type === "event_msg" && entry.payload?.type === "task_complete")?.payload;
+
+const CODEX_READERS = {
+  blocked(entries) {
+    const outputs = new Set(
+      entries.filter((entry) => entry.payload?.type === "function_call_output").map((entry) => entry.payload.call_id),
+    );
+    const call = entries.findLast(
+      (entry) =>
+        entry.payload?.type === "function_call" &&
+        entry.payload.name === "request_user_input" &&
+        !outputs.has(entry.payload.call_id),
+    );
+    return call === undefined ? null : questionDetail(parsed(call.payload.arguments)?.questions, "question");
+  },
+  done(entries) {
+    const done = completion(entries);
+    if (typeof done?.last_agent_message !== "string") return null;
+    return { k: "done", tookMs: done.duration_ms, text: plain(done.last_agent_message) };
+  },
+  error(entries) {
+    const message = completion(entries)?.error?.message;
+    return typeof message === "string" ? { k: "error", text: message } : null;
+  },
+};
+
+async function fromTranscript({ status, pane, turn, home }) {
+  const sessionId = pane.session?.id;
+  if (!sessionId) return null;
+  if (pane.kind === "claude") {
+    const configDir = pane.homes?.claude || join(home, ".claude");
+    const entries = await claudeEntries({ configDir, sessionId, cwd: pane.session.cwd });
+    if (entries === null) return null;
+    return CLAUDE_READERS[status](ofThisTurn(claudeConversation(entries, sessionId, turn), turn));
+  }
+  if (pane.kind !== "codex") return null;
+  const codexHome = pane.homes?.codex || join(home, ".codex");
+  const entries = await codexEntries({ codexHome, sessionId });
+  if (entries === null) return null;
+  const earliest = turn.start > 0 ? turn.start - SECOND_MS : turn.end - RECENT_MS;
+  const within = entries.filter((entry) => {
+    const at = instant(entry.timestamp);
+    return at !== null && at >= earliest && at <= turn.end + NOTICE_LAG_MS;
+  });
+  return CODEX_READERS[status](within);
+}
+
+function fromNotice({ status, notice }) {
+  if (!notice.body) return null;
+  const kind = status !== "blocked" ? status : notice.class === "permission" ? "permission" : "question";
+  return { k: kind, text: notice.body };
+}
+
+function duration(ms) {
+  const seconds = Math.round(ms / 1000);
+  const [hours, minutes] = [Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60)];
+  const parts = [hours && `${hours}h`, (hours || minutes) && `${minutes}m`, `${seconds % 60}s`];
+  return parts.filter(Boolean).join(" ");
+}
+
+const withDuration = (detail, turn) => {
+  if (detail?.k !== "done") return detail;
+  const { tookMs = turn.start > 0 ? turn.end - turn.start : null, ...rest } = detail;
+  return tookMs > 0 ? { ...rest, head: `Finished in ${duration(tookMs)}` } : rest;
+};
+
+const attempt = async (source) => {
+  try {
+    return await source();
+  } catch {
+    // Nothing is logged: what failed may quote the conversation.
+    return null;
+  }
+};
+
+/**
+ * The detail for one decision, or null. `pane` and `notice` are what the
+ * decision was made from, `feed` answers cmux's pending requests, and `current`
+ * says what is known of the pane now.
+ */
+export async function cmuxDetail({ status, pane, notice, feed, current = () => pane, home = homedir() }) {
+  if (!NOTICE_CLASSES[status]?.includes(notice?.class)) return null;
+  const start = pane.strongAt <= notice.createdAt + NOTICE_LAG_MS ? (pane.strongAt ?? 0) : 0;
+  const turn = { start, end: notice.createdAt };
+  const sources = [
+    ...(status === "blocked" ? [() => fromFeed({ feed, pane, turn })] : []),
+    () => fromTranscript({ status, pane, turn, home }),
+    () => fromNotice({ status, notice }),
+  ];
+  let found = null;
+  for (let next = 0; found === null && next < sources.length; next += 1) {
+    found = await attempt(sources[next]);
+  }
+  // A prompt or a question since then, even one that came while reading, has moved the pane on.
+  const now = current();
+  const movedOn =
+    (now.strongAt ?? 0) > turn.end + NOTICE_LAG_MS || (status === "blocked" && (now.requestAt ?? 0) > turn.end + NOTICE_LAG_MS);
+  return movedOn ? null : withDuration(found, turn);
+}
