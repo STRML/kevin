@@ -55,6 +55,7 @@ TIMING = {
     "fresh": 0.15,
     "guard": [0.2, 0.2, 0.3, 0.5],
     "environments": 0.2,
+    "launch": 30.0,
 }
 
 BOOTSTRAP = r"""
@@ -66,13 +67,30 @@ namespace = {"__name__": "cmux_host_loop"}
 with open(source_path, encoding="utf-8") as handle:
     exec(compile(handle.read(), "cmux_host_loop", "exec"), namespace)
 
+login_shell = options.pop("login_shell", None)
+if login_shell:
+    real = namespace["pwd"]
+    class Login:
+        @staticmethod
+        def getpwuid(uid):
+            return type("Entry", (), {"pw_shell": login_shell, "pw_dir": real.getpwuid(uid).pw_dir})
+    namespace["pwd"] = Login
+
+failures = {
+    "missing": FileNotFoundError(2, "No such file or directory"),
+    "denied": PermissionError(13, "Permission denied"),
+    "unnamed": OSError("AF_UNIX path too long"),
+}
+opened = []
+
 def connect():
     sys.stderr.write("connect %f\n" % time.monotonic())
     sys.stderr.flush()
     step = plan.pop(0) if plan else "missing"
-    if step == "missing":
-        raise FileNotFoundError(2, "No such file or directory")
-    return socket.socket(fileno=step), "/fake/cmux.sock"
+    if step in failures:
+        raise failures[step]
+    opened.append(socket.socket(fileno=step))
+    return opened[-1], "/fake/cmux.sock"
 
 def environments():
     sys.stderr.write("environments\n")
@@ -90,8 +108,10 @@ def processes():
         raise OSError(1, "Operation not permitted")
     return text
 
-sys.exit(namespace["main"](argv, connect=connect, timing=timing, processes=processes, environments=environments,
-                           **options))
+status = namespace["main"](argv, connect=connect, timing=timing, processes=processes, environments=environments,
+                           **options)
+sys.stderr.write("left open %d\n" % sum(connection.fileno() >= 0 for connection in opened))
+sys.exit(status)
 """
 
 
@@ -171,6 +191,9 @@ class FakeCmux:
         self.state = tempfile.TemporaryDirectory()
         self.discarded = False
         self.launched: list = []
+        # Methods on which cmux drops the connection.
+        self.cut: set = set()
+        self.unnamed = False
 
     def discard(self):
         self.state.cleanup()
@@ -218,6 +241,9 @@ class FakeCmux:
                         connection.shutdown(socket.SHUT_RDWR)
                         return
                     request = json.loads(line)
+                    if request["method"] in self.cut:
+                        connection.shutdown(socket.SHUT_RDWR)
+                        return
                     reply = self._reply(request["method"], request.get("params", {}))
                     if reply is None:
                         continue
@@ -339,6 +365,8 @@ class FakeCmux:
     _surface_send_key = _mobile_terminal_input
 
     def _surface_create(self, params):
+        if self.unnamed:
+            return ok({})
         self.screens[NEW] = ""
         self.workspaces[0]["terminals"].append(terminal(NEW, "new"))
         return ok({"workspace_id": params.get("workspace_id", WORKSPACE), "surface_id": NEW})
@@ -373,8 +401,8 @@ class Loop:
         options = dict({"state_dir": self.fake.state.name, "first_generation": 0}, **(options or {}))
         steps, inherited = [], []
         for step in plan:
-            if step == "missing":
-                steps.append("missing")
+            if step != "up":
+                steps.append(step)
                 continue
             ours, theirs = socket.socketpair()
             self.fake.serve(ours)
@@ -401,6 +429,8 @@ class Loop:
         self.stderr: list = []
         self.reading = threading.Event()
         self.reading.set()
+        # How much of the output is read at a time, and the rest after each.
+        self.pace = (65536, 0.0)
         self.threads = [
             threading.Thread(target=self._read_stdout, daemon=True),
             threading.Thread(target=self._read_stderr, daemon=True),
@@ -413,17 +443,24 @@ class Loop:
         test.addCleanup(self.stop)
 
     def _read_stdout(self):
+        buffer = bytearray()
         while True:
             self.reading.wait()
+            size, rest = self.pace
             try:
-                line = self.process.stdout.readline()
-            except ValueError:
+                data = self.process.stdout.read1(size)
+            except (OSError, ValueError):
                 return
-            if not line:
+            if not data:
                 return
-            event = json.loads(line)
-            self.seen.append(event)
-            self.events.put(event)
+            buffer += data
+            while b"\n" in data and b"\n" in buffer:
+                line, _, remainder = bytes(buffer).partition(b"\n")
+                buffer = bytearray(remainder)
+                event = json.loads(line)
+                self.seen.append(event)
+                self.events.put(event)
+            time.sleep(rest)
 
     def _read_stderr(self):
         for line in self.process.stderr:
@@ -716,6 +753,33 @@ class ConnectionTests(unittest.TestCase):
         loop.expect("unavailable", reason="auth_required")
         self.assertEqual({name for name, _ in fake.calls}, {"mobile.workspace.list"})
 
+    def test_a_socket_that_refuses_this_user_does_not_read_as_a_stopped_cmux(self):
+        for step, detail in (("denied", "Permission denied"), ("unnamed", "path too long")):
+            event = Loop(self, plan=(step,)).expect("unavailable")
+            self.assertEqual(event["reason"], "socket_error", event)
+            self.assertIn(detail, event["detail"])
+
+    def test_the_connection_to_cmux_is_closed_on_the_way_out(self):
+        for mode in ("loop", "probe"):
+            loop = Loop(self, mode=mode)
+            loop.expect("inventory" if mode == "loop" else "connected")
+            loop.process.stdin.close()
+            self.assertEqual(loop.wait_exit(), 0)
+            until(lambda: "left open 0\n" in loop.stderr, what="%s closed" % mode)
+
+    def test_an_attach_that_loses_cmux_while_releasing_the_old_one_attaches_nothing(self):
+        loop = Loop(self, plan=("up", "up"), timing={"poll": 30, "list": 30, "renew": 30})
+        loop.expect("inventory")
+        loop.attach()
+        loop.send(id=2, gen=1, cmd="viewport", surface_id=ONE, columns=50, rows=30)
+        loop.assert_ok(loop.result(2))
+        until(lambda: loop.size_held() == (50, 30), what="size")
+        loop.fake.cut = {"mobile.terminal.viewport"}
+        loop.send(id=3, gen=1, cmd="attach", surface_id=ONE, reopen=True)
+        reply = loop.result(3)
+        loop.fake.cut = set()
+        self.assertEqual(reply.get("error", {}).get("code"), "disconnected", reply)
+
     def test_input_while_disconnected_is_refused_and_never_replayed(self):
         loop = Loop(self, plan=("missing", "missing", "missing", "up"), timing={"backoff": [0.25]})
         loop.expect("unavailable", reason="not_running")
@@ -957,7 +1021,60 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(loop.result(1)["error"]["code"], "not_found")
         self.assertEqual(list(Path(fake.state.name).glob("launch-*")), [])
 
-    def test_a_launch_file_nobody_ran_is_swept_after_a_day(self):
+    def unrun(self, **options):
+        """A loop whose new terminal has not started its program yet, and the file it will read."""
+        loop = Loop(self, **options)
+        loop.expect("inventory")
+        loop.send(id=1, gen=1, cmd="create_terminal", argv=["claude"], env={"API_KEY": "secret"})
+        loop.assert_ok(loop.result(1))
+        return loop, self.script_of(loop.fake.called("surface.create")[0])
+
+    def test_a_new_terminal_with_a_program_is_started_at_once(self):
+        loop, _ = self.unrun()
+        self.assertEqual([p["surface_id"] for p in loop.fake.called("mobile.terminal.replay")], [NEW])
+
+    def test_a_launch_file_nobody_ran_goes_while_the_loop_runs(self):
+        loop, path = self.unrun(timing={"launch": 0.4, "renew": 0.05})
+        self.assertTrue(path.exists())
+        until(lambda: not path.exists(), what="swept launch file")
+        self.assertIsNone(loop.process.poll())
+
+    def test_a_launch_file_nobody_ran_goes_after_the_loop_has_left(self):
+        loop, path = self.unrun(timing={"launch": 0.8})
+        loop.process.stdin.close()
+        self.assertEqual(loop.wait_exit(), 0)
+        # The terminal may still be about to read it.
+        self.assertTrue(path.exists())
+        until(lambda: not path.exists(), what="swept launch file")
+
+    def test_a_launch_file_goes_even_when_the_loop_is_killed(self):
+        loop, path = self.unrun(timing={"launch": 0.4})
+        loop.process.kill()
+        loop.process.wait()
+        until(lambda: not path.exists(), what="swept launch file")
+
+    def test_a_terminal_cmux_does_not_name_leaves_no_launch_file(self):
+        fake = FakeCmux()
+        fake.unnamed = True
+        loop = Loop(self, fake=fake)
+        loop.expect("inventory")
+        loop.send(id=1, gen=1, cmd="create_terminal", argv=["claude"], env={"A": "b"})
+        self.assertEqual(loop.result(1)["error"]["code"], "error")
+        self.assertEqual(list(Path(fake.state.name).glob("launch-*")), [])
+
+    @unittest.skipUnless(os.path.exists("/bin/tcsh"), "needs tcsh")
+    def test_a_login_shell_that_reads_no_such_command_still_launches(self):
+        loop, path = self.unrun(options={"login_shell": "/bin/tcsh"})
+        call = loop.fake.called("surface.create")[0]
+        path.write_text(path.read_text().replace("exec claude", "exec /bin/echo ran"))
+        with tempfile.TemporaryDirectory() as home:
+            completed = subprocess.run(
+                ["/bin/bash", "--noprofile", "--norc", "-c", "exec -l " + call["initial_command"]],
+                env={"KEVIN_LAUNCH": str(path), "HOME": home, "PATH": "/usr/bin:/bin"},
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+        self.assertEqual(completed.stdout.decode().split()[-1:], ["ran"], completed.stderr)
+
+    def test_a_launch_file_left_long_ago_is_swept_at_the_start(self):
         fake = FakeCmux()
         old = Path(fake.state.name) / "launch-old.sh"
         new = Path(fake.state.name) / "launch-new.sh"
@@ -1747,6 +1864,36 @@ class EnvironmentTtyTests(unittest.TestCase):
 
 
 class BackpressureTests(unittest.TestCase):
+    def flooded(self):
+        loop = Loop(self, timing={"silence": 0.8})
+        loop.expect("inventory")
+        loop.attach()
+        loop.expect("grid")
+        return loop
+
+    def pinged(self, loop, seconds):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline and loop.process.poll() is None:
+            try:
+                loop.send(cmd="ping")
+            except OSError:
+                return
+            time.sleep(0.2)
+
+    def test_a_reader_that_is_slow_but_reading_is_not_taken_for_gone(self):
+        loop = self.flooded()
+        loop.pace = (8192, 0.05)
+        loop.fake.screens[ONE] = "x" * 600000
+        self.pinged(loop, 3.0)
+        self.assertIsNone(loop.process.poll(), "left while its output was being read")
+
+    def test_a_reader_that_stops_altogether_is_taken_for_gone(self):
+        loop = self.flooded()
+        loop.reading.clear()
+        loop.fake.screens[ONE] = "x" * 600000
+        self.pinged(loop, 4.0)
+        self.assertEqual(loop.process.poll(), 0)
+
     def test_a_stalled_reader_stops_the_commands_and_loses_no_reply(self):
         loop = Loop(self)
         loop.expect("inventory")
@@ -1776,6 +1923,19 @@ class BackpressureTests(unittest.TestCase):
 
 
 class ProbeTests(unittest.TestCase):
+    def test_the_real_connector_says_why_a_path_cannot_be_used(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "program.py"
+            source.write_text(program(), encoding="utf-8")
+            path = Path(directory) / ("long-" * 30)
+            path.write_text("")
+            completed = subprocess.run(
+                [SYSTEM_PYTHON, "-I", str(source), "probe", "kevin"],
+                env={"HOME": directory, "CMUX_SOCKET_PATH": str(path)}, capture_output=True, timeout=10)
+        event = json.loads(completed.stdout)
+        self.assertEqual(event["reason"], "socket_error", event)
+        self.assertIn("path too long", event["detail"])
+
     def test_a_probe_answers_once_and_exits(self):
         loop = Loop(self, mode="probe")
         loop.expect("connected")

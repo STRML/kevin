@@ -1,6 +1,7 @@
 extension CmuxHostLoop {
     /// Runs under macOS's own Python 3.9 with the standard library alone.
     static let program = #"""
+import errno
 import json
 import os
 import pwd
@@ -28,6 +29,8 @@ TIMING = {
     "fresh": 4.0,
     "guard": [0.5, 1.0, 3.0, 10.0, 30.0],
     "environments": 5.0,
+    # How long a launch file, which holds a terminal's environment, waits for that terminal's shell.
+    "launch": 120.0,
 }
 # What cmux answers when there is no longer a size to give back.
 GONE = ("not_found", "detached")
@@ -36,7 +39,6 @@ DEFAULT_STATE = "~/.cache/kevin-cmux"
 COMMAND_LIMIT = 4 * 1024 * 1024
 # Past this much unread output no further command is taken, so replies are never dropped.
 OUTPUT_LIMIT = 64 * 1024
-LAUNCH_LIFETIME = 24 * 60 * 60
 NAME = re.compile(r"[A-Za-z0-9-]{1,64}\Z")
 IDENTIFIER = re.compile(r"[0-9a-f]{32}\Z")
 SURFACE_VARIABLE = re.compile(
@@ -48,6 +50,8 @@ VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 # One line that POSIX shells and fish read alike, so the login shell's PATH reaches the program.
 # The variable holds a file's path; the environment's values stay in the file.
 LAUNCH = "exec /bin/sh \"$KEVIN_LAUNCH\""
+# Others, csh among them, take no command beside their login flag.
+LOGIN_SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "fish")
 
 UUID = re.compile(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\Z")
 
@@ -148,13 +152,16 @@ class State:
     def prepare(self):
         os.makedirs(self.directory, mode=0o700, exist_ok=True)
         os.chmod(self.directory, 0o700)
-        for name in os.listdir(self.directory):
-            path = os.path.join(self.directory, name)
-            try:
-                if name.startswith("launch-") and os.stat(path).st_mtime < time.time() - LAUNCH_LIFETIME:
-                    os.remove(path)
-            except FileNotFoundError:
-                pass
+
+    def sweep(self, lifetime):
+        """Removes the launch files whose terminals never read them."""
+        try:
+            for name in os.listdir(self.directory):
+                path = os.path.join(self.directory, name)
+                if name.startswith("launch-") and os.stat(path).st_mtime < time.time() - lifetime:
+                    self.remove(path)
+        except OSError:
+            pass
 
     def create(self, text, prefix, suffix=""):
         """A new 0600 file holding `text`."""
@@ -245,6 +252,8 @@ def connect_socket():
         connection.connect(path)
     except OSError as error:
         connection.close()
+        if error.errno is None:
+            raise OSError("%s: %s" % (error, path))
         raise OSError(error.errno, error.strerror, path)
     return connection, path
 
@@ -303,18 +312,27 @@ def restore(call, surface, participant, fresh=False):
 
 
 def watch(lines, connect, timing, state, client):
-    """Gives back the sizes a loop still held when its end of the pipe closed.
+    """Finishes for a loop whose end of the pipe closed: gives back the sizes it still held and
+    removes the launch files nobody read.
 
-    Something has to outlive a loop that is killed or cannot reach cmux as it leaves, rather
-    than leave the pane to cmux's own expiry.
+    Something has to outlive a loop that is killed or cannot reach cmux as it leaves.
     """
-    held = set()
+    held, launched = set(), {}
     for line in lines:
         entry = json.loads(line)
         if "hold" in entry:
             held.add(tuple(entry["hold"]))
-        else:
+        elif "drop" in entry:
             held.discard(tuple(entry["drop"]))
+        else:
+            launched[entry["launch"]] = time.monotonic()
+    give_back_held(held, connect, timing, state, client)
+    for path, since in launched.items():
+        time.sleep(max(0.0, since + timing["launch"] - time.monotonic()))
+        state.remove(path)
+
+
+def give_back_held(held, connect, timing, state, client):
     for delay in timing["guard"]:
         if not held:
             return
@@ -454,15 +472,19 @@ class Output:
         self.flush()
 
     def flush(self):
+        """Writes what the reader will take now, and says whether it took any."""
+        taken = False
         while self.buffer and not self.broken:
             try:
                 count = os.write(self.descriptor, self.buffer)
             except BlockingIOError:
-                return
+                break
             except OSError:
                 self.broken = True
-                return
+                break
             del self.buffer[:count]
+            taken = True
+        return taken
 
     def drain(self, seconds):
         deadline = time.monotonic() + seconds
@@ -538,11 +560,12 @@ def launch_of(command, state):
     if not arguments and not environment:
         return fields, None
     shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/zsh"
+    starter = shell if os.path.basename(shell) in LOGIN_SHELLS else "/bin/zsh"
     script = ["unset KEVIN_LAUNCH", 'rm -f -- "$0"']
     script += ["export %s=%s" % (name, shlex.quote(value)) for name, value in sorted(environment.items())]
     script += [SHIMS, REPORT_TTY]
     script.append("exec " + " ".join(map(shlex.quote, arguments or [shell, "-l"])))
-    fields["initial_command"] = "%s -lic %s" % (shlex.quote(shell), shlex.quote(LAUNCH))
+    fields["initial_command"] = "%s -lic %s" % (shlex.quote(starter), shlex.quote(LAUNCH))
     path = state.create("\n".join(script) + "\n", "launch-", ".sh")
     fields["startup_environment"] = {"KEVIN_LAUNCH": path}
     return fields, path
@@ -618,6 +641,7 @@ class Loop:
     def claim_execution(self):
         """Makes this the one exec of its client that may act."""
         self.state.prepare()
+        self.state.sweep(self.timing["launch"])
         self.state.write("exec-" + self.client, self.execution)
 
     def superseded(self):
@@ -638,7 +662,8 @@ class Loop:
         except Unavailable as error:
             self.unavailable(error.reason, error.detail, cmux)
         except OSError as error:
-            self.unavailable("not_running", str(error), cmux)
+            stopped = error.errno in (errno.ENOENT, errno.ECONNREFUSED)
+            self.unavailable("not_running" if stopped else "socket_error", str(error), cmux)
         except (Lost, Failure) as error:
             self.unavailable("socket_error", str(error), cmux)
         else:
@@ -878,7 +903,8 @@ class Loop:
         entries = [entry]
         if self.guard is None:
             self.guard = self.start_guard()
-            entries = [{"hold": list(key)} for key in self.held]
+            # A new watcher is told everything held so far.
+            entries = [{"hold": list(key)} for key in self.held] + ([entry] if "launch" in entry else [])
         if self.guard is None:
             return
         try:
@@ -947,6 +973,11 @@ class Loop:
             # The watcher takes what is left from here.
             os.close(self.guard)
             self.guard = None
+        self.state.sweep(self.timing["launch"])
+
+    def close_link(self):
+        if self.cmux is not None:
+            self.cmux.close()
 
     def attachment(self, command):
         surface = uuid_of(command, "surface_id")
@@ -975,6 +1006,8 @@ class Loop:
             raise Failure("not_found", "Terminal surface not found")
         if surface in self.attached:
             self.release(self.attached[surface])
+        if self.cmux is None:
+            raise Failure("disconnected", "cmux was lost while the earlier size was given back")
         # A new attachment is a new name to cmux, so only the user may undo a disconnect.
         if command.get("reopen") is True:
             self.state.reopen(self.client, surface)
@@ -1084,6 +1117,8 @@ class Loop:
         params, launch = launch_of(command, self.state)
         if workspace:
             params["workspace_id"] = workspace
+        if launch:
+            self.tell_guard({"launch": launch})
         try:
             result = self.call("surface.create", params)
         except Failure as error:
@@ -1092,10 +1127,18 @@ class Loop:
             raise
         surface, workspace = result.get("surface_id"), result.get("workspace_id")
         if not surface or not workspace:
+            if launch:
+                self.state.remove(launch)
             raise Failure("error", "cmux did not name the terminal it created")
         # Attachable before the next list.
         self.listed[surface] = workspace
         self.list_at = 0.0
+        if launch:
+            try:
+                # Reading a terminal starts one the Mac has not shown, while its launch file waits.
+                self.call("mobile.terminal.replay", {"surface_id": surface})
+            except Failure:
+                pass
         return {"surface_id": surface, "workspace_id": workspace}
 
     def close_target(self, command):
@@ -1188,6 +1231,7 @@ class Loop:
             if self.superseded():
                 self.stopping = True
                 return None
+            self.state.sweep(self.timing["launch"])
         if self.cmux is None and time.monotonic() >= self.retry_at:
             self.connect()
         if self.output.buffer:
@@ -1223,16 +1267,21 @@ class Loop:
                 readers = [] if waiting or self.backlogged() else [descriptor]
                 readable, writable, _ = select.select(readers, writers, [], wait)
                 if writable:
-                    self.output.flush()
+                    held_back = self.backlogged()
+                    if self.output.flush() and held_back:
+                        # Nothing is read meanwhile, so output being taken is the sign of life.
+                        self.heard_at = time.monotonic()
                 if readable and not self.stopping:
                     self.read(descriptor)
         finally:
             self.leave()
+            self.close_link()
             self.output.drain(EXIT_FLUSH_SECONDS)
 
 
 def probe(loop):
     loop.connect()
+    loop.close_link()
     loop.output.drain(EXIT_FLUSH_SECONDS)
 
 
