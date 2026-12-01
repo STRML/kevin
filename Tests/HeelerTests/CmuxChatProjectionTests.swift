@@ -313,3 +313,23 @@ extension CmuxChatProjectionTests {
         #expect(keys.failure == nil)
     }
 }
+
+extension CmuxChatProjectionTests {
+    /// Stop shows the reason a key was not sent, and the queue behind it goes too.
+    @Test(.timeLimit(.minutes(1))) func aKeyCmuxCannotPressKeepsItsReasonForStop() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.answerAttaches()
+        let pane = f.pane
+        let keys = ChatAgentKeysStore { [weak p] names in try await p?.sendAgentKeys(names, to: pane) }
+        guard case .withheld(let reason) = await keys.deliver(["f1"]) else {
+            Issue.record("A key that never left was reported as possibly sent")
+            return
+        }
+        #expect(reason.contains("f1"))
+        #expect(keys.failure == reason)
+        #expect(await f.typed().isEmpty)
+    }
+}
