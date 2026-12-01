@@ -8,7 +8,6 @@ struct ConsoleConnectionDetailRequest: Identifiable, Equatable {
 struct ConsoleHostsTabRequest {
     let id = UUID()
     var hostID: Host.ID?
-    var showsSetupGuide = false
     var opensHostHelper = false
     var showsSettings = false
     let origin: ConsoleTab?
@@ -391,11 +390,6 @@ extension ConsoleView {
                 opensHostHelper: opensHostHelper,
                 origin: usesSidebarNavigation || currentTab == .hosts ? nil : currentTab)
         }
-        showHosts()
-    }
-
-    func presentHostSetupGuide() {
-        hostsTabRequest = ConsoleHostsTabRequest(showsSetupGuide: true, origin: nil)
         showHosts()
     }
 

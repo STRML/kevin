@@ -37,11 +37,6 @@ struct SettingsViewTests {
         #expect(!rows.contains(.privacyPolicy))
     }
 
-    @Test func setupGuideIsNotOfferedWhileTheHerdrPluginIsNotOffered() {
-        #expect(!AppIdentity.offersHerdrPlugin)
-        #expect(!SettingsView.aboutRows.contains(.setupGuide))
-    }
-
     @Test func acknowledgementsRouteIsOfferedUnderAboutByIdentity() throws {
         // Identity alone is not enough (#161 review finding 1): the row must
         // also map to AcknowledgementsView through the shared destination seam.

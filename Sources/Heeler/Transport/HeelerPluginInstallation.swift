@@ -138,6 +138,8 @@ struct HeelerPluginInstallation: Equatable, Sendable {
         }
     }
 
+    private static let recognizedRepository = "ZingerLittleBee/Heeler"
+
     let pluginID: String
     let pluginRoot: String?
     /// The manifest's version string as herdr reported it.
@@ -169,7 +171,7 @@ struct HeelerPluginInstallation: Equatable, Sendable {
     var isOwnGitHubInstall: Bool {
         source == .github
             && repository.map {
-                $0.caseInsensitiveCompare(HostSetupGuide.pluginRepository) == .orderedSame
+                $0.caseInsensitiveCompare(Self.recognizedRepository) == .orderedSame
             } ?? false
     }
 
@@ -222,7 +224,7 @@ struct HeelerPluginInstallation: Equatable, Sendable {
         hasManifestWarning: Bool = false,
         leftoverLegacyIDs: [String] = [],
         disabledCurrentIDSource: Source? = nil,
-        repository: String? = HostSetupGuide.pluginRepository
+        repository: String? = HeelerPluginInstallation.recognizedRepository
     ) {
         self.pluginID = pluginID
         self.pluginRoot = pluginRoot

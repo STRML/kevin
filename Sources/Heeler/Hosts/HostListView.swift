@@ -322,10 +322,6 @@ struct HostListView: View {
     @State private var collapsedGroups: Set<HostHealthGroup>
     @State private var isScanningToPair = false
     @State private var manualFallbackRequested = false
-    @State private var isShowingSetupGuide: Bool
-    /// What the Setup Guide asked for; started once its sheet is gone, so
-    /// the two sheets never overlap.
-    @State private var pendingSetupGuideAction: HostSetupGuideAction?
     /// Stashed while a Host form / Pairing scan sheet dismisses; navigation
     /// waits for `onDismiss` so the TOFU alert is not suppressed mid-transition
     /// (#359).
@@ -339,7 +335,6 @@ struct HostListView: View {
         opensHostHelper: Bool = false,
         usageStore: ((Host.ID) -> AgentUsageStore?)? = nil,
         openUsage: ((Host.ID) -> Void)? = nil,
-        showsSetupGuide: Bool = false,
         connectionStatuses: [Host.ID: EventsSessionStatus] = [:],
         standingFailures: [Host.ID: TransportError] = [:],
         latencies: [Host.ID: Duration] = [:],
@@ -362,7 +357,6 @@ struct HostListView: View {
         self.opensHostHelper = opensHostHelper
         self.usageStore = usageStore
         self.openUsage = openUsage
-        _isShowingSetupGuide = State(initialValue: showsSetupGuide && AppIdentity.offersHerdrPlugin)
         self.connectionStatuses = connectionStatuses
         self.standingFailures = standingFailures
         self.latencies = latencies
@@ -410,9 +404,6 @@ struct HostListView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         Button("Add Manually") { isAddingHost = true }
-                        if AppIdentity.offersHerdrPlugin {
-                            Button("Setup Guide") { isShowingSetupGuide = true }
-                        }
                     }
                 } else {
                     List {
@@ -524,26 +515,6 @@ struct HostListView: View {
                     pointOut(member)
                 } onAddManually: {
                     manualFallbackRequested = true
-                }
-            }
-            .sheet(
-                isPresented: $isShowingSetupGuide,
-                onDismiss: {
-                    switch pendingSetupGuideAction {
-                    case .scanToPair: isScanningToPair = true
-                    case .addManually: isAddingHost = true
-                    case nil: break
-                    }
-                    pendingSetupGuideAction = nil
-                }
-            ) {
-                NavigationStack {
-                    HostSetupGuideView { action in
-                        pendingSetupGuideAction = action
-                        isShowingSetupGuide = false
-                    } onClose: {
-                        isShowingSetupGuide = false
-                    }
                 }
             }
             .sheet(item: $editingHost) { host in

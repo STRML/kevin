@@ -237,8 +237,7 @@ struct ConsoleView: View {
                     isHostsTabSelected = false
                 } else if isHostsTabSelected {
                     hostsTabRequest = hostsTabRequest.map {
-                        ConsoleHostsTabRequest(
-                            hostID: $0.hostID, showsSetupGuide: $0.showsSetupGuide, origin: nil)
+                        ConsoleHostsTabRequest(hostID: $0.hostID, origin: nil)
                     }
                     isShowingHostsSheet = true
                     isHostsTabSelected = false

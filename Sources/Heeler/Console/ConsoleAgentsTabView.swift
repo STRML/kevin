@@ -100,10 +100,6 @@ extension ConsoleView {
             Button("Add Host") { presentHosts() }
                 .buttonStyle(.borderedProminent)
                 .hoverEffect(.highlight)
-            if AppIdentity.offersHerdrPlugin {
-                Button("Setup Guide") { presentHostSetupGuide() }
-                    .hoverEffect(.highlight)
-            }
         }
     }
 
