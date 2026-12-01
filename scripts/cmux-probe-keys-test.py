@@ -41,6 +41,7 @@ class FakePane:
         self.rows = ["READY"] if ready else []
         self.count = 0
         self.revision = 0
+        self.cut: set = set()
 
     def serve(self, connection):
         threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
@@ -86,6 +87,10 @@ class FakePane:
                     "row_space_revision": self.revision, "row_spans": [
                 {"row": n, "column": 0, "text": text} for n, text in enumerate(self.rows)]}
             return {"ok": True, "result": {"render_grid": grid, "size_state": size_state}}
+        if method == "terminal.participant.disconnect":
+            self.cut.add(params["participant_id"])
+        if method == "mobile.terminal.viewport" and "mobile:" + params["client_id"] in self.cut:
+            return {"ok": False, "error": {"code": "detached", "message": "Disconnected"}}
         if method in ("mobile.terminal.input", "mobile.terminal.paste"):
             if "text" not in params:
                 return {"ok": False, "error": {"code": "invalid_params", "message": "Missing text"}}
@@ -155,7 +160,19 @@ class ProbeKeysTests(unittest.TestCase):
         positions = [output.index("| %s |" % step) for step in steps]
         self.assertEqual(positions, sorted(positions))
         self.assertEqual(
-            [p["clear"] for m, p in pane.calls if m == "mobile.terminal.viewport"], [True, True])
+            [p["clear"] for m, p in pane.calls
+             if m == "mobile.terminal.viewport" and p["client_id"] == "heeler-spike-probe"], [True, True])
+
+    def test_measures_what_a_disconnect_of_its_own_viewer_stops(self):
+        pane = FakePane()
+        status, output = self.run_probe(pane)
+        self.assertEqual(status, 0, output)
+        disconnected = [p["participant_id"] for m, p in pane.calls if m == "terminal.participant.disconnect"]
+        self.assertEqual(
+            disconnected, ["mobile:heeler-spike-probe-cut", "mobile:heeler-spike-probe-cut-unsized"])
+        self.assertIn("| viewport, no size | refused: detached |", output)
+        self.assertIn("| clear | refused: detached |", output)
+        self.assertLessEqual(self.targets(pane), {MINE, MINE_WORKSPACE})
 
     def test_saves_replays_of_its_own_pane_when_asked(self):
         pane = FakePane()

@@ -26,6 +26,9 @@ replays for the grid encoder's tests.
 | `mobile.events.subscribe` answers `method_not_found` | captured |
 | Access from sshd | unverified |
 
+A missing socket file, or one nothing listens on, reads as `not_running`. A refusal line reads as `refused`, and any
+other failure to connect as `socket_error` with the system's text.
+
 To check sshd access, run this once the owner allows it:
 
 ```sh
@@ -103,7 +106,10 @@ more than a third.
 | cmux keeps sizes per surface and per `client_id`, and closing a control socket releases nothing | source |
 | cmux clamps columns to 20–300 and rows to 5–120 | source |
 | The policy shown is `smallest` over the Mac and the phone | measured |
-| On the control socket, only `mobile.terminal.viewport` refuses a device the Mac disconnected, with `detached`. Input, paste, replay and `send_key` are not gated there | source |
+| On the control socket, only `mobile.terminal.viewport` refuses a device the Mac disconnected, with `detached`, whether it sets a size, clears one or names none. Input, paste, replay and `send_key` are not gated there | source |
+| `terminal.participant.disconnect` with `participant_id` `mobile:<client_id>` disconnects a viewer from the control socket | source. The probe measures it |
+| cmux disconnects only a participant that is attached, which a viewer becomes by sizing the pane | source |
+| A disconnect lasts until `mobile.terminal.reattach` or until the terminal closes | source |
 | `mobile.terminal.viewport` with a `client_id` and no size changes nothing | source |
 
 The loop does not rely on that expiry, and gives each size back itself. Unless it renewed the size in the last 4 s, it
@@ -124,12 +130,17 @@ therefore name the viewer used last in `~/.cache/kevin-cmux/claim-<surface>`, an
 clears its own size. Under `smallest`, a phone larger than the Mac window does not enlarge the pane.
 
 Because the socket does not gate input, the loop asks `mobile.terminal.viewport` with no size before every input,
-paste, key and close, and once a second. A `detached` answer ends the attachment, and the terminal stays refused to
-that install until the user reopens it. A disconnect that lands between the question and the key is not caught. cmux
-lists a device to disconnect only once it has sized the pane. Live behavior of the disconnect is **unverified**.
+paste, key, close, settle and resize, and once a second. A `detached` answer ends the attachment, and the terminal
+stays refused to that install until the user reopens it. A disconnect that lands between the question and the key is
+not caught.
 
-The same directory holds `exec-<install>`, which retires an earlier loop of one install, and the 0600 file that
-carries a new terminal's environment until its program starts.
+The loop can leave before it hears of a disconnect. Before it names a size, it records
+`sized-<surface>-<name>` in the same directory, and removes the record once the size is known to be gone. A
+`detached` answer to a clear, from a loop or its watcher, refuses the terminal as above. An attach first asks cmux
+about every recorded name. Reopening removes the records, so an old disconnect cannot end the new attachment. Live
+behavior of the disconnect is **unverified**.
+
+The same directory holds `exec-<install>`, which retires an earlier loop of one install.
 
 ## Inventory
 
@@ -153,9 +164,17 @@ A program started this way misses two things that a cmux shell does, so the scri
 - cmux learns a pane's tty when the shell integration sends `report_tty` from a prompt hook. The script sends the same
   line.
 
-The tests run the command under zsh, bash, sh and fish, with stand-ins for `tty` and `nc`. A live launch is
-**unverified**: whether cmux starts it before the terminal is shown or read, what the pane does when the program
-exits, whether the wrappers take effect and whether the tty report arrives.
+A login shell other than sh, bash, zsh, dash, ksh and fish gets the command through `/bin/zsh -lic`, because csh and
+tcsh take no command beside their login flag. Such a shell's own profile does not run for a named program.
+
+The environment travels in a 0600 `launch-*.sh` file that removes itself when it runs. The loop reads the new terminal
+once, which starts one the Mac has not shown (source). A file nobody ran goes after two minutes, removed by the loop,
+by its watcher if the loop has left, or by the next loop. A terminal that starts later than that shows a shell error
+in place of its program.
+
+The tests run the command under zsh, bash, sh and fish, with stand-ins for `tty` and `nc`, and run a tcsh login. A
+live launch is **unverified**: whether reading a terminal starts it, what the pane does when the program exits,
+whether the wrappers take effect and whether the tty report arrives.
 
 ## Foreground process
 
