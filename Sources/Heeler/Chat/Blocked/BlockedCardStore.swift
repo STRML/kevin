@@ -80,7 +80,7 @@ struct BlockedCardClock: Sendable {
 /// Shared by watchers of one cmux pane, including across view and typing lease replacements.
 @MainActor
 final class ClaudeDialogProbePace {
-    private(set) var nextStart: ContinuousClock.Instant?
+    private var nextStart: ContinuousClock.Instant?
     private var reading = false
 
     func begin(at now: ContinuousClock.Instant) -> Bool {
@@ -91,6 +91,12 @@ final class ClaudeDialogProbePace {
     }
 
     func finish() { reading = false }
+
+    func delayUntilNextAttempt(at now: ContinuousClock.Instant, whileReading interval: Duration) -> Duration {
+        if let nextStart, nextStart > now { return nextStart - now }
+        // A prior lease can still be awaiting its reply past the one-second floor.
+        return reading ? interval : .zero
+    }
 }
 
 /// A dialog the parsers know, with the transcript's request for it.
@@ -603,9 +609,7 @@ final class BlockedCardStore {
     private func requestClaudeRead() {
         guard !claudeReadRequested else { return }
         claudeReadRequested = true
-        // A transcript burst shares the next sample. Only an eligible probe
-        // needs to interrupt a parked watcher.
-        if probePace.nextStart.map({ clock.now() >= $0 }) != false { watchSleep?.cancel() }
+        watchSleep?.cancel()
     }
 
     func cmuxConnectionChanged(_ connected: Bool) {
@@ -963,7 +967,12 @@ final class BlockedCardStore {
     // MARK: Watching
 
     private var currentWatchInterval: Duration {
-        if claudeDialogWatch != nil { return timing.watchInterval }
+        if claudeDialogWatch != nil {
+            if claudeReadRequested, progress != .acting {
+                return probePace.delayUntilNextAttempt(at: clock.now(), whileReading: timing.watchInterval)
+            }
+            return timing.watchInterval
+        }
         guard activity != .blocked, content == .none else { return timing.watchInterval }
         switch consecutiveCleanIdleReads {
         case ..<2: return timing.watchInterval
@@ -993,14 +1002,10 @@ final class BlockedCardStore {
             watcher = Task { [weak self] in
                 while !Task.isCancelled {
                     guard let self else { return }
-                    if self.claudeReadRequested {
-                        self.claudeReadRequested = false
-                        self.claudeDialogWatch?.nextRead = self.clock.now()
-                    }
                     await self.refresh()
                     guard !Task.isCancelled else { return }
-                    if self.claudeReadRequested { continue }
                     let interval = self.currentWatchInterval
+                    if interval == .zero { continue }
                     let sleep = Task<Void, Never> { [clock = self.clock] in try? await clock.sleep(interval) }
                     self.watchSleep = sleep
                     await sleep.value
@@ -1026,6 +1031,8 @@ final class BlockedCardStore {
             let now = clock.now()
             guard let watch = claudeDialogWatch, (claudeReadRequested || now >= watch.nextRead),
                   probePace.begin(at: now) else { return }
+            // Consume the wake at admission so another request received during I/O survives.
+            claudeReadRequested = false
         }
         defer { if checksCmuxClaude { probePace.finish() } }
         limitFirstUnknownRead()
