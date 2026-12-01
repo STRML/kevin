@@ -116,7 +116,7 @@ struct CmuxChatTypingTests {
         }
         pane.live = false
         await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
-            try await typing.blockedScreen.typeWhileShowing(.keys(["1"]), { _ in true })
+            try await typing.blockedScreen.type(.keys(["1"]), whileShowing: { _ in true })
         }
         #expect(pane.writes == (afterThePaste ? ["one"] : []))
     }
@@ -127,7 +127,7 @@ struct CmuxChatTypingTests {
         _ = try await typing.readScreen()
         pane.beforeCheckedWrite = { pane.localWrites = 1 }
         await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
-            try await typing.blockedScreen.typeWhileShowing(.keys(["1"]), { _ in true })
+            try await typing.blockedScreen.type(.keys(["1"]), whileShowing: { _ in true })
         }
         #expect(pane.writes.isEmpty)
     }
