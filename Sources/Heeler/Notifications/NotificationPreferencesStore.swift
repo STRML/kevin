@@ -261,6 +261,9 @@ final class NotificationPreferencesStore {
                 if let standing = try await files.readHostHelper()?.notificationStanding(for: host.serverKind), !standing.canRegister {
                     throw HostHelperRequirementError(message: standing.requirement ?? "")
                 }
+                if let requirement = HostHelperApnsState.decode(try? await files.readHelperApnsState())?.requirement {
+                    throw HostHelperRequirementError(message: requirement)
+                }
                 let notify = NotificationTriggerPreferences()
                 try await ceremony.register(
                     host: host, deviceToken: token, notify: notify,
@@ -364,6 +367,7 @@ final class NotificationPreferencesStore {
         if case .updating = states[host.id] { return }
         guard host.serverKind.usesHostHelper || registersHerdrPlugin else {
             await retireHerdrPluginEntry(for: host)
+            guard hosts.contains(host) else { return }
             states[host.id] = .unavailable(
                 message: String(localized: "Kevin sends notifications from a Host Helper, which a Herdr TUI Host does not have."))
             return
@@ -403,6 +407,11 @@ final class NotificationPreferencesStore {
                 states[host.id] = .unavailable(message: standing.requirement ?? "")
                 return
             }
+            // A Mac with no usable Apple push key cannot send, so the row never reads on.
+            if let requirement = read.apns?.requirement {
+                states[host.id] = .unavailable(message: requirement)
+                return
+            }
             states[host.id] = .idle(
                 HostSettings(
                     isRegistered: preferences != nil,
@@ -440,7 +449,8 @@ final class NotificationPreferencesStore {
             }
             return RegistrationRead(
                 registration: reading.offersRemoval ? try await files.readNotificationRegistration() : nil,
-                standing: reading.notificationStanding(for: host.serverKind), helper: reading.presentation)
+                standing: reading.notificationStanding(for: host.serverKind), helper: reading.presentation,
+                apns: HostHelperApnsState.decode(try? await files.readHelperApnsState()))
         }
     }
 
@@ -685,6 +695,9 @@ private struct RegistrationRead: Sendable {
     /// Nil on a Host whose notifications come from the plugin.
     let standing: HostHelperNotificationStanding?
     let helper: HostHelperPresentation?
+    /// What the Helper says of its Apple push key; nil on a Host without a Helper
+    /// or one that has said nothing.
+    var apns: HostHelperApnsState? = nil
 }
 
 private struct PendingSeenMarks: Sendable {

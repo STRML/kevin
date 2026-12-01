@@ -167,6 +167,6 @@ struct BuildSourceRevision: Equatable, Sendable {
     var shortCommit: String { String(commit.prefix(8)) }
 
     var sourceURL: URL? {
-        URL(string: AppIdentity.upstreamRepositoryURL)?.appending(path: "tree/\(commit)")
+        SettingsView.repositoryURL?.appending(path: "tree/\(commit)")
     }
 }
