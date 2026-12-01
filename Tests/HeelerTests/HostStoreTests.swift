@@ -521,7 +521,8 @@ struct HostStoreTests {
         let confirmed = try store.confirmServerKind(.herdrTUI, for: unconfirmed.id)
 
         #expect(store.consoleHosts == [tui, confirmed, core])
-        #expect(store.supportsLiveActivities(for: unconfirmed.id))
+        // Confirmed as a Herdr TUI Host, it still has no Live Activity in Kevin.
+        #expect(!store.supportsLiveActivities(for: unconfirmed.id))
     }
 
     @Test func coreHostsNeverEnterTheSharedCatalog() throws {

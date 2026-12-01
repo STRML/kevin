@@ -533,29 +533,25 @@ struct HostHelperNotificationsTests {
         await reread.value
     }
 
-    /// Herdr TUI's gate fails closed for its read, as it always has.
-    @Test func aHerdrTUIHostsBannerGateStillFailsClosedDuringAReRead() async throws {
+    /// Kevin writes no Herdr plugin's files, so a Herdr TUI Host never has a banner gate to open.
+    @Test func aHerdrTUIHostNeverOffersABannerOrAToggle() async throws {
         let host = Host.fixture()
         let token = token
         let transport = ScriptedTransport(snapshot: .fixture(agents: []))
-        let ceremony = NotificationRegistrationCeremony(keys: keys)
-        try await ceremony.register(host: host, deviceToken: token, over: transport)
-        let hold = FileAccessHold()
         let preferences = NotificationPreferencesStore(
-            transports: HeldNotificationFiles(
-                provider: ScriptedTransportProvider(transports: [host.id: transport]), hold: hold),
-            deviceToken: { token }, ceremony: ceremony)
+            transports: ScriptedTransportProvider(transports: [host.id: transport]),
+            deviceToken: { token }, ceremony: NotificationRegistrationCeremony(keys: keys))
         preferences.setHosts([host])
         await preferences.refresh()
-        #expect(preferences.confirmedTriggers(for: host.id) != nil)
 
-        await hold.close()
-        let reread = Task { await preferences.refresh() }
-        try await waitUntil("the re-read to begin") { preferences.states[host.id] == .loading }
         #expect(preferences.confirmedTriggers(for: host.id) == nil)
-
-        await hold.open()
-        await reread.value
+        guard case .unavailable = try #require(preferences.states[host.id]) else {
+            Issue.record("a Herdr TUI Host offers no notifications")
+            return
+        }
+        await preferences.setNotificationsEnabled(true, for: host)
+        #expect(preferences.confirmedTriggers(for: host.id) == nil)
+        #expect(await transport.replacedNotificationRegistrations.isEmpty)
     }
 
     // MARK: What can drive an activity

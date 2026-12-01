@@ -707,11 +707,12 @@ struct AcknowledgementsRouteIdentityTests {
         #expect(!caseBody.contains("LabeledContent("))
     }
 
-    @Test func aboutRowsKeepAcknowledgementsWhenSiblingLinksVary() {
+    @Test func aboutRowsKeepAcknowledgementsWhileKevinHasNoRepositoryLinks() {
         #expect(SettingsView.aboutRows.first == .version)
         #expect(SettingsView.aboutRows.contains(.acknowledgements))
-        #expect(SettingsView.aboutRows.contains(.starOnGitHub))
-        #expect(SettingsView.aboutRows.contains(.privacyPolicy))
+        // Kevin has no repository of its own yet, so no row presents another one as its.
+        #expect(!SettingsView.aboutRows.contains(.starOnGitHub))
+        #expect(!SettingsView.aboutRows.contains(.privacyPolicy))
     }
 
     /// Slice of the `aboutRow` switch's `.acknowledgements` case. Scoped to
