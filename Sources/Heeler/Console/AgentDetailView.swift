@@ -401,10 +401,7 @@ struct AgentDetailView: View {
         let priorChanges = changes.store
         let priorFiles = files
         let priorShell = openTerminal.shell
-        // A notification already returns from a pushed Shell Terminal on a repeat landing.
-        // Do this before taking the snapshot so that automatic pop cannot invalidate this tap.
-        if shellRoute != nil { shellRoute = nil }
-        let priorRoute = shellRoute
+        var priorRoute = shellRoute
         func stillHere() -> Bool {
             scenePhase == .active && isVisible() && chatProgram == program
                 && changes.store === priorChanges && files === priorFiles
@@ -412,7 +409,13 @@ struct AgentDetailView: View {
         }
         guard stillHere(), console.notificationCardReady(for: agent, keepingTo: pin) else { return }
         let found = await notificationRouter.checkCard(ticket, for: agent.id, stillHere: stillHere) {
-            await console.hasNotificationCard(for: agent, program: program, keepingTo: pin)
+            // The normal repeat landing pops a pushed Shell Terminal. Apply it only when this
+            // visible detail actually claims the tap, before the asynchronous observation.
+            if priorRoute != nil {
+                shellRoute = nil
+                priorRoute = nil
+            }
+            return await console.hasNotificationCard(for: agent, program: program, keepingTo: pin)
         }
         guard found, !Task.isCancelled, notificationRouter.cardLanding == ticket, stillHere(),
               let chat = console.chatStore(for: agent, program: program) else { return }
