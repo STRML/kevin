@@ -41,7 +41,7 @@ WORKSPACE = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
 OTHER_WORKSPACE = "DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD"
 
 NOBODY = "0" * 32
-ATTACHED = {"detach", "input", "key", "viewport", "clear_viewport", "settle", "scroll", "click"}
+ATTACHED = {"detach", "input", "key", "viewport", "clear_viewport", "settle", "scroll", "click", "wheel"}
 REFUSAL = "ERROR: Access denied - only processes started inside cmux can connect"
 
 TIMING = {
@@ -1695,6 +1695,200 @@ class ScrollTests(unittest.TestCase):
         time.sleep(0.3)
         self.assertIsNone(loop.size_held())
         self.assertEqual(list(Path(loop.fake.state.name).glob("claim-*")), [])
+
+
+class WheelTests(unittest.TestCase):
+    """One SGR wheel event a command, behind a gate that asks the pane itself, a reservation that
+    paces every surface, and a deadline that holds through the gate's own replay."""
+
+    def start(self, **timing):
+        loop = Loop(self, timing=dict({"raw_wheel": True}, **timing))
+        loop.expect("inventory")
+        loop.attach()
+        return loop
+
+    def wheel(self, loop, identifier, **fields):
+        command = dict({"direction": "up", "column": 7, "row": 4}, **fields)
+        deadline = command.pop("deadline", None)
+        extra = {} if deadline is None else {"deadline": deadline}
+        loop.send(id=identifier, gen=1, cmd="wheel", surface_id=ONE, **command, **extra)
+        return loop.result(identifier)
+
+    def test_sends_one_sgr_event_at_a_one_based_cell_and_says_how_it_went(self):
+        loop = self.start(wheel_gap=0.0)
+        loop.expect("grid")
+        up = self.wheel(loop, 2, direction="up", wheel_seq=5)
+        down = self.wheel(loop, 3, direction="down", wheel_seq=6, column=0, row=0)
+        for reply in (up, down):
+            loop.assert_ok(reply)
+        self.assertEqual(
+            [call["text"] for call in loop.fake.called("mobile.terminal.input")],
+            ["\x1b[<64;8;5M", "\x1b[<65;1;1M"])
+        self.assertEqual(
+            {call["client_id"] for call in loop.fake.called("mobile.terminal.input")}, {loop.participant()})
+        self.assertEqual((up["delivery"], up["wheel_seq"], up["surface_id"]), ("sent", 5, ONE))
+        self.assertIsInstance(up["after_seq"], int)
+
+    def test_stays_off_until_the_queuing_check_is_in(self):
+        loop = Loop(self)
+        loop.expect("inventory")
+        loop.attach()
+        self.assertEqual(self.wheel(loop, 2)["error"]["code"], "no_sgr")
+        self.assertEqual(loop.fake.called("mobile.terminal.input"), [])
+
+    def test_refuses_what_is_not_a_wheel(self):
+        loop = self.start(wheel_gap=0.0)
+        bad = [{"direction": "sideways"}, {"direction": None}, {"column": -1}, {"row": 1.5}, {"column": "3"},
+               {"wheel_seq": "1"}]
+        for number, fields in enumerate(bad, start=2):
+            self.assertEqual(self.wheel(loop, number, **fields)["error"]["code"], "invalid", fields)
+        self.assertEqual(loop.fake.called("mobile.terminal.input"), [])
+
+    def test_a_cell_outside_the_pane_as_it_is_now_is_refused(self):
+        loop = self.start(wheel_gap=0.0)
+        columns, rows = 80, 24
+        for number, cell in enumerate([{"column": columns}, {"row": rows}], start=2):
+            self.assertEqual(self.wheel(loop, number, **cell)["error"]["code"], "invalid", cell)
+        loop.assert_ok(self.wheel(loop, 9, column=columns - 1, row=rows - 1))
+
+    def test_the_gate_reads_the_pane_each_time_and_splits_fallback_from_refusal(self):
+        loop = self.start(wheel_gap=0.0)
+        fallback = [[mode(1000)], [mode(1002), mode(1006, on=False)], [mode(1003), mode(1006, ansi=True)]]
+        refused = [[], [mode(1006)], [mode(1000, on=False), mode(1006)], [mode(1000, ansi=True), mode(1006)],
+                   [mode(9), mode(1006)]]
+        number = 2
+        for modes in fallback:
+            loop.fake.modes = modes
+            self.assertEqual(self.wheel(loop, number)["error"]["code"], "no_sgr", modes)
+            number += 1
+        for modes in refused:
+            loop.fake.modes = modes
+            self.assertEqual(self.wheel(loop, number)["error"]["code"], "no_mouse", modes)
+            number += 1
+        self.assertEqual(loop.fake.called("mobile.terminal.input"), [])
+        loop.fake.modes = [mode(1002), mode(1006)]
+        loop.assert_ok(self.wheel(loop, number))
+        # Tracking gone after that good wheel: the next one reads it fresh and sends nothing.
+        loop.fake.modes = [mode(1002, on=False), mode(1006)]
+        self.assertEqual(self.wheel(loop, number + 1)["error"]["code"], "no_mouse")
+        self.assertEqual(len(loop.fake.called("mobile.terminal.input")), 1)
+
+    def test_only_the_alternate_screen_and_only_an_anchor_cmux_echoed(self):
+        loop = self.start(wheel_gap=0.0)
+        loop.fake.active_screen = "primary"
+        self.assertEqual(self.wheel(loop, 2)["error"]["code"], "no_mouse")
+        loop.fake.active_screen = "alternate"
+        loop.fake.ignores_anchor = True
+        self.assertEqual(self.wheel(loop, 3)["error"]["code"], "no_mouse")
+        self.assertEqual(loop.fake.called("mobile.terminal.input"), [])
+        loop.fake.ignores_anchor = False
+        loop.assert_ok(self.wheel(loop, 4))
+        replays = [call for call in loop.fake.called("mobile.terminal.replay") if call.get("anchor") == "screen"]
+        self.assertTrue(replays)
+
+    def test_a_wheel_less_than_the_gap_after_the_last_attempt_is_paced_either_way(self):
+        loop = self.start(wheel_gap=0.3)
+        loop.assert_ok(self.wheel(loop, 2, direction="up"))
+        self.assertEqual(self.wheel(loop, 3, direction="down")["error"]["code"], "paced")
+        self.assertEqual(len(loop.fake.called("mobile.terminal.input")), 1)
+        time.sleep(0.35)
+        loop.assert_ok(self.wheel(loop, 4, direction="down"))
+        self.assertEqual(len(loop.fake.called("mobile.terminal.input")), 2)
+
+    def test_an_attempt_whose_answer_was_lost_still_paces_the_next(self):
+        loop = self.start(wheel_gap=0.3)
+        loop.fake.cut.add("mobile.terminal.input")
+        self.assertEqual(self.wheel(loop, 2)["error"]["code"], "unknown_delivery")
+        loop.fake.cut.clear()
+        self.assertEqual(self.wheel(loop, 3)["error"]["code"], "paced")
+
+    def test_a_queued_answer_is_passed_on_and_still_paces(self):
+        loop = self.start(wheel_gap=0.3)
+        loop.fake.cold.add(ONE)
+        reply = self.wheel(loop, 2)
+        self.assertEqual(reply["delivery"], "queued")
+        self.assertEqual(self.wheel(loop, 3)["error"]["code"], "paced")
+
+    def test_the_floor_holds_across_loops_and_reattaches_on_one_surface(self):
+        loop = self.start(wheel_gap=0.3)
+        loop.assert_ok(self.wheel(loop, 2))
+        other = Loop(self, fake=loop.fake, timing={"raw_wheel": True, "wheel_gap": 0.3})
+        other.expect("inventory")
+        other.attach()
+        self.assertEqual(self.wheel(other, 2)["error"]["code"], "paced")
+        self.assertEqual(len(loop.fake.called("mobile.terminal.input")), 1)
+
+    def test_a_deadline_that_passes_during_the_gates_replay_sends_nothing(self):
+        loop = self.start(wheel_gap=0.0)
+        loop.fake.slow["mobile.terminal.replay"] = 0.3
+        reply = self.wheel(loop, 2, deadline=host_now() + 0.15)
+        self.assertEqual(reply["error"]["code"], "expired")
+        self.assertEqual(loop.fake.called("mobile.terminal.input"), [])
+
+    def test_a_viewer_the_mac_disconnected_during_the_gate_sends_nothing_and_the_loop_lives(self):
+        loop = self.start(wheel_gap=0.0)
+        loop.fake.revoked.add((ONE, loop.participant()))
+        self.assertEqual(self.wheel(loop, 2)["error"]["code"], "revoked")
+        self.assertEqual(loop.fake.called("mobile.terminal.input"), [])
+        self.assertIsNone(loop.process.poll())
+
+    def test_a_wheel_gets_a_replay_and_faster_polling_for_a_while_on_that_attachment_only(self):
+        loop = self.start(wheel_gap=0.0, poll=30.0, boost_gap=0.03, boost_for=0.3)
+        loop.expect("grid")
+        before = len(loop.fake.called("mobile.terminal.replay"))
+        loop.assert_ok(self.wheel(loop, 2))
+        time.sleep(0.2)
+        during = len(loop.fake.called("mobile.terminal.replay")) - before
+        self.assertGreaterEqual(during, 4)
+        time.sleep(0.4)
+        after = len(loop.fake.called("mobile.terminal.replay"))
+        time.sleep(0.2)
+        self.assertEqual(len(loop.fake.called("mobile.terminal.replay")), after)
+
+    def test_a_legacy_scroll_boosts_the_same_way(self):
+        loop = self.start(poll=30.0, boost_gap=0.03, boost_for=0.3)
+        loop.expect("grid")
+        before = len(loop.fake.called("mobile.terminal.replay"))
+        loop.send(id=2, gen=1, cmd="scroll", surface_id=ONE, lines=1, column=7, row=4)
+        loop.assert_ok(loop.result(2))
+        time.sleep(0.2)
+        self.assertGreaterEqual(len(loop.fake.called("mobile.terminal.replay")) - before, 4)
+
+    def test_a_grid_is_fenced_by_the_last_wheel_dispatched_before_its_replay(self):
+        loop = self.start(wheel_gap=0.0, poll=0.05)
+        loop.expect("grid")
+        loop.assert_ok(self.wheel(loop, 2, wheel_seq=9))
+        loop.fake.screens[ONE] = "after the wheel"
+        grid = loop.expect("grid")
+        self.assertEqual(grid["wheel_through"], 9)
+
+    def test_a_key_is_answered_between_polls_under_sustained_wheels(self):
+        loop = self.start(wheel_gap=0.0, poll=0.02, boost_gap=0.03, boost_for=1.0)
+        loop.expect("grid")
+        loop.fake.slow["mobile.terminal.replay"] = 0.05
+        for number in range(2, 6):
+            self.wheel(loop, number, wheel_seq=number)
+        loop.send(id=20, gen=1, cmd="key", surface_id=ONE, key="up")
+        started = time.monotonic()
+        loop.assert_ok(loop.result(20))
+        self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_a_throttled_change_is_published_later_and_a_settle_is_never_held(self):
+        loop = self.start(wheel_gap=0.0, poll=0.02, boost_gap=0.02, boost_for=1.0, boost_emit=0.3)
+        loop.expect("grid")
+        loop.assert_ok(self.wheel(loop, 2))
+        loop.fake.screens[ONE] = "one"
+        first = loop.expect("grid")
+        loop.fake.screens[ONE] = "two"
+        started = time.monotonic()
+        second = loop.expect("grid", timeout=2.0)
+        self.assertEqual(second["grid"]["row_spans"][0]["text"], "two")
+        self.assertGreaterEqual(time.monotonic() - started, 0.2)
+        loop.fake.screens[ONE] = "three"
+        loop.send(id=3, gen=1, cmd="settle", surface_id=ONE)
+        loop.assert_ok(loop.result(3))
+        self.assertEqual(loop.expect("grid", timeout=0.2)["grid"]["row_spans"][0]["text"], "three")
+        self.assertEqual(first["grid"]["row_spans"][0]["text"], "one")
 
 
 class DisconnectedViewerTests(unittest.TestCase):
