@@ -878,6 +878,42 @@ extension CmuxPaneAttachTests {
         await session.end()
     }
 
+    /// Two units move rows in one screen: both are seen, and neither is sent again.
+    @Test(.timeLimit(.minutes(1))) func oneGridShowingTwoUnitsCreditsBoth() async throws {
+        let wheel = Wheel()
+        wheel.receipt = { _ in CmuxReply(afterSeq: 1) }
+        let session = try await wheel.open()
+        wheel.paintWindow(from: 10, sequence: 1)
+        try await session.sendAcknowledged(reports(64, 6))
+        try await settles { wheel.scrolls.count == 1 }
+        wheel.now += .milliseconds(20)
+        try await settles { wheel.scrolls.count == 2 }
+        wheel.paintWindow(from: 4, sequence: 2)
+        wheel.now += .milliseconds(900)
+        try await quiet()
+        #expect(wheel.scrolls.count == 2)
+        await session.end()
+    }
+
+    /// A screen can come before the answer that says which screens could show the unit.
+    @Test(.timeLimit(.minutes(1))) func aGridThatBeatsTheReplyStillCreditsTheUnit() async throws {
+        let wheel = Wheel()
+        let gate = ScriptedTransportCallGate()
+        wheel.receipt = { _ in CmuxReply(afterSeq: 1) }
+        wheel.hold = gate
+        let session = try await wheel.open()
+        wheel.paintWindow(from: 10, sequence: 1)
+        try await session.sendAcknowledged(reports(64, 3))
+        await gate.waitForEntry()
+        wheel.paintWindow(from: 8, sequence: 2)
+        await gate.open()
+        try await quiet()
+        wheel.now += .milliseconds(900)
+        try await quiet()
+        #expect(wheel.scrolls.count == 1)
+        await session.end()
+    }
+
     @Test(.timeLimit(.minutes(1))) func anUnseenUnitIsWrittenOffAndTriedOnceMoreThenTheTargetRests() async throws {
         let wheel = Wheel()
         wheel.receipt = { _ in CmuxReply(afterSeq: 1) }

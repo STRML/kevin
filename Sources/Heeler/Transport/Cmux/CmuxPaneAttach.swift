@@ -645,6 +645,7 @@ struct CmuxWheel {
     /// How long a wanted line may wait to leave, and a dispatched unit to be sent.
     private static let lifetime = Duration.milliseconds(200)
     private static let matcher = RowShiftMatcher(maximumShift: 6)
+    private static let shiftsKept = 4
 
     private let origin: ContinuousClock.Instant
     private var ledger = ScrollIntentLedger()
@@ -654,8 +655,11 @@ struct CmuxWheel {
     private var cell = (column: 0, row: 0)
     private var last: ContinuousClock.Instant?
     private var waitingSince: ContinuousClock.Instant?
-    private var units: [Int: (line: Int, touch: Int, since: ContinuousClock.Instant)] = [:]
+    private var units: [Int: (line: Int, touch: Int)] = [:]
     private var touch = 0
+    /// Matched shifts no unit has claimed yet: a grid can come before the
+    /// answer that says which screens could show a unit.
+    private var shifts: [(rows: Int, seq: Int)] = []
     /// How many times what waited was dropped.
     private(set) var clears = 0
 
@@ -683,7 +687,7 @@ struct CmuxWheel {
 
     mutating func take(at now: ContinuousClock.Instant) -> Unit? {
         let offset = now - origin
-        for id in ledger.expire(at: offset) { release(id, waitingFrom: now) }
+        for id in ledger.expire(at: offset) { release(id, at: now) }
         let remaining = wanted - committed
         guard remaining != 0 else {
             waitingSince = nil
@@ -699,7 +703,7 @@ struct CmuxWheel {
         let line = remaining > 0 ? 1 : -1
         guard ledger.canDispatch(target: committed + line, at: offset) else { return nil }
         let id = ledger.dispatch(direction: line > 0 ? .older : .newer, target: committed + line, at: offset)
-        units[id] = (line, touch, since)
+        units[id] = (line, touch)
         committed += line
         waitingSince = wanted == committed ? nil : now
         return Unit(id: id, input: .scroll(lines: line, column: cell.column, row: cell.row, sendBy: now + Self.lifetime))
@@ -709,13 +713,13 @@ struct CmuxWheel {
         _ id: Int, _ delivery: ScrollIntentLedger.Delivery, afterSeq: Int?, at now: ContinuousClock.Instant
     ) {
         ledger.reply(id, delivery, afterSeq: afterSeq, at: now - origin)
-        if delivery != .sent { release(id, waitingFrom: nil) }
+        if delivery == .sent { claimShifts(at: now) } else { units[id] = nil }
     }
 
     /// The Host took nothing of it: it was never sent, expired or was turned away.
     mutating func refused(_ id: Int, at now: ContinuousClock.Instant) {
         ledger.refused(id, at: now - origin)
-        release(id, waitingFrom: nil)
+        units[id] = nil
     }
 
     /// A newer screen, with the rows of it and of the one before when a unit awaits one.
@@ -723,12 +727,32 @@ struct CmuxWheel {
         rows: (old: [String], new: [String])?, sequence: Int, at now: ContinuousClock.Instant
     ) {
         ledger.gridArrived()
-        let offset = now - origin
-        if let rows, case .shift(let shift) = Self.matcher.match(old: rows.old, new: rows.new),
-           let oldest = ledger.oldestID, ledger.observe(shift: shift, seq: sequence, at: offset) {
-            units[oldest] = nil
+        if let rows, case .shift(let shift) = Self.matcher.match(old: rows.old, new: rows.new), shift != 0 {
+            shifts = Array((shifts + [(shift, sequence)]).suffix(Self.shiftsKept))
         }
-        for id in ledger.expire(at: offset) { release(id, waitingFrom: now) }
+        claimShifts(at: now)
+        for id in ledger.expire(at: now - origin) { release(id, at: now) }
+    }
+
+    /// A shift is shared out among the oldest units it could show, up to what
+    /// one unit moves each, so two units seen in one screen are both credited
+    /// and neither is sent again. What moves with no unit to claim it waits.
+    private mutating func claimShifts(at now: ContinuousClock.Instant) {
+        let offset = now - origin
+        var unclaimed: [(rows: Int, seq: Int)] = []
+        for shift in shifts {
+            var left = abs(shift.rows)
+            var credited = 0
+            while left > 0, let oldest = ledger.oldestID, credited == 0 || left >= ledger.maximumCredit {
+                let rows = min(left, ledger.maximumCredit)
+                guard ledger.observe(shift: shift.rows < 0 ? -rows : rows, seq: shift.seq, at: offset) else { break }
+                units[oldest] = nil
+                credited += 1
+                left -= rows
+            }
+            if credited == 0 { unclaimed.append(shift) }
+        }
+        shifts = unclaimed
     }
 
     /// A new touch, or typing and leaving: what waited is dropped, and the
@@ -739,19 +763,19 @@ struct CmuxWheel {
         clears += 1
     }
 
-    /// The unit's line wants sending again. A line the Host turned away keeps
-    /// the time it first waited from, so it cannot outlive its lifetime by
-    /// being refused; one that went unseen waits afresh.
-    private mutating func release(_ id: Int, waitingFrom restart: ContinuousClock.Instant?) {
+    /// A unit nothing showed: its line wants sending again, within its attempts.
+    /// One the Host turned away or only queued is given up, never repeated.
+    private mutating func release(_ id: Int, at now: ContinuousClock.Instant) {
         guard let unit = units.removeValue(forKey: id), unit.touch == touch else { return }
         committed -= unit.line
-        waitingSince = restart ?? unit.since
+        waitingSince = now
     }
 
     private mutating func startOver() {
         notches = 0
         committed = 0
         waitingSince = nil
+        shifts = []
         touch += 1
         ledger.beginGesture()
     }
