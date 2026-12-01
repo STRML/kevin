@@ -34,6 +34,13 @@ struct ChatTextSettingsTests {
         #expect(AgentDisplayDensity.comfortable.timelineGap(24, startsTurn: true) == 24)
     }
 
+    @Test func keyboardDownComposerRestsAtTheExistingHomeIndicatorSafeArea() {
+        for density in AgentDisplayDensity.allCases {
+            #expect(density.cardBottomInset(keyboardVisible: false) == 0)
+            #expect(density.cardBottomInset(keyboardVisible: true) == density.outerInset)
+        }
+    }
+
     @Test func phoneComposerAndSwitcherFitAboveA460PointKeyboardFreeArea() {
         for density in AgentDisplayDensity.allCases {
             let height = density.composerHeight(editor: 36, switcher: 44)
