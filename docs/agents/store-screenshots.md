@@ -149,7 +149,7 @@ While the Agents rig is up, `studio-mac.local` already answers. Without it,
 answers it while it runs. Check that the sshd's port is free on every address
 before choosing it. Any port but 22 shows in the row.
 
-Add the Host through Add Manually, so the wizard finds all four Servers, or
+Add the Host through Add Host, so the wizard finds all four Servers, or
 seed it in place of the Agents rig's Studio Mac and turn each Server on from
 its Host page. A Server switch there ignores an instant `idb ui tap`; hold it
 with `--duration 0.15`. Until a Host page has been opened, the Hosts list draws

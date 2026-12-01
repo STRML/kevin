@@ -19,7 +19,7 @@ Heeler looks for a running server. A terminal or an Agent starts when you reques
 
 ### 1. Connect
 
-1. In **Hosts**, tap **+**, or **Add Manually** when empty. On macOS and Linux you can [scan a Pairing Code](pairing.md#pair-a-machine-without-herdr) instead, which skips this step and goes straight to [choosing the Servers](#2-choose-the-servers); on native Windows, add the Host manually.
+1. In **Hosts**, tap **+**, or **Add Host** when empty. On macOS and Linux you can [scan a Pairing Code](pairing.md#pair-a-machine-without-herdr) instead, which skips this step and goes straight to [choosing the Servers](#2-choose-the-servers); on native Windows, add the Host manually.
 2. Enter the **Address** and the SSH **User** of the account that runs Rex. **More Options** has the port, a Jump Host and an overlay network.
 3. Pick **Device Key**, **RSA Key**, or **Password**. For **Device Key**, copy the public-key line into the Host's `~/.ssh/authorized_keys`.
 4. Tap **Connect**, check the Host's key fingerprint, and tap **Trust and Continue**.

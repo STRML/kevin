@@ -399,11 +399,8 @@ struct HostListView: View {
                     } description: {
                         Text("Add a machine that runs cmux, Herdr, Tmux or Rex to get started.")
                     } actions: {
-                        Button("Scan to Pair", systemImage: "qrcode.viewfinder") {
-                            isScanningToPair = true
-                        }
-                        .buttonStyle(.borderedProminent)
-                        Button("Add Manually") { isAddingHost = true }
+                        Button("Add Host") { isAddingHost = true }
+                            .buttonStyle(.borderedProminent)
                     }
                 } else {
                     List {
