@@ -208,7 +208,7 @@ enum AgentUsageExclusion: Equatable, Sendable {
         case .repairHostHelper: String(localized: "Repair the Host Helper")
         case .hostHelperNotOnWindows: String(localized: "Comes with the Host Helper, not available yet")
         case .noAgentActivity: String(localized: "No Agent activity yet")
-        case .updateRequired: String(localized: "Update Heeler")
+        case .updateRequired: String(localized: "Update Kevin")
         case .readFailed: String(localized: "Could not read Usage")
         case .written(let text): text
         }
