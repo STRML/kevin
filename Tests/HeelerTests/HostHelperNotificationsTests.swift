@@ -223,11 +223,6 @@ struct HostHelperNotificationsTests {
         rig.preferences.helperRequirement(for: host.id)
     }
 
-    private func unavailableMessage(_ rig: Rig) -> String? {
-        if case .unavailable(let message) = rig.preferences.states[host.id] { return message }
-        return nil
-    }
-
     /// Lets a write the store may have started run to its end.
     private func settleWrites(_ rig: Rig) async throws {
         for _ in 0..<20 {
