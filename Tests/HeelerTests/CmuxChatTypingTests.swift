@@ -987,4 +987,31 @@ struct CmuxChatTypingTests {
         _ = await typing.send("again", route: .chat, attach: nil)
         #expect(typing.withheldTicket == nil)
     }
+
+    @Test func aLateChipTicketIsLockedToTheRowsItsFirstSendItAccepted() async throws {
+        let pane = Pane()
+        pane.paint = Self.claudeBox("")
+        let typing = CmuxChatTyping(clock: ManualClock().clock, open: { try pane.open() })
+        _ = try await typing.readScreen()
+        guard case .refused(.notSubmitted) = await typing.send(Self.imagePath, route: .chat, attach: nil) else {
+            Issue.record("Enter went in without the chip")
+            return
+        }
+        pane.paint = Self.claudeBox("[Image #1]")
+        pane.beforeCheckedWrite = {
+            pane.paint = Self.claudeBox("[Image #2]")
+            pane.beforeCheckedWrite = nil
+        }
+        guard case .refused = await submit(typing, verifying: nil) else {
+            Issue.record("Enter went in on a box that changed under it")
+            return
+        }
+        #expect(typing.withheldTicket != nil)
+        guard case .refused = await submit(typing, verifying: nil) else {
+            Issue.record("A second Send it accepted the changed chip")
+            return
+        }
+        #expect(pane.writes == [Self.imagePath])
+        #expect(typing.withheldTicket == nil)
+    }
 }

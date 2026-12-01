@@ -90,7 +90,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         let foreground: CmuxChatForeground
         let localWrites: Int
         /// What the box must show for Enter alone to send the draft.
-        let proof: Proof
+        var proof: Proof
     }
 
     private let state: InputState
@@ -426,6 +426,10 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                     return .refused(.inputNotReady(Self.draftMoved))
                 }
                 try Task.checkCancellation()
+                // What this read accepted is all a retry may accept.
+                if let rows = ClaudeBoxDraft.rows(in: now.screen, program: now.holder.program) {
+                    state.withheld?.proof = .rows(rows)
+                }
                 let unmoved = Self.unmoved(since: now, needsPasteMode: true, screen: Self.sameDraft(as: now))
                 do {
                     try await write(.keys(["enter"]), on: lease, restingOn: (now.localWrites, unmoved))
