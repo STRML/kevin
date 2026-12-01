@@ -538,6 +538,7 @@ extension CmuxPaneAttachTests {
         var now = ContinuousClock.now
         var hold: ScriptedTransportCallGate?
         var refusesScrolls = false
+        private(set) var attach: CmuxPaneAttach?
 
         func open(
             columns: Int = 80, rows: Int = 24, paneColumns: Int = 80, paneRows: Int = 24,
@@ -551,11 +552,16 @@ extension CmuxPaneAttachTests {
                     await gate.waitUntilOpen()
                 }
             }, release: {})
+            self.attach = attach
             let session = attach.open(columns: columns, rows: rows)
-            attach.receive(CmuxGrid(
-                surfaceID: pane, columns: paneColumns, rows: paneRows, activeScreen: screen,
-                modes: mouse ? [.init(code: 1000, on: true)] : [], rowSpans: []))
+            paint(columns: paneColumns, rows: paneRows, screen: screen, mouse: mouse)
             return session
+        }
+
+        func paint(columns: Int = 80, rows: Int = 24, screen: CmuxGrid.Screen = .alternate, mouse: Bool) {
+            attach?.receive(CmuxGrid(
+                surfaceID: pane, columns: columns, rows: rows, activeScreen: screen,
+                modes: mouse ? [.init(code: 1000, on: true)] : [], rowSpans: []))
         }
     }
 
@@ -597,14 +603,50 @@ extension CmuxPaneAttachTests {
         await session.end()
     }
 
-    /// Scrolling a normal screen would move the Mac's own view; the phone
-    /// scrolls the history it holds.
-    @Test(.timeLimit(.minutes(1))) func aNormalScreenWithoutAMouseModeIsNotScrolled() async throws {
+    /// Without mouse tracking cmux moves the Mac's view, or turns the wheel
+    /// into arrow keys, which could move a menu's selection.
+    @Test(.timeLimit(.minutes(1)), arguments: [CmuxGrid.Screen.primary, .alternate])
+    func aPaneWithoutMouseTrackingIsNotScrolled(screen: CmuxGrid.Screen) async throws {
         let wheel = Wheel()
-        let session = wheel.open(screen: .primary, mouse: false)
+        let session = wheel.open(screen: screen, mouse: false)
         try await session.sendAcknowledged(reports(64, 6))
         try await quiet()
         #expect(wheel.writes.isEmpty)
+        await session.end()
+    }
+
+    /// The terminal view turns a scroll on an alternate screen into arrow keys.
+    @Test(.timeLimit(.minutes(1))) func aScrollGestureTypesNoArrowKey() async throws {
+        let wheel = Wheel()
+        let session = wheel.open(mouse: false)
+        session.scroll(Data("\u{1B}[A".utf8), rows: 3)
+        try await quiet()
+        #expect(wheel.writes.isEmpty)
+        try await session.sendAcknowledged(Data("\u{1B}[A".utf8))
+        #expect(wheel.writes == [.key("up")])
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aScrollGestureOverMouseTrackingScrollsThePane() async throws {
+        let wheel = Wheel()
+        let session = wheel.open()
+        session.scroll(reports(64, 1), rows: 3)
+        try await settles { wheel.writes == [.scroll(lines: 1, column: 7, row: 4)] }
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aScrollWaitingWhenTrackingGoesOffIsNeverSent() async throws {
+        let wheel = Wheel()
+        let gate = ScriptedTransportCallGate()
+        wheel.hold = gate
+        let session = wheel.open()
+        try await session.sendAcknowledged(reports(64, 3))
+        await gate.waitForEntry()
+        try await session.sendAcknowledged(reports(64, 3))
+        wheel.paint(mouse: false)
+        await gate.open()
+        try await quiet()
+        #expect(wheel.writes == [.scroll(lines: 1, column: 7, row: 4)])
         await session.end()
     }
 
