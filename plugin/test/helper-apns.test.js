@@ -112,6 +112,18 @@ suite("the Helper without apns.json", () => {
     assert.equal(logs.length, 1, logs.join("\n"));
   });
 
+  test("marks nothing as sent, so the next report delivers once apns.json is there", async () => {
+    register();
+    const alert = notificationListener({ directory, log });
+    becomeBlocked(alert);
+    await settle();
+
+    await apns();
+    alert.inventoryReplaced({ session: SESSION, inventory: inventory("blocked") });
+
+    await waitFor(() => alerts().length === 1, "the alert that waited for apns.json");
+  });
+
   test("says so as soon as it starts listening", () => {
     notificationListener({ directory, log });
     assert.match(logs.join("\n"), /no apns\.json/);

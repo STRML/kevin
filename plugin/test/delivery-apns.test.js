@@ -287,6 +287,13 @@ suite("a token APNs rejects", () => {
     assert.equal(fake.requests.length, 1);
   });
 
+  test("a refused provider token leaves the other environment alone", async () => {
+    // A key may be issued for one environment only.
+    const { apns } = await configured((request) => ({ status: request.env === "sandbox" ? 403 : 200 }));
+    await assert.rejects(apns.sendAlert(DEVICE, "E", "C"));
+    assert.equal(await apns.sendAlert({ ...OTHER_DEVICE, env: "production" }, "E", "C"), "ok");
+  });
+
   test("a fixed key or topic is tried at once", async () => {
     let status = 403;
     const { apns } = await configured(() => ({ status }));

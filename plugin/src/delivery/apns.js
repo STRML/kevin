@@ -118,7 +118,8 @@ export function createApnsSender({
   async function transmit({ env, token, key }, { headers, body }) {
     const config = requiredConfig();
     const origin = config.origins[env];
-    const scopes = { provider: "provider", origin, device: `${env} ${token}` };
+    // A key may be issued for one environment, so its refusal is that origin's.
+    const scopes = { provider: `provider ${origin}`, origin, device: `${env} ${token}` };
     const who = `push for device ${deriveKeyId(key)}`;
     const delayMs = readNotificationConfig(directory).retryDelayMs;
     let hasSignedAgain = false;

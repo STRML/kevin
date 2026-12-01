@@ -26,19 +26,24 @@ ciphertext, the counts and the Host's address. This decision supersedes ADR
 - **No fallback.** Without a usable `apns.json`, the Helper opens no
   connection, logs each distinct reason once, and leaves every registration in
   place. It ignores `relay_url` in `notify.json`.
+- **Nothing counts as sent while unconfigured.** The next report after
+  `apns.json` becomes usable sends what then holds: an Agent still Blocked, in
+  Error or with an unseen Done.
 - **One provider token.** The Helper reuses an ES256 JWT for 50 minutes: Apple
   refuses one older than an hour and throttles a key that signs more than once
   in 20 minutes. After `ExpiredProviderToken`, it signs again only if the token
   is older than 20 minutes.
 - **Which refusals remove a registration.** A 410, or a 400 `BadDeviceToken`,
-  removes it, because that token cannot receive a push as registered. A 403 or
-  a topic refusal points at a fault in `apns.json`, so the registration stays
-  for the corrected file to use.
+  removes it, because that token cannot receive a push as registered. Apple
+  also answers `BadDeviceToken` to a token sent to the wrong environment, so a
+  registration with a wrong `env` is removed until the app writes it again. A
+  403 or a topic refusal points at a fault in `apns.json`, so the registration
+  stays for the corrected file to use.
 - **No retry storm.** With no relay to rate-limit a Host, the sender limits
   itself. Sends to one token go one at a time. It tries a 429, a 5xx or a
   connection failure three times. After a failed send it pauses the token. A
-  503 or a connection failure pauses the whole origin, and a provider token
-  refusal pauses every send. The pause doubles from 8 seconds to 15 minutes and
+  503 or a connection failure pauses the whole origin, and so does a provider
+  token refusal, since a key may be issued for one environment only. The pause doubles from 8 seconds to 15 minutes and
   is never shorter than `Retry-After`, up to that ceiling. A send during a
   pause fails without a request. A success, or a changed `apns.json` or key,
   ends the pause.

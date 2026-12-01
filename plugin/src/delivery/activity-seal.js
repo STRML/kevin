@@ -56,7 +56,7 @@ export async function deliverLiveActivity(config, device, plaintextObject, reque
     send: (envelope) => sendLiveActivityPush(config.relayUrl, relayBody({ ...sized, envelope }), config.retryDelayMs),
   });
   if (outcome === "too_large") {
-    throw new Error(`push for token ${device.token.slice(0, 8)}… failed: payload too large`);
+    throw new Error("push failed: payload too large");
   }
   return outcome;
 }
