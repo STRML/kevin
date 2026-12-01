@@ -681,12 +681,18 @@ enum AgentDetailHeaderAttention {
 }
 
 extension ConsoleStore {
-    /// How many Agents other than `open` ask for the user, by how `status` shows
-    /// each; the Host's own status where none is given.
-    func attentionCount(
-        excluding open: ConsoleAgent.ID, status: (ConsoleAgent) -> AgentStatus = { $0.agent.status }
-    ) -> Int {
-        AgentDetailHeaderAttention.count(in: agents, excluding: open, status: status)
+    /// How many Agents other than `open` ask for the user. Every use of the
+    /// count, the header's, the rail's and Chat's header key, comes through here,
+    /// so one change below moves them all.
+    func attentionCount(excluding open: ConsoleAgent.ID) -> Int {
+        AgentDetailHeaderAttention.count(in: agents, excluding: open, status: shownStatus)
+    }
+
+    /// How an Agent is shown, which the count reads. The Host's status; where
+    /// the strip shows an idle Agent as blocked from a question seen only in
+    /// Chat, this is the one place to read that instead.
+    private func shownStatus(_ agent: ConsoleAgent) -> AgentStatus {
+        agent.agent.status
     }
 }
 
