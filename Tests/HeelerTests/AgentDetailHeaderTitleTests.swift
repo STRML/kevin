@@ -66,3 +66,87 @@ struct AgentDetailHeaderControlPlacementTests {
         #expect(!AgentDetailHeaderControlPlacement.verticalToolbar.reservesHorizontalControlWidth)
     }
 }
+
+/// Where the title capsule may stand, and what hides the text scrolling under it.
+@Suite("Agent detail header layout")
+struct AgentDetailHeaderLayoutTests {
+    private static let frame = CGRect(x: 12, y: 59, width: 645, height: 44)
+
+    @Test func theTitleFitsBetweenTheBarsLeadingAndTrailingControls() {
+        let band = NavigationBarBand(top: 59, bottom: 103, leadingMaxX: 68, trailingMinX: 445)
+
+        let slots = AgentDetailHeader.barSlots(frame: Self.frame, band: band, fallback: 80)
+
+        // The room each end keeps, with a gap, from the header's own edges.
+        #expect(slots == AgentDetailHeader.Slots(leading: 64, trailing: 220))
+        let titleLeft = Self.frame.minX + slots.leading
+        let titleRight = Self.frame.maxX - slots.trailing
+        #expect(titleLeft >= 68 + 8)
+        #expect(titleRight <= 445 - 8)
+        #expect(titleRight > titleLeft)
+    }
+
+    @Test func aBarThatHasNotBeenMeasuredKeepsTheSymmetricRoom() {
+        #expect(
+            AgentDetailHeader.barSlots(frame: Self.frame, band: nil, fallback: 80)
+                == AgentDetailHeader.Slots(leading: 80, trailing: 80))
+        #expect(
+            AgentDetailHeader.barSlots(
+                frame: Self.frame, band: NavigationBarBand(top: 59, bottom: 103), fallback: 80)
+                == AgentDetailHeader.Slots(leading: 80, trailing: 80))
+        #expect(
+            AgentDetailHeader.barSlots(
+                frame: .zero, band: NavigationBarBand(top: 59, bottom: 103, leadingMaxX: 68, trailingMinX: 445),
+                fallback: 80) == AgentDetailHeader.Slots(leading: 80, trailing: 80))
+    }
+
+    @Test func noControlsEverTakeMoreThanTwoFifthsOfTheHeaderFromTheTitle() {
+        let band = NavigationBarBand(top: 59, bottom: 103, leadingMaxX: 600, trailingMinX: 20)
+        let slots = AgentDetailHeader.barSlots(frame: Self.frame, band: band, fallback: 80)
+        #expect(slots.leading == Self.frame.width * 0.4)
+        #expect(slots.trailing == Self.frame.width * 0.4)
+    }
+
+    @Test func aMeasuredEdgeBeyondTheHeaderTakesNoRoom() {
+        let band = NavigationBarBand(top: 59, bottom: 103, leadingMaxX: 0, trailingMinX: 900)
+        let slots = AgentDetailHeader.barSlots(frame: Self.frame, band: band, fallback: 80)
+        #expect(slots == AgentDetailHeader.Slots(leading: 0, trailing: 0))
+    }
+
+    @Test func aBandThatMovesItsControlsIsAChange() {
+        let before = NavigationBarBand(top: 59, bottom: 103, leadingMaxX: 68, trailingMinX: 445)
+        var after = before
+        after.trailingMinX = 400
+        #expect(before != after)
+        #expect(NavigationBarBand(top: 1, bottom: 2).trailingMinX == nil)
+    }
+
+    @Test(arguments: [0.0, 20.0, 47.0, 59.0, 63.0])
+    func contentStartsBelowTheCapsuleWhereverTheHeaderSits(top: Double) {
+        let clearance = AgentDetailHeader.contentClearance(top: top)
+        #expect(clearance >= top + AgentDetailHeader.controlSize + 4)
+    }
+
+    @Test(arguments: [0.0, 20.0, 47.0, 59.0, 63.0])
+    func nothingShowsThroughUnderTheCapsule(top: Double) {
+        let bottom = top + AgentDetailHeader.controlSize
+        for y in stride(from: 0.0, through: bottom, by: 4) {
+            #expect(AgentDetailHeaderBackdrop.opacity(at: y, top: top) == 1, "y \(y)")
+        }
+        #expect(AgentDetailHeaderBackdrop.opacity(at: AgentDetailHeaderBackdrop.height(top: top), top: top) == 0)
+    }
+
+    @Test func theBackdropFadesOutBelowTheCapsuleWithoutAHardEdge() {
+        let top = 59.0
+        let height = AgentDetailHeaderBackdrop.height(top: top)
+        var last = 1.0
+        for y in stride(from: 0.0, through: height, by: 1) {
+            let opacity = AgentDetailHeaderBackdrop.opacity(at: y, top: top)
+            #expect(opacity <= last + 1e-9, "y \(y)")
+            // No step bigger than a fifth of the strength between points.
+            #expect(last - opacity <= 0.2, "y \(y)")
+            last = opacity
+        }
+        #expect(height > AgentDetailHeader.contentClearance(top: top))
+    }
+}
