@@ -6,6 +6,8 @@
 import { connect, constants } from "node:http2";
 
 const RESPONSE_LIMIT_BYTES = 4096;
+// A server closing gracefully first names this, which says nothing of any push.
+const LARGEST_STREAM_ID = 2 ** 31 - 1;
 
 export function apnsConnections() {
   const open = new Map();
@@ -14,9 +16,15 @@ export function apnsConnections() {
     if (open.get(connection.origin) === connection) open.delete(connection.origin);
   }
 
+  // Node leaves the socket half open after a GOAWAY until APNs closes it.
+  function discard({ session, socket }) {
+    session.destroy();
+    socket?.destroy();
+  }
+
   function retire(connection) {
     forget(connection);
-    if (connection.pending === 0) connection.session.destroy();
+    if (connection.pending === 0) discard(connection);
     else if (!connection.session.closed) connection.session.close();
   }
 
@@ -24,13 +32,17 @@ export function apnsConnections() {
     const existing = open.get(origin);
     if (existing !== undefined && !existing.session.closed && !existing.session.destroyed) return existing;
     const session = connect(origin);
-    const connection = { origin, session, pending: 0, takenThrough: null };
+    const connection = { origin, session, socket: null, pending: 0, takenThrough: null };
+    session.once("connect", (_session, socket) => {
+      connection.socket = socket;
+    });
     session.on("error", () => forget(connection));
     session.on("close", () => forget(connection));
-    // GOAWAY names the last stream APNs may have acted on; later ones it refused.
+    // GOAWAY names the last stream APNs may have acted on, whatever its code;
+    // later ones it refused.
     session.on("goaway", (_code, lastStreamId) => {
-      connection.takenThrough = lastStreamId;
-      forget(connection);
+      connection.takenThrough = lastStreamId < LARGEST_STREAM_ID ? lastStreamId : null;
+      retire(connection);
     });
     session.unref();
     open.set(origin, connection);
@@ -38,10 +50,10 @@ export function apnsConnections() {
   }
 
   /**
-   * Resolves with `{status, headers, body}`, or `{unconfirmed: true}` when APNs
-   * may have taken the push and no answer will say. Rejects when sending again
-   * cannot deliver it twice because of a GOAWAY, or when APNs refused it and
-   * the reason did not arrive. A 200 is accepted however its stream ends.
+   * Resolves with `{status, headers, body}`, or `{unconfirmed: true}` when a
+   * GOAWAY covers the push, APNs did not reset it and no answer will say
+   * whether it was taken. Rejects when there is otherwise no whole answer. A 200
+   * is accepted however its stream ends.
    */
   function post(origin, headers, body, timeoutMs) {
     return new Promise((done, fail) => {
@@ -61,15 +73,18 @@ export function apnsConnections() {
         clearTimeout(timer);
         connection.pending -= 1;
         const isWhole = hasEnded && !timedOut && stream.rstCode === constants.NGHTTP2_NO_ERROR;
-        if (!isWhole) retire(connection);
-        else if (connection.pending === 0 && !session.destroyed) session.unref();
+        // A reset while the connection stands is APNs failing this push alone.
+        const wasReset = !timedOut && stream.rstCode !== constants.NGHTTP2_NO_ERROR && !session.destroyed;
+        if (!isWhole || open.get(origin) !== connection) retire(connection);
+        else if (connection.pending === 0) session.unref();
 
         if (answer !== null && (isWhole || answer.status === 200)) return done({ ...answer, body: text });
         const wasTaken =
           connection.takenThrough !== null &&
           stream.id !== undefined &&
           stream.id <= connection.takenThrough &&
-          stream.rstCode !== constants.NGHTTP2_REFUSED_STREAM;
+          stream.rstCode !== constants.NGHTTP2_REFUSED_STREAM &&
+          !wasReset;
         if (answer === null && wasTaken) return done({ unconfirmed: true });
         fail(new Error(timedOut ? "no answer in time" : `connection failed (${stream.rstCode})`));
       }

@@ -91,11 +91,11 @@
     },
     {
       "path": "notifications/activity.js",
-      "sha256": "a12c9631b1a85b9dab5d715cc964f6eac9667b0da6da29f4e31b830e606e644f"
+      "sha256": "0636c5de1063bab2b7895961349af9e4f864a7c71575d9b5d593f9004722911f"
     },
     {
       "path": "notifications/notifier.js",
-      "sha256": "e2a7fb918f80b78e014ca29256c261aedb348028e49f0611beef6b523db7f708"
+      "sha256": "291e346b2ea40dedc64fe9a72a820dc655b7bbb6d901c7583558c457299dbf5f"
     },
     {
       "path": "notifications/seen-marks.js",
@@ -143,11 +143,11 @@
     },
     {
       "path": "shared/delivery/apns-config.js",
-      "sha256": "5e0d3e3b5d8daf4c3f32b036266bfdc97c498a67bfb6690dac17a67e0d070f9f"
+      "sha256": "12c1700f122e6d2892c0e87fb6826df326ca03a46fcfb46c44be512a32f16724"
     },
     {
       "path": "shared/delivery/apns-connections.js",
-      "sha256": "7f2f7fe05c29ccd2fe18546edddbfd0d68b6401d3f770b7f1255b7868c292cd5"
+      "sha256": "4c0bc17be55f64bb90ab680406a5597f4acbc7815a8501d6e245e5079a52bfe1"
     },
     {
       "path": "shared/delivery/apns-status.js",
@@ -159,7 +159,7 @@
     },
     {
       "path": "shared/delivery/apns.js",
-      "sha256": "4a1bf5c6a0dfc80f94f6c2d82c5dd898b995be2ce80afb96d9cfd1aeba55572c"
+      "sha256": "afa43adabd8c76198548bb3b13084271de3ddcbefd85f11e6639c065a40bedd5"
     },
     {
       "path": "shared/delivery/collapse-key.js",

@@ -317,6 +317,8 @@ export function createNotifier({
       memory.terminals.delete(address);
       dirty = true;
     }
+    let canSend;
+    const isSenderBack = () => (canSend ??= apns.ready());
     for (const [address, record] of inventory) {
       let terminal = memory.terminals.get(address);
       if (terminal === undefined) {
@@ -334,7 +336,7 @@ export function createNotifier({
       terminal.signature = nextSignature;
       if (changed) dirty = true;
       // A wait under way is left alone: polls closer than the debounce would restart it for ever.
-      const isDueAgain = terminal.awaitsSender && terminal.timer === null;
+      const isDueAgain = terminal.awaitsSender && terminal.timer === null && isSenderBack();
       if (armUnchanged || changed || isDueAgain) decideLater(key, memory, address);
     }
     if (dirty) remember(key, memory);

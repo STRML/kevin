@@ -4,7 +4,8 @@ import { afterEach, beforeEach, suite, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { constants } from "node:http2";
+import { Socket, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -189,6 +190,12 @@ suite("apns.json", () => {
       production: "https://api.push.apple.com",
       sandbox: "https://api.sandbox.push.apple.com",
     });
+  });
+
+  test("an origin that is a list rather than text is refused", () => {
+    const origin = ["http://127.0.0.1:8080"];
+    writeApnsConfig(directory, undefined, { fields: { origins: { production: origin, sandbox: origin } } });
+    assert.match(readApnsConfig(directory).problem, /origins/);
   });
 
   for (const origin of ["https://heeler-apns.bybee.dev", "http://10.0.0.5:80", "https://api.push.apple.com.evil.test"]) {
@@ -732,6 +739,91 @@ suite("a connection that breaks under a push", () => {
       assert.equal(logs.join("\n").includes(TOKEN.slice(0, 8)), false);
     });
   }
+
+  const DROPPED = (session) => setTimeout(() => session.destroy(), 20);
+  const LARGEST_STREAM = 2 ** 31 - 1;
+
+  // A server closing gracefully first names no stream at all, then the real one.
+  test("a push open under a GOAWAY that names no last stream yet is tried again", async () => {
+    const { apns } = await configured((request, index) => {
+      if (index > 0) return { status: 200 };
+      request.session.goaway(0, LARGEST_STREAM);
+      // Cut once the sender has heard it, before a second GOAWAY can name a stream.
+      request.session.once("goaway", () => fake.dropSockets());
+      return { hang: true };
+    }, { now: clock().read });
+
+    assert.equal(await apns.sendAlert(DEVICE, "E", "C"), "ok");
+
+    assert.equal(fake.requests.length, 2);
+  });
+
+  test("a push APNs resets under a GOAWAY that covers it is tried again", async () => {
+    const { apns } = await configured((request, index) => {
+      if (index > 0) return { status: 200 };
+      request.session.goaway(0, request.streamId);
+      setTimeout(() => request.stream.close(constants.NGHTTP2_INTERNAL_ERROR), 20);
+      return { hang: true };
+    }, { now: clock().read });
+
+    assert.equal(await apns.sendAlert(DEVICE, "E", "C"), "ok");
+
+    assert.equal(fake.requests.length, 2);
+  });
+
+  // A repeat carries the same bytes, so a lost end costs more than a second one.
+  test("an unanswered Live Activity push is tried again even inside a GOAWAY's range", async () => {
+    const { apns } = await configured((request, index) => {
+      if (index > 0) return { status: 200 };
+      request.session.goaway(0, request.streamId);
+      DROPPED(request.session);
+      return { hang: true };
+    }, { now: clock().read });
+
+    assert.equal(await apns.sendActivity(ACTIVITY, content([]), { ...REQUEST, event: "end" }), "ok");
+
+    assert.equal(fake.requests.length, 2);
+    assert.equal(logs.length, 0, logs.join("\n"));
+  });
+
+  /** The sockets the sender opens from here on. */
+  function openedSockets(t) {
+    const connect = t.mock.method(Socket.prototype, "connect");
+    return () => connect.mock.calls.map((call) => call.this);
+  }
+
+  for (const code of [0, 2]) {
+    test(`an idle connection told to go away with code ${code} is closed`, async (t) => {
+      let connection;
+      const { apns } = await configured((request) => {
+        connection = request.session;
+        return { status: 200 };
+      });
+      const sockets = openedSockets(t);
+      await apns.sendAlert(DEVICE, "E", "C");
+
+      connection.goaway(code);
+      await later(80);
+
+      assert.equal(sockets().length, 1);
+      assert.equal(sockets()[0].destroyed, true);
+    });
+  }
+
+  test("a connection that was told to go away mid-push closes once that push is answered", async (t) => {
+    const { apns } = await configured(async (request) => {
+      request.session.goaway(0, request.streamId);
+      await later(30);
+      return { status: 200 };
+    });
+    const sockets = openedSockets(t);
+
+    assert.equal(await apns.sendAlert(DEVICE, "E", "C"), "ok");
+    await later(80);
+
+    assert.equal(sockets().length, 1);
+    assert.equal(sockets()[0].destroyed, true);
+  });
 
   test("one push timing out leaves its neighbor on the same connection to finish", async () => {
     let arrived;
