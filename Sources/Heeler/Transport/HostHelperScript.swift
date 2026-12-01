@@ -624,7 +624,7 @@ struct HostHelperScript: Sendable, Equatable {
                 + "*) printf 'foreign %s\\n' \"${__h_path#\"$__h_root\"/}\";; esac; done; "
         }
         let hashed =
-            "{ find \"$__h_root\" -type f -user \(owner) -exec $__h_sum {} +; printf 'scan-end %s\\n' \"$?\"; } 2>/dev/null "
+            "{ find \"$__h_root\" -type f -user \(owner) ! -size +4096k -exec $__h_sum {} +; printf 'scan-end %s\\n' \"$?\"; } 2>/dev/null "
             + "| head -n 2001 | while read -r __h_hash __h_path; do case \"$__h_hash\" in "
             + "scan-end) printf 'scan-end %s\\n' \"$__h_path\";; "
             + "*) printf 'hash %s %s\\n' \"$__h_hash\" \"${__h_path#\"$__h_root\"/}\";; esac; done; "
@@ -669,7 +669,7 @@ struct HostHelperScript: Sendable, Equatable {
             case .installed:
                 let source = quote("\(app)/\(file.path)")
                 lines.append(
-                    "if [ -f \(source) ] && \(noLinks(from: app, to: file.path)) "
+                    "if [ -f \(source) ] && [ -O \(source) ] && \(noLinks(from: app, to: file.path)) "
                         + "&& cp -- \(source) \(part) 2>/dev/null; then "
                         + "\(land(part)); else rm -f -- \(part); printf 'mismatch %s\\n' \(quote(file.path)); fi")
             case .uploaded:
