@@ -56,18 +56,27 @@ struct AgentDetailHeader: View {
     static let rowSpacing: CGFloat = 8
 
     /// The room the title leaves at each end: from the header's own edge to the
-    /// bar's control that stands there, and a gap. With no measured control, or
-    /// with the header not measured yet, `fallback`. Never more than two fifths of
-    /// the header at one end, so a stray measure cannot take the title away.
+    /// bar's control that stands there, and a gap, however far in it stands. With
+    /// no measured control, or with the header not measured yet, `fallback`.
     static func barSlots(frame: CGRect, band: NavigationBarBand?, fallback: CGFloat) -> Slots {
         guard frame.width > 0, let band else { return Slots(leading: fallback, trailing: fallback) }
-        let limit = frame.width * 0.4
         func room(_ measured: CGFloat?) -> CGFloat {
-            measured.map { min(limit, max(0, $0)) } ?? fallback
+            measured.map { max(0, $0) } ?? fallback
         }
         return Slots(
             leading: room(band.leadingMaxX.map { $0 - frame.minX + barGap }),
             trailing: room(band.trailingMinX.map { frame.maxX - $0 + barGap }))
+    }
+
+    /// The least width a title capsule is worth drawing in.
+    static let minimumTitleWidth: CGFloat = 120
+
+    /// Whether the title has room between the bar's controls. When it has not, it
+    /// leaves the row, since a title that overlaps a control is worse than none.
+    /// A header not measured yet is never hidden.
+    static func titleFits(frame: CGRect, slots: Slots) -> Bool {
+        guard frame.width > 0 else { return true }
+        return frame.width - slots.leading - slots.trailing >= minimumTitleWidth
     }
 
     /// How far down from the top of the screen content may start, so nothing
@@ -126,7 +135,13 @@ struct AgentDetailHeader: View {
         surfaceSwitch == nil ? Self.controlSize : Self.sharedCapsuleWidth
     }
 
-    private var showsTitle: Bool { isExpanded || statusTitle != nil }
+    private var showsTitle: Bool { (isExpanded || statusTitle != nil) && titleFitsBar }
+
+    /// Level with the bar, whether the title has room between its controls.
+    private var titleFitsBar: Bool {
+        guard controlPlacement == .horizontalToolbar else { return true }
+        return Self.titleFits(frame: frame, slots: Self.barSlots(frame: frame, band: barRow, fallback: slotWidth))
+    }
 
     private var trailingSlotWidth: CGFloat? {
         showsTitle && controlPlacement.reservesHorizontalControlWidth
