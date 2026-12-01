@@ -123,6 +123,10 @@ struct HostHelperScript: Sendable, Equatable {
     static let appFolderName = "app"
     static let manifestFileName = "manifest.json"
     static let stagingPrefix = "staging-"
+    /// A shell pattern for the one staging folder name an install resumes: its
+    /// prefix and the 64 hex digits of its manifest's SHA-256. Any other
+    /// `staging-*` is what an earlier app version left, and is cleared.
+    static let resumableStagingPattern = stagingPrefix + String(repeating: "[0-9a-f]", count: 64)
     /// What `stageFiles` names a file until its hash has matched.
     static let partSuffix = ".part-"
     /// What a file sent over SFTP is named until `stageFiles` has checked it.
@@ -512,6 +516,8 @@ struct HostHelperScript: Sendable, Equatable {
     private static func tidyBody(directory: String, record: RecordedPaths?, quietMinutes: Int?) -> [String] {
         let files = record?.files ?? []
         let busy = "{ printf '\(busyLine)\\n'; return 0; }"
+        let oldStaging = "for __h_old in ./\(stagingPrefix)*; do case \"$__h_old\" in ./\(resumableStagingPattern)) ;; "
+            + "*) if [ -e \"$__h_old\" ] || [ -h \"$__h_old\" ]; then rm -rf -- \"$__h_old\" || return 1; fi;; esac; done"
         let leftovers = "./\(appFolderName).old-* ./\(recordFileName)\(temporarySuffix)*"
         var lines = [
             "umask 077", "if \(leadsElsewhere(directory: directory)); then return 0; fi",
@@ -533,6 +539,7 @@ struct HostHelperScript: Sendable, Equatable {
             }
         }
         lines.append("rm -rf -- \(leftovers) || return 1")
+        lines.append(oldStaging)
         if !files.isEmpty {
             lines.append("rm -f -- \(files.map { quote($0) + "\(temporarySuffix)*" }.joined(separator: " ")) || return 1")
         }
@@ -543,7 +550,7 @@ struct HostHelperScript: Sendable, Equatable {
             + files.map { "[ ! -e \(quote($0)) ]" } + files.map { "[ ! -h \(quote($0)) ]" }
         return lines + [
             "__h_others=$(find . -mindepth 1 -maxdepth 1 ! -name \(quote(recordFileName)) ! -name 'tmux' "
-                + "! -name '\(stagingPrefix)*' -print) || __h_others=unread",
+                + "! -name '\(resumableStagingPattern)' -print) || __h_others=unread",
             "if \(conditions.joined(separator: " && ")); then",
             "rm -f -- \(quote(recordFileName)) || return 1",
             "cd /",
@@ -733,8 +740,9 @@ struct HostHelperScript: Sendable, Equatable {
             + "elif [ -e \"$__h_dir/\(recordFileName)\" ] || [ -h \"$__h_dir/\(recordFileName)\" ]; then printf 'record \\n'; fi",
         "if \(leadsElsewhere(parent: helperParentWord, root: "\"$__h_dir\"", stock: stockDirectoryWord)); then "
             + "printf '\(sharedDirectoryLine)\\n'; fi",
-        "for __h_left in \"$__h_dir\"/\(appFolderName).old-* "
+        "for __h_left in \"$__h_dir\"/\(stagingPrefix)* \"$__h_dir\"/\(appFolderName).old-* "
             + "\"$__h_dir\"/\(recordFileName)\(temporarySuffix)*; do "
+            + "case \"$__h_left\" in \"$__h_dir\"/\(resumableStagingPattern)) continue;; esac; "
             + "if [ -e \"$__h_left\" ] || [ -h \"$__h_left\" ]; then printf '\(leftoverLine)\\n'; break; fi; done",
         "if [ -e \"$__h_app\" ]; then printf 'app-present\\n'; "
             + "if [ -f \"$__h_app/\(manifestFileName)\" ]; then printf 'manifest %s\\n' \"$(__h_hex \"$__h_app/\(manifestFileName)\")\"; fi; fi",
