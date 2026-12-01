@@ -84,6 +84,21 @@ extension CmuxConsoleProjectionTests {
         #expect(await link.commands.isEmpty)
     }
 
+    @Test(.timeLimit(.minutes(1))) func foregroundingDuringADialKeepsThatConnection() async throws {
+        let link = RecordingCmuxTransport()
+        let project = CmuxConsoleProjection(host: Host(address: "mac", username: "dev", serverKind: .cmux),
+                                            connect: { link }, onChange: {})
+        defer { project.end() }
+        project.start(isActive: true)
+        await project.revalidate()
+        for event in [#"{"t":"connected","gen":1,"socket":"test.sock"}"#,
+                      #"{"t":"inventory","gen":1,"groups":[],"workspaces":[]}"#] {
+            link.eventsPipe.continuation.yield(try #require(CmuxEvent(line: Data(event.utf8))))
+        }
+        while project.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(project.status == .connected)
+    }
+
     @Test(.timeLimit(.minutes(1))) func aRestartInvalidatesEveryOldWriterEvenWhenTheUUIDShowsUpAgain() async throws {
         let link = RecordingCmuxTransport()
         let host = Host(address: "mac", username: "dev", serverKind: .cmux)
