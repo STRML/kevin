@@ -27,6 +27,8 @@ struct CmuxChatTypingTests {
         /// What a Terminal view has typed into the pane.
         var localWrites = 0
         var beforeCheckedWrite: (() -> Void)?
+        /// Whether the screen read is the live one, not the Mac's scrolled view.
+        var live = true
 
         private func type(_ input: BlockedScreenIO.Typing) async throws -> CmuxChatDelivery {
             let sent: [String] =
@@ -54,7 +56,7 @@ struct CmuxChatTypingTests {
                         holder: CmuxChatHolder(surfaceID: "surface", connectionID: self.connectionID,
                                                pid: self.pid, program: self.program, start: self.start),
                         screen: ANSIScreenDecoder.decode(self.paint), bracketedPaste: self.bracketed, blocked: self.blocked,
-                        localWrites: self.localWrites)
+                        localWrites: self.localWrites, showsLiveRows: self.live)
                 },
                 write: { input in try await self.type(input) },
                 writeUnlessTyped: { input, mark in
@@ -93,6 +95,30 @@ struct CmuxChatTypingTests {
         _ = try await typing.readScreen()
         #expect(await typing.send("two", route: .chat, attach: nil) == .submitted)
         #expect(pane.settles == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func nothingRestsOnScreenRowsThatMayBeScrolledBack(afterThePaste: Bool) async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        if afterThePaste {
+            pane.afterWrite = { pane.live = false }
+        } else {
+            pane.live = false
+        }
+        let outcome = await typing.send("one", route: .chat, attach: nil)
+        #expect(pane.writes == (afterThePaste ? ["one"] : []))
+        switch outcome {
+        case .refused(.inputNotReady) where !afterThePaste: break
+        case .refused(.notSubmitted) where afterThePaste: break
+        default: Issue.record("Reported as \(outcome)")
+        }
+        pane.live = false
+        await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
+            try await typing.blockedScreen.typeWhileShowing(.keys(["1"]), { _ in true })
+        }
+        #expect(pane.writes == (afterThePaste ? ["one"] : []))
     }
 
     @Test func aCardIsNotAnsweredOnceThePaneWasTypedIntoSinceItWasRead() async throws {

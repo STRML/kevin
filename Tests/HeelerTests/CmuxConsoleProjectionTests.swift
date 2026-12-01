@@ -826,8 +826,13 @@ extension CmuxConsoleProjectionTests {
         let pane = UUID().uuidString
         let project = try await listed(link, pane: pane)
         defer { project.end() }
+        await link.paint { sequence in
+            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":\#(sequence),"grid":{"anchor":"screen","format":"cmux.render-grid.v1","columns":80,"rows":24,"row_spans":[]}}"#
+            return CmuxEvent(line: Data(line.utf8))
+        }
         let reader = UUID()
         let read = try await project.openSurface(pane, user: reader)
+        while read.grid == nil { try await Task.sleep(for: .milliseconds(5)) }
         let mark = read.localWrites
         await project.release(read, user: reader)
         let view = try await watch(project, pane)

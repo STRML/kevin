@@ -26,8 +26,12 @@ struct CmuxChatProjectionTests {
             await link.paint { [pane] sequence in Self.grid(of: pane, showing: text, sequence: sequence) }
         }
 
-        nonisolated static func grid(of pane: String, showing text: String, sequence: Int) -> CmuxEvent? {
-            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":\#(sequence),"grid":{"format":"cmux.render-grid.v1","columns":80,"rows":24,"modes":[{"code":2004,"on":true}],"row_spans":[{"row":0,"column":0,"text":"\#(text)"}]}}"#
+        /// As the loop sends one: `anchor` is "viewport" where cmux did not say
+        /// it read the live screen.
+        nonisolated static func grid(
+            of pane: String, showing text: String, sequence: Int, anchor: String = "screen"
+        ) -> CmuxEvent? {
+            let line = #"{"t":"grid","gen":1,"surface_id":"\#(pane)","attachment":"held","seq":\#(sequence),"grid":{"anchor":"\#(anchor)","format":"cmux.render-grid.v1","columns":80,"rows":24,"modes":[{"code":2004,"on":true}],"row_spans":[{"row":0,"column":0,"text":"\#(text)"}]}}"#
             return CmuxEvent(line: Data(line.utf8))
         }
 
@@ -513,5 +517,27 @@ extension CmuxChatProjectionTests {
         }
         await terminal.end()
         try await run.value
+    }
+}
+
+extension CmuxChatProjectionTests {
+    /// An older cmux answers with the Mac's view, which may be scrolled back
+    /// over a prompt the program has long left.
+    @Test(.timeLimit(.minutes(1))) func aChatSendOverAViewportScreenPastesNothing() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.link.paint { [pane = f.pane] sequence in
+            Fixture.grid(of: pane, showing: "ready", sequence: sequence, anchor: "viewport")
+        }
+        let send = try #require(p.checkedComposerSend(for: f.pane, keepingTo: TerminalCorePin(joined: p.inventoryCore),
+                                                      live: { p }))
+        guard case .refused(.inputNotReady) = await send.send("draft", route: .terminal, attach: nil, verifying: nil)
+        else {
+            Issue.record("A send rested on a screen that may be scrolled back")
+            return
+        }
+        #expect(await f.typed().isEmpty)
     }
 }
