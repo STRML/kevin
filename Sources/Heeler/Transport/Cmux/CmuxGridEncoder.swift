@@ -1,0 +1,428 @@
+import Foundation
+
+/// Turns the `render_grid` frames cmux replays into VT bytes for the app's
+/// terminal. The first grid, and any grid the terminal cannot be patched to,
+/// is a full paint: a reset, the theme, scrollback, every row, the modes and
+/// the cursor. Every later grid is a patch of the rows, modes, cursor and
+/// colors that differ from the one painted before, and scrollback the Mac
+/// gained is pushed into the terminal's history line by line, so history is
+/// never painted twice.
+///
+/// The encoder holds what it painted, so one encoder serves one terminal. The
+/// caller sizes that terminal to the grid's columns and rows before it feeds a
+/// paint.
+struct CmuxGridEncoder: Sendable {
+    struct Paint: Sendable, Equatable {
+        enum Kind: Sendable, Equatable {
+            /// Reset and paint everything.
+            case full
+            /// Only what changed since the last paint.
+            case diff
+            /// The grid equals the last paint; there are no bytes.
+            case unchanged
+            /// There was no grid to paint, or it was not a whole screen; the
+            /// terminal keeps what it shows.
+            case skipped
+        }
+
+        var bytes: Data
+        var kind: Kind
+    }
+
+    /// Whether the Mac's theme colors and palette are sent to the terminal.
+    var applyTheme: Bool
+    private var painted: Painted?
+
+    init(applyTheme: Bool = true) {
+        self.applyTheme = applyTheme
+    }
+
+    /// The terminal no longer shows what was painted (a new terminal, or a
+    /// reconnect): the next grid is a full paint.
+    mutating func forget() {
+        painted = nil
+    }
+
+    @discardableResult
+    mutating func encode(_ grid: CmuxGrid?) -> Paint {
+        guard let grid, grid.isFull, grid.isPaintable else { return Paint(bytes: Data(), kind: .skipped) }
+        let next = Painted(grid)
+        defer { painted = next }
+        guard let previous = painted, previous.canPatch(to: next) else {
+            return Paint(bytes: bytes(Painted.blank(like: next), next, fresh: true), kind: .full)
+        }
+        let patch = bytes(previous, next, fresh: false)
+        return Paint(bytes: patch, kind: patch.isEmpty ? .unchanged : .diff)
+    }
+
+    private func bytes(_ old: Painted, _ new: Painted, fresh: Bool) -> Data {
+        var plan = Plan(old: old, new: new, fresh: fresh, applyTheme: applyTheme)
+        plan.run()
+        return Data(plan.writer.bytes)
+    }
+}
+
+// MARK: - What was painted
+
+extension CmuxGridEncoder {
+    fileprivate struct Run: Equatable {
+        var column: Int
+        var width: Int
+        var text: String
+        var style: CmuxGrid.Style
+    }
+
+    fileprivate typealias Line = [Run]
+
+    fileprivate struct ModeKey: Hashable {
+        var code: Int
+        var ansi: Bool
+    }
+
+    /// A grid reduced to what painting compares: rows as runs of styled text,
+    /// scrollback the same, and the modes by key.
+    fileprivate struct Painted {
+        var surfaceID: String
+        var epoch: String
+        var columns: Int
+        var rows: Int
+        var screen: CmuxGrid.Screen
+        var lines: [Line]
+        var history: [Line]
+        var modes: [ModeKey: Bool]
+        var cursor: CmuxGrid.Cursor?
+        var theme: CmuxGrid.Theme?
+        var historyTotal: UInt64?
+        var rowSpace: UInt64?
+
+        init(_ grid: CmuxGrid) {
+            historyTotal = grid.historyRows
+            rowSpace = grid.rowSpaceRevision
+            surfaceID = grid.surfaceID
+            epoch = grid.renderEpoch
+            columns = grid.columns
+            rows = grid.rows
+            screen = grid.activeScreen
+            lines = Self.lines(grid.rowSpans, count: grid.rows, columns: grid.columns)
+            history = Self.lines(grid.scrollbackSpans, count: grid.scrollbackRows, columns: grid.columns)
+            modes = Dictionary(
+                grid.modes.filter { (0...65_535).contains($0.code) }.map { (ModeKey(code: $0.code, ansi: $0.ansi), $0.on) },
+                uniquingKeysWith: { _, last in last })
+            cursor = grid.cursor
+            theme = grid.theme
+        }
+
+        private init(like other: Painted) {
+            surfaceID = other.surfaceID
+            epoch = other.epoch
+            columns = other.columns
+            rows = other.rows
+            screen = .primary
+            lines = Array(repeating: [], count: other.rows)
+            history = []
+            modes = [:]
+        }
+
+        /// The terminal right after a reset, as `like` is sized.
+        static func blank(like other: Painted) -> Painted {
+            Painted(like: other)
+        }
+
+        private static func lines(_ spans: [CmuxGrid.Span], count: Int, columns: Int) -> [Line] {
+            var lines = [Line](repeating: [], count: count)
+            for span in spans where !span.text.isEmpty {
+                guard lines.indices.contains(span.row), (0..<columns).contains(span.column) else { continue }
+                let width = span.cellWidth ?? span.text.reduce(0) { $0 + CmuxCellWidth.of($1) }
+                guard width > 0, width <= columns - span.column else { continue }
+                lines[span.row].append(Run(column: span.column, width: width, text: span.text, style: span.style))
+            }
+            for index in lines.indices where lines[index].count > 1 {
+                lines[index].sort { $0.column < $1.column }
+            }
+            return lines
+        }
+
+        var autowrap: Bool { modes[ModeKey(code: 7, ansi: false)] ?? true }
+        var originMode: Bool { modes[ModeKey(code: 6, ansi: false)] ?? false }
+
+        func canPatch(to next: Painted) -> Bool {
+            guard surfaceID == next.surfaceID, epoch == next.epoch, columns == next.columns, rows == next.rows,
+                screen == next.screen
+            else { return false }
+            return screen == .alternate ? history == next.history : linesPushed(to: next) != nil
+        }
+
+        /// How many lines `next` gained at its end over this history, or nil
+        /// when it is not this grown. The producer's own count of lines pushed
+        /// decides when it can: repeated or blank lines look the same before
+        /// and after. Without it, or when the producer's rows moved, the lines
+        /// are matched by content, and the Mac's dropped head is allowed for.
+        func linesPushed(to next: Painted) -> Int? {
+            counted(to: next) ?? Self.matched(from: history, to: next.history)
+        }
+
+        private func counted(to next: Painted) -> Int? {
+            guard let before = historyTotal, let after = next.historyTotal, rowSpace == next.rowSpace, after >= before
+            else { return nil }
+            let pushed = Int(clamping: after - before)
+            guard pushed > 0 else { return history == next.history ? 0 : nil }
+            let kept = next.history.count - pushed
+            guard kept > 0 else { return next.history.count }
+            guard history.count >= kept, history.suffix(kept) == next.history.prefix(kept) else { return nil }
+            return pushed
+        }
+
+        static func matched(from old: [Line], to new: [Line]) -> Int? {
+            if old.isEmpty { return new.count }
+            guard let first = new.first else { return nil }
+            for dropped in 0..<old.count where old[dropped] == first {
+                let overlap = old.count - dropped
+                if overlap <= new.count, old[dropped...] == new[..<overlap] { return new.count - overlap }
+            }
+            return nil
+        }
+    }
+}
+
+// MARK: - Painting
+
+extension CmuxGridEncoder {
+    /// One patch from `old` to `new`, written in the order a terminal needs:
+    /// reset, colors, history, rows, modes, cursor.
+    fileprivate struct Plan {
+        var writer = CmuxVTWriter(capacity: 4096)
+        let old: Painted
+        let new: Painted
+        let fresh: Bool
+        let applyTheme: Bool
+        private var shadow: [Line]
+        private var began = false
+
+        init(old: Painted, new: Painted, fresh: Bool, applyTheme: Bool) {
+            self.old = old
+            self.new = new
+            self.fresh = fresh
+            self.applyTheme = applyTheme
+            shadow = old.lines
+        }
+
+        mutating func run() {
+            if fresh { writer.raw("\u{1B}c") }
+            if applyTheme { sendTheme() }
+            sendModes(early: true)
+            pushHistory()
+            paintRows()
+            sendModes(early: false)
+            sendWrapAndOrigin()
+            sendCursor()
+            writer.resetPen()
+        }
+
+        // MARK: Painting
+
+        /// Before the first cell is written: no autowrap, no origin, a full
+        /// scroll region, so absolute positions mean what they say.
+        private mutating func beginPainting() {
+            guard !began else { return }
+            began = true
+            writer.privateMode(7, ansi: false, on: false)
+            writer.privateMode(6, ansi: false, on: false)
+            writer.raw("\u{1B}[r")
+        }
+
+        private mutating func pushHistory() {
+            let pushed = new.screen == .alternate ? 0 : (old.linesPushed(to: new) ?? 0)
+            var lines = Array(new.history.suffix(pushed))
+            if fresh, new.screen == .alternate { lines = new.history }
+            var start = 0
+            while start < lines.count {
+                let count = min(new.rows, lines.count - start)
+                beginPainting()
+                for index in 0..<count where shadow[index] != lines[start + index] {
+                    paintRow(index, lines[start + index])
+                }
+                writer.moveTo(row: new.rows - 1, column: 0)
+                writer.lineFeeds(count)
+                shadow.removeFirst(count)
+                shadow.append(contentsOf: repeatElement([], count: count))
+                start += count
+            }
+            if fresh, new.screen == .alternate {
+                writer.privateMode(1049, ansi: false, on: true)
+                shadow = Array(repeating: [], count: new.rows)
+            }
+        }
+
+        private mutating func paintRows() {
+            for row in 0..<new.rows where shadow[row] != new.lines[row] {
+                beginPainting()
+                paintRow(row, new.lines[row])
+                shadow[row] = new.lines[row]
+            }
+        }
+
+        private mutating func paintRow(_ row: Int, _ line: Line) {
+            writer.moveTo(row: row, column: 0)
+            if !shadow[row].isEmpty { writer.eraseLine() }
+            for run in line { paint(run) }
+            shadow[row] = line
+        }
+
+        private mutating func paint(_ run: Run) {
+            writer.setPen(run.style)
+            if run.text.utf8.allSatisfy({ (0x20...0x7E).contains($0) }) {
+                writer.plain(run.text, at: run.column)
+                return
+            }
+            let clusters = run.text.map { ($0, CmuxCellWidth.of($0)) }
+            guard clusters.reduce(0, { $0 + $1.1 }) == run.width else {
+                writer.untrusted(Self.printable(run.text), at: run.column)
+                return
+            }
+            var column = run.column
+            for (cluster, width) in clusters {
+                let text = Self.printable(String(cluster))
+                if width == 0 {
+                    writer.untrusted(text, at: column)
+                } else if width == 1, text.utf8.count == 1 {
+                    writer.plain(text, at: column)
+                } else {
+                    writer.cluster(text, at: column)
+                }
+                column += width
+            }
+        }
+
+        /// Control characters would act on the terminal; the grid's text is
+        /// content, so they become spaces.
+        private static func printable(_ text: String) -> String {
+            guard text.unicodeScalars.contains(where: { $0.value < 0x20 || (0x7F...0x9F).contains($0.value) }) else {
+                return text
+            }
+            return String(String.UnicodeScalarView(text.unicodeScalars.map {
+                $0.value < 0x20 || (0x7F...0x9F).contains($0.value) ? " " : $0
+            }))
+        }
+
+        // MARK: Modes, cursor, colors
+
+        private static let handledApart: Set<Int> = [6, 7, 25, 47, 1047, 1048, 1049]
+
+        /// Modes that decide how text lands in cells, so they are set before
+        /// any is painted: grapheme clustering (2027) joins a ZWJ sequence or a
+        /// base and its marks into one cell, or leaves them as several.
+        private static let beforePainting: Set<Int> = [2027]
+
+        private static func isEarly(_ key: ModeKey) -> Bool {
+            !key.ansi && beforePainting.contains(key.code)
+        }
+
+        /// Mouse modes that select one setting between them. Ghostty keeps one
+        /// event selector (9, 1000, 1002, 1003) and one format (1005, 1006,
+        /// 1015, 1016), and resetting any member clears it, so a group is sent
+        /// as its resets first and its active member last.
+        private static let exclusiveGroups: [[Int]] = [[9, 1000, 1002, 1003], [1005, 1006, 1015, 1016]]
+
+        private static let grouped: Set<Int> = Set(exclusiveGroups.joined())
+
+        private mutating func sendModes(early: Bool) {
+            let keys = new.modes.keys.sorted { ($0.ansi ? 0 : 1, $0.code) < ($1.ansi ? 0 : 1, $1.code) }
+            for key in keys where Self.isEarly(key) == early && Self.isPlain(key) {
+                guard let value = new.modes[key], fresh || old.modes[key] != value else { continue }
+                writer.privateMode(key.code, ansi: key.ansi, on: value)
+            }
+            guard !early else { return }
+            for group in Self.exclusiveGroups { sendGroup(group) }
+        }
+
+        private static func isPlain(_ key: ModeKey) -> Bool {
+            key.ansi || !(handledApart.contains(key.code) || grouped.contains(key.code))
+        }
+
+        private mutating func sendGroup(_ group: [Int]) {
+            let keys = group.map { ModeKey(code: $0, ansi: false) }.filter { new.modes[$0] != nil }
+            guard fresh || keys.contains(where: { old.modes[$0] != new.modes[$0] }) else { return }
+            for key in keys where new.modes[key] == false { writer.privateMode(key.code, ansi: false, on: false) }
+            for key in keys where new.modes[key] == true { writer.privateMode(key.code, ansi: false, on: true) }
+        }
+
+        /// Autowrap and origin mode were turned off to paint; they return to
+        /// what the grid says, or change if nothing was painted.
+        private mutating func sendWrapAndOrigin() {
+            if began {
+                if new.autowrap { writer.privateMode(7, ansi: false, on: true) }
+                if new.originMode { writer.privateMode(6, ansi: false, on: true) }
+                return
+            }
+            if new.autowrap != old.autowrap { writer.privateMode(7, ansi: false, on: new.autowrap) }
+            if new.originMode != old.originMode { writer.privateMode(6, ansi: false, on: new.originMode) }
+        }
+
+        private mutating func sendCursor() {
+            let moved = fresh || began || new.originMode != old.originMode
+            guard moved || new.cursor != old.cursor else { return }
+            guard let cursor = new.cursor else {
+                writer.privateMode(25, ansi: false, on: false)
+                return
+            }
+            if fresh || cursor.shape != old.cursor?.shape || cursor.blinking != old.cursor?.blinking {
+                writer.csi(Self.cursorStyle(cursor), intermediate: 0x20, final: 0x71)
+            }
+            writer.privateMode(25, ansi: false, on: cursor.visible)
+            writer.moveTo(row: min(max(cursor.row, 0), new.rows - 1), column: min(max(cursor.column, 0), new.columns - 1))
+        }
+
+        private static func cursorStyle(_ cursor: CmuxGrid.Cursor) -> Int {
+            switch cursor.shape {
+            case .block, .blockHollow: return cursor.blinking ? 1 : 2
+            case .underline: return cursor.blinking ? 3 : 4
+            case .bar: return cursor.blinking ? 5 : 6
+            }
+        }
+
+        private mutating func sendTheme() {
+            let before = fresh ? nil : old.theme
+            guard let theme = new.theme else {
+                if before != nil { writer.resetDynamicColors() }
+                return
+            }
+            let colors: [(set: Int, reset: Int, now: CmuxGrid.RGB?, was: CmuxGrid.RGB?)] = [
+                (10, 110, theme.foreground, before?.foreground), (11, 111, theme.background, before?.background),
+                (12, 112, theme.cursor, before?.cursor),
+            ]
+            for color in colors where color.now != color.was {
+                if let now = color.now { writer.dynamicColor(color.set, now) } else { writer.resetDynamicColor(color.reset) }
+            }
+            sendPalette(theme.palette, before: before?.palette)
+        }
+
+        /// Entries that differ from the last paint. With no last paint the
+        /// terminal is at its own colors: the first 16 are sent, and the rest
+        /// only where they are not the xterm cube and ramp.
+        private mutating func sendPalette(_ palette: [CmuxGrid.RGB], before: [CmuxGrid.RGB]?) {
+            var entries: [(index: Int, color: CmuxGrid.RGB)] = []
+            for (index, color) in palette.enumerated() {
+                if let before, before.indices.contains(index) {
+                    if before[index] != color { entries.append((index, color)) }
+                } else if index < 16 || color != CmuxGridEncoder.standardPaletteColor(index) {
+                    entries.append((index, color))
+                }
+            }
+            writer.palette(entries)
+            if let before, before.count > palette.count {
+                writer.resetPalette(Array(palette.count..<before.count))
+            }
+        }
+    }
+
+    /// The xterm 256-color palette a terminal starts with above its 16.
+    fileprivate static func standardPaletteColor(_ index: Int) -> CmuxGrid.RGB {
+        if index >= 232 {
+            let level = UInt8(8 + 10 * (index - 232))
+            return CmuxGrid.RGB(level, level, level)
+        }
+        let levels: [UInt8] = [0, 95, 135, 175, 215, 255]
+        let cube = index - 16
+        return CmuxGrid.RGB(levels[cube / 36], levels[cube / 6 % 6], levels[cube % 6])
+    }
+}
