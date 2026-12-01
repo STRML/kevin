@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, suite, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -34,7 +34,9 @@ function stoodInClock() {
     },
     async advance(ms) {
       const end = now + ms;
+      let ran = 0;
       for (let wait = nextDue(end); wait !== undefined; wait = nextDue(end)) {
+        assert.ok((ran += 1) <= 100, `more than 100 retry waits within ${ms} ms`);
         waits.delete(wait);
         now = wait.at;
         await wait.run();
@@ -84,6 +86,19 @@ const register = (...tokens) =>
 
 const delivered = () => apns.requests.filter((request) => request.answered === 200);
 
+/** Without `sendAlert`, the Helper's own sender reads `apns.json` as it does in service. */
+function startHelper(delivery = {}) {
+  helper = start({
+    directory,
+    connect: cmux.connect,
+    inspectProcess: async () => ({ interactive: true, core: false, tmux: null }),
+    userActive: async () => true,
+    retryTimers: clock.retryTimers,
+    timings: TIMINGS,
+    ...delivery,
+  });
+}
+
 beforeEach(async () => {
   directory = mkdtempSync(join(tmpdir(), "hh-pause-"));
   writeFileSync(join(directory, "notify.json"), JSON.stringify({ debounce_ms: DEBOUNCE_MS, retry_delay_ms: 1 }));
@@ -101,15 +116,7 @@ beforeEach(async () => {
   cmux.addPane("a");
   cmux.addPane("b", { source: "codex" });
   await cmux.start();
-  helper = start({
-    directory,
-    connect: cmux.connect,
-    inspectProcess: async () => ({ interactive: true, core: false, tmux: null }),
-    userActive: async () => true,
-    sendAlert: sender.sendAlert,
-    retryTimers: clock.retryTimers,
-    timings: TIMINGS,
-  });
+  startHelper({ sendAlert: sender.sendAlert });
   await settle();
 });
 
@@ -203,6 +210,21 @@ suite("an alert APNs puts off for fifteen minutes", () => {
     }
     await clock.advance(801_000);
     await waitFor(() => delivered().length === 1, "the delivery after the pause");
+  });
+
+  test("arms nothing while there is no push key, and sends once there is one again", async () => {
+    await helper.stop();
+    startHelper();
+    await settle();
+    cmux.notify("a", "Permission");
+    await waitFor(() => apns.requests.length === 1, "the first send");
+    await sleep(30);
+    unlinkSync(join(directory, "apns.json"));
+    await clock.advance(901_000);
+    await clock.advance(3_600_000);
+    assert.equal(apns.requests.length, 1);
+    apns.reachable();
+    await waitFor(() => delivered().length === 1, "the delivery once the key is back");
   });
 
   test("still gives up after five sends that APNs refused", async () => {

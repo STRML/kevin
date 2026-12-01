@@ -244,6 +244,14 @@ export function createNotifier({
     if (terminal === undefined || record === undefined) return;
     const { notified, notifiedTurn } = terminal;
     await send(key, memory, address, terminal, record, isRetry);
+    // With nothing to send through, the next report decides again: a wait would have nothing to wait for.
+    if (terminal.awaitsSender) return;
+    // A device due now that this retry did not reach starts its wait over, never at once.
+    if (isRetry) {
+      for (const failure of terminal.failures.values()) {
+        if (failure.dueInMs === 0) failure.dueInMs = null;
+      }
+    }
     const isNewState = terminal.notified !== notified || !sameMark(terminal.notifiedTurn, notifiedTurn);
     const hasUnsent = terminal.unsentStatus.length > 0 || terminal.unsentTurn.length > 0;
     if (isNewState || !hasUnsent) clearRetry(terminal);
