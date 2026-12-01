@@ -98,10 +98,8 @@ enum CmuxCommand: Equatable, Sendable {
     /// screen that reads the mouse in SGR, one event at a time, 16 ms apart at the least. Refused
     /// `noMouse` (stop), `noSgr` (a legacy scroll may stand in), `unavailable` (off on this Host:
     /// read the inventory's `wheel` first), `paced`, or `expired`. Dropped unsent once `sendBy` has
-    /// passed, like a scroll. `wheelSeq` is the app's own number, echoed back.
-    case wheel(
-        CmuxAttachment, up: Bool, column: Int, row: Int, wheelSeq: Int? = nil,
-        sendBy: ContinuousClock.Instant? = nil)
+    /// passed, like a scroll.
+    case wheel(CmuxAttachment, up: Bool, column: Int, row: Int, sendBy: ContinuousClock.Instant? = nil)
     /// One press and release at the pane's cell, counted from 0. Refused `noMouse`
     /// unless the program reads the mouse as the command arrives, on either screen.
     /// Dropped unsent once `sendBy` has passed, like a scroll.
@@ -134,7 +132,6 @@ enum CmuxCommand: Equatable, Sendable {
         var column: Int?
         var row: Int?
         var direction: String?
-        var wheelSeq: Int?
         var force: Bool?
         var reopen: Bool?
         var cwd: String?
@@ -144,7 +141,6 @@ enum CmuxCommand: Equatable, Sendable {
         enum CodingKeys: String, CodingKey {
             case id, gen, cmd, deadline, attachment, text, paste, key, columns, rows, take, lines, column, row
             case direction, force, reopen, cwd, argv, env
-            case wheelSeq = "wheel_seq"
             case surfaceID = "surface_id"
             case workspaceID = "workspace_id"
         }
@@ -156,7 +152,7 @@ enum CmuxCommand: Equatable, Sendable {
         case .detach(let attachment), .input(let attachment, _, _), .key(let attachment, _),
             .viewport(let attachment, _, _, _), .clearViewport(let attachment), .settle(let attachment),
             .scroll(let attachment, _, _, _, _), .click(let attachment, _, _, _), .closeSurface(let attachment, _),
-            .wheel(let attachment, _, _, _, _, _):
+            .wheel(let attachment, _, _, _, _):
             attachment
         case .attach, .createTerminal, .closeWorkspace:
             nil
@@ -192,11 +188,10 @@ enum CmuxCommand: Equatable, Sendable {
         case .click(_, let column, let row, _):
             line.column = column
             line.row = row
-        case .wheel(_, let up, let column, let row, let wheelSeq, _):
+        case .wheel(_, let up, let column, let row, _):
             line.direction = up ? "up" : "down"
             line.column = column
             line.row = row
-            line.wheelSeq = wheelSeq
         case .createTerminal(let workspace, let cwd, let argv, let environment):
             line.workspaceID = workspace
             line.cwd = cwd
@@ -492,8 +487,6 @@ struct CmuxReply: Equatable, Sendable {
     /// From a scroll, click or wheel: how many screens the Host had sent when it dispatched the
     /// command. A screen of this number or lower cannot show it; a later one may.
     var afterSeq: Int?
-    /// A wheel's own number, as the app gave it.
-    var wheelSeq: Int?
 }
 
 struct CmuxCommandError: Error, Equatable, Sendable {
@@ -640,14 +633,12 @@ enum CmuxEvent: Equatable, Sendable {
         let ok: Bool?
         let queued: Bool?
         let afterSeq: Int?
-        let wheelSeq: Int?
         let error: Failure?
         let grid: Presence?
 
         enum CodingKeys: String, CodingKey {
             case t, gen, socket, reason, detail, attachment, released, seq, active, id, ok, queued, error, grid
             case afterSeq = "after_seq"
-            case wheelSeq = "wheel_seq"
             case surfaceID = "surface_id"
             case workspaceID = "workspace_id"
         }
@@ -720,7 +711,7 @@ enum CmuxEvent: Equatable, Sendable {
             let reply = CmuxReply(
                 surfaceID: header.surfaceID, workspaceID: header.workspaceID, attachment: attachment(header),
                 sizeReleased: header.released ?? false, queued: header.queued ?? false, gridSequence: header.seq,
-                afterSeq: header.afterSeq, wheelSeq: header.wheelSeq)
+                afterSeq: header.afterSeq)
             return .result(id: id, .success(reply))
         }
         guard let error = header.error else { return nil }

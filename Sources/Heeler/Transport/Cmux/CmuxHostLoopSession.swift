@@ -616,7 +616,7 @@ extension CmuxCommand {
     /// The time it must have started out by, for one that does.
     fileprivate var sendBy: ContinuousClock.Instant? {
         switch self {
-        case .scroll(_, _, _, _, let sendBy), .click(_, _, _, let sendBy), .wheel(_, _, _, _, _, let sendBy):
+        case .scroll(_, _, _, _, let sendBy), .click(_, _, _, let sendBy), .wheel(_, _, _, _, let sendBy):
             return sendBy
         default: return nil
         }
