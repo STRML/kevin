@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, suite, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -240,7 +240,6 @@ suite("a token APNs rejects", () => {
   for (const [status, reason] of [
     [410, "Unregistered"],
     [410, "ExpiredToken"],
-    [400, "BadDeviceToken"],
   ]) {
     test(`${status} ${reason} reads as pruned after one request`, async () => {
       const { apns } = await configured(answering(status, reason));
@@ -303,6 +302,115 @@ suite("a token APNs rejects", () => {
     writeApnsConfig(directory, fake);
 
     assert.equal(await apns.sendAlert(DEVICE, "E", "C"), "ok");
+  });
+});
+
+// Xcode builds hold sandbox tokens and TestFlight builds production ones, and
+// APNs answers BadDeviceToken to either at the wrong origin.
+suite("400 BadDeviceToken", () => {
+  const BAD = { status: 400, body: { reason: "BadDeviceToken" } };
+  const accepting = (environment) => (request) => (request.env === environment ? { status: 200 } : BAD);
+  const environments = () => fake.requests.map((request) => request.env);
+  const ACTIVITY = "c0".repeat(32);
+
+  function register(fields) {
+    const entry = { token: TOKEN, key: KEY.toString("base64url"), env: "sandbox", notify: { blocked: true }, ...fields };
+    writeFileSync(join(directory, "notifications.json"), JSON.stringify({ v: 1, devices: [entry] }));
+  }
+
+  const registered = () => JSON.parse(readFileSync(join(directory, "notifications.json"), "utf8")).devices;
+
+  for (const [from, to] of [["sandbox", "production"], ["production", "sandbox"]]) {
+    test(`a token registered as ${from} that is ${to} is delivered and stored as ${to}`, async () => {
+      register({ env: from, extra: "kept" });
+      const { apns } = await configured(accepting(to));
+
+      assert.equal(await apns.sendAlert({ ...DEVICE, env: from }, "E", "C"), "ok");
+
+      assert.deepEqual(environments(), [from, to]);
+      assert.deepEqual(registered(), [{ ...registered()[0], env: to, extra: "kept" }]);
+      assert.equal(fake.requests[1].path, `/3/device/${TOKEN}`);
+    });
+
+    test(`the next send from ${from} to ${to} then takes one request`, async () => {
+      register({ env: from });
+      const { apns } = await configured(accepting(to));
+      await apns.sendAlert({ ...DEVICE, env: from }, "E", "C");
+
+      assert.equal(await apns.sendAlert({ ...DEVICE, env: registered()[0].env }, "E", "C"), "ok");
+
+      assert.deepEqual(environments(), [from, to, to]);
+    });
+
+    test(`refused by both, starting at ${from}, reads as pruned after one try each`, async () => {
+      register({ env: from });
+      const { apns } = await configured(() => BAD);
+
+      assert.equal(await apns.sendAlert({ ...DEVICE, env: from }, "E", "C"), "pruned");
+
+      assert.deepEqual(environments(), [from, to]);
+      assert.equal(registered()[0].env, from);
+    });
+  }
+
+  test("the other environment saying 410 reads as pruned", async () => {
+    const { apns } = await configured((request) => (request.env === "sandbox" ? BAD : { status: 410 }));
+    assert.equal(await apns.sendAlert(DEVICE, "E", "C"), "pruned");
+  });
+
+  test("sends already waiting go straight to the environment that accepted", async () => {
+    register();
+    const { apns } = await configured(accepting("production"));
+
+    const outcomes = await Promise.all(Array.from({ length: 20 }, () => apns.sendAlert(DEVICE, "E", "C")));
+
+    assert.deepEqual([...new Set(outcomes)], ["ok"]);
+    assert.deepEqual(environments(), ["sandbox", ...Array(20).fill("production")]);
+  });
+
+  for (const [name, answer] of [
+    ["refuses the key", { status: 403, body: { reason: "BadEnvironmentKeyInToken" } }],
+    ["fails", { status: 500 }],
+    ["is unavailable", { status: 503 }],
+  ]) {
+    test(`keeps the registration when the other environment ${name}, without a storm`, async () => {
+      register();
+      const before = registered();
+      const { apns } = await configured((request) => (request.env === "sandbox" ? BAD : answer), {
+        now: clock().read,
+      });
+
+      await assert.rejects(apns.sendAlert(DEVICE, "E", "C"), failsWith("rejected"));
+      const sent = fake.requests.length;
+      for (let send = 0; send < 5; send += 1) {
+        await assert.rejects(apns.sendAlert(DEVICE, "E", "C"), failsWith("backing_off"));
+      }
+
+      assert.equal(fake.requests.length, sent);
+      assert.ok(sent <= 4, `${sent} requests`);
+      assert.deepEqual(registered(), before);
+    });
+  }
+
+  test("a Live Activity token is corrected where it is, leaving the alert token's environment", async () => {
+    register({ live_activity: { token: ACTIVITY, extra: "kept" } });
+    const { apns } = await configured(accepting("production"));
+
+    assert.equal(await apns.sendActivity({ ...DEVICE, token: ACTIVITY }, content([agent()]), REQUEST), "ok");
+
+    assert.equal(registered()[0].env, "sandbox");
+    assert.deepEqual(registered()[0].live_activity, { token: ACTIVITY, extra: "kept", env: "production" });
+  });
+
+  test("delivers even when the registration cannot be rewritten, and says so", async () => {
+    const { apns } = await configured(accepting("production"));
+    mkdirSync(join(directory, "notifications.json.tmp-" + process.pid));
+    register();
+
+    assert.equal(await apns.sendAlert(DEVICE, "E", "C"), "ok");
+
+    assert.match(logs.join("\n"), /could not store/);
+    assert.equal(logs.join("\n").includes(TOKEN.slice(0, 8)), false);
   });
 });
 
