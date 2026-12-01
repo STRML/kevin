@@ -67,8 +67,8 @@ ciphertext, the counts and the Host's address. This decision supersedes ADR
   stream id the same meaning for all of them. It does not hold for a GOAWAY
   naming the largest stream id, which a server sends before it knows the last
   one, nor for a push APNs resets on its own: both are tried again. An
-  unanswered Live Activity push is always tried again, because ActivityKit drops
-  a repeated update by its timestamp and a lost end leaves the activity on
+  unanswered Live Activity push is always tried again: the retry carries the same
+  bytes, so it shows the same state, and a lost end would leave the activity on
   screen. A 200 counts as sent however its stream ends, and a refusal whose
   reason is cut off is tried again rather than guessed at.
 - **A bad `apns.json` stops pushes only.** A directory, a named pipe, an open

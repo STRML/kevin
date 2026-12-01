@@ -328,7 +328,7 @@ function createActivityUpdater({
     }
     if (changed) {
       updateLater(key, memory);
-    } else if (memory.timer === null && apns.ready() && needsDeviceSync(key, memory)) {
+    } else if (memory.timer === null && needsDeviceSync(key, memory) && apns.ready()) {
       updateLater(key, memory);
     }
   }
