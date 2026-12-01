@@ -18,6 +18,25 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
     var scrollbackSpans: [Span]
     var scrollbackRows: Int
     var theme: Theme?
+    /// Lines the producer has pushed into history in all, and which numbering
+    /// its rows had when it counted them (it changes when retained rows move).
+    var historyRows: UInt64?
+    var rowSpaceRevision: UInt64?
+
+    /// What one frame may ask of the app. The wire is another program's, so a
+    /// frame past these is malformed and is not painted.
+    enum Limits {
+        static let columns = 2000
+        static let rows = 1000
+        static let history = 100_000
+        static let palette = 256
+    }
+
+    /// Whether the frame is within `Limits`, whoever built it.
+    var isPaintable: Bool {
+        (1...Limits.columns).contains(columns) && (1...Limits.rows).contains(rows)
+            && (0...Limits.history).contains(scrollbackRows) && (theme?.palette.count ?? 0) <= Limits.palette
+    }
 
     enum Screen: String, Sendable, Equatable, Decodable {
         case primary
@@ -196,8 +215,11 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
     init(
         surfaceID: String = "", renderEpoch: String = "", columns: Int, rows: Int, isFull: Bool = true,
         activeScreen: Screen = .primary, cursor: Cursor? = nil, modes: [Mode] = [], rowSpans: [Span] = [],
-        scrollbackSpans: [Span] = [], scrollbackRows: Int = 0, theme: Theme? = nil
+        scrollbackSpans: [Span] = [], scrollbackRows: Int = 0, theme: Theme? = nil,
+        historyRows: UInt64? = nil, rowSpaceRevision: UInt64? = nil
     ) {
+        self.historyRows = historyRows
+        self.rowSpaceRevision = rowSpaceRevision
         self.surfaceID = surfaceID
         self.renderEpoch = renderEpoch
         self.columns = columns
@@ -221,10 +243,7 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
         }
         let columns = try container.decode(Int.self, forKey: .columns)
         let rows = try container.decode(Int.self, forKey: .rows)
-        guard columns > 0, rows > 0 else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .columns, in: container, debugDescription: "Grid \(columns)x\(rows) is empty")
-        }
+        let scrollbackRows = try container.decodeIfPresent(Int.self, forKey: .scrollbackRows) ?? 0
         let styles = Dictionary(
             (try container.decodeIfPresent([StyleRecord].self, forKey: .styles) ?? []).map { ($0.id, $0.style) },
             uniquingKeysWith: { first, _ in first })
@@ -243,8 +262,15 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
                 .map { Span($0, styles: styles) },
             scrollbackSpans: (try container.decodeIfPresent([RawSpan].self, forKey: .scrollbackSpans) ?? [])
                 .map { Span($0, styles: styles) },
-            scrollbackRows: max(0, try container.decodeIfPresent(Int.self, forKey: .scrollbackRows) ?? 0),
-            theme: overrides.merged(into: theme?.theme))
+            scrollbackRows: scrollbackRows,
+            theme: overrides.merged(into: theme?.theme),
+            historyRows: (try? container.decodeIfPresent(UInt64.self, forKey: .historyRows)) ?? nil,
+            rowSpaceRevision: (try? container.decodeIfPresent(UInt64.self, forKey: .rowSpaceRevision)) ?? nil)
+        guard isPaintable else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .columns, in: container,
+                debugDescription: "\(columns)x\(rows) with \(scrollbackRows) history rows is out of range")
+        }
     }
 
     private enum Keys: String, CodingKey {
@@ -259,6 +285,8 @@ struct CmuxGrid: Sendable, Equatable, Decodable {
         case terminalForeground = "terminal_foreground"
         case terminalBackground = "terminal_background"
         case terminalCursorColor = "terminal_cursor_color"
+        case historyRows = "history_rows"
+        case rowSpaceRevision = "row_space_revision"
     }
 
     /// Dynamic color overrides the program set (OSC 10, 11 and 12) win over the

@@ -8,19 +8,30 @@ import Testing
 @Suite("cmux grid differential")
 struct CmuxGridDifferentialTests {
     private func follow(
-        _ grids: [CmuxGrid], names: [String]? = nil, historyCounts: Bool = true, encoder start: CmuxGridEncoder = CmuxGridEncoder()
+        _ grids: [CmuxGrid], names: [String]? = nil, historyCounts: Bool = true, exactHistory: Bool = false,
+        encoder start: CmuxGridEncoder = CmuxGridEncoder()
     ) {
         var encoder = start
         guard let first = grids.first else { return }
         let model = CmuxVTModel(columns: first.columns, rows: first.rows)
+        var held: Int?
+        var lastTotal: UInt64?
         for (index, grid) in grids.enumerated() {
             let label = names?[index] ?? "step \(index)"
             if model.columns != grid.columns || model.rows != grid.rows {
                 model.resize(columns: grid.columns, rows: grid.rows)
             }
-            model.feed(encoder.encode(grid).bytes)
+            let paint = encoder.encode(grid)
+            model.feed(paint.bytes)
+            if paint.kind == .full {
+                held = grid.scrollbackRows
+            } else if let before = held, let total = grid.historyRows, let last = lastTotal, total >= last {
+                held = before + min(Int(total - last), grid.scrollbackRows)
+            }
+            lastTotal = grid.historyRows
             let expectation = CmuxVTExpectation(grid)
-            let found = model.differences(from: expectation, historyCount: historyCounts ? grid.scrollbackRows : nil)
+            let wanted = exactHistory ? held : (historyCounts ? grid.scrollbackRows : nil)
+            let found = model.differences(from: expectation, historyCount: wanted)
             #expect(found == [], "\(label) after the diff sequence")
 
             var fresh = CmuxGridEncoder()
@@ -92,6 +103,22 @@ struct CmuxGridDifferentialTests {
                 grids.append(generator.grid)
             }
             follow(grids, names: (0..<grids.count).map { "seed \(seed) step \($0)" }, historyCounts: false)
+        }
+    }
+
+    @Test("repeated and blank lines still grow history by every line pushed, under a scrollback limit")
+    func repeatedLines() {
+        for seed in 300...330 {
+            var generator = CmuxGridGenerator(seed: UInt64(seed), columns: 14 + seed % 12, rows: 4 + seed % 5)
+            generator.repeatedLines = true
+            generator.scrollbackLimit = 2 + seed % 3
+            generator.randomizeAll()
+            var grids = [generator.grid]
+            for _ in 0..<30 {
+                generator.apply(generator.chance(70) ? .scroll : .editRows)
+                grids.append(generator.grid)
+            }
+            follow(grids, names: (0..<grids.count).map { "seed \(seed) step \($0)" }, exactHistory: true)
         }
     }
 

@@ -220,6 +220,9 @@ struct CmuxGridGenerator {
     var rows: Int
     var scrollbackLimit: Int?
     var alternateKeepsScrollback = false
+    /// Rows come from a pool of two, one of them blank, so history repeats.
+    var repeatedLines = false
+    private(set) var pushedInAll: UInt64 = 0
 
     private(set) var primaryRows: [[CmuxGrid.Span]] = []
     private(set) var scrollback: [[CmuxGrid.Span]] = []
@@ -252,7 +255,7 @@ struct CmuxGridGenerator {
     static let modeCodes: [(code: Int, ansi: Bool)] = [
         (2, true), (4, true), (12, true), (20, true), (1, false), (5, false), (6, false), (7, false), (8, false),
         (9, false), (45, false), (66, false), (1000, false), (1002, false), (1003, false), (1004, false),
-        (1006, false), (1007, false), (2004, false), (2027, false),
+        (1005, false), (1006, false), (1015, false), (1007, false), (2004, false), (2027, false),
     ]
 
     init(seed: UInt64, columns: Int, rows: Int) {
@@ -277,7 +280,8 @@ struct CmuxGridGenerator {
             surfaceID: "11111111-2222-3333-4444-555555555555", renderEpoch: "epoch-1",
             columns: columns, rows: rows, isFull: true,
             activeScreen: isAlternate ? .alternate : .primary, cursor: cursor, modes: modes,
-            rowSpans: flatten(visible), scrollbackSpans: flatten(history), scrollbackRows: history.count, theme: theme)
+            rowSpans: flatten(visible), scrollbackSpans: flatten(history), scrollbackRows: history.count, theme: theme,
+            historyRows: pushedInAll, rowSpaceRevision: 1)
     }
 
     private func flatten(_ lines: [[CmuxGrid.Span]]) -> [CmuxGrid.Span] {
@@ -304,6 +308,9 @@ struct CmuxGridGenerator {
     }
 
     mutating func randomRow() -> [CmuxGrid.Span] {
+        if repeatedLines {
+            return chance(50) ? [] : [.init(row: 0, column: 0, text: "same", cellWidth: 4)]
+        }
         guard chance(85) else { return [] }
         var spans: [CmuxGrid.Span] = []
         var column = chance(30) ? int(0..<max(1, columns / 4)) : 0
@@ -347,7 +354,9 @@ struct CmuxGridGenerator {
         let palette = (0..<count).map { index -> CmuxGrid.RGB in
             index >= 16 && chance(90) ? Self.standardPalette(index) : color()
         }
-        return .init(foreground: color(), background: color(), cursor: color(), palette: palette)
+        return .init(
+            foreground: chance(85) ? color() : nil, background: chance(85) ? color() : nil,
+            cursor: chance(75) ? color() : nil, palette: palette)
     }
 
     static func standardPalette(_ index: Int) -> CmuxGrid.RGB {
@@ -386,9 +395,19 @@ struct CmuxGridGenerator {
         }
     }
 
+    private static let mouseGroups: [Set<Int>] = [[9, 1000, 1002, 1003], [1005, 1006, 1015, 1016]]
+
+    /// A mouse event or format mode turning on turns its group's others off:
+    /// a terminal holds one of each.
     private mutating func toggleMode() {
         let index = int(0..<modes.count)
         modes[index].on.toggle()
+        let changed = modes[index]
+        guard changed.on, !changed.ansi, let group = Self.mouseGroups.first(where: { $0.contains(changed.code) })
+        else { return }
+        for other in modes.indices where other != index && !modes[other].ansi && group.contains(modes[other].code) {
+            modes[other].on = false
+        }
     }
 
     private mutating func scroll(by count: Int) {
@@ -397,6 +416,7 @@ struct CmuxGridGenerator {
             return
         }
         for _ in 0..<count {
+            pushedInAll += 1
             scrollback.append(primaryRows.removeFirst())
             primaryRows.append(randomRow())
             if let scrollbackLimit, scrollback.count > scrollbackLimit { scrollback.removeFirst() }

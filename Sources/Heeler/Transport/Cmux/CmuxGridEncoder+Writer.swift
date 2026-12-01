@@ -138,6 +138,14 @@ struct CmuxVTWriter {
         raw("\u{1B}\\")
     }
 
+    /// Back to the terminal's own foreground (110), background (111) or cursor
+    /// color (112).
+    mutating func resetDynamicColor(_ code: Int) {
+        raw("\u{1B}]")
+        number(code)
+        raw("\u{1B}\\")
+    }
+
     mutating func resetDynamicColors() {
         raw("\u{1B}]110\u{1B}\\\u{1B}]111\u{1B}\\\u{1B}]112\u{1B}\\\u{1B}]104\u{1B}\\")
     }
