@@ -76,7 +76,11 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
         hint.isHidden = true
         view.addSubview(outline)
         view.addSubview(hint)
+        NotificationCenter.default.addObserver(self, selector: #selector(resigningActive),
+                                               name: UIApplication.willResignActiveNotification, object: nil)
     }
+
+    @objc private func resigningActive() { detach() }
 
     func scrollbarChanged(_ bar: TerminalScrollbar) {
         guard bar != scrollbar else { return }
@@ -106,11 +110,12 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
         timeout?.cancel()
         outline.isHidden = true
         hint.isHidden = true
-        outside.view?.removeGestureRecognizer(outside)
+        if sending == nil { outside.view?.removeGestureRecognizer(outside) }
     }
 
     func refresh(_ text: String) {
-        guard let view, let next = source?.frame(), view.window != nil, view.dialogMetricsReady,
+        guard let view, let next = source?.frame(), view.window?.windowScene?.activationState == .foregroundActive,
+              view.dialogMetricsReady,
               !view.dialogSelectionActive else { detach(); return }
         let grid = next.grid
         let mapper = view.gridPointMapper
@@ -206,7 +211,9 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
                 do {
                     let plan = try TerminalDialogAnswer.plan(choice, on: dialog)
                     try await TerminalDialogAnswer.send(choice, on: dialog, io: frame.io) { [weak self] in
-                        self?.source?.frame()?.sameTerminal(as: frame) == true && !Task.isCancelled
+                        guard let self, self.view?.window?.windowScene?.activationState == .foregroundActive,
+                              source?.frame()?.sameTerminal(as: frame) == true else { return false }
+                        return !Task.isCancelled
                     }
                     if !Task.isCancelled, plan.focusesInput { source?.focusInput() }
                 } catch {

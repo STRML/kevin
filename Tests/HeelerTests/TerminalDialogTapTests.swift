@@ -35,6 +35,9 @@ struct TerminalDialogTapTests {
         let changed = TerminalDialogLayout(dialog: dialog, screen: screen, viewport: stale,
                                            columns: 60, firstRow: 30, live: true)
         #expect(changed.choice(row: 3, column: 5) == nil)
+        let descriptionOnly = TerminalDialogLayout(dialog: dialog, screen: screen, viewport: [viewport[34]],
+                                                  columns: 60, firstRow: 34, live: true)
+        #expect(descriptionOnly.targets.isEmpty)
     }
 
     @Test func wideCellsAndHorizontalClippingUseTheDisplayedColumns() throws {

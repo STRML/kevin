@@ -49,13 +49,17 @@ struct TerminalDialogLayout: Equatable {
             } else { expected = "" }
             guard Self.unpad(visible) == expected else { return }
         }
+        var hiddenChoices: Set<TerminalDialogChoice> = []
+        var encountered: Set<TerminalDialogChoice> = []
         for span in dialog.terminalChoices where screen.rows.indices.contains(span.row) {
             let local = span.row - firstRow
-            guard viewport.indices.contains(local) else { continue }
             let width = screen.rows[span.row].contentWidth
             let cells = span.columns ?? 0..<width
-            guard cells.lowerBound >= 0, !cells.isEmpty, cells.upperBound <= columns,
-                  cells.upperBound <= width,
+            let visible = viewport.indices.contains(local) && cells.lowerBound >= 0 && !cells.isEmpty
+                && cells.upperBound <= min(columns, width)
+            // A description on its own cannot identify a choice whose label the phone clipped.
+            if encountered.insert(span.choice).inserted, !visible { hiddenChoices.insert(span.choice) }
+            guard visible, !hiddenChoices.contains(span.choice),
                   (try? TerminalDialogAnswer.plan(span.choice, on: dialog)) != nil else { continue }
             targets.append(Target(choice: span.choice, row: local, columns: cells))
         }
