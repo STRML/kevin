@@ -3686,8 +3686,8 @@ actor HeelerSSHTransport: Transport {
 
     nonisolated func swarmRoomsClient() -> SwarmRoomsClient? {
         SwarmRoomsClient(
-            execute: { command, input in
-                try await self.runSwarmRoomsExec(command, input: input)
+            execute: { command, input, waitsForSlot in
+                try await self.runSwarmRoomsExec(command, input: input, waitsForSlot: waitsForSlot)
             },
             openWatch: { command in
                 try await self.channelAdmission.admitSessionExec {
@@ -3696,15 +3696,29 @@ actor HeelerSSHTransport: Transport {
             })
     }
 
-    private func runSwarmRoomsExec(_ command: String, input: Data) async throws -> SSHExecResult {
+    private func runSwarmRoomsExec(_ command: String, input: Data, waitsForSlot: Bool) async throws -> SSHExecResult {
         let timeout = max(requestTimeout, .seconds(SwarmRoomsCommand.execSeconds + 8))
-        return try await channelAdmission.withChannel(.ordinarySession, waitsForSlot: input.isEmpty) {
+        let lease: SSHChannelAdmissionLease
+        do {
+            lease = try await channelAdmission.acquire(.ordinarySession, waitsForSlot: waitsForSlot)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw SwarmRoomsError.notStarted
+        }
+        do {
             try Task.checkCancellation()
+            guard connected else { throw SwarmRoomsError.notStarted }
             // The remote watchdog bounds the exec. Keep its lease while it drains.
             let execution = Task.detached {
                 try await self.runAdmittedExec(command, input: input, timeout: timeout)
             }
-            return try await execution.value
+            let result = try await execution.value
+            await lease.release()
+            return result
+        } catch {
+            await lease.release()
+            throw error
         }
     }
 

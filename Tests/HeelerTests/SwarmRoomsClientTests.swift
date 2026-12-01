@@ -161,9 +161,38 @@ struct SwarmRoomsClientTests {
     }
 
     @Test func postAfterLostReceiptReportsUncertaintyAndNeverRetries() async {
-        let ssh = ScriptedSSH(replies: [Self.listing("test-room")], execError: .timedOut)
+        let ssh = ScriptedSSH(replies: [Self.listing("test-room")], execError: SSHError.timedOut)
 
         await #expect(throws: SwarmRoomsError.postOutcomeUnknown) {
+            try await ssh.client.post(room: "test-room", recipients: "@worker", body: "Hello")
+        }
+
+        #expect(await ssh.calls.count == 2)
+    }
+
+    @Test func postChecksTheRoomAndSendsOnlyThroughImmediateAdmission() async throws {
+        let ssh = ScriptedSSH(replies: [Self.listing("test-room"), Self.listing("test-room")])
+
+        try await ssh.client.post(room: "test-room", recipients: "all", body: "Hello")
+        _ = try await ssh.client.rooms()
+
+        #expect(await ssh.calls.map(\.waitsForSlot) == [false, false, true])
+    }
+
+    @Test func aDeclinedRoomCheckReportsThatNothingWasSent() async {
+        let ssh = ScriptedSSH(execError: SwarmRoomsError.notStarted)
+
+        await #expect(throws: SwarmRoomsError.postNotSent) {
+            try await ssh.client.post(room: "test-room", recipients: "@worker", body: "Hello")
+        }
+
+        #expect(await ssh.calls.count == 1)
+    }
+
+    @Test func aDeclinedSendReportsThatNothingWasSent() async {
+        let ssh = ScriptedSSH(replies: [Self.listing("test-room")], execError: SwarmRoomsError.notStarted)
+
+        await #expect(throws: SwarmRoomsError.postNotSent) {
             try await ssh.client.post(room: "test-room", recipients: "@worker", body: "Hello")
         }
 
@@ -180,23 +209,25 @@ private actor ScriptedSSH {
     struct Call: Equatable {
         let command: String
         let stdin: Data
+        let waitsForSlot: Bool
 
-        init(_ command: String, stdin: Data = Data()) {
+        init(_ command: String, stdin: Data = Data(), waitsForSlot: Bool = true) {
             self.command = command
             self.stdin = stdin
+            self.waitsForSlot = waitsForSlot
         }
     }
 
     let channel: ScriptedWatchChannel
     private let result: SSHExecResult
-    private let execError: SSHError?
+    private let execError: (any Error)?
     private var replies: [SSHExecResult]
     private(set) var calls: [Call] = []
     private(set) var messages: [SwarmRoomMessage] = []
 
     init(
         stdout: String = "", exitStatus: Int32 = 0, chunks: [Data] = [], idleFirst: Bool = false,
-        replies: [SSHExecResult] = [], execError: SSHError? = nil
+        replies: [SSHExecResult] = [], execError: (any Error)? = nil
     ) {
         result = SSHExecResult(stdout: Data(stdout.utf8), stderr: Data(), exitStatus: exitStatus, reachedEOF: true)
         self.replies = replies
@@ -206,7 +237,7 @@ private actor ScriptedSSH {
 
     nonisolated var client: SwarmRoomsClient {
         SwarmRoomsClient(
-            execute: { try await self.execute($0, $1) },
+            execute: { try await self.execute($0, $1, waitsForSlot: $2) },
             openWatch: { await self.openWatch($0) })
     }
 
@@ -214,8 +245,8 @@ private actor ScriptedSSH {
         messages.append(message)
     }
 
-    private func execute(_ command: String, _ input: Data) throws -> SSHExecResult {
-        calls.append(Call(command, stdin: input))
+    private func execute(_ command: String, _ input: Data, waitsForSlot: Bool) throws -> SSHExecResult {
+        calls.append(Call(command, stdin: input, waitsForSlot: waitsForSlot))
         if !replies.isEmpty { return replies.removeFirst() }
         if let execError { throw execError }
         return result

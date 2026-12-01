@@ -53,6 +53,8 @@ enum SwarmRoomsError: LocalizedError, Equatable {
     case invalidPost
     case roomUnavailable
     case postOutcomeUnknown
+    case postNotSent
+    case notStarted
 
     var errorDescription: String? {
         switch self {
@@ -62,12 +64,14 @@ enum SwarmRoomsError: LocalizedError, Equatable {
         case .invalidPost: String(localized: "Use a valid recipient and a regular message.")
         case .roomUnavailable: String(localized: "This room is no longer listed.")
         case .postOutcomeUnknown: String(localized: "Swarm did not confirm delivery. Check the timeline before sending again.")
+        case .postNotSent: String(localized: "Nothing was sent. Try again.")
+        case .notStarted: String(localized: "The Host's SSH connection was not ready for the Swarm command.")
         }
     }
 }
 
 struct SwarmRoomsClient: Sendable {
-    private let execute: @Sendable (String, Data) async throws -> SSHExecResult
+    private let execute: @Sendable (String, Data, Bool) async throws -> SSHExecResult
     private let openWatch: @Sendable (String) async throws -> any WindowsTerminalExecChannel
 
     static let timelineLimit = 100
@@ -80,15 +84,15 @@ struct SwarmRoomsClient: Sendable {
             + "\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}")
 
     init(
-        execute: @escaping @Sendable (String, Data) async throws -> SSHExecResult,
+        execute: @escaping @Sendable (_ command: String, _ input: Data, _ waitsForSlot: Bool) async throws -> SSHExecResult,
         openWatch: @escaping @Sendable (String) async throws -> any WindowsTerminalExecChannel
     ) {
         self.execute = execute
         self.openWatch = openWatch
     }
 
-    func rooms() async throws -> [SwarmRoom]? {
-        let result = try await execute(SwarmRoomsCommand.rooms(), Data())
+    func rooms(waitsForSlot: Bool = true) async throws -> [SwarmRoom]? {
+        let result = try await execute(SwarmRoomsCommand.rooms(), Data(), waitsForSlot)
         if result.reachedEOF && result.exitStatus == 127 { return nil }
         return try Self.decode([SwarmRoom].self, result: result)
     }
@@ -109,7 +113,7 @@ struct SwarmRoomsClient: Sendable {
 
     func roster(room: String) async throws -> [SwarmRoomMember] {
         guard Self.isRoom(room) else { throw SwarmRoomsError.invalidResponse }
-        let result = try await execute(SwarmRoomsCommand.roster(room: room), Data())
+        let result = try await execute(SwarmRoomsCommand.roster(room: room), Data(), true)
         return try Self.decode([SwarmRoomMember].self, result: result)
     }
 
@@ -134,13 +138,26 @@ struct SwarmRoomsClient: Sendable {
             throw SwarmRoomsError.invalidPost
         }
         try Task.checkCancellation()
-        guard try await rooms()?.contains(where: { $0.id == room }) == true else {
+        let listed: [SwarmRoom]?
+        do {
+            listed = try await rooms(waitsForSlot: false)
+        } catch SwarmRoomsError.notStarted {
+            throw SwarmRoomsError.postNotSent
+        }
+        guard listed?.contains(where: { $0.id == room }) == true else {
             throw SwarmRoomsError.roomUnavailable
         }
         try Task.checkCancellation()
-        let result = try? await execute(
-            SwarmRoomsCommand.post(room: room, recipients: recipients), Data(body.utf8))
-        guard let result, result.reachedEOF, result.exitStatus == 0 else {
+        let result: SSHExecResult
+        do {
+            result = try await execute(
+                SwarmRoomsCommand.post(room: room, recipients: recipients), Data(body.utf8), false)
+        } catch SwarmRoomsError.notStarted {
+            throw SwarmRoomsError.postNotSent
+        } catch {
+            throw SwarmRoomsError.postOutcomeUnknown
+        }
+        guard result.reachedEOF, result.exitStatus == 0 else {
             throw SwarmRoomsError.postOutcomeUnknown
         }
     }
