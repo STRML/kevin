@@ -23,6 +23,10 @@ ciphertext, the counts and the Host's address. This decision supersedes ADR
 - **`apns.json`** in the Helper's directory holds `key_path`, `key_id`,
   `team_id` and `topic`. If it or the `.p8` file grants anything to group or
   other, the Helper sends nothing. The Helper reads both files at each push.
+- **The key lives outside that directory**, in `~/.config/kevin/`. A Helper
+  update replaces only the `app` folder, so `apns.json` survives it. Removing
+  the Helper from the app deletes its directory, `apns.json` with it, and never
+  the key file.
 - **No fallback.** Without a usable `apns.json`, the Helper opens no
   connection, logs each distinct reason once, and leaves every registration in
   place. It ignores `relay_url` in `notify.json`.
@@ -33,12 +37,14 @@ ciphertext, the counts and the Host's address. This decision supersedes ADR
   refuses one older than an hour and throttles a key that signs more than once
   in 20 minutes. After `ExpiredProviderToken`, it signs again only if the token
   is older than 20 minutes.
-- **Which refusals remove a registration.** A 410, or a 400 `BadDeviceToken`,
-  removes it, because that token cannot receive a push as registered. Apple
-  also answers `BadDeviceToken` to a token sent to the wrong environment, so a
-  registration with a wrong `env` is removed until the app writes it again. A
-  403 or a topic refusal points at a fault in `apns.json`, so the registration
-  stays for the corrected file to use.
+- **Which refusals remove a registration.** A 410 removes it. Apple answers
+  400 `BadDeviceToken` both to a dead token and to a good one sent to the wrong
+  environment, and an Xcode build holds a sandbox token where a TestFlight
+  build holds a production one. So the Helper tries the other environment once.
+  If that accepts, the Helper writes that `env` into the registration. If both
+  refuse, it removes the registration. A 403 or a topic refusal points at a
+  fault in `apns.json`, so the registration stays for the corrected file to use,
+  and so it does when the second environment cannot answer.
 - **No retry storm.** With no relay to rate-limit a Host, the sender limits
   itself. Sends to one token go one at a time. It tries a 429, a 5xx or a
   connection failure three times. After a failed send it pauses the token. A

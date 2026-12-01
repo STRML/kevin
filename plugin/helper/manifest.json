@@ -127,7 +127,7 @@
     },
     {
       "path": "shared/delivery/apns.js",
-      "sha256": "d8220aaed995d5f4473418cfcc067395928a56efbb68296bb9d96efa0ec17d8f"
+      "sha256": "fd2a9b5c27e01e3795ddb7bdc423db3ddc46592f721aa00b3105c3ee28583ef6"
     },
     {
       "path": "shared/delivery/collapse-key.js",
@@ -135,7 +135,7 @@
     },
     {
       "path": "shared/delivery/registrations.js",
-      "sha256": "4196325a92b39377ab1db4f6d58f301b712e3bd131b93471cc3fd479f32040fb"
+      "sha256": "411ff51bfea065a8aee4779a94a4444952964c15811bc879ada842d9abd163a0"
     },
     {
       "path": "shared/display-text.js",

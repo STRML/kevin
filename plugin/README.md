@@ -1087,24 +1087,29 @@ the plugin config dir:
 
 The Host Helper (herdr-core, tmux and Rex Hosts, ADR 0033) sends to APNs
 itself ([ADR 0069](../docs/adr/0069-direct-apns.md)). Put `apns.json` in the
-Helper's directory, beside `notifications.json`, with the `.p8` signing key
-Apple issued:
+Helper's directory, beside `notifications.json`. Keep the `.p8` signing key
+Apple issued outside that directory, in `~/.config/kevin/`:
 
 ```json
-{"key_path": "AuthKey_XXXXXXXXXX.p8",
+{"key_path": "~/.config/kevin/AuthKey_XXXXXXXXXX.p8",
  "key_id": "XXXXXXXXXX",
  "team_id": "YYYYYYYYYY",
  "topic": "com.example.app"}
 ```
 
-`key_path` is absolute, starts with `~/`, or is relative to that directory.
-`topic` is the app's bundle ID; the Live Activity topic is derived from it.
+`key_path` is absolute, starts with `~/`, or is relative to the Helper's
+directory. `topic` is the app's bundle ID; the Live Activity topic is derived from it.
 Run `chmod 600` on both files: the Helper sends nothing while either is open to
 another user. With no usable `apns.json` it sends nothing and logs why. Edits
 take effect at the next push, with no restart.
 
-APNs answering 410, or 400 `BadDeviceToken`, removes that registration. Every
-other refusal keeps it. 429, 5xx and connection failures are tried three times,
+Updating the Helper keeps `apns.json`. Removing the Helper from the app deletes
+`apns.json` with the Helper's directory and never deletes a key file kept
+outside it, so a reinstall needs `apns.json` written again.
+
+APNs answering 410 removes that registration. On 400 `BadDeviceToken` the Helper
+tries the other environment once: if that accepts, it stores that `env`, and if
+both refuse, it removes the registration. Every other refusal keeps it. 429, 5xx and connection failures are tried three times,
 then that token or APNs origin is left alone for a pause that doubles from
 8 seconds to 15 minutes; replacing `apns.json` or the key ends every pause.
 

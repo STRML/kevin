@@ -13,12 +13,14 @@ import { sendFittingActivity } from "./activity-fit.js";
 import { readApnsConfig } from "./apns-config.js";
 import { apnsConnections } from "./apns-connections.js";
 import { providerTokens } from "./apns-token.js";
+import { storeEnvironment } from "./registrations.js";
 
 const SEND_ATTEMPTS = 3;
 const REQUEST_TIMEOUT_MS = 10_000;
 const PAUSE_CEILING_MS = 15 * 60 * 1000;
 const PAYLOAD_LIMIT_BYTES = 4096;
 const STALE_AFTER_SECONDS = 900;
+const OTHER_ENVIRONMENT = { production: "sandbox", sandbox: "production" };
 // The Live Activity registrations are held to the same shape (registrations.js).
 const TOKEN_PATTERN = /^[0-9a-f]{16,1024}$/;
 // The Notification Service Extension rewrites this; iOS shows it only if that fails.
@@ -49,7 +51,9 @@ function reasonIn(body) {
 function verdictOn({ status, body }) {
   const reason = reasonIn(body);
   if (status === 200) return { outcome: "ok" };
-  if (status === 410 || (status === 400 && reason === "BadDeviceToken")) return { outcome: "pruned" };
+  if (status === 410) return { outcome: "pruned" };
+  // Also what a good token gets from the other environment's origin.
+  if (status === 400 && reason === "BadDeviceToken") return { outcome: "wrong_env" };
   if (status === 413) return { outcome: "too_large" };
   const detail = `APNs answered ${status} ${reason}`.trimEnd();
   const failure = { code: "rejected", detail, scope: "device", canRetry: false };
@@ -61,6 +65,8 @@ function verdictOn({ status, body }) {
   if (status === 429 || status >= 500) return { failure: { ...failure, canRetry: true } };
   return { failure };
 }
+
+const deviceScope = ({ env, token }) => `${env} ${token}`;
 
 function activityPayload(envelope, { event, timestamp, counts }) {
   const aps = { timestamp, event, "content-state": { counts, envelope: JSON.parse(envelope) } };
@@ -119,7 +125,7 @@ export function createApnsSender({
     const config = requiredConfig();
     const origin = config.origins[env];
     // A key may be issued for one environment, so its refusal is that origin's.
-    const scopes = { provider: `provider ${origin}`, origin, device: `${env} ${token}` };
+    const scopes = { provider: `provider ${origin}`, origin, device: deviceScope({ env, token }) };
     const who = `push for device ${deriveKeyId(key)}`;
     const delayMs = readNotificationConfig(directory).retryDelayMs;
     let hasSignedAgain = false;
@@ -164,25 +170,55 @@ export function createApnsSender({
     }
   }
 
+  function remember({ env, token, key }) {
+    try {
+      storeEnvironment(directory, token, env);
+    } catch (error) {
+      log(`APNs: could not store the environment for device ${deriveKeyId(key)}: ${error.code ?? error.name}`);
+    }
+  }
+
+  /**
+   * Sends to the device's environment, and to the other when that one calls the
+   * token bad: an Xcode build holds a sandbox token and a TestFlight build a
+   * production one. Only a token both refuse is dead. Resolves with the outcome
+   * and the environment that gave it.
+   */
+  async function transmitToEither(device, request) {
+    const outcome = await transmit(device, request);
+    if (outcome !== "wrong_env") return { outcome, env: device.env };
+    const other = { ...device, env: OTHER_ENVIRONMENT[device.env] };
+    let answer;
+    try {
+      answer = await transmit(other, request);
+    } catch (error) {
+      // Or every later send would ask the first environment again at once.
+      pause(deviceScope(device), readNotificationConfig(directory).retryDelayMs, 0);
+      throw error;
+    }
+    if (answer === "ok") remember(other);
+    return { outcome: answer === "wrong_env" ? "pruned" : answer, env: other.env };
+  }
+
   /** One at a time per token, so the rest learn from the first before they ask. */
   function inTurn(device, request) {
     if (!TOKEN_PATTERN.test(device.token)) {
       const message = `push for device ${deriveKeyId(device.key)} failed: its token is not hex`;
       return Promise.reject(new ApnsError("bad_token", message));
     }
-    const name = `${device.env} ${device.token}`;
-    const lane = lanes.get(name) ?? { tail: Promise.resolve(), waiting: 0, isGone: false };
-    lanes.set(name, lane);
+    const lane = lanes.get(device.token) ?? { tail: Promise.resolve(), waiting: 0, isGone: false, env: null };
+    lanes.set(device.token, lane);
     lane.waiting += 1;
     const sent = lane.tail.then(async () => {
       if (lane.isGone) return "pruned";
-      const outcome = await transmit(device, request);
+      const { outcome, env } = await transmitToEither({ ...device, env: lane.env ?? device.env }, request);
       lane.isGone = outcome === "pruned";
+      if (outcome === "ok") lane.env = env;
       return outcome;
     });
     const leave = () => {
       lane.waiting -= 1;
-      if (lane.waiting === 0) lanes.delete(name);
+      if (lane.waiting === 0) lanes.delete(device.token);
     };
     lane.tail = sent.then(leave, leave);
     return sent;
