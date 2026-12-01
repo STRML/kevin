@@ -55,6 +55,7 @@ function originsFrom(value) {
   if (value === undefined) return APNS_ORIGINS;
   const origins = { production: value?.production, sandbox: value?.sandbox };
   const isLoopback = (origin) => {
+    if (typeof origin !== "string") return false;
     const port = Number(LOOPBACK_ORIGIN.exec(origin)?.[1]);
     return port >= 1 && port <= HIGHEST_PORT;
   };

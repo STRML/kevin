@@ -9,7 +9,7 @@ import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { liveActivityListener } from "../helper/notifications/activity.js";
+import { liveActivityListener, tmuxLiveActivityListener } from "../helper/notifications/activity.js";
 import { notificationListener, tmuxNotificationListener } from "../helper/notifications/notifier.js";
 import { startFakeApns, writeApnsConfig } from "./support/fake-apns.js";
 import { waitFor } from "./support/fake-core.js";
@@ -146,6 +146,49 @@ suite("the Helper without apns.json", () => {
       clearInterval(polling);
       listener.serverEnded({ socket: "work" });
     }
+  });
+
+  const tmuxDevice = () => {
+    const entry = {
+      token: TOKEN_A, key: KEY_A.toString("base64url"), env: "sandbox", session: "tmux/work",
+      notify: { blocked: true }, live_activity: { token: ACTIVITY_A },
+    };
+    writeFileSync(join(directory, "notifications.json"), JSON.stringify({ v: 1, devices: [entry] }));
+  };
+  const blockedPanes = {
+    socket: "work",
+    instance: "server-1",
+    panes: [{ paneID: "%1", agentKind: "claude", isDead: false, sessionName: "main", status: "state=blocked:app=claude-code:turn=0:blocked=1" }],
+  };
+
+  test("polls arm no further decisions while nothing can be sent", async (t) => {
+    const debounceMs = 37;
+    writeFileSync(join(directory, "notify.json"), JSON.stringify({ debounce_ms: debounceMs, activity_debounce_ms: debounceMs }));
+    tmuxDevice();
+    const listeners = [tmuxNotificationListener({ directory, log }), tmuxLiveActivityListener({ directory, log })];
+    for (const listener of listeners) listener.serverStarted(blockedPanes);
+    // The first decision of each, which finds no apns.json.
+    await settle();
+    const armed = t.mock.method(globalThis, "setTimeout");
+    for (let poll = 0; poll < 5; poll += 1) {
+      for (const listener of listeners) listener.panesUpdated(blockedPanes);
+      await new Promise((done) => setImmediate(done));
+    }
+    assert.equal(armed.mock.calls.filter((call) => call.arguments[1] === debounceMs).length, 0);
+    for (const listener of listeners) listener.serverEnded({ socket: "work" });
+  });
+
+  test("a Live Activity that stayed unsent goes at a poll after apns.json appears", async () => {
+    tmuxDevice();
+    const listener = tmuxLiveActivityListener({ directory, log });
+    listener.serverStarted(blockedPanes);
+    await settle();
+    await apns();
+
+    listener.panesUpdated(blockedPanes);
+
+    await waitFor(() => activities().length === 1, "the activity that waited for apns.json", 2000);
+    listener.serverEnded({ socket: "work" });
   });
 
   test("says so as soon as it starts listening", () => {

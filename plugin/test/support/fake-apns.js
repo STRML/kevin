@@ -38,11 +38,14 @@ function flattened(env, headers, token, payload) {
 export async function startFakeApns(respond = () => ({ status: 200 })) {
   const requests = [];
   const sessions = new Set();
+  const sockets = new Set();
+  const dropSockets = () => {
+    for (const socket of sockets) socket.destroy();
+  };
   let seen = 0;
 
   async function listen(env) {
     const server = createServer();
-    const sockets = new Set();
     server.on("connection", (socket) => {
       sockets.add(socket);
       socket.on("close", () => sockets.delete(socket));
@@ -62,7 +65,11 @@ export async function startFakeApns(respond = () => ({ status: 200 })) {
         const token = path.split("/").at(-1);
         const payload = JSON.parse(raw);
         const request = { env, path, headers, raw, payload, body: flattened(env, headers, token, payload) };
-        Object.defineProperties(request, { session: { value: stream.session }, streamId: { value: stream.id } });
+        Object.defineProperties(request, {
+          session: { value: stream.session },
+          stream: { value: stream },
+          streamId: { value: stream.id },
+        });
         const index = seen;
         seen += 1;
         const answer = await respond(request, index);
@@ -73,9 +80,7 @@ export async function startFakeApns(respond = () => ({ status: 200 })) {
         if (!answer.cutOff) return stream.end(text);
         // The headers and part of the body arrive, then the connection drops.
         stream.write(text.slice(0, 4));
-        setTimeout(() => {
-          for (const socket of sockets) socket.destroy();
-        }, 15);
+        setTimeout(dropSockets, 15);
       });
     });
     await new Promise((done) => server.listen(0, "127.0.0.1", done));
@@ -90,6 +95,8 @@ export async function startFakeApns(respond = () => ({ status: 200 })) {
     requests,
     origins: { production: originOf(production), sandbox: originOf(sandbox) },
     sessionCount: () => sessions.size,
+    /** Cuts every connection with no GOAWAY, as a lost network does. */
+    dropSockets,
     dropConnections() {
       for (const session of sessions) session.destroy();
     },
