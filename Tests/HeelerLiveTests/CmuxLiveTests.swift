@@ -17,7 +17,7 @@ import Testing
 /// `terminal.participant.disconnect` (the Mac's Disconnect). It refuses every
 /// socket not named `cmux-debug*.sock`, the everyday cmux's among them.
 ///
-/// The DEV window must be larger than 80x24, which typing claims.
+/// The DEV window must be larger than 80x24, which the tests fit panes inside.
 ///
 /// `HEELER_CMUX_LIVE_SOCKET` is the DEV app's socket and `HEELER_CMUX_LIVE_SSH`
 /// the configuration `scripts/fixtures/cmux-ssh.py start` writes, whose header
@@ -60,12 +60,38 @@ struct CmuxLiveTests {
             // A submitted paste would add a Return.
             try await lab.bytes.expectNothingMore(for: .seconds(2))
 
+            try await terminal.takeSize()
             terminal.session.resize(cols: 50, rows: 20)
             try await lab.waitForSize(GridSize(columns: 50, rows: 20), of: lab.pane)
             let ownership = try #require(terminal.session.sizeOwnership)
             ownership.viewerLeft()
             try await lab.waitForSize(desktop, of: lab.pane, within: Self.beforeALeaseLapses)
             try await terminal.end()
+        }
+    }
+
+    /// The app's own terminal store, so nothing here taps or takes the size.
+    @Test func openingFitsThePaneAndLeavingGivesItBack() async throws {
+        try await withLab { lab in
+            let console = try await lab.console()
+            defer { console.end() }
+            let desktop = try await lab.desktopSize()
+            let fitted = GridSize(columns: 50, rows: 20)
+            try await lab.requireOwn(lab.pane)
+            let store = AttachTerminalStore(target: .terminal(lab.pane), runTerminal: console.terminalRunner())
+            do {
+                store.viewDidResize(cols: fitted.columns, rows: fitted.rows)
+                try await lab.waitForSize(fitted, of: lab.pane)
+                store.setViewed(false)
+                try await lab.waitForSize(desktop, of: lab.pane, within: Self.beforeALeaseLapses)
+                store.setViewed(true)
+                try await lab.waitForSize(fitted, of: lab.pane)
+                await store.stop()
+                try await lab.waitForSize(desktop, of: lab.pane, within: Self.beforeALeaseLapses)
+            } catch {
+                await store.stop()
+                throw error
+            }
         }
     }
 

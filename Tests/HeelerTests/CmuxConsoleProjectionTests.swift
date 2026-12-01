@@ -631,3 +631,52 @@ extension CmuxConsoleProjectionTests {
         await #expect(throws: CmuxConsoleProjection.keepsEndingAttachments) { try await run.value }
     }
 }
+
+extension CmuxConsoleProjectionTests {
+    /// Every size asked of the Host, and every clear.
+    private func sizing(_ link: RecordingCmuxTransport) async -> [CmuxCommand] {
+        await link.commands.map(\.1).filter {
+            switch $0 {
+            case .viewport, .clearViewport: true
+            default: false
+            }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aShownTerminalFitsWithoutATapAndGivesTheSizeBackWhenLeft() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let store = AttachTerminalStore(target: .terminal(pane), runTerminal: project.terminalRunner())
+        store.viewDidResize(cols: 40, rows: 20)
+        let held = RecordingCmuxTransport.held(pane)
+        let asked = CmuxCommand.viewport(held, columns: 40, rows: 20)
+        try await waitsFor(asked, on: link)
+        store.setViewed(false)
+        try await waitsFor(.clearViewport(held), on: link)
+        store.setViewed(true)
+        try await waitsFor(asked, count: 2, on: link)
+        store.sceneDidEnterBackground()
+        try await waitsFor(.clearViewport(held), count: 2, on: link)
+        await store.stop()
+        #expect(await sizing(link) == [asked, .clearViewport(held), asked, .clearViewport(held)])
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aTerminalOpenedBehindChatSizesNothingUntilItIsShown() async throws {
+        let link = RecordingCmuxTransport()
+        let pane = UUID().uuidString
+        let project = try await listed(link, pane: pane)
+        defer { project.end() }
+        let store = AttachTerminalStore(
+            target: .terminal(pane), isViewed: false, runTerminal: project.terminalRunner())
+        store.viewDidResize(cols: 40, rows: 20)
+        try await waitsFor(.attach(surfaceID: pane), on: link)
+        store.viewDidResize(cols: 50, rows: 20)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(await sizing(link).isEmpty)
+        store.setViewed(true)
+        try await waitsFor(.viewport(RecordingCmuxTransport.held(pane), columns: 50, rows: 20), on: link)
+        await store.stop()
+    }
+}

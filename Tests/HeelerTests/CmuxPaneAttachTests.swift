@@ -34,7 +34,7 @@ struct CmuxPaneAttachTests {
         #expect(releases == 1)
     }
 
-    @Test(.timeLimit(.minutes(1))) func aPassiveViewerClipsLocallyAndRepaintsOnRotationWithoutTakingThePane() async throws {
+    @Test(.timeLimit(.minutes(1))) func aViewNotBeingViewedClipsLocallyAndRepaintsOnRotationWithoutTakingThePane() async throws {
         let pane = UUID().uuidString
         var writes: [CmuxPaneAttach.Input] = []
         let viewer = CmuxPaneAttach(surfaceID: pane, write: { writes.append($0) }, release: {})
@@ -54,24 +54,6 @@ struct CmuxPaneAttachTests {
         #expect(String(decoding: expanded, as: UTF8.self).contains("hid"))
         await session.end()
         #expect(writes.isEmpty)
-    }
-
-    @Test func typingAfterAnotherViewerTakesTheSizeReclaimsTheLocalGrid() async throws {
-        let pane = UUID().uuidString
-        var writes: [CmuxPaneAttach.Input] = []
-        let attach = CmuxPaneAttach(surfaceID: pane, write: { writes.append($0) }, release: {})
-        let session = attach.open(columns: 40, rows: 20)
-        let ownership = try #require(session.sizeOwnership)
-        #expect(await ownership.opened() == .notSent)
-        #expect(await ownership.fit() == .notSent)
-        #expect(writes.isEmpty)
-        #expect(await ownership.take() == .taken)
-        attach.lostSize()
-        session.resize(cols: 42, rows: 21)
-        try await session.sendAcknowledged(Data("a".utf8))
-        #expect(writes == [.viewport(40, 20), .viewport(42, 21), .text("a")])
-        await session.end()
-        #expect(writes.last == .clearViewport)
     }
 
     /// cmux presses Escape for an escape sequence given as input and types the
@@ -226,15 +208,204 @@ struct CmuxPaneAttachTests {
         var screenOne = one.output.makeAsyncIterator()
         var screenTwo = two.output.makeAsyncIterator()
         #expect(try await screenOne.next() == screenTwo.next())
+        let firstSize = try #require(one.sizeOwnership)
+        let secondSize = try #require(two.sizeOwnership)
         one.resize(cols: 40, rows: 20)
+        #expect(await firstSize.take() == .taken)
         try await one.sendAcknowledged(Data([0x03]))
         two.resize(cols: 90, rows: 40)
+        #expect(await secondSize.take() == .taken)
         try await two.sendAcknowledged(Data("界".utf8))
         await one.end()
         #expect(first == [.viewport(40, 20), .key("ctrl-c"), .clearViewport])
         #expect(second == [.viewport(90, 40), .text("界")])
         await two.end()
         #expect(second.last == .clearViewport)
+    }
+}
+
+extension CmuxPaneAttachTests {
+    @MainActor private final class Recorder {
+        let pane = UUID().uuidString
+        var writes: [CmuxPaneAttach.Input] = []
+        var answer: (CmuxPaneAttach.Input) throws -> Void = { _ in }
+
+        func view(settle: Duration = CmuxPaneAttach.defaultSizeSettle) -> CmuxPaneAttach {
+            CmuxPaneAttach(surfaceID: pane, sizeSettle: settle, write: { input in
+                self.writes.append(input)
+                try self.answer(input)
+            }, release: {})
+        }
+    }
+
+    /// Longer than a settle and its first retries, so what is not sent by now will not be.
+    private func quiet() async throws {
+        try await Task.sleep(for: .milliseconds(400))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aShownViewTakesTheSizeAsItOpensWithNoTap() async throws {
+        let host = Recorder()
+        let session = host.view().open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        #expect(await ownership.fit() == .taken)
+        #expect(host.writes == [.viewport(40, 20)])
+        let reports = try #require(session.sizeReports)
+        var sizes = reports.makeAsyncIterator()
+        let report = try #require(await sizes.next())
+        #expect(report.owner == report.client)
+        await session.end()
+        #expect(host.writes == [.viewport(40, 20), .clearViewport])
+    }
+
+    /// Retained, prewarmed, or behind Chat: the Mac's pane keeps its size.
+    @Test(.timeLimit(.minutes(1))) func aViewNotBeingViewedSizesNothingUntilItIsShown() async throws {
+        let host = Recorder()
+        let session = host.view().open(columns: 40, rows: 20)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == nil)
+        session.resize(cols: 50, rows: 20)
+        try await session.sendAcknowledged(Data("a".utf8))
+        try await quiet()
+        #expect(host.writes == [.text("a")])
+        #expect(await ownership.fit() == .taken)
+        #expect(host.writes == [.text("a"), .viewport(50, 20)])
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func leavingWhileTheOpeningTakeIsStillQueuedGivesTheSizeBack() async throws {
+        let host = Recorder()
+        let session = host.view().open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        ownership.viewerLeft()
+        try await settles { host.writes == [.viewport(40, 20), .clearViewport] }
+        await session.end()
+        #expect(host.writes.count == 2)
+    }
+
+    /// Rotation, the keyboard and the key bar report several grids in a row.
+    @Test(.timeLimit(.minutes(1))) func aBurstOfGridsAsksForOnlyTheOneItSettlesOn() async throws {
+        let host = Recorder()
+        let session = host.view().open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        session.resize(cols: 80, rows: 12)
+        session.resize(cols: 80, rows: 20)
+        session.resize(cols: 40, rows: 30)
+        try await settles { host.writes.count == 2 }
+        try await quiet()
+        #expect(host.writes == [.viewport(40, 20), .viewport(40, 30)])
+        await session.end()
+    }
+
+    /// As the repaint nudge on return to the foreground does.
+    @Test(.timeLimit(.minutes(1))) func aGridBackWhereItWasAsksForNothing() async throws {
+        let host = Recorder()
+        let session = host.view().open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        session.resize(cols: 39, rows: 20)
+        session.resize(cols: 40, rows: 20)
+        try await quiet()
+        #expect(host.writes == [.viewport(40, 20)])
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func leavingBeforeTheGridSettlesSendsNoSizeAfterTheClear() async throws {
+        let host = Recorder()
+        let session = host.view().open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        session.resize(cols: 50, rows: 20)
+        ownership.viewerLeft()
+        try await quiet()
+        #expect(host.writes == [.viewport(40, 20), .clearViewport])
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func afterAnotherViewerTakesTheSizeNothingResizesUntilATake() async throws {
+        let host = Recorder()
+        let attach = host.view()
+        let session = attach.open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        attach.lostSize()
+        session.resize(cols: 42, rows: 21)
+        try await session.sendAcknowledged(Data("a".utf8))
+        try await quiet()
+        #expect(host.writes == [.viewport(40, 20), .text("a")])
+        #expect(await ownership.take() == .taken)
+        #expect(host.writes.last == .viewport(42, 21))
+        await session.end()
+        #expect(host.writes.last == .clearViewport)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aRefusedOpeningTakeIsNotMadeAgain() async throws {
+        let host = Recorder()
+        host.answer = { input in
+            if case .viewport = input { throw TerminalAttachInputError.notSent }
+        }
+        let session = host.view().open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .refused)
+        session.resize(cols: 50, rows: 20)
+        try await quiet()
+        #expect(host.writes == [.viewport(40, 20)])
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aNewGridTheHostRefusesForNowIsAskedAgain() async throws {
+        let host = Recorder()
+        var refusals = 2
+        host.answer = { input in
+            if input == .viewport(50, 20), refusals > 0 {
+                refusals -= 1
+                throw TerminalAttachInputError.notSent
+            }
+        }
+        let session = host.view(settle: .milliseconds(20)).open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        session.resize(cols: 50, rows: 20)
+        try await settles { host.writes.filter { $0 == .viewport(50, 20) }.count == 3 }
+        try await quiet()
+        #expect(host.writes.filter { $0 == .viewport(50, 20) }.count == 3)
+        ownership.viewerLeft()
+        try await settles { host.writes.last == .clearViewport }
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aNewGridWhoseAnswerIsLostEndsTheView() async throws {
+        let host = Recorder()
+        host.answer = { input in
+            if input == .viewport(50, 20) { throw TransportError.timedOut }
+        }
+        let session = host.view().open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        var output = session.output.makeAsyncIterator()
+        session.resize(cols: 50, rows: 20)
+        do {
+            _ = try await output.next()
+            Issue.record("The view stayed open on a size that may or may not have landed")
+        } catch TransportError.timedOut {}
+        await session.end()
+    }
+
+    /// The Mac's pane cannot grow to a larger phone, and the view clips or pads.
+    @Test(.timeLimit(.minutes(1))) func aPaneThatCannotMatchTheViewsGridShowsNoNotice() async throws {
+        let host = Recorder()
+        let attach = host.view()
+        let session = attach.open(columns: 40, rows: 20, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+        attach.receive(CmuxGrid(surfaceID: host.pane, columns: 30, rows: 10, rowSpans: []))
+        let reports = try #require(session.sizeReports)
+        var sizes = reports.makeAsyncIterator()
+        let report = try #require(await sizes.next())
+        #expect(report.server == .init(columns: 30, rows: 10))
+        #expect(!report.isSetElsewhere)
+        await session.end()
     }
 }
 
