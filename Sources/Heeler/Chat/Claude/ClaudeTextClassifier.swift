@@ -114,6 +114,9 @@ enum ClaudeUserText: Sendable, Equatable {
         if tag == "task-notification" {
             return .taskNotification(ClaudeTaskNotification(trimmed))
         }
+        if tag == "event", isHarnessEvent(trimmed) {
+            return .hidden
+        }
         if hiddenTags.contains(tag) {
             return .hidden
         }
@@ -124,6 +127,15 @@ enum ClaudeUserText: Sendable, Equatable {
             return .external([ClaudeText.content(ofTag: tag, in: trimmed) ?? trimmed])
         }
         return .prompt(unwrappingPastedContent(text))
+    }
+
+    /// An `<event>` the harness wrote (a REPL script settling, a status
+    /// tick): its first tag carries `kind` and `at`. Text a person typed that
+    /// merely starts with `<event` lacks them and stays a prompt.
+    static func isHarnessEvent(_ trimmed: String) -> Bool {
+        guard let close = trimmed.firstIndex(of: ">") else { return false }
+        let opening = String(trimmed[...close])
+        return ClaudeText.attribute("kind", in: opening) != nil && ClaudeText.attribute("at", in: opening) != nil
     }
 
     /// A wrapped peer message's blocks as the terminal lists them. Nil when

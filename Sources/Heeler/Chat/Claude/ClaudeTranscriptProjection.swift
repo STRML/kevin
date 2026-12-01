@@ -1032,6 +1032,8 @@ private struct Builder {
         let callID = use.id.isEmpty ? nil : use.id
         let entryID = "tool:\(callID ?? record.uuid)"
         let answer = callID.flatMap { answers[$0] }
+        // A Poll with no event to report is the harness checking, not work.
+        if use.name == "Poll", !ClaudeToolSummary.deliveredEvents(answer?.result) { return }
         let outcome = answer?.outcome
         let structured = answer?.record.toolResult?.result
         var status = outcome?.status ?? unansweredStatus(of: use, after: record.byteOffset)
