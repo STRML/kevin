@@ -133,7 +133,9 @@ extension CmuxConsoleProjection {
     private func readChat(_ surface: Surface, user: UUID) async throws -> CmuxChatSnapshot {
         // Counted before the read, so typing during it counts as after it. Input
         // still on its way is counted already and can yet change the screen.
-        let localWrites = surface.hasPendingInput ? CmuxPaneInput.unsettled : surface.localWrites
+        // The count first, so input accepted between the two changes one or the other.
+        let counted = surface.localWrites
+        let localWrites = surface.hasPendingInput ? CmuxPaneInput.unsettled : counted
         try require(surface, user: user)
         try await awaitCurrentGrid(surface, user: user)
         let pane = surface.id
