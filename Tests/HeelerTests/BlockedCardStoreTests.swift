@@ -20,13 +20,18 @@ struct BlockedCardStoreTests {
         let stamp = CmuxDialogRead(holder: .init(surfaceID: "pane", connectionID: UUID(), pid: 42,
                                                 program: .claude, start: "birth"), showsLiveRows: true, localWrites: 0)
 
-        init(_ fixture: String, live: Bool = true, terminalTypesBeforeWrite: Bool = false) throws {
+        init(_ fixture: String, live: Bool = true, terminalTypesBeforeWrite: Bool = false,
+             readGate: ScriptedTransportCallGate? = nil, manuallyTimed: Bool = false) throws {
             let pane = FakePane(try Self.screen(fixture, stamp: stamp, live: live))
             self.pane = pane
             let clock = self.clock
             var io = BlockedScreenIO.unavailable
             io.checksVisibleClaudeDialogs = true
-            io.readScreen = { try await pane.read() }
+            io.readScreen = {
+                let sample = try await pane.read()
+                if let readGate { await readGate.waitUntilOpen() }
+                return sample
+            }
             io.typeWhileShowing = { input, check in
                 var screen = try await pane.read()
                 if terminalTypesBeforeWrite, let read = screen.cmuxDialogRead {
@@ -42,7 +47,7 @@ struct BlockedCardStoreTests {
                 }
             }
             store = BlockedCardStore(program: .claude, io: io, clock: .init(now: clock.clock.now, sleep: { duration in
-                if duration >= .seconds(1) { try await clock.parkedSleep(for: duration) }
+                if manuallyTimed || duration >= .seconds(1) { try await clock.parkedSleep(for: duration) }
                 else { try await clock.clock.sleep(duration) }
             }))
             let poll = self.poll
@@ -145,9 +150,38 @@ struct BlockedCardStoreTests {
         }
     }
 
+    @Test func aBlockedWakeDuringAClearReplaySurvivesUntilTheNextEligibleRead() async throws {
+        let gate = ScriptedTransportCallGate()
+        let chat = try ScriptChat("claude-01-ready", readGate: gate, manuallyTimed: true)
+        defer { chat.store.end() }
+        chat.store.show()
+        await gate.waitForEntry()  // The t=0 replay has already captured the clear screen.
+        chat.clock.advance(.milliseconds(100))
+        chat.store.update(activity: .blocked)
+        let question = try ScriptChat.screen("claude-39-c8-phone-question-titled-rule", stamp: chat.stamp)
+        await chat.pane.show(question)
+        chat.clock.advance(.milliseconds(100))
+        await gate.open()
+
+        try #require(await chat.clock.parks(for: .milliseconds(800)))
+        chat.clock.advance(.milliseconds(799))
+        #expect(await chat.pane.reads == 1)
+        chat.clock.advance(.milliseconds(1))
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        #expect(await chat.pane.reads == 2)
+        #expect(chat.store.content == .none)
+
+        try await chat.tick()
+        #expect(await chat.pane.reads == 3)
+        guard case .card = chat.store.content else {
+            Issue.record("Expected two live question reads at t=1s and t=2s")
+            return
+        }
+    }
+
     @Test func statusAndTranscriptBurstsDoNotAccelerateVisibleDialogSampling() async throws {
         let stem = "claude-39-c8-phone-question-titled-rule"
-        let chat = try ScriptChat(stem)
+        let chat = try ScriptChat(stem, manuallyTimed: true)
         let question = try ScriptChat.screen(stem, stamp: chat.stamp)
         let empty = try ScriptChat.screen("claude-01-ready", stamp: chat.stamp)
         let store = chat.store
