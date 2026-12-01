@@ -187,10 +187,11 @@ extension CmuxGridEncoder {
         mutating func run() {
             if fresh { writer.raw("\u{1B}c") }
             if applyTheme { sendTheme() }
+            sendModes(early: true)
             pushHistory()
             paintRows()
-            finishPainting()
-            sendModes()
+            sendModes(early: false)
+            sendWrapAndOrigin()
             sendCursor()
             writer.resetPen()
         }
@@ -215,7 +216,9 @@ extension CmuxGridEncoder {
             while start < lines.count {
                 let count = min(new.rows, lines.count - start)
                 beginPainting()
-                for index in 0..<count { paintRow(index, lines[start + index]) }
+                for index in 0..<count where shadow[index] != lines[start + index] {
+                    paintRow(index, lines[start + index])
+                }
                 writer.moveTo(row: new.rows - 1, column: 0)
                 writer.lineFeeds(count)
                 shadow.removeFirst(count)
@@ -279,24 +282,35 @@ extension CmuxGridEncoder {
             }))
         }
 
-        private mutating func finishPainting() {
-            guard began else { return }
-            if new.autowrap { writer.privateMode(7, ansi: false, on: true) }
-            if new.originMode { writer.privateMode(6, ansi: false, on: true) }
-        }
-
         // MARK: Modes, cursor, colors
 
         private static let handledApart: Set<Int> = [6, 7, 25, 47, 1047, 1048, 1049]
 
-        private mutating func sendModes() {
-            for key in new.modes.keys.sorted(by: { ($0.ansi ? 0 : 1, $0.code) < ($1.ansi ? 0 : 1, $1.code) }) {
-                guard key.ansi || !Self.handledApart.contains(key.code), let value = new.modes[key],
-                    fresh || old.modes[key] != value
-                else { continue }
+        /// Modes that decide how text lands in cells, so they are set before
+        /// any is painted: grapheme clustering (2027) joins a ZWJ sequence or a
+        /// base and its marks into one cell, or leaves them as several.
+        private static let beforePainting: Set<Int> = [2027]
+
+        private static func isEarly(_ key: ModeKey) -> Bool {
+            !key.ansi && beforePainting.contains(key.code)
+        }
+
+        private mutating func sendModes(early: Bool) {
+            let keys = new.modes.keys.sorted { ($0.ansi ? 0 : 1, $0.code) < ($1.ansi ? 0 : 1, $1.code) }
+            for key in keys where Self.isEarly(key) == early && (key.ansi || !Self.handledApart.contains(key.code)) {
+                guard let value = new.modes[key], fresh || old.modes[key] != value else { continue }
                 writer.privateMode(key.code, ansi: key.ansi, on: value)
             }
-            guard !began else { return }
+        }
+
+        /// Autowrap and origin mode were turned off to paint; they return to
+        /// what the grid says, or change if nothing was painted.
+        private mutating func sendWrapAndOrigin() {
+            if began {
+                if new.autowrap { writer.privateMode(7, ansi: false, on: true) }
+                if new.originMode { writer.privateMode(6, ansi: false, on: true) }
+                return
+            }
             if new.autowrap != old.autowrap { writer.privateMode(7, ansi: false, on: new.autowrap) }
             if new.originMode != old.originMode { writer.privateMode(6, ansi: false, on: new.originMode) }
         }

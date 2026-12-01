@@ -263,6 +263,42 @@ struct CmuxGridEncoderTests {
         expectScreen(model, shows: next, historyCount: 7)
     }
 
+    @Test("an ordinary scroll sends line feeds and the new rows, not the rows that moved")
+    func ordinaryScroll() throws {
+        func row(_ index: Int, _ text: String) -> CmuxGrid.Span {
+            .init(row: index, column: 0, text: text, cellWidth: text.count)
+        }
+        let before = CmuxGrid(
+            columns: 20, rows: 6, rowSpans: (0..<6).map { row($0, "row \($0)") })
+        var after = CmuxGrid(
+            columns: 20, rows: 6, rowSpans: (0..<6).map { row($0, "row \($0 + 2)") },
+            scrollbackSpans: [row(0, "row 0"), row(1, "row 1")], scrollbackRows: 2)
+        after.cursor = .init(row: 5, column: 5)
+        var encoder = CmuxGridEncoder()
+        let model = terminal(for: before)
+        paint(before, with: &encoder, on: model)
+        let result = paint(after, with: &encoder, on: model)
+        let text = String(decoding: result.bytes, as: UTF8.self)
+        #expect(result.kind == .diff)
+        #expect(result.bytes.count < 140)
+        #expect(text.contains("row 6") && text.contains("row 7"))
+        #expect(!text.contains("row 0") && !text.contains("row 1") && !text.contains("row 3") && !text.contains("row 4"))
+        expectScreen(model, shows: after, historyCount: 2)
+    }
+
+    @Test("grapheme clustering is set before any text is painted")
+    func clusteringBeforeText() throws {
+        let grid = CmuxGrid(
+            columns: 10, rows: 2, modes: [.init(code: 2027, on: false), .init(code: 2004, on: true)],
+            rowSpans: [.init(row: 0, column: 0, text: "abc", cellWidth: 3)])
+        var encoder = CmuxGridEncoder()
+        let text = String(decoding: encoder.encode(grid).bytes, as: UTF8.self)
+        let mode = try #require(text.range(of: "\(escape)[?2027l"))
+        let cells = try #require(text.range(of: "abc"))
+        #expect(mode.lowerBound < cells.lowerBound)
+        #expect(text.components(separatedBy: "\(escape)[?2027l").count == 2)
+    }
+
     // MARK: What a paint contains
 
     @Test("a full paint resets the terminal first")

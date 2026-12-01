@@ -160,11 +160,16 @@ extension CmuxVTModel {
 /// Fixtures under `Tests/HeelerTests/Fixtures/`, read from the source tree.
 enum CmuxGridFixture {
     static func data(_ name: String) throws -> Data {
+        if let bundled = Bundle(for: Locator.self).url(forResource: name, withExtension: nil) {
+            return try Data(contentsOf: bundled)
+        }
         let directory = URL(filePath: #filePath).resolvingSymlinksInPath()
             .deletingLastPathComponent().deletingLastPathComponent()
             .appending(path: "Fixtures", directoryHint: .isDirectory)
         return try Data(contentsOf: directory.appending(path: name))
     }
+
+    private final class Locator {}
 
     /// The grids of a fixture file: a JSON array of `mobile.terminal.replay`
     /// results, in capture order.
