@@ -32,6 +32,8 @@ suite("cmux process verdicts", () => {
     ["OMP", "bun /Users/someone/.bun/bin/omp"],
     ["Antigravity", "/usr/local/bin/agy"],
     ["a prompt after the end of options", "claude -- explain the -p flag"],
+    ["a prompt that mentions -p", "claude debug why mkdir -p failed"],
+    ["an option value that mentions -p", "claude --append-system-prompt never use -p"],
   ];
   for (const [name, command] of interactive) {
     test(`counts ${name} as the user's Agent`, async () => {
@@ -46,6 +48,11 @@ suite("cmux process verdicts", () => {
     ["codex exec", "node /opt/homebrew/bin/codex exec --json do-it"],
     ["omp -p", "bun /Users/someone/.bun/bin/omp -p go"],
     ["agy --prompt", "agy --prompt go"],
+    ["--print with its value attached", "claude --print=summarise"],
+    ["--prompt with its value attached", "agy --prompt=go"],
+    ["-p after an option and its value", "claude --model opus -p summarise"],
+    ["-p after an unmatched brace", "claude --append-system-prompt use{ -p summarise"],
+    ["codex exec after options", "codex --full-auto -m gpt exec do-it"],
   ];
   for (const [name, command] of oneShot) {
     test(`counts ${name} as a worker`, async () => {
@@ -91,6 +98,51 @@ suite("cmux process verdicts", () => {
     const worker = await inspect([SHELL, "  350   300 ttys004 agy --prompt go", "  400   350 ttys004 sh -c cmux hooks"]);
     const user = await inspect([SHELL, "  350   300 ttys004 agy", "  400   350 ttys004 /bin/sh -c cmux hooks"]);
     assert.deepEqual([worker.interactive, user.interactive], [false, true]);
+  });
+
+  test("counts an Agent its own kind started directly as a worker", async () => {
+    const verdict = await inspect([SHELL, "  350   300 ttys004 claude", "  400   350 ttys004 claude"]);
+    assert.equal(verdict.interactive, false);
+  });
+
+  test("sees an Agent behind a runtime's own options", async () => {
+    const verdict = await inspect([
+      SHELL,
+      "  350   300 ttys004 node --no-warnings /opt/lib/claude.js",
+      "  360   350 ttys004 /bin/bash -c run",
+      "  400   360 ttys004 codex",
+    ]);
+    assert.equal(verdict.interactive, false);
+  });
+
+  test("reads the environment of the Agent behind a hook's shell, and names its process", async () => {
+    const asked = [];
+    const verdict = await processInspector({
+      ps: async () => `${SHELL}\n  350   300 ttys004 agy\n  400   350 ttys004 sh -c cmux hooks\n`,
+      readEnvironment: async (pid) => {
+        asked.push(pid);
+        return pid === 350 ? { HC_SCOPE: "s" } : {};
+      },
+    })(400);
+    assert.deepEqual([asked, verdict.pid, verdict.core], [[350], 350, true]);
+  });
+
+  test("reads the process table once for events older than it", async () => {
+    let reads = 0;
+    let clock = 1000;
+    const inspector = processInspector({
+      ps: async () => {
+        reads += 1;
+        return `${SHELL}\n  400   300 ttys004 claude\n`;
+      },
+      readEnvironment: async () => ({}),
+      now: () => clock,
+    });
+    for (let pid = 500; pid < 520; pid += 1) assert.equal(await inspector(pid, 900), null);
+    assert.equal(reads, 1);
+    clock = 3000;
+    await inspector(400, 2000);
+    assert.equal(reads, 2);
   });
 
   test("counts a subagent cmux manages as a worker", async () => {
@@ -199,14 +251,15 @@ suite("cmux wire words", () => {
     assert.equal(sidebar("claude_code Needs input --icon=bell.fill --panel=abc").activity, null);
   });
 
-  test("trusts a hook's process id to outlive it, except Antigravity's", () => {
+  test("trusts only Claude Code's hook process id to outlive the hook", () => {
     const hook = (source) =>
       paneSignal({
         name: "agent.hook.UserPromptSubmit",
         occurred_at: "2026-12-01T00:00:00Z",
         payload: { _source: source, _ppid: 42, surface_id: "abc", hook_event_name: "UserPromptSubmit" },
       });
-    assert.deepEqual([hook("claude").lastingProcess, hook("antigravity").lastingProcess], [true, false]);
+    const lasting = ["claude", "codex", "omp", "antigravity"].map((source) => hook(source).lastingProcess);
+    assert.deepEqual(lasting, [true, false, false, false]);
   });
 
   test("ignores a status of something that is no Agent", () => {
@@ -222,6 +275,16 @@ suite("cmux wire words", () => {
       }),
       null,
     );
+  });
+
+  test("keeps the newest notice it understands over a newer one it does not", () => {
+    const entry = (id, subtitle, created_at) => ({ id, surface_id: "abc", subtitle, created_at, is_read: false });
+    const notices = noticesBySurface([
+      entry("other", "Build complete", "2026-12-01T00:00:02Z"),
+      entry("asks", "Permission", "2026-12-01T00:00:01Z"),
+    ]);
+    assert.equal(notices.get("ABC").id, "asks");
+    assert.equal(noticesBySurface([entry("other", "Build", "2026-12-01T00:00:02Z")]).get("ABC").id, "other");
   });
 
   test("keeps the newest notice of each surface", () => {
@@ -241,6 +304,62 @@ suite("cmux turn order", () => {
       notice: { id: "n", class: "completed", createdAt: second, read: false },
     });
     assert.equal(turns.agentStatus, "idle");
+    assert.equal(turns.isDoneFor(), true);
+  });
+});
+
+suite("cmux episodes", () => {
+  const notice = (id, kind, createdAt) => ({ id, class: kind, createdAt, read: false });
+
+  test("counts a Completed long after the last as another turn, work seen or not", () => {
+    const turns = new CmuxTurnState();
+    turns.noteSample({ notice: notice("a", "completed", 1_000_500) });
+    turns.noteSample({ notice: notice("b", "completed", 1_005_500) });
+    assert.equal(turns.turn, 1);
+    turns.noteSample({ notice: notice("c", "completed", 1_300_500) });
+    assert.equal(turns.turn, 2);
+  });
+
+  test("blocks on a question asked after a finished turn, work seen or not", () => {
+    const turns = new CmuxTurnState();
+    turns.noteSample({ notice: notice("a", "completed", 1_000_500) });
+    turns.noteSample({ notice: notice("b", "waiting", 1_060_500) });
+    assert.equal(turns.agentStatus, "idle");
+    turns.noteSample({ notice: notice("c", "waiting", 1_300_500), requestAt: 1_300_400 });
+    assert.equal(turns.agentStatus, "blocked");
+  });
+
+  test("leaves a notice older than a later prompt alone, though work had begun before both", () => {
+    const turns = new CmuxTurnState();
+    turns.noteSample({ strongAt: 5_000 });
+    turns.noteSample({ strongAt: 20_400 });
+    turns.noteSample({ strongAt: 20_400, notice: notice("a", "permission", 20_100) });
+    assert.equal(turns.agentStatus, "working");
+  });
+
+  test("needs new work before another notice counts as another prompt", () => {
+    const turns = new CmuxTurnState();
+    turns.noteSample({ notice: notice("a", "permission", 29_500) });
+    turns.noteSample({ weakAt: 30_200, requestAt: 30_100, notice: notice("a", "permission", 29_500) });
+    turns.noteSample({ weakAt: 30_200, requestAt: 30_100, notice: notice("b", "permission", 30_000) });
+    const episode = turns.episode;
+    turns.noteSample({ weakAt: 30_200, requestAt: 30_900, notice: notice("c", "permission", 30_950) });
+    assert.equal(turns.episode, episode);
+  });
+
+  test("opens the new episode when its question is reported after its notice", () => {
+    const turns = new CmuxTurnState();
+    turns.noteSample({ notice: notice("a", "permission", 10_500) });
+    turns.noteSample({ weakAt: 20_500, notice: notice("a", "permission", 10_500) });
+    turns.noteSample({ weakAt: 20_500, notice: notice("b", "permission", 30_500) });
+    assert.equal(turns.episode, 1);
+    turns.noteSample({ weakAt: 20_500, requestAt: 30_600, notice: notice("b", "permission", 30_500) });
+    assert.equal(turns.episode, 2);
+  });
+
+  test("does not call a notice written to the second old when the look began within that second", () => {
+    const turns = new CmuxTurnState();
+    turns.noteSample({ since: 10_850, notice: notice("a", "completed", 10_000) });
     assert.equal(turns.isDoneFor(), true);
   });
 });
@@ -313,6 +432,47 @@ suite("cmux process verdict memory", () => {
     verdict = readable;
     await panes.note(signal);
     assert.deepEqual([panes.paneFor("ABC").excluded, panes.paneFor("ABC").unsure], [false, false]);
+  });
+
+  test("remembers the Agent's own process rather than its hook's shell", async () => {
+    const asked = [];
+    const panes = book(async (pid) => {
+      asked.push(pid);
+      return pid === 800 ? { ...readable, interactive: false, pid: 800 } : { ...readable, pid: 350 };
+    }, () => 0);
+    await panes.note(signal);
+    await panes.note({ ...signal, pid: 800 });
+    assert.equal(panes.paneFor("ABC").pid, 350);
+    assert.equal(asked.at(-1), 350);
+  });
+
+  test("looks once at a passing hook process that is already gone", async () => {
+    let looks = 0;
+    const panes = book(async () => {
+      looks += 1;
+      return null;
+    }, () => 0);
+    for (let event = 0; event < 20; event += 1) await panes.note({ ...signal, kind: "agy", lastingProcess: false });
+    assert.equal(looks, 1);
+  });
+
+  test("judges nothing from a process gone before this cmux was first watched", async () => {
+    const panes = book(async () => null, () => 50_000);
+    panes.enter("boot");
+    await panes.note({ ...signal, at: 40_000 });
+    assert.equal(panes.paneFor("ABC").excluded, false);
+    await panes.note({ ...signal, pid: 701, at: 60_000 });
+    assert.equal(panes.paneFor("ABC").excluded, true);
+    assert.equal(panes.since, 50_000);
+  });
+
+  test("lifts an earlier Agent's exclusion when another kind reports from a passing process", async () => {
+    let verdict = { ...readable, interactive: false };
+    const panes = book(async () => verdict, () => 0);
+    await panes.note(signal);
+    verdict = null;
+    await panes.note({ ...signal, kind: "agy", pid: 900, lastingProcess: false });
+    assert.equal(panes.paneFor("ABC").excluded, false);
   });
 
   test("keeps what it saw of a process that has since exited", async () => {
