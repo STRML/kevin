@@ -62,9 +62,11 @@ struct CmuxChatProjectionTests {
                                                    .input(surfaceID: f.pane, text: "one\ntwo", paste: true),
                                                    .attach(surfaceID: f.pane)])
         await lease.close()
+        let state = p.chatInputStates[f.pane]
         try f.inventory(2)
         while p.generation != 2 || p.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(cards === (p.checkedChatTyping(at: f.pane) as? CmuxChatTyping))
+        #expect(cards !== (p.checkedChatTyping(at: f.pane) as? CmuxChatTyping))
+        #expect(state === p.chatInputStates[f.pane])
         #expect(await send?.send("stale", route: .terminal, attach: nil) == .failed(CmuxFailure.notConnected.localizedDescription))
     }
 
