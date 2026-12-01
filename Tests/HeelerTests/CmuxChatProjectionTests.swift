@@ -366,8 +366,9 @@ extension CmuxChatProjectionTests {
             guard case .input(_, _, true) = command else { return }
             await gate.waitUntilOpen()
         }
-        let send = try #require(p.checkedComposerSend(for: f.pane, keepingTo: TerminalCorePin(joined: p.inventoryCore),
-                                                      live: { p }))
+        let offered = p.checkedComposerSend(for: f.pane, keepingTo: TerminalCorePin(joined: p.inventoryCore),
+                                            live: { p })
+        let send = try #require(offered)
         let outcome = Task { await send.send("draft", route: .terminal, attach: nil, verifying: nil) }
         await gate.waitForEntry()
         // It waits its turn behind the paste, and counts from the moment it is typed.
@@ -412,8 +413,9 @@ extension CmuxChatProjectionTests {
             guard case .key = command else { return }
             await gate.waitUntilOpen()
         }
-        let send = try #require(p.checkedComposerSend(for: f.pane, keepingTo: TerminalCorePin(joined: p.inventoryCore),
-                                                      live: { p }))
+        let offered = p.checkedComposerSend(for: f.pane, keepingTo: TerminalCorePin(joined: p.inventoryCore),
+                                            live: { p })
+        let send = try #require(offered)
         let outcome = Task { await send.send("draft", route: .terminal, attach: nil, verifying: nil) }
         await gate.waitForEntry()
         terminal.send(Data("late".utf8))
@@ -456,7 +458,7 @@ extension CmuxChatProjectionTests {
         await gate.waitForEntry()
         let chat = try #require(p.checkedChatTyping(at: f.pane) as? CmuxChatTyping)
         _ = try await chat.readScreen()
-        let answer = Task { try await chat.blockedScreen.typeWhileShowing(.keys(["2"]), { _ in true }) }
+        let answer = Task { try await chat.blockedScreen.type(.keys(["2"]), whileShowing: { _ in true }) }
         try await Task.sleep(for: .milliseconds(300))
         await gate.open()
         await #expect(throws: HerdrCoreChatTyping.Refusal.self) { try await answer.value }
@@ -506,7 +508,7 @@ extension CmuxChatProjectionTests {
         let chat = try #require(p.checkedChatTyping(at: f.pane) as? CmuxChatTyping)
         _ = try await chat.readScreen()
         await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
-            try await chat.blockedScreen.typeWhileShowing(.keys(["2"]), { _ in true })
+            try await chat.blockedScreen.type(.keys(["2"]), whileShowing: { _ in true })
         }
         #expect(await f.typed().isEmpty)
         await gate.open()
@@ -531,8 +533,9 @@ extension CmuxChatProjectionTests {
         await f.link.paint { [pane = f.pane] sequence in
             Fixture.grid(of: pane, showing: "ready", sequence: sequence, anchor: "viewport")
         }
-        let send = try #require(p.checkedComposerSend(for: f.pane, keepingTo: TerminalCorePin(joined: p.inventoryCore),
-                                                      live: { p }))
+        let offered = p.checkedComposerSend(for: f.pane, keepingTo: TerminalCorePin(joined: p.inventoryCore),
+                                            live: { p })
+        let send = try #require(offered)
         guard case .refused(.inputNotReady) = await send.send("draft", route: .terminal, attach: nil, verifying: nil)
         else {
             Issue.record("A send rested on a screen that may be scrolled back")
