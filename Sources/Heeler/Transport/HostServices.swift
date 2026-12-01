@@ -71,6 +71,8 @@ protocol HarnessConfigFileAccess: Sendable {
 /// without going through `Transport` (ADR 0032). Its gh runs are
 /// `GitHubHostCLI`'s (ADR 0065).
 protocol HostServices: HarnessConfigFileAccess, OpenCodeReading, HostProjectReading, HostWorktreeAccess, GitHubHostCLI, DroidChatHookHost, DroidForegroundReading, DevinChatReading, AmpChatHost {
+    nonisolated func swarmRoomsClient() -> SwarmRoomsClient?
+
     /// Stages one normalized app-owned image in private Host temporary
     /// storage. Concrete transports own destination selection, restrictive
     /// permissions, partial-file handling, and atomic completion (ADR 0006).
@@ -142,6 +144,8 @@ enum HostTextFileError: Error, Equatable {
 }
 
 extension HostServices {
+    nonisolated func swarmRoomsClient() -> SwarmRoomsClient? { nil }
+
     /// Non-SSH test doubles and alternative transports can state that SFTP is
     /// unavailable without importing or emulating an SSH library.
     func stageImage(

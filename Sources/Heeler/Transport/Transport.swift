@@ -1188,6 +1188,8 @@ indirect enum TransportError: Error, Sendable, Equatable {
     /// server's Pane, and the Host now runs another server, whose pane ids
     /// start over. The tmux Host's `.herdrCoreTerminalGone`.
     case tmuxServerGone
+    case cmuxNotRunning
+    case cmuxAccessRefused
     /// A Rex terminal's output stopped, and starting its stream again did not
     /// bring it back (ADR 0051). Reattach opens it afresh.
     case rexTerminalOutputUnavailable
@@ -1273,7 +1275,7 @@ indirect enum TransportError: Error, Sendable, Equatable {
         // and most of them describe a target that moved, not a broken setup.
         case .sshUnreachable, .timedOut, .cancelled, .channelFailed,
             .attachExited, .apiRejected, .herdrCoreNotRunning, .herdrCoreInventoryStale,
-            .tmuxServerNotRunning, .rexServerNotRunning, .rexSocketUnreachable, .rexRejected:
+            .tmuxServerNotRunning, .cmuxNotRunning, .rexServerNotRunning, .rexSocketUnreachable, .rexRejected:
             true
         case .authenticationFailed, .tcpForwardingUnavailable,
             .deviceKeyCorrupt, .rsaKeyCorrupt, .rsaSignatureUnsupported,
@@ -1286,6 +1288,7 @@ indirect enum TransportError: Error, Sendable, Equatable {
             .herdrCoreSessionNameRefused,
             .herdrCoreForwardingRefused, .herdrCoreTerminalGone,
             .tmuxNotInstalled, .tmuxUpdateRequired, .tmuxPaneGone, .tmuxServerGone, .tmuxStartOnMac,
+            .cmuxAccessRefused,
             .rexTerminalOutputUnavailable, .rexTerminalHistoryTooLong, .rexServerGone, .rexNotInstalled,
             .rexLookupFailed, .rexForwardingRefused,
             .rexAccountRefused, .rexUnsupportedRevision, .homeDirectoryUnresolvable, .invalidDirectoryPath,

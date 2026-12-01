@@ -29,9 +29,9 @@ struct HostNotificationSettings {
 
     var offersLiveActivity: Bool { preferences.offersLiveActivity(for: host) }
 
-    /// A core or tmux Host's Helper as its Host page shows it, once a read has seen it.
+    /// The Host's Helper as its Host page shows it, once a read has seen it.
     var helper: HostHelperPresentation? {
-        guard host.serverKind == .herdrCore || host.serverKind == .tmux else { return nil }
+        guard [.herdrCore, .tmux, .cmux].contains(host.serverKind) else { return nil }
         return preferences.helperPresentation(for: host.id)
     }
 

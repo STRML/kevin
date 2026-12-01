@@ -81,6 +81,16 @@ struct AgentLinkHostLookupTests {
                 == AgentNotificationTarget(hostID: Self.studioWork.id, paneID: "w1:p1"))
     }
 
+    @Test func cmuxNotificationLinksRequireTheSavedHostID() throws {
+        let cmux = Host(address: "studio.local", username: "dev", serverKind: .cmux)
+        let pane = "D174EEF9-751E-4E20-8C85-C63F3B1CB897"
+        let link = try #require(AgentActivityLink.agentURL(hostID: cmux.id.uuidString, paneID: pane))
+
+        #expect(try opened(link.absoluteString, in: [cmux])
+            == AgentNotificationTarget(hostID: cmux.id, paneID: pane))
+        #expect(try opened("kevin://agent?host=studio.local&pane=\(pane)", in: [cmux]) == nil)
+    }
+
     @Test func aLookupOpensOnlyAHostWhoseKindHoldsThePane() throws {
         let core = Host(address: "studio.local", username: "dev", serverKind: .herdrCore)
         let tmux = Host(address: "studio.local", username: "dev", serverKind: .tmux)
