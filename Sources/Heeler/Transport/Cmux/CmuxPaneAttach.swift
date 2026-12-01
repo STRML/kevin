@@ -105,6 +105,7 @@ final class CmuxPaneAttach {
     private var wheel: CmuxWheel
     private var isScrolling = false
     private var scrollWake: Task<Void, Never>?
+    private var inFlight: (id: Int, task: Task<Void, Never>)?
     private var lastSequence = 0
 
     /// Whether input this view accepted can still reach the program.
@@ -232,7 +233,7 @@ final class CmuxPaneAttach {
     }
 
     private func deliverReplacement(_ group: Replacement, epoch: Int) async throws {
-        wheel.clear()
+        dropWheel()
         do {
             // On a shared pane this closure runs inside the same write turn as keys, paste and clicks.
             try await writeEdit { [self] in
@@ -265,12 +266,28 @@ final class CmuxPaneAttach {
         }
     }
 
+    /// A new drag: its first rows start over, and a unit still on its way
+    /// from the last one is called back.
     private func forgetWheel() {
+        wheel.beginDrag()
+        cancelUnwantedUnit()
+    }
+
+    private func dropWheel() {
         wheel.clear()
+        cancelUnwantedUnit()
+    }
+
+    /// The write queues, on the pane and on the connection, honour a cancelled
+    /// call that has not yet gone out, so a unit the finger has left is not
+    /// written late.
+    private func cancelUnwantedUnit() {
+        guard let inFlight, !wheel.admits(inFlight.id) else { return }
+        inFlight.task.cancel()
     }
 
     private func typed(_ input: Input) async throws {
-        wheel.clear()
+        dropWheel()
         try await send(input)
     }
 
@@ -290,23 +307,26 @@ final class CmuxPaneAttach {
                        column: min(max(notch.column - 1, 0), shown.grid.columns - 1),
                        row: min(max(notch.row - 1 + shown.top, 0), shown.grid.rows - 1), at: now())
         }
+        cancelUnwantedUnit()
         sendScroll()
     }
 
     /// One unit is out at a time, beside the input queue: typing waits for it
     /// only until it can no longer leave. The ledger says when the next may go.
     private func sendScroll() {
-        guard lastGrid?.takesWheel == true else { return wheel.clear() }
+        guard lastGrid?.takesWheel == true else { return dropWheel() }
         guard !closed, !isScrolling, let unit = wheel.take(at: now()) else { return wakeForScroll() }
         isScrolling = true
         // Counted again as it leaves: a wheel report may have come as keystrokes.
         tally.add()
-        Task { [weak self] in
+        let task = Task { [weak self] in
             guard let self else { return }
             await deliver(unit)
+            inFlight = nil
             isScrolling = false
             sendScroll()
         }
+        inFlight = (unit.id, task)
     }
 
     /// Typing, leaving or the program letting go of the mouse can come first.
@@ -336,7 +356,7 @@ final class CmuxPaneAttach {
     }
 
     private func sendPaste(_ text: String) async throws {
-        wheel.clear()
+        dropWheel()
         do { try await send(.paste(text)) }
         catch { finish(throwing: error); throw error }
     }
@@ -467,7 +487,7 @@ final class CmuxPaneAttach {
     }
 
     private func leaveView() async {
-        wheel.clear()
+        dropWheel()
         clearing?.cancel()
         if holdsSize { releaseSizeClaim() }
         guard sizeMayBeHeld else { return }
@@ -518,7 +538,7 @@ final class CmuxPaneAttach {
             wheel.gridArrived(rows: rows, sequence: isNewer ? sequence : nil, at: now())
             sendScroll()
         } else {
-            wheel.clear()
+            dropWheel()
         }
         pendingGrid = grid
         guard let reader, let paint = paint() else { return }
@@ -666,6 +686,9 @@ struct CmuxWheel {
     private var waitingSince: ContinuousClock.Instant?
     private var units: [Int: (line: Int, touch: Int)] = [:]
     private var touch = 0
+    /// Whether a drag has begun since typing or leaving: it says when a touch
+    /// starts, so a pause inside one is not a new touch.
+    private var dragging = false
     /// Matched shifts no unit has claimed yet: a grid can come before the
     /// answer that says which screens could show a unit.
     private var shifts: [(rows: Int, seq: Int)] = []
@@ -683,7 +706,7 @@ struct CmuxWheel {
 
     mutating func turn(older: Bool, column: Int, row: Int, at now: ContinuousClock.Instant) {
         let rested = last.map { now - $0 > Self.rest } ?? false
-        if rested { startOver(newTouch: true) } else if cell != (column, row) { startOver(newTouch: false) }
+        if rested { startOver(newTouch: !dragging) } else if cell != (column, row) { startOver(newTouch: false) }
         cell = (column, row)
         last = now
         let ahead = Self.backlogLines * Self.notchesPerLine + Self.notchesPerLine - 1
@@ -767,6 +790,12 @@ struct CmuxWheel {
     mutating func clear() {
         startOver(newTouch: true)
         last = nil
+        dragging = false
+    }
+
+    mutating func beginDrag() {
+        clear()
+        dragging = true
     }
 
     /// The screens no longer compare with the ones before: nothing seen so far

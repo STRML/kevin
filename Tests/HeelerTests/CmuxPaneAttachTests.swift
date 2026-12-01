@@ -662,6 +662,8 @@ extension CmuxPaneAttachTests {
         var receipt: (@MainActor (Int) -> CmuxReply?)?
         /// Holds a scroll before it may be sent, as another write holds the pane's turn.
         var turn: ScriptedTransportCallGate?
+        /// Holds a scroll that was admitted, as the connection's own write queue does; cancelling it ends the wait.
+        var connectionHeld = false
         private(set) var attach: CmuxPaneAttach?
 
         var scrolls: [CmuxPaneAttach.Input] {
@@ -695,6 +697,7 @@ extension CmuxPaneAttachTests {
             }, scroll: { input, admits in
                 await self.turn?.waitUntilOpen()
                 guard admits() else { throw TerminalAttachInputError.notSent }
+                while self.connectionHeld { try await Task.sleep(for: .milliseconds(10)) }
                 try await self.record(input)
                 return self.receipt?(self.scrolls.count)
             }, release: {})
@@ -989,6 +992,51 @@ extension CmuxPaneAttachTests {
         await gate.open()
         try await quiet()
         #expect(wheel.writes.isEmpty)
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func aUnitAdmittedAtThePaneIsCalledBackOnTheConnectionWhenTheFingerLeavesIt(newDrag: Bool) async throws {
+        let wheel = Wheel()
+        wheel.connectionHeld = true
+        let session = try await wheel.open()
+        try await session.sendAcknowledged(reports(64, 3))
+        try await quiet()
+        if newDrag {
+            session.beginScrollDrag()
+            try await session.sendAcknowledged(reports(64, 1))
+        } else {
+            try await session.sendAcknowledged(reports(65, 6))
+        }
+        wheel.connectionHeld = false
+        try await quiet()
+        #expect(wheel.writes.isEmpty, "the cancelled call never went out")
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aQueuedStopHoldsThroughAPauseInTheSameDrag() async throws {
+        let wheel = Wheel()
+        wheel.receipt = { _ in CmuxReply(queued: true, afterSeq: 1) }
+        let session = try await wheel.open()
+        session.beginScrollDrag()
+        try await session.sendAcknowledged(reports(64, 3))
+        try await settles { wheel.scrolls.count == 1 }
+        wheel.now += .seconds(2)
+        try await session.sendAcknowledged(reports(64, 6))
+        try await quiet()
+        #expect(wheel.scrolls.count == 1, "the finger is still down, so the stop stands")
+        await session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aQueuedStopEndsWithTheIdleGapWhenNoDragEverBegan() async throws {
+        let wheel = Wheel()
+        wheel.receipt = { _ in CmuxReply(queued: true, afterSeq: 1) }
+        let session = try await wheel.open()
+        try await session.sendAcknowledged(reports(64, 3))
+        try await settles { wheel.scrolls.count == 1 }
+        wheel.now += .seconds(2)
+        try await session.sendAcknowledged(reports(64, 3))
+        try await settles { wheel.scrolls.count == 2 }
         await session.end()
     }
 
