@@ -269,6 +269,10 @@ struct HostHelperInstallTests {
         for folder in ["/home/me/.pi/agent/extensions", "/home/me/.omp/agent/extensions"] {
             #expect(await host.files["\(folder)/kevin-session.js"] != nil)
         }
+        let updater = HostHelperFixture.bundle(version: "9.9.9")
+        let reading = HostHelperReading(probe: try await installer.read().probe, bundled: PluginVersion(9, 9, 9))
+        _ = try await installer.install(over: reading, bundle: updater)
+        for path in stock { #expect(await host.files[path]?.contents == Data("stock heeler".utf8)) }
         try await installer.remove(over: try await installer.read())
         for path in stock { #expect(await host.files[path]?.contents == Data("stock heeler".utf8)) }
         for folder in ["/home/me/.pi/agent/extensions", "/home/me/.omp/agent/extensions"] {

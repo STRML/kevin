@@ -167,7 +167,7 @@ struct VoiceInputSettingsTests {
 
     @Test func keywordsSplitAtSeparatorsAndLoseWhatOpenAIRefuses() {
         #expect(
-            VoiceInputSettings.keywords(in: " herdr, Kevin，SwiftUI\n<PR>;git\r\n\nherdr、worktree ")
+            VoiceInputSettings.keywords(in: " herdr, Heeler，SwiftUI\n<PR>;git\r\n\nherdr、worktree ")
                 == ["herdr", "Heeler", "SwiftUI", "PR", "git", "worktree"])
         #expect(VoiceInputSettings.keywords(in: " ,\n ").isEmpty)
     }
@@ -272,11 +272,11 @@ struct VoiceInputSettingsTests {
         let stale = "\(about)\nVocabulary: herdr"
         #expect(VoiceInputService.preset(.openAI).prompt(stale, keywords: terms) == stale)
         for service in [VoiceInputService.preset(.deepInfra), .preset(.siliconFlowCN), .custom] {
-            #expect(service.prompt("", keywords: terms) == "Vocabulary: herdr, Kevin")
-            #expect(service.prompt("\(about)\n\n", keywords: terms) == "\(about)\nVocabulary: herdr, Kevin")
+            #expect(service.prompt("", keywords: terms) == "Vocabulary: herdr, Heeler")
+            #expect(service.prompt("\(about)\n\n", keywords: terms) == "\(about)\nVocabulary: herdr, Heeler")
             #expect(
                 service.prompt("Vocabulary: git\n\(about)\n  Vocabulary: pnpm", keywords: terms)
-                    == "Vocabulary: herdr, Kevin\n\(about)")
+                    == "Vocabulary: herdr, Heeler\n\(about)")
             #expect(service.prompt(stale, keywords: []) == about)
             #expect(service.prompt(about, keywords: []) == about)
         }
@@ -288,7 +288,7 @@ struct VoiceInputSettingsTests {
             let settings = VoiceInputSettings(defaults: defaults, secrets: secrets)
             #expect(settings.keywords.isEmpty)
             #expect(settings.prompt.isEmpty)
-            settings.setKeywords(from: "herdr, Kevin")
+            settings.setKeywords(from: "herdr, Heeler")
             settings.setPrompt("  Instructions to a coding agent\n")
             try settings.save(service: .preset(.openAI), custom: .init(), apiKey: "sk", consented: true)
             try settings.save(service: .preset(.siliconFlowCN), custom: .init(), apiKey: "sk", consented: true)

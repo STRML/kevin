@@ -383,7 +383,7 @@ struct HostMachineDetailView: View {
 
     @ViewBuilder
     private func missingRow(_ missing: HostServerScan.Missing) -> some View {
-        if missing.kind == .rex || missing.kind == .cmux {
+        if missing.kind == .rex || missing.kind == .cmux || !AppIdentity.offersHerdrPlugin {
             // The Setup Guide sets up herdr. A Rex named missing runs already,
             // under an account this one cannot use (ADR 0049).
             missingLabel(title: missing.kind.displayName, note: missing.note)

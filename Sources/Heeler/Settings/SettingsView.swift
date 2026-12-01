@@ -113,7 +113,10 @@ struct SettingsView: View {
         String(localized: "Shows the pull requests and issues that the gh command on your Hosts reads. Turn off to hide the GitHub tab and remove the lists saved on this device.")
 
     static var aboutRows: [AboutRow] {
-        var rows: [AboutRow] = [.version, .setupGuide]
+        var rows: [AboutRow] = [.version]
+        if AppIdentity.offersHerdrPlugin {
+            rows.append(.setupGuide)
+        }
         if documentationURL != nil {
             rows.append(.documentation)
         }
