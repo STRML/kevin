@@ -233,7 +233,7 @@ struct HostHelperInstallTests {
     @Test func takingFoldersBackLeavesOneSomethingElseFilled() async throws {
         let mine = "/home/me/.pi/agent/mine.js"
         await host.configure { $0.folderRefusal = ("/home/me/.omp", "mkdir: Permission denied") }
-        await host.seedFolder("/home/me/.local/share/heeler")
+        await host.seedFolder("/home/me/.local/share/kevin")
         await host.seedFile(mine, Data("mine".utf8))
         await #expect(throws: HostHelperError.self) { _ = try await install() }
         #expect(await host.files[mine] != nil)
@@ -252,7 +252,7 @@ struct HostHelperInstallTests {
         #expect(record.folders == [
             "/home/me/.config/systemd", "/home/me/.config/systemd/user",
             "/home/me/.config/systemd/user/default.target.wants",
-            "/home/me/.local", "/home/me/.local/share", "/home/me/.local/share/heeler",
+            "/home/me/.local", "/home/me/.local/share", "/home/me/.local/share/kevin",
             "/home/me/.omp", "/home/me/.omp/agent", "/home/me/.omp/agent/extensions",
             "/home/me/.pi", "/home/me/.pi/agent", "/home/me/.pi/agent/extensions",
         ])
@@ -274,7 +274,7 @@ struct HostHelperInstallTests {
         _ = try await installer.install(over: reading, bundle: updater)
         let data = try #require(await host.files["\(ScriptedHelperHost.helperDirectory)/installed.json"]?.contents)
         let record = try JSONDecoder().decode(HostHelperInstallRecord.self, from: data)
-        #expect(record.folders.contains("/home/me/.local/share/heeler"))
+        #expect(record.folders.contains("/home/me/.local/share/kevin"))
     }
 
     @Test func theSheetsFileListIsExactlyWhatTheInstallWrites() async throws {
@@ -1102,8 +1102,8 @@ struct HostHelperRemovalTests {
         let tree = try #require(steps.firstIndex { $0.hasPrefix("removeTree") })
         let last = try #require(steps.lastIndex { $0.hasPrefix("removeEmptyFolders") })
         #expect(tree < last)
-        #expect(steps[last].contains("/home/me/.local/share/heeler"))
-        #expect(await host.folders["/home/me/.local/share/heeler"] == nil)
+        #expect(steps[last].contains("/home/me/.local/share/kevin"))
+        #expect(await host.folders["/home/me/.local/share/kevin"] == nil)
     }
 
     @Test func stopsBeforeDeletingWhenTheServiceCannotBeStopped() async throws {

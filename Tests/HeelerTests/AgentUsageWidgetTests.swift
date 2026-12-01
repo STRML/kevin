@@ -226,15 +226,15 @@ struct AgentUsageWidgetTests {
         let limits = try #require(UsageWidgetLink.limitsURL(hostID: studio))
         let all = try #require(UsageWidgetLink.usageURL(hostID: nil))
 
-        #expect(all.absoluteString == "heeler://usage")
+        #expect(all.absoluteString == "kevin://usage")
         #expect(UsageWidgetLink.target(from: all) == .init(hostID: nil, showsLimits: false))
         #expect(UsageWidgetLink.target(from: usage) == .init(hostID: studio, showsLimits: false))
         #expect(UsageWidgetLink.target(from: limits) == .init(hostID: studio, showsLimits: true))
-        #expect(UsageWidgetLink.target(from: try #require(URL(string: "heeler://usage/limits"))) == nil)
-        #expect(UsageWidgetLink.target(from: try #require(URL(string: "heeler://usage/other"))) == nil)
+        #expect(UsageWidgetLink.target(from: try #require(URL(string: "kevin://usage/limits"))) == nil)
+        #expect(UsageWidgetLink.target(from: try #require(URL(string: "kevin://usage/other"))) == nil)
         // The two link families never read each other's URLs.
         #expect(AgentActivityLink.target(from: usage) == nil)
-        #expect(UsageWidgetLink.target(from: try #require(URL(string: "heeler://agent?host=mac"))) == nil)
+        #expect(UsageWidgetLink.target(from: try #require(URL(string: "kevin://agent?host=mac"))) == nil)
     }
 
     @Test func smallSizesPickTheTightestOrSoonestRunningWindow() {
