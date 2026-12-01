@@ -35,7 +35,7 @@
     },
     {
       "path": "cmux/title.js",
-      "sha256": "208b7de51ecc2a0f6a7b41776e34a60f1f283f65d617420902c31dd6066db3d4"
+      "sha256": "2ca2d98ddab303121b25d2f5201c1c74177e7b8c86e6380f805902092176fdeb"
     },
     {
       "path": "cmux/transcript.js",
@@ -199,7 +199,7 @@
     },
     {
       "path": "shared/notification-detail.js",
-      "sha256": "7ca9d9689aec3ca9ad75ad07958420e65e56d7a326ca049b055e04f723767bb0"
+      "sha256": "66c1544304d3b8f30a07e646ecec8187fab93c79917e12dc60255558ec803305"
     },
     {
       "path": "shared/notification-envelope.js",

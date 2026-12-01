@@ -248,6 +248,15 @@ suite("cmux push contents", () => {
     });
   }
 
+  test("keeps the agent label for a title equal to a folder longer than 80 graphemes", async () => {
+    const folder = "f".repeat(120);
+    assert.deepEqual(await titled(folder, { cwd: `/work/${folder}` }), ["Claude"]);
+  });
+
+  test("keeps the agent label for a title equal to the folder but for controls and glyphs", async () => {
+    assert.deepEqual(await titled("⠋ a​", { cwd: "/work/a" }), ["Claude"]);
+  });
+
   test("strips controls and bidi marks, and keeps one line of at most 80 graphemes", async () => {
     const [name] = await titled(`first\nsecond\u202E ${"x".repeat(200)}`);
     assert.ok(!/[\n\u202E]/.test(name));
