@@ -35,6 +35,11 @@ struct SwarmsTabView: View {
                     SwarmNativeHiveView(
                         store: hive, showTerminalHive: { store.setPrefersNativeHive(false, on: hostID) })
                         .id(ObjectIdentifier(hive))
+                } else if store.showsNativeCards(for: hostID), case .live(let room) = source,
+                    let hive = store.hiveStore(for: hostID, room: room)
+                {
+                    SwarmNativeCardsView(store: hive, showTerminalBoard: { store.setMode(.board, on: hostID) })
+                        .id(ObjectIdentifier(hive))
                 } else if let session = store.session(for: hostID) {
                     SwarmBoardScreen(
                         session: session, terminal: terminal, themeAppearance: themeAppearance, keyboard: keyboard)

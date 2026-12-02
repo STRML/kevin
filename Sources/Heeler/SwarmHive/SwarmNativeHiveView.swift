@@ -165,7 +165,7 @@ extension SwarmHiveStatus {
     }
 }
 
-private struct SwarmBeeDetailView: View {
+struct SwarmBeeDetailView: View {
     let store: SwarmHiveStore
     let bee: SwarmHiveBee
     @State private var posts: [SwarmRoomMessage]?

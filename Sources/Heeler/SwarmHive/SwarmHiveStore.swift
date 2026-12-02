@@ -9,9 +9,12 @@ final class SwarmHiveStore {
     let room: String
     private(set) var hive: SwarmHive?
     private(set) var error: String?
+    /// The latest post each member sent, from the room's recent posts.
+    private(set) var latestPosts: [String: SwarmRoomMessage] = [:]
 
     @ObservationIgnored private let client: @Sendable () async throws -> SwarmRoomsClient?
     @ObservationIgnored private var latest = 0
+    @ObservationIgnored private var latestPostsTicket = 0
 
     init(room: String, client: @escaping @Sendable () async throws -> SwarmRoomsClient?) {
         self.room = room
@@ -36,6 +39,18 @@ final class SwarmHiveStore {
             self.error = (error as? SwarmRoomsError)?.errorDescription
                 ?? String(localized: "Could not load the hive.")
         }
+    }
+
+    /// The cards' last posts. A read that fails keeps the ones it had.
+    func refreshPosts() async {
+        latestPostsTicket += 1
+        let ticket = latestPostsTicket
+        guard let client = try? await client(), let posts = try? await client.recent(room: room),
+            ticket == latestPostsTicket, !Task.isCancelled
+        else { return }
+        var latest: [String: SwarmRoomMessage] = [:]
+        for post in posts { latest[post.sender] = post }
+        latestPosts = latest
     }
 
     /// The posts a member sent or was sent, oldest first.
