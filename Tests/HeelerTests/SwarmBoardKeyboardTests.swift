@@ -22,6 +22,18 @@ struct SwarmBoardKeyboardTests {
         ])
     }
 
+    @Test func theKittyDecoderReadsOmittedFieldsAndRefusesMalformedOnes() {
+        let typed = KittyKey(parsing: "\u{1B}[109;;109u")
+        #expect(typed?.code == 109 && typed?.modifiers == 1 && typed?.text == "m")
+        #expect(typed?.identifies("m") == true && typed?.identifies("b") == false)
+        let shifted = KittyKey(parsing: "\u{1B}[47;2u")
+        #expect(shifted?.identifies("?") == true && shifted?.identifies("/") == false)
+        #expect(KittyKey(parsing: "\u{1B}[47u")?.identifies("?") == false)
+        #expect(KittyKey(parsing: "\u{1B}[;;u") == nil)
+        #expect(KittyKey(parsing: "\u{1B}[u") == nil)
+        #expect(KittyKey(parsing: "m") == nil)
+    }
+
     @Test func theKeyboardToggleLeavesTheFullKeyboardForTheSystemOne() {
         let keyboard = SwarmBoardKeyboard()
         keyboard.toggleExpansion()
@@ -31,70 +43,72 @@ struct SwarmBoardKeyboardTests {
     }
 
     @Test func theRowIsOnTheBoardWithItsKeysAndItsExpansionButtonPinnedInView() async throws {
-        let rig = try BoardRig()
-        let expansion = try await rig.element("Show full keyboard")
-        _ = try await rig.element("Left Arrow")
-        _ = try await rig.element("Hide quick key row")
-        try await rig.absence(of: Self.dockLabel)
-        // Page one of the row, not a later page: the button is on screen at its trailing end.
-        let frame = expansion.accessibilityFrame
-        #expect(frame.minX >= 0 && frame.maxX <= BoardRig.width, "\(frame)")
-        #expect(frame.midX > BoardRig.width / 2, "\(frame)")
-        await rig.close()
+        try await Self.withBoard { rig in
+            let expansion = try await rig.element("Show full keyboard")
+            _ = try await rig.element("Left Arrow")
+            _ = try await rig.element("Hide quick key row")
+            try await rig.absence(of: Self.dockLabel)
+            // Page one of the row, not a later page: the button is on screen at its trailing end.
+            let frame = expansion.accessibilityFrame
+            #expect(frame.minX >= 0 && frame.maxX <= BoardRig.width, "\(frame)")
+            #expect(frame.midX > BoardRig.width / 2, "\(frame)")
+        }
     }
 
     @Test func theExpansionButtonOpensTheRealDockAndAgainClosesIt() async throws {
-        let rig = try BoardRig()
-        try await rig.raiseKeyboard()
-        let show = try await rig.element("Show full keyboard")
-        #expect(show.accessibilityActivate())
-        #expect(rig.keyboard.mode == .controls)
-        _ = try await rig.element(Self.dockLabel)
-        let hide = try await rig.element("Hide full keyboard")
-        #expect(hide.accessibilityActivate())
-        #expect(rig.keyboard.mode == .text)
-        try await rig.absence(of: Self.dockLabel)
-        _ = try await rig.element("Show full keyboard")
-        await rig.close()
+        try await Self.withBoard { rig in
+            try await rig.raiseKeyboard()
+            let show = try await rig.element("Show full keyboard")
+            #expect(show.accessibilityActivate())
+            #expect(rig.keyboard.mode == .controls)
+            _ = try await rig.element(Self.dockLabel)
+            let hide = try await rig.element("Hide full keyboard")
+            #expect(hide.accessibilityActivate())
+            #expect(rig.keyboard.mode == .text)
+            try await rig.absence(of: Self.dockLabel)
+            _ = try await rig.element("Show full keyboard")
+        }
     }
 
-    @Test func theRowHidesAndRestoresBySharedSettingAndStartsHiddenWhenItIs() async throws {
-        let rig = try BoardRig()
-        let hide = try await rig.element("Hide quick key row")
-        #expect(hide.accessibilityActivate())
-        try await rig.absence(of: "Show full keyboard")
-        let restore = try await rig.element("Show quick key row")
-        #expect(rig.savedKeys.showsNativeRow == false)
-        #expect(restore.accessibilityActivate())
-        _ = try await rig.element("Show full keyboard")
-        #expect(rig.savedKeys.showsNativeRow == true)
-        await rig.close()
+    @Test func theRowHidesAndRestoresBySharedSetting() async throws {
+        try await Self.withBoard { rig in
+            let hide = try await rig.element("Hide quick key row")
+            #expect(hide.accessibilityActivate())
+            try await rig.absence(of: "Show full keyboard")
+            let restore = try await rig.element("Show quick key row")
+            #expect(rig.savedKeys.showsNativeRow == false)
+            #expect(restore.accessibilityActivate())
+            _ = try await rig.element("Show full keyboard")
+            #expect(rig.savedKeys.showsNativeRow == true)
+        }
+    }
 
-        let hidden = try BoardRig { $0.showsNativeRow = false }
-        try await hidden.absence(of: "Show full keyboard")
-        _ = try await hidden.element("Show quick key row")
-        await hidden.close()
+    @Test func aRowSavedHiddenStartsHiddenWithItsRestoreButton() async throws {
+        try await Self.withBoard(keys: { $0.showsNativeRow = false }) { rig in
+            try await rig.absence(of: "Show full keyboard")
+            _ = try await rig.element("Show quick key row")
+        }
     }
 
     @Test(arguments: [false, true])
     private func everyKeyOnTheRowWritesItsBytes(kitty: Bool) async throws {
-        let rig = try BoardRig()
-        try await rig.negotiateKittyFlags(kitty ? 25 : 0)
-        for press in Self.controlPresses {
-            let written = try await rig.press(press.label)
-            let expected = kitty ? press.kitty : press.legacy
-            #expect(written == expected, "\(press.label): \(written.debugDescription)")
-        }
-        for key in Self.shortcuts {
-            let written = try await rig.press(key.label)
-            if kitty {
-                let decoded = KittyKey(parsing: written)
-                #expect(decoded?.identifies(key.character) == true, "\(key.label): \(written.debugDescription)")
-            } else {
-                #expect(written == String(key.character), "\(key.label): \(written.debugDescription)")
+        try await Self.withBoard { rig in
+            try await rig.negotiateKittyFlags(kitty ? 25 : 0)
+            for press in Self.controlPresses {
+                let written = try await rig.press(press.label)
+                let expected = kitty ? press.kitty : press.legacy
+                #expect(written == expected, "\(press.label): \(written.debugDescription)")
+            }
+            for key in Self.shortcuts {
+                let written = try await rig.press(key.label)
+                if kitty {
+                    let decoded = KittyKey(parsing: written)
+                    #expect(decoded?.identifies(key.character) == true, "\(key.label): \(written.debugDescription)")
+                } else {
+                    #expect(written == String(key.character), "\(key.label): \(written.debugDescription)")
+                }
             }
         }
-        await rig.close()
     }
 
     private static var dockLabel: String { TerminalKeysTab.controls.accessibilityLabel }
@@ -126,9 +140,9 @@ private struct KittyKey {
     init?(parsing sequence: String) {
         guard sequence.hasPrefix("\u{1B}["), sequence.hasSuffix("u") else { return nil }
         let fields = sequence.dropFirst(2).dropLast().split(separator: ";", omittingEmptySubsequences: false)
-        guard let first = fields.first, let code = Int(first.split(separator: ":")[0]) else { return nil }
+        guard let code = fields.first?.split(separator: ":").first.flatMap({ Int($0) }) else { return nil }
         self.code = code
-        modifiers = fields.count > 1 ? Int(fields[1].split(separator: ":")[0]) ?? 1 : 1
+        modifiers = fields.dropFirst().first?.split(separator: ":").first.flatMap { Int($0) } ?? 1
         text = fields.count > 2 && !fields[2].isEmpty
             ? String(fields[2].split(separator: ":").compactMap { Int($0).flatMap { Unicode.Scalar($0) }.map { Character($0) } })
             : nil
@@ -147,9 +161,26 @@ private struct KittyKey {
 
 private struct RigTimeout: Error {}
 
+extension SwarmBoardKeyboardTests {
+    /// The board's rig for one test, closed whether the test passes, fails or times out.
+    fileprivate static func withBoard(
+        keys adjust: (inout TerminalKeyConfiguration) -> Void = { _ in },
+        _ body: (BoardRig) async throws -> Void
+    ) async throws {
+        let rig = try BoardRig(keys: adjust)
+        do {
+            try await body(rig)
+        } catch {
+            await rig.close()
+            throw error
+        }
+        await rig.close()
+    }
+}
+
 /// `SwarmBoardScreen` in a phone-width window over a scripted attach, its settings in a suite of its own.
 @MainActor
-private final class BoardRig {
+fileprivate final class BoardRig {
     static let width: CGFloat = 390
 
     let transport = ScriptedTransport()
@@ -242,6 +273,32 @@ private final class BoardRig {
         try await poll("\"\(label)\"") { find(label) }
     }
 
+    /// A key that may sit on a later page of the row: pages the row on until the key is found.
+    func pagedElement(_ label: String) async throws -> NSObject {
+        try await poll("\"\(label)\" on some page of the row") {
+            if let found = find(label) { return found }
+            showNextPageOfRow()
+            return nil
+        }
+    }
+
+    /// The row's scroll view is the one short horizontal scroller in the window.
+    private func showNextPageOfRow() {
+        var rows: [UIScrollView] = []
+        func visit(_ view: UIView) {
+            if let scroll = view as? UIScrollView, scroll.bounds.height <= 60,
+                scroll.contentSize.width > scroll.bounds.width + 1
+            {
+                rows.append(scroll)
+            }
+            view.subviews.forEach(visit)
+        }
+        visit(window)
+        guard let row = rows.first else { return }
+        let next = row.contentOffset.x + row.bounds.width
+        row.setContentOffset(CGPoint(x: next < row.contentSize.width - 1 ? next : 0, y: 0), animated: false)
+    }
+
     func absence(of label: String) async throws {
         _ = try await poll("\"\(label)\" to go") { find(label) == nil ? true : nil }
     }
@@ -270,7 +327,7 @@ private final class BoardRig {
     /// Presses the key once and returns what it wrote.
     func press(_ label: String) async throws -> String {
         let before = await written().count
-        let key = try await element(label)
+        let key = try await pagedElement(label)
         #expect(key.accessibilityActivate(), "\(label) did not activate")
         return try await poll("\"\(label)\" to write") {
             let now = await written()
