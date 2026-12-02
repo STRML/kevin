@@ -30,7 +30,8 @@ struct CmuxPanePredictionTests {
 
         init(
             locator: PredictionEngine.Locator? = CmuxEditorLocator.claude, isPredictable: Bool = true,
-            heard: ContinuousClock.Instant = ContinuousClock.now, staleAfter: Duration = .seconds(7)
+            heard: ContinuousClock.Instant = ContinuousClock.now, staleAfter: Duration = .seconds(7),
+            expiryFloor: Duration = PredictionEngine.expiryFloor
         ) {
             self.heard = heard
             let attach = CmuxPaneAttach(
@@ -43,7 +44,7 @@ struct CmuxPanePredictionTests {
                     return reply
                 },
                 predictionLocator: locator, isPredictable: { isPredictable }, lastHeard: { [unowned self] in self.heard },
-                linkStaleAfter: staleAfter, release: {})
+                linkStaleAfter: staleAfter, predictionExpiryFloor: expiryFloor, release: {})
             self.attach = attach
             let session = attach.open(columns: CmuxPanePredictionTests.columns, rows: CmuxPanePredictionTests.rows)
             self.session = session
@@ -136,14 +137,47 @@ struct CmuxPanePredictionTests {
         fixture.type("h")
         try await settles { fixture.underlined() == "h" }
         let first = try #require(fixture.attach?.takePaintMark())
-        #expect(first.contains("guess=1 drawn=1"))
+        #expect(first.contains("new=1 drawn=1"))
         #expect(fixture.attach?.takePaintMark() == nil)
         fixture.type("i")
         try await settles { fixture.underlined() == "hi" }
         let second = try #require(fixture.attach?.takePaintMark())
-        #expect(second.contains("guess=2 drawn=2"))
+        #expect(second.contains("new=2 drawn=2"))
         #expect(first != second)
         await fixture.finish()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func twoKeysAcceptedBeforeTheRendererReadsAreNamedInTheOnePaintThatCarriesThem() async throws {
+        let fixture = Fixture()
+        try await ready(fixture)
+        fixture.pump?.cancel()
+        try await quiet()
+        fixture.attach?.predict(Data("h".utf8), guessing: true)
+        fixture.attach?.predict(Data("i".utf8), guessing: true)
+        var output = try #require(fixture.session).output.makeAsyncIterator()
+        let bytes = try #require(try await output.next())
+        fixture.model.feed(bytes)
+        let mark = try #require(fixture.attach?.takePaintMark())
+        #expect(mark.contains("new=1,2 drawn=2"))
+        #expect(fixture.underlined() == "hi")
+        await fixture.finish()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func twoPanesNameTheirMarksApart() async throws {
+        let first = Fixture()
+        let second = Fixture()
+        try await ready(first)
+        try await ready(second)
+        first.type("a")
+        second.type("a")
+        try await settles { first.underlined() == "a" && second.underlined() == "a" }
+        let one = try #require(first.attach?.takePaintMark())
+        let two = try #require(second.attach?.takePaintMark())
+        #expect(one.split(separator: " ").first != two.split(separator: " ").first)
+        await first.finish()
+        await second.finish()
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -227,9 +261,10 @@ struct CmuxPanePredictionTests {
         await fixture.finish()
     }
 
+    /// The guess's own time is thirty seconds, so only the link going quiet can take it away.
     @Test(.timeLimit(.minutes(1)))
     func aGuessDrawnJustBeforeTheLinkGoesQuietIsTakenAwayWhenItDoes() async throws {
-        let fixture = Fixture(staleAfter: .seconds(2))
+        let fixture = Fixture(staleAfter: .milliseconds(400), expiryFloor: .seconds(30))
         try await ready(fixture)
         fixture.heard = ContinuousClock.now
         fixture.type("hi")

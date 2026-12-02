@@ -615,6 +615,64 @@ struct PredictionEngineTests {
         #expect(engine.hasDrawnGuess)
     }
 
+    @Test("the link's silence ends a guess before the guess's own clock does, and is not counted against the streak")
+    func staleBoundaryComesBeforeExpiry() {
+        var engine = started()
+        engine.staleAfter = .milliseconds(200)
+        engine.heard(at: at(0))
+        engine.accept(keys("a"), at: at(10))
+        #expect(engine.nextDeadline == at(200))
+        engine.tick(at: at(210))
+        #expect(engine.guesses.isEmpty)
+        #expect(!engine.isPaused)
+        for index in 0..<4 {
+            engine.accept(keys("b"), at: at(220 + index))
+            engine.tick(at: at(230 + index))
+        }
+        #expect(!engine.isPaused)
+    }
+
+    @Test("a key typed after the link went quiet is not guessed, and what was drawn goes with it")
+    func keyAfterTheLinkWentQuiet() {
+        var engine = started()
+        engine.staleAfter = .milliseconds(200)
+        engine.heard(at: at(0))
+        engine.accept(keys("a"), at: at(10))
+        #expect(engine.hasDrawnGuess)
+        let changed = engine.accept(keys("b"), at: at(250))
+        #expect(changed)
+        #expect(!engine.hasDrawnGuess)
+        #expect(engine.guesses.isEmpty)
+    }
+
+    @Test("a sound of the Host moves the freshness deadline")
+    func hearingMovesTheDeadline() {
+        var engine = started()
+        engine.staleAfter = .milliseconds(200)
+        engine.heard(at: at(0))
+        engine.accept(keys("a"), at: at(10))
+        engine.heard(at: at(150))
+        engine.tick(at: at(260))
+        #expect(engine.guesses.count == 1)
+        engine.tick(at: at(360))
+        #expect(engine.guesses.isEmpty)
+    }
+
+    @Test("the outcome names the guesses a screen confirmed and the ones taken away, once")
+    func outcomeNamesGuessIDs() {
+        var engine = started()
+        engine.accept(keys("ab"), at: at(10))
+        engine.fenced(2, .sent(afterSeq: 1), at: at(20))
+        engine.receive(screen("a"), sequence: 2, at: at(40))
+        var outcome = engine.takeOutcome()
+        #expect(outcome.confirmed == [1])
+        #expect(outcome.killed.isEmpty)
+        engine.receive(screen("zz"), sequence: 3, at: at(60))
+        outcome = engine.takeOutcome()
+        #expect(outcome.killed == [2])
+        #expect(engine.takeOutcome().killed.isEmpty)
+    }
+
     // MARK: The click guard's input (F14)
 
     @Test("hasDrawnGuess is true exactly while the paint carries a guess")

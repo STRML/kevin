@@ -8,25 +8,28 @@ final class CmuxPrediction {
     private let now: @MainActor () -> ContinuousClock.Instant
     /// Whether the pane's program is one the locator reads, as the Host last listed it.
     private let isReadable: @MainActor () -> Bool
-    /// When the Host last sent anything. A link silent for `staleAfter` may not be carrying keys.
+    /// When the Host last sent anything, for the engine's freshness rule.
     private let heardAt: @MainActor () -> ContinuousClock.Instant
-    private let staleAfter: Duration
     private let repaint: @MainActor () -> Void
+    /// Names this pane's marks in a trace, so two panes' guess numbers never meet. Random, and
+    /// nothing about the pane or its Host.
+    let traceID = String(UUID().uuidString.prefix(8))
     private var timer: Task<Void, Never>?
     private var operations = 0
+    private var encodedThrough = 0
 
     init(locate: @escaping PredictionEngine.Locator, now: @escaping @MainActor () -> ContinuousClock.Instant,
          isReadable: @escaping @MainActor () -> Bool, heardAt: @escaping @MainActor () -> ContinuousClock.Instant,
-         staleAfter: Duration, repaint: @escaping @MainActor () -> Void) {
+         staleAfter: Duration, expiryFloor: Duration = PredictionEngine.expiryFloor,
+         repaint: @escaping @MainActor () -> Void) {
         engine = PredictionEngine(locate: locate)
+        engine.staleAfter = staleAfter
+        engine.expiryFloor = expiryFloor
         self.now = now
         self.isReadable = isReadable
         self.heardAt = heardAt
-        self.staleAfter = staleAfter
         self.repaint = repaint
     }
-
-    private var staleDeadline: ContinuousClock.Instant { heardAt() + staleAfter }
 
     /// Whether the last paint may hold a guess: a click on it would land on guessed pixels.
     var hasDrawnGuess: Bool { engine.hasDrawnGuess }
@@ -36,35 +39,29 @@ final class CmuxPrediction {
     /// are `guessing: false`: they count for the reply and draw nothing.
     func accept(_ bytes: Data, guessing: Bool) {
         let keys = PredictedKey.read(TmuxKeyReader.read(bytes))
-        expireIfStale()
-        let guessed = guessing && isReadable() && now() < staleDeadline
+        let guessed = guessing && isReadable()
         accept(guessed ? keys : keys.map { $0 == .submit ? .submit : .other }, guessed: guessed)
     }
 
     /// A paste goes as one write and one key the engine does not draw.
     func acceptPaste() {
-        expireIfStale()
         accept([.other], guessed: false)
     }
 
-    /// A link the Host has not spoken on for `staleAfter` takes its drawn guesses away and begins a
-    /// tentative epoch, so nothing is drawn again until an echo confirms a guess.
-    private func expireIfStale() {
-        guard now() >= staleDeadline else { return }
-        let drew = engine.hasDrawnGuess
-        engine.linkWentStale(at: now())
-        if drew { repaint() }
-    }
-
-    /// `op` numbers the operations the view accepted, and every mark of one carries it.
+    /// `op` numbers the operations the view accepted; the guesses an operation made are named in its
+    /// key mark, and the marks that follow name guesses, so every one joins back to its key.
     private func accept(_ keys: [PredictedKey], guessed: Bool) {
         guard !keys.isEmpty else { return }
         operations += 1
+        engine.heard(at: heardAt())
+        let firstNew = engine.nextGuessID
         let changed = engine.accept(keys, at: now())
         // Before the repaint, so the key's mark always precedes the paint that carries it.
         PerfTrace.event(
             "predict.key",
-            "op=\(operations) keys=\(keys.count) guessing=\(guessed) guess=\(engine.guesses.last?.id ?? 0)")
+            "pane=\(traceID) op=\(operations) keys=\(keys.count) guessing=\(guessed) "
+                + "made=\(Self.list((firstNew..<engine.nextGuessID).filter { id in engine.guesses.contains { $0.id == id } }))")
+        traceOutcome("predict.accepted")
         if changed { repaint() }
         schedule()
     }
@@ -73,9 +70,9 @@ final class CmuxPrediction {
     func fenced(_ count: Int, reply: Result<CmuxReply?, any Error>) {
         guard count > 0 else { return }
         let answer = Self.reply(from: reply)
-        let since = (engine.confirmedCount, engine.killedCount)
+        engine.heard(at: heardAt())
         engine.fenced(count, answer, at: now())
-        PerfTrace.event("predict.reply", "keys=\(count) \(answer) \(outcome(since: since))")
+        traceOutcome("predict.reply", "keys=\(count) \(answer)")
         repaint()
         schedule()
     }
@@ -89,13 +86,9 @@ final class CmuxPrediction {
 
     /// A newer screen from the Host.
     func received(_ grid: CmuxGrid, sequence: Int) {
-        let before = engine.guesses.count
-        let confirmedBefore = engine.confirmedCount
-        let killedBefore = engine.killedCount
+        engine.heard(at: heardAt())
         engine.receive(grid, sequence: sequence, at: now())
-        if before > 0 {
-            PerfTrace.event("predict.screen", "seq=\(sequence) \(outcome(since: (confirmedBefore, killedBefore)))")
-        }
+        traceOutcome("predict.screen", "seq=\(sequence)")
         schedule()
     }
 
@@ -103,6 +96,7 @@ final class CmuxPrediction {
     func reset() {
         let drew = engine.hasDrawnGuess
         engine.reset(at: now())
+        traceOutcome("predict.reset")
         timer?.cancel()
         if drew { repaint() }
     }
@@ -117,27 +111,42 @@ final class CmuxPrediction {
         engine.render(on: grid)
     }
 
-    /// Confirmed and killed are different: a screen that empties the guesses may be a rollback.
-    private func outcome(since: (confirmed: Int, killed: Int)) -> String {
-        "confirmed=\(engine.confirmedCount - since.confirmed) killed=\(engine.killedCount - since.killed) left=\(engine.guesses.count)"
+    /// Confirmed and killed are named apart, by guess: a screen that empties the guesses may be a
+    /// rollback, and only `confirmed` says an echo was seen.
+    private func traceOutcome(_ name: StaticString, _ detail: String = "") {
+        let outcome = engine.takeOutcome()
+        guard PerfTrace.isEnabled, name.description != "predict.accepted" || !outcome.killed.isEmpty else { return }
+        PerfTrace.event(
+            name,
+            "pane=\(traceID) \(detail) confirmed=\(Self.list(outcome.confirmed)) killed=\(Self.list(outcome.killed)) "
+                + "left=\(engine.guesses.count)")
     }
 
-    /// What the last paint carried, for the trace: the newest guess it drew and how many.
-    var drawnMark: String {
-        engine.drawn.map { "guess=\($0.lastID) drawn=\($0.count)" } ?? "guess=none"
+    private static func list(_ ids: [Int]) -> String {
+        ids.isEmpty ? "none" : ids.map(String.init).joined(separator: ",")
+    }
+
+    /// The mark of a paint, for the trace: the guesses it draws for the first time, and how many it draws.
+    /// A paint that read several accepted keys at once names every guess they made.
+    func paintMark(number: Int) -> String {
+        let drawn = engine.drawnIDs
+        let new = drawn.filter { $0 > encodedThrough }
+        encodedThrough = max(encodedThrough, drawn.max() ?? 0)
+        return "pane=\(traceID) paint=\(number) new=\(Self.list(new)) drawn=\(drawn.count)"
     }
 
     private func schedule() {
         timer?.cancel()
         timer = nil
-        let stale = engine.guesses.isEmpty ? nil : staleDeadline
-        guard let deadline = [engine.nextDeadline, stale].compactMap({ $0 }).min() else { return }
+        engine.heard(at: heardAt())
+        guard let deadline = engine.nextDeadline else { return }
         timer = Task { [weak self] in
             try? await Task.sleep(until: deadline, clock: .continuous)
             guard !Task.isCancelled, let self else { return }
             let drew = engine.hasDrawnGuess
-            expireIfStale()
+            engine.heard(at: heardAt())
             engine.tick(at: now())
+            traceOutcome("predict.timer")
             if drew { repaint() }
             schedule()
         }

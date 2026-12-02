@@ -3517,4 +3517,45 @@ struct TerminalByteFeedTests {
         feed.write(Data())
         #expect(surface.chunks.isEmpty)
     }
+
+    @Test func deliveredRunsWhenASurfaceTakesTheBytesAndConsumedRunsWithIt() {
+        let feed = TerminalByteFeed()
+        let surface = Surface()
+        feed.attach(surface)
+        var events: [String] = []
+
+        feed.write(Data("frame".utf8), consumed: { _ in events.append("consumed") }, delivered: { events.append("delivered") })
+        #expect(events == ["consumed", "delivered"])
+    }
+
+    @Test func deliveredWaitsForTheFirstSurfaceForBytesHeldBeforeIt() {
+        let feed = TerminalByteFeed()
+        var events: [String] = []
+        feed.write(Data("opening".utf8), consumed: { _ in events.append("consumed") }, delivered: { events.append("delivered") })
+        #expect(events.isEmpty)
+
+        feed.attach(Surface())
+        #expect(events == ["consumed", "delivered"])
+    }
+
+    @Test func deliveredNeverRunsForBytesWrittenAfterTheSurfaceIsGone() {
+        let feed = TerminalByteFeed()
+        var surface: Surface? = Surface()
+        if let surface { feed.attach(surface) }
+        surface = nil
+        var events: [String] = []
+
+        feed.write(Data("obsolete".utf8), consumed: { _ in events.append("consumed") }, delivered: { events.append("delivered") })
+        #expect(events == ["consumed"])
+    }
+
+    @Test func deliveredNeverRunsForBytesEvictedFromTheBufferBeforeASurface() {
+        let feed = TerminalByteFeed()
+        var delivered: [String] = []
+        feed.write(Data(count: 300 * 1_024), delivered: { delivered.append("first") })
+        feed.write(Data(count: 300 * 1_024), delivered: { delivered.append("second") })
+
+        feed.attach(Surface())
+        #expect(delivered == ["second"])
+    }
 }

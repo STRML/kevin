@@ -1093,8 +1093,7 @@ final class AttachTerminalStore {
                     hasTakenOutput = true
                 }
                 let predicted = PerfTrace.isEnabled ? session.cmuxPane?.takePaintMark() : nil
-                feed.write(bytes, consumed: {
-                    session.outputConsumed($0)
+                feed.write(bytes, consumed: { session.outputConsumed($0) }, delivered: {
                     guard let predicted else { return }
                     PerfTrace.event("predict.fed", predicted)
                     PerfTrace.eventAtNextFrame("predict.tick", predicted)

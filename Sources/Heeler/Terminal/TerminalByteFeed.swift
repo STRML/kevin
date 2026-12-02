@@ -62,7 +62,7 @@ final class TerminalByteFeed {
     let modes = TerminalModeSource()
     private weak var sink: (any TerminalByteSink)?
     private var hasAttached = false
-    private var buffered: [(data: Data, consumed: (@MainActor (Int) -> Void)?)] = []
+    private var buffered: [(data: Data, consumed: (@MainActor (Int) -> Void)?, delivered: (@MainActor () -> Void)?)] = []
     private var bufferedByteCount = 0
     private(set) var displayFacts: TerminalDisplayFacts?
     var onDisplayFactsChange: ((TerminalDisplayFacts) -> Void)?
@@ -74,9 +74,10 @@ final class TerminalByteFeed {
         let pending = buffered
         buffered.removeAll(keepingCapacity: true)
         bufferedByteCount = 0
-        for (data, consumed) in pending {
+        for (data, consumed, delivered) in pending {
             sink.receiveTracked(data)
             consumed?(data.count)
+            delivered?()
         }
     }
 
@@ -96,13 +97,16 @@ final class TerminalByteFeed {
     }
 
     /// `consumed` runs once the surface has taken the bytes, or once there is
-    /// no surface left to take them, and never before.
-    func write(_ data: Data, consumed: (@MainActor (Int) -> Void)? = nil) {
+    /// no surface left to take them, and never before. `delivered` runs only
+    /// when a surface took them: never for bytes dropped, evicted or left over
+    /// with no surface.
+    func write(_ data: Data, consumed: (@MainActor (Int) -> Void)? = nil, delivered: (@MainActor () -> Void)? = nil) {
         guard !data.isEmpty else { return }
         modes.receive(data)
         if let sink {
             sink.receiveTracked(data)
             consumed?(data.count)
+            delivered?()
             return
         }
         guard !hasAttached else {
@@ -119,15 +123,15 @@ final class TerminalByteFeed {
             if excess > 0 {
                 consumed?(excess)
                 let kept = Data(data.suffix(Self.maximumBufferedBytes))
-                buffered.append((kept, consumed))
+                buffered.append((kept, consumed, delivered))
                 bufferedByteCount = kept.count
             } else {
-                buffered.append((data, consumed))
+                buffered.append((data, consumed, delivered))
                 bufferedByteCount = data.count
             }
             return
         }
-        buffered.append((data, consumed))
+        buffered.append((data, consumed, delivered))
         bufferedByteCount += data.count
         var dropCount = 0
         while bufferedByteCount > Self.maximumBufferedBytes, dropCount < buffered.count - 1 {

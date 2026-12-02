@@ -134,6 +134,7 @@ final class CmuxPaneAttach {
          isPredictable: @escaping @MainActor () -> Bool = { true },
          lastHeard: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now },
          linkStaleAfter: Duration = .seconds(7),
+         predictionExpiryFloor: Duration = PredictionEngine.expiryFloor,
          release: @escaping @MainActor () async -> Void) {
         self.surfaceID = surfaceID
         self.tally = tally
@@ -162,7 +163,8 @@ final class CmuxPaneAttach {
         self.release = release
         prediction = predictionLocator.map { locate in
             CmuxPrediction(locate: locate, now: now, isReadable: isPredictable,
-                heardAt: lastHeard, staleAfter: linkStaleAfter, repaint: { [weak self] in self?.repaint() })
+                heardAt: lastHeard, staleAfter: linkStaleAfter, expiryFloor: predictionExpiryFloor,
+                repaint: { [weak self] in self?.repaint() })
         }
     }
 
@@ -638,7 +640,7 @@ final class CmuxPaneAttach {
             let drewGuess = prediction?.hasDrawnGuess == true
             if let prediction, drewGuess || paintedGuess, !painted.bytes.isEmpty {
                 paintNumber += 1
-                paintMark = "paint=\(paintNumber) \(prediction.drawnMark)"
+                paintMark = prediction.paintMark(number: paintNumber)
                 PerfTrace.event("predict.encoded", paintMark ?? "")
             }
             paintedGuess = drewGuess

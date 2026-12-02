@@ -51,9 +51,13 @@ struct PredictionEngine: Sendable {
     private(set) var isPaused = false
 
     private(set) var guesses: [Guess] = []
-    /// Guesses a screen has confirmed and guesses taken away, for the trace.
-    private(set) var confirmedCount = 0
-    private(set) var killedCount = 0
+    /// The ids of guesses confirmed and of guesses taken away since `takeOutcome()`, for the trace.
+    private var confirmedIDs: [Int] = []
+    private var killedIDs: [Int] = []
+    /// How long the Host may be silent before a key is not known to arrive. Set where the link's
+    /// own heartbeat is known.
+    var staleAfter = Duration.seconds(7)
+    private var lastHeard: ContinuousClock.Instant?
     private var truth: CmuxGrid?
     private var truthSequence = 0
     /// The screen the guesses were made on, with its number.
@@ -75,17 +79,43 @@ struct PredictionEngine: Sendable {
     /// Whether a guess is part of what `render(on:)` draws.
     var hasDrawnGuess: Bool { isEnabled && guesses.first.map { isDrawable($0) } == true }
 
-    /// The newest guess `render(on:)` draws, and how many it draws.
-    var drawn: (lastID: Int, count: Int)? {
-        guard isEnabled else { return nil }
-        let shown = guesses.prefix { isDrawable($0) }
-        return shown.last.map { ($0.id, shown.count) }
+    /// The ids of the guesses `render(on:)` draws, oldest first.
+    var drawnIDs: [Int] {
+        guard isEnabled else { return [] }
+        return guesses.prefix { isDrawable($0) }.map(\.id)
     }
 
-    /// When the oldest guess runs out of time to be confirmed.
-    var nextDeadline: ContinuousClock.Instant? { guesses.first.map { $0.keyed + expiry } }
+    /// The id the next guess takes: ids a key made lie between this before and after it.
+    var nextGuessID: Int { nextID }
 
-    private var expiry: Duration { max(Self.expiryFloor, longestEcho * 1.5) }
+    /// What changed since the last call: the guesses a screen confirmed and the ones taken away.
+    mutating func takeOutcome() -> (confirmed: [Int], killed: [Int]) {
+        defer {
+            confirmedIDs.removeAll()
+            killedIDs.removeAll()
+        }
+        return (confirmedIDs, killedIDs)
+    }
+
+    /// The Host spoke: a screen, a list, or the line it sends every few seconds.
+    mutating func heard(at time: ContinuousClock.Instant) {
+        lastHeard = max(lastHeard ?? time, time)
+    }
+
+    private func isStale(at now: ContinuousClock.Instant) -> Bool {
+        lastHeard.map { now >= $0 + staleAfter } ?? false
+    }
+
+    /// When the next guess must go: the freshness of the link, or the oldest guess's own time.
+    var nextDeadline: ContinuousClock.Instant? {
+        guard let oldest = guesses.first else { return nil }
+        let own = oldest.keyed + expiry
+        return lastHeard.map { min(own, $0 + staleAfter) } ?? own
+    }
+
+    /// The least time a guess is given to be confirmed.
+    var expiryFloor = PredictionEngine.expiryFloor
+    private var expiry: Duration { max(expiryFloor, longestEcho * 1.5) }
 
     // MARK: Keys
 
@@ -93,6 +123,10 @@ struct PredictionEngine: Sendable {
     @discardableResult
     mutating func accept(_ keys: [PredictedKey], at now: ContinuousClock.Instant) -> Bool {
         var changed = false
+        if isStale(at: now) {
+            changed = hasDrawnGuess
+            linkWentStale(at: now)
+        }
         for key in keys { changed = take(key, at: now) || changed }
         return changed
     }
@@ -124,7 +158,7 @@ struct PredictionEngine: Sendable {
     }
 
     private mutating func guess(_ key: PredictedKey, at now: ContinuousClock.Instant) -> Bool {
-        guard isEnabled, !isPaused, let truth, let editor = identified(truth) else {
+        guard isEnabled, !isPaused, !isStale(at: now), let truth, let editor = identified(truth) else {
             outbox.append(nil)
             return false
         }
@@ -198,6 +232,7 @@ struct PredictionEngine: Sendable {
 
     /// A newer screen from the Host: the truth guesses are measured against.
     mutating func receive(_ grid: CmuxGrid, sequence: Int, at now: ContinuousClock.Instant) {
+        heard(at: now)
         let before = truth
         truth = grid
         truthSequence = max(truthSequence, sequence)
@@ -249,8 +284,8 @@ struct PredictionEngine: Sendable {
             epochs[guess.epoch]?.confirmed = true
             longestEcho = min(max(longestEcho, now - guess.keyed), .seconds(5))
         }
+        confirmedIDs += guesses.prefix(count).map(\.id)
         guesses.removeFirst(count)
-        confirmedCount += count
         base = guesses.isEmpty ? nil : (grid, sequence)
     }
 
@@ -258,6 +293,8 @@ struct PredictionEngine: Sendable {
 
     /// Guesses with no confirmation by the deadline are taken away.
     mutating func tick(at now: ContinuousClock.Instant) {
+        // The link's silence outranks a guess's own clock: it is not the guess that failed.
+        if !guesses.isEmpty, isStale(at: now) { return linkWentStale(at: now) }
         guard let index = guesses.firstIndex(where: { now - $0.keyed >= expiry }) else { return }
         kill(from: index, counting: true, at: now)
     }
@@ -286,7 +323,7 @@ struct PredictionEngine: Sendable {
     private mutating func kill(from index: Int, counting: Bool, at now: ContinuousClock.Instant) {
         guard index < guesses.count else { return }
         let outdated = guesses[index...].allSatisfy(\.sealed)
-        killedCount += guesses.count - index
+        killedIDs += guesses[index...].map(\.id)
         guesses.removeSubrange(index...)
         if guesses.isEmpty { base = nil }
         beginEpoch()
