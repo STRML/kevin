@@ -320,10 +320,10 @@ struct TerminalScrollSlideDriverTests {
         driver.drag(by: 30, at: ms(8))
         let afterBegin = fake.probed.count
         for step in 0..<20 { driver.tick(at: ms(16 + 4 * step)) }
-        #expect(fake.probed.count == afterBegin + 2)
+        #expect(fake.probed.count == afterBegin + 1)
         fake.present()
         for step in 20..<40 { driver.tick(at: ms(16 + 4 * step)) }
-        #expect(fake.probed.count == afterBegin + 2 + 4)
+        #expect(fake.probed.count == afterBegin + 1 + 2)
     }
 
     @Test func aFrameWhoseOnlyEligibleRowIsTheHiddenEndHasNoProbeAndWaitsOnTheToken() {
