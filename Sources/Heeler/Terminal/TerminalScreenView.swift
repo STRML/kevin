@@ -2769,6 +2769,17 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                 return
             }
         }
+        // A program that reads the mouse takes the tap as a click; the keyboard then comes from its
+        // button or a hardware key. cmux took its own branch above.
+        if inputController?.sendsTapClicks == true, inputController?.liveCmuxPane == nil, isLocalInputEnabled,
+            case .report = tapAction(at: point),
+            let cell = gridPointMapper.cell(at: point),
+            let click = modeTracker.clickSequence(column: cell.column, row: cell.row)
+        {
+            dialogInteraction?.clear()
+            callbackBridge.onSend?(click)
+            return
+        }
         if isLocalInputEnabled, tapAction(at: point) == .report(raisesKeyboard: true) { requestKeyboard() }
     }
 

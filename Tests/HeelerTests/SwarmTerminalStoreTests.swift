@@ -51,6 +51,11 @@ struct SwarmTerminalStoreTests {
         #expect(store.bellCount == 2)
     }
 
+    @Test func aTapOnTheBoardIsAClickAndOnAnyOtherTerminalItStaysATap() {
+        #expect(makeStore().input.sendsTapClicks)
+        #expect(!TerminalInputController().sendsTapClicks)
+    }
+
     @Test func theSessionIsMadeForTheGenerationItWasGiven() {
         #expect(makeStore(generation: 7).generation == 7)
         #expect(makeStore(generation: nil).generation == nil)

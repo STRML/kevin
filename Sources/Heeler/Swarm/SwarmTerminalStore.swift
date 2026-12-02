@@ -25,6 +25,7 @@ final class SwarmTerminalStore {
         self.hostID = hostID
         self.generation = generation
         self.runTerminal = runTerminal
+        input.sendsTapClicks = true
         terminal = AttachTerminalStore.makeSwarmBoard(
             input: input, generation: generation, runTerminal: runTerminal, observeOutput: { _ in })
         bindOutput()
