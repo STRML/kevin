@@ -49,11 +49,12 @@ final class DiagnosticsCollector: NSObject, MXMetricManagerSubscriber {
     }
 }
 
-/// Starts the collector everywhere, and the hang watchdog on TestFlight builds.
+/// Starts the collector everywhere, and the hang and memory watchdogs on TestFlight builds.
 @MainActor
 enum DiagnosticsRuntime {
     private static var collector: DiagnosticsCollector?
     private static var watchdog: HangWatchdog?
+    private static var memoryWatchdog: MemoryWatchdog?
 
     static var isTestFlight: Bool {
         Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
@@ -65,12 +66,22 @@ enum DiagnosticsRuntime {
         collector.start()
         Self.collector = collector
         guard isTestFlight else { return }
+        startWatchdogs(store: store)
+    }
+
+    /// Each report is on disk before the call returns, because the app may be killed next. The
+    /// list and the Mac copy hear of a stall once it has ended, not on each of its writes.
+    private static func startWatchdogs(store: DiagnosticsStore) {
         let folder = store.folder
+        let reload: @Sendable () -> Void = { Task { @MainActor in store.reload() } }
+        let sampler = StallStackSampler()
         let watchdog = HangWatchdog(
             context: { HangContext.get() },
-            record: { report in
+            details: { DiagnosticsContext.snapshot() },
+            sampler: { sampler?.sample() },
+            record: { report, isSettled in
                 folder.write(report)
-                Task { @MainActor in store.reload() }
+                if isSettled { reload() }
             })
         let center = NotificationCenter.default
         center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
@@ -81,5 +92,14 @@ enum DiagnosticsRuntime {
         }
         watchdog.start()
         Self.watchdog = watchdog
+
+        let memory = MemoryWatchdog(
+            details: { DiagnosticsContext.snapshot(memory: $0) },
+            record: { report in
+                folder.write(report)
+                reload()
+            })
+        memory.start()
+        Self.memoryWatchdog = memory
     }
 }

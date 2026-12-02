@@ -39602,6 +39602,9 @@
         }
       }
     },
+    "Memory" : {
+      "comment" : "Title of a Diagnostics report written when the app's memory use passed a share of its limit"
+    },
     "Mentioning Them" : {
       "localizations" : {
         "ja" : {

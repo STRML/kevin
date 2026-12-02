@@ -919,6 +919,7 @@ final class AgentChatStore {
         isVisible = true
         hasBeenShown = true
         ChatOpenTrace.mark(.shown, agentID)
+        noteDiagnosticsBreadcrumb()
         if viewers.count == 1 { beginCatchUp() }
         needsAgentRefresh = true
         needsLaunchCheck = true
@@ -940,10 +941,20 @@ final class AgentChatStore {
         viewers.remove(viewer)
         guard viewers.isEmpty else { return }
         isVisible = false
+        DiagnosticsBreadcrumbs.clearChat(owner: "\(agentID)")
         updateCatchUp { $0.hidden() }
         stopLoop()
         startLoop(afterPause: true)
         blocked.hide()
+    }
+
+    /// Tells a stall report what this Chat holds while it is on screen.
+    private func noteDiagnosticsBreadcrumb() {
+        guard isVisible else { return }
+        DiagnosticsBreadcrumbs.setChat(
+            .init(
+                owner: "\(agentID)", program: program.rawValue, entries: conversation.transcript.entries.count,
+                bytesRead: conversation.readOffset))
     }
 
     private func beginCatchUp() {
@@ -1002,6 +1013,7 @@ final class AgentChatStore {
         hasEnded = true
         viewers.removeAll()
         isVisible = false
+        DiagnosticsBreadcrumbs.clearChat(owner: "\(agentID)")
         warmedPrefetchKey = nil
         stopLoop()
         timeline.reset()
@@ -2982,6 +2994,7 @@ final class AgentChatStore {
         if olderRequest != nil, next.older == .available { next.older = .loading }
         if next.entriesVersion != conversation.entriesVersion { lastActivity = now() }
         conversation = next
+        noteDiagnosticsBreadcrumb()
         // A prompt the transcript recorded since: the terminal is back in
         // this conversation.
         if let concern = sessionConcern, let latest = next.transcript.latestPromptOffset,

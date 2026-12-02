@@ -14,18 +14,24 @@ struct HangWatchdogTests {
 
     private struct Rig {
         let clock = Clock()
-        let recorded = OSAllocatedUnfairLock(initialState: [DiagnosticReport]())
+        let recorded = OSAllocatedUnfairLock(initialState: [(report: DiagnosticReport, isSettled: Bool)]())
         let screen = OSAllocatedUnfairLock(initialState: "Agents")
         let watchdog: HangWatchdog
 
-        init() {
+        /// `stacks` are what the sampler answers in turn, the last one for good; none means it cannot sample.
+        init(stacks: [[UInt]] = []) {
             let clock = clock, recorded = recorded, screen = screen
+            let queue = OSAllocatedUnfairLock(initialState: stacks)
             watchdog = HangWatchdog(
                 now: { clock.now }, context: { screen.withLock { $0 } },
-                record: { report in recorded.withLock { $0.append(report) } })
+                sampler: {
+                    queue.withLock { $0.count > 1 ? $0.removeFirst() : $0.first }
+                },
+                record: { report, isSettled in recorded.withLock { $0.append((report, isSettled)) } })
         }
 
-        var reports: [DiagnosticReport] { recorded.withLock { $0 } }
+        var reports: [DiagnosticReport] { recorded.withLock { $0.map(\.report) } }
+        var settled: [DiagnosticReport] { recorded.withLock { $0.filter(\.isSettled).map(\.report) } }
     }
 
     @Test func aMainThreadThatKeepsTickingLeavesNothing() {
@@ -41,6 +47,7 @@ struct HangWatchdogTests {
     @Test func aStallOfTwoSecondsIsRecordedWithWhereTheAppWas() {
         let rig = Rig()
         rig.watchdog.mainTicked()
+        let began = rig.clock.now
         rig.clock.advance(1.5)
         rig.watchdog.check()
         #expect(rig.reports.isEmpty)
@@ -52,7 +59,7 @@ struct HangWatchdogTests {
         #expect(rig.reports.count == 1)
         #expect(marker?.kind == .watchdog)
         #expect(marker?.headline == "Main thread stalled 2.0 s · Swarms")
-        #expect(marker?.date == rig.clock.now)
+        #expect(marker?.date == began)
     }
 
     @Test func oneStallMakesOneMarkerHoweverLongItLasts() {
@@ -97,8 +104,80 @@ struct HangWatchdogTests {
         rig.clock.advance(600)
         rig.watchdog.check()
         rig.watchdog.setActive(true)
-        rig.clock.advance(0.5)
+        rig.clock.advance(0.2)
         rig.watchdog.check()
         #expect(rig.reports.isEmpty)
+    }
+
+    @Test func aStallIsSampledFromHalfASecondAndWrittenAtOnce() {
+        let rig = Rig(stacks: [[10, 11, 12]])
+        rig.watchdog.mainTicked()
+        rig.clock.advance(0.4)
+        rig.watchdog.check()
+        #expect(rig.reports.isEmpty)
+
+        rig.clock.advance(0.2)
+        rig.watchdog.check()
+        #expect(rig.reports.count == 1)
+        #expect(rig.settled.isEmpty)
+        #expect(rig.reports.first?.headline == "Main thread stalled 0.6 s · Agents")
+    }
+
+    @Test func aStallKeepsOneIdentityAsItsReportIsWrittenAgain() {
+        let rig = Rig(stacks: [[10, 11]])
+        rig.watchdog.mainTicked()
+        for _ in 0..<(1 + HangWatchdog.samplesPerWrite) {
+            rig.clock.advance(0.6)
+            rig.watchdog.check()
+        }
+        #expect(rig.reports.count == 2)
+        rig.watchdog.mainTicked()
+        rig.watchdog.check()
+        #expect(rig.reports.count == 3)
+        #expect(rig.settled.count == 1)
+        #expect(Set(rig.reports.map(\.id)).count == 1)
+        #expect(Set(rig.reports.map(\.hostFileName)).count == 1)
+    }
+
+    @Test func theStallReportNamesTheFirstAndTheMostSeenStack() throws {
+        let rig = Rig(stacks: [[1, 2], [3, 4], [3, 4], [5, 6]])
+        rig.watchdog.mainTicked()
+        for _ in 0..<4 {
+            rig.clock.advance(0.6)
+            rig.watchdog.check()
+        }
+        rig.watchdog.mainTicked()
+        rig.watchdog.check()
+        let file = try #require(rig.settled.last?.file)
+        let diagnostic = try #require(
+            (try JSONSerialization.jsonObject(with: file) as? [String: Any])?["diagnostic"] as? [String: Any])
+        let first = try #require(diagnostic["firstStack"] as? [String: Any])
+        let top = try #require(diagnostic["topStack"] as? [String: Any])
+        func offsets(_ stack: [String: Any]) -> [UInt] {
+            ((stack["frames"] as? [[String: Any]]) ?? []).compactMap {
+                ($0["pc"] as? String).flatMap { UInt($0.dropFirst(2), radix: 16) }
+            }
+        }
+        #expect(offsets(first) == [1, 2])
+        #expect(offsets(top) == [3, 4])
+        #expect(top["count"] as? Int == 2)
+        #expect(diagnostic["samples"] as? Int == 4)
+    }
+
+    @Test func aStallPastTenSecondsStopsBeingSampledAndKeepsTheLastWrite() {
+        let rig = Rig(stacks: [[1]])
+        rig.watchdog.mainTicked()
+        rig.clock.advance(0.6)
+        for _ in 0..<(HangWatchdog.mostSamples + 20) {
+            rig.watchdog.check()
+            rig.clock.advance(0.1)
+        }
+        let taken = rig.recorded.withLock { $0.count }
+        let samples = rig.reports.last.flatMap { report in
+            (try? JSONSerialization.jsonObject(with: report.file) as? [String: Any])
+                .flatMap { ($0["diagnostic"] as? [String: Any])?["samples"] as? Int }
+        }
+        #expect(samples == HangWatchdog.mostSamples)
+        #expect(taken >= 10)
     }
 }

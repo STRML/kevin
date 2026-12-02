@@ -106,6 +106,7 @@ enum PerfTrace {
         var record = PerfRecord(time: interval.start, kind: "interval")
         record.n = interval.name.description
         record.ms = PerfRecord.milliseconds(end - interval.start)
+        RecentSpans.note(interval.name.description, milliseconds: record.ms)
         let joined = [interval.detail, ended].filter { !$0.isEmpty }.joined(separator: " ")
         record.d = joined.isEmpty ? nil : joined
         PerfTraceSink.shared.write(record)
@@ -121,6 +122,7 @@ enum PerfTrace {
 
     /// Marks a moment: a connection, a snapshot, a scenario's start.
     static func event(_ name: StaticString, _ detail: @autoclosure () -> String = "") {
+        RecentSpans.note(name.description)
         guard isEnabled else { return }
         var record = PerfRecord(time: CACurrentMediaTime(), kind: "event")
         record.n = name.description
@@ -401,6 +403,7 @@ final class PerfTraceRecorder: NSObject {
     }
 
     func record(_ name: StaticString, seconds: Double) {
+        RecentSpans.note(string(name), milliseconds: PerfRecord.milliseconds(seconds))
         frame.record(span: string(name), seconds: seconds)
     }
 
