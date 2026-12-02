@@ -342,6 +342,7 @@ final class TerminalClickConfirmation {
 
     private func dispatch(_ current: Held, alreadyClicked: Int) -> Dispatch {
         guard current.answer == .click else {
+            if let fresh = resolve(current.choice, current.dialog), fresh.epoch != current.target.epoch { return .refused }
             return typeChoice(current.choice, current.dialog) ? .sent(clicks: 0) : .unavailable
         }
         guard let fresh = resolve(current.choice, current.dialog) else { return .unavailable }

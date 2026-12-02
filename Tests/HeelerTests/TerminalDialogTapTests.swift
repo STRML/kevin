@@ -567,4 +567,28 @@ extension TerminalDialogTapTests {
         #expect(writes.clicks == 2)
         #expect(confirmation.attempt?.failed == false)
     }
+
+    @Test func aPaneInputEpochThatChangedSinceTheTapStopsAnAgySendAndItsRetry() async throws {
+        let writes = Writes()
+        let confirmation = confirmation(writing: writes)
+        let dialog = try ansibleDialog()
+        try holdOption2(on: confirmation, in: dialog)
+        let tapped = target()
+        let later = CmuxPaneAttach.MouseTarget(grid: tapped.grid, size: tapped.size, column: tapped.column, row: tapped.row,
+                                               acceptedInput: tapped.acceptedInput, epoch: tapped.epoch + 1)
+        confirmation.resolve = { _, _ in later }
+        confirmation.send()
+        #expect(writes.typed.isEmpty)
+        #expect(confirmation.held == nil)
+        #expect(confirmation.attempt == nil)
+
+        confirmation.resolve = { _, _ in tapped }
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        try await Task.sleep(for: .milliseconds(150))
+        confirmation.resolve = { _, _ in later }
+        confirmation.retry()
+        #expect(writes.typed == [.option(2)])
+        #expect(confirmation.attempt == nil)
+    }
 }
