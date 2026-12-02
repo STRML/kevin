@@ -176,6 +176,11 @@ struct TerminalDialogArm {
 /// the user sends it: with Send, with a second tap on the same choice, or not at
 /// all. A toggle, a tab and a tap outside every choice answer nothing, so they
 /// are never held.
+///
+/// The hold follows the dialog, not the screen: it stays while the dialog is the
+/// one that was tapped and still offers the choice, however the rest of the
+/// screen repaints or the dialog moves. Send aims the click at where the choice
+/// is then.
 @MainActor
 @Observable
 final class TerminalClickConfirmation {
@@ -185,17 +190,21 @@ final class TerminalClickConfirmation {
         let choice: TerminalDialogChoice
         let label: String
         let confirms: Bool
+        var dialog: DialogFingerprint? = nil
     }
 
     struct Held {
         let target: CmuxPaneAttach.MouseTarget
         let choice: TerminalDialogChoice
         let label: String
+        let dialog: DialogFingerprint?
     }
 
     private(set) var held: Held?
     @ObservationIgnored var deliver: (CmuxPaneAttach.MouseTarget) -> Void = { _ in }
     @ObservationIgnored var onChange: () -> Void = {}
+    /// Where a choice of this dialog is on the screen now, or nil when the dialog or the choice is not there.
+    @ObservationIgnored var resolve: (TerminalDialogChoice, DialogFingerprint?) -> CmuxPaneAttach.MouseTarget? = { _, _ in nil }
 
     static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: defaultsKey) as? Bool ?? true
@@ -204,13 +213,13 @@ final class TerminalClickConfirmation {
     static func reading(of choice: TerminalDialogChoice, in dialog: BlockedDialog) -> Reading? {
         switch choice {
         case .tab(let title):
-            return Reading(choice: choice, label: title, confirms: false)
+            return Reading(choice: choice, label: title, confirms: false, dialog: dialog.fingerprint)
         case .notes:
-            return Reading(choice: choice, label: String(localized: "Notes"), confirms: false)
+            return Reading(choice: choice, label: String(localized: "Notes"), confirms: false, dialog: dialog.fingerprint)
         case .option(let ordinal):
             guard let option = dialog.option(ordinal) else { return nil }
             let answersNothing = option.isChecked != nil || option.role == .otherText
-            return Reading(choice: choice, label: option.label, confirms: !answersNothing)
+            return Reading(choice: choice, label: option.label, confirms: !answersNothing, dialog: dialog.fingerprint)
         }
     }
 
@@ -225,23 +234,35 @@ final class TerminalClickConfirmation {
             return enabled && wasHeld
         }
         guard reading.confirms else { release(); deliver(target); return false }
-        if let current = held, current.choice == reading.choice {
+        if let current = held, current.choice == reading.choice, current.dialog == reading.dialog {
             release()
-            deliver(current.target)
+            deliver(target)
         } else {
-            hold(Held(target: target, choice: reading.choice, label: reading.label))
+            hold(Held(target: target, choice: reading.choice, label: reading.label, dialog: reading.dialog))
         }
         return true
     }
 
+    /// Clicks the held choice where it is now. Nothing is sent when the dialog or the choice has gone, or
+    /// when input was accepted since the tap.
     func send() {
         guard let current = held else { return }
         release()
-        deliver(current.target)
+        guard let fresh = resolve(current.choice, current.dialog), fresh.epoch == current.target.epoch,
+              fresh.acceptedInput == current.target.acceptedInput else { return }
+        deliver(fresh)
     }
 
-    func keep(whileGridIs grid: CmuxGrid) {
-        if let current = held, current.target.grid != grid { release() }
+    /// Releases the hold unless `dialog` is the one that was tapped and `offers` still has its choice.
+    /// Nothing else on the screen counts.
+    func keep(whileDialog dialog: DialogFingerprint?, offers: (TerminalDialogChoice) -> Bool) {
+        guard let current = held else { return }
+        if current.dialog != dialog || !offers(current.choice) { release() }
+    }
+
+    /// The dialog moved with the hold kept: whatever marks the held choice is drawn again.
+    func moved() {
+        if held != nil { onChange() }
     }
 
     func cancel() { release() }
