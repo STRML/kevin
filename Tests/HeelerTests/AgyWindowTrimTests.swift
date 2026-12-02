@@ -93,6 +93,36 @@ struct AgyWindowTrimTests {
         }
     }
 
+    @Test(arguments: AgyIncrementalProjectionTests.fixtures, [1, 2, 4], [1, 3])
+    func workRunningAtEveryPollMatchesAnUntrimmedReducerWhileTheEngineTrimsInThePoll(
+        fixture: String, cap: Int, linesPerPoll: Int
+    ) async throws {
+        let data = try ChatFixture.data("agy/\(fixture).jsonl")
+        let lines = JSONLLineFramer.lines(in: data)
+        func chunk(_ index: Int) -> Data {
+            let end = index + 1 < lines.count ? Int(lines[index + 1].offset) : data.count
+            return data.subdata(in: Int(lines[index].offset)..<end)
+        }
+        let files = VirtualHostFiles()
+        await files.write(chunk(0) + chunk(1), at: Self.path)
+        let engine = Self.engine(files)
+        await engine.setWindowLimit(count: cap, bytes: .max)
+        let following = ChatProjectionContext(activity: .idle, followsTail: true)
+        _ = await engine.open(directories: ["/home/dev/proj"], context: following)
+        var trimmed = false
+        for first in stride(from: 2, to: lines.count, by: linesPerPoll) {
+            let last = min(first + linesPerPoll, lines.count) - 1
+            for index in first...last { await files.append(chunk(index), to: Self.path) }
+            let snapshot = await engine.poll(context: following)
+            trimmed = trimmed || (snapshot.windowStart ?? 0) > 0
+            let want = Self.runningWork(AgyIncrementalProjectionTests.projected(Array(lines[...last]), activity: .idle))
+            #expect(
+                Self.runningWork(snapshot.transcript) == want,
+                "\(fixture), cap \(cap), \(linesPerPoll) lines a poll: work running after \(last + 1) lines")
+        }
+        #expect(trimmed || lines.count < 8, "\(fixture): the window was never trimmed, so it tested nothing")
+    }
+
     @Test func aNewestRecordOverTheByteCapIsKeptWhileItsPredecessorsAreEvicted() throws {
         var conversation = AgySyntheticTranscript()
         var data = conversation.conversation(steps: 3_000)
