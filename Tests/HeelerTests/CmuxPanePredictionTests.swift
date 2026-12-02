@@ -165,6 +165,23 @@ struct CmuxPanePredictionTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func aFrameTheGuessWasNotDrawnOnIsNotMarkedAsCarryingIt() async throws {
+        let fixture = Fixture()
+        try await ready(fixture)
+        fixture.pump?.cancel()
+        try await quiet()
+        fixture.attach?.predict(Data("h".utf8), guessing: true)
+        fixture.receive(box("hello world").with(surfaceID: fixture.surfaceID), sequence: 2)
+        var output = try #require(fixture.session).output.makeAsyncIterator()
+        let bytes = try #require(try await output.next())
+        fixture.model.feed(bytes)
+        #expect(fixture.row().dropFirst(2).hasPrefix("hello world"))
+        #expect(fixture.underlined().isEmpty)
+        #expect(fixture.attach?.takePaintMark() == nil)
+        await fixture.finish()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func twoPanesNameTheirMarksApart() async throws {
         let first = Fixture()
         let second = Fixture()

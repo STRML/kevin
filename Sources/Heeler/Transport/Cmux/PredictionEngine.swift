@@ -79,12 +79,6 @@ struct PredictionEngine: Sendable {
     /// Whether a guess is part of what `render(on:)` draws.
     var hasDrawnGuess: Bool { isEnabled && guesses.first.map { isDrawable($0) } == true }
 
-    /// The ids of the guesses `render(on:)` draws, oldest first.
-    var drawnIDs: [Int] {
-        guard isEnabled else { return [] }
-        return guesses.prefix { isDrawable($0) }.map(\.id)
-    }
-
     /// The id the next guess takes: ids a key made lie between this before and after it.
     var nextGuessID: Int { nextID }
 
@@ -349,15 +343,21 @@ struct PredictionEngine: Sendable {
     /// `grid`, the newest true screen, with the guesses that may show. The same grid when none do
     /// or the screen no longer shows an editor.
     func render(on grid: CmuxGrid) -> CmuxGrid {
+        rendering(on: grid).grid
+    }
+
+    /// `render(on:)` and the ids of the guesses its result actually draws: none when a refusal
+    /// returned the Host's own grid, however many guesses are eligible.
+    func rendering(on grid: CmuxGrid) -> (grid: CmuxGrid, drawn: [Int]) {
         let drawn = guesses.prefix { isDrawable($0) }
-        guard isEnabled, !drawn.isEmpty, let editor = identified(grid) else { return grid }
+        guard isEnabled, !drawn.isEmpty, let editor = identified(grid) else { return (grid, []) }
         // The line is the guesses applied to the screen they were made on, never to a newer one: a
         // screen that already shows a key's echo, with the Host's reply still on its way, would take
         // the key twice.
         let origin = base?.grid ?? grid
         guard let originEditor = identified(origin), var line = PredictionLine(origin, originEditor),
               let shown = PredictionLine(grid, editor)
-        else { return grid }
+        else { return (grid, []) }
         // Text the guesses never lead through is the Host's, such as a paste or another viewer's
         // typing: it stays, and nothing is drawn over it.
         var texts = [line.state.text]
@@ -366,9 +366,9 @@ struct PredictionEngine: Sendable {
             guard through.apply(guess.key) != .refused else { break }
             texts.append(through.state.text)
         }
-        guard texts.contains(shown.state.text) else { return grid }
-        for guess in drawn where line.apply(guess.key) == .refused { return grid }
-        return line.written(into: grid, editor: editor)
+        guard texts.contains(shown.state.text) else { return (grid, []) }
+        for guess in drawn where line.apply(guess.key) == .refused { return (grid, []) }
+        return (line.written(into: grid, editor: editor), drawn.map(\.id))
     }
 }
 

@@ -17,6 +17,7 @@ final class CmuxPrediction {
     private var timer: Task<Void, Never>?
     private var operations = 0
     private var encodedThrough = 0
+    private var renderedIDs: [Int] = []
 
     init(locate: @escaping PredictionEngine.Locator, now: @escaping @MainActor () -> ContinuousClock.Instant,
          isReadable: @escaping @MainActor () -> Bool, heardAt: @escaping @MainActor () -> ContinuousClock.Instant,
@@ -107,9 +108,16 @@ final class CmuxPrediction {
         timer = nil
     }
 
+    /// The grid to paint. What the result draws is what the trace and the click guard see: a
+    /// guess the render refused to draw is not on screen.
     func render(on grid: CmuxGrid) -> CmuxGrid {
-        engine.render(on: grid)
+        let result = engine.rendering(on: grid)
+        renderedIDs = result.drawn
+        return result.grid
     }
+
+    /// Whether the last render put a guess in the grid.
+    var renderedGuess: Bool { !renderedIDs.isEmpty }
 
     /// Confirmed and killed are named apart, by guess: a screen that empties the guesses may be a
     /// rollback, and only `confirmed` says an echo was seen.
@@ -129,7 +137,7 @@ final class CmuxPrediction {
     /// The mark of a paint, for the trace: the guesses it draws for the first time, and how many it draws.
     /// A paint that read several accepted keys at once names every guess they made.
     func paintMark(number: Int) -> String {
-        let drawn = engine.drawnIDs
+        let drawn = renderedIDs
         let new = drawn.filter { $0 > encodedThrough }
         encodedThrough = max(encodedThrough, drawn.max() ?? 0)
         return "pane=\(traceID) paint=\(number) new=\(Self.list(new)) drawn=\(drawn.count)"

@@ -637,7 +637,7 @@ final class CmuxPaneAttach {
             let top = CmuxGridEncoder.firstRow(
                 gridRows: drawn.rows, localRows: size?.rows ?? drawn.rows, cursorRow: drawn.cursor?.row)
             shown = (grid, top)
-            let drewGuess = prediction?.hasDrawnGuess == true
+            let drewGuess = prediction?.renderedGuess == true
             if let prediction, drewGuess || paintedGuess, !painted.bytes.isEmpty {
                 paintNumber += 1
                 paintMark = prediction.paintMark(number: paintNumber)

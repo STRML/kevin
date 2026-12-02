@@ -673,6 +673,20 @@ struct PredictionEngineTests {
         #expect(engine.takeOutcome().killed.isEmpty)
     }
 
+    @Test("rendering names the guesses its result draws, and none when the Host's own grid comes back")
+    func renderingNamesWhatItDraws() {
+        var engine = started()
+        engine.accept(keys("ab"), at: at(10))
+        let drawn = engine.rendering(on: screen())
+        #expect(drawn.drawn == [1, 2])
+        #expect(draft(drawn.grid) == "ab")
+        let foreign = screen("hello world")
+        let refused = engine.rendering(on: foreign)
+        #expect(refused.drawn.isEmpty)
+        #expect(refused.grid == foreign)
+        #expect(engine.hasDrawnGuess)
+    }
+
     // MARK: The click guard's input (F14)
 
     @Test("hasDrawnGuess is true exactly while the paint carries a guess")
