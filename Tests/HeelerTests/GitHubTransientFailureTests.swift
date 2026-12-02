@@ -83,11 +83,11 @@ struct GitHubTransientFailureTests {
         let gh: FakeGitHub
         let sleeper: Sleeper
         let host: GitHubHost
-        let cache: VolatileGitHubListCache
+        let cache: any GitHubListCache
     }
 
     private func rig(
-        _ script: [GitHubCLIOutcome], cache: VolatileGitHubListCache = VolatileGitHubListCache(), visible: Bool = true
+        _ script: [GitHubCLIOutcome], cache: any GitHubListCache = VolatileGitHubListCache(), visible: Bool = true
     ) -> Rig {
         let defaults = UserDefaults(suiteName: "github-transient-\(UUID().uuidString)")!
         let gh = FakeGitHub(script)
@@ -102,10 +102,10 @@ struct GitHubTransientFailureTests {
         return Rig(store: store, gh: gh, sleeper: sleeper, host: store.hosts[0], cache: cache)
     }
 
-    private func lastGood() -> GitHubList {
+    private func lastGood(readAt: Date = Date(timeIntervalSince1970: 500)) -> GitHubList {
         GitHubList(
             login: Self.octo, pullRequests: GitHubItemList(firstPages: []), issues: GitHubItemList(firstPages: []),
-            readAt: Date(timeIntervalSince1970: 500))
+            readAt: readAt)
     }
 
     @Test func theWaitBetweenAsksGrowsFromOneSecondToACapOfThirty() {
@@ -248,6 +248,21 @@ struct GitHubTransientFailureTests {
         #expect(shown.isReading)
         rig.gh.open()
         await reading.value
+    }
+
+    @Test func aColdLaunchShowsTheListTheFileCacheKeptBeforeItsFirstReadReturns() async throws {
+        let root = URL.temporaryDirectory.appending(path: "github-cache-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rig = rig([Self.failing("gh: HTTP 502")], cache: FileGitHubListCache(root: root))
+        await FileGitHubListCache(root: root).save(lastGood(readAt: Date()), for: rig.host.id)
+        rig.gh.gate = true
+        let reading = Task { await rig.store.appear(showing: .pullRequest) }
+        await waitUntil { rig.gh.entered }
+        #expect(rig.store.shown(.pullRequest, on: rig.host)?.login == Self.octo)
+        rig.gh.open()
+        await reading.value
+        #expect(rig.store.shown(.pullRequest, on: rig.host)?.login == Self.octo)
+        #expect(rig.store.state(of: rig.host).failure == .serviceTrouble(status: 502))
     }
 
     @Test func gitHubTroubleReadsAsTroubleAndAnythingElseAsItWas() {
