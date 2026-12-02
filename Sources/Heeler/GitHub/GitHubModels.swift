@@ -384,6 +384,45 @@ enum GitHubReadFailure: Error, Sendable, Equatable {
     case unsupported
     /// The read did not finish in its time.
     case timedOut
+    /// GitHub's servers answered with a 5xx, or gh could not reach them. It
+    /// passes by itself; `status` is the HTTP status when there was one.
+    case serviceTrouble(status: Int?)
     /// gh's own words, or a sentence of Heeler's when it gave none.
     case failed(String)
+}
+
+/// How long the tab waits before it asks again: 1, 2, 4, 8, 16 seconds, then
+/// every 30.
+enum GitHubRetry {
+    static let waits: [Int] = [1, 2, 4, 8, 16, 30]
+
+    static func backoff(attempt: Int) -> Duration {
+        .seconds(waits[min(max(attempt, 0), waits.count - 1)])
+    }
+}
+
+extension GitHubReadFailure {
+    /// How long to wait before asking again by itself, or nil when asking
+    /// again cannot help: gh missing, no token, an answer that will stay a
+    /// refusal, a rate limit with no end given, or a Host that is offline,
+    /// whose connecting is what asks again.
+    func retryDelay(attempt: Int, now: Date) -> Duration? {
+        switch self {
+        case .serviceTrouble, .timedOut:
+            GitHubRetry.backoff(attempt: attempt)
+        case .rateLimited(let retryAt?):
+            .seconds(Int(max(0, retryAt.timeIntervalSince(now)).rounded(.up)) + 1)
+        case .rateLimited(nil), .notInstalled, .notSignedIn, .offline, .unsupported, .failed:
+            nil
+        }
+    }
+
+    /// GitHub or the way to it is having trouble: the list on screen stays
+    /// and the tab says it is trying again, with no error page.
+    var isOutage: Bool {
+        switch self {
+        case .serviceTrouble, .timedOut: true
+        case .rateLimited, .notInstalled, .notSignedIn, .offline, .unsupported, .failed: false
+        }
+    }
 }

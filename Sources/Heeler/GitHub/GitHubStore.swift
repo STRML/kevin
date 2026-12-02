@@ -60,6 +60,18 @@ final class GitHubStore {
         var moreFailures: [GitHubItem.Kind: MoreFailure] = [:]
     }
 
+    /// The tab's next ask after a read that GitHub's trouble stopped: how many
+    /// asks in a row have failed, and when the next one runs.
+    struct Retry: Equatable {
+        let attempt: Int
+        let at: Date
+    }
+
+    private enum RetryKey: Hashable {
+        case list(Host.ID)
+        case results(Host.ID, GitHubItem.Kind)
+    }
+
     /// A next page's read that failed, and the list it was read for.
     struct MoreFailure: Equatable {
         let list: UUID
@@ -130,7 +142,14 @@ final class GitHubStore {
     /// gone, oldest first, until the tab shows them.
     private(set) var reports: [GitHubWriteReport] = []
 
+    /// The next ask of each read that GitHub's trouble stopped, while the tab
+    /// is on screen.
+    private var retries: [RetryKey: Retry] = [:]
+
     @ObservationIgnored weak var access: (any GitHubHostAccess)?
+    @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
+    @ObservationIgnored private var retryTasks: [RetryKey: Task<Void, Never>] = [:]
+    @ObservationIgnored private var isTabVisible = false
     @ObservationIgnored private let cache: any GitHubListCache
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private var machines: [GitHubHost] = []
@@ -152,11 +171,13 @@ final class GitHubStore {
     init(
         settings: GitHubSettings = GitHubSettings(),
         cache: any GitHubListCache = VolatileGitHubListCache(),
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.settings = settings
         self.cache = cache
         self.now = now
+        self.sleep = sleep
     }
 
     var isEnabled: Bool { settings.isEnabled }
@@ -262,6 +283,48 @@ final class GitHubStore {
         settings.selectHost(host.id)
     }
 
+    // MARK: Asking again
+
+    /// The tab is on screen or not. Off screen nothing asks again; back on,
+    /// its own appearance reads whatever failed.
+    func tab(isVisible: Bool) {
+        isTabVisible = isVisible
+        guard !isVisible else { return }
+        for task in retryTasks.values { task.cancel() }
+        retryTasks = [:]
+        retries = [:]
+    }
+
+    /// The next ask of what the segment shows on the Host, while GitHub's
+    /// trouble keeps it from reading.
+    func retry(showing kind: GitHubItem.Kind, on host: GitHubHost) -> Retry? {
+        retries[filter(for: kind).isDefault ? .list(host.id) : .results(host.id, kind)]
+    }
+
+    private func settleRetry(_ key: RetryKey, failure: GitHubReadFailure?, ask: @escaping @MainActor () async -> Void) {
+        let attempt = retries[key]?.attempt ?? 0
+        retryTasks[key]?.cancel()
+        retryTasks[key] = nil
+        guard isTabVisible, let failure, let delay = failure.retryDelay(attempt: attempt, now: now()) else {
+            retries[key] = nil
+            return
+        }
+        let seconds = Double(delay.components.seconds)
+        retries[key] = Retry(attempt: attempt + 1, at: now().addingTimeInterval(seconds))
+        let generation = generation
+        retryTasks[key] = Task { [weak self, sleep] in
+            guard (try? await sleep(delay)) != nil, !Task.isCancelled, let self, generation == self.generation else { return }
+            self.retryTasks[key] = nil
+            await ask()
+        }
+    }
+
+    private func forgetRetry(_ key: RetryKey) {
+        retryTasks[key]?.cancel()
+        retryTasks[key] = nil
+        retries[key] = nil
+    }
+
     // MARK: Filters
 
     /// What the filter row shows on a segment.
@@ -349,8 +412,10 @@ final class GitHubStore {
         guard isEnabled, let host = selectedHost else { return }
         let filter = filter(for: kind)
         if filter.isDefault {
+            forgetRetry(.list(host.id))
             await read(host)
         } else {
+            forgetRetry(.results(host.id, kind))
             await readResults(kind, filter: filter, on: host)
         }
     }
@@ -394,7 +459,7 @@ final class GitHubStore {
                 for (index, page) in zip(toRead, answer.pages) { list.add(page, to: index) }
             case .failure(let failure):
                 switch failure {
-                case .rateLimited, .timedOut, .failed:
+                case .rateLimited, .timedOut, .serviceTrouble, .failed:
                     // The rows shown stay, and the title bar keeps the
                     // status of the list's own read.
                     states[host.id]?.moreFailures[kind] = MoreFailure(list: list.id, failure: failure)
@@ -430,6 +495,9 @@ final class GitHubStore {
         for task in reads.values { task.cancel() }
         for read in resultsReads.values { read.task.cancel() }
         for task in detailReads.values { task.cancel() }
+        for task in retryTasks.values { task.cancel() }
+        retryTasks = [:]
+        retries = [:]
         reads = [:]
         resultsReads = [:]
         detailReads = [:]
@@ -487,6 +555,7 @@ final class GitHubStore {
         }
         states[host.id] = state
         noteUnsupported(state.failure, on: host)
+        settleRetry(.list(host.id), failure: state.failure) { [weak self] in await self?.read(host) }
     }
 
     /// An item read on its own since a list read began, as a write's read
@@ -550,6 +619,9 @@ final class GitHubStore {
         }
         states[host.id]?.results[kind] = landed
         noteUnsupported(landed.failure, on: host)
+        settleRetry(.results(host.id, kind), failure: landed.failure) { [weak self] in
+            await self?.readResults(kind, filter: filter, on: host)
+        }
     }
 
     /// The first pages of a filter's searches, learning first whether an

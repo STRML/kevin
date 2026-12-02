@@ -111,8 +111,10 @@ struct GitHubListScreen: View {
                 host: store.selectedHost?.id, isConnected: store.selectedHost.map(store.isConnected), kind: kind,
                 filter: store.filter(for: kind))
         ) {
+            store.tab(isVisible: true)
             await store.appear(showing: kind)
         }
+        .onDisappear { store.tab(isVisible: false) }
     }
 
     private struct ReadTrigger: Equatable {
@@ -126,7 +128,9 @@ struct GitHubListScreen: View {
     /// shows rather than the list.
     private var status: GitHubHostStatus? {
         guard let host = store.selectedHost else { return nil }
-        return GitHubHostStatus(failure: store.state(of: host).failure, isConnected: store.isConnected(host))
+        return GitHubHostStatus(
+            failure: store.state(of: host).failure, isConnected: store.isConnected(host),
+            retryAt: store.retry(showing: kind, on: host)?.at)
     }
 
     /// The line under the title whenever the list area shows, from its
@@ -193,7 +197,7 @@ struct GitHubListScreen: View {
         default:
             // A changed filter keeps its row, whatever its read found.
             if !store.filter(for: kind).isDefault || state.list != nil || state.isReading
-                || (state.failure == nil && isConnected)
+                || (state.failure == nil && isConnected) || state.failure?.isOutage == true
             {
                 return .list
             }
@@ -287,7 +291,9 @@ struct GitHubListScreen: View {
             return store.shown(kind, on: host).map(Content.rows) ?? .reading
         }
         if isOffline { return .offline }
-        if let results = store.results(kind, on: host), !results.isReading, let failure = results.failure {
+        if let results = store.results(kind, on: host), !results.isReading, let failure = results.failure,
+            !failure.isOutage
+        {
             return .failed(failure)
         }
         return store.shown(kind, on: host).map(Content.rows) ?? .reading
@@ -1012,6 +1018,9 @@ struct GitHubHostStatus: Equatable {
         case rateLimited(retryAt: Date?)
         /// gh's words, or Heeler's for a read that stopped some other way.
         case failed(GitHubReadFailure)
+        /// GitHub's 5xx, or gh could not reach it: the tab asks again by
+        /// itself, at `retryAt` while it is on screen.
+        case unavailable(status: Int?, retryAt: Date?)
     }
 
     let kind: Kind
@@ -1022,13 +1031,14 @@ struct GitHubHostStatus: Equatable {
 
     /// gh missing or signed out takes the list's place, and a Host that
     /// cannot run gh is not offered, so neither has a status.
-    init?(failure: GitHubReadFailure?, isConnected: Bool) {
+    init?(failure: GitHubReadFailure?, isConnected: Bool, retryAt: Date? = nil) {
         if !isConnected || failure == .offline {
             kind = .offline
         } else {
             switch failure {
             case .rateLimited(let retryAt): kind = .rateLimited(retryAt: retryAt)
-            case .timedOut: kind = .failed(.timedOut)
+            case .serviceTrouble(let status): kind = .unavailable(status: status, retryAt: retryAt)
+            case .timedOut: kind = .unavailable(status: nil, retryAt: retryAt)
             case .failed(let words): kind = .failed(.failed(words))
             case .notInstalled, .notSignedIn, .unsupported, .offline, nil: return nil
             }
@@ -1039,6 +1049,7 @@ struct GitHubHostStatus: Equatable {
         switch kind {
         case .offline: "wifi.slash"
         case .rateLimited: "hourglass"
+        case .unavailable: "arrow.triangle.2.circlepath"
         case .failed: "exclamationmark.triangle"
         }
     }
@@ -1052,6 +1063,8 @@ struct GitHubHostStatus: Equatable {
             String(
                 localized: "Rate limited",
                 comment: "A Host's status in the GitHub tab: GitHub's rate limit stopped its read.")
+        case .unavailable(let status?, _): String(localized: "GitHub is having trouble (\(status))")
+        case .unavailable(nil, _): String(localized: "GitHub is having trouble")
         case .failed: String(localized: "Could not read GitHub")
         }
     }
@@ -1063,6 +1076,8 @@ struct GitHubHostStatus: Equatable {
         let detail: String? =
             if case .rateLimited(let retryAt?) = kind {
                 Self.retry(at: retryAt, now: now)
+            } else if case .unavailable(_, let retryAt?) = kind, let wait = GitHubBanner.wait(until: retryAt, now: now) {
+                String(localized: "Retrying in \(wait)")
             } else {
                 readAt.map { GitHubReadTime($0, now: now).read }
             }
@@ -1110,10 +1125,13 @@ enum GitHubSubtitle: Equatable {
         }
     }
 
-    /// When a rate limit ends, which the line counts down to.
+    /// When a rate limit ends or the next ask runs, which the line counts down to.
     var retryAt: Date? {
-        guard case .status(let status, _) = self, case .rateLimited(let retryAt?) = status.kind else { return nil }
-        return retryAt
+        guard case .status(let status, _) = self else { return nil }
+        switch status.kind {
+        case .rateLimited(let retryAt?), .unavailable(_, let retryAt?): return retryAt
+        case .offline, .rateLimited(nil), .unavailable(_, nil), .failed: return nil
+        }
     }
 
     /// Gives `tick` the time now, then each second until a rate limit
@@ -1231,7 +1249,7 @@ struct GitHubBannerText: Equatable {
             self.init(
                 kind: .rateLimited(retryAt: retryAt), title: String(localized: "GitHub's rate limit was reached"),
                 message: read)
-        case .timedOut, .failed, .notInstalled, .notSignedIn, .unsupported:
+        case .timedOut, .serviceTrouble, .failed, .notInstalled, .notSignedIn, .unsupported:
             self.init(
                 kind: .failed, title: String(localized: "Could not read GitHub"),
                 message: failure.map(Self.message(for:)) ?? "")
@@ -1244,6 +1262,8 @@ struct GitHubBannerText: Equatable {
         switch failure {
         case .failed(let words): words
         case .timedOut: String(localized: "gh did not answer in time.")
+        case .serviceTrouble(let status?): String(localized: "GitHub is having trouble (\(status)). Retrying…")
+        case .serviceTrouble(nil): String(localized: "GitHub is having trouble. Retrying…")
         case .rateLimited: String(localized: "GitHub's rate limit was reached.")
         case .offline: String(localized: "The Host is not connected.")
         case .notInstalled: String(localized: "gh is not installed on the Host.")
@@ -1449,7 +1469,8 @@ private struct GitHubHostMenu: View {
             return String(
                 localized: "Rate limited",
                 comment: "A Host's status in the GitHub tab: GitHub's rate limit stopped its read.")
-        case .timedOut, .failed, .unsupported: return String(localized: "Could not read GitHub")
+        case .serviceTrouble, .timedOut: return String(localized: "GitHub is having trouble")
+        case .failed, .unsupported: return String(localized: "Could not read GitHub")
         default: return nil
         }
     }

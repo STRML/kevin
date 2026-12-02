@@ -113,6 +113,7 @@ enum GitHubGraphQL {
         // read deals with that.
         if hasData, !errors.isEmpty, errors.allSatisfy(\.namesField) { return nil }
         guard run.exitStatus != 0 || !hasData else { return nil }
+        if let trouble = serviceTrouble(status: response.status, words: message ?? run.errorOutput) { return trouble }
         if let message, !message.isEmpty { return .failed(message) }
         let words = run.errorOutput.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -123,6 +124,22 @@ enum GitHubGraphQL {
         let status = run.exitStatus.map(String.init) ?? "?"
         return .failed(String(localized: "gh stopped with status \(status) and gave no reason."))
     }
+
+    /// GitHub answered 5xx, which gh prints as `gh: HTTP 502`, or gh could not
+    /// reach it at all.
+    private static func serviceTrouble(status: Int?, words: String) -> GitHubReadFailure? {
+        if let status, (500...599).contains(status) { return .serviceTrouble(status: status) }
+        if let match = words.firstMatch(of: /HTTP (5\d\d)/), let code = Int(match.1) {
+            return .serviceTrouble(status: code)
+        }
+        let lowered = words.lowercased()
+        return unreachableMarks.contains(where: lowered.contains) ? .serviceTrouble(status: nil) : nil
+    }
+
+    private static let unreachableMarks = [
+        "error connecting to", "dial tcp", "i/o timeout", "no such host", "connection reset",
+        "connection refused", "tls handshake timeout", "network is unreachable", "unexpected eof",
+    ]
 
     /// `retry-after` in seconds for a secondary limit, else the primary
     /// limit's reset in epoch seconds.
