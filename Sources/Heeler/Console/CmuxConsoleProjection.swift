@@ -171,8 +171,6 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private var reattaches: [String: [ContinuousClock.Instant]] = [:]
     /// When the Host last sent anything: a screen, a list, or the line it sends every five seconds.
     private var lastHeard = ContinuousClock.now
-    /// A pane that has heard nothing for this long guesses nothing: its keys may not be arriving.
-    private static let staleLink = Duration.seconds(7)
     private var surfaces: [String: Surface] = [:]
     /// Terminals the Mac disconnected this device from. The Host refuses them
     /// until an attach says the user asked again.
@@ -623,7 +621,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         }, predictionLocator: surface.features.contains(CmuxReply.Feature.typedFence.rawValue)
             ? CmuxEditorLocator.claude : nil,
         isPredictable: { [weak self] in self?.agentsByPane[pane]?.agent.kind == ChatProgram.claude.rawValue },
-        isLinkFresh: { [weak self] in self.map { ContinuousClock.now - $0.lastHeard < Self.staleLink } ?? false },
+        lastHeard: { [weak self] in self?.lastHeard ?? ContinuousClock.now.advanced(by: .seconds(-3600)) },
         release: { [weak self] in await self?.release(surface, user: user) })
         surface.viewers[user] = viewer
         viewer.receive(surface.grid, sequence: surface.gridSequence)

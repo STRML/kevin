@@ -269,6 +269,13 @@ struct PredictionEngine: Sendable {
         killAll(counting: false, at: now)
     }
 
+    /// The link has been silent too long to say a key arrived: every drawn guess goes, and the epoch
+    /// after draws nothing until a guess is confirmed. Not counted against the kill streak.
+    mutating func linkWentStale(at now: ContinuousClock.Instant) {
+        killAll(counting: false, at: now)
+        beginEpoch()
+    }
+
     private mutating func killAll(counting: Bool, at now: ContinuousClock.Instant) {
         kill(from: 0, counting: counting, at: now)
     }
@@ -311,7 +318,18 @@ struct PredictionEngine: Sendable {
         // screen that already shows a key's echo, with the Host's reply still on its way, would take
         // the key twice.
         let origin = base?.grid ?? grid
-        guard let originEditor = identified(origin), var line = PredictionLine(origin, originEditor) else { return grid }
+        guard let originEditor = identified(origin), var line = PredictionLine(origin, originEditor),
+              let shown = PredictionLine(grid, editor)
+        else { return grid }
+        // Text the guesses never lead through is the Host's, such as a paste or another viewer's
+        // typing: it stays, and nothing is drawn over it.
+        var texts = [line.state.text]
+        var through = line
+        for guess in guesses {
+            guard through.apply(guess.key) != .refused else { break }
+            texts.append(through.state.text)
+        }
+        guard texts.contains(shown.state.text) else { return grid }
         for guess in drawn where line.apply(guess.key) == .refused { return grid }
         return line.written(into: grid, editor: editor)
     }

@@ -8,17 +8,25 @@ final class CmuxPrediction {
     private let now: @MainActor () -> ContinuousClock.Instant
     /// Whether the pane's program is one the locator reads, as the Host last listed it.
     private let isReadable: @MainActor () -> Bool
+    /// When the Host last sent anything. A link silent for `staleAfter` may not be carrying keys.
+    private let heardAt: @MainActor () -> ContinuousClock.Instant
+    private let staleAfter: Duration
     private let repaint: @MainActor () -> Void
     private var timer: Task<Void, Never>?
     private var operations = 0
 
     init(locate: @escaping PredictionEngine.Locator, now: @escaping @MainActor () -> ContinuousClock.Instant,
-         isReadable: @escaping @MainActor () -> Bool, repaint: @escaping @MainActor () -> Void) {
+         isReadable: @escaping @MainActor () -> Bool, heardAt: @escaping @MainActor () -> ContinuousClock.Instant,
+         staleAfter: Duration, repaint: @escaping @MainActor () -> Void) {
         engine = PredictionEngine(locate: locate)
         self.now = now
         self.isReadable = isReadable
+        self.heardAt = heardAt
+        self.staleAfter = staleAfter
         self.repaint = repaint
     }
+
+    private var staleDeadline: ContinuousClock.Instant { heardAt() + staleAfter }
 
     /// Whether the last paint may hold a guess: a click on it would land on guessed pixels.
     var hasDrawnGuess: Bool { engine.hasDrawnGuess }
@@ -28,13 +36,24 @@ final class CmuxPrediction {
     /// are `guessing: false`: they count for the reply and draw nothing.
     func accept(_ bytes: Data, guessing: Bool) {
         let keys = PredictedKey.read(TmuxKeyReader.read(bytes))
-        let guessed = guessing && isReadable()
+        expireIfStale()
+        let guessed = guessing && isReadable() && now() < staleDeadline
         accept(guessed ? keys : keys.map { $0 == .submit ? .submit : .other }, guessed: guessed)
     }
 
     /// A paste goes as one write and one key the engine does not draw.
     func acceptPaste() {
+        expireIfStale()
         accept([.other], guessed: false)
+    }
+
+    /// A link the Host has not spoken on for `staleAfter` takes its drawn guesses away and begins a
+    /// tentative epoch, so nothing is drawn again until an echo confirms a guess.
+    private func expireIfStale() {
+        guard now() >= staleDeadline else { return }
+        let drew = engine.hasDrawnGuess
+        engine.linkWentStale(at: now())
+        if drew { repaint() }
     }
 
     /// `op` numbers the operations the view accepted, and every mark of one carries it.
@@ -111,11 +130,13 @@ final class CmuxPrediction {
     private func schedule() {
         timer?.cancel()
         timer = nil
-        guard let deadline = engine.nextDeadline else { return }
+        let stale = engine.guesses.isEmpty ? nil : staleDeadline
+        guard let deadline = [engine.nextDeadline, stale].compactMap({ $0 }).min() else { return }
         timer = Task { [weak self] in
             try? await Task.sleep(until: deadline, clock: .continuous)
             guard !Task.isCancelled, let self else { return }
             let drew = engine.hasDrawnGuess
+            expireIfStale()
             engine.tick(at: now())
             if drew { repaint() }
             schedule()

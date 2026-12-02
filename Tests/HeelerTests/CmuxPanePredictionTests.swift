@@ -26,11 +26,13 @@ struct CmuxPanePredictionTests {
         var typed: [CmuxPaneAttach.Input] = []
         var pump: Task<Void, Never>?
         var painted = 0
+        var heard: ContinuousClock.Instant
 
         init(
             locator: PredictionEngine.Locator? = CmuxEditorLocator.claude, isPredictable: Bool = true,
-            linkIsFresh: Bool = true
+            heard: ContinuousClock.Instant = ContinuousClock.now, staleAfter: Duration = .seconds(7)
         ) {
+            self.heard = heard
             let attach = CmuxPaneAttach(
                 surfaceID: surfaceID,
                 write: { [unowned self] input in typed.append(input) },
@@ -40,8 +42,8 @@ struct CmuxPanePredictionTests {
                     if let failure { throw failure }
                     return reply
                 },
-                predictionLocator: locator, isPredictable: { isPredictable }, isLinkFresh: { linkIsFresh },
-                release: {})
+                predictionLocator: locator, isPredictable: { isPredictable }, lastHeard: { [unowned self] in self.heard },
+                linkStaleAfter: staleAfter, release: {})
             self.attach = attach
             let session = attach.open(columns: CmuxPanePredictionTests.columns, rows: CmuxPanePredictionTests.rows)
             self.session = session
@@ -216,12 +218,23 @@ struct CmuxPanePredictionTests {
 
     @Test(.timeLimit(.minutes(1)))
     func aLinkTheHostHasNotSpokenOnForSevenSecondsGetsNoGuess() async throws {
-        let fixture = Fixture(linkIsFresh: false)
+        let fixture = Fixture(heard: ContinuousClock.now.advanced(by: .seconds(-8)))
         try await ready(fixture)
         fixture.type("hi")
         try await settles { fixture.typed == [.text("hi")] }
         try await quiet()
         #expect(fixture.underlined().isEmpty)
+        await fixture.finish()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aGuessDrawnJustBeforeTheLinkGoesQuietIsTakenAwayWhenItDoes() async throws {
+        let fixture = Fixture(staleAfter: .seconds(2))
+        try await ready(fixture)
+        fixture.heard = ContinuousClock.now
+        fixture.type("hi")
+        try await settles { fixture.underlined() == "hi" }
+        try await settles { fixture.underlined().isEmpty && !fixture.row().dropFirst(2).hasPrefix("hi") }
         await fixture.finish()
     }
 

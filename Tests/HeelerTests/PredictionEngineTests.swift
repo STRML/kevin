@@ -585,6 +585,36 @@ struct PredictionEngineTests {
         #expect(!engine.hasDrawnGuess)
     }
 
+    @Test("text the guesses never lead through, such as a paste or another viewer's typing, is not drawn over before the reply")
+    func foreignDraftBeforeTheReplyStays() {
+        var engine = started()
+        engine.accept(keys("a"), at: at(10))
+        engine.receive(screen("hello world"), sequence: 2, at: at(30))
+        let drawn = engine.render(on: screen("hello world"))
+        #expect(draft(drawn) == "hello world")
+        #expect(underlined(drawn).isEmpty)
+        engine.fenced(1, .sent(afterSeq: 1), at: at(40))
+        #expect(engine.guesses.isEmpty)
+    }
+
+    @Test("a link gone quiet takes the drawn guesses away, and the epoch after draws nothing until an echo confirms")
+    func staleLinkClearsAndGoesTentative() {
+        var engine = started()
+        engine.accept(keys("ab"), at: at(10))
+        #expect(engine.hasDrawnGuess)
+        engine.linkWentStale(at: at(20))
+        engine.fenced(2, .sent(afterSeq: 1), at: at(22))
+        #expect(engine.guesses.isEmpty)
+        #expect(!engine.hasDrawnGuess)
+        engine.accept(keys("c"), at: at(30))
+        #expect(engine.guesses.count == 1)
+        #expect(!engine.hasDrawnGuess)
+        engine.fenced(1, .sent(afterSeq: 1), at: at(35))
+        engine.receive(screen("c"), sequence: 2, at: at(60))
+        engine.accept(keys("d"), at: at(70))
+        #expect(engine.hasDrawnGuess)
+    }
+
     // MARK: The click guard's input (F14)
 
     @Test("hasDrawnGuess is true exactly while the paint carries a guess")

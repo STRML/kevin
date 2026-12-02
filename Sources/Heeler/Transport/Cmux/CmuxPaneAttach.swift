@@ -132,7 +132,8 @@ final class CmuxPaneAttach {
          typedWrite: (@MainActor (Input) async throws -> CmuxReply?)? = nil,
          predictionLocator: PredictionEngine.Locator? = nil,
          isPredictable: @escaping @MainActor () -> Bool = { true },
-         isLinkFresh: @escaping @MainActor () -> Bool = { true },
+         lastHeard: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now },
+         linkStaleAfter: Duration = .seconds(7),
          release: @escaping @MainActor () async -> Void) {
         self.surfaceID = surfaceID
         self.tally = tally
@@ -160,7 +161,8 @@ final class CmuxPaneAttach {
         }
         self.release = release
         prediction = predictionLocator.map { locate in
-            CmuxPrediction(locate: locate, now: now, isReadable: { isPredictable() && isLinkFresh() }, repaint: { [weak self] in self?.repaint() })
+            CmuxPrediction(locate: locate, now: now, isReadable: isPredictable,
+                heardAt: lastHeard, staleAfter: linkStaleAfter, repaint: { [weak self] in self?.repaint() })
         }
     }
 
