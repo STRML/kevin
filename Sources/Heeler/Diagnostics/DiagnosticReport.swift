@@ -54,6 +54,7 @@ struct DiagnosticReport: Identifiable, Equatable, Sendable {
         diagnostic["context"] = context
         diagnostic["at"] = began.timeIntervalSince1970
         diagnostic["samples"] = profile.total
+        diagnostic["missedSamples"] = profile.missed
         if profile.total > 0 {
             diagnostic["stallID"] = hash(of: ["stall": Int(began.timeIntervalSince1970 * 1000)])
         }

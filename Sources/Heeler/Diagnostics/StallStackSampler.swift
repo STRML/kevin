@@ -178,9 +178,13 @@ extension StallFrame {
 struct StallProfile: Sendable {
     private(set) var first: [UInt]?
     private(set) var total = 0
+    /// Times the thread could not be stopped or read, so a report says how complete it is.
+    private(set) var missed = 0
     private var counts: [[UInt]: Int] = [:]
     /// Each stack in the order it first appeared, so a tie goes to the earlier.
     private var order: [[UInt]] = []
+
+    mutating func miss() { missed += 1 }
 
     mutating func add(_ stack: [UInt]) {
         total += 1

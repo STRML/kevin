@@ -110,6 +110,8 @@ final class HangWatchdog: Sendable {
             if let stack {
                 stall.profile.add(stack)
                 stall.unsaved += 1
+            } else {
+                stall.profile.miss()
             }
             let seconds = time.timeIntervalSince(stall.began)
             let due = stall.wrote ? stall.unsaved >= Self.samplesPerWrite
