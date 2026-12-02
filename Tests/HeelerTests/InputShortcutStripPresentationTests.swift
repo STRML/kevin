@@ -429,9 +429,12 @@ struct InputShortcutStripPresentationTests {
                 #expect(abs(back.midY - chat.midY) <= 2 && abs(chat.midY - more.midY) <= 2, "\(evidence)")
                 #expect(back.maxX <= chat.minX + 1 && chat.maxX <= more.minX + 1, "\(evidence)")
                 #expect(grid.minY >= max(back.maxY, chat.maxY, more.maxY) - 1, "\(evidence)")
-                let status = try #require(scene.statusBarManager?.statusBarFrame)
+                let statusFrame = try #require(scene.statusBarManager?.statusBarFrame)
+                let status = window.convert(statusFrame, from: scene.coordinateSpace)
                 #expect(status.width > status.height && grid.minY >= status.maxY - 1, "Status \(status). \(evidence)")
                 if window.bounds.height > window.bounds.width {
+                    let firstControlY = min(back.minY, chat.minY, more.minY)
+                    #expect(firstControlY >= max(safe.minY, status.maxY), "Status \(status). \(evidence)")
                     #expect(safe.width > window.bounds.width * 0.9, "\(evidence)")
                 }
             } else {
