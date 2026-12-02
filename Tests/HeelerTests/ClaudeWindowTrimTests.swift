@@ -288,13 +288,36 @@ struct ClaudeWindowTrimTests {
 
     // MARK: Engine
 
-    private static func engine(_ files: VirtualHostFiles, cache: VolatileChatTranscriptCache = VolatileChatTranscriptCache())
-        throws -> ChatConversationEngine
-    {
-        ChatConversationEngine(
+    private static func engine(
+        _ files: VirtualHostFiles, cache: VolatileChatTranscriptCache = VolatileChatTranscriptCache(),
+        hostFiles: ChatHostFiles? = nil, pollBudget: Int? = nil
+    ) throws -> ChatConversationEngine {
+        var adapter = try #require(ChatTranscriptAdapter.standard(for: .claude))
+        if let pollBudget { adapter.limits.pollBudget = pollBudget }
+        return ChatConversationEngine(
             reference: ConversationReference(program: .claude, sessionID: session),
             cacheKey: ChatCacheKey(hostID: UUID(), herdrSession: "", program: .claude, conversationID: session),
-            files: files.hostFiles(), cache: cache, adapter: try #require(ChatTranscriptAdapter.standard(for: .claude)))
+            files: hostFiles ?? files.hostFiles(), cache: cache, adapter: adapter)
+    }
+
+    /// Holds the first status call after it is armed until it is released, as a read the Host answers late.
+    private actor Gate {
+        private var armed = false
+        private var waiter: CheckedContinuation<Void, Never>?
+
+        func arm() { armed = true }
+        var isParked: Bool { waiter != nil }
+
+        func pass() async {
+            guard armed else { return }
+            armed = false
+            await withCheckedContinuation { waiter = $0 }
+        }
+
+        func release() {
+            waiter?.resume()
+            waiter = nil
+        }
     }
 
     private static func fill(_ engine: ChatConversationEngine, to count: Int, context: ChatProjectionContext) async
@@ -434,8 +457,10 @@ struct ClaudeWindowTrimTests {
         return snapshot
     }
 
-    private static func browsingEngine(_ files: VirtualHostFiles) async throws -> ChatConversationEngine {
-        let engine = try Self.engine(files)
+    private static func browsingEngine(
+        _ files: VirtualHostFiles, hostFiles: ChatHostFiles? = nil, pollBudget: Int? = nil
+    ) async throws -> ChatConversationEngine {
+        let engine = try Self.engine(files, hostFiles: hostFiles, pollBudget: pollBudget)
         await engine.setWindowLimit(count: 1_000, bytes: 1 << 20)
         await engine.setBrowseEviction(true)
         return engine
@@ -543,6 +568,77 @@ struct ClaudeWindowTrimTests {
         #expect(back.transcript.entries.count <= 1_300, "\(back.transcript.entries.count) entries held at the tail")
         let expected = await keeping.open(directories: ["/home/dev/proj"], context: following)
         #expect(Self.newest(back).suffix(40) == Self.newest(expected).suffix(40))
+    }
+
+    @Test func aLiveSegmentLongerThanAPollReadsJoinsWithoutResettingTheWindowOrSplittingACall() async throws {
+        var conversation = Conversation()
+        let files = VirtualHostFiles()
+        await files.write(conversation.data(turns: 3_000), at: Self.path)
+        let engine = try await Self.browsingEngine(files, pollBudget: 128 << 10)
+        let reading = ChatProjectionContext(activity: .idle, followsTail: false)
+        var snapshot = try await Self.browse(engine, context: reading)
+        let generation = snapshot.layoutGeneration
+
+        for _ in 0..<12 {
+            for _ in 0..<30 { await files.append(conversation.turn(), to: Self.path) }
+            snapshot = await engine.poll(context: reading)
+        }
+        await files.append(conversation.begin(), to: Self.path)
+        snapshot = await engine.poll(context: reading)
+        #expect(await engine.holdsLiveTail)
+        #expect(snapshot.layoutGeneration == generation, "a poll reset the window while the reader browsed")
+
+        var pages = 0
+        while snapshot.newer == .available, pages < 600 {
+            snapshot = await engine.loadNewer(context: reading)
+            pages += 1
+        }
+        #expect(snapshot.newer == .none, "the window did not take over from the live tail in \(pages) pages")
+        #expect(snapshot.layoutGeneration == generation, "the join reset the window")
+        let numbers = Self.promptNumbers(snapshot)
+        #expect(zip(numbers, numbers.dropFirst()).allSatisfy { $1 == $0 + 1 }, "a turn is missing in the joined window")
+        #expect(numbers.last == 3_361)
+        let calls = snapshot.transcript.entries.compactMap { entry -> (String, ChatToolActivity.Status)? in
+            if case .tool(let tool) = entry.content { (entry.id.rawValue, tool.status) } else { nil }
+        }
+        let unfinished = calls.filter { $0.1 != .succeeded }.map(\.0)
+        #expect(unfinished == ["tool:toolu_3361"], "calls without a result after the join: \(unfinished)")
+        #expect(snapshot.transcript.entries.count <= 1_400, "\(snapshot.transcript.entries.count) entries held after the join")
+    }
+
+    @Test func aPollOutAcrossAReopenDoesNotBringTheLiveTailBack() async throws {
+        var conversation = Conversation()
+        let files = VirtualHostFiles()
+        await files.write(conversation.data(turns: 3_000), at: Self.path)
+        let gate = Gate()
+        let base = files.hostFiles()
+        let gated = ChatHostFiles(
+            status: { path in
+                await gate.pass()
+                return try await base.status(path)
+            },
+            list: base.list, read: base.read, home: base.home, accountDirectories: base.accountDirectories)
+        let engine = try await Self.browsingEngine(files, hostFiles: gated)
+        let reading = ChatProjectionContext(activity: .idle, followsTail: false)
+        _ = try await Self.browse(engine, context: reading)
+
+        await gate.arm()
+        await files.append(conversation.turn(), to: Self.path)
+        let parked = Task { await engine.poll(context: reading) }
+        var waited = 0
+        while !(await gate.isParked), waited < 300 {
+            try await Task.sleep(for: .milliseconds(10))
+            waited += 1
+        }
+        #expect(await gate.isParked, "the poll never reached the Host")
+        let reopened = await engine.open(directories: ["/home/dev/proj"], context: reading)
+        #expect(!(await engine.holdsLiveTail))
+        await gate.release()
+        let late = await parked.value
+
+        #expect(!(await engine.holdsLiveTail), "a read that was out across the reopen brought the live tail back")
+        #expect(late.transcript.entries.count == reopened.transcript.entries.count)
+        #expect(!late.transcript.entries.contains { $0.id.rawValue == "history-gap" })
     }
 }
 #endif

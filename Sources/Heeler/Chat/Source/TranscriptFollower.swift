@@ -325,8 +325,8 @@ struct TranscriptFollower: Sendable {
 
     /// Reads the lines after the window's newest end, which `detachTail` moved
     /// back: at least `length` bytes when they last that long, and no further
-    /// than `end`, a record start. Nil when the file is gone or no longer has
-    /// the bytes.
+    /// than `end`. A line cut by `end` is handed on once its newline is read.
+    /// Nil when the file is gone or no longer has the bytes.
     mutating func loadNewer(_ files: ChatHostFiles, length: Int, until end: UInt64) async throws -> [ChatLine]? {
         guard readOffset < end else { return [] }
         var noHead: Data? = nil

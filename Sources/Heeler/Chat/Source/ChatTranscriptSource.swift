@@ -47,8 +47,7 @@ protocol ChatTranscriptSource: Sendable {
     /// poll reads.
     mutating func detachTail(at offset: UInt64)
     /// Reads the records after the window's newest end, which `detachTail`
-    /// moved back, no further than `end`, a record start. Nil when they are
-    /// gone.
+    /// moved back, no further than `end`. Nil when they are gone.
     mutating func loadNewer(_ files: ChatHostFiles, length: Int, until end: UInt64) async throws -> [ChatLine]?
     /// Follows the file's end from `readOffset` again once `loadNewer` read up
     /// to the records a poll would read next, as if `detachTail` never moved

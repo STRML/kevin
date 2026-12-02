@@ -698,19 +698,25 @@ actor ChatConversationEngine {
     /// the tail: the live tail follows the file on its own, and the window the
     /// reader browses stays as it is.
     private func pollLiveTail() async -> ChatConversationSnapshot {
-        guard var live = tail else { return snapshot }
-        // The only reference to the reducer while it appends, so its index is not copied.
-        tail = nil
+        guard let held = tail else { return snapshot }
+        let startedAt = epoch
+        var polled = held.source
         do {
-            switch try await live.source.poll(files) {
+            let change = try await polled.poll(files)
+            // A reopen or a stop while the read was out replaced what this read.
+            guard startedAt == epoch, var live = tail else { return snapshot }
+            switch change {
             case .unchanged:
-                tail = live
+                tail?.source = polled
             case .appended(let lines):
+                // The only reference to the reducer while it appends, so its index is not copied.
+                tail = nil
+                live.source = polled
                 live.reducer.append(lines)
                 tail = live
                 needsProjection = true
             case .reset(let lines, _):
-                try await start(live.source, lines: lines)
+                try await start(polled, lines: lines)
             case .missing:
                 return await open(
                     directories: directories, context: context, lostAMessage: lostAMessage,
@@ -718,9 +724,10 @@ actor ChatConversationEngine {
             }
             update { $0.readFailure = nil }
         } catch let unavailable as ChatSourceUnavailable {
+            guard startedAt == epoch else { return snapshot }
             stop(unavailable.reason)
         } catch {
-            tail = live
+            guard startedAt == epoch else { return snapshot }
             recordFailure(error)
         }
         noteReadProgress()
@@ -933,42 +940,43 @@ actor ChatConversationEngine {
     }
 
     /// Reads one page of the records the browsed window skipped, from its
-    /// newest end toward the live tail. The window lets go of its oldest end
-    /// once it is a quarter over its cap, as the timeline is down by the gap.
+    /// newest end toward where the live tail has read to. Once it has caught
+    /// up, it takes over from the live tail if one look at the file's end
+    /// reads what was written since, so the two become one window with no seam;
+    /// a Host that wrote more than a poll reads keeps the live tail for the
+    /// next page. The window lets go of its oldest end once it is a quarter
+    /// over its cap, far above where the timeline is.
     func loadNewer(context: ChatProjectionContext) async -> ChatConversationSnapshot {
         setContext(context)
-        guard var browse = source, let live = tail, let until = live.source.windowStart,
-            browse.readOffset < until
-        else { return snapshot }
+        guard var browse = source, let live = tail, browse.readOffset <= live.source.readOffset else { return snapshot }
         let startedAt = epoch
+        let frontier = browse.readOffset
+        let reachedBy = live.source.readOffset
         update { $0.newer = .available }
         do {
-            let page = try await browse.loadNewer(files, length: browse.olderPageLengths.first, until: until)
-            guard startedAt == epoch, tail != nil else { return snapshot }
+            let page = try await browse.loadNewer(files, length: browse.olderPageLengths.first, until: reachedBy)
+            guard startedAt == epoch, tail != nil, source?.readOffset == frontier else { return snapshot }
             guard let lines = page else {
                 return await open(
                     directories: directories, context: self.context, lostAMessage: lostAMessage,
                     requiresLiveBody: requiresLiveBody)
             }
+            source = browse
             reducer?.append(lines)
             browseRows = nil
-            if browse.readOffset >= until {
-                // Joined: the window runs on to the file's end as the only one.
-                tail = nil
-                browse.resumeTail()
-                source = browse
-                needsProjection = true
-                return await poll(context: self.context)
+            if browse.readOffset >= reachedBy, await takeOverFromLiveTail(startedAt: startedAt) {
+                return snapshot
             }
-            source = browse
+            guard startedAt == epoch, tail != nil else { return snapshot }
             trimBrowsed()
             needsProjection = true
             update { $0.readFailure = nil }
         } catch let unavailable as ChatSourceUnavailable {
+            guard startedAt == epoch else { return snapshot }
             stop(unavailable.reason)
             return snapshot
         } catch {
-            guard !Self.isCancellation(error) else { return snapshot }
+            guard !Self.isCancellation(error), startedAt == epoch else { return snapshot }
             recordFailure(error)
             let message =
                 (error as? TransportError)?.presentation.summary
@@ -978,6 +986,39 @@ actor ChatConversationEngine {
         }
         projectIfNeeded()
         return snapshot
+    }
+
+    /// The browsed window has read as far as the live tail: it follows the
+    /// file's end from here, and the live tail goes, when one look reads
+    /// what is left. False leaves both as they are.
+    private func takeOverFromLiveTail(startedAt: Int) async -> Bool {
+        guard var probe = source, tail != nil else { return false }
+        let frontier = probe.readOffset
+        probe.resumeTail()
+        let change: TranscriptFollower.Change
+        do {
+            change = try await probe.poll(files)
+        } catch {
+            return false
+        }
+        guard startedAt == epoch, tail != nil, source?.readOffset == frontier else { return true }
+        switch change {
+        case .unchanged:
+            break
+        case .appended(let lines):
+            reducer?.append(lines)
+        case .reset, .missing:
+            return false
+        }
+        source = probe
+        tail = nil
+        browseRows = nil
+        trimBrowsed()
+        needsProjection = true
+        update { $0.readFailure = nil }
+        noteReadProgress()
+        projectIfNeeded()
+        return true
     }
 
     /// Projects again without reading, for a change only the context
@@ -2135,18 +2176,25 @@ actor ChatConversationEngine {
         let trigger = (count: Self.quarterOver(limit.count), bytes: Self.quarterOver(limit.bytes))
         guard evictsBrowseWindow, !context.followsTail, let held = source, held.windowStart != nil,
             reducer?.evictOffset(maxCount: trigger.count, maxBytes: trigger.bytes) != nil,
-            let cut = reducer?.evictOffset(maxCount: limit.count, maxBytes: limit.bytes), cut < held.readOffset
+            let planned = reducer?.evictOffset(maxCount: limit.count, maxBytes: limit.bytes),
+            planned < held.readOffset
         else { return }
         if tail == nil {
             guard let follower = held as? TranscriptFollower, let size = follower.knownSize,
-                cut + UInt64(follower.limits.tailWindow) < size, await openLiveTail(),
-                let liveStart = tail?.source.windowStart, liveStart > cut
-            else {
-                tail = nil
-                return
-            }
+                planned + UInt64(follower.limits.tailWindow) < size
+            else { return }
+            let startedAt = epoch
+            let frontier = held.readOffset
+            let opened = await openLiveTail(beside: follower)
+            // The reads were out while the engine could reopen, stop or page.
+            guard let opened, startedAt == epoch, tail == nil, source?.readOffset == frontier, !context.followsTail,
+                let liveStart = opened.source.windowStart, liveStart > planned
+            else { return }
+            tail = opened
         }
-        guard var current = source, cut < current.readOffset else { return }
+        guard var current = source, let cut = reducer?.evictOffset(maxCount: limit.count, maxBytes: limit.bytes),
+            cut < current.readOffset
+        else { return }
         keepRunningWork(launchedBefore: .max, from: cut)
         reducer?.drop(from: cut)
         current.detachTail(at: cut)
@@ -2157,23 +2205,21 @@ actor ChatConversationEngine {
         projectIfNeeded()
     }
 
-    /// Opens the file's tail beside the browsed window. False when it cannot
-    /// be read or is not the conversation the window holds; the window then
-    /// stays whole.
-    private func openLiveTail() async -> Bool {
-        guard let current = source as? TranscriptFollower else { return false }
+    /// Reads the file's tail beside the browsed window `current` follows.
+    /// Nil when it cannot be read or is not the conversation the window
+    /// holds; the window then stays whole. It changes nothing in the engine.
+    private func openLiveTail(beside current: TranscriptFollower) async -> LiveTail? {
         var follower = TranscriptFollower(path: current.path, limits: adapter.limits, identity: adapter.identity)
         do {
             guard let lines = try await follower.open(files),
                 TranscriptFollower.sameConversation(current.head, follower.head, identity: adapter.identity)
-            else { return false }
+            else { return nil }
             let first = try await firstLine(for: follower)
             var fresh = adapter.makeReducer(ChatReducerSeed(path: follower.path, firstLine: first))
             fresh.append(lines)
-            tail = LiveTail(source: follower, reducer: fresh)
-            return true
+            return LiveTail(source: follower, reducer: fresh)
         } catch {
-            return false
+            return nil
         }
     }
 
