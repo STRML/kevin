@@ -10,6 +10,7 @@ enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
     case terminals
     case github
     case usage
+    case swarms
     case hosts
     case settings
 
@@ -21,6 +22,7 @@ enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
         case .terminals: String(localized: "Terminals")
         case .github: String(localized: "GitHub")
         case .usage: String(localized: "Usage")
+        case .swarms: String(localized: "Swarms")
         case .hosts: String(localized: "Hosts")
         case .settings: String(localized: "Settings")
         }
@@ -28,6 +30,9 @@ enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
 
     /// The GitHub tab's symbol, wherever the tab is named.
     static let gitHubSymbol = "arrow.triangle.pull"
+
+    /// The Swarms tab's symbol, wherever the tab is named.
+    static let swarmsSymbol = "person.3"
 
     /// Agents and Terminals are the lists the Console reopens on; GitHub,
     /// Usage, Hosts and Settings sit on top of the remembered one.
