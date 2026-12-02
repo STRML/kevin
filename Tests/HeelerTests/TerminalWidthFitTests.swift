@@ -157,7 +157,7 @@ struct TerminalWidthFitTests {
         var maxDepth = 0
         var depth = 0
         var accepts = true
-        var measuredCell: (Float) -> Int = { Int((Double($0) * 1.8).rounded(.up)) }
+        var measuredCell: (Float) -> Int = { Int((Double($0) * 1.8 - 0.0001).rounded(.up)) }
 
         init() {
             view.traitOverrides.displayScale = 3
@@ -215,6 +215,7 @@ struct TerminalWidthFitTests {
         let controller = SynchronousController()
         let view = controller.view
         view.applyHostColumnCap(60)
+        await controller.drain()
         controller.accepts = false
         #expect(!view.applyFontSize(10))
         #expect(!view.applyFontFamily("Menlo"))
@@ -230,6 +231,32 @@ struct TerminalWidthFitTests {
         #expect(view.appliedFontFamily == "Menlo")
         #expect(controller.maxDepth == 1)
         #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 20)
+    }
+
+    @Test func neighboringZoomValuesAndAlternatingCellMeasurementsSettle() async throws {
+        let controller = SynchronousController()
+        let view = controller.view
+        for scale: Float in [0.849, 0.85] {
+            #expect(!view.applyFontSize(TerminalZoomSettings.defaultFontSize * scale))
+        }
+        var above = false
+        controller.measuredCell = { _ in
+            above.toggle()
+            return above ? 21 : 19  // The requested cell is 20 pixels.
+        }
+        view.applyHostColumnCap(60)
+        controller.deliver(cell: 19)
+        await controller.drain()
+        let settled = controller.writes.count
+        #expect((2...6).contains(settled))
+        #expect(controller.maxDepth == 1)
+        for _ in 0..<10 { controller.deliver(cell: 19) }
+        try await Task.sleep(for: .milliseconds(1100))
+        #expect(controller.writes.count == settled)
+        controller.measuredCell = { _ in 26 }
+        view.applyHostColumnCap(45)
+        await controller.drain()
+        #expect(controller.writes.count > settled, "A genuine new cap starts a fresh fit")
     }
 
     @Test func aChangingCapCannotResetThePerSecondSafetyLimit() async throws {
