@@ -326,15 +326,16 @@ struct TerminalQuickRowButton: View {
     }
 }
 
-/// Sends or drops the choice a tap is holding. It floats above the key row
-/// without taking layout space: a bar that shrank the terminal would resize the
+/// Sends or drops the choice a tap is holding, then says what became of it: sending until the screen shows
+/// the dialog closed or changed, and not delivered, with Retry, when the same dialog is still there. It
+/// floats above the key row without taking layout space: a bar that shrank the terminal would resize the
 /// program and redraw the menu it asks about.
 struct TerminalClickConfirmationBar: View {
     let confirmation: TerminalClickConfirmation
 
     var body: some View {
         if let held = confirmation.held {
-            HStack(spacing: 12) {
+            bar {
                 Button { confirmation.send() } label: {
                     Text("Send \u{201C}\(held.label)\u{201D}")
                         .lineLimit(1)
@@ -342,13 +343,40 @@ struct TerminalClickConfirmationBar: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("terminal.confirm.send")
-                Button("Cancel", role: .cancel) { confirmation.cancel() }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("terminal.confirm.cancel")
             }
-            .padding(8)
-            .frame(maxWidth: .infinity)
-            .background(.regularMaterial)
+        } else if let attempt = confirmation.attempt {
+            bar {
+                if attempt.failed {
+                    Button { confirmation.retry() } label: {
+                        Text("Not delivered. Retry \u{201C}\(attempt.held.label)\u{201D}")
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("terminal.confirm.retry")
+                } else {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Sending \u{201C}\(attempt.held.label)\u{201D}")
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("terminal.confirm.sending")
+                }
+            }
         }
+    }
+
+    private func bar<Content: View>(@ViewBuilder _ primary: () -> Content) -> some View {
+        HStack(spacing: 12) {
+            primary()
+            Button("Cancel", role: .cancel) { confirmation.cancel() }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("terminal.confirm.cancel")
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity)
+        .background(.regularMaterial)
     }
 }

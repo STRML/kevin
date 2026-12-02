@@ -176,25 +176,35 @@ struct TerminalDialogArm {
     }
 }
 
-/// A tap that would click a choice in a program that reads the mouse, held until
-/// the user sends it: with Send, with a second tap on the same choice, or not at
-/// all. A toggle, a tab and a tap outside every choice answer nothing, so they
-/// are never held.
+/// A tap that would answer a choice, held until the user sends it: with Send, with a second tap on
+/// the same choice, or not at all. A toggle, a tab and a tap outside every choice answer nothing, so
+/// they are never held.
 ///
-/// The hold follows the dialog, not the screen: it stays while the dialog is the
-/// one that was tapped and still offers the choice, however the rest of the
-/// screen repaints or the dialog moves. Send aims the click at where the choice
-/// is then.
+/// How the choice is answered follows the program: Claude Code takes a click on the option's label,
+/// Antigravity CLI's menu takes its digit and no click. The hold follows the dialog, not the screen:
+/// it stays while the dialog is the one that was tapped and still offers the choice, however the rest
+/// of the screen repaints or the dialog moves. Send aims a click at where the choice is then.
+///
+/// After Send the answer is watched, not assumed: it is sending until a newer screen shows the dialog
+/// closed or changed, and not delivered when the same dialog is still there at the deadline.
 @MainActor
 @Observable
 final class TerminalClickConfirmation {
     static let defaultsKey = "confirm-terminal-taps"
+
+    enum Answer: Equatable, Sendable {
+        case click
+        case keys
+
+        static func of(_ program: ChatProgram) -> Self { program == .agy ? .keys : .click }
+    }
 
     struct Reading {
         let choice: TerminalDialogChoice
         let label: String
         let confirms: Bool
         var dialog: DialogFingerprint? = nil
+        var answer: Answer = .click
     }
 
     struct Held {
@@ -202,63 +212,103 @@ final class TerminalClickConfirmation {
         let choice: TerminalDialogChoice
         let label: String
         let dialog: DialogFingerprint?
+        var answer: Answer = .click
     }
 
+    /// A choice that was sent and not yet seen to land.
+    struct Attempt {
+        fileprivate let id = UUID()
+        let held: Held
+        fileprivate let clicks: Int
+        fileprivate(set) var failed = false
+    }
+
+    static let defaultDeadline: Duration = .seconds(2)
+
     private(set) var held: Held?
+    private(set) var attempt: Attempt?
+    @ObservationIgnored var deliveryDeadline: Duration = TerminalClickConfirmation.defaultDeadline
     @ObservationIgnored var deliver: (CmuxPaneAttach.MouseTarget) -> Void = { _ in }
     @ObservationIgnored var onChange: () -> Void = {}
     /// Where a choice of this dialog is on the screen now, or nil when the dialog or the choice is not there.
     @ObservationIgnored var resolve: (TerminalDialogChoice, DialogFingerprint?) -> CmuxPaneAttach.MouseTarget? = { _, _ in nil }
+    /// Types a choice of this dialog as the program takes it, true once the typing is under way and false
+    /// when the dialog on screen is not that one.
+    @ObservationIgnored var typeChoice: (TerminalDialogChoice, DialogFingerprint?) -> Bool = { _, _ in false }
+    @ObservationIgnored private var deadline: Task<Void, Never>?
 
     static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: defaultsKey) as? Bool ?? true
     }
 
     static func reading(of choice: TerminalDialogChoice, in dialog: BlockedDialog) -> Reading? {
+        let answer = Answer.of(dialog.program)
         switch choice {
         case .tab(let title):
-            return Reading(choice: choice, label: title, confirms: false, dialog: dialog.fingerprint)
+            return Reading(choice: choice, label: title, confirms: false, dialog: dialog.fingerprint, answer: answer)
         case .notes:
-            return Reading(choice: choice, label: String(localized: "Notes"), confirms: false, dialog: dialog.fingerprint)
+            return Reading(choice: choice, label: String(localized: "Notes"), confirms: false,
+                           dialog: dialog.fingerprint, answer: answer)
         case .option(let ordinal):
             guard let option = dialog.option(ordinal) else { return nil }
             let answersNothing = option.isChecked != nil || option.role == .otherText
-            return Reading(choice: choice, label: option.label, confirms: !answersNothing, dialog: dialog.fingerprint)
+            return Reading(choice: choice, label: option.label, confirms: !answersNothing,
+                           dialog: dialog.fingerprint, answer: answer)
         }
     }
 
     /// True when the tap was spent on the confirmation (held, sent, or it
-    /// cleared a held choice); false when it clicked at once or nothing was held.
+    /// cleared a held choice); false when it answered at once or nothing was held.
     @discardableResult
     func tap(_ target: CmuxPaneAttach.MouseTarget, reading: Reading?, enabled: Bool) -> Bool {
         let wasHeld = held != nil
         guard enabled, let reading else {
             release()
-            if !enabled || !wasHeld { deliver(target) }
+            if !enabled || !wasHeld { answerAtOnce(target, reading) }
             return enabled && wasHeld
         }
-        guard reading.confirms else { release(); deliver(target); return false }
+        guard reading.confirms else { release(); answerAtOnce(target, reading); return false }
         if let current = held, current.choice == reading.choice, current.dialog == reading.dialog {
             release()
-            deliver(target)
+            if current.answer == .keys {
+                if typeChoice(current.choice, current.dialog) { start(current) }
+            } else {
+                deliver(target)
+                start(current, clicks: 1)
+            }
         } else {
-            hold(Held(target: target, choice: reading.choice, label: reading.label, dialog: reading.dialog))
+            hold(Held(target: target, choice: reading.choice, label: reading.label, dialog: reading.dialog,
+                      answer: reading.answer))
         }
         return true
     }
 
-    /// Clicks the held choice where it is now. With no cell to aim at yet (the screen and the Host's
-    /// have not met) nothing is sent and the hold stays; input accepted since the tap, or a dialog
-    /// that is gone, ends it.
+    /// Answers the held choice where it is now. With nothing to answer yet (the screen and the Host's
+    /// have not met, or the dialog is not the one on screen) nothing is sent and the hold stays; input
+    /// accepted since the tap, or a dialog that is gone, ends it.
     func send() {
-        guard let current = held, let fresh = resolve(current.choice, current.dialog) else { return }
-        release()
-        guard fresh.epoch == current.target.epoch, fresh.acceptedInput == current.target.acceptedInput else { return }
-        deliver(fresh)
+        guard let current = held else { return }
+        switch dispatch(current, alreadyClicked: 0) {
+        case .unavailable: return
+        case .refused: release()
+        case .sent(let clicks): release(); start(current, clicks: clicks)
+        }
     }
 
-    /// Releases the hold unless `Self.holds` says it survives this read of the screen.
+    /// Sends the choice again after it was not delivered.
+    func retry() {
+        guard let failed = attempt, failed.failed else { return }
+        switch dispatch(failed.held, alreadyClicked: failed.clicks) {
+        case .unavailable: return
+        case .refused: endAttempt()
+        case .sent(let clicks): start(failed.held, clicks: failed.clicks + clicks)
+        }
+    }
+
+    /// Releases the hold unless `Self.holds` says it survives this read of the screen, and ends an
+    /// attempt once the dialog it answered is not the one on screen.
     func keep(dialog: BlockedDialog?, layout: TerminalDialogLayout?) {
+        if let attempt, attempt.held.dialog == nil || dialog?.fingerprint != attempt.held.dialog { endAttempt() }
         guard let current = held else { return }
         if !Self.holds(current, dialog: dialog, layout: layout) { release() }
     }
@@ -279,7 +329,56 @@ final class TerminalClickConfirmation {
         if held != nil { onChange() }
     }
 
-    func cancel() { release() }
+    func cancel() {
+        release()
+        endAttempt()
+    }
+
+    private enum Dispatch {
+        case unavailable
+        case refused
+        case sent(clicks: Int)
+    }
+
+    private func dispatch(_ current: Held, alreadyClicked: Int) -> Dispatch {
+        guard current.answer == .click else {
+            return typeChoice(current.choice, current.dialog) ? .sent(clicks: 0) : .unavailable
+        }
+        guard let fresh = resolve(current.choice, current.dialog) else { return .unavailable }
+        guard fresh.epoch == current.target.epoch,
+              fresh.acceptedInput - current.target.acceptedInput <= alreadyClicked else { return .refused }
+        deliver(fresh)
+        return .sent(clicks: 1)
+    }
+
+    private func answerAtOnce(_ target: CmuxPaneAttach.MouseTarget, _ reading: Reading?) {
+        if let reading, reading.answer == .keys { _ = typeChoice(reading.choice, reading.dialog) } else { deliver(target) }
+    }
+
+    private func start(_ current: Held, clicks: Int = 0) {
+        let next = Attempt(held: current, clicks: clicks)
+        attempt = next
+        deadline?.cancel()
+        deadline = Task { [weak self, id = next.id, wait = deliveryDeadline] in
+            guard (try? await Task.sleep(for: wait)) != nil else { return }
+            self?.expire(id)
+        }
+        onChange()
+    }
+
+    private func expire(_ id: UUID) {
+        guard attempt?.id == id else { return }
+        attempt?.failed = true
+        onChange()
+    }
+
+    private func endAttempt() {
+        deadline?.cancel()
+        deadline = nil
+        guard attempt != nil else { return }
+        attempt = nil
+        onChange()
+    }
 
     private func release() {
         guard held != nil else { return }
@@ -288,6 +387,7 @@ final class TerminalClickConfirmation {
 
     private func hold(_ next: Held?) {
         held = next
+        if next != nil { endAttempt() }
         onChange()
     }
 }
