@@ -58,7 +58,6 @@
     @MainActor
     struct DemoScreenshotRootView: View {
         @State private var layoutDefaults = DemoScreenshotFixture.makeDefaults()
-        @State private var routedLayoutPane = false
         @State private var hosts: HostStore
         @State private var console: ConsoleStore
         @State private var terminalThemes: TerminalThemeSettings
@@ -143,13 +142,6 @@
                         }
                     }
                 }
-            }
-            .task(id: console.listedAgentIDs) {
-                guard DemoScreenshotMode.layoutRun != nil, !routedLayoutPane,
-                      let pane = ProcessInfo.processInfo.environment["KEVIN_LAYOUT_PANE"],
-                      let agent = console.agents.first(where: { $0.id.paneID == pane }) else { return }
-                notificationRouter.open(.init(hostID: agent.hostID, paneID: pane))
-                routedLayoutPane = true
             }
             .task(id: notificationRouter.path.last) {
                 guard DemoScreenshotMode.layoutScene == "chat-heads-up",

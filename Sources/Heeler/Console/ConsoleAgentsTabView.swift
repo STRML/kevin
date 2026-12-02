@@ -679,6 +679,9 @@ extension ConsoleView {
             label()
                 .modifier(ConsoleRowSelectionContent())
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .modifier(DemoLayoutRowOwner(id: "agent.row.\(agent.hostID.uuidString).\(agent.id.paneID)"))
+        #endif
         .onAppear { console.rowChanges.rowAppeared(currentAgent(agent)) }
         .onDisappear { console.rowChanges.rowDisappeared(agent.id) }
         .onChange(of: agent.directory == nil) { _, lacksDirectory in

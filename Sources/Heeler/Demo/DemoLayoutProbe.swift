@@ -1,4 +1,5 @@
 #if DEBUG && targetEnvironment(simulator)
+import SwiftUI
 import UIKit
 
 /// Shared by the demo app and the UI test runner. The runner snapshots XCTest's
@@ -14,6 +15,7 @@ struct LayoutTarget: Codable {
 enum LayoutWait: String, Codable { case swarmListed, boardLive }
 
 struct LayoutRequest: Codable {
+    var calibrate: Bool = false
     var wait: LayoutWait? = nil
     var inspectDraft = false
     let run: UUID
@@ -25,6 +27,7 @@ struct LayoutResponse: Codable {
     let id: UUID
     /// Nil when the touch and accessibility receiver identify the requested control.
     let hits: [String?]
+    var calibrationIssues: [String]? = nil
     var draft: DraftViewport? = nil
 }
 
@@ -35,6 +38,36 @@ struct DraftViewport: Codable {
     let timelineOffset: CGFloat
     let timelineMinimumOffset: CGFloat
     let editorCanScroll: Bool
+}
+
+/// SwiftUI exposes a List row as a virtual AX link, while UIKit can deliver the
+/// touch to its unlabelled hosting cell. Carry the same row identity into that cell.
+struct DemoLayoutRowOwner: ViewModifier {
+    let id: String
+
+    private static let active = ProcessInfo.processInfo.environment["KEVIN_LAYOUT_RUN"] != nil
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if Self.active {
+            content.background { Marker(id: id).frame(width: 0, height: 0).allowsHitTesting(false) }
+                .accessibilityIdentifier(id)
+        } else {
+            content
+        }
+    }
+
+    final class Owner: UIView { var rowID = "" }
+
+    private struct Marker: UIViewRepresentable {
+        let id: String
+        func makeUIView(context: Context) -> Owner {
+            let marker = Owner()
+            marker.isUserInteractionEnabled = false
+            marker.accessibilityElementsHidden = true
+            return marker
+        }
+        func updateUIView(_ marker: Owner, context: Context) { marker.rowID = id }
+    }
 }
 
 @MainActor
@@ -59,6 +92,7 @@ enum DemoLayoutProbe {
                     .sorted { $0.windowLevel.rawValue > $1.windowLevel.rawValue }
                 var reply = LayoutResponse(id: request.id, hits: request.targets.map { mismatch($0, in: windows) })
                 if request.inspectDraft { reply.draft = draftViewport(in: windows) }
+                if request.calibrate { reply.calibrationIssues = calibrate(in: windows) }
                 do {
                     try JSONEncoder().encode(reply).write(to: output, options: .atomic)
                     previous = request.id
@@ -97,34 +131,142 @@ enum DemoLayoutProbe {
         for window in windows {
             let local = window.convert(target.center, from: window.screen.coordinateSpace)
             guard let receiver = window.hitTest(local, with: nil) else { continue }
+            if receiver is UIWindow { return describe(receiver) }
+            if let hit = receiver.accessibilityHitTest(target.center, event: nil) as? NSObject,
+               belongs(hit, to: receiver), matches(target, hit) { return nil }
             var view: UIView? = receiver
-            while let current = view {
-                if current.isAccessibilityElement {
-                    return mismatch(target, with: current)
+            while let current = view, !(current is UIWindow) {
+                if current.isAccessibilityElement || current is UIControl {
+                    if matches(target, current) { return nil }
+                    if current is UIControl || (current.isAccessibilityElement
+                        && (!identifier(current).isEmpty || !(current.accessibilityLabel ?? "").isEmpty)) {
+                        return describe(current)
+                    }
                 }
-                // Resolve virtual SwiftUI controls inside the actual touch receiver.
-                // A sibling overlay must never fall through to the window's AX tree.
-                if let hit = current.accessibilityHitTest(target.center, event: nil) as? NSObject,
-                   hit.isAccessibilityElement { return mismatch(target, with: hit) }
-                // UIKit may deliver the touch to a label/image inside a control.
-                // Only search upward inside that control, never across siblings.
-                guard let parent = current.superview, parent is UIControl || parent.isAccessibilityElement else { break }
-                view = parent
+                if let cell = current as? UICollectionViewCell,
+                   rowOwns(receiver, cell: cell, content: cell.contentView, target: target) { return nil }
+                if let cell = current as? UITableViewCell,
+                   rowOwns(receiver, cell: cell, content: cell.contentView, target: target) { return nil }
+                view = current.superview
             }
-            return "\(type(of: receiver)) [no accessible touch target]"
+            // A virtual AX child may be listed by the hosting view without implementing hitTest.
+            // Restrict the search to the view that actually received the touch.
+            if let children = receiver.accessibilityElements {
+                for case let element as NSObject in children where belongs(element, to: receiver) && matches(target, element) { return nil }
+            }
+            return describe(receiver)
         }
         return "no application window"
     }
 
-    private static func mismatch(_ target: LayoutTarget, with hit: NSObject) -> String? {
-        let id = (hit as? any UIAccessibilityIdentification)?.accessibilityIdentifier ?? ""
-        let label = hit.accessibilityLabel ?? ""
-        let frame = hit.accessibilityFrame
-        let sameName = target.identifier.isEmpty ? (!target.label.isEmpty && label == target.label) : id == target.identifier
-        let sameFrame = abs(target.frame.minX - frame.minX) < 1 && abs(target.frame.minY - frame.minY) < 1
-            && abs(target.frame.maxX - frame.maxX) < 1 && abs(target.frame.maxY - frame.maxY) < 1
-        if sameName && sameFrame { return nil }
-        return "\(type(of: hit)) \(id) [\(label)] \(frame)"
+    private static func identifier(_ element: NSObject) -> String {
+        (element as? any UIAccessibilityIdentification)?.accessibilityIdentifier ?? ""
+    }
+
+    private static func sameFrame(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) < 1 && abs(a.minY - b.minY) < 1
+            && abs(a.maxX - b.maxX) < 1 && abs(a.maxY - b.maxY) < 1
+    }
+
+    private static func matches(_ wanted: LayoutTarget, _ element: NSObject) -> Bool {
+        guard sameFrame(wanted.frame, element.accessibilityFrame) else { return false }
+        let id = identifier(element)
+        if !id.isEmpty && !wanted.identifier.isEmpty {
+            return id == wanted.identifier && (wanted.label.isEmpty || element.accessibilityLabel == wanted.label)
+        }
+        guard !wanted.label.isEmpty && element.accessibilityLabel == wanted.label else { return false }
+        if wanted.identifier.isEmpty { return true }
+        // The AX bar item owns the identifier. UIKit delivers touches to its label-bearing wrapper.
+        guard let view = element as? UIView, String(describing: type(of: view)) == "_UIButtonBarButton" else { return false }
+        var ancestor = view.superview
+        while let v = ancestor {
+            if v is UINavigationBar || v is UIToolbar { return true }
+            ancestor = v.superview
+        }
+        return false
+    }
+
+    private static func belongs(_ element: NSObject, to receiver: UIView) -> Bool {
+        var object: NSObject? = element
+        var seen: Set<ObjectIdentifier> = []
+        while let current = object, seen.insert(ObjectIdentifier(current)).inserted {
+            if let view = current as? UIView { return view === receiver || view.isDescendant(of: receiver) }
+            object = (current as? UIAccessibilityElement)?.accessibilityContainer as? NSObject
+        }
+        return false
+    }
+
+    private static func rowOwns(_ receiver: UIView, cell: UIView, content: UIView, target: LayoutTarget) -> Bool {
+        guard target.identifier.hasPrefix("agent.row."),
+              sameFrame(target.frame, UIAccessibility.convertToScreenCoordinates(cell.bounds, in: cell)),
+              containsRowOwner(in: content, id: target.identifier) else { return false }
+        if receiver === cell || receiver === content { return true }
+        // SwiftUI List can expose the row as an AX button while its collection cell's
+        // content view takes the touch. Never infer ownership from a different overlay's bounds.
+        guard receiver.isDescendant(of: content), containsRowOwner(in: receiver, id: target.identifier),
+              receiver is any UIContentView || String(describing: type(of: receiver)).hasPrefix("CellHostingView<")
+        else { return false }
+        return sameFrame(target.frame, UIAccessibility.convertToScreenCoordinates(receiver.bounds, in: receiver))
+    }
+
+    private static func containsRowOwner(in view: UIView, id: String) -> Bool {
+        if let marker = view as? DemoLayoutRowOwner.Owner { return marker.rowID == id }
+        return view.subviews.contains { containsRowOwner(in: $0, id: id) }
+    }
+
+    private static func describe(_ element: NSObject) -> String {
+        "\(type(of: element)) \(identifier(element)) [\(element.accessibilityLabel ?? "no accessible touch target")] \(element.accessibilityFrame)"
+    }
+
+    /// Calibrate in the app's actual foreground window so AX and touch coordinates share a screen.
+    private static func calibrate(in windows: [UIWindow]) -> [String] {
+        guard let window = windows.first(where: \.isKeyWindow) else { return ["no foreground key window"] }
+        let box = UIView(frame: CGRect(x: window.bounds.midX - 60, y: window.bounds.midY - 35, width: 120, height: 70))
+        window.addSubview(box)
+        defer { box.removeFromSuperview() }
+        let button = UIControl(frame: box.bounds.insetBy(dx: 8, dy: 8))
+        button.isAccessibilityElement = true
+        button.accessibilityIdentifier = "calibration.save"
+        box.addSubview(button)
+        let target = LayoutTarget(identifier: "calibration.save", label: "",
+                                  frame: UIAccessibility.convertToScreenCoordinates(button.bounds, in: button))
+        var issues: [String] = []
+        if let hit = mismatch(target, in: windows) { issues.append("uncovered button hit \(hit)") }
+        let inner = UIView(frame: button.bounds)
+        button.addSubview(inner)
+        if let hit = mismatch(target, in: windows) { issues.append("owned button content hit \(hit)") }
+        inner.removeFromSuperview()
+        let interceptor = UIControl(frame: button.bounds.insetBy(dx: 4, dy: 4))
+        interceptor.isAccessibilityElement = false
+        button.addSubview(interceptor)
+        let point = window.convert(target.center, from: window.screen.coordinateSpace)
+        if window.hitTest(point, with: nil) !== interceptor { issues.append("nested-control fixture missed its intercepting control") }
+        if mismatch(target, in: windows)?.contains("UIControl") != true { issues.append("unlabelled nested control escaped detection") }
+        interceptor.removeFromSuperview()
+        let cover = UIButton(frame: button.frame)
+        cover.isAccessibilityElement = true
+        cover.accessibilityIdentifier = "calibration.cover"
+        box.addSubview(cover)
+        if mismatch(target, in: windows)?.contains("calibration.cover") != true { issues.append("named sibling overlay escaped detection") }
+        cover.removeFromSuperview()
+        box.addSubview(UIView(frame: button.frame))
+        if mismatch(target, in: windows) == nil { issues.append("unnamed sibling overlay escaped detection") }
+        let cell = UICollectionViewCell(frame: button.frame)
+        box.addSubview(cell)
+        cell.layoutIfNeeded()
+        let marker = DemoLayoutRowOwner.Owner()
+        marker.rowID = "agent.row.calibration"
+        marker.isUserInteractionEnabled = false
+        cell.contentView.addSubview(marker)
+        let row = LayoutTarget(identifier: marker.rowID, label: "First Agent",
+                               frame: UIAccessibility.convertToScreenCoordinates(cell.bounds, in: cell))
+        if let hit = mismatch(row, in: windows) { issues.append("owned cell content hit \(hit)") }
+        marker.rowID = "agent.row.other"
+        if mismatch(row, in: windows) == nil { issues.append("another Agent's cell escaped detection") }
+        marker.rowID = row.identifier
+        cell.contentView.addSubview(UIView(frame: cell.contentView.bounds))
+        if mismatch(row, in: windows) == nil { issues.append("overlay inside the Agent cell escaped detection") }
+        return issues
     }
 }
 #endif

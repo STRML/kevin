@@ -48,6 +48,7 @@ class LayoutRelay:
         self.label = label
         self.dest = dest
         self.copied = set()
+        self.invalid = {}
         self.documents = {}
         self.stamps = {}
         self.retry_at = 0
@@ -92,7 +93,12 @@ class LayoutRelay:
             _, scene, orientation = image.stem.split("--")
             if scene not in SCENES or orientation not in ORIENTATIONS:
                 raise ValueError(f"unknown layout attachment: {image.name}")
-            validate_png(image, orientation, self.label)
+            try:
+                validate_png(image, orientation, self.label)
+            except ValueError as error:
+                self.invalid[image.name] = str(error)
+                continue  # Keep forwarding scene requests and collecting the other captures.
+            self.invalid.pop(image.name, None)
             atomic_copy(image, self.dest / f"{scene}-{self.label}-{orientation}.png")
             self.copied.add(image.name)
         for name, source, dest in (("layout-request.json", RUNNER, APP), ("layout-response.json", APP, RUNNER)):
@@ -172,19 +178,39 @@ def index(dest, failures):
 
 
 def exercise(label, device, testplan, dest, deadline):
-    result = dest / "logs" / f"{label}.xcresult"
-    log = dest / "logs" / f"{label}.log"
-    if label == DUO_OUTER:
-        # The Duo profile exposes both panels. Only the folded outer panel should drive XCTest.
-        sim("io", device, "screenConfig", "--display=primary-1", "power", "off")
-        sim("io", device, "screenConfig", "--display=primary", "power", "on")
-    status = run_logged(["xcodebuild", "test-without-building", "-xctestrun", str(testplan),
-                         "-destination", f"platform=iOS Simulator,id={device}", "-parallel-testing-enabled", "NO",
-                         "-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "120",
-                         "-resultBundlePath", str(result)], log, deadline, LayoutRelay(device, label, dest))
-    if status:
-        issues = [line.strip() for line in log.read_text(errors="replace").splitlines() if "error:" in line]
-        raise RuntimeError(f"{label}: xcodebuild exit {status}\n" + ("\n".join(issues) or str(log)))
+    def device_command(*args, timeout):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"{label}: no time left for {' '.join(args)}")
+        return sim(args[0], device, *args[1:], timeout=min(timeout, remaining))
+
+    for attempt in range(2):
+        stem = label if attempt == 0 else label + "-retry"
+        log = dest / "logs" / f"{stem}.log"
+        result = log.with_suffix(".xcresult")
+        if label == DUO_OUTER:
+            device_command("io", "screenConfig", "--display=primary-1", "power", "off", timeout=20)
+            device_command("io", "screenConfig", "--display=primary", "power", "on", timeout=20)
+        relay = LayoutRelay(device, label, dest)
+        status = run_logged(["xcodebuild", "test-without-building", "-xctestrun", str(testplan),
+                             "-destination", f"platform=iOS Simulator,id={device}", "-parallel-testing-enabled", "NO",
+                             "-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "120",
+                             "-resultBundlePath", str(result)], log, deadline, relay)
+        output = log.read_text(errors="replace")
+        launch_failed = (f"Simulator device failed to launch {RUNNER}" in output
+                         and ("Host is down" in output or "system shell probably crashed" in output))
+        if status and label == DUO_OUTER and attempt == 0 and launch_failed and "Test Suite 'All tests' started" not in output:
+            print(f"SHOTS_RETRY {label}: runner launch failed because the system shell went down; rebooting once ({log})", flush=True)
+            device_command("shutdown", timeout=30)
+            device_command("bootstatus", "-b", timeout=100)
+            continue
+        issues = list(relay.invalid.values())
+        if status:
+            issues.extend(line.strip() for line in output.splitlines()
+                          if "error:" in line or "Simulator device failed to launch" in line)
+        if issues or status:
+            raise RuntimeError(f"{label}: xcodebuild exit {status}, {log}\n" + "\n".join(issues))
+        return
 
 
 def device_runtime(model, anchor, installed):
