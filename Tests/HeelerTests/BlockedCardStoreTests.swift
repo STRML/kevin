@@ -22,7 +22,7 @@ struct BlockedCardStoreTests {
 
         init(_ fixture: String, live: Bool = true, terminalTypesBeforeWrite: Bool = false,
              readGate: ScriptedTransportCallGate? = nil, manuallyTimed: Bool = false,
-             afterSequence: Int? = nil, loseReply: Bool = false) throws {
+             afterSequence: Int? = nil, loseReply: Bool = false, replyGate: ScriptedTransportCallGate? = nil) throws {
             let pane = FakePane(try Self.screen(fixture, stamp: stamp, live: live))
             self.pane = pane
             let clock = self.clock
@@ -57,6 +57,7 @@ struct BlockedCardStoreTests {
                         if let atWrite { return await atWrite(screen) }
                         return true
                     }
+                    if let replyGate { await replyGate.waitUntilOpen() }
                     if loseReply { throw CmuxFailure.deliveryUnknown }
                     return fence
                 }
@@ -264,7 +265,8 @@ struct BlockedCardStoreTests {
 
     @Test func onlyANewerTranscriptResolvingTheAnsweredCallClosesItsReceipt() async throws {
         let fixture = "claude-10-c4-focus-next"
-        let chat = try ScriptChat(fixture, afterSequence: 10)
+        let gate = ScriptedTransportCallGate()
+        let chat = try ScriptChat(fixture, afterSequence: 10, replyGate: gate)
         let store = chat.store
         let call = QuestionFormTests.claudeRequest
         store.readRexRequests = { [call] }
@@ -273,13 +275,26 @@ struct BlockedCardStoreTests {
         store.show()
         try await chat.tick()
         guard case .card(let card) = store.content else { Issue.record("missing recorded question"); return }
-        await store.perform(.submitSelection([1, 3]), shownCard: card)
+        let submit = Task { await store.perform(.submitSelection([1, 3]), shownCard: card) }
+        var budget = PollBudget(.seconds(3))
+        while await gate.entryCount == 0 && budget.hasTimeLeft {
+            try? await Task.sleep(for: .milliseconds(5))
+            budget.charge()
+        }
+        let entered = await gate.entryCount
+        if entered == 0 { await gate.open(); await submit.value; Issue.record("write did not reach its receipt"); return }
+        #expect(store.delivery?.phase == .answering)
+        #expect(store.delivery?.request.selection == "Red, Blue")
+        store.update(transcript: Self.transcript(resolved: [call]), recordEnd: 42)
+        await gate.open()
+        await submit.value
         let receipt = try #require(store.delivery)
-        store.update(transcript: Self.transcript(resolved: [call]), recordEnd: 41)
+        #expect(receipt.phase == .sent)
+        store.update(transcript: Self.transcript(resolved: [call]), recordEnd: 42)
         #expect(store.delivery === receipt)
-        store.update(transcript: Self.transcript(pending: [call], resolved: [chat.poll]), recordEnd: 42)
+        store.update(transcript: Self.transcript(pending: [call], resolved: [chat.poll]), recordEnd: 43)
         #expect(store.delivery === receipt)
-        store.update(transcript: Self.transcript(resolved: [call]), recordEnd: 43)
+        store.update(transcript: Self.transcript(resolved: [call]), recordEnd: 44)
         #expect(store.delivery == nil)
         await chat.pane.show(try ScriptChat.screen(fixture, stamp: chat.stamp, sequence: 11))
         try await chat.tick()

@@ -540,6 +540,7 @@ final class BlockedCardStore {
         pendingRequests = transcript.pendingRequests
         rexRecordEnd = recordEnd
         let openCalls = Set(pendingRequests.compactMap(\.callID))
+        if delivery?.phase == .answering { delivery?.advanceTranscriptFence(to: recordEnd) }
         if claudeDialogWatch != nil, transcriptAdvanced {
             requestClaudeRead()
         }
@@ -1651,9 +1652,10 @@ final class BlockedCardStore {
 
     /// Types over the dialog with `fingerprint`, or over a screen that shows none.
     private func type(_ typing: BlockedScreenIO.Typing, over fingerprint: DialogFingerprint?) async throws {
-        if let receipt = delivery, receipt.phase == .answering, receipt.request.card != nil {
-            receipt.transcriptBarrier = rexRecordEnd
-        }
+        let receipt = delivery
+        // Evidence received while a checked write still owns its lane can predate dispatch.
+        // Only a transcript beyond everything seen by the time the write returns can close it.
+        defer { receipt?.advanceTranscriptFence(to: rexRecordEnd) }
         let program = program
         let checksFocus = program.pinsComposerToSession || actingRexCard != nil
         let leavesDialogsToCards = readRexRequests != nil && actingRexCard == nil
@@ -1986,6 +1988,7 @@ final class BlockedCardStore {
     private func observe() async -> DialogObservation? {
         if checksCmuxClaude, !isVisible || isSuspended || !cmuxConnected { return nil }
         let watchID = claudeDialogWatch?.id
+        let session = inputConversationGeneration
         issuedRead += 1
         let number = issuedRead
         guard var screen = try? await io.readScreen() else {
@@ -2000,7 +2003,7 @@ final class BlockedCardStore {
             }
             return nil
         }
-        guard number >= appliedRead else { return nil }
+        guard number >= appliedRead, session == inputConversationGeneration, watchID == claudeDialogWatch?.id else { return nil }
         if let frame = screen.cmuxFrame, let latest = newestFrame, latest.follows(frame) { return nil }
         appliedRead = number
         if let frame = screen.cmuxFrame { newestFrame = frame }
@@ -2028,6 +2031,7 @@ final class BlockedCardStore {
         if program.pinsComposerToSession, let dialog = observation.result.dialog {
             guard let target = try? await io.droidTarget?(), target.shows(dialog) else {
                 observedDroidTarget = nil
+                if delivery != nil || transcriptClosed != nil { return nil }
                 return observation.withoutDialog
             }
             observedDroidTarget = target
@@ -2047,6 +2051,7 @@ final class BlockedCardStore {
             }
             if [.devinWorkspaceTrust, .droidWorkspaceTrust].contains(dialog.kind) { droidStartupGuidance = nil }
         }
+        if delivery != nil || transcriptClosed != nil { return observation }
         guard readsIdleTrust || readsUnknownTrust || readsWorkingTrust else { return observation }
         switch observation.result.dialog?.kind {
         case .codexWorkspaceTrust, .agyWorkspaceTrust, .devinWorkspaceTrust, .droidWorkspaceTrust: return observation

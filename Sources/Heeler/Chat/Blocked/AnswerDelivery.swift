@@ -78,6 +78,10 @@ final class AnswerDelivery {
         return nil
     }
 
+    func advanceTranscriptFence(to end: UInt64?) {
+        if let end { transcriptBarrier = max(transcriptBarrier ?? end, end) }
+    }
+
     func accepts(_ screen: ANSIScreen) -> Bool {
         guard screen.blockedReadNumber > readBarrier else { return false }
         if let stamp = screen.cmuxDialogRead, !stamp.showsLiveRows { return false }
