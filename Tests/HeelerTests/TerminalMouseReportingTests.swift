@@ -216,12 +216,17 @@ struct ScrollIntentLedgerTests {
         var ledger = ScrollIntentLedger()
         let id = ledger.dispatch(direction: .older, target: 1, at: ms(0))
         ledger.reply(id, .sent, afterSeq: 4, at: ms(20))
-        #expect(!ledger.observe(shift: 3, seq: 4, at: ms(60)))
-        #expect(!ledger.observe(shift: -3, seq: 5, at: ms(60)))
-        #expect(!ledger.observe(shift: 7, seq: 5, at: ms(60)))
-        #expect(!ledger.observe(shift: 0, seq: 5, at: ms(60)))
+        let observed1 = ledger.observe(shift: 3, seq: 4, at: ms(60))
+        #expect(!observed1)
+        let observed2 = ledger.observe(shift: -3, seq: 5, at: ms(60))
+        #expect(!observed2)
+        let observed3 = ledger.observe(shift: 7, seq: 5, at: ms(60))
+        #expect(!observed3)
+        let observed4 = ledger.observe(shift: 0, seq: 5, at: ms(60))
+        #expect(!observed4)
         #expect(ledger.unresolved == 1)
-        #expect(ledger.observe(shift: 3, seq: 5, at: ms(80)))
+        let observed5 = ledger.observe(shift: 3, seq: 5, at: ms(80))
+        #expect(observed5)
         #expect(ledger.unresolved == 0)
     }
 
@@ -309,7 +314,8 @@ struct ScrollIntentLedgerTests {
     @Test func aGridThatBeatsItsReplyCreditsNothing() {
         var ledger = ScrollIntentLedger()
         let id = ledger.dispatch(direction: .older, target: 1, at: ms(0))
-        #expect(!ledger.observe(shift: 3, seq: 9, at: ms(50)))
+        let observed6 = ledger.observe(shift: 3, seq: 9, at: ms(50))
+        #expect(!observed6)
         ledger.reply(id, .sent, afterSeq: 4, at: ms(60))
         #expect(ledger.unresolved == 1)
     }
