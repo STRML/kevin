@@ -210,6 +210,15 @@ final class LayoutMatrixTests: XCTestCase {
         for failure in Self.missingOrClipped(try requiredControls(scene), inventory: inventory, screen: frame) {
             XCTFail("\(scene)/\(orientation): \(failure)")
         }
+        if scene == "swarms-picker" || scene == "swarms-hive" {
+            for id in ["swarms.keyboard", "swarms.keys.expand"] where inventory[id] != nil {
+                XCTFail("\(scene)/\(orientation): unexpected terminal control \(id)")
+            }
+        }
+        if scene == "swarms" {
+            XCTAssertTrue(controls.contains { $0.label == "Left Arrow" && frame.contains($0.frame) },
+                          "\(scene)/\(orientation): shared key row is missing its visible Left Arrow")
+        }
         XCTAssertFalse(controls.isEmpty, "\(scene) has no visible app controls")
         if scene == "terminal-native" { XCTAssertFalse(keyboards.isEmpty, "\(scene) missing system keyboard") }
         let response = try probe(controls, scene: "\(scene)/\(orientation)")
@@ -260,7 +269,7 @@ final class LayoutMatrixTests: XCTestCase {
         case "chat-question": return header + [["chat.blocked.minimize"]]
         case "swarms-picker": return [["swarms.host"], ["swarms.room.heeler-cmux"]]
         case "swarms-hive": return [["swarms.host"], ["swarms.room.back"], ["swarms.room.mode"], ["swarms.room.nativeToggle"]]
-        case "swarms": return [["swarms.host"], ["swarms.room.back"], ["swarms.room.mode"], ["swarms.keyboard"]]
+        case "swarms": return [["swarms.host"], ["swarms.room.back"], ["swarms.room.mode"], ["swarms.keyboard"], ["swarms.keys.expand"]]
         case "settings-keys": return [["settings.keys.native-row"], ["settings.keys.top-navigation"]]
         default: throw Failure(message: "No required controls for \(scene)")
         }
