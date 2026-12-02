@@ -1,6 +1,6 @@
 """Capture a synthetic Claude child question in a fresh heeler-spike workspace on the tagged DEV app.
 
-Run with --socket /private/tmp/cmux-debug-proc-table-scan.sock and --kind single or multi.
+Use --team for an in-process teammate, --direct for the main-thread control, or neither for a subagent.
 The printed private temp directory holds the grid, the synthetic Claude home and the mock call trace.
 """
 import argparse
@@ -52,18 +52,21 @@ class Messages(BaseHTTPRequestHandler):
         result = any(b.get("type") == "tool_result" for b in contents)
         names = [tool.get("name") for tool in request.get("tools", [])]
         tool = None
-        if not result and CHILD in text:
-            who = "child"
-            if "AskUserQuestion" in names:
-                tool = ("AskUserQuestion", {"questions": [{
-                    "header": "Palette", "question": "Which fixture colors?",
-                    "multiSelect": self.server.kind == "multi",
-                    "options": [{"label": "Amber", "description": "Warm"}, {"label": "Blue", "description": "Cool"}]
-                }]})
+        if not result and (CHILD in text or self.server.direct and PARENT in text):
+            who = "child" if CHILD in text else "parent"
+            # Emit the same call even if filtered, to record what Claude actually does with it.
+            tool = ("AskUserQuestion", {"questions": [{
+                "header": "Palette", "question": "Which fixture colors?",
+                "multiSelect": self.server.kind == "multi",
+                "options": [{"label": "Amber", "description": "Warm"}, {"label": "Blue", "description": "Cool"}]
+            }]})
         elif not result and PARENT in text:
             who = "parent"
             if "Agent" in names:
-                tool = ("Agent", {"description": "Ask the fixture question", "subagent_type": AGENT, "prompt": CHILD})
+                agent = {"description": "Ask the fixture question", "subagent_type": AGENT, "prompt": CHILD}
+                if self.server.team:
+                    agent["name"] = "reviewer"
+                tool = ("Agent", agent)
         else:
             who = "result" if result else "other"
         with (self.server.directory / "calls.jsonl").open("a") as out:
@@ -91,7 +94,7 @@ class Messages(BaseHTTPRequestHandler):
                            for name, payload in events), "text/event-stream")
 
 
-def launch_command(directory, binary, port):
+def launch_command(directory, binary, port, team):
     home = directory / "home"
     home.mkdir(mode=0o700)
     (home / ".claude.json").write_text(json.dumps({
@@ -100,15 +103,47 @@ def launch_command(directory, binary, port):
     }))
     return shlex.join(["/usr/bin/env", "-i", "HOME=" + str(home), "PATH=/usr/bin:/bin", "TERM=xterm-256color",
                        "LANG=en_US.UTF-8", "CLAUDE_CODE_NO_FLICKER=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
-                       "DISABLE_AUTOUPDATER=1", "ANTHROPIC_AUTH_TOKEN=mock",
+                       "DISABLE_AUTOUPDATER=1", "ANTHROPIC_AUTH_TOKEN=mock", "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1",
                        "ANTHROPIC_BASE_URL=http://127.0.0.1:%d" % port, str(binary),
-                       "--model", "sonnet", "--setting-sources", "project", "--strict-mcp-config",
-                       "--mcp-config", '{"mcpServers":{}}', "--tools", "Agent,AskUserQuestion",
+                       "--model", "sonnet", "--permission-mode", "default", "--teammate-mode", "in-process",
+                       "--allowedTools", "Agent(side47-reviewer)",
+                       "--setting-sources", "project", "--strict-mcp-config",
+                       "--mcp-config", '{"mcpServers":{}}', "--tools",
+                       "Agent,AskUserQuestion,Read,SendMessage" if team else "Agent,AskUserQuestion,Read",
                        "--agents", json.dumps({AGENT: {"description": "Fixture reviewer", "prompt": CHILD,
-                                                       "tools": ["AskUserQuestion"]}}), PARENT])
+                                                       "tools": ["AskUserQuestion", "Read"]}}), PARENT])
 
 
-def capture(call, directory, command):
+def child_refusal(directory, teammate):
+    """Only the observed failed call in this probe’s own child transcript counts."""
+    for transcript in directory.glob("home/.claude/projects/*/*/subagents/agent-*.jsonl"):
+        meta = transcript.with_suffix(".meta.json")
+        if not meta.exists():
+            continue
+        try:
+            properties = json.loads(meta.read_text())
+        except json.JSONDecodeError:
+            continue
+        if (properties.get("taskKind") == "in_process_teammate") != teammate:
+            continue
+        calls = set()
+        for line in transcript.read_text().splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:  # Concurrent transcript append.
+                continue
+            for block in record.get("message", {}).get("content", []):
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_use" and block.get("name") == "AskUserQuestion":
+                    calls.add(block.get("id"))
+                if (block.get("type") == "tool_result" and block.get("tool_use_id") in calls
+                        and block.get("is_error") and "No such tool available: AskUserQuestion" in str(block.get("content"))):
+                    return block["content"]
+    return None
+
+
+def capture(call, directory, command, args):
     title = "heeler-spike-side47-" + uuid.uuid4().hex[:10]
     created = call("workspace.create", {"title": title, "cwd": str(directory), "initial_command": command,
                                        "focus": False, "eager_load_terminal": True})
@@ -128,10 +163,17 @@ def capture(call, directory, command):
             grid = call("mobile.terminal.replay", {"surface_id": surface, "anchor": "screen",
                                                     "max_scrollback_rows": 0}).get("render_grid", {})
             text = "".join(s.get("text", "") for s in grid.get("row_spans", []))
-            if "Amber" in text and "Blue" in text and "cancel" in text:
+            if grid.get("anchor") == "screen" and "Amber" in text and "Blue" in text and "cancel" in text:
                 (directory / "question.json").write_text(json.dumps(grid))
-                (directory / "pane.json").write_text(json.dumps(pane()))
+                print("Claude displayed the question on its live screen.", flush=True)
                 return True
+            if not args.direct and grid.get("anchor") == "screen":
+                refusal = child_refusal(directory, args.team)
+                if refusal:
+                    (directory / "refusal.json").write_text(json.dumps({"version": args.version, "error": refusal}))
+                    (directory / "last-grid.json").write_text(json.dumps(grid))
+                    print("Claude refused the child’s AskUserQuestion; no live answer grid.", flush=True)
+                    return True
             time.sleep(1)
         (directory / "last-grid.json").write_text(json.dumps(grid))
         return False
@@ -143,17 +185,22 @@ def capture(call, directory, command):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", required=True, type=Path)
+    routes = parser.add_mutually_exclusive_group()
+    routes.add_argument("--team", action="store_true", help="spawn a named in-process teammate")
+    routes.add_argument("--direct", action="store_true", help="positive control: ask on the main thread")
+    parser.add_argument("--version", choices=["2.1.333", "2.1.334"], default="2.1.334")
     parser.add_argument("--kind", choices=["single", "multi"], required=True)
     args = parser.parse_args()
     if args.socket != DEV or args.socket.resolve() != DEV or not DEV.is_socket():
         parser.error("the dedicated, unlinked proc-table-scan DEV socket is required")
     directory = Path(tempfile.mkdtemp(prefix="heeler-spike-side47-")).resolve()
     print("Capture:", directory, flush=True)
-    binary = Path.home() / ".local/bin/claude"
+    binary = Path.home() / ".local/share/claude/versions" / args.version
     with ThreadingHTTPServer(("127.0.0.1", 0), Messages) as server:
         server.kind, server.directory = args.kind, directory
+        server.team, server.direct = args.team, args.direct
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        command = launch_command(directory, binary, server.server_port)
+        command = launch_command(directory, binary, server.server_port, args.team)
         with contextlib.closing(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) as connection:
             connection.settimeout(15)
             connection.connect(str(DEV))
@@ -166,7 +213,7 @@ def main():
                     if reply.get("id") != tag or not reply.get("ok"):
                         raise ValueError("DEV refused " + method + ": " + str(reply.get("error", {}).get("code")))
                     return reply["result"]
-                return 0 if capture(call, directory, command) else 1
+                return 0 if capture(call, directory, command, args) else 1
 
 
 if __name__ == "__main__":

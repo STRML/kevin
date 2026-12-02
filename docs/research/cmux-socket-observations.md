@@ -350,6 +350,28 @@ foreground process group, or the lowest surviving member. `comm` is the name `ps
 Node reads as `node`. Both `ps` readings are **unverified** on a live Host: macOS hides the environment of some
 protected binaries.
 
+## Claude child questions on the DEV app
+
+On 2026-12-01, a loopback mock submitted the same `AskUserQuestion` tool call to real
+Claude Code in fresh, unfocused DEV workspaces at 52 × 44. Each case used a temporary Claude
+home. The child configuration explicitly requested both `AskUserQuestion` and `Read`.
+
+| Claude version | Caller | Actual result |
+|---|---|---|
+| 2.1.334 | Main thread, single-select and multi-select | Both anchored replays showed Amber, Blue, the free-text option and the selection hint. |
+| 2.1.334 | Custom subagent | The model received only `Read`. Its question call received an immediate error. |
+| 2.1.334 and 2.1.333 | Named in-process teammate | The model received `Read` and `SendMessage`. Its question call received the same error. |
+
+Each rejection linked a child transcript's `tool_use` to a `tool_result` with `is_error: true`
+and the message `No such tool available: AskUserQuestion`. The teammate's metadata recorded
+`taskKind: in_process_teammate`. No child question appeared on the live grid. A bare child
+tool-use record would therefore be insufficient evidence for an actionable card or an alert.
+
+Reproduce with `python3 scripts/cmux-side-question-probe.py --socket /private/tmp/cmux-debug-proc-table-scan.sock --kind single`.
+Use `--team` for the teammate and `--direct` for the main thread. This exercise covers a child
+calling the tool itself. A lead asking on a teammate's behalf and a pane showing another
+interactive session are separate cases. No phone or APNs delivery was exercised.
+
 ## Python on the Host
 
 macOS ships `/usr/bin/python3` as a stub until the Command Line Tools or Xcode are installed, and running the stub
