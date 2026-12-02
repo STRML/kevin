@@ -1047,6 +1047,10 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// calls (begin, drag, learning) are not in it.
     private(set) var slideProfile: [String: (calls: Int, milliseconds: Double)] = [:]
     private var profilingTick = false
+    /// How many more display ticks of a slide read the rows after output last
+    /// arrived: the bytes parse a little after they are handed over.
+    private var slideFreshTicks = 0
+    private static let slideFreshTickCount = 6
     private var slideLearningTask: Task<Void, Never>?
     private var pinnedStrips: [UIImageView] = []
     private var pinnedKey: String?
@@ -1473,6 +1477,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
 
     func receiveTracked(_ data: Data) {
         terminalSession.receive(data)
+        slideFreshTicks = Self.slideFreshTickCount
         scheduleViewportSnapshot()
         scheduleSlideLearning()
     }
@@ -3120,7 +3125,12 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                 self?.profiled("isEligible") { self.map { $0.slidesWithFinger && $0.window != nil } ?? false } ?? false
             },
             pin: { [weak self] bands in self?.profiled("pin") { self?.pinRows(bands) ?? false } ?? false },
-            rowPixels: { [weak self] row in self?.profiled("rowPixels") { self?.rowPixelHash(row) } ?? nil })
+            rowPixels: { [weak self] row in self?.profiled("rowPixels") { self?.rowPixelHash(row) } ?? nil },
+            outputIsFresh: { [weak self] in
+                guard let self, self.slideFreshTicks > 0 else { return false }
+                self.slideFreshTicks -= 1
+                return true
+            })
     }
 
     func beginSlide() {

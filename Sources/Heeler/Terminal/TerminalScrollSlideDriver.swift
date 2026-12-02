@@ -33,6 +33,10 @@ final class TerminalScrollSlideDriver {
         /// when they cannot be read. A row whose text a frame changed shows
         /// the frame once this differs from what it was before.
         var rowPixels: (_ row: Int) -> Int?
+        /// Whether output has reached the terminal lately enough that its rows
+        /// may have changed. Reading the rows costs a few milliseconds, so a
+        /// tick that no output precedes does not read them.
+        var outputIsFresh: () -> Bool
     }
 
     /// Off, every scroll goes in whole rows as before the slide existed.
@@ -215,6 +219,7 @@ final class TerminalScrollSlideDriver {
     }
 
     private func readNewFrame(at now: Duration) {
+        if baseline != nil, !surface.outputIsFresh() { return refreshIdlePixels() }
         guard let rows = surface.rowTexts() else { return }
         guard let baseline else {
             self.baseline = rows

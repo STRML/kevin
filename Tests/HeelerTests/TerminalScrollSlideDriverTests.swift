@@ -33,6 +33,9 @@ struct TerminalScrollSlideDriverTests {
         var painted = 0
         var paintedRows: [Int: Int] = [:]
         var probed: [Int] = []
+        /// Whether output arrived lately, and how often the rows were read.
+        var outputFresh = true
+        var textReads = 0
 
         var rows: [String] {
             (0..<(rowCount - drop)).map { index in
@@ -66,7 +69,10 @@ struct TerminalScrollSlideDriverTests {
         }
 
         lazy var surface = TerminalScrollSlideDriver.Surface(
-            rowTexts: { [unowned self] in unreadable ? nil : rows },
+            rowTexts: { [unowned self] in
+                textReads += 1
+                return unreadable ? nil : rows
+            },
             frameToken: { [unowned self] in tokenless ? nil : "frame \(frame)" },
             rowHeight: { [unowned self] in rowHeight },
             rows: { [unowned self] in rowCount },
@@ -83,7 +89,8 @@ struct TerminalScrollSlideDriverTests {
             rowPixels: { [unowned self] row in
                 probed.append(row)
                 return pixelsEnabled ? painted * 1000 + (paintedRows[row] ?? 0) : nil
-            })
+            },
+            outputIsFresh: { [unowned self] in outputFresh })
     }
 
     private func make(known: Bool = true) -> (TerminalScrollSlideDriver, Fake) {
@@ -311,6 +318,24 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.shown.last?.offset == -50)
         driver.tick(at: ms(40))
         #expect(fake.shown.last?.offset == -110)
+    }
+
+    @Test func ticksWithNoOutputBeforeThemDoNotReadTheRows() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 30, at: ms(8))
+        fake.outputFresh = false
+        let afterBegin = fake.textReads
+        for step in 0..<20 { driver.tick(at: ms(16 + 4 * step)) }
+        #expect(fake.textReads == afterBegin)
+        fake.outputFresh = true
+        fake.hostScrolls(3)
+        driver.tick(at: ms(100))
+        #expect(fake.textReads == afterBegin + 1)
+        fake.present()
+        driver.tick(at: ms(108))
+        driver.tick(at: ms(116))
+        #expect(fake.shown.last?.offset == -30)
     }
 
     @Test func aQuietScreenCostsNoPixelReadsAndAMovedTokenCostsTwoTicksOfThem() {
