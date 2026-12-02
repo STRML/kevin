@@ -10,12 +10,15 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 full=$(git -C "$REPO" rev-parse --verify "${1:?commit}^{commit}") || exit 2
 short=${full:0:9}
 pick_box() {
-  local best="" bestfree=0 b free
+  # Fewest checks already running on the box first, then the most free memory.
+  local best="" bestfree=0 bestbusy=99 b out free busy
   for b in build-host-1 build-host-2 build-host-3 build-host-4; do
-    free=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$b" 'vm_stat' 2>/dev/null | awk '/Pages free|Pages inactive/{s+=$NF}END{printf "%d", s*16384/1073741824}')
-    [ -n "$free" ] && [ "$free" -gt "$bestfree" ] && { best=$b; bestfree=$free; }
+    out=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$b" 'vm_stat | awk "/Pages free|Pages inactive/{s+=\$NF}END{printf \"%d \", s*16384/1073741824}"; pgrep -f kcheck-remote.sh | wc -l' 2>/dev/null) || continue
+    free=${out%% *}; busy=$(echo "${out#* }" | tr -d ' ')
+    [ -n "$free" ] && [ "$free" -ge 60 ] || continue
+    if [ "$busy" -lt "$bestbusy" ] || { [ "$busy" -eq "$bestbusy" ] && [ "$free" -gt "$bestfree" ]; }; then best=$b; bestfree=$free; bestbusy=$busy; fi
   done
-  [ "$bestfree" -ge 60 ] || { echo "KCHECK-NO-BOX (best $best has ${bestfree} GiB free)"; return 1; }
+  [ -n "$best" ] || { echo "KCHECK-NO-BOX (no Studio with 60 GiB free)"; return 1; }
   echo "$best"
 }
 BOX=${2:-$(pick_box)} || { echo "$BOX"; exit 3; }

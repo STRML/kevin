@@ -2,7 +2,7 @@
 """kcheck: a swarm room member that compiles a commit on a Studio when asked.
 
 A seat posts "compile-check <commit>" to kcheck; the bot runs compile-check.sh (Latch batch work beside a Studio's live
-server) and replies to the sender with the exit code and the compiler errors. Up to three checks run at once; each
+server) and replies to the sender with the exit code and the compiler errors. Up to four checks run at once; each
 picks the Studio with the most free memory, and checks on one box queue behind its lock.
 Usage: kcheck-bot.py --room heeler-cmux [--hours 8]
 """
@@ -40,7 +40,7 @@ def main():
     a = p.parse_args()
     subprocess.run(["swarm", "--room", a.room, "join", "--as", "kcheck", "--role", "compile checks on the Studios",
                     "--harness", "script"], check=False, capture_output=True, timeout=60)
-    slots, seen, end = threading.Semaphore(3), set(), time.time() + a.hours * 3600
+    slots, seen, end = threading.Semaphore(4), set(), time.time() + a.hours * 3600
     while time.time() < end:
         r = subprocess.run(["swarm", "--room", a.room, "--json", "wait", "--as", "kcheck", "--timeout", "60"],
                            capture_output=True, text=True, timeout=120)
