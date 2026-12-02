@@ -8,8 +8,12 @@ import SwiftUI
 @Observable
 final class SwarmBoardKeyboard {
     let control = TerminalKeyboardControl()
-    let inset = TerminalKeyboardInset()
+    let inset: TerminalKeyboardInset
     private(set) var mode: TerminalKeyboardMode = .text
+
+    init(inset: TerminalKeyboardInset = TerminalKeyboardInset()) {
+        self.inset = inset
+    }
 
     var isExpanded: Bool { mode == .controls }
 

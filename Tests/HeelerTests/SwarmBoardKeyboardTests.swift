@@ -1,14 +1,15 @@
 import Foundation
-import GhosttyTerminal
+import SwiftUI
 import Testing
 import UIKit
 
 @testable import Heeler
 
-/// The Swarms board's key row and its keyboard. The board is the swarm CLI's Textual app, which
-/// pushes kitty keyboard flags 25 (`CSI > 25 u`: disambiguate, report every key, report text), so
-/// the bytes a key writes are checked on a live Ghostty surface with the flags on and off. Textual
-/// reads each of the expected forms (`textual/_xterm_parser.py`, 8.2.8).
+/// The Swarms board's key row and its keyboard, through the production `SwarmBoardScreen` in a
+/// window: the row's keys are found and pressed by their accessibility labels, and what they write
+/// is read where the attach would send it. The board is the swarm CLI's Textual app, which pushes
+/// kitty keyboard flags 25 (`CSI > 25 u`: disambiguate, report every key, report text); Textual
+/// 8.2.8's parser reads each expected form below.
 @MainActor
 @Suite("Swarm board keyboard", .serialized)
 struct SwarmBoardKeyboardTests {
@@ -21,125 +22,105 @@ struct SwarmBoardKeyboardTests {
         ])
     }
 
-    @Test func theExpansionButtonOpensTheFullKeyboardAndAgainClosesIt() {
-        let keyboard = SwarmBoardKeyboard()
-        #expect(keyboard.mode == .text)
-        #expect(!keyboard.isExpanded)
-        keyboard.toggleExpansion()
-        #expect(keyboard.mode == .controls)
-        #expect(keyboard.isExpanded)
-        keyboard.toggleExpansion()
-        #expect(keyboard.mode == .text)
-    }
-
-    @Test func theExpansionSuppressesTheLiveTerminalsSystemKeyboard() async throws {
-        let rig = try await Rig.make(kittyFlags: false)
-        defer { rig.close() }
-        #expect(rig.view.keyboardMode == .text)
-        rig.keyboard.toggleExpansion()
-        #expect(rig.view.keyboardMode == .controls)
-        rig.keyboard.toggleExpansion()
-        #expect(rig.view.keyboardMode == .text)
-    }
-
     @Test func theKeyboardToggleLeavesTheFullKeyboardForTheSystemOne() {
         let keyboard = SwarmBoardKeyboard()
         keyboard.toggleExpansion()
+        #expect(keyboard.mode == .controls)
         keyboard.toggleKeyboard()
         #expect(keyboard.mode == .text)
     }
 
-    @Test func theRowHidesAndShowsByTheSharedSettingOfTheKeyboardInUse() {
-        var keys = TerminalKeyConfiguration()
-        keys.showsNativeRow = false
-        keys.showsCustomRow = true
-        let keyboard = SwarmBoardKeyboard()
-        #expect(!keys.showsKeyRow(custom: keyboard.isExpanded))
-        keyboard.toggleExpansion()
-        #expect(keys.showsKeyRow(custom: keyboard.isExpanded))
-        keys.setKeyRow(false, custom: keyboard.isExpanded)
-        #expect(!keys.showsKeyRow(custom: keyboard.isExpanded))
-        keyboard.toggleExpansion()
-        #expect(!keys.showsKeyRow(custom: keyboard.isExpanded))
-        keys.setKeyRow(true, custom: keyboard.isExpanded)
-        #expect(keys.showsKeyRow(custom: keyboard.isExpanded))
+    @Test func theRowIsOnTheBoardWithItsKeysAndItsExpansionButtonPinnedInView() async throws {
+        let rig = try BoardRig()
+        let expansion = try await rig.element("Show full keyboard")
+        _ = try await rig.element("Left Arrow")
+        _ = try await rig.element("Hide quick key row")
+        try await rig.absence(of: Self.dockLabel)
+        // Page one of the row, not a later page: the button is on screen at its trailing end.
+        let frame = expansion.accessibilityFrame
+        #expect(frame.minX >= 0 && frame.maxX <= BoardRig.width, "\(frame)")
+        #expect(frame.midX > BoardRig.width / 2, "\(frame)")
+        await rig.close()
     }
 
-    // MARK: Bytes
-
-    private struct Press: Sendable, CustomTestStringConvertible {
-        let name: String
-        let key: AgentQuickKey
-        let legacy: String
-        /// Under flags 25.
-        let kitty: String
-
-        var testDescription: String { name }
+    @Test func theExpansionButtonOpensTheRealDockAndAgainClosesIt() async throws {
+        let rig = try BoardRig()
+        try await rig.raiseKeyboard()
+        let show = try await rig.element("Show full keyboard")
+        #expect(show.accessibilityActivate())
+        #expect(rig.keyboard.mode == .controls)
+        _ = try await rig.element(Self.dockLabel)
+        let hide = try await rig.element("Hide full keyboard")
+        #expect(hide.accessibilityActivate())
+        #expect(rig.keyboard.mode == .text)
+        try await rig.absence(of: Self.dockLabel)
+        _ = try await rig.element("Show full keyboard")
+        await rig.close()
     }
 
+    @Test func theRowHidesAndRestoresBySharedSettingAndStartsHiddenWhenItIs() async throws {
+        let rig = try BoardRig()
+        let hide = try await rig.element("Hide quick key row")
+        #expect(hide.accessibilityActivate())
+        try await rig.absence(of: "Show full keyboard")
+        let restore = try await rig.element("Show quick key row")
+        #expect(rig.savedKeys.showsNativeRow == false)
+        #expect(restore.accessibilityActivate())
+        _ = try await rig.element("Show full keyboard")
+        #expect(rig.savedKeys.showsNativeRow == true)
+        await rig.close()
+
+        let hidden = try BoardRig { $0.showsNativeRow = false }
+        try await hidden.absence(of: "Show full keyboard")
+        _ = try await hidden.element("Show quick key row")
+        await hidden.close()
+    }
+
+    @Test(arguments: [false, true])
+    private func everyKeyOnTheRowWritesItsBytes(kitty: Bool) async throws {
+        let rig = try BoardRig()
+        try await rig.negotiateKittyFlags(kitty ? 25 : 0)
+        for press in Self.controlPresses {
+            let written = try await rig.press(press.label)
+            let expected = kitty ? press.kitty : press.legacy
+            #expect(written == expected, "\(press.label): \(written.debugDescription)")
+        }
+        for key in Self.shortcuts {
+            let written = try await rig.press(key.label)
+            if kitty {
+                let decoded = KittyKey(parsing: written)
+                #expect(decoded?.identifies(key.character) == true, "\(key.label): \(written.debugDescription)")
+            } else {
+                #expect(written == String(key.character), "\(key.label): \(written.debugDescription)")
+            }
+        }
+        await rig.close()
+    }
+
+    private static var dockLabel: String { TerminalKeysTab.controls.accessibilityLabel }
     private static let esc = "\u{1B}"
 
-    private static let controlPresses = [
-        Press(name: "Enter", key: .enter, legacy: "\r", kitty: "\(esc)[13u"),
-        Press(name: "Esc", key: .escape, legacy: esc, kitty: "\(esc)[27u"),
-        Press(name: "Tab", key: .tab, legacy: "\t", kitty: "\(esc)[9u"),
-        Press(name: "Shift-Tab", key: .shiftTab, legacy: "\(esc)[Z", kitty: "\(esc)[9;2u"),
-        Press(name: "Up", key: .up, legacy: "\(esc)[A", kitty: "\(esc)[A"),
-        Press(name: "Down", key: .down, legacy: "\(esc)[B", kitty: "\(esc)[B"),
-        Press(name: "Right", key: .right, legacy: "\(esc)[C", kitty: "\(esc)[C"),
-        Press(name: "Left", key: .left, legacy: "\(esc)[D", kitty: "\(esc)[D"),
+    private static let controlPresses: [(label: String, legacy: String, kitty: String)] = [
+        ("Enter", "\r", "\(esc)[13u"),
+        ("Escape", esc, "\(esc)[27u"),
+        ("Tab", "\t", "\(esc)[9u"),
+        ("Shift Tab", "\(esc)[Z", "\(esc)[9;2u"),
+        ("Up Arrow", "\(esc)[A", "\(esc)[A"),
+        ("Down Arrow", "\(esc)[B", "\(esc)[B"),
+        ("Right Arrow", "\(esc)[C", "\(esc)[C"),
+        ("Left Arrow", "\(esc)[D", "\(esc)[D"),
     ]
 
-    @Test(arguments: controlPresses)
-    private func aControlKeyWritesItsLegacyBytesWithoutKittyFlags(_ press: Press) async throws {
-        let rig = try await Rig.make(kittyFlags: false)
-        defer { rig.close() }
-        #expect(try await rig.write(press.key, expecting: press.legacy) == press.legacy)
-    }
-
-    @Test(arguments: controlPresses)
-    private func aControlKeyWritesKittyBytesTextualReadsWithFlags25(_ press: Press) async throws {
-        let rig = try await Rig.make(kittyFlags: true)
-        defer { rig.close() }
-        #expect(try await rig.write(press.key, expecting: press.kitty) == press.kitty)
-    }
-
-    /// A shortcut types its character: itself without flags, a CSI u with its code (and text) under 25.
-    private static let shortcuts: [(key: Character, codes: Set<Int>)] = [
-        (" ", [32]), ("m", [109]), ("b", [98]), ("/", [47]), ("?", [47, 63]),
+    /// Each types its character: itself on a legacy keyboard, a CSI u that names it under flags 25.
+    private static let shortcuts: [(label: String, character: Character)] = [
+        ("Space", " "), ("m", "m"), ("b", "b"), ("/", "/"), ("?", "?"),
     ]
-
-    @Test(arguments: shortcuts.map(\.key))
-    private func aShortcutTypesItsCharacterWithoutKittyFlags(_ key: Character) async throws {
-        let rig = try await Rig.make(kittyFlags: false)
-        defer { rig.close() }
-        #expect(try await rig.write(.character(key), expecting: String(key)) == String(key))
-    }
-
-    @Test(arguments: shortcuts.map(\.key))
-    private func aShortcutWritesAKittyKeyWithItsCodeAndTextUnderFlags25(_ key: Character) async throws {
-        let rig = try await Rig.make(kittyFlags: true)
-        defer { rig.close() }
-        let codes = try #require(Self.shortcuts.first { $0.key == key }?.codes)
-        let written = try await rig.write(.character(key)) { KittyKey(parsing: $0).map { codes.contains($0.code) } ?? false }
-        let kitty = try #require(KittyKey(parsing: written), "not a CSI u sequence: \(written.debugDescription)")
-        #expect(codes.contains(kitty.code))
-        if let text = kitty.text { #expect(text == String(key)) }
-    }
-
-    @Test func theRowsKeysGoThroughTheTerminalsLocalInputGate() async throws {
-        let rig = try await Rig.make(kittyFlags: false)
-        defer { rig.close() }
-        rig.view.isLocalInputEnabled = false
-        rig.keyboard.send(.enter)
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(rig.recorder.chunks.isEmpty)
-    }
 }
 
 /// `CSI <code>[;<modifiers>[;<text>]] u`, the shape Textual's extended-key reader takes.
 private struct KittyKey {
     let code: Int
+    let modifiers: Int
     let text: String?
 
     init?(parsing sequence: String) {
@@ -147,80 +128,153 @@ private struct KittyKey {
         let fields = sequence.dropFirst(2).dropLast().split(separator: ";", omittingEmptySubsequences: false)
         guard let first = fields.first, let code = Int(first.split(separator: ":")[0]) else { return nil }
         self.code = code
+        modifiers = fields.count > 1 ? Int(fields[1].split(separator: ":")[0]) ?? 1 : 1
         text = fields.count > 2 && !fields[2].isEmpty
             ? String(fields[2].split(separator: ":").compactMap { Int($0).flatMap { Unicode.Scalar($0) }.map { Character($0) } })
             : nil
     }
+
+    /// The key it names, by its text when it carries any, else by its code and Shift.
+    func identifies(_ character: Character) -> Bool {
+        if let text { return text == String(character) }
+        let unshifted: [Character: (code: Int, shift: Bool)] = [
+            " ": (32, false), "m": (109, false), "b": (98, false), "/": (47, false), "?": (47, true),
+        ]
+        guard let key = unshifted[character] else { return false }
+        return code == key.code && ((modifiers - 1) & 1 != 0) == key.shift
+    }
 }
 
-@MainActor
-private final class Recorder {
-    private(set) var chunks: [Data] = []
-    func append(_ data: Data) { chunks.append(data) }
-    var text: String { String(decoding: chunks.reduce(Data(), +), as: UTF8.self) }
-    func clear() { chunks.removeAll() }
-}
+private struct RigTimeout: Error {}
 
-/// A live Ghostty surface under the board's keyboard model, with what it writes recorded.
+/// `SwarmBoardScreen` in a phone-width window over a scripted attach, its settings in a suite of its own.
 @MainActor
-private final class Rig {
-    let keyboard = SwarmBoardKeyboard()
-    let recorder: Recorder
-    let view: HeelerTerminalView
+private final class BoardRig {
+    static let width: CGFloat = 390
+
+    let transport = ScriptedTransport()
+    let keyboard: SwarmBoardKeyboard
+    private let suite = "swarm-keys-" + UUID().uuidString
+    private let center = NotificationCenter()
+    private let defaults: UserDefaults
     private let window: UIWindow
+    private let session: SwarmTerminalStore
 
-    private init(recorder: Recorder, view: HeelerTerminalView, window: UIWindow) {
-        self.recorder = recorder
-        self.view = view
-        self.window = window
-    }
-
-    static func make(kittyFlags: Bool) async throws -> Rig {
-        let recorder = Recorder()
-        var size: (columns: Int, rows: Int)?
-        let view = TerminalScreenView.makeConfiguredTerminal(
-            onSizeChanged: { size = ($0, $1) }, onSend: { recorder.append($0) }, notificationCenter: NotificationCenter())
-        let controller = UIViewController()
-        controller.view = view
+    /// The row stays up beside the full keyboard, so the expansion button can close it again.
+    init(keys adjust: (inout TerminalKeyConfiguration) -> Void = { _ in }) throws {
+        defaults = try #require(UserDefaults(suiteName: suite))
+        var keys = TerminalKeyConfiguration()
+        keys.showsCustomRow = true
+        adjust(&keys)
+        defaults.set(keys.rawValue, forKey: TerminalKeyConfiguration.defaultsKey)
+        let settings = TerminalSettings(
+            themes: .init(defaults: defaults), zoom: .init(defaults: defaults),
+            fonts: .init(defaults: defaults), snippets: .init(defaults: defaults))
+        let transport = transport
+        session = SwarmTerminalStore(
+            hostID: UUID(), generation: nil,
+            runTerminal: { request, handler in
+                let attach = try await transport.attachTerminal(request)
+                try await handler.runEndingSession(attach)
+            })
+        keyboard = SwarmBoardKeyboard(inset: TerminalKeyboardInset(notificationCenter: center) { $0.height })
+        let board = SwarmBoardScreen(session: session, terminal: settings, themeAppearance: .light, keyboard: keyboard)
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 520, height: 420)
-        window.rootViewController = controller
+        window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: Self.width, height: 844)
+        window.rootViewController = UIHostingController(
+            rootView: board.defaultAppStorage(defaults).transaction { $0.animation = nil })
         window.makeKeyAndVisible()
-        view.layoutIfNeeded()
-        let deadline = ContinuousClock.now + .seconds(10)
-        while view.viewportRows == nil || size?.rows != view.viewportRows, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        try #require(view.viewportRows != nil, "the surface never measured a grid")
-        let rig = Rig(recorder: recorder, view: view, window: window)
-        view.isLocalInputEnabled = true
-        rig.keyboard.control.terminal = view
-        if kittyFlags { view.receive(Data("\u{1B}[>25u".utf8)) }
-        return rig
+        window.layoutIfNeeded()
     }
 
-    func close() { window.isHidden = true }
+    /// A system keyboard's footprint, which the dock then takes over.
+    func raiseKeyboard(height: CGFloat = 300) async throws {
+        let frame = CGRect(x: 0, y: 844 - height, width: Self.width, height: height)
+        center.post(
+            name: UIResponder.keyboardWillChangeFrameNotification, object: nil,
+            userInfo: [UIResponder.keyboardFrameEndUserInfoKey: frame, UIResponder.keyboardAnimationDurationUserInfoKey: TimeInterval.zero])
+        _ = try await poll("the keyboard inset") { keyboard.inset.height == height ? true : nil }
+    }
 
-    /// Presses `key` until what the terminal wrote satisfies `accepts`: Ghostty applies the output
-    /// that sets the flags off the main thread, so an early press can still write the legacy bytes.
-    func write(_ key: AgentQuickKey, accepts: (String) -> Bool) async throws -> String {
+    func close() async {
+        window.isHidden = true
+        await session.terminal.stop()
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    var savedKeys: TerminalKeyConfiguration {
+        TerminalKeyConfiguration(rawValue: defaults.string(forKey: TerminalKeyConfiguration.defaultsKey) ?? "")
+    }
+
+    // MARK: Elements
+
+    private func find(_ label: String) -> NSObject? {
+        var found: NSObject?
+        func visit(_ element: NSObject) {
+            guard found == nil else { return }
+            if element.isAccessibilityElement, element.accessibilityLabel == label {
+                found = element
+                return
+            }
+            for child in element.accessibilityElements ?? [] {
+                if let child = child as? NSObject { visit(child) }
+            }
+            (element as? UIView)?.subviews.forEach(visit)
+        }
+        visit(window)
+        return found
+    }
+
+    /// Polls for ten seconds; a miss records what was waited for and ends the test.
+    private func poll<T>(_ what: String, _ body: () async -> T?) async throws -> T {
         let deadline = ContinuousClock.now + .seconds(10)
-        var last = ""
         while ContinuousClock.now < deadline {
-            recorder.clear()
-            keyboard.send(key)
-            let settle = ContinuousClock.now + .milliseconds(200)
-            while recorder.text.isEmpty, ContinuousClock.now < settle { try await Task.sleep(for: .milliseconds(5)) }
-            last = recorder.text
-            if accepts(last) { return last }
+            window.layoutIfNeeded()
+            if let value = await body() { return value }
             try await Task.sleep(for: .milliseconds(50))
         }
-        Issue.record("timed out waiting for \(key) to write an accepted sequence; last wrote \(last.debugDescription)")
-        return last
+        Issue.record("timed out waiting for \(what)")
+        throw RigTimeout()
     }
 
-    func write(_ key: AgentQuickKey, expecting expected: String) async throws -> String {
-        try await write(key) { $0 == expected }
+    func element(_ label: String) async throws -> NSObject {
+        try await poll("\"\(label)\"") { find(label) }
+    }
+
+    func absence(of label: String) async throws {
+        _ = try await poll("\"\(label)\" to go") { find(label) == nil ? true : nil }
+    }
+
+    // MARK: Bytes
+
+    private func written() async -> [String] {
+        await transport.attachInputs.compactMap {
+            if case .keystrokes(let data) = $0 { String(decoding: data, as: UTF8.self) } else { nil }
+        }
+    }
+
+    /// Sets the board's kitty flags the way its driver does, then asks the terminal for them until it
+    /// answers with those flags, so no key is pressed before the terminal encodes by them.
+    func negotiateKittyFlags(_ flags: Int) async throws {
+        _ = try await poll("the attach to open") { await transport.hasLiveAttachSession ? true : nil }
+        if flags > 0 { _ = await transport.emitAttachOutput(Data("\u{1B}[>\(flags)u".utf8)) }
+        let reply = "\u{1B}[?\(flags)u"
+        _ = try await poll("the terminal to report kitty flags \(flags)") {
+            _ = await transport.emitAttachOutput(Data("\u{1B}[?u".utf8))
+            try? await Task.sleep(for: .milliseconds(100))
+            return await written().joined().contains(reply) ? true : nil
+        }
+    }
+
+    /// Presses the key once and returns what it wrote.
+    func press(_ label: String) async throws -> String {
+        let before = await written().count
+        let key = try await element(label)
+        #expect(key.accessibilityActivate(), "\(label) did not activate")
+        return try await poll("\"\(label)\" to write") {
+            let now = await written()
+            return now.count > before ? now[before...].joined() : nil
+        }
     }
 }

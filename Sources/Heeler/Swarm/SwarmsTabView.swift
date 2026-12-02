@@ -101,7 +101,7 @@ struct SwarmsTabView: View {
 }
 
 /// One board's terminal. Its own view so that a session's state is read where it is shown.
-private struct SwarmBoardScreen: View {
+struct SwarmBoardScreen: View {
     let session: SwarmTerminalStore
     let terminal: TerminalSettings
     let themeAppearance: ColorScheme
