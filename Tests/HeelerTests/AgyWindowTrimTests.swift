@@ -122,10 +122,18 @@ struct AgyWindowTrimTests {
         return (trimmed, last)
     }
 
-    @Test(arguments: AgyIncrementalProjectionTests.fixtures, [1, 2, 4], [1, 3])
-    func workRunningAtEveryPollMatchesAnUntrimmedReducerWhileTheEngineTrimsInThePoll(
-        fixture: String, cap: Int, linesPerPoll: Int
+    fileprivate struct Pace: Sendable {
+        let cap: Int
+        let linesPerPoll: Int
+
+        static let all = [1, 2, 4].flatMap { cap in [1, 3].map { Pace(cap: cap, linesPerPoll: $0) } }
+    }
+
+    @Test(arguments: AgyIncrementalProjectionTests.fixtures, Pace.all)
+    fileprivate func workRunningAtEveryPollMatchesAnUntrimmedReducerWhileTheEngineTrimsInThePoll(
+        fixture: String, pace: Pace
     ) async throws {
+        let (cap, linesPerPoll) = (pace.cap, pace.linesPerPoll)
         let data = try ChatFixture.data("agy/\(fixture).jsonl")
         let lines = JSONLLineFramer.lines(in: data)
         let result = await Self.followAndCompareRunningWork(
@@ -246,10 +254,20 @@ struct AgyWindowTrimTests {
         #expect(Self.runningWork(last.transcript).isEmpty, "\(ending): the subagent still shows as running")
     }
 
-    @Test(arguments: ["command", "timer"], ["finish", "kill", "fire"], [1, 3])
-    func aCommandOrTimerLaunchedAboveTheCutEndsWhenItsFinishKillOrFireIsReadAfterIt(
-        kind: String, ending: String, linesPerPoll: Int
+    fileprivate struct BackgroundEnding: Sendable {
+        let kind: String
+        let ending: String
+
+        static let all = ["command", "timer"].flatMap { kind in
+            ["finish", "kill", "fire"].map { BackgroundEnding(kind: kind, ending: $0) }
+        }
+    }
+
+    @Test(arguments: BackgroundEnding.all, [1, 3])
+    fileprivate func aCommandOrTimerLaunchedAboveTheCutEndsWhenItsFinishKillOrFireIsReadAfterIt(
+        background: BackgroundEnding, linesPerPoll: Int
     ) async throws {
+        let (kind, ending) = (background.kind, background.ending)
         var list = StepList()
         list.add("USER_EXPLICIT", "USER_INPUT", content: "<USER_REQUEST>\nWatch the build\n</USER_REQUEST>")
         let task = list.launchBackground(kind)
