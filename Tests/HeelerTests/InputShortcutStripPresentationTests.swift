@@ -63,6 +63,75 @@ struct InputShortcutStripPresentationTests {
         }
     }
 
+    @MainActor @Test(arguments: [true, false])
+    func hostedStripKeepsBothOuterInsetsOnItsFirstAndLastPages(useDefaults: Bool) throws {
+        let name = "key-row-insets-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(AgentDisplayDensity.compact.rawValue, forKey: AgentDisplayDensity.key)
+        if !useDefaults {
+            defaults.set("tab", forKey: TerminalKeyConfiguration.defaultsKey)
+        }
+
+        let keys = AgentTerminalKeyStrip(surface: .directInput, percent: 100,
+            keyboardControl: TerminalKeyboardControl(), toggleKeyboard: {}, sendKey: { _ in }, paste: { _ in }) {
+                Image(systemName: "ellipsis")
+            }
+        let host = UIHostingController(rootView: keys.defaultAppStorage(defaults).environment(\.layoutDirection, .leftToRight))
+        host.safeAreaRegions = []
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let owner = UIViewController()
+        window.rootViewController = owner
+        window.isHidden = false
+        defer { window.isHidden = true }
+        owner.addChild(host)
+        host.view.frame = CGRect(x: 0, y: 70, width: 390, height: 44)
+        owner.view.addSubview(host.view)
+        host.didMove(toParent: owner)
+        window.layoutIfNeeded()
+        let scroll = try #require(horizontalScroller(in: host.view))
+        let lastOffset = scroll.contentSize.width - scroll.bounds.width
+        #expect(useDefaults ? lastOffset > 0 : abs(lastOffset) <= 1)
+
+        for offset in [CGFloat.zero, lastOffset] {
+            scroll.setContentOffset(CGPoint(x: offset, y: 0), animated: false)
+            window.layoutIfNeeded()
+            #expect(abs(scroll.contentOffset.x - offset) <= 1)
+            let edges = try paintedEdges(of: host.view)
+            // 4 pt outer inset + 2 pt from the 44 pt target to its 40 pt face.
+            #expect(abs(edges.leading - 6) <= 1)
+            #expect(abs(edges.trailing - 6) <= 1)
+        }
+    }
+
+    @MainActor private func horizontalScroller(in view: UIView) -> UIScrollView? {
+        if let scroll = view as? UIScrollView { return scroll }
+        for child in view.subviews {
+            if let scroll = horizontalScroller(in: child) { return scroll }
+        }
+        return nil
+    }
+
+    /// Read the two margins from the actual rendered controls, including the pinned keyboard.
+    @MainActor private func paintedEdges(of view: UIView) throws -> (leading: Int, trailing: Int) {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: view.bounds.size, format: format).image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        }
+        let width = Int(view.bounds.width)
+        let scan = try #require(CGContext(data: nil, width: width, height: 1, bitsPerComponent: 8,
+            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let bitmap = try #require(image.cgImage)
+        scan.draw(bitmap, in: view.bounds.offsetBy(dx: 0, dy: -view.bounds.midY))
+        let data = try #require(scan.data)
+        let pixels = UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt32.self), count: width)
+        let leading = try #require(pixels.firstIndex { $0 != pixels[0] })
+        let trailing = try #require(pixels.lastIndex { $0 != pixels[0] })
+        return (leading, width - 1 - trailing)
+    }
+
     @Test func agentTerminalHasOneScrollableRowOfKeys() {
         let items = InputShortcutStripPresentation(surface: .agentComposer).items
         #expect(Array(items.prefix(8)) == [
