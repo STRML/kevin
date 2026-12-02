@@ -395,7 +395,18 @@ struct ChatSwarmSheet: View {
         scrollNonce &+= 1
         scrollRequest = ChatSwarmScrollRequest(nonce: scrollNonce, target: seq)
         highlightedSeq = seq
+        #if DEBUG
+        let activity = chat.swarmBoard.sheetActivity
+        activity.delays += 1
+        activity.tasks += 1
+        #endif
         Task { @MainActor in
+            #if DEBUG
+            defer {
+                activity.delays -= 1
+                activity.tasks -= 1
+            }
+            #endif
             try? await Task.sleep(for: .seconds(1.6))
             if highlightedSeq == seq {
                 highlightedSeq = nil

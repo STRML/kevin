@@ -376,6 +376,120 @@ struct AgySwarmTests {
         #expect(!notices.contains("Interrupted"))
     }
 
+    #if DEBUG
+    @MainActor
+    @Test func dismissingTheBoardReleasesItsPresentationAndWorkTwentyTimes() async throws {
+        let posts = SwarmPerfFixture.posts(count: 285, bodyBytes: 3_000)
+        let hostID = UUID()
+        let files = VirtualHostFiles()
+        let agent = Agent(
+            terminalID: "swarm", kind: ChatProgram.agy.rawValue, title: "", status: .idle,
+            workspaceID: "w1", tabID: "t1", paneID: "p1", cwd: "/home/dev", revision: 1)
+        let chat = AgentChatStore(
+            agentID: .init(hostID: hostID, paneID: agent.paneID), agent: agent, program: .agy,
+            source: .init(hostID: hostID, socketLocation: .defaultSession, files: files.hostFiles(),
+                agentInfo: { agent }, cache: VolatileChatTranscriptCache(), adapter: .agy))
+        chat.publishSwarm(.init(id: Self.coordinatorID, title: "Swarm", head: posts.count,
+            members: [], messages: posts, boardRevision: 1, channels: [], systemAlerts: [],
+            overview: nil, isLive: true))
+        let baselinePoll = chat.hasActiveChatPoll
+        let baselineReads = await files.reads.count
+        let state = BoardPresentationState()
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: BoardPresenter(chat: chat, state: state))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+
+        for cycle in 1...20 {
+            let refs = BoardReferences()
+            state.open = true
+            let appeared = try await waitForBoard(window) {
+                guard let sheet = host.presentedViewController,
+                    let list = boardCollection(in: sheet.view),
+                    list.numberOfSections == 1, list.numberOfItems(inSection: 0) == posts.count,
+                    let cell = list.visibleCells.first
+                else { return false }
+                refs.host = sheet
+                refs.list = list
+                refs.cell = cell
+                var responder = list.next
+                while let current = responder, !(current is UIViewController) { responder = current.next }
+                refs.controller = responder as? UIViewController
+                refs.model = chat.swarmBoard
+                return refs.controller != nil && refs.model?.measuredHeights.isEmpty == false
+            }
+            try #require(appeared, "Cycle \(cycle) must mount and measure the real 285-row board")
+            let activity = try #require(refs.model?.sheetActivity)
+            #expect(activity.parseJobsStarted > 0)
+
+            state.open = false
+            let dismissed = try await waitForBoard(window) {
+                host.presentedViewController == nil && refs.host == nil && refs.controller == nil
+                    && refs.list == nil && refs.cell == nil && activity.tasks == 0 && activity.delays == 0
+            }
+            print("SWARM_DISMISS cycle=\(cycle) model=\(refs.model != nil) host=\(refs.host != nil) controller=\(refs.controller != nil) list=\(refs.list != nil) cell=\(refs.cell != nil) tasks=\(activity.tasks) delays=\(activity.delays) chatPoll=\(chat.hasActiveChatPoll)")
+            try #require(dismissed, "Cycle \(cycle) must release the sheet, list, cells and pending work")
+            #expect(refs.model == nil, "The parent Chat retained the board after dismissal \(cycle)")
+            #expect(chat.hasActiveChatPoll == baselinePoll)
+        }
+        #expect(chat.agySwarm?.boardPosts.count == posts.count)
+        let reads = await files.reads.count
+        #expect(reads == baselineReads)
+    }
+
+    @MainActor @Observable private final class BoardPresentationState {
+        var open = false
+    }
+
+    private struct BoardPresenter: View {
+        let chat: AgentChatStore
+        @Bindable var state: BoardPresentationState
+
+        var body: some View {
+            Color.clear
+                .sheet(isPresented: $state.open) {
+                    ChatSwarmSheet(chat: chat, isHostConnected: true, sheetPresentation: .inheritedSheet)
+                }
+                .transaction { $0.disablesAnimations = true }
+        }
+    }
+
+    @MainActor private final class BoardReferences {
+        weak var model: ChatSwarmBoardModel?
+        weak var host: UIViewController?
+        weak var controller: UIViewController?
+        weak var list: UICollectionView?
+        weak var cell: UICollectionViewCell?
+    }
+
+    @MainActor private func boardCollection(in view: UIView) -> UICollectionView? {
+        if let list = view as? UICollectionView, list.accessibilityIdentifier == "chat.swarm.board.list" {
+            return list
+        }
+        for child in view.subviews {
+            if let list = boardCollection(in: child) { return list }
+        }
+        return nil
+    }
+
+    @MainActor private func waitForBoard(_ window: UIWindow, until ready: () -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now + .seconds(4)
+        repeat {
+            window.layoutIfNeeded()
+            if ready() { return true }
+            try await Task.sleep(for: .milliseconds(16))
+        } while ContinuousClock.now < deadline
+        return ready()
+    }
+    #endif
+
     // MARK: - End-to-End Store & Follower Lifecycle
 
     @MainActor

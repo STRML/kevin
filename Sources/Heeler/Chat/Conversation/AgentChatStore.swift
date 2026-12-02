@@ -2987,6 +2987,16 @@ final class AgentChatStore {
         backgroundWorkDismissals.dismiss(id)
     }
 
+    func publishSwarm(_ snapshot: AgySwarmSnapshot?) {
+        guard snapshot != agySwarm else { return }
+        agySwarm = snapshot
+        swarmBoard.warm(swarm: snapshot)
+    }
+
+    #if DEBUG
+    var hasActiveChatPoll: Bool { loop != nil }
+    #endif
+
     private func refreshBackgroundWork() {
         var isLive = conversation.readFailure == nil && !conversation.isFromCache
         if case .following = conversation.phase {} else { isLive = false }
@@ -3019,10 +3029,7 @@ final class AgentChatStore {
         } else {
             nextSwarm = nil
         }
-        if nextSwarm != agySwarm {
-            agySwarm = nextSwarm
-            swarmBoard.warm(swarm: nextSwarm)
-        }
+        publishSwarm(nextSwarm)
         let nextRunningForTurns =
             next.rows.contains { $0.isRunning && !$0.isStale } || nextSwarm?.holdsActivePace == true
         if nextRunningForTurns != isBackgroundWorkRunningForTurns {
