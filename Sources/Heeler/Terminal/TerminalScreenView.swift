@@ -809,8 +809,10 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             oldValue?.onChange = {}
             oldValue?.resolve = { _, _ in nil }
             oldValue?.typeChoice = { _, _, _ in false }
+            oldValue?.stopTyping = {}
             clickConfirmation?.deliver = { [weak self] target in self?.sendConfirmedClick(target) }
             clickConfirmation?.resolve = { [weak self] choice, dialog in self?.currentTarget(of: choice, in: dialog) }
+            clickConfirmation?.stopTyping = { [weak self] in self?.dialogInteraction?.stopAnswer() }
             clickConfirmation?.typeChoice = { [weak self] choice, dialog, finished in
                 self?.dialogInteraction?.answer(choice, in: dialog, finished: finished) ?? false
             }

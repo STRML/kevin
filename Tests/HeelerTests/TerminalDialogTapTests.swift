@@ -655,6 +655,109 @@ extension TerminalDialogTapTests {
         #expect(confirmation.attempt?.failed == true)
     }
 
+    @Test func aWriteThatRunsPastItsLimitIsStoppedAndUnconfirmedNotRefused() async throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        var stopped = 0
+        confirmation.stopTyping = { stopped += 1 }
+        confirmation.writeLimit = .milliseconds(40)
+        try holdOption2(on: confirmation, in: ansibleDialog())
+        confirmation.send()
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(stopped == 1)
+        #expect(confirmation.attempt?.failure == .unconfirmed)
+        writes.finish?(.sent)
+        #expect(confirmation.attempt?.failure == .unconfirmed)
+    }
+
+    @Test func aDefiniteRefusalAndAnUnknownWriteAreTwoFailures() throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        let dialog = try ansibleDialog()
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        writes.finish?(.notSent)
+        #expect(confirmation.attempt?.failure == .notDelivered)
+
+        confirmation.retry()
+        writes.finish?(.unknown)
+        #expect(confirmation.attempt?.failure == .unconfirmed)
+    }
+
+    @Test func aDeadlineAfterTheLandingIsNotDeliveredAndStopsNothing() async throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        var stopped = 0
+        confirmation.stopTyping = { stopped += 1 }
+        try holdOption2(on: confirmation, in: ansibleDialog())
+        confirmation.send()
+        writes.finish?(.sent)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(confirmation.attempt?.failure == .notDelivered)
+        #expect(stopped == 0)
+    }
+
+    @Test func aNewerScreenWithNoDialogDuringTheWriteSettlesNothingUntilAfterTheLanding() throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        let dialog = try ansibleDialog()
+        confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 5)
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+
+        confirmation.keep(dialog: nil, layout: nil, sequence: 6)
+        #expect(confirmation.attempt?.writing == true)
+
+        writes.finish?(.sent)
+        confirmation.keep(dialog: nil, layout: nil, sequence: 6)
+        #expect(confirmation.attempt != nil)
+        confirmation.keep(dialog: nil, layout: nil, sequence: 7)
+        #expect(confirmation.attempt == nil)
+    }
+
+    @Test func aParkedWriterStopsWhenTheInputStampMovesWhileItReadsTheScreen() async throws {
+        let dialog = try ansibleDialog()
+        let screen = ansibleScreen()
+        let gate = Gate()
+        let stamp = Stamp()
+        let keys = KeyLog()
+        var io = BlockedScreenIO.unavailable
+        io.readScreen = { await gate.wait(); return screen }
+        io.typeWhileShowing = { input, check in
+            guard await check(screen) else { throw TransportError.cancelled }
+            if case .keys(let batch) = input { await keys.append(batch) }
+        }
+        let parked = io
+        let sending = Task { @MainActor in
+            try await TerminalDialogAnswer.send(.option(2), on: dialog, io: parked, current: { stamp.value == 0 })
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        stamp.value = 1
+        await gate.open()
+        await #expect(throws: (any Error).self) { try await sending.value }
+        #expect(keys.values.isEmpty)
+    }
+
+    @MainActor private final class Stamp {
+        var value = 0
+    }
+
+    private actor Gate {
+        private var opened = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            if opened { return }
+            await withCheckedContinuation { waiting.append($0) }
+        }
+
+        func open() {
+            opened = true
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
+    }
+
     @Test func withConfirmationOffAnAgyTapTypesAtOnceAndNeverClicks() throws {
         let writes = Writes()
         let confirmation = makeConfirmation(writing: writes)

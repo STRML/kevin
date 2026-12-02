@@ -187,10 +187,11 @@ struct TerminalDialogArm {
 /// the pane's input is where the tap left it: a dialog that looks the same after other input is not
 /// the one that was tapped.
 ///
-/// After Send the answer is watched, not assumed. It is sending while the write is under way and until
-/// a screen newer than the Send shows the dialog closed or changed, and not delivered when the write
-/// did not leave, or when the same dialog is still there at the deadline, which runs from the write's
-/// landing.
+/// After Send the answer is watched, not assumed. It is sending while the write is under way, which no
+/// screen ends, and then until a screen newer than the write's landing shows the dialog closed or
+/// changed. It is not delivered when the write did not leave, or when the same dialog is still there at
+/// the deadline, which runs from the landing; it is unconfirmed when the write may have left, or ran
+/// past its limit and was stopped.
 @MainActor
 @Observable
 final class TerminalClickConfirmation {
@@ -226,14 +227,22 @@ final class TerminalClickConfirmation {
         var answer: Answer = .click
     }
 
+    /// Why an attempt is over without the dialog having closed: the answer never left, or it may have.
+    enum Failure: Sendable {
+        case notDelivered
+        case unconfirmed
+    }
+
     /// A choice that was sent and not yet seen to land.
     struct Attempt {
         fileprivate let id: UUID
         let held: Held
         fileprivate let clicks: Int
-        fileprivate let since: Int?
+        fileprivate(set) var since: Int?
         fileprivate(set) var writing: Bool
-        fileprivate(set) var failed = false
+        fileprivate(set) var failure: Failure?
+
+        var failed: Bool { failure != nil }
     }
 
     static let defaultDeadline: Duration = .seconds(2)
@@ -245,6 +254,8 @@ final class TerminalClickConfirmation {
     @ObservationIgnored var writeLimit: Duration = TerminalClickConfirmation.defaultWriteLimit
     @ObservationIgnored var deliver: (CmuxPaneAttach.MouseTarget) -> Void = { _ in }
     @ObservationIgnored var onChange: () -> Void = {}
+    /// Stops a typed answer that is still under way.
+    @ObservationIgnored var stopTyping: () -> Void = {}
     /// Where a choice of this dialog is on the screen now, or nil when the dialog or the choice is not there.
     @ObservationIgnored var resolve: (TerminalDialogChoice, DialogFingerprint?) -> CmuxPaneAttach.MouseTarget? = { _, _ in nil }
     /// Types a choice of this dialog as the program takes it, true once the typing is under way and false
@@ -331,7 +342,7 @@ final class TerminalClickConfirmation {
     /// `sequence` numbers the Host's screen; without it the read counts as newer.
     func keep(dialog: BlockedDialog?, layout: TerminalDialogLayout?, sequence: Int? = nil) {
         if let sequence { seen = sequence }
-        if let attempt, attempt.isOlder(than: sequence) == false,
+        if let attempt, !attempt.writing, !attempt.isOlder(than: sequence),
            attempt.held.dialog == nil || dialog?.fingerprint != attempt.held.dialog { endAttempt() }
         guard let current = held else { return }
         if !Self.holds(current, dialog: dialog, layout: layout) { release() }
@@ -395,23 +406,40 @@ final class TerminalClickConfirmation {
         timer?.cancel()
         timer = Task { [weak self] in
             guard (try? await Task.sleep(for: wait)) != nil else { return }
-            self?.fail(id)
+            self?.expire(id)
+        }
+    }
+
+    /// The typing may still be running, so it is stopped and its outcome is unknown; once it landed, the
+    /// dialog still standing says it did not take.
+    private func expire(_ id: UUID) {
+        guard attempt?.id == id else { return }
+        if attempt?.writing == true {
+            stopTyping()
+            fail(id, .unconfirmed)
+        } else {
+            fail(id, .notDelivered)
         }
     }
 
     private func wrote(_ id: UUID, _ outcome: Writing) {
         guard attempt?.id == id, attempt?.writing == true else { return }
-        guard outcome == .sent else { return fail(id) }
-        attempt?.writing = false
-        arm(id, after: deliveryDeadline)
-        onChange()
+        switch outcome {
+        case .sent:
+            attempt?.writing = false
+            attempt?.since = seen
+            arm(id, after: deliveryDeadline)
+            onChange()
+        case .notSent: fail(id, .notDelivered)
+        case .unknown: fail(id, .unconfirmed)
+        }
     }
 
-    private func fail(_ id: UUID) {
+    private func fail(_ id: UUID, _ failure: Failure) {
         guard attempt?.id == id else { return }
         timer?.cancel()
         attempt?.writing = false
-        attempt?.failed = true
+        attempt?.failure = failure
         onChange()
     }
 

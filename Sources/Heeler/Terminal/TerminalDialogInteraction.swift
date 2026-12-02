@@ -338,6 +338,8 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
         return true
     }
 
+    func stopAnswer() { sending?.cancel() }
+
     private func typeAnswer(_ choice: TerminalDialogChoice, on dialog: BlockedDialog, frame: TerminalDialogFrame,
                             mouseAllowed: Bool, finished: @escaping @MainActor (TerminalClickConfirmation.Writing) -> Void = { _ in }) {
         if let window = view?.window { window.addGestureRecognizer(outside) }

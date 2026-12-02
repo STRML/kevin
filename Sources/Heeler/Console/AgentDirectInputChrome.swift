@@ -348,9 +348,15 @@ struct TerminalClickConfirmationBar: View {
             bar {
                 if attempt.failed {
                     Button { confirmation.retry() } label: {
-                        Text("Not delivered. Retry \u{201C}\(attempt.held.label)\u{201D}")
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity)
+                        Group {
+                            if attempt.failure == .unconfirmed {
+                                Text("Not confirmed. Check the terminal, then retry \u{201C}\(attempt.held.label)\u{201D}")
+                            } else {
+                                Text("Not delivered. Retry \u{201C}\(attempt.held.label)\u{201D}")
+                            }
+                        }
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("terminal.confirm.retry")
