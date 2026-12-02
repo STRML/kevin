@@ -33,6 +33,9 @@ struct TerminalScrollSlideDriverTests {
         var painted = 0
         var paintedRows: [Int: Int] = [:]
         var probed: [Int] = []
+        /// Whether output arrived lately, and how often the rows were read.
+        var outputFresh = true
+        var textReads = 0
 
         var rows: [String] {
             (0..<(rowCount - drop)).map { index in
@@ -66,7 +69,10 @@ struct TerminalScrollSlideDriverTests {
         }
 
         lazy var surface = TerminalScrollSlideDriver.Surface(
-            rowTexts: { [unowned self] in unreadable ? nil : rows },
+            rowTexts: { [unowned self] in
+                textReads += 1
+                return unreadable ? nil : rows
+            },
             frameToken: { [unowned self] in tokenless ? nil : "frame \(frame)" },
             rowHeight: { [unowned self] in rowHeight },
             rows: { [unowned self] in rowCount },
@@ -83,7 +89,8 @@ struct TerminalScrollSlideDriverTests {
             rowPixels: { [unowned self] row in
                 probed.append(row)
                 return pixelsEnabled ? painted * 1000 + (paintedRows[row] ?? 0) : nil
-            })
+            },
+            outputIsFresh: { [unowned self] in outputFresh })
     }
 
     private func make(known: Bool = true) -> (TerminalScrollSlideDriver, Fake) {
@@ -311,6 +318,123 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.shown.last?.offset == -50)
         driver.tick(at: ms(40))
         #expect(fake.shown.last?.offset == -110)
+    }
+
+    @Test func ticksWithNoOutputBeforeThemDoNotReadTheRows() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 30, at: ms(8))
+        fake.outputFresh = false
+        let afterBegin = fake.textReads
+        for step in 0..<20 { driver.tick(at: ms(16 + 4 * step)) }
+        #expect(fake.textReads == afterBegin)
+        fake.outputFresh = true
+        fake.hostScrolls(3)
+        driver.tick(at: ms(100))
+        #expect(fake.textReads == afterBegin + 1)
+        fake.present()
+        driver.tick(at: ms(108))
+        driver.tick(at: ms(116))
+        #expect(fake.shown.last?.offset == -30)
+    }
+
+    @Test func rowsThatBecomeReadableAfterTheOutputWindowAreReadWhenTheirFrameIsDrawn() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.outputFresh = false
+        for step in 0..<10 { driver.tick(at: ms(16 + 4 * step)) }
+        fake.hostScrolls(3)
+        let reads = fake.textReads
+        driver.tick(at: ms(60))
+        #expect(fake.textReads == reads)
+        fake.present()
+        driver.tick(at: ms(64))
+        #expect(fake.textReads == reads + 1)
+        driver.tick(at: ms(72))
+        driver.tick(at: ms(80))
+        driver.tick(at: ms(88))
+        #expect(fake.shown.last?.offset == 10)
+    }
+
+    @Test func rowsThatBecomeReadableAfterTheTokenMovedAreReadOnTheNextTicks() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.outputFresh = false
+        for step in 0..<10 { driver.tick(at: ms(16 + 4 * step)) }
+        fake.present()
+        driver.tick(at: ms(60))
+        fake.hostScrolls(3)
+        let reads = fake.textReads
+        driver.tick(at: ms(64))
+        #expect(fake.textReads == reads + 1)
+        fake.present()
+        driver.tick(at: ms(72))
+        driver.tick(at: ms(80))
+        driver.tick(at: ms(88))
+        #expect(fake.shown.last?.offset == 10)
+    }
+
+    @Test func pixelsThatMoveBeforeTheirRowsAreReadAreStillComparedWithThePixelsBeforeTheToken() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.outputFresh = false
+        for step in 0..<10 { driver.tick(at: ms(16 + 4 * step)) }
+        fake.present()
+        fake.paint()
+        driver.tick(at: ms(60))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(64))
+        #expect(fake.shown.last?.offset == 10)
+    }
+
+    @Test func aNewTouchClearsTheRowReadAllowanceOfTheLastOne() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.outputFresh = false
+        for step in 0..<10 { driver.tick(at: ms(16 + 4 * step)) }
+        fake.present()
+        driver.tick(at: ms(60))
+        driver.begin(at: ms(70))
+        let reads = fake.textReads
+        driver.tick(at: ms(78))
+        driver.tick(at: ms(86))
+        #expect(fake.textReads == reads)
+    }
+
+    @Test func theRowReadAllowanceAfterAMovedTokenRunsOut() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.outputFresh = false
+        for step in 0..<10 { driver.tick(at: ms(16 + 4 * step)) }
+        fake.present()
+        driver.tick(at: ms(60))
+        for step in 0..<2 { driver.tick(at: ms(64 + 4 * step)) }
+        let reads = fake.textReads
+        for step in 0..<10 { driver.tick(at: ms(80 + 4 * step)) }
+        #expect(fake.textReads == reads)
+    }
+
+    @Test func aPaneThatKeepsUpdatingKeepsTheContentWhereTheFingerPutIt() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        var clock = 16
+        for _ in 0..<10 {
+            fake.hostScrolls(1)
+            fake.present()
+            fake.paint()
+            driver.tick(at: ms(clock))
+            clock += 8
+        }
+        let expected: CGFloat = -130
+        #expect(fake.shown.last?.offset == expected)
     }
 
     @Test func aQuietScreenCostsNoPixelReadsAndAMovedTokenCostsTwoTicksOfThem() {

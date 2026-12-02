@@ -33,6 +33,11 @@ final class TerminalScrollSlideDriver {
         /// when they cannot be read. A row whose text a frame changed shows
         /// the frame once this differs from what it was before.
         var rowPixels: (_ row: Int) -> Int?
+        /// Whether output has reached the terminal lately enough that its rows
+        /// may have changed. Reading the rows costs a few milliseconds, so a
+        /// tick that no output precedes does not read them, unless the frame
+        /// token moved: a frame was drawn, so the rows it shows are worth a read.
+        var outputIsFresh: () -> Bool
     }
 
     /// Off, every scroll goes in whole rows as before the slide existed.
@@ -83,6 +88,10 @@ final class TerminalScrollSlideDriver {
     /// costs the tick nothing.
     private var idleToken: String?
     private var idleRefreshes = 0
+    /// Row reads still allowed without fresh output after the token moved: the
+    /// rows can become readable a tick or two after the frame that holds them.
+    private var rowReadAllowance = 0
+    private static let rowReadsAfterToken = 2
     private var learnedRows: [String]?
     /// Whether this screen's pinned rows are known, even if there are none. A
     /// touch on a screen where they are not only watches: the picture stays on
@@ -121,6 +130,7 @@ final class TerminalScrollSlideDriver {
         idlePixels = [:]
         idleToken = surface.frameToken()
         idleRefreshes = 1
+        rowReadAllowance = 0
         captureIdlePixels()
     }
 
@@ -143,6 +153,7 @@ final class TerminalScrollSlideDriver {
         idlePixels = [:]
         idleToken = nil
         idleRefreshes = 0
+        rowReadAllowance = 0
         pending?.probe = nil
     }
 
@@ -215,6 +226,11 @@ final class TerminalScrollSlideDriver {
     }
 
     private func readNewFrame(at now: Duration) {
+        if rowReadAllowance > 0 {
+            rowReadAllowance -= 1
+        } else if baseline != nil, !surface.outputIsFresh(), surface.frameToken() == idleToken {
+            return refreshIdlePixels()
+        }
         guard let rows = surface.rowTexts() else { return }
         guard let baseline else {
             self.baseline = rows
@@ -254,15 +270,19 @@ final class TerminalScrollSlideDriver {
         return Array(rows[min(bands.top, rows.count)..<min(end, rows.count)])
     }
 
-    /// Reads the idle pixels again while the frame token has just moved: on that
-    /// tick and the next, since the pixels land up to a frame after the token.
+    /// Reads the idle pixels again once the frame token has moved and its rows
+    /// are settled, on that tick and the next, since the pixels land up to a
+    /// frame after the token. While rows may still arrive the pixels of the
+    /// frame before the token stay the baseline: the new picture paired with
+    /// the old text would hide the very change a late frame has to show.
     private func refreshIdlePixels() {
         let token = surface.frameToken()
         if token != idleToken {
+            if idleToken != nil { rowReadAllowance = Self.rowReadsAfterToken }
             idleToken = token
             idleRefreshes = 2
         }
-        guard idleRefreshes > 0 else { return }
+        guard rowReadAllowance == 0, idleRefreshes > 0 else { return }
         idleRefreshes -= 1
         captureIdlePixels()
     }
@@ -320,10 +340,11 @@ final class TerminalScrollSlideDriver {
         showOffset(easing: false)
         idleToken = surface.frameToken()
         idleRefreshes = 1
+        rowReadAllowance = 0
         captureIdlePixels()
     }
 
-    /// Whether the probe row's pixels changed; nil when there is no probe.
+    ///Whether the probe row's pixels changed; nil when there is no probe.
     private func pixelsShown(_ held: Pending) -> Bool? {
         guard let probe = held.probe else { return nil }
         return surface.rowPixels(probe.row).map { $0 != probe.before } ?? false
