@@ -158,4 +158,42 @@ struct HistoryRowStoreTests {
         #expect(store.apply(key: key(), historyRows: 5, rows: lines(0..<8), bulk: true) == .ignoredStale)
         #expect(store.count == 10)
     }
+
+    @Test("a bulk reply that no longer touches the store replaces it, capped, and a late older one cannot")
+    func disjointBulkReplaces() {
+        var store = Store(capacity: 100)
+        _ = store.apply(key: key(), historyRows: 50, rows: lines(0..<50), bulk: true)
+        #expect(store.apply(key: key(), historyRows: 900, rows: lines(500..<900), bulk: true) == .merged(added: 100))
+        #expect(store.oldest == 800)
+        #expect(store.newest == 900)
+        #expect(store.row(at: 899) == "row 899")
+        #expect(store.apply(key: key(), historyRows: 300, rows: lines(100..<300, tag: " late"), bulk: true) == .ignoredStale)
+        #expect(store.apply(key: key(), historyRows: 1_500, rows: lines(1_450..<1_500), bulk: false) == .needsReload(.gap))
+        #expect(store.newest == 900)
+        #expect(store.row(at: 850) == "row 850")
+    }
+
+    @Test("a valid empty bulk reply is a baseline, so the first printed row appends without another load")
+    func emptyBaseline() {
+        var store = Store(capacity: 100)
+        #expect(store.apply(key: key(), historyRows: 0, rows: [], bulk: true) == .merged(added: 0))
+        #expect(store.hasBaseline)
+        #expect(store.apply(key: key(), historyRows: 1, rows: lines(0..<1), bulk: false) == .merged(added: 1))
+        #expect(store.row(at: 0) == "row 0")
+        var live = Store(capacity: 100)
+        _ = live.apply(key: key(), historyRows: 40, rows: [], bulk: true)
+        #expect(live.apply(key: key(), historyRows: 42, rows: lines(40..<42), bulk: false) == .merged(added: 2))
+        #expect(live.oldest == 40)
+        #expect(live.apply(key: key(), historyRows: 400, rows: lines(160..<400), bulk: false) == .needsReload(.gap))
+    }
+
+    @Test("a malformed reply for a newer key changes nothing")
+    func malformedNewerKeyKeepsStore() {
+        var store = Store(capacity: 100)
+        _ = store.apply(key: key(1, 1), historyRows: 50, rows: lines(30..<50), bulk: true)
+        #expect(store.apply(key: key(2, 1), historyRows: 5, rows: lines(0..<10), bulk: true) == .ignoredStale)
+        #expect(store.key == key(1, 1))
+        #expect(store.newest == 50)
+        #expect(store.row(at: 40) == "row 40")
+    }
 }

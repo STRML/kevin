@@ -33,6 +33,8 @@ struct HistoryRowStore<Row: Sendable & Equatable>: Sendable {
     let capacity: Int
     private(set) var key: HistoryKey?
     private(set) var oldest: UInt64 = 0
+    /// A load has landed, even one that held no rows, so `oldest` is a real position in the Mac's numbering.
+    private(set) var hasBaseline = false
     private var rows: [Row] = []
 
     init(capacity: Int) {
@@ -50,15 +52,18 @@ struct HistoryRowStore<Row: Sendable & Equatable>: Sendable {
     /// Merges a reply whose rows are the newest `incoming.count` of `historyRows`. A `bulk` reply may start
     /// an empty store; a poll may not.
     mutating func apply(key replyKey: HistoryKey, historyRows: UInt64, rows incoming: [Row], bulk: Bool) -> Outcome {
-        guard let admitted = admit(replyKey) else { return .ignoredOtherKey }
         guard UInt64(incoming.count) <= historyRows else { return .ignoredStale }
-        guard !rows.isEmpty else {
+        guard let admitted = admit(replyKey) else { return .ignoredOtherKey }
+        guard hasBaseline else {
             guard bulk else { return .needsReload(admitted == .cleared ? .otherKey : .noBaseline) }
-            return adopt(incoming, historyRows: historyRows)
+            return replace(incoming, historyRows: historyRows)
         }
         let first = historyRows - UInt64(incoming.count)
         guard historyRows >= oldest else { return .ignoredStale }
-        guard first <= newest else { return .needsReload(.gap) }
+        guard first <= newest else {
+            guard bulk else { return .needsReload(.gap) }
+            return replace(incoming, historyRows: historyRows)
+        }
         let appended = append(incoming, historyRows: historyRows)
         return .merged(added: appended + prepend(incoming, first: first))
     }
@@ -77,12 +82,17 @@ struct HistoryRowStore<Row: Sendable & Equatable>: Sendable {
         key = replyKey
         rows = []
         oldest = 0
+        hasBaseline = false
         return .cleared
     }
 
-    private mutating func adopt(_ incoming: [Row], historyRows: UInt64) -> Outcome {
+    /// Starts the store over from a bulk reply. Only a reply newer than what the store holds gets here (an
+    /// empty store takes any), so a late reply from before a gap cannot replace newer rows.
+    private mutating func replace(_ incoming: [Row], historyRows: UInt64) -> Outcome {
+        guard !hasBaseline || historyRows > newest else { return .ignoredStale }
         rows = incoming
         oldest = historyRows - UInt64(incoming.count)
+        hasBaseline = true
         trim()
         return .merged(added: rows.count)
     }
