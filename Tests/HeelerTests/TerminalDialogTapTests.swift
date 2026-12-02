@@ -684,17 +684,72 @@ extension TerminalDialogTapTests {
         #expect(confirmation.attempt?.failure == .unconfirmed)
     }
 
-    @Test func aDeadlineAfterTheLandingIsNotDeliveredAndStopsNothing() async throws {
+    @Test func aDeadlineWithAConclusiveNewerScreenStillShowingTheDialogIsNotDelivered() async throws {
         let writes = Writes()
         let confirmation = makeConfirmation(writing: writes)
         var stopped = 0
         confirmation.stopTyping = { stopped += 1 }
-        try holdOption2(on: confirmation, in: ansibleDialog())
+        let dialog = try ansibleDialog()
+        try holdOption2(on: confirmation, in: dialog)
         confirmation.send()
-        writes.finish?(.sent(after: nil))
+        writes.finish?(.sent(after: 7))
+        confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 8)
         try await Task.sleep(for: .milliseconds(150))
         #expect(confirmation.attempt?.failure == .notDelivered)
         #expect(stopped == 0)
+    }
+
+    @Test func aDeadlineWithNoConclusiveNewerScreenIsUnconfirmedWhateverWasSeenBefore() async throws {
+        let dialog = try ansibleDialog()
+        for observation in ["none", "same screen as the acknowledgment", "inconclusive newer screen"] {
+            let writes = Writes()
+            let confirmation = makeConfirmation(writing: writes)
+            try holdOption2(on: confirmation, in: dialog)
+            confirmation.send()
+            confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 6)
+            writes.finish?(.sent(after: 7))
+            switch observation {
+            case "same screen as the acknowledgment":
+                confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 7)
+            case "inconclusive newer screen":
+                confirmation.keep(dialog: nil, layout: nil, sequence: 8, conclusive: false)
+            default: break
+            }
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(confirmation.attempt?.failure == .unconfirmed, "\(observation)")
+        }
+    }
+
+    @Test func anUnrecognizedScreenSettlesNothingBeforeOrAfterTheAcknowledgment() throws {
+        let dialog = try ansibleDialog()
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 5)
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        confirmation.keep(dialog: nil, layout: nil, sequence: 9, conclusive: false)
+        writes.finish?(.sent(after: 7))
+        #expect(confirmation.attempt != nil)
+        confirmation.keep(dialog: nil, layout: nil, sequence: 10, conclusive: false)
+        #expect(confirmation.attempt != nil)
+        confirmation.keep(dialog: nil, layout: nil, sequence: 11)
+        #expect(confirmation.attempt == nil)
+    }
+
+    @Test func aFencedAnswerOnAConnectionWithNoAcknowledgedLaneTypesNothing() async throws {
+        let dialog = try ansibleDialog()
+        let screen = ansibleScreen()
+        let keys = KeyLog()
+        var io = BlockedScreenIO.unavailable
+        io.readScreen = { screen }
+        io.typeWhileShowing = { input, check in
+            guard await check(screen) else { throw TransportError.cancelled }
+            if case .keys(let batch) = input { await keys.append(batch) }
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await TerminalDialogAnswer.send(.option(2), on: dialog, io: io, fenced: true, current: { true })
+        }
+        #expect(keys.values.isEmpty)
     }
 
     @Test func aCloseBeforeTheAcknowledgmentSettlesOnlyWhenItIsNewerThanTheAcknowledgedPosition() throws {

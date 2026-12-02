@@ -44,6 +44,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
     private var sentNotice: ClaudeHeadsUp?
     private var noticeAttempt: UUID?
     private var dialog: BlockedDialog?
+    private var readsConclusively = true
     private var layout: TerminalDialogLayout?
     private var arm = TerminalDialogArm()
     private var timeout: Task<Void, Never>?
@@ -146,7 +147,9 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
                 sentNotice = nil
                 noticeAttempt = nil
             }
-            dialog = BlockedDialogParser.parse(read, program: next.program).dialog
+            let parsed = BlockedDialogParser.parse(read, program: next.program)
+            dialog = parsed.dialog
+            readsConclusively = parsed.excerpt == nil
         }
         frame = next
         let top = CmuxGridEncoder.firstRow(gridRows: grid.rows, localRows: mapper.rows, cursorRow: grid.cursor?.row)
@@ -158,7 +161,8 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
             TerminalDialogLayout(dialog: $0, screen: read, viewport: viewport, columns: mapper.columns,
                                  firstRow: top, live: viewport.count == mapper.rows, tracksMouse: grid.tracksMouse)
         } }
-        view.clickConfirmation?.keep(dialog: dialog, layout: newLayout, sequence: next.sequence)
+        view.clickConfirmation?.keep(dialog: dialog, layout: newLayout, sequence: next.sequence,
+                                     conclusive: readsConclusively)
         if previous != dialog || newLayout != layout {
             let armed = arm.choice != nil
             if grid.tracksMouse && layout?.tracksMouse == false { clear() } else { disarm() }
