@@ -11,7 +11,10 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
 import socket
+import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -136,17 +139,44 @@ class EchoFake(HOST_TEST.FakeCmux):
 
 
 class ProbeHostLoopTests(unittest.TestCase):
-    def measure(self, fake):
-        loop = HOST_TEST.Loop(self, fake=fake)
-        return PROBE.measure_host_echo(loop, HOST_TEST.ONE, {"ready": 3.0, "shown": 0.6, "poll": 0.001})
+    GENERATION = 424242424242
 
-    def test_times_each_character_to_the_first_screen_numbered_above_its_reply(self):
-        results = self.measure(EchoFake())
+    def real_loop(self, fake):
+        """The probe's own HostLoop wrapper, driving the Host loop program over the fake cmux, with a
+        generation the loop picked and that is not 1."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        source = Path(directory.name) / "program.py"
+        source.write_text(HOST_TEST.program(), encoding="utf-8")
+        (Path(directory.name) / "program.py.ps").write_text(HOST_TEST.PROCESSES, encoding="utf-8")
+        (Path(directory.name) / "program.py.env").write_text("", encoding="utf-8")
+        ours, theirs = socket.socketpair()
+        fake.serve(ours)
+        self.addCleanup(theirs.close)
+        fake.discarded = True
+        self.addCleanup(fake.discard)
+        options = {"state_dir": fake.state.name, "helper_dir": fake.helper.name, "first_generation": self.GENERATION}
+        timing = dict(HOST_TEST.TIMING, poll=0.02)
+        loop = PROBE.HostLoop(
+            [HOST_TEST.SYSTEM_PYTHON, "-I", "-u", "-c", HOST_TEST.BOOTSTRAP, str(source), json.dumps([theirs.fileno()]),
+             json.dumps(timing), json.dumps(options), "loop", PROBE.CLIENT],
+            pass_fds=[theirs.fileno()])
+        self.addCleanup(loop.stop)
+        return loop
+
+    def measure(self, loop):
+        return PROBE.measure_host_echo(loop, HOST_TEST.ONE, {"ready": 5.0, "shown": 0.6, "poll": 0.001})
+
+    def test_the_real_wrapper_attaches_and_types_with_the_generation_the_loop_chose(self):
+        loop = self.real_loop(EchoFake())
+        results = self.measure(loop)
+        self.assertGreater(loop.generation, self.GENERATION)
+        self.assertNotEqual(loop.generation, 1)
         self.assertEqual(len(results), len(PROBE.TYPED))
-        self.assertTrue(all(shown is not None and shown >= replied for replied, shown in results), results)
+        self.assertTrue(all(shown is not None for _, shown in results), results)
 
     def test_a_pane_that_never_shows_the_character_is_never(self):
-        results = self.measure(EchoFake(mute=True))
+        results = self.measure(self.real_loop(EchoFake(mute=True)))
         self.assertTrue(all(shown is None for _, shown in results), results)
 
     def test_the_run_prints_the_baseline_table_and_fails_when_a_character_never_shows(self):
@@ -155,6 +185,66 @@ class ProbeHostLoopTests(unittest.TestCase):
             PROBE.report([(1.0, 2.0), (1.0, None)], *PROBE.BASELINE)
         self.assertIn("a screen numbered above the reply's after_seq", output.getvalue())
         self.assertIn("| never |", output.getvalue())
+
+
+class ScriptedLoop:
+    """A loop that replays events with arrival times, to test what the measurement counts."""
+
+    def __init__(self, script):
+        self.script = script
+        self.seen: list = []
+        self.clock = 0.0
+        self.generation = 7
+
+    def mark(self):
+        return len(self.seen)
+
+    def start(self, surface, timeout):
+        self.seen.append((0.0, {"t": "grid", "surface_id": surface, "seq": 1, "grid": row("> ")}))
+
+    def wait(self, matches, timeout, since=0):
+        for arrival, event in self.seen[since:]:
+            if matches(event):
+                return arrival, event
+        raise TimeoutError("no matching event")
+
+    def send(self, **command):
+        self.seen.extend(self.script(command, len(self.seen)))
+
+    def stop(self):
+        pass
+
+
+def row(text):
+    return {"row_spans": [{"row": 0, "column": 0, "text": text}]}
+
+
+class MeasurementCountingTests(unittest.TestCase):
+    TIMING = {"ready": 1.0, "shown": 0.05, "poll": 0.001}
+
+    def run_measurement(self, grids, fence):
+        """One character at a time: the reply carries `fence`; `grids` are (dt, seq) screens showing it."""
+        def script(command, _):
+            number = command["id"] - 1
+            text = "> " + PROBE.TYPED[:number]
+            now = time.monotonic()
+            reply = {"t": "result", "id": command["id"], "ok": True, "after_seq": fence}
+            events = [(now + dt, {"t": "grid", "surface_id": "S", "seq": seq, "grid": row(text)}) for dt, seq in grids]
+            events.append((now + 0.010, reply))
+            return sorted(events, key=lambda item: item[0])
+        return PROBE.measure_host_echo(ScriptedLoop(script), "S", self.TIMING)
+
+    def test_a_screen_that_arrived_before_the_reply_counts_when_it_is_above_the_fence(self):
+        results = self.run_measurement([(0.004, 3)], fence=2)
+        self.assertTrue(all(shown is not None and shown < replied for replied, shown in results), results)
+
+    def test_a_screen_numbered_at_the_fence_never_counts(self):
+        results = self.run_measurement([(0.004, 2), (0.020, 1)], fence=2)
+        self.assertTrue(all(shown is None for _, shown in results), results)
+
+    def test_a_screen_after_the_reply_counts_from_its_own_arrival(self):
+        results = self.run_measurement([(0.030, 3)], fence=2)
+        self.assertTrue(all(shown is not None and shown > replied for replied, shown in results), results)
 
 
 if __name__ == "__main__":

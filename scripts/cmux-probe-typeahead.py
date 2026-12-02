@@ -96,24 +96,58 @@ def measure_echo(cmux, surface, timing) -> list:
 
 
 class HostLoop:
-    """The Host loop's program, run as the app runs it: JSON lines in, JSON lines out."""
+    """The Host loop's program, run as the app runs it: JSON lines in, JSON lines out.
 
-    def __init__(self, program: str):
+    The reader thread keeps every event and stamps it as it arrives, so nothing is dropped by being
+    asked for in another order, and a reading's time is the line's own, not the consumer's."""
+
+    def __init__(self, argv, pass_fds=()):
         self.process = subprocess.Popen(
-            ["/usr/bin/python3", "-I", "-u", "-c", program, "loop", CLIENT],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        self.events: queue.Queue = queue.Queue()
+            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=pass_fds)
+        self.seen: list = []
+        self.changed = threading.Condition()
         self.attachments: dict = {}
+        self.generation = None
         threading.Thread(target=self._read, daemon=True).start()
+
+    @classmethod
+    def running(cls, program: str):
+        return cls(["/usr/bin/python3", "-I", "-u", "-c", program, "loop", CLIENT])
 
     def _read(self):
         for line in self.process.stdout:
+            arrival = time.monotonic()
             try:
-                self.events.put(json.loads(line))
+                event = json.loads(line)
             except ValueError:
                 continue
+            with self.changed:
+                self.seen.append((arrival, event))
+                self.changed.notify_all()
+
+    def mark(self) -> int:
+        """Where the next event will be: events from here on are the ones after this call."""
+        with self.changed:
+            return len(self.seen)
+
+    def wait(self, matches, timeout, since=0):
+        """The first event at or after `since` that `matches`, with when it arrived."""
+        deadline = time.monotonic() + timeout
+        position = since
+        with self.changed:
+            while True:
+                while position < len(self.seen):
+                    arrival, event = self.seen[position]
+                    position += 1
+                    if matches(event):
+                        return arrival, event
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("no matching event")
+                self.changed.wait(remaining)
 
     def send(self, **command):
+        command.setdefault("gen", self.generation)
         command.setdefault("deadline", time.clock_gettime(time.CLOCK_MONOTONIC) + 30)
         surface = command.get("surface_id")
         if command.get("cmd") in ("input", "key", "detach"):
@@ -121,59 +155,54 @@ class HostLoop:
         self.process.stdin.write(json.dumps(command, ensure_ascii=False).encode() + b"\n")
         self.process.stdin.flush()
 
-    def expect(self, kind, timeout=5.0, **fields):
-        deadline = time.monotonic() + timeout
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("no %s %s" % (kind, fields))
-            try:
-                event = self.events.get(timeout=remaining)
-            except queue.Empty:
-                continue
-            if event.get("t") == kind and all(event.get(key) == value for key, value in fields.items()):
-                return event
-
-    def result(self, identifier, timeout=5.0):
-        return self.expect("result", timeout=timeout, id=identifier)
-
-    def attach(self, surface, identifier=1):
-        self.send(id=identifier, gen=1, cmd="attach", surface_id=surface)
-        reply = self.result(identifier)
+    def start(self, surface, timeout):
+        """Reads the generation the loop chose for this connection, then attaches."""
+        _, connected = self.wait(lambda e: e.get("t") == "connected", timeout)
+        self.generation = connected["gen"]
+        self.send(id=1, cmd="attach", surface_id=surface)
+        _, reply = self.wait(lambda e: e.get("t") == "result" and e.get("id") == 1, timeout)
         if not reply.get("ok"):
             raise TimeoutError("attach refused: %s" % reply)
         self.attachments[surface] = reply["attachment"]
-        return reply
 
     def stop(self):
         if self.process.poll() is None:
             self.process.kill()
         self.process.wait()
+        for stream in (self.process.stdin, self.process.stdout):
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
+def eligible_grid(event, surface, fence, text) -> bool:
+    """A screen can show a typed character only if it is numbered above the reply's fence."""
+    return (event.get("t") == "grid" and event.get("surface_id") == surface and event.get("seq", 0) > fence
+            and shows({"render_grid": event["grid"]}, text))
 
 
 def measure_host_echo(loop, surface, timing) -> list:
-    """One (input reply ms, first newer screen showing it ms) pair per character. Only a grid event
-    numbered above the reply's `after_seq` can show the character, so an older screen never counts."""
-    loop.expect("inventory", timeout=timing["ready"])
-    loop.attach(surface)
-    loop.expect("grid", timeout=timing["ready"], surface_id=surface)
+    """One (input reply ms, first eligible screen showing it ms) pair per character. A screen that
+    arrived before the reply counts when it is numbered above the fence; one numbered at or below
+    never does. Arrival times are the reader's."""
+    loop.start(surface, timing["ready"])
+    loop.wait(lambda e: e.get("t") == "grid" and e.get("surface_id") == surface, timing["ready"])
     results = []
     for count in range(1, len(TYPED) + 1):
+        since = loop.mark()
         sent = time.monotonic()
-        loop.send(id=count + 1, gen=1, cmd="input", surface_id=surface, text=TYPED[count - 1])
-        reply = loop.result(count + 1)
-        replied = time.monotonic()
+        loop.send(id=count + 1, cmd="input", surface_id=surface, text=TYPED[count - 1])
+        replied, reply = loop.wait(
+            lambda e: e.get("t") == "result" and e.get("id") == count + 1, timing["shown"] + 5, since)
         fence = reply.get("after_seq")
         shown = None
-        deadline = replied + timing["shown"]
-        while fence is not None and time.monotonic() < deadline:
+        if fence is not None:
             try:
-                event = loop.expect("grid", timeout=max(deadline - time.monotonic(), 0.001), surface_id=surface)
-            except (TimeoutError, AssertionError):
-                break
-            if event.get("seq", 0) > fence and shows({"render_grid": event["grid"]}, TYPED[:count]):
-                shown = time.monotonic()
-                break
+                shown, _ = loop.wait(
+                    lambda e: eligible_grid(e, surface, fence, TYPED[:count]), timing["shown"], since)
+            except TimeoutError:
+                shown = None
         results.append(((replied - sent) * 1000, None if shown is None else (shown - sent) * 1000))
     return results
 
@@ -232,7 +261,7 @@ def main(argv, connect=None, timing=None, loop_factory=None) -> int:
             try:
                 if argv[0] == "echo":
                     return 0 if report(measure_echo(cmux, surface, timing), *SAMPLE) else 1
-                loop = (loop_factory or (lambda: HostLoop(keys.program())))()
+                loop = (loop_factory or (lambda: HostLoop.running(keys.program())))()
                 try:
                     return 0 if report(measure_host_echo(loop, surface, timing), *BASELINE) else 1
                 finally:
