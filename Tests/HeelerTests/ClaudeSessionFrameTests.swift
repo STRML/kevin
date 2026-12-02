@@ -162,7 +162,49 @@ struct ClaudeSessionFrameTests {
         print(
             "PERF claude.session scroll contentPt=\(Int(timeline.contentSize.height)) worstStepMs=\(String(format: "%.1f", stepWorst)) "
                 + "longestGapMs=\(String(format: "%.1f", frames.longestGapMs)) footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
+        // Scroll back the way a reader does: ask for older history page after page, until 40 MB of the file is
+        // loaded or it reaches the start, showing each page and timing it to the next frame.
+        var page = 0
+        var worstPage = (ms: 0.0, gap: 0.0, entries: 0)
+        while snapshot.older != .reachedStart, page < 120 {
+            frames.reset()
+            let start = CACurrentMediaTime()
+            snapshot = await engine.loadOlder(context: context, automatic: false)
+            while snapshot.older == .loading {
+                snapshot = await engine.loadOlder(context: context, automatic: false)
+            }
+            _ = await show(snapshot)
+            timeline.setContentOffset(.zero, animated: false)
+            window.layoutIfNeeded()
+            let toFrame = Self.ms(start, await frames.next())
+            page += 1
+            if frames.longestGapMs > worstPage.gap { worstPage = (toFrame, frames.longestGapMs, snapshot.transcript.entries.count) }
+            if page % 10 == 0 {
+                print(
+                    "GROWTH claude.session.older page=\(page) entries=\(snapshot.transcript.entries.count) "
+                        + "readOffsetMB=\(String(format: "%.1f", Double(snapshot.readOffset) / 1_048_576)) "
+                        + "contentPt=\(Int(timeline.contentSize.height)) footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
+            }
+        }
+        print(
+            "PERF claude.session.older pages=\(page) entries=\(snapshot.transcript.entries.count) older=\(snapshot.older) "
+                + "worstPageToFrameMs=\(String(format: "%.1f", worstPage.ms)) worstPageGapMs=\(String(format: "%.1f", worstPage.gap)) "
+                + "atEntries=\(worstPage.entries) footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
+        frames.reset()
+        var olderStepWorst = 0.0
+        let olderTravel = max(0, timeline.contentSize.height - timeline.bounds.height)
+        for step in 0...60 {
+            let start = CACurrentMediaTime()
+            timeline.setContentOffset(CGPoint(x: 0, y: olderTravel * Double(step) / 60), animated: false)
+            window.layoutIfNeeded()
+            olderStepWorst = max(olderStepWorst, Self.ms(start))
+            _ = await frames.next()
+        }
+        print(
+            "PERF claude.session.olderScroll contentPt=\(Int(timeline.contentSize.height)) worstStepMs=\(String(format: "%.1f", olderStepWorst)) "
+                + "longestGapMs=\(String(format: "%.1f", frames.longestGapMs)) footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
         #expect((gaps.last ?? 0) < 250, "an append blocked the main thread for \(gaps.last ?? 0) ms")
+        #expect(worstPage.gap < 250, "an older page blocked the main thread for \(worstPage.gap) ms")
     }
 }
 #endif
