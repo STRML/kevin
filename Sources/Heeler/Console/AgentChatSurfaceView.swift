@@ -183,11 +183,10 @@ struct AgentChatSurfaceView: View {
 
     var body: some View {
         let _ = PerfTrace.count("AgentChatSurfaceView.body")
-        GeometryReader { proxy in
+        AgentDetailViewport(window: sceneWindow?.window ?? mountedWindow.window) {
             presentedSurface
                 .environment(\.agentDisplayDensity, density)
                 .environment(\.chatTextPercent, ChatTextSettings.percent(stored: storedChatSize))
-                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
         .confirmationDialog(
             switchQuestion?.title ?? "", isPresented: switchQuestionShown, titleVisibility: .visible,
@@ -520,7 +519,7 @@ struct AgentChatSurfaceView: View {
             }
         }
         .padding(.top, topInset)
-        .typingNavigationHeader(headerTop: backHeaderTop, contentTop: topInset + headerObstruction) {
+        .typingNavigationHeader(headerTop: backHeaderTop, contentTop: topInset + headerObstruction, background: themeColors.background) {
             AgentDetailHeaderBackdrop(color: themeColors.background, top: backHeaderTop)
             KeyedContent(key: headerChromeKey) {
                 AgentDetailHeader(

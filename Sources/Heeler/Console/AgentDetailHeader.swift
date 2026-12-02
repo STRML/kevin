@@ -880,6 +880,30 @@ extension EnvironmentValues {
     @Entry var usesVerticalToolbar = false
 }
 
+/// The native side bar can inset the entire detail. Give the terminal and its input rows
+/// the part of their column inside the window's hardware safe area, down to the home indicator.
+struct AgentDetailViewport<Content: View>: View {
+    let window: UIWindow?
+    @ViewBuilder let content: () -> Content
+    @Environment(\.usesVerticalToolbar) private var verticalToolbar
+    @Environment(\.layoutDirection) private var direction
+
+    var body: some View {
+        GeometryReader { proxy in
+            let frame = proxy.frame(in: .global)
+            let safe = verticalToolbar ? window?.safeAreaLayoutGuide.layoutFrame : nil
+            let left = max(0, (safe?.minX ?? frame.minX) - frame.minX)
+            let right = max(0, frame.maxX - (safe?.maxX ?? frame.maxX))
+            let bottom = max(0, frame.maxY - (safe?.maxY ?? frame.maxY))
+            content()
+                .frame(width: max(0, proxy.size.width - left - right),
+                       height: max(0, proxy.size.height - bottom), alignment: .top)
+                .padding(.leading, direction == .leftToRight ? left : right)
+        }
+        .ignoresSafeArea(.container, edges: verticalToolbar ? [.horizontal, .bottom] : [])
+    }
+}
+
 #if compiler(>=6.4)
 @available(iOS 27.1, *)
 private struct VerticalToolbarReader: ViewModifier {
@@ -945,6 +969,7 @@ extension EnvironmentValues {
     @Entry var movesConsoleTabsForTyping = false
     @Entry var consoleKeyboardNavigation: ConsoleKeyboardNavigation? = nil
     @Entry var hostsTypingNavigation = false
+    @Entry var isInTypingHeader = false
 }
 
 struct TypingNavigationSlot<Bar: View>: View {
@@ -966,6 +991,7 @@ struct TypingNavigationSlot<Bar: View>: View {
 private struct TypingNavigationHeader<Header: View>: ViewModifier {
     let headerTop: CGFloat
     let contentTop: CGFloat
+    let background: Color
     @ViewBuilder let header: () -> Header
     @Environment(\.detailBarRow) private var nativeBar
     @State private var rowHeight: CGFloat = 0
@@ -976,9 +1002,15 @@ private struct TypingNavigationHeader<Header: View>: ViewModifier {
             .padding(.top, rowHeight > 0 ? rowTop - contentTop + rowHeight : 0)
             .overlayPreferenceValue(TypingNavigationPreference.self) { switcher in
                 ZStack(alignment: .top) {
+                    if switcher != nil {
+                        background
+                            .frame(height: rowTop + rowHeight)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                     header()
                     VStack(spacing: 0) {
-                        if let switcher { switcher }
+                        if let switcher { switcher.environment(\.isInTypingHeader, true) }
                     }
                     .frame(maxWidth: .infinity)
                     .fixedSize(horizontal: false, vertical: true)
@@ -993,9 +1025,9 @@ private struct TypingNavigationHeader<Header: View>: ViewModifier {
 
 extension View {
     func typingNavigationHeader<Header: View>(
-        headerTop: CGFloat, contentTop: CGFloat, @ViewBuilder _ header: @escaping () -> Header
+        headerTop: CGFloat, contentTop: CGFloat, background: Color = .clear, @ViewBuilder _ header: @escaping () -> Header
     ) -> some View {
-        modifier(TypingNavigationHeader(headerTop: headerTop, contentTop: contentTop, header: header))
+        modifier(TypingNavigationHeader(headerTop: headerTop, contentTop: contentTop, background: background, header: header))
     }
 }
 
