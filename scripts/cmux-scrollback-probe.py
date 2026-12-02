@@ -24,7 +24,9 @@ frames   Samples replays (anchor "screen") of the surface you name and writes on
 
 Timings in `frames` are a serial loop: one replay, then at most one wheel input per turn. `replay_ms` and
 `input_ms` are the calls' own round trips; `wheel_at_ms` is when each wheel was actually sent, so the real wheel
-cadence is read from the `wheel` lines, not from --gap-ms.
+cadence is read from the `wheel` lines, not from --gap-ms. A wheel input call returning is not a redraw: the
+capture runs on for --settle-ms (default 1500) after the last wheel, and the summary says how many frames
+arrived after it, and flags a run where none did.
 """
 
 from __future__ import annotations
@@ -217,10 +219,15 @@ def frames(cmux, args):
     count = 0
     baseline = False
     next_wheel = None
+    last_wheel = None
+    after_last_wheel = 0
     started = time.perf_counter()
     with Path(args.out).open("w", encoding="utf-8") as file:
-        while time.perf_counter() - started < args.seconds:
+        while True:
             now = time.perf_counter()
+            settling = last_wheel is not None and now - last_wheel < args.settle_ms / 1000
+            if now - started >= args.seconds and not settling:
+                break
             input_ms = None
             if baseline and wheel < args.wheel and now >= next_wheel:
                 code = 64 if args.direction == "up" else 65
@@ -228,6 +235,8 @@ def frames(cmux, args):
                 send(cmux, args.surface, "\x1b[<%d;%d;%dM" % (code, args.column, args.row))
                 input_ms = (time.perf_counter() - sent) * 1000
                 wheel += 1
+                last_wheel = sent
+                after_last_wheel = 0
                 next_wheel = time.perf_counter() + args.gap_ms / 1000
                 file.write(json.dumps({
                     "kind": "wheel", "n": wheel, "wheel_at_ms": round((sent - started) * 1000, 1),
@@ -240,6 +249,8 @@ def frames(cmux, args):
                 continue
             last = seen
             count += 1
+            if last_wheel is not None:
+                after_last_wheel += 1
             file.write(json.dumps({
                 "kind": "frame", "baseline": not baseline, "at_ms": round((time.perf_counter() - started) * 1000, 1),
                 "replay_ms": round(ms, 1), "wheels_sent": wheel, "columns": grid.get("columns"),
@@ -254,9 +265,13 @@ def frames(cmux, args):
         partial = not baseline or wheel < args.wheel
         file.write(json.dumps({
             "kind": "summary", "frames": count, "wheels_sent": wheel, "wheels_requested": args.wheel,
-            "baseline": baseline, "partial": partial}) + "\n")
-    print("%d frames, %d of %d wheel events, written to %s%s" % (
-        count, wheel, args.wheel, args.out, " (PARTIAL)" if partial else ""))
+            "baseline": baseline, "partial": partial, "frames_after_last_wheel": after_last_wheel,
+            "last_wheel_age_ms": None if last_wheel is None else round((time.perf_counter() - last_wheel) * 1000, 1),
+            "redraw_unobserved_after_last_wheel": last_wheel is not None and after_last_wheel == 0}) + "\n")
+    print("%d frames, %d of %d wheel input calls sent, %d frame(s) seen after the last wheel, written to %s%s" % (
+        count, wheel, args.wheel, after_last_wheel, args.out, " (PARTIAL)" if partial else ""))
+    if last_wheel is not None and after_last_wheel == 0:
+        print("no redraw was seen after the last wheel input: it may have drawn after the capture ended", file=sys.stderr)
     if partial:
         print("partial run: %s" % (
             "no baseline frame was seen" if not baseline else "fewer wheel events than requested"), file=sys.stderr)
@@ -280,6 +295,7 @@ def main(argv):
     parser.add_argument("--confirm-fixture", action="store_true")
     parser.add_argument("--direction", choices=("up", "down"), default="up")
     parser.add_argument("--gap-ms", type=float, default=16)
+    parser.add_argument("--settle-ms", type=float, default=1500)
     parser.add_argument("--column", type=int, default=10)
     parser.add_argument("--row", type=int, default=10)
     args = parser.parse_args(argv)
