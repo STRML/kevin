@@ -23,7 +23,9 @@ struct InputShortcutStripPresentationTests {
             wrappedValue: TerminalKeyConfiguration(), TerminalKeyConfiguration.defaultsKey, store: defaults)
         #expect(restored.wrappedValue.items == [.key(.function(.f5))] + initial.items.filter { $0 != .key(.tab) })
         storage.wrappedValue = TerminalKeyConfiguration()
-        #expect(restored.wrappedValue == initial)
+        let reset = AppStorage<TerminalKeyConfiguration>(
+            wrappedValue: TerminalKeyConfiguration(rawValue: ""), TerminalKeyConfiguration.defaultsKey, store: defaults)
+        #expect(reset.wrappedValue == initial)
     }
 
     @Test func unsupportedAndDuplicateIDsAreIgnoredAndAnEmptySelectionIsKept() {
@@ -46,12 +48,17 @@ struct InputShortcutStripPresentationTests {
                 let size = host.sizeThatFits(in: CGSize(width: 200, height: 200))
                 #expect(size == CGSize(width: metrics.target, height: metrics.target))
             }
+            for (armed, locked) in [(false, false), (true, false), (true, true)] {
+                let host = UIHostingController(rootView: row.face(armed: armed, locked: locked).fixedSize())
+                #expect(host.sizeThatFits(in: CGSize(width: 200, height: 200)) == CGSize(width: metrics.face, height: metrics.face))
+            }
             #expect(metrics.target >= 44 && metrics.face <= metrics.target)
             if percent == 100 { #expect(metrics.face == 40) }
             for width in [320.0, 390.0, 669.0] {
                 let slots = metrics.pageCapacity(width: width)
                 #expect(slots > 0)
-                #expect(CGFloat(slots) * metrics.target <= width)
+                let usedWidth = CGFloat(slots) * metrics.target + CGFloat(slots - 1) * metrics.pageSpacing(width: width)
+                #expect(abs(usedWidth - width) < 0.001)
             }
         }
     }

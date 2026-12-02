@@ -19,6 +19,7 @@ struct PinnedPasteControl: UIViewRepresentable {
     let backgroundColor: UIColor
     /// A fixed corner radius, or nil for a capsule.
     var cornerRadius: CGFloat? = nil
+    var symbolScale: CGFloat = 1
     let paste: (String) -> Void
 
     /// The Direct Input key caps' translucent `secondarySystemFill`
@@ -49,24 +50,26 @@ struct PinnedPasteControl: UIViewRepresentable {
         return PinnedPasteView(
             backgroundColor: backgroundColor.resolvedColor(with: traits),
             foregroundColor: UIColor.label.resolvedColor(with: traits),
-            cornerRadius: cornerRadius, paste: paste)
+            cornerRadius: cornerRadius, symbolScale: symbolScale, paste: paste)
     }
 
     func updateUIView(_ view: PinnedPasteView, context: Context) {
         view.onPaste = paste
+        view.symbolScale = symbolScale
     }
 }
 
 final class PinnedPasteView: UIView {
     var onPaste: (String) -> Void
+    private let control: UIPasteControl
+    var symbolScale: CGFloat { didSet { if symbolScale != oldValue { setNeedsLayout() } } }
 
     init(
-        backgroundColor: UIColor, foregroundColor: UIColor, cornerRadius: CGFloat?,
+        backgroundColor: UIColor, foregroundColor: UIColor, cornerRadius: CGFloat?, symbolScale: CGFloat = 1,
         paste: @escaping (String) -> Void
     ) {
         onPaste = paste
-        super.init(frame: .zero)
-        pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
+        self.symbolScale = symbolScale
 
         let configuration = UIPasteControl.Configuration()
         configuration.displayMode = .iconOnly
@@ -78,16 +81,20 @@ final class PinnedPasteView: UIView {
         }
         configuration.baseForegroundColor = foregroundColor
         configuration.baseBackgroundColor = backgroundColor
-        let control = UIPasteControl(configuration: configuration)
+        control = UIPasteControl(configuration: configuration)
+        super.init(frame: .zero)
+        pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
         control.target = self
-        control.translatesAutoresizingMaskIntoConstraints = false
         addSubview(control)
-        NSLayoutConstraint.activate([
-            control.topAnchor.constraint(equalTo: topAnchor),
-            control.leadingAnchor.constraint(equalTo: leadingAnchor),
-            control.trailingAnchor.constraint(equalTo: trailingAnchor),
-            control.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // The system owns the Paste glyph. Scale it while keeping the final
+        // visible control and its tap area pinned to the full supplied bounds.
+        control.bounds = CGRect(x: 0, y: 0, width: bounds.width / symbolScale, height: bounds.height / symbolScale)
+        control.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        control.transform = CGAffineTransform(scaleX: symbolScale, y: symbolScale)
     }
 
     @available(*, unavailable)

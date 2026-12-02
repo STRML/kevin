@@ -7,6 +7,7 @@ import UIKit
 @MainActor
 struct AgentDirectInputChromeContext {
     struct Presentation {
+        let textPercent: Int
         let status: AgentStatus
         let hostTelemetry: HostTelemetryPresentation?
         let changes: AgentDetailChanges?
@@ -63,7 +64,7 @@ struct AgentDirectInputChrome: View {
                     changes: presentation.changes, chromeColorScheme: presentation.chromeColorScheme)
             }
             AgentTerminalKeyStrip(
-                surface: .directInput, keyboardControl: interactions.keyboardControl,
+                surface: .directInput, percent: presentation.textPercent, keyboardControl: interactions.keyboardControl,
                 toggleKeyboard: interactions.toggleKeyboard, sendKey: interactions.sendQuickKey,
                 paste: interactions.paste) { moreMenu }
                 .modifier(AgentCompactStatusGesture(density: density, revealed: $revealsStatus))
@@ -93,90 +94,156 @@ struct AgentDirectInputChrome: View {
                 restoreComposerThen: interactions.restoreComposerThen)
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 12, weight: .semibold))
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(.rect)
-        .buttonStyle(AgentTerminalKeyButtonStyle())
         .accessibilityLabel("More")
         .accessibilityHint("Opens Agent actions")
         .agentCloseConfirmation(interactions.actions.closeConfirmation)
     }
 }
 
-/// Both Agent terminal input modes use the same keys and one-shot modifiers.
+/// The keyboard toggle stays at the leading edge. Other shortcuts scroll in pages
+/// of whole keys, including after rotation or a change in terminal text size.
 struct AgentTerminalKeyStrip<More: View>: View {
     let surface: InputShortcutStripPresentation.Surface
+    let percent: Int
     let keyboardControl: TerminalKeyboardControl
     let toggleKeyboard: () -> Void
     let sendKey: (AgentQuickKey) -> Void
     let paste: (String) -> Void
     @ViewBuilder let more: () -> More
+    @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keys = TerminalKeyConfiguration()
+    @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
     @Environment(\.colorScheme) private var colorScheme
+    @State private var editsKeys = false
+
+    private var metrics: TerminalKeyMetrics { TerminalKeyMetrics(percent: percent) }
 
     var body: some View {
-        InputShortcutStripRow(
-            strip: InputShortcutStripPresentation(surface: surface),
-            keyAccessibilityHint: String(localized: "Sends this key directly to the Agent"), sendKey: sendKey
-        ) { item in
-            switch item {
-            case .keyboard:
-                Button(action: toggleKeyboard) { Image(systemName: "keyboard") }
-                    .buttonStyle(AgentTerminalKeyButtonStyle())
-                    .accessibilityLabel("Toggle Keyboard")
-            case .modifier(let modifier):
-                let armed = keyboardControl.isModifierArmed(modifier)
-                Button { keyboardControl.toggleModifier(modifier) } label: { Text(modifier.legend) }
-                    .buttonStyle(AgentTerminalKeyButtonStyle(armed: armed))
-                    .accessibilityLabel(modifier.spokenName)
-                    .accessibilityAddTraits(armed ? .isSelected : [])
-                    .accessibilityHint("Applies to the next terminal key")
-            case .paste:
-                PinnedPasteControl(backgroundColor: PinnedPasteControl.keyCapFill, paste: paste)
-                    .id(colorScheme)
-                    .frame(width: 44, height: 44)
-                    .accessibilityHint(surface == .agentComposer
-                        ? String(localized: "Pastes the clipboard into the draft")
-                        : String(localized: "Pastes the clipboard into the Agent"))
-            case .more:
-                more()
-            case .key:
-                EmptyView()
+        HStack(spacing: TerminalKeyMetrics.gap) {
+            keyControl(.keyboard)
+            GeometryReader { proxy in
+                let strip = InputShortcutStripPresentation(surface: surface, keys: keys)
+                let items = Array(strip.leadingItems.dropFirst()) + [.edit]
+                let width = proxy.size.width
+                let capacity = metrics.pageCapacity(width: width)
+                let spacing = metrics.pageSpacing(width: width)
+                let pages = (items.count + capacity - 1) / capacity
+                ScrollView(.horizontal) {
+                    HStack(spacing: 0) {
+                        ForEach(0..<pages, id: \.self) { @Sendable page in
+                            let start = page * capacity
+                            let end = min(start + capacity, items.count)
+                            HStack(spacing: spacing) {
+                                ForEach(items[start..<end], id: \.self) { @Sendable item in
+                                    MainActorContent { keyControl(item) }
+                                }
+                            }
+                            .frame(width: width, alignment: .leading)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollTargetBehavior(.paging)
+                .defaultScrollAnchor(.leading)
+                .scrollIndicators(.hidden)
+            }
+        }
+        .padding(.horizontal, density.horizontalInset)
+        .frame(height: metrics.target)
+        .background(Color(uiColor: .secondarySystemBackground))
+        .onChange(of: keys) { previous, current in
+            for case .modifier(let modifier) in previous.items where !current.items.contains(.modifier(modifier)) {
+                keyboardControl.setModifierArmed(modifier, armed: false)
+            }
+        }
+        .sheet(isPresented: $editsKeys) {
+            NavigationStack {
+                TerminalKeysSettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { editsKeys = false }
+                        }
+                    }
             }
         }
     }
+
+    func keyControl(_ item: InputShortcutStripItem) -> some View {
+        let modifier: TerminalKeyModifiers = if case .modifier(let value) = item { value } else { [] }
+        let armed = !modifier.isEmpty && keyboardControl.isModifierArmed(modifier)
+        let locked = !modifier.isEmpty && keyboardControl.lockedModifiers.contains(modifier)
+        return ZStack {
+            face(armed: armed, locked: locked)
+                .accessibilityHidden(true)
+            control(item)
+                .font(.system(size: metrics.symbol, weight: .medium))
+                .foregroundStyle(armed ? Color.white : .primary)
+                .buttonStyle(TerminalKeyHitStyle(side: metrics.target))
+                .frame(width: metrics.target, height: metrics.target)
+        }
+        .frame(width: metrics.target, height: metrics.target)
+    }
+
+    func face(armed: Bool, locked: Bool) -> some View {
+        RoundedRectangle(cornerRadius: metrics.radius)
+            .fill(armed ? Color.accentColor : Color(uiColor: PinnedPasteControl.keyCapFill))
+            .frame(width: metrics.face, height: metrics.face)
+            .overlay(alignment: .bottom) {
+                if locked {
+                    Capsule().fill(.white).frame(width: metrics.face / 3, height: 2)
+                        .padding(.bottom, 3)
+                }
+            }
+    }
+
+    @ViewBuilder private func control(_ item: InputShortcutStripItem) -> some View {
+        switch item {
+        case .keyboard:
+            Button(action: toggleKeyboard) { item.legend }.accessibilityLabel(item.name)
+        case .modifier(let modifier):
+            let locked = keyboardControl.lockedModifiers.contains(modifier)
+            let lockTitle = locked ? String(localized: "Unlock modifier") : String(localized: "Lock modifier")
+            Button { keyboardControl.toggleModifier(modifier) } label: { item.legend }
+                .accessibilityLabel(item.name)
+                .accessibilityValue(locked ? String(localized: "Locked") :
+                    (keyboardControl.isModifierArmed(modifier) ? String(localized: "Armed") : ""))
+                .contextMenu { Button(lockTitle) { keyboardControl.toggleModifierLock(modifier) } }
+                .accessibilityAction(named: Text(lockTitle)) { keyboardControl.toggleModifierLock(modifier) }
+        case .paste:
+            PinnedPasteControl(backgroundColor: .clear, symbolScale: metrics.symbol / 17, paste: paste)
+                .id(colorScheme)
+                .accessibilityHint(surface == .agentComposer
+                    ? String(localized: "Pastes the clipboard into the draft")
+                    : String(localized: "Pastes the clipboard into the Agent"))
+        case .key(.backspace):
+            TerminalBackspaceButton(usesSymbol: true, isToolbar: true, keySymbolSize: metrics.symbol) {
+                send(.backspace)
+            }
+        case .key(let key):
+            Button { send(key) } label: { item.legend }
+                .accessibilityLabel(item.name)
+                .accessibilityHint("Sends this key directly to the Agent")
+        case .more:
+            more()
+        case .edit:
+            Button { editsKeys = true } label: { item.legend }.accessibilityLabel(item.name)
+        }
+    }
+
+    private func send(_ key: AgentQuickKey) {
+        UIDevice.current.playInputClick()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        sendKey(key)
+    }
 }
 
-struct AgentTerminalKeyButtonStyle: ButtonStyle {
-    var armed = false
+private struct TerminalKeyHitStyle: ButtonStyle {
+    let side: CGFloat
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(armed ? Color.white : .primary)
-            .frame(minWidth: 32, minHeight: 32)
-            .background(armed ? Color.accentColor : Color(uiColor: .secondarySystemFill), in: Capsule())
-            .frame(width: 44, height: 44)
+            .lineLimit(1)
+            .frame(width: side, height: side)
             .contentShape(.rect)
-            .opacity(configuration.isPressed ? 0.7 : 1)
-    }
-}
-
-private extension TerminalKeyModifiers {
-    var legend: String {
-        switch self {
-        case .control: "⌃"
-        case .option: "⌥"
-        case .command: "⌘"
-        default: "⇧"
-        }
-    }
-
-    var spokenName: String {
-        switch self {
-        case .control: String(localized: "Control")
-        case .option: String(localized: "Option")
-        case .command: String(localized: "Command")
-        default: String(localized: "Shift")
-        }
+            .opacity(configuration.isPressed ? 0.65 : 1)
     }
 }

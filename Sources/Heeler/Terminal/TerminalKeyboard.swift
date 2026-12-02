@@ -4,7 +4,7 @@ import UIKit
 /// One-shot sticky modifiers for the terminal key surfaces (issue #270).
 /// Tapping Ctrl, Alt, or Shift arms the modifier for the next key only;
 /// firing any key consumes and clears it.
-/// There is deliberately no lock mode.
+/// The quick-key row can also explicitly lock a modifier for subsequent keys.
 struct TerminalKeyModifiers: OptionSet, Sendable, Hashable {
     let rawValue: UInt8
 

@@ -108,7 +108,7 @@ struct AgentControlKeyboard: View {
     }
 
     private func clearModifiers() {
-        keyboardControl.setModifierArmed([.control, .option, .shift], armed: false)
+        keyboardControl.setModifierArmed([.control, .option, .command, .shift], armed: false)
     }
 }
 

@@ -218,6 +218,15 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Terminal") {
+                NavigationLink {
+                    TerminalKeysSettingsView()
+                } label: {
+                    Label("Keys", systemImage: "keyboard")
+                }
+                .accessibilityIdentifier("settings.terminal.keys")
+            }
+
             Section {
                 NavigationLink {
                     AgentUsageSettingsView(console: console)
@@ -375,5 +384,54 @@ struct ExternalLinkRow: View {
             }
         }
         .accessibilityAddTraits(.isLink)
+    }
+}
+
+struct TerminalKeysSettingsView: View {
+    @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keys = TerminalKeyConfiguration()
+
+    var body: some View {
+        List {
+            Section("On the quick row") {
+                ForEach(keys.items, id: \.self) { @Sendable item in
+                    MainActorContent { keyLabel(item) }
+                }
+                .onMove { offsets, destination in
+                    keys.move(from: offsets, to: destination)
+                }
+                .onDelete { offsets in
+                    var edited = keys
+                    for index in offsets { edited.remove(keys.items[index]) }
+                    keys = edited
+                }
+            }
+            Section("Available keys") {
+                ForEach(TerminalKeyConfiguration.available.filter { !keys.items.contains($0) }, id: \.self) { @Sendable item in
+                    MainActorContent {
+                        Button { keys.add(item) } label: {
+                            HStack {
+                                keyLabel(item)
+                                Spacer()
+                                Image(systemName: "plus.circle").accessibilityHidden(true)
+                            }
+                        }
+                        .accessibilityLabel(Text("Add \(item.name)"))
+                    }
+                }
+            }
+            Section {
+                Button("Reset to Default") { keys = TerminalKeyConfiguration() }
+                    .disabled(keys == TerminalKeyConfiguration())
+            }
+        }
+        .environment(\.editMode, .constant(.active))
+        .navigationTitle("Keys")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func keyLabel(_ item: InputShortcutStripItem) -> some View {
+        Label { Text(verbatim: item.name) } icon: {
+            item.legend.font(.body.weight(.medium)).accessibilityHidden(true)
+        }
     }
 }

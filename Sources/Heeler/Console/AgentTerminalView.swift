@@ -1374,6 +1374,7 @@ struct AgentTerminalView: View {
         AgentDirectInputChrome(
             context: AgentDirectInputChromeContext(
                 presentation: .init(
+                    textPercent: terminal.zoom.percent,
                     status: agent.agent.status,
                     hostTelemetry: hostTelemetry,
                     changes: statusChanges,
@@ -1445,7 +1446,7 @@ struct AgentTerminalView: View {
             collapsesWithoutKeyboard: false,
             terminalKeys: { toggle in
                 AgentTerminalKeyStrip(
-                    surface: .agentComposer, keyboardControl: keyboardControl, toggleKeyboard: toggle,
+                    surface: .agentComposer, percent: terminal.zoom.percent, keyboardControl: keyboardControl, toggleKeyboard: toggle,
                     sendKey: sendAgentQuickKey, paste: composer.insertIntoDraft) { EmptyView() }
             },
             interrupt: stopInterrupt,
