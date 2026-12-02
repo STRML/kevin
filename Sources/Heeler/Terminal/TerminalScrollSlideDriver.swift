@@ -195,6 +195,7 @@ final class TerminalScrollSlideDriver {
             self.baseline = rows
             forgetBands()
             if !observing { easeBack() }
+            observing = true
             lastMovement = now
         }
     }

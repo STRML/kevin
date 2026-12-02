@@ -357,6 +357,31 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.shown.isEmpty)
     }
 
+    @Test func aRedrawMidDragLeavesTheRestOfTheDragOnTheGridAndTeachesTheNextTouch() {
+        let (driver, fake) = make()
+        fake.footer = 2
+        driver.begin(at: ms(0))
+        driver.drag(by: 30, at: ms(8))
+        fake.redraw()
+        driver.tick(at: ms(16))
+        let shownAfterRedraw = fake.shown.count
+        #expect(fake.shown.last?.offset == 0)
+        driver.drag(by: 25, at: ms(24))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(32))
+        fake.present()
+        driver.tick(at: ms(40))
+        driver.drag(by: 25, at: ms(48))
+        #expect(fake.shown.count == shownAfterRedraw)
+        #expect(driver.offset == 0)
+        driver.lift(gliding: false, at: ms(50))
+        #expect(!driver.tick(at: ms(50) + TerminalScrollSlideDriver.settleAfter))
+        driver.begin(at: ms(600))
+        #expect(fake.pinned.last == TerminalPinnedBands(top: 0, bottom: 2))
+        driver.drag(by: 11, at: ms(608))
+        #expect(fake.shown.last?.offset == 11)
+    }
+
     @Test func aChangeOfScreenHeightForgetsTheBands() {
         let (driver, fake) = make(known: false)
         fake.footer = 2
