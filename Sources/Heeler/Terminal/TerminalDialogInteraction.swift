@@ -158,7 +158,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
             TerminalDialogLayout(dialog: $0, screen: read, viewport: viewport, columns: mapper.columns,
                                  firstRow: top, live: viewport.count == mapper.rows, tracksMouse: grid.tracksMouse)
         } }
-        view.clickConfirmation?.keep(dialog: dialog, layout: newLayout)
+        view.clickConfirmation?.keep(dialog: dialog, layout: newLayout, sequence: next.sequence)
         if previous != dialog || newLayout != layout {
             let armed = arm.choice != nil
             if grid.tracksMouse && layout?.tracksMouse == false { clear() } else { disarm() }
@@ -327,16 +327,17 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
     /// Types a choice of the dialog on screen as its program takes it, where the program may read the mouse
     /// and still not take a click: the confirmation's Send for Antigravity CLI's menu. False when the
     /// screen is not that dialog or an answer is already on its way.
-    func answer(_ choice: TerminalDialogChoice, in fingerprint: DialogFingerprint?) -> Bool {
+    func answer(_ choice: TerminalDialogChoice, in fingerprint: DialogFingerprint?,
+                finished: @escaping @MainActor (TerminalClickConfirmation.Writing) -> Void) -> Bool {
         refreshNow()
         guard sending == nil, let frame, let dialog, dialog.fingerprint == fingerprint,
               layout?.targets.contains(where: { $0.choice == choice }) == true else { return false }
-        typeAnswer(choice, on: dialog, frame: frame, mouseAllowed: true)
+        typeAnswer(choice, on: dialog, frame: frame, mouseAllowed: true, finished: finished)
         return true
     }
 
     private func typeAnswer(_ choice: TerminalDialogChoice, on dialog: BlockedDialog, frame: TerminalDialogFrame,
-                            mouseAllowed: Bool) {
+                            mouseAllowed: Bool, finished: @escaping @MainActor (TerminalClickConfirmation.Writing) -> Void = { _ in }) {
         if let window = view?.window { window.addGestureRecognizer(outside) }
         sending = Task { [weak self] in
             guard let self else { return }
@@ -352,7 +353,9 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
                     return !Task.isCancelled
                 }
                 if !Task.isCancelled, plan.focusesInput { source?.focusInput() }
+                finished(.sent)
             } catch {
+                finished(mayHaveTyped ? .unknown : .notSent)
                 if !mayHaveTyped { lastSent = nil }
                 guard self.view?.window?.windowScene?.activationState == .foregroundActive, source?.frame() != nil else { return }
                 if mayHaveTyped { notice(String(localized: "Answer stopped. Check the terminal before trying again.")) }

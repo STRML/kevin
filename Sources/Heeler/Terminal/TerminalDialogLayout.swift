@@ -183,10 +183,14 @@ struct TerminalDialogArm {
 /// How the choice is answered follows the program: Claude Code takes a click on the option's label,
 /// Antigravity CLI's menu takes its digit and no click. The hold follows the dialog, not the screen:
 /// it stays while the dialog is the one that was tapped and still offers the choice, however the rest
-/// of the screen repaints or the dialog moves. Send aims a click at where the choice is then.
+/// of the screen repaints or the dialog moves. Send aims at where the choice is then, and only while
+/// the pane's input is where the tap left it: a dialog that looks the same after other input is not
+/// the one that was tapped.
 ///
-/// After Send the answer is watched, not assumed: it is sending until a newer screen shows the dialog
-/// closed or changed, and not delivered when the same dialog is still there at the deadline.
+/// After Send the answer is watched, not assumed. It is sending while the write is under way and until
+/// a screen newer than the Send shows the dialog closed or changed, and not delivered when the write
+/// did not leave, or when the same dialog is still there at the deadline, which runs from the write's
+/// landing.
 @MainActor
 @Observable
 final class TerminalClickConfirmation {
@@ -197,6 +201,13 @@ final class TerminalClickConfirmation {
         case keys
 
         static func of(_ program: ChatProgram) -> Self { program == .agy ? .keys : .click }
+    }
+
+    /// How a typed answer ended: it left, it never left, or it may have left.
+    enum Writing: Sendable {
+        case sent
+        case notSent
+        case unknown
     }
 
     struct Reading {
@@ -217,25 +228,31 @@ final class TerminalClickConfirmation {
 
     /// A choice that was sent and not yet seen to land.
     struct Attempt {
-        fileprivate let id = UUID()
+        fileprivate let id: UUID
         let held: Held
         fileprivate let clicks: Int
+        fileprivate let since: Int?
+        fileprivate(set) var writing: Bool
         fileprivate(set) var failed = false
     }
 
     static let defaultDeadline: Duration = .seconds(2)
+    static let defaultWriteLimit: Duration = .seconds(10)
 
     private(set) var held: Held?
     private(set) var attempt: Attempt?
     @ObservationIgnored var deliveryDeadline: Duration = TerminalClickConfirmation.defaultDeadline
+    @ObservationIgnored var writeLimit: Duration = TerminalClickConfirmation.defaultWriteLimit
     @ObservationIgnored var deliver: (CmuxPaneAttach.MouseTarget) -> Void = { _ in }
     @ObservationIgnored var onChange: () -> Void = {}
     /// Where a choice of this dialog is on the screen now, or nil when the dialog or the choice is not there.
     @ObservationIgnored var resolve: (TerminalDialogChoice, DialogFingerprint?) -> CmuxPaneAttach.MouseTarget? = { _, _ in nil }
     /// Types a choice of this dialog as the program takes it, true once the typing is under way and false
-    /// when the dialog on screen is not that one.
-    @ObservationIgnored var typeChoice: (TerminalDialogChoice, DialogFingerprint?) -> Bool = { _, _ in false }
-    @ObservationIgnored private var deadline: Task<Void, Never>?
+    /// when the dialog on screen is not that one. `finished` says how the typing ended.
+    @ObservationIgnored var typeChoice: (TerminalDialogChoice, DialogFingerprint?, @escaping @MainActor (Writing) -> Void)
+        -> Bool = { _, _, _ in false }
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private var seen: Int?
 
     static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: defaultsKey) as? Bool ?? true
@@ -268,13 +285,14 @@ final class TerminalClickConfirmation {
             return enabled && wasHeld
         }
         guard reading.confirms else { release(); answerAtOnce(target, reading); return false }
-        if let current = held, current.choice == reading.choice, current.dialog == reading.dialog {
-            release()
+        if let current = held, current.choice == reading.choice, current.dialog == reading.dialog,
+           current.target.epoch == target.epoch, current.target.acceptedInput == target.acceptedInput {
             if current.answer == .keys {
-                if typeChoice(current.choice, current.dialog) { start(current) }
+                send()
             } else {
+                release()
                 deliver(target)
-                start(current, clicks: 1)
+                start(current, id: UUID(), clicks: 1, writing: false)
             }
         } else {
             hold(Held(target: target, choice: reading.choice, label: reading.label, dialog: reading.dialog,
@@ -288,27 +306,33 @@ final class TerminalClickConfirmation {
     /// accepted since the tap, or a dialog that is gone, ends it.
     func send() {
         guard let current = held else { return }
-        switch dispatch(current, alreadyClicked: 0) {
+        let id = UUID()
+        switch dispatch(current, id: id, alreadyClicked: 0) {
         case .unavailable: return
         case .refused: release()
-        case .sent(let clicks): release(); start(current, clicks: clicks)
+        case .sent(let clicks): release(); start(current, id: id, clicks: clicks, writing: current.answer == .keys)
         }
     }
 
-    /// Sends the choice again after it was not delivered.
+    /// Sends the choice again after it was not delivered, on the same terms as the first send.
     func retry() {
         guard let failed = attempt, failed.failed else { return }
-        switch dispatch(failed.held, alreadyClicked: failed.clicks) {
+        let id = UUID()
+        switch dispatch(failed.held, id: id, alreadyClicked: failed.clicks) {
         case .unavailable: return
         case .refused: endAttempt()
-        case .sent(let clicks): start(failed.held, clicks: failed.clicks + clicks)
+        case .sent(let clicks):
+            start(failed.held, id: id, clicks: failed.clicks + clicks, writing: failed.held.answer == .keys)
         }
     }
 
     /// Releases the hold unless `Self.holds` says it survives this read of the screen, and ends an
-    /// attempt once the dialog it answered is not the one on screen.
-    func keep(dialog: BlockedDialog?, layout: TerminalDialogLayout?) {
-        if let attempt, attempt.held.dialog == nil || dialog?.fingerprint != attempt.held.dialog { endAttempt() }
+    /// attempt once a screen newer than its send shows the dialog it answered closed or changed.
+    /// `sequence` numbers the Host's screen; without it the read counts as newer.
+    func keep(dialog: BlockedDialog?, layout: TerminalDialogLayout?, sequence: Int? = nil) {
+        if let sequence { seen = sequence }
+        if let attempt, attempt.isOlder(than: sequence) == false,
+           attempt.held.dialog == nil || dialog?.fingerprint != attempt.held.dialog { endAttempt() }
         guard let current = held else { return }
         if !Self.holds(current, dialog: dialog, layout: layout) { release() }
     }
@@ -340,42 +364,60 @@ final class TerminalClickConfirmation {
         case sent(clicks: Int)
     }
 
-    private func dispatch(_ current: Held, alreadyClicked: Int) -> Dispatch {
-        guard current.answer == .click else {
-            if let fresh = resolve(current.choice, current.dialog), fresh.epoch != current.target.epoch { return .refused }
-            return typeChoice(current.choice, current.dialog) ? .sent(clicks: 0) : .unavailable
-        }
+    private func dispatch(_ current: Held, id: UUID, alreadyClicked: Int) -> Dispatch {
         guard let fresh = resolve(current.choice, current.dialog) else { return .unavailable }
-        guard fresh.epoch == current.target.epoch,
-              fresh.acceptedInput - current.target.acceptedInput <= alreadyClicked else { return .refused }
+        guard fresh.epoch == current.target.epoch else { return .refused }
+        if current.answer == .keys {
+            guard fresh.acceptedInput == current.target.acceptedInput else { return .refused }
+            let typing = typeChoice(current.choice, current.dialog) { [weak self] outcome in self?.wrote(id, outcome) }
+            return typing ? .sent(clicks: 0) : .unavailable
+        }
+        guard fresh.acceptedInput - current.target.acceptedInput <= alreadyClicked else { return .refused }
         deliver(fresh)
         return .sent(clicks: 1)
     }
 
     private func answerAtOnce(_ target: CmuxPaneAttach.MouseTarget, _ reading: Reading?) {
-        if let reading, reading.answer == .keys { _ = typeChoice(reading.choice, reading.dialog) } else { deliver(target) }
+        if let reading, reading.answer == .keys {
+            _ = typeChoice(reading.choice, reading.dialog) { _ in }
+        } else {
+            deliver(target)
+        }
     }
 
-    private func start(_ current: Held, clicks: Int = 0) {
-        let next = Attempt(held: current, clicks: clicks)
-        attempt = next
-        deadline?.cancel()
-        deadline = Task { [weak self, id = next.id, wait = deliveryDeadline] in
-            guard (try? await Task.sleep(for: wait)) != nil else { return }
-            self?.expire(id)
-        }
+    private func start(_ current: Held, id: UUID, clicks: Int, writing: Bool) {
+        attempt = Attempt(id: id, held: current, clicks: clicks, since: seen, writing: writing)
+        arm(id, after: writing ? writeLimit : deliveryDeadline)
         onChange()
     }
 
-    private func expire(_ id: UUID) {
+    private func arm(_ id: UUID, after wait: Duration) {
+        timer?.cancel()
+        timer = Task { [weak self] in
+            guard (try? await Task.sleep(for: wait)) != nil else { return }
+            self?.fail(id)
+        }
+    }
+
+    private func wrote(_ id: UUID, _ outcome: Writing) {
+        guard attempt?.id == id, attempt?.writing == true else { return }
+        guard outcome == .sent else { return fail(id) }
+        attempt?.writing = false
+        arm(id, after: deliveryDeadline)
+        onChange()
+    }
+
+    private func fail(_ id: UUID) {
         guard attempt?.id == id else { return }
+        timer?.cancel()
+        attempt?.writing = false
         attempt?.failed = true
         onChange()
     }
 
     private func endAttempt() {
-        deadline?.cancel()
-        deadline = nil
+        timer?.cancel()
+        timer = nil
         guard attempt != nil else { return }
         attempt = nil
         onChange()
@@ -390,5 +432,12 @@ final class TerminalClickConfirmation {
         held = next
         if next != nil { endAttempt() }
         onChange()
+    }
+}
+
+extension TerminalClickConfirmation.Attempt {
+    fileprivate func isOlder(than sequence: Int?) -> Bool {
+        guard let since, let sequence else { return false }
+        return sequence <= since
     }
 }
