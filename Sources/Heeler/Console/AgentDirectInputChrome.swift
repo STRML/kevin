@@ -123,11 +123,13 @@ struct AgentTerminalKeyStrip<More: View>: View {
             keyControl(.keyboard)
             GeometryReader { proxy in
                 let strip = InputShortcutStripPresentation(surface: surface, keys: keys)
-                let items = Array(strip.leadingItems.dropFirst()) + [.edit]
+                let items = Array(strip.leadingItems.dropFirst())
                 let width = proxy.size.width
+                let target = metrics.target
                 let capacity = metrics.pageCapacity(width: width)
                 let spacing = metrics.pageSpacing(width: width)
-                let pages = (items.count + capacity - 1) / capacity
+                // Reserve the final slot for Edit Keys, even when it needs a page of its own.
+                let pages = items.count / capacity + 1
                 ScrollView(.horizontal) {
                     HStack(spacing: 0) {
                         ForEach(0..<pages, id: \.self) { @Sendable page in
@@ -138,7 +140,12 @@ struct AgentTerminalKeyStrip<More: View>: View {
                                     MainActorContent { keyControl(item) }
                                 }
                             }
-                            .frame(width: width, alignment: .leading)
+                            .frame(width: width, height: target, alignment: .leading)
+                            .overlay(alignment: .trailing) {
+                                if page == pages - 1 {
+                                    MainActorContent { keyControl(.edit) }
+                                }
+                            }
                         }
                     }
                     .scrollTargetLayout()
