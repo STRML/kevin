@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import IOSurface
 import QuartzCore
 import Testing
 import UIKit
@@ -127,19 +126,6 @@ struct ScrollGateProbeTests {
 
     // MARK: G2
 
-    /// What the surface layer holds now, as a value that changes when a new
-    /// frame is handed to the render server: the IOSurface and its seed.
-    private static func frameToken(_ view: UIView) -> String? {
-        for layer in view.layer.sublayers ?? [] where !(layer.delegate is UIView) {
-            guard let contents = layer.contents else { continue }
-            let object = contents as CFTypeRef
-            guard CFGetTypeID(object) == IOSurfaceGetTypeID() else { return "other:\(type(of: contents))" }
-            let surface = unsafeBitCast(object, to: IOSurfaceRef.self)
-            return "\(Int(bitPattern: Unmanaged.passUnretained(surface).toOpaque())):\(IOSurfaceGetSeed(surface))"
-        }
-        return nil
-    }
-
     /// The app can tell, within a few display frames, that a new frame has been
     /// handed over after the Host's bytes arrive: the surface layer's contents
     /// change token moves, and it moves after the bytes and not before.
@@ -149,22 +135,22 @@ struct ScrollGateProbeTests {
         Self.fill(host.view, prefix: "g2a", rows: 30)
         await Self.pause(300)
         var latencies: [Double] = []
-        var last = Self.frameToken(host.view)
+        var last = host.view.presentedFrameToken
         var stable = true
         for round in 0..<8 {
             await Self.pause(200)
-            let quiet = Self.frameToken(host.view)
+            let quiet = host.view.presentedFrameToken
             if quiet != last { stable = false }
             last = quiet
             let start = ContinuousClock.now
             Self.fill(host.view, prefix: "g2\(round)", rows: 30 + round)
-            let moved = await Self.eventually(timeout: .seconds(1)) { Self.frameToken(host.view) != last }
+            let moved = await Self.eventually(timeout: .seconds(1)) { host.view.presentedFrameToken != last }
             let elapsed = ContinuousClock.now - start
             guard moved else { break }
             latencies.append(Double(elapsed.components.attoseconds) / 1e15)
-            last = Self.frameToken(host.view)
+            last = host.view.presentedFrameToken
         }
-        let kind = Self.frameToken(host.view) ?? "none"
+        let kind = host.view.presentedFrameToken ?? "none"
         let passed = latencies.count == 8 && !kind.hasPrefix("other") && kind != "none"
         let sorted = latencies.sorted()
         Self.report(
@@ -181,8 +167,8 @@ struct ScrollGateProbeTests {
         let host = try await Self.host()
         defer { host.window.isHidden = true }
         Self.fill(host.view, prefix: "g3", rows: 40)
-        let baseline = Self.frameToken(host.view)
-        _ = await Self.eventually(timeout: .seconds(2)) { Self.frameToken(host.view) != baseline }
+        let baseline = host.view.presentedFrameToken
+        _ = await Self.eventually(timeout: .seconds(2)) { host.view.presentedFrameToken != baseline }
         await Self.pause(150)
         let still = try #require(host.view.snapshotImage())
         let stillInk = Self.inkedPixels(still)

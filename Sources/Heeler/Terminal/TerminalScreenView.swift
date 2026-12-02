@@ -1032,8 +1032,10 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private var terminalCellSize = CGSize(width: 8, height: 16)
     private var touchScrollAccumulator = TerminalTouchScrollAccumulator()
     private nonisolated(unsafe) var touchScrollMomentumDisplayLink: CADisplayLink?
-    private var touchScrollMomentumVelocityY: CGFloat = 0
+    private var touchScrollMomentum: TerminalTouchMomentum?
     private var touchScrollMomentumTimestamp: CFTimeInterval = 0
+    private lazy var slideDriver = TerminalScrollSlideDriver(surface: slideSurface)
+    private nonisolated(unsafe) var slideDisplayLink: CADisplayLink?
     /// Where the pointer sat when its scroll began.
     private var pointerScrollLocation: CGPoint?
     /// Presses whose began event was rewritten through armed modifiers, so
@@ -1513,6 +1515,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     deinit {
         viewportSnapshotTask?.cancel()
         touchScrollMomentumDisplayLink?.invalidate()
+        slideDisplayLink?.invalidate()
     }
 
     private func scheduleViewportSnapshot(after delay: Duration = .milliseconds(50)) {
@@ -2485,6 +2488,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         let rows = touchScrollAccumulator.rows(
             for: translationY,
             pointsPerRow: max(8, terminalCellSize.height))
+        slideDrag(by: translationY)
         guard rows != 0 else { return 0 }
         applyScroll(towardOlderContent: rows > 0, rowCount: abs(rows), at: point)
         onTouchScroll?(rows > 0)
@@ -2946,6 +2950,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             stopTouchScrollMomentum()
             touchScrollAccumulator.reset()
             onScrollDragBegan?()
+            beginSlide()
         case .changed:
             _ = scrollTouch(translationY: gesture.translation(in: self).y)
             gesture.setTranslation(.zero, in: self)
@@ -2955,6 +2960,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             stopTouchScrollMomentum()
             touchScrollAccumulator.reset()
             onScrollDragBegan?()
+            liftSlide(gliding: false)
         default:
             break
         }
@@ -2974,6 +2980,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             if gesture.state == .began {
                 stopTouchScrollMomentum()
                 onScrollDragBegan?()
+                beginSlide()
                 let location = gesture.location(in: self)
                 let translation = gesture.translation(in: self)
                 pointerScrollLocation = CGPoint(
@@ -2986,6 +2993,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             gesture.setTranslation(.zero, in: self)
             if gesture.state == .ended {
                 pointerScrollLocation = nil
+                liftSlide(gliding: false)
             }
         default:
             pointerScrollLocation = nil
@@ -2996,15 +3004,18 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         guard canScrollCurrentScreen else {
             stopTouchScrollMomentum()
             touchScrollAccumulator.reset()
+            liftSlide(gliding: false)
             return
         }
-        guard abs(velocityY) >= 80 else {
+        guard let momentum = TerminalTouchMomentum(velocity: velocityY) else {
             touchScrollAccumulator.reset()
+            liftSlide(gliding: false)
             return
         }
         stopTouchScrollMomentum()
-        touchScrollMomentumVelocityY = max(-4_000, min(4_000, velocityY))
+        touchScrollMomentum = momentum
         touchScrollMomentumTimestamp = 0
+        liftSlide(gliding: true)
         let displayLink = CADisplayLink(
             target: TouchScrollMomentumTicker(self),
             selector: #selector(TouchScrollMomentumTicker.tick(_:)))
@@ -3013,7 +3024,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
 
     fileprivate func advanceTouchScrollMomentum(_ displayLink: CADisplayLink) {
-        guard canScrollCurrentScreen, abs(touchScrollMomentumVelocityY) >= 20 else {
+        guard canScrollCurrentScreen, touchScrollMomentum != nil else {
             stopTouchScrollMomentum()
             touchScrollAccumulator.reset()
             return
@@ -3023,17 +3034,93 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             return
         }
 
-        let elapsed = min(1.0 / 30.0, displayLink.timestamp - touchScrollMomentumTimestamp)
+        let elapsed = displayLink.timestamp - touchScrollMomentumTimestamp
         touchScrollMomentumTimestamp = displayLink.timestamp
-        _ = scrollTouch(translationY: touchScrollMomentumVelocityY * elapsed)
-        touchScrollMomentumVelocityY *= pow(0.998, elapsed * 1_000)
+        guard let points = touchScrollMomentum?.advance(elapsed: elapsed) else {
+            stopTouchScrollMomentum()
+            touchScrollAccumulator.reset()
+            return
+        }
+        _ = scrollTouch(translationY: points)
     }
 
     private func stopTouchScrollMomentum() {
         touchScrollMomentumDisplayLink?.invalidate()
         touchScrollMomentumDisplayLink = nil
-        touchScrollMomentumVelocityY = 0
+        touchScrollMomentum = nil
         touchScrollMomentumTimestamp = 0
+        slideDriver.glideEnded(at: slideClock)
+    }
+
+    // MARK: Scroll slide
+
+    /// The picture follows the finger at once only where scroll units go to a
+    /// cmux pane, whose grids arrive some tens of milliseconds behind them.
+    private var slidesWithFinger: Bool {
+        isRemoteScrollEnabled && modeTracker.tracksMouse && inputController?.liveCmuxPane != nil
+    }
+
+    private var slideClock: Duration {
+        .seconds(CACurrentMediaTime())
+    }
+
+    private var slideSurface: TerminalScrollSlideDriver.Surface {
+        .init(
+            rowTexts: { [weak self] in
+                self?.terminalSession.readViewportText()?
+                    .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            },
+            frameToken: { [weak self] in self?.presentedFrameToken },
+            rowHeight: { [weak self] in self?.terminalCellSize.height ?? 0 },
+            rows: { [weak self] in self?.terminalGridSize.rows ?? 0 },
+            presentedOffset: { [weak self] in self?.layer.presentation()?.affineTransform().ty ?? 0 },
+            show: { [weak self] offset, easing in self?.showSlide(offset: offset, easing: easing) })
+    }
+
+    func beginSlide() {
+        guard slidesWithFinger else { return }
+        slideDriver.begin(at: slideClock)
+        if slideDriver.needsTicks, superview?.backgroundColor == nil {
+            superview?.backgroundColor = cornerColor()
+        }
+        startSlideTicks()
+    }
+
+    private func slideDrag(by points: CGFloat) {
+        guard slidesWithFinger else { return }
+        slideDriver.drag(by: points, at: slideClock)
+    }
+
+    func liftSlide(gliding: Bool) {
+        slideDriver.lift(gliding: gliding, at: slideClock)
+    }
+
+    private func startSlideTicks() {
+        guard slideDisplayLink == nil, slideDriver.needsTicks else { return }
+        let link = CADisplayLink(
+            target: ScrollSlideTicker(self), selector: #selector(ScrollSlideTicker.tick(_:)))
+        slideDisplayLink = link
+        link.add(to: .main, forMode: .common)
+    }
+
+    fileprivate func slideTick(_ link: CADisplayLink) {
+        guard !slideDriver.tick(at: .seconds(link.timestamp)) else { return }
+        link.invalidate()
+        slideDisplayLink = nil
+    }
+
+    private func showSlide(offset: CGFloat, easing: Bool) {
+        superview?.clipsToBounds = true
+        let target = CGAffineTransform(translationX: 0, y: offset)
+        guard easing else {
+            layer.removeAllAnimations()
+            transform = target
+            return
+        }
+        UIView.animate(
+            withDuration: 0.12, delay: 0,
+            options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
+        ) { self.transform = target }
     }
 
     private func reliableInputDidBegin() {
@@ -3094,6 +3181,20 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
 
     func terminalDidDetachSurface() {
         removeOrphanedSurfaceLayers()
+    }
+}
+
+@MainActor
+private final class ScrollSlideTicker: NSObject {
+    private weak var terminal: HeelerTerminalView?
+
+    init(_ terminal: HeelerTerminalView) {
+        self.terminal = terminal
+    }
+
+    @objc func tick(_ displayLink: CADisplayLink) {
+        guard let terminal else { return displayLink.invalidate() }
+        terminal.slideTick(displayLink)
     }
 }
 
