@@ -1,11 +1,293 @@
-import Foundation
+import SwiftUI
+import UIKit
 import Testing
 
 @testable import Heeler
 
 @Suite("Input shortcut strip presentation")
 struct InputShortcutStripPresentationTests {
-    @Test func agentTerminalHasOneScrollableRowOfRoundKeys() {
+    @MainActor @Test func selectedKeysRoundTripInOrderAndReset() throws {
+        let suite = "quick-keys-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let storage = AppStorage<TerminalKeyConfiguration>(
+            wrappedValue: TerminalKeyConfiguration(), TerminalKeyConfiguration.defaultsKey, store: defaults)
+        let initial = storage.wrappedValue
+        var edited = initial
+        edited.remove(.key(.tab))
+        edited.add(.key(.function(.f5)))
+        edited.add(.key(.function(.f5)))
+        edited.move(from: IndexSet(integer: edited.items.count - 1), to: 0)
+        storage.wrappedValue = edited
+        let restored = AppStorage<TerminalKeyConfiguration>(
+            wrappedValue: TerminalKeyConfiguration(), TerminalKeyConfiguration.defaultsKey, store: defaults)
+        #expect(restored.wrappedValue.items == [.key(.function(.f5))] + initial.items.filter { $0 != .key(.tab) })
+        storage.wrappedValue = TerminalKeyConfiguration()
+        let reset = AppStorage<TerminalKeyConfiguration>(
+            wrappedValue: TerminalKeyConfiguration(rawValue: ""), TerminalKeyConfiguration.defaultsKey, store: defaults)
+        #expect(reset.wrappedValue == initial)
+    }
+
+    @Test func unsupportedAndDuplicateIDsAreIgnoredAndAnEmptySelectionIsKept() {
+        let loaded = TerminalKeyConfiguration(rawValue: "unknown,tab,option,tab,keyboard,more")
+        #expect(loaded.items == [.key(.tab), .modifier(.option)])
+        #expect(TerminalKeyConfiguration(rawValue: "").items.isEmpty)
+        #expect(InputShortcutStripPresentation(surface: .directInput, keys: loaded).items
+            == [.keyboard, .key(.tab), .modifier(.option), .more])
+    }
+
+    @MainActor @Test func everyAgentKeyUsesTheSameSquareTouchFrame() {
+        let control = TerminalKeyboardControl()
+        for percent in [50, 100, 400] {
+            let metrics = TerminalKeyMetrics(percent: percent)
+            let row = AgentTerminalKeyStrip(
+                surface: .directInput, percent: percent, keyboardControl: control,
+                toggleKeyboard: {}, sendKey: { _ in }, paste: { _ in }) { Image(systemName: "ellipsis") }
+            for item in [.keyboard, .more, .edit] + TerminalKeyConfiguration.available {
+                let host = UIHostingController(rootView: row.keyControl(item).fixedSize())
+                let size = host.sizeThatFits(in: CGSize(width: 200, height: 200))
+                #expect(size == CGSize(width: metrics.target, height: metrics.target))
+            }
+            for (armed, locked) in [(false, false), (true, false), (true, true)] {
+                let host = UIHostingController(rootView: row.face(armed: armed, locked: locked).fixedSize())
+                #expect(host.sizeThatFits(in: CGSize(width: 200, height: 200)) == CGSize(width: metrics.face, height: metrics.face))
+            }
+            #expect(metrics.target >= 44 && metrics.face <= metrics.target)
+            if percent == 100 { #expect(metrics.face == 40) }
+            for width in [320.0, 390.0, 669.0] {
+                let slots = metrics.pageCapacity(width: width)
+                #expect(slots > 0)
+                let usedWidth = CGFloat(slots) * metrics.target + CGFloat(slots - 1) * metrics.pageSpacing(width: width)
+                #expect(abs(usedWidth - width) < 0.001)
+            }
+        }
+    }
+
+    @MainActor @Test(arguments: [true, false])
+    func hostedStripKeepsBothOuterInsetsOnItsFirstAndLastPages(useDefaults: Bool) throws {
+        let name = "key-row-insets-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(AgentDisplayDensity.compact.rawValue, forKey: AgentDisplayDensity.key)
+        if !useDefaults {
+            defaults.set("tab", forKey: TerminalKeyConfiguration.defaultsKey)
+        }
+
+        let keys = AgentTerminalKeyStrip(surface: .directInput, percent: 100,
+            keyboardControl: TerminalKeyboardControl(), toggleKeyboard: {}, sendKey: { _ in }, paste: { _ in }) {
+                Image(systemName: "ellipsis")
+            }
+        let host = UIHostingController(rootView: keys.defaultAppStorage(defaults).environment(\.layoutDirection, .leftToRight))
+        host.safeAreaRegions = []
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let owner = UIViewController()
+        window.rootViewController = owner
+        window.isHidden = false
+        defer { window.isHidden = true }
+        owner.addChild(host)
+        host.view.frame = CGRect(x: 0, y: 70, width: 390, height: 44)
+        owner.view.addSubview(host.view)
+        host.didMove(toParent: owner)
+        window.layoutIfNeeded()
+        let scroll = try #require(horizontalScroller(in: host.view))
+        let lastOffset = scroll.contentSize.width - scroll.bounds.width
+        #expect(useDefaults ? lastOffset > 0 : abs(lastOffset) <= 1)
+
+        for offset in [CGFloat.zero, lastOffset] {
+            scroll.setContentOffset(CGPoint(x: offset, y: 0), animated: false)
+            window.layoutIfNeeded()
+            #expect(abs(scroll.contentOffset.x - offset) <= 1)
+            let edges = try paintedEdges(of: host.view)
+            // 4 pt outer inset + 2 pt from the 44 pt target to its 40 pt face.
+            #expect(abs(edges.leading - 6) <= 1)
+            #expect(abs(edges.trailing - 6) <= 1)
+        }
+    }
+
+    @MainActor private func horizontalScroller(in view: UIView) -> UIScrollView? {
+        if let scroll = view as? UIScrollView { return scroll }
+        for child in view.subviews {
+            if let scroll = horizontalScroller(in: child) { return scroll }
+        }
+        return nil
+    }
+
+    /// Read the two margins from the actual rendered controls, including the pinned keyboard.
+    @MainActor private func paintedEdges(of view: UIView) throws -> (leading: Int, trailing: Int) {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: view.bounds.size, format: format).image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        }
+        let width = Int(view.bounds.width)
+        let scan = try #require(CGContext(data: nil, width: width, height: 1, bitsPerComponent: 8,
+            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let bitmap = try #require(image.cgImage)
+        scan.draw(bitmap, in: view.bounds.offsetBy(dx: 0, dy: -view.bounds.midY))
+        let data = try #require(scan.data)
+        let pixels = UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt32.self), count: width)
+        let leading = try #require(pixels.firstIndex { $0 != pixels[0] })
+        let trailing = try #require(pixels.lastIndex { $0 != pixels[0] })
+        return (leading, width - 1 - trailing)
+    }
+
+    @Test func legacyShortcutsKeepKeyboardDefaultsAndPreferencesRoundTrip() {
+        var settings = TerminalKeyConfiguration(rawValue: "tab,escape")
+        #expect(settings.showsKeyRow(custom: false))
+        #expect(!settings.showsKeyRow(custom: true))
+        #expect(settings.navigationAtTopWhileTyping)
+        #expect(settings.keyboardHeight == .standard)
+        for row in CustomKeyboardRow.allCases { #expect(settings.visibility(of: row) == .shown) }
+        settings.setKeyRow(false, custom: false)
+        settings.setKeyRow(true, custom: true)
+        settings.navigationAtTopWhileTyping = false
+        settings.keyboardHeight = .tall
+        settings.setVisibility(.toggle, of: .agentNavigation)
+        settings.setVisibility(.hidden, of: .numbers)
+        let restored = TerminalKeyConfiguration(rawValue: settings.rawValue)
+        #expect(restored == settings)
+        #expect(restored.items == [.key(.tab), .key(.escape)])
+        #expect(!restored.showsKeyRow(custom: false) && restored.showsKeyRow(custom: true))
+        #expect(!restored.visibleRows(in: .agent, expanded: false).contains(.agentNavigation))
+        #expect(restored.visibleRows(in: .agent, expanded: true).contains(.agentNavigation))
+        #expect(!restored.visibleRows(in: .terminal, expanded: true).contains(.numbers))
+    }
+
+    @Test func customDockHeightLeavesTheSystemKeyboardFootprintAlone() {
+        let heights = CustomKeyboardHeight.allCases.map { height in
+            AgentComposerKeyboardLayout(currentHeight: 0, lastPresentedHeight: 300,
+                presentation: .tools, keyboardHeight: height).contentInset
+        }
+        #expect(heights[0] < heights[1] && heights[1] < heights[2])
+        #expect(heights[1] == 300)
+        let system = AgentComposerKeyboardLayout(currentHeight: 300, lastPresentedHeight: 300,
+            presentation: .system, keyboardHeight: .tall)
+        #expect(system.contentInset == 300)
+    }
+
+    @MainActor @Test func hidingTheRowAndMovingNavigationReleaseTheirExactHeights() {
+        func bottomHeight(row: Bool, top: Bool) -> CGFloat {
+            let chrome = VStack(spacing: 0) {
+                TerminalQuickRowSlot(shown: row) { Color.clear.frame(height: 48) }
+                TypingNavigationSlot(atTop: top) { Color.clear.frame(height: 44) }
+            }
+            return UIHostingController(rootView: chrome.environment(\.hostsTypingNavigation, true)).sizeThatFits(in: CGSize(width: 390, height: 400)).height
+        }
+        let original = bottomHeight(row: true, top: false)
+        #expect(original - bottomHeight(row: false, top: false) == 48)
+        #expect(original - bottomHeight(row: true, top: true) == 44)
+        #expect(bottomHeight(row: false, top: true) == 0)
+    }
+
+    @MainActor @Test func hostedHeaderReceivesTheSameNavigationAndReleasesTheTerminalInset() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let owner = UIViewController()
+        window.rootViewController = owner
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let canvasID = 70301
+        let barID = 70302
+
+        func content(atTop: Bool) -> some View {
+            VStack(spacing: 0) {
+                KeyboardLayoutProbe(tag: canvasID)
+                TypingNavigationSlot(atTop: atTop) { KeyboardLayoutProbe(tag: barID).frame(height: 44) }
+            }
+            .typingNavigationHeader {
+                AgentDetailHeader(palette: .system, isExpanded: .constant(false), onBack: nil,
+                    controlPlacement: .verticalToolbar)
+            }
+            .environment(\.accessibilityReduceMotion, true)
+        }
+        let host = UIHostingController(rootView: content(atTop: false))
+        host.safeAreaRegions = []
+        owner.addChild(host)
+        host.view.frame = CGRect(x: 0, y: 60, width: 390, height: 320)
+        owner.view.addSubview(host.view)
+        host.didMove(toParent: owner)
+        window.layoutIfNeeded()
+        let canvas = try #require(host.view.viewWithTag(canvasID))
+        let bottom = try #require(host.view.viewWithTag(barID))
+        let before = canvas.bounds.height
+        #expect(abs(bottom.convert(bottom.bounds, to: host.view).maxY - 320) <= 1)
+
+        host.rootView = content(atTop: true)
+        host.view.setNeedsLayout()
+        window.layoutIfNeeded()
+        let top = try #require(host.view.viewWithTag(barID))
+        #expect(abs(top.convert(top.bounds, to: host.view).minY) <= 1)
+        #expect(abs(canvas.bounds.height - before - 44) <= 1)
+    }
+
+    @MainActor @Test(arguments: [CGFloat.zero, 34])
+    func nativeKeyboardAccessoryMeetsTheSimulatedFrameWithAndWithoutABottomBar(home: CGFloat) throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let owner = UIViewController()
+        window.rootViewController = owner
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let keyboardTop: CGFloat = 510
+        for guideBottom in [bounds.maxY, bounds.maxY - home] {
+            let frame = CGRect(x: 0, y: keyboardTop, width: 390, height: guideBottom - keyboardTop)
+            for contentBottom in [home + 49, home] {
+                let inset = TerminalKeyboardInset.frameCoverage(frame, bounds: bounds, homeIndicator: home,
+                    contentBottom: contentBottom, isGuide: true)
+                let native = AgentComposerKeyboardLayout(currentHeight: inset, lastPresentedHeight: inset, presentation: .system)
+                let view = Color.clear
+                    .safeAreaInset(edge: .bottom, spacing: 0) { KeyboardLayoutProbe(tag: 82301).frame(height: 44) }
+                    .modifier(AgentTerminalKeyboardInsetModifier(height: native.contentInset))
+                    .padding(.bottom, contentBottom)
+                let host = UIHostingController(rootView: view)
+                host.safeAreaRegions = []
+                owner.addChild(host)
+                host.view.frame = bounds
+                owner.view.addSubview(host.view)
+                host.didMove(toParent: owner)
+                window.layoutIfNeeded()
+                let accessory = try #require(host.view.viewWithTag(82301))
+                let edge = accessory.convert(accessory.bounds, to: host.view).maxY
+                #expect(abs(edge - keyboardTop) <= 1)
+                host.willMove(toParent: nil)
+                host.view.removeFromSuperview()
+                host.removeFromParent()
+            }
+        }
+    }
+
+    @MainActor @Test func globalTabNavigationFollowsTheNativeKeyboardAndMountedCustomDocks() {
+        let visibility = ConsoleKeyboardNavigation()
+        let shell = UUID()
+        let agent = UUID()
+        #expect(!visibility.movesTabs(enabled: true, nativeHeight: 0))
+        #expect(visibility.movesTabs(enabled: true, nativeHeight: 314))
+        visibility.setDock(shell, visible: true)
+        visibility.setDock(agent, visible: true)
+        visibility.setDock(shell, visible: false)
+        #expect(visibility.movesTabs(enabled: true, nativeHeight: 0))
+        #expect(!visibility.movesTabs(enabled: false, nativeHeight: 314))
+        visibility.setDock(agent, visible: false)
+        #expect(!visibility.movesTabs(enabled: true, nativeHeight: 0))
+    }
+
+    @Test func keyRowGesturesAndButtonsChangeOnlyTheCurrentKeyboard() {
+        var keys = TerminalKeyConfiguration()
+        keys.setKeyRow(false, custom: false)
+        #expect(!TerminalKeyConfiguration(rawValue: keys.rawValue).showsNativeRow)
+        keys.setKeyRow(true, custom: false)
+        keys.hideKeyRow(after: CGSize(width: 48, height: 10), custom: false)
+        #expect(keys.showsNativeRow)
+        keys.hideKeyRow(after: CGSize(width: 3, height: 40), custom: false)
+        #expect(!keys.showsNativeRow)
+        keys.setKeyRow(true, custom: true)
+        let restored = TerminalKeyConfiguration(rawValue: keys.rawValue)
+        #expect(restored.showsCustomRow && !restored.showsNativeRow)
+    }
+
+    @Test func agentTerminalHasOneScrollableRowOfKeys() {
         let items = InputShortcutStripPresentation(surface: .agentComposer).items
         #expect(Array(items.prefix(8)) == [
             .keyboard, .modifier(.control), .modifier(.option), .modifier(.command),
@@ -34,4 +316,14 @@ struct InputShortcutStripPresentationTests {
         #expect(!presentation.items.contains(.paste))
         #expect(!presentation.items.contains(.more))
     }
+}
+
+private struct KeyboardLayoutProbe: UIViewRepresentable {
+    let tag: Int
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.tag = tag
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {}
 }

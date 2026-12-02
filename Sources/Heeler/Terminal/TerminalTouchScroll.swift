@@ -260,6 +260,11 @@ struct TerminalModeTracker: Equatable {
         }
     }
 
+    /// A tap as a click at a 1-based cell, for a program that reads the mouse; nil for any other.
+    func clickSequence(column: Int, row: Int) -> Data? {
+        tracksMouse ? mouseEncoding.click(column: column, row: row) : nil
+    }
+
     /// A wheel report lands on `cell` when the scroll has a pointer to aim
     /// it, otherwise on the grid's centre.
     func remoteScrollSequence(

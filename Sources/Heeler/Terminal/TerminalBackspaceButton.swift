@@ -7,12 +7,14 @@ struct TerminalBackspaceButton: UIViewRepresentable {
     var usesSymbol = false
     var isToolbar = false
     var isAccessibilityHidden = false
+    var keySymbolSize: CGFloat? = nil
     let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeUIView(context: Context) -> TerminalRepeatingBackspaceButton {
         let button = TerminalRepeatingBackspaceButton(usesSymbol: usesSymbol, isToolbar: isToolbar, action: action)
+        button.keySymbolSize = keySymbolSize
         button.isEnabled = isEnabled
         button.isAccessibilityElement = !isAccessibilityHidden && isEnabled
         button.accessibilityElementsHidden = isAccessibilityHidden || !isEnabled
@@ -21,6 +23,7 @@ struct TerminalBackspaceButton: UIViewRepresentable {
     }
 
     func updateUIView(_ view: TerminalRepeatingBackspaceButton, context: Context) {
+        view.keySymbolSize = keySymbolSize
         view.keyAction = action
         view.isEnabled = isEnabled
         view.isAccessibilityElement = !isAccessibilityHidden && isEnabled
@@ -37,6 +40,9 @@ struct TerminalBackspaceButton: UIViewRepresentable {
 /// Release after a repeated or cancelled hold sends no additional key.
 final class TerminalRepeatingBackspaceButton: UIButton {
     var keyAction: () -> Void
+    var keySymbolSize: CGFloat? {
+        didSet { if oldValue != keySymbolSize { setNeedsUpdateConfiguration() } }
+    }
     var reduceMotion = false
     private enum HoldState { case idle, pressed, repeating, cancelled }
     private var holdState = HoldState.idle
@@ -65,7 +71,12 @@ final class TerminalRepeatingBackspaceButton: UIButton {
         configurationUpdateHandler = { button in
             var configuration = button.configuration
             configuration?.baseForegroundColor = .label
-            configuration?.background.backgroundColor = button.isHighlighted ? .systemGray3 : .secondarySystemFill
+            if let size = (button as? TerminalRepeatingBackspaceButton)?.keySymbolSize {
+                configuration?.preferredSymbolConfigurationForImage = .init(pointSize: size, weight: .medium)
+                configuration?.background.backgroundColor = .clear
+            } else {
+                configuration?.background.backgroundColor = button.isHighlighted ? .systemGray3 : .secondarySystemFill
+            }
             button.configuration = configuration
         }
         accessibilityLabel = String(localized: "Backspace")

@@ -54,8 +54,8 @@ enum SettingsOverlayNetworksDestination: String, Sendable {
     }
 }
 
-/// The Settings tab's root, on iPad a sheet's, or with both GitHub and Usage
-/// on a page the Hosts tab pushes: a shallow menu into Agent fields,
+/// The Settings tab's root, on iPad a sheet's: a Hosts row, then a shallow
+/// menu into Agent fields,
 /// notifications and appearance (theme, terminal and Chat).
 /// Keeping it a menu means the per-Host notification rows can grow without
 /// pushing the appearance controls out of reach, and vice versa.
@@ -73,11 +73,15 @@ struct SettingsView: View {
     let onHostAdded: (Host.ID) -> Void
     /// Opens a core Host's page in Hosts with its Host Helper sheet up.
     var openHostHelper: (@MainActor (Host.ID) -> Void)? = nil
+    /// Opens Hosts, which sit under Settings; nil leaves the row out.
+    var openHosts: (@MainActor () -> Void)? = nil
+    /// What waits under Hosts, as Host updates do.
+    var hostsBadge: Text? = nil
     /// Closes Settings where it is presented as a sheet, as on iPad; nil
     /// where it is a tab.
+    @Environment(\.movesConsoleTabsForTyping) private var movesTabsForTyping
+    @Environment(\.consoleTabs) private var consoleTabs
     var onDone: (@MainActor () -> Void)? = nil
-    /// Pushed on another page's navigation stack, so it brings none of its own.
-    var isPushed = false
     /// Injected app-wide by `ContentView`; absent in previews, where the
     /// Overlay Networks row is left out.
     @Environment(OverlayNetworkStore.self) private var overlayNetworks: OverlayNetworkStore?
@@ -154,17 +158,39 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        if isPushed {
-            form
-        } else {
-            NavigationStack { form }
-                // Covers every pushed page too.
-                .readableColumn()
-        }
+        NavigationStack { form }
+            // Covers every pushed page too.
+            .readableColumn()
     }
 
     private var form: some View {
         Form {
+            if let openHosts {
+                Section {
+                    Button(action: openHosts) {
+                        HStack {
+                            Label(ConsoleTab.hosts.title, systemImage: ConsoleTab.hosts.symbol)
+                            Spacer(minLength: 0)
+                            if let hostsBadge {
+                                hostsBadge
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5)
+                                    .frame(minWidth: 16, minHeight: 16)
+                                    .background(.red, in: Capsule())
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                        .contentShape(.rect)
+                    }
+                    .foregroundStyle(.primary)
+                    .accessibilityIdentifier("settings.hosts")
+                }
+            }
+
             Section {
                 NavigationLink {
                     Self.agentListDestination.destinationView(console: console, hosts: rowLayoutHosts)
@@ -223,6 +249,15 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings.voiceInput")
                 }
+            }
+
+            Section("Terminal") {
+                NavigationLink {
+                    TerminalKeysSettingsView()
+                } label: {
+                    Label("Keys", systemImage: "keyboard")
+                }
+                .accessibilityIdentifier("settings.terminal.keys")
             }
 
             Section {
@@ -284,6 +319,9 @@ struct SettingsView: View {
         .readableColumnPage()
         .navigationTitle("Settings")
         .toolbar {
+            if movesTabsForTyping, onDone == nil, let consoleTabs {
+                ToolbarItem(placement: .topBarLeading) { ConsoleTabsMenu(control: consoleTabs) }
+            }
             if let onDone {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done", action: onDone)
@@ -382,5 +420,85 @@ struct ExternalLinkRow: View {
             }
         }
         .accessibilityAddTraits(.isLink)
+    }
+}
+
+struct TerminalKeysSettingsView: View {
+    @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keys = TerminalKeyConfiguration()
+
+    var body: some View {
+        List {
+            Section("Quick row") {
+                Toggle("Show key row with native keyboard", isOn: $keys.showsNativeRow)
+                Toggle("Show key row with custom keyboard", isOn: $keys.showsCustomRow)
+                Toggle("Navigation at top while typing", isOn: $keys.navigationAtTopWhileTyping)
+            }
+            Section("Custom keyboard") {
+                Picker("Height", selection: $keys.keyboardHeight) {
+                    ForEach(CustomKeyboardHeight.allCases, id: \.self) { @Sendable height in
+                        Text(verbatim: height.title).tag(height)
+                    }
+                }
+            }
+            keyboardRows(.agent, title: "Agent keyboard rows")
+            keyboardRows(.terminal, title: "Terminal keyboard rows")
+            Section("On the quick row") {
+                ForEach(keys.items, id: \.self) { @Sendable item in
+                    MainActorContent { keyLabel(item) }
+                }
+                .onMove { offsets, destination in
+                    keys.move(from: offsets, to: destination)
+                }
+                .onDelete { offsets in
+                    var edited = keys
+                    for index in offsets { edited.remove(keys.items[index]) }
+                    keys = edited
+                }
+            }
+            Section("Available keys") {
+                ForEach(TerminalKeyConfiguration.available.filter { !keys.items.contains($0) }, id: \.self) { @Sendable item in
+                    MainActorContent {
+                        Button { keys.add(item) } label: {
+                            HStack {
+                                keyLabel(item)
+                                Spacer()
+                                Image(systemName: "plus.circle").accessibilityHidden(true)
+                            }
+                        }
+                        .accessibilityLabel(Text("Add \(item.name)"))
+                    }
+                }
+            }
+            Section {
+                Button("Reset to Default") { keys = TerminalKeyConfiguration() }
+                    .disabled(keys == TerminalKeyConfiguration())
+            }
+        }
+        .environment(\.editMode, .constant(.active))
+        .navigationTitle("Keys")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func keyboardRows(_ page: CustomKeyboardPage, title: LocalizedStringKey) -> some View {
+        Section(title) {
+            ForEach(CustomKeyboardRow.allCases.filter { $0.page == page }, id: \.self) { @Sendable row in
+                MainActorContent {
+                    Picker(row.title, selection: Binding(
+                        get: { keys.visibility(of: row) },
+                        set: { keys.setVisibility($0, of: row) }
+                    )) {
+                        ForEach(KeyboardRowVisibility.allCases, id: \.self) { @Sendable mode in
+                            Text(verbatim: mode.title).tag(mode)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func keyLabel(_ item: InputShortcutStripItem) -> some View {
+        Label { Text(verbatim: item.name) } icon: {
+            item.legend.font(.body.weight(.medium)).accessibilityHidden(true)
+        }
     }
 }

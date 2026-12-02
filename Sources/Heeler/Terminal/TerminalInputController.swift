@@ -47,6 +47,10 @@ final class TerminalInputController {
     /// writer is replaced, so entries cannot outlive the session they describe.
     let userMessageIndex = AttachUserMessageIndex()
 
+    /// Whether a tap on the terminal is a click for a program that reads the mouse, in place of
+    /// raising the keyboard. Off for an Agent's terminal, where a tap types; on for a board.
+    var sendsTapClicks = false
+
     private var nextGeneration: UInt64 = 0
     private var writer: ((Data) -> Void)?
     private var acknowledgedWriter: (@Sendable (Data) async throws -> Void)?

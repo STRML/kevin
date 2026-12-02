@@ -15,8 +15,22 @@ enum TerminalMouseEncoding {
 
     /// Button codes as they appear on the wire, before the legacy +32 bias.
     enum Button: Int {
+        case left = 0
         case wheelUp = 64
         case wheelDown = 65
+    }
+
+    /// A tap: the left button pressed and released at a 1-based cell. Normal
+    /// tracking releases with button 3; SGR releases with the button and a
+    /// lowercase `m`.
+    func click(column: Int, row: Int) -> Data {
+        switch self {
+        case .sgr:
+            return Data("\u{1B}[<0;\(column);\(row)M\u{1B}[<0;\(column);\(row)m".utf8)
+        case .legacy:
+            let cell = [UInt8(clamping: min(column, 223) + 32), UInt8(clamping: min(row, 223) + 32)]
+            return Data([0x1B, 0x5B, 0x4D, 32] + cell + [0x1B, 0x5B, 0x4D, 35] + cell)
+        }
     }
 
     /// Encodes one report for a 1-based cell coordinate.

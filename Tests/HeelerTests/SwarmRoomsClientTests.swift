@@ -29,6 +29,24 @@ struct SwarmRoomsClientTests {
         }
     }
 
+    @Test func theCLIBeingInstalledIsAskedOnPathThenInLocalBinAndNeverTouchesRedis() async throws {
+        let present = ScriptedSSH(exitStatus: 0)
+        #expect(try await present.client.isInstalled())
+        let command = try #require(await present.calls.first?.command)
+        #expect(command.contains("command -v swarm"))
+        #expect(command.contains("$HOME/.local/bin/swarm"))
+        #expect(!command.contains("--json"))
+        #expect(try await ScriptedSSH(exitStatus: 1).client.isInstalled() == false)
+        #expect(try await ScriptedSSH(exitStatus: 127).client.isInstalled() == false)
+    }
+
+    @Test func anExecThatFailedOrEndedWithoutAStatusIsNoAnswerAboutTheCLI() async {
+        let failed = ScriptedSSH(execError: SwarmRoomsError.notStarted)
+        await #expect(throws: SwarmRoomsError.notStarted) { try await failed.client.isInstalled() }
+        let cut = ScriptedSSH(replies: [SSHExecResult(stdout: Data(), stderr: Data(), exitStatus: 0, reachedEOF: false)])
+        await #expect(throws: SwarmRoomsError.commandFailed) { try await cut.client.isInstalled() }
+    }
+
     @Test func rosterShowsStateAndDoingAndAcceptsPresenceOnlyMembers() async throws {
         let ssh = ScriptedSSH(stdout: """
             [{"agent":"offline","present":false,"state":"working","doing":"Earlier task"},

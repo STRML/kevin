@@ -38,6 +38,10 @@ struct TerminalClipboard {
 final class TerminalKeyboardControl {
     weak var terminal: HeelerTerminalView? {
         didSet {
+            if oldValue !== terminal {
+                pendingModifiers = []
+                lockedModifiers = []
+            }
             oldValue?.onFirstResponderChange = nil
             if oldValue?.keyboardControl === self {
                 oldValue?.keyboardControl = nil
@@ -77,8 +81,22 @@ final class TerminalKeyboardControl {
     /// surfaces (#270). Tapping a modifier arms it for the next key only —
     /// on-screen `sendQuickKey` or the next physical press / `insertText`.
     /// Firing any mapped key consumes and clears it; tapping the armed
-    /// modifier again disarms it. No lock mode.
+    /// modifier again disarms it. The quick row also offers an explicit lock.
     private(set) var pendingModifiers = TerminalKeyModifiers()
+    private(set) var lockedModifiers = TerminalKeyModifiers()
+
+    func toggleModifierLock(_ modifier: TerminalKeyModifiers) {
+        if lockedModifiers.contains(modifier) {
+            setModifierArmed(modifier, armed: false)
+        } else {
+            lockedModifiers.insert(modifier)
+            pendingModifiers.insert(modifier)
+        }
+    }
+
+    func consumeModifiers() {
+        pendingModifiers = lockedModifiers
+    }
 
     func isModifierArmed(_ modifier: TerminalKeyModifiers) -> Bool {
         pendingModifiers.contains(modifier)
@@ -88,7 +106,8 @@ final class TerminalKeyboardControl {
         if armed {
             pendingModifiers.insert(modifier)
         } else {
-            pendingModifiers.remove(modifier)
+            lockedModifiers.subtract(modifier)
+            pendingModifiers.subtract(modifier)
         }
     }
 
@@ -105,13 +124,14 @@ final class TerminalKeyboardControl {
         guard let terminal, terminal.sendQuickKey(key, modifiers: modifiers) else {
             return false
         }
-        pendingModifiers = []
+        consumeModifiers()
         return true
     }
 
     /// Control-only interrupt (Ctrl-C). Pre-armed Alt/Shift are discarded so
     /// the advertised chord cannot become Ctrl+Alt+C.
     func sendInterrupt() {
+        lockedModifiers = []
         pendingModifiers = []
         guard let terminal, terminal.sendQuickKey(.character("c"), modifiers: .control) else {
             return
@@ -2768,6 +2788,17 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                 dialogInteraction?.source?.focusInput()
                 return
             }
+        }
+        // A program that reads the mouse takes the tap as a click; the keyboard then comes from its
+        // button or a hardware key. cmux took its own branch above.
+        if inputController?.sendsTapClicks == true, inputController?.liveCmuxPane == nil, isLocalInputEnabled,
+            case .report = tapAction(at: point),
+            let cell = gridPointMapper.cell(at: point),
+            let click = modeTracker.clickSequence(column: cell.column, row: cell.row)
+        {
+            dialogInteraction?.clear()
+            callbackBridge.onSend?(click)
+            return
         }
         if isLocalInputEnabled, tapAction(at: point) == .report(raisesKeyboard: true) { requestKeyboard() }
     }

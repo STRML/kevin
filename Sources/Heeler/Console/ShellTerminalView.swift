@@ -72,6 +72,7 @@ struct ShellTerminalView: View {
         }
     }
 
+    @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keySettings = TerminalKeyConfiguration()
     @State private var keyboardControl = TerminalKeyboardControl()
     @State private var keyboardMode: TerminalKeyboardMode = .text
     @State private var ownKeyboardInset = TerminalKeyboardInset()
@@ -100,10 +101,6 @@ struct ShellTerminalView: View {
     /// Shared with Agent detail's header: folding it is one reading
     /// preference across both kinds of terminal.
     @AppStorage("agent.back-header-expanded") private var isBackHeaderExpanded = false
-    /// The optional shortcut row above the input row. Its own preference,
-    /// not Agent detail's input mode: hiding it here must not move every
-    /// Agent back to the Composer. Off by default.
-    @AppStorage(Self.shortcutRowDefaultsKey) private var isShortcutRowEnabled = false
     /// The Workspace drawer's panel, while the back header's menu owns it.
     @State private var isHeaderDrawerOpen = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -205,7 +202,7 @@ struct ShellTerminalView: View {
 
     private var keyboardLayout: AgentComposerKeyboardLayout {
         Self.keyboardLayout(
-            inset: keyboardInset, presentation: keyboardPresentation)
+            inset: keyboardInset, presentation: keyboardPresentation, height: keySettings.keyboardHeight)
     }
 
     /// A hardware keyboard attaching hides the system keyboard while the
@@ -213,13 +210,14 @@ struct ShellTerminalView: View {
     /// confirmed dismissal is what releases its pin to the last footprint.
     static func keyboardLayout(
         inset: TerminalKeyboardInset,
-        presentation: AgentComposerKeyboardPresentation
+        presentation: AgentComposerKeyboardPresentation, height: CustomKeyboardHeight = .standard
     ) -> AgentComposerKeyboardLayout {
         AgentComposerKeyboardLayout(
             currentHeight: inset.height,
             lastPresentedHeight: inset.lastPresentedHeight,
             presentation: presentation,
-            softwareKeyboardDismissed: inset.isSoftwareKeyboardDismissed)
+            softwareKeyboardDismissed: inset.isSoftwareKeyboardDismissed,
+            keyboardHeight: height, windowHeight: inset.windowHeight)
     }
 
     /// Keys suppresses the system keyboard, so UIKit really hides it and the
@@ -245,43 +243,22 @@ struct ShellTerminalView: View {
         keyboardMode == .controls
     }
 
-    static let shortcutRowDefaultsKey = "shell-terminal.shortcut-row"
+    private var showsShortcutRow: Bool { keySettings.showsKeyRow(custom: isKeysDockPresented) }
 
-    /// The shortcut row shows while it is turned on and the system keyboard's
-    /// Text mode is in use; the Keys keyboard already carries every key on it.
-    static func showsShortcutRow(
-        isEnabled: Bool, keyboardMode: TerminalKeyboardMode
-    ) -> Bool {
-        isEnabled && keyboardMode == .text
-    }
-
-    private var showsShortcutRow: Bool {
-        Self.showsShortcutRow(isEnabled: isShortcutRowEnabled, keyboardMode: keyboardMode)
-    }
-
-    /// The shortcut row's place directly above the input row. It is fixed to
-    /// the input row, which never moves, so only the row itself animates: it
-    /// slides out from behind the input row's top edge, clipped there, and
-    /// slides back behind it. Reduce Motion fades it instead.
     private var shortcutRowSlot: some View {
-        ZStack {
-            if showsShortcutRow {
+        TerminalQuickRowSlot(shown: showsShortcutRow) {
+            HStack(spacing: TerminalKeyMetrics.gap) {
                 InputShortcutStripRow(
                     strip: InputShortcutStripPresentation(surface: .shellTerminal),
                     keyAccessibilityHint: String(localized: "Sends this key to the terminal"),
                     sendKey: keyboardControl.sendTerminalKey
                 ) { _ in EmptyView() }
-                .transition(
-                    reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                TerminalQuickRowButton(custom: isKeysDockPresented, shows: false)
             }
+            .simultaneousGesture(DragGesture(minimumDistance: 22).onEnded { value in
+                keySettings.hideKeyRow(after: value.translation, custom: isKeysDockPresented)
+            })
         }
-        // Full width even while empty, or the clip would cut the outgoing
-        // row off before it slides away.
-        .frame(maxWidth: .infinity)
-        .frame(height: InputChromeLayout.shortcutRowHeight)
-        .clipped()
-        .alignmentGuide(.top) { $0[.bottom] }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: showsShortcutRow)
     }
 
     private var inputRow: ShellTerminalInputRow {
@@ -292,7 +269,7 @@ struct ShellTerminalView: View {
             paste: { keyboardControl.paste($0) },
             isKeyboardUp: isKeyboardShown,
             toggleKeyboard: toggleKeyboard,
-            isShortcutRowEnabled: $isShortcutRowEnabled,
+            isShortcutRowEnabled: showsShortcutRow,
             more: ShellTerminalMoreMenu(
                 title: title,
                 backTitle: backTitle,
@@ -311,6 +288,7 @@ struct ShellTerminalView: View {
         terminalScreen
             .portPreviewLinks(portPreview) { hideKeyboard() }
             .id(store.terminalID)
+            .onAppear { TerminalKeyConfiguration.migrateShellRow(in: .standard) }
             // Over the output, above the input row; the status dialog, the
             // drawers and the back header stay on top of it.
             .modifier(TerminalSizeNoticeOverlay(
@@ -350,12 +328,12 @@ struct ShellTerminalView: View {
             // Always present, keyboard up or down: with no title bar, its
             // More menu is the only visible way back or to Close Terminal.
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                inputRow
-                    .overlay(alignment: .top) { shortcutRowSlot }
-                    // Reserved outside the slot's animation, so the terminal
-                    // resizes in one step, as it does for the keyboard.
-                    .padding(
-                        .top, showsShortcutRow ? InputChromeLayout.shortcutRowHeight : 0)
+                VStack(spacing: 0) {
+                    shortcutRowSlot
+                    TypingNavigationSlot(atTop: keySettings.navigationAtTopWhileTyping && (isKeysDockPresented || keyboardInset.height > 0)) {
+                        inputRow
+                    }
+                }
                     // On the keyboard while it opens and closes, as Agent
                     // detail's Composer; the Keys dock is not a keyboard that
                     // moves.
@@ -375,6 +353,7 @@ struct ShellTerminalView: View {
                         settings: terminal,
                         height: keyboardLayout.availableToolsHeight,
                         control: keyboardControl)
+                    .customKeyboardForTabNavigation(isKeysDockPresented)
                     .opacity(isKeysDockPresented ? 1 : 0)
                     .disabled(!isKeysDockPresented)
                     .allowsHitTesting(isKeysDockPresented)
@@ -389,7 +368,7 @@ struct ShellTerminalView: View {
             // only as the owner of the status bar appearance, and this inset
             // keeps terminal output below the system clock.
             .padding(.top, terminalTopInset)
-            .overlay(alignment: .top) {
+            .typingNavigationHeader {
                 AgentDetailHeader(
                     palette: themePalette,
                     isExpanded: $isBackHeaderExpanded,
@@ -424,7 +403,7 @@ struct ShellTerminalView: View {
                     },
                     onView: { window, view in
                         keyboardInset.attach(to: window, contentAnchor: view)
-                    })
+                    }, onLayout: keyboardInset.contentEdgeDidChange)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
@@ -942,11 +921,12 @@ struct ShellTerminalInputRow: View {
     let isKeyboardUp: Bool
     let toggleKeyboard: () -> Void
     /// The shortcut row's preference; the row itself is the parent's.
-    @Binding var isShortcutRowEnabled: Bool
+    let isShortcutRowEnabled: Bool
     let more: ShellTerminalMoreMenu
     /// Matches the Composer chrome's small glyphs, or the row's icons read as
     /// borrowed from a different set.
     static let glyphPointSize: CGFloat = 12
+    @Environment(\.inTypingNavigation) private var inHeader
     @Environment(\.displayScale) private var displayScale
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
@@ -960,6 +940,36 @@ struct ShellTerminalInputRow: View {
     private static let sideWidth = InputChromeLayout.shellAccessoryButtonWidth * 2
 
     var body: some View {
+        if inHeader {
+            ViewThatFits(in: .horizontal) {
+                headerControls.fixedSize()
+                ScrollView(.horizontal) { headerControls }.scrollIndicators(.hidden)
+            }
+            .frame(height: 44)
+        } else {
+            bottomControls
+        }
+    }
+
+    private var headerControls: some View {
+        HStack(spacing: 0) {
+            more
+            pasteButton
+            if !isShortcutRowEnabled { TerminalQuickRowButton(custom: mode == .controls, shows: true) }
+            Menu {
+                Picker("Terminal keyboard mode", selection: $mode) {
+                    Text("Text").tag(TerminalKeyboardMode.text)
+                    Text("Keys").tag(TerminalKeyboardMode.controls)
+                }
+                Button("Dismiss keyboard", action: toggleKeyboard)
+            } label: {
+                Image(systemName: "keyboard").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Keyboard controls")
+        }
+    }
+
+    private var bottomControls: some View {
         HStack(spacing: 0) {
             HStack(spacing: 0) {
                 more
@@ -984,8 +994,8 @@ struct ShellTerminalInputRow: View {
             // beside the keyboard toggle: both change what the keyboard area
             // shows.
             HStack(spacing: 0) {
-                if mode == .text {
-                    shortcutRowToggle
+                if !isShortcutRowEnabled {
+                    TerminalQuickRowButton(custom: mode == .controls, shows: true)
                 }
                 keyboardToggle
             }
@@ -1018,27 +1028,6 @@ struct ShellTerminalInputRow: View {
                 width: InputChromeLayout.shellAccessoryButtonWidth,
                 height: InputChromeLayout.shortcutRowHeight)
             .accessibilityHint("Pastes the clipboard into the terminal")
-    }
-
-    /// Shows or hides the shortcut row with Agent detail's Direct Input
-    /// glyph, in the row's label color in both states: the row itself shows
-    /// whether it is on. Text mode only: the Keys keyboard already carries
-    /// every key on the row, so the row and its toggle both hide there.
-    private var shortcutRowToggle: some View {
-        Button {
-            isShortcutRowEnabled.toggle()
-        } label: {
-            Image(systemName: "rectangle.bottomhalf.inset.filled")
-                .font(.system(size: Self.glyphPointSize))
-                .foregroundStyle(Color(uiColor: .label))
-                .frame(
-                    width: InputChromeLayout.shellAccessoryButtonWidth,
-                    height: InputChromeLayout.shortcutRowHeight)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(isShortcutRowEnabled ? String(localized: "Hide shortcut row") : String(localized: "Show shortcut row"))
-        .accessibilityHint("Puts Esc, Tab and arrow keys above the input row")
     }
 
     private var keyboardToggle: some View {

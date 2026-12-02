@@ -19,6 +19,20 @@ struct TerminalKeyModifiersTests {
         }
     }
 
+    @Test func lockedModifiersSurviveAConsumedKeyAndATapUnlocksThem() {
+        let control = TerminalKeyboardControl()
+        control.toggleModifierLock(.shift)
+        control.toggleModifier(.option)
+        control.consumeModifiers()
+        #expect(control.lockedModifiers == .shift)
+        #expect(control.pendingModifiers == .shift)
+        control.toggleModifier(.shift)
+        #expect(control.lockedModifiers.isEmpty && control.pendingModifiers.isEmpty)
+        control.toggleModifierLock(.control)
+        control.sendInterrupt()
+        #expect(control.lockedModifiers.isEmpty && control.pendingModifiers.isEmpty)
+    }
+
     @Test func commandChordsBypassGhosttyExceptZoom() {
         let route = { (characters: String, flags: UIKeyModifierFlags) in
             HeelerTerminalView.hardwarePressRoute(
