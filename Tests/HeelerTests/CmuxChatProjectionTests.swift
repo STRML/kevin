@@ -224,6 +224,45 @@ struct CmuxChatProjectionTests {
         #expect(await f.link.commands.count == commands)
     }
 
+    @Test(.timeLimit(.minutes(1))) func aSummaryOnlyInventoryReordersTheSwitcherWithoutRepublishingTheList() async throws {
+        let f = Fixture()
+        let suite = "switcher-activity-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ConsoleStore(prefetchesProcessBoundChats: false, pins: PinnedAgentsStore(defaults: defaults),
+                                 connectCmux: { _, _ in f.link }, switcherDefaults: defaults)
+        let second = UUID().uuidString
+        func send(firstAt: Int) throws {
+            let a = #"{"id":"\#(f.pane)","agent_source":"claude","agent_state":"blocked","foreground_pid":42,"summary":{"k":"said","at":\#(firstAt),"text":"first"}}"#
+            let b = #"{"id":"\#(second)","agent_source":"claude","agent_state":"working","foreground_pid":43,"summary":{"k":"said","at":200,"text":"second"}}"#
+            try f.emit(#"{"t":"inventory","gen":1,"workspaces":[{"id":"\#(f.workspace)","terminals":[\#(a),\#(b)]}],"groups":[]}"#)
+        }
+        func waitForFirst(_ id: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while store.switcherAgents.first?.id.paneID != id, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(store.switcherAgents.first?.id.paneID == id)
+        }
+        store.setHosts([f.host])
+        defer { store.setHosts([]) }
+        try f.emit(#"{"t":"connected","gen":1,"socket":"fixture.sock"}"#)
+        try send(firstAt: 100)
+        await store.reactivate()
+        try await waitForFirst(second)
+        let listed = store.chatDisplayAgents.map(\.id.paneID)
+        #expect(listed == [f.pane, second])
+        let publications = store.chatDisplayPublicationCount
+        try send(firstAt: 300)
+        try await waitForFirst(f.pane)
+        #expect(store.chatDisplayPublicationCount == publications)
+        #expect(store.chatDisplayAgents.map(\.id.paneID) == listed)
+        store.setSwitcherOrder(.host)
+        try send(firstAt: 100)
+        store.setSwitcherOrder(.recentActivity)
+        try await waitForFirst(second)
+    }
+
     /// Mount the production surface under the same pane/opening identity as the detail column.
     private struct ChatMount: View {
         let store: ConsoleStore

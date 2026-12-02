@@ -105,7 +105,7 @@ final class ConsoleStore {
     /// Live rows plus saved Chat entry points while a Host is unproven. The
     /// separate `agents` property remains the only realtime inventory.
     private(set) var chatDisplayAgents: [ConsoleAgent] = []
-    /// The same display rows in the Host's pane order. Selecting or updating an Agent keeps its place.
+    /// The bottom bar's independent ordering of the display rows, with global pins first.
     private(set) var switcherAgents: [ConsoleAgent] = []
     private(set) var switcherOrder: AgentSwitcherOrder
     @ObservationIgnored private let switcherDefaults: UserDefaults
