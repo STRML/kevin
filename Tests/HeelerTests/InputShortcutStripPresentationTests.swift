@@ -180,55 +180,203 @@ struct InputShortcutStripPresentationTests {
         #expect(bottomHeight(row: false, top: true) == 0)
     }
 
-    @MainActor @Test func hostedHeaderReceivesTheSameNavigationAndReleasesTheTerminalInset() async throws {
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        let owner = UIViewController()
-        window.rootViewController = owner
-        window.isHidden = false
-        defer { window.isHidden = true }
-        let canvasID = 70301
-        let bottomBarID = 70302
-        let headerBarID = 70303
+    @MainActor @Suite(.serialized)
+    struct HostedTypingNavigation {
+        @Test(arguments: [390, 430, 744])
+        func switcherControlsKeepTheirBottomLayoutAndReceiveHitsUnderTheHeader(width: Int) async throws {
+            let suite = "typing-navigation-" + UUID().uuidString
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            var settings = TerminalKeyConfiguration()
+            settings.navigationAtTopWhileTyping = false
+            defaults.set(settings.rawValue, forKey: TerminalKeyConfiguration.defaultsKey)
+            let names = ["Kevin", "MLX", "Swarm", "Sin", "Tests", "Docs", "Shell", "Tasks", "UI", "Agent"]
+            let hostID = UUID()
+            let items = names.map {
+                TerminalAgentSwitcherItem(id: .init(hostID: hostID, paneID: $0), title: $0, status: .idle, isPinned: false)
+            }
+            let interactions = AgentDirectInputChromeContext.Interactions(
+                switcher: .init(items: items, selectedID: items.first?.id, onSelect: { _ in }, onTogglePin: { _ in }),
+                actions: .init(canBegin: true, attachLinkCount: 0, addImage: nil, addFile: nil, showAttachLinks: {},
+                    openTerminal: nil, isOpeningTerminal: false, showChanges: nil, startAgent: nil, manageSnippets: {},
+                    showSkills: nil, showWorktreeDetails: nil, renameAgent: nil, renameWorkspace: nil,
+                    closeAgent: nil, backToConsole: {}),
+                toggleKeyboard: {}, switchKeyboard: {}, keyboardControl: TerminalKeyboardControl(),
+                sendQuickKey: { _ in }, paste: { _ in }, showComposer: {}, restoreComposerThen: { $0() })
+            func content(keyboardUp: Bool) -> some View {
+                MountedDetail(keyboardUp: keyboardUp, interactions: interactions, regular: width == 744)
+                    .environment(\.movesConsoleTabsForTyping, keyboardUp)
+                    .environment(\.consoleTabs, ConsoleTabsControl(tabs: [.agents, .settings], selection: .agents, select: { _ in }))
+                    .environment(\.horizontalSizeClass, width == 744 ? .regular : .compact)
+                    .environment(\.accessibilityReduceMotion, true)
+                    .dynamicTypeSize(.large)
+                    .defaultAppStorage(defaults)
+            }
 
-        func content(atTop: Bool) -> some View {
-            VStack(spacing: 0) {
-                KeyboardLayoutProbe(tag: canvasID)
-                TypingNavigationSlot(atTop: atTop) {
-                    KeyboardLayoutProbe(tag: bottomBarID, headerTag: headerBarID).frame(height: 44)
+            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let previous = scene.keyWindow
+            let window = UIWindow(windowScene: scene)
+            let host = UIHostingController(rootView: content(keyboardUp: true))
+            host.safeAreaRegions = []
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                previous?.makeKeyAndVisible()
+            }
+            window.frame = CGRect(x: 0, y: 0, width: CGFloat(width), height: width == 744 ? 340 : 560)
+            let bounds = window.bounds
+            #expect(bounds.width == CGFloat(width))
+
+            func switcher(atTop: Bool, restingTop: CGFloat? = nil) async throws -> TerminalAgentSwitcherBar {
+                let deadline = ContinuousClock.now + .seconds(5)
+                repeat {
+                    window.layoutIfNeeded()
+                    if let bar = Self.switcher(in: host.view), bar.chips.count == items.count,
+                       let canvas = host.view.viewWithTag(70301) {
+                        let frame = bar.convert(bar.bounds, to: window)
+                        let canvasTop = canvas.convert(canvas.bounds, to: window).minY
+                        if atTop, frame.maxY < bounds.midY, canvasTop >= frame.maxY - 1 { return bar }
+                        if !atTop, abs(frame.maxY - bounds.maxY) <= 1,
+                           restingTop.map({ abs(canvasTop - $0) <= 1 }) ?? true { return bar }
+                    }
+                    try await Task.sleep(for: .milliseconds(10))
+                } while ContinuousClock.now < deadline
+                throw LayoutError.switcherDidNotReachEdge(atTop: atTop)
+            }
+            func visibleChips(_ bar: TerminalAgentSwitcherBar) -> [TerminalAgentChip] {
+                bar.chips.filter { bar.bounds.contains($0.convert($0.bounds, to: bar)) }
+            }
+
+            let bottom = try await switcher(atTop: false)
+            let restingCanvas = try #require(host.view.viewWithTag(70301))
+            let restingCanvasTop = restingCanvas.convert(restingCanvas.bounds, to: window).minY
+            let bottomSize = bottom.bounds.size
+            let bottomChips = visibleChips(bottom).map(\.id)
+            try #require(bottomChips.count >= 2)
+            settings.navigationAtTopWhileTyping = true
+            defaults.set(settings.rawValue, forKey: TerminalKeyConfiguration.defaultsKey)
+            let top = try await switcher(atTop: true)
+            let row = top.convert(top.bounds, to: window)
+            #expect(abs(row.minX) <= 1)
+            #expect(abs(row.width - bottomSize.width) <= 1 && abs(row.height - bottomSize.height) <= 1)
+            let chips = visibleChips(top)
+            #expect(chips.map(\.id) == bottomChips)
+            let canvas = try #require(host.view.viewWithTag(70301))
+            #expect(canvas.convert(canvas.bounds, to: window).minY >= row.maxY - 1)
+
+            let headerLabels = [width == 744 ? "Show Sidebar" : "Back", "Tabs", "Show Chat", "More"]
+            let switcherLabels = ["Show Composer", "Show tools keyboard", "Dismiss keyboard"]
+            let controls = Self.controls(in: window)
+            var frames: [(String, CGRect)] = []
+            for label in headerLabels + switcherLabels {
+                let control = try #require(controls[label], "Missing \(label)")
+                let frame = window.convert(control.accessibilityFrame, from: window.screen.coordinateSpace)
+                if headerLabels.contains(label) {
+                    #expect(frame.maxY <= row.minY + 1, "\(label) overlaps the switcher")
+                }
+                frames.append((label, frame))
+            }
+            for chip in chips {
+                let frame = chip.convert(chip.bounds, to: window)
+                let center = CGPoint(x: frame.midX, y: frame.midY)
+                let hit = try #require(window.hitTest(center, with: nil))
+                #expect(hit.isDescendant(of: chip))
+                frames.append((try #require(chip.accessibilityLabel), frame))
+            }
+            for (index, control) in frames.enumerated() {
+                let (label, frame) = control
+                #expect(!frame.isEmpty && bounds.contains(frame), "\(label) is clipped")
+                let center = CGPoint(x: frame.midX, y: frame.midY)
+                let receiver = try #require(window.hitTest(center, with: nil), "\(label) received no touch")
+                let screenPoint = window.convert(center, to: window.screen.coordinateSpace)
+                let hit = receiver.isAccessibilityElement ? receiver : receiver.accessibilityHitTest(screenPoint, event: nil) as? NSObject
+                #expect(hit?.accessibilityLabel == label, "\(label) center hit \(hit?.accessibilityLabel ?? "nothing")")
+                for (other, otherFrame) in frames.dropFirst(index + 1) {
+                    #expect(frame.intersection(otherFrame).isEmpty, "\(label) overlaps \(other)")
                 }
             }
-            .typingNavigationHeader {
-                AgentDetailHeader(palette: .system, isExpanded: .constant(false), onBack: nil,
-                    controlPlacement: .verticalToolbar)
+            host.rootView = content(keyboardUp: false)
+            _ = try await switcher(atTop: false, restingTop: restingCanvasTop)
+        }
+
+        private struct MountedDetail: View {
+            let keyboardUp: Bool
+            let interactions: AgentDirectInputChromeContext.Interactions
+            let regular: Bool
+            @State private var bar: NavigationBarBand?
+
+            private var placement: AgentDetailHeaderControlPlacement {
+                AgentDetailHeaderControlPlacement(headerSharesBar: AgentDetailHeader.levelsWithBar(bar), usesVerticalToolbar: false)
+            }
+
+            private let surface = AgentDetailSurfaceSwitch(current: .terminal, select: { _ in })
+            var body: some View {
+                if regular {
+                    NavigationStack {
+                        detail
+                            .ignoresSafeArea(.container, edges: .top)
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar {
+                                ToolbarItem(placement: .topBarLeading) {
+                                    Button("Show Sidebar", systemImage: "sidebar.left") {}
+                                }
+                            }
+                            .detailHeaderBarControls(placement, palette: .system, isExpanded: .constant(false),
+                                actions: [], surfaceSwitch: surface)
+                            .background { NavigationBarTopReader { bar = $0 } }
+                    }
+                } else {
+                    detail
+                }
+            }
+
+            private var detail: some View {
+                let contentTop = bar?.bottom ?? 0
+                let headerTop = AgentDetailHeader.top(outputTop: contentTop, barRow: bar)
+                return VStack(spacing: 0) {
+                    KeyboardLayoutProbe(tag: 70301)
+                    AgentDirectInputChrome(context: .init(
+                        presentation: .init(textPercent: 100, status: .idle, hostTelemetry: nil, changes: nil,
+                            chromeColorScheme: .light, isKeyboardUp: keyboardUp, isToolsKeyboardPresented: false,
+                            placesKeyboardNavigationAtTop: keyboardUp),
+                        interactions: interactions))
+                }
+                .padding(.top, contentTop)
+                .typingNavigationHeader(headerTop: headerTop, contentTop: contentTop) {
+                    AgentDetailHeader(palette: .system, isExpanded: .constant(false), onBack: regular ? nil : {},
+                        surfaceSwitch: surface, controlPlacement: placement)
+                        .padding(.horizontal, 12)
+                        .padding(.top, headerTop)
+                }
+                .environment(\.detailBarRow, bar)
             }
         }
-        let host = UIHostingController(rootView: content(atTop: false))
-        host.safeAreaRegions = []
-        owner.addChild(host)
-        host.view.frame = CGRect(x: 0, y: 60, width: 390, height: 320)
-        owner.view.addSubview(host.view)
-        host.didMove(toParent: owner)
-        window.layoutIfNeeded()
-        let canvas = try #require(host.view.viewWithTag(canvasID))
-        let bottom = try #require(host.view.viewWithTag(bottomBarID))
-        #expect(host.view.viewWithTag(headerBarID) == nil)
-        let before = canvas.bounds.height
-        #expect(abs(bottom.convert(bottom.bounds, to: host.view).maxY - 320) <= 1)
 
-        host.rootView = content(atTop: true)
-        host.view.setNeedsLayout()
-        let deadline = ContinuousClock.now + .seconds(5)
-        // The outgoing bar can still be mounted for its opacity transition.
-        repeat {
-            window.layoutIfNeeded()
-            if host.view.viewWithTag(headerBarID) != nil && host.view.viewWithTag(bottomBarID) == nil { break }
-            try await Task.sleep(for: .milliseconds(10))
-        } while ContinuousClock.now < deadline
-        #expect(host.view.viewWithTag(bottomBarID) == nil)
-        let top = try #require(host.view.viewWithTag(headerBarID))
-        #expect(abs(top.convert(top.bounds, to: host.view).minY) <= 1)
-        #expect(abs(canvas.bounds.height - before - 44) <= 1)
+        private enum LayoutError: Error { case switcherDidNotReachEdge(atTop: Bool) }
+
+        private static func switcher(in view: UIView) -> TerminalAgentSwitcherBar? {
+            if let bar = view as? TerminalAgentSwitcherBar { return bar }
+            for child in view.subviews {
+                if let bar = switcher(in: child) { return bar }
+            }
+            return nil
+        }
+
+        private static func controls(in window: UIWindow) -> [String: NSObject] {
+            var result: [String: NSObject] = [:]
+            var visited = Set<ObjectIdentifier>()
+            func visit(_ object: NSObject) {
+                guard visited.insert(ObjectIdentifier(object)).inserted else { return }
+                if object.isAccessibilityElement, let label = object.accessibilityLabel {
+                    result[label] = object
+                }
+                for case let child as NSObject in object.accessibilityElements ?? [] { visit(child) }
+                (object as? UIView)?.subviews.forEach(visit)
+            }
+            visit(window)
+            return result
+        }
     }
 
     @MainActor @Test(arguments: [CGFloat.zero, 34])
@@ -330,12 +478,10 @@ struct InputShortcutStripPresentationTests {
 
 private struct KeyboardLayoutProbe: UIViewRepresentable {
     let tag: Int
-    var headerTag: Int? = nil
-    @Environment(\.inTypingNavigation) private var inHeader
 
     func makeUIView(context: Context) -> UIView { UIView() }
 
     func updateUIView(_ view: UIView, context: Context) {
-        view.tag = inHeader ? (headerTag ?? tag) : tag
+        view.tag = tag
     }
 }

@@ -520,10 +520,8 @@ struct AgentChatSurfaceView: View {
             }
         }
         .padding(.top, topInset)
-        .overlay(alignment: .top) {
+        .typingNavigationHeader(headerTop: backHeaderTop, contentTop: topInset + headerObstruction) {
             AgentDetailHeaderBackdrop(color: themeColors.background, top: backHeaderTop)
-        }
-        .typingNavigationHeader {
             KeyedContent(key: headerChromeKey) {
                 AgentDetailHeader(
                     palette: themePalette,
