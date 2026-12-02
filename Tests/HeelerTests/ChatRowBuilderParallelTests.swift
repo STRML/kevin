@@ -42,7 +42,7 @@ struct ChatRowBuilderParallelTests {
             entries[index] = Self.entry(index, text: "# Edited \(index)\n\n- one\n- two\n\n```\ncode\n```")
             edited.insert(entries[index].id)
         }
-        #expect(edited.count >= 8, "the edited pass changes \(edited.count) rows, below the parallel threshold")
+        #expect(edited.count >= 8, "the edited pass changes only \(edited.count) rows")
         let second = await builder.rows(for: ChatTimelineInput(entries: entries, entriesRevision: 2))
         #expect(second.map(\.id) == first.map(\.id))
         for built in Self.assistantBlocks(second) {
