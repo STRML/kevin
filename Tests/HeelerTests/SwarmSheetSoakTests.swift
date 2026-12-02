@@ -21,6 +21,7 @@ struct SwarmSheetSoakTests {
 
     private struct Sample {
         var milliseconds: Double
+        var deferredLayoutMilliseconds: Double
         var footprint: UInt64
         var rows: Int
         var parsed: Int
@@ -52,7 +53,10 @@ struct SwarmSheetSoakTests {
 
     private static func footprint() -> UInt64 {
         #if targetEnvironment(simulator)
-            return (try? ProcessMemorySample.current().footprintBytes) ?? 0
+            do { return try ProcessMemorySample.current().footprintBytes } catch {
+                Issue.record("the process footprint could not be read: \(error)")
+                return 0
+            }
         #else
             return 0
         #endif
@@ -143,11 +147,14 @@ struct SwarmSheetSoakTests {
             window.layoutIfNeeded()
             let milliseconds = Self.milliseconds(since: start)
             try await Task.sleep(for: .milliseconds(16))
+            let deferredStart = ContinuousClock.now
             window.layoutIfNeeded()
+            let deferredLayoutMilliseconds = Self.milliseconds(since: deferredStart)
             let counts = chat.swarmBoard?.cacheCounts ?? (parsed: -1, rows: -1, heights: -1)
             samples.append(
                 Sample(
-                    milliseconds: milliseconds, footprint: Self.footprint(), rows: counts.rows,
+                    milliseconds: milliseconds, deferredLayoutMilliseconds: deferredLayoutMilliseconds,
+                    footprint: Self.footprint(), rows: counts.rows,
                     parsed: counts.parsed, heights: counts.heights, posts: mounted.numberOfItems(inSection: 0)))
         }
 
@@ -161,7 +168,7 @@ struct SwarmSheetSoakTests {
         for index in stride(from: 0, to: samples.count, by: 50) {
             let sample = samples[index]
             print(
-                "TIMING swarm.soak n=\(index) publishMs=\(sample.milliseconds) posts=\(sample.posts) rows=\(sample.rows) "
+                "TIMING swarm.soak n=\(index) publishMs=\(sample.milliseconds) deferredLayoutMs=\(sample.deferredLayoutMilliseconds) posts=\(sample.posts) rows=\(sample.rows) "
                     + "parsed=\(sample.parsed) heights=\(sample.heights) footprintMB=\(sample.footprint / 1_048_576)")
         }
         print("GROWTH swarm.soak publishes=\(samples.count) earlyMs=\(earlyMs) lateMs=\(lateMs) footprintGrowthMB=\(growthMB)")
@@ -173,7 +180,11 @@ struct SwarmSheetSoakTests {
         #expect(last.rows <= held && last.rows >= 0, "rows memoised: \(last.rows) for \(held) posts")
         #expect(last.parsed <= held && last.parsed >= 0, "parsed posts held: \(last.parsed) for \(held) posts")
         #expect(last.heights <= held && last.heights >= 0, "heights held: \(last.heights) for \(held) posts")
-        #expect(samples.map(\.milliseconds).max() ?? 0 < 250, "a publish took \(samples.map(\.milliseconds).max() ?? 0) ms")
+        let worstStep = samples.map { max($0.milliseconds, $0.deferredLayoutMilliseconds) }.max() ?? 0
+        #expect(worstStep < 250, "a main-thread step took \(worstStep) ms")
+        #if targetEnvironment(simulator)
+            #expect(samples.allSatisfy { $0.footprint > 0 }, "the footprint was not read on every publish")
+        #endif
     }
 }
 #endif
