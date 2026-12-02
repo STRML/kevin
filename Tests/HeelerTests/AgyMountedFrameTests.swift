@@ -522,6 +522,27 @@ struct AgyMountedFrameTests {
                 """
         }
 
+        /// A planner call that sends `sleep 600` to the background and the result that says it runs, as two steps from
+        /// `index`, dated from `clock`.
+        static func launchedCommand(at index: Int, clock: Date) -> String {
+            let conversation = coordinator
+            let steps = [
+                AgyToolActivityTests.step(
+                    0, "MODEL", "PLANNER_RESPONSE", calls: ["run_command": .object(["CommandLine": .string("sleep 600")])]),
+                AgyToolActivityTests.step(
+                    0, "MODEL", "GENERIC", status: "RUNNING",
+                    content: AgyToolActivityTests.background(conversation, task: index + 1, "sleep 600")),
+            ]
+            let stamped = steps.enumerated().map { offset, step -> JSONValue in
+                guard case .object(var fields) = step else { return step }
+                fields["step_index"] = .number(Double(index + offset))
+                fields["created_at"] = .string(
+                    clock.addingTimeInterval(Double(offset + 1) * 4).formatted(Date.ISO8601FormatStyle()))
+                return .object(fields)
+            }
+            return AgyToolActivityTests.jsonl(stamped)
+        }
+
         static func post(_ seq: Int, bytes: Int) -> String {
             let fields: [String: Any] = [
                 "seq": seq, "agent": "worker-\(seq % memberCount)", "time": "2026-11-18 11:57:\(String(format: "%02d", seq % 60))",
@@ -617,6 +638,14 @@ struct AgyMountedFrameTests {
     }
 
     /// The footprint after the allocator returned its free pages, which is what stays held.
+    /// Commands the Chat lists as running, from the projection and from the rows the strip shows; the staleness of a
+    /// row is not read, because the synthetic transcript's clock is fixed.
+    private static func runningCommands(_ chat: AgentChatStore) -> Int {
+        let projected = chat.conversation.transcript.backgroundWork.filter { $0.kind == .command && $0.state == .running }
+        let listed = chat.backgroundWork.rows.filter { $0.item.kind == .command && $0.isRunning }
+        return min(projected.count, listed.count)
+    }
+
     private static func footprintMB() -> Double {
         malloc_zone_pressure_relief(nil, 0)
         return rawFootprintMB()
@@ -638,7 +667,11 @@ struct AgyMountedFrameTests {
     ) {
         let files = VirtualHostFiles(home: "/home/dev")
         var coordinator = AgySyntheticTranscript()
-        await files.write(coordinator.conversation(steps: 13_565), at: Soak.transcript)
+        var transcript = coordinator.conversation(steps: 13_565)
+        transcript.append(Data(Soak.launchedCommand(at: coordinator.index, clock: coordinator.clock).utf8))
+        coordinator.index += 2
+        coordinator.clock.addTimeInterval(8)
+        await files.write(transcript, at: Soak.transcript)
         await files.write(Soak.roster, at: Soak.swarm + "/members.json")
         let postBytes = scale > 1 ? 2_500 : 8_000
         let initialPosts = 285 * scale
@@ -778,6 +811,8 @@ struct AgyMountedFrameTests {
             let end = await files.returnedEnd(of: Soak.member(index))
             #expect(end >= baselineMemberSizes[index, default: 0], "member \(index) was not read to its end at the baseline (\(label))")
         }
+        let runningAtBaseline = Self.runningCommands(chat)
+        #expect(runningAtBaseline == 1, "\(runningAtBaseline) background commands running at the baseline, one was launched (\(label))")
         let baseline = Self.footprintMB()
         print("PERF agy.soak.baseline scale=\(label) footprintMB=\(String(format: "%.1f", baseline)) readOffset=\(startOffset)")
         let producer = SwarmProducer(
@@ -845,6 +880,7 @@ struct AgyMountedFrameTests {
         let finalEntryOffset = chat.conversation.transcript.entries.last?.sourceOffset
         let finalRevision = chat.agySwarm?.boardRevision ?? 0
         let lastPostShown = chat.agySwarm?.knownPostSeqs.contains(lastPostSeq) ?? false
+        let runningAtEnd = Self.runningCommands(chat)
         var behindMembers: [Int] = []
         for index in written.sorted() {
             let size = (try await files.fileStatus(atPath: Soak.member(index)))?.size ?? 0
@@ -878,6 +914,7 @@ struct AgyMountedFrameTests {
         #expect(finalOffset == finalEnd && finalOffset > startOffset, "the Chat did not read to the end of the file (\(label))")
         #expect(finalEntryOffset != startEntryOffset, "the newest entry never moved on from the baseline (\(label))")
         #expect(finalRevision > startRevision && lastPostShown, "the swarm board never showed the last of \(posts) new posts (\(label))")
+        #expect(runningAtEnd == 1, "\(runningAtEnd) background commands running at the end, one was launched and never ended (\(label))")
         #expect(stalledMembers.isEmpty, "\(stalledMembers.count) written members were never read again (\(label))")
         #expect(worstStall < 250, "the main actor stalled \(worstStall) ms (\(label)); a 250 ms diagnostic bar")
         #expect(last - first < 40, "the footprint grew \(last - first) MB between \(first) and \(last) MB (\(label)); a 40 MB diagnostic bar")
