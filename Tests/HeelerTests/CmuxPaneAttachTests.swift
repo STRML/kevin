@@ -59,7 +59,7 @@ struct CmuxPaneAttachTests {
         }
     }
 
-    @Test func aTapOnAChoiceIsHeldWithoutAClickUntilSendDeliversExactlyOne() async throws {
+    @Test(.timeLimit(.minutes(1))) func aTapOnAChoiceIsHeldWithoutAClickUntilSendDeliversExactlyOne() async throws {
         let held = try await HeldTap()
         held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
         try await held.quiet()
@@ -76,7 +76,7 @@ struct CmuxPaneAttachTests {
         await held.session.end()
     }
 
-    @Test func aSecondTapOnTheSameChoiceSendsOneClick() async throws {
+    @Test(.timeLimit(.minutes(1))) func aSecondTapOnTheSameChoiceSendsOneClick() async throws {
         let held = try await HeldTap()
         held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
         held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
@@ -87,7 +87,7 @@ struct CmuxPaneAttachTests {
         await held.session.end()
     }
 
-    @Test func cancelWritesNothing() async throws {
+    @Test(.timeLimit(.minutes(1))) func cancelWritesNothing() async throws {
         let held = try await HeldTap()
         held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
         held.confirmation.cancel()
@@ -98,7 +98,7 @@ struct CmuxPaneAttachTests {
         await held.session.end()
     }
 
-    @Test func aTapOnAnotherChoiceMovesTheSelectionAndSendsThatCell() async throws {
+    @Test(.timeLimit(.minutes(1))) func aTapOnAnotherChoiceMovesTheSelectionAndSendsThatCell() async throws {
         let held = try await HeldTap()
         held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
         held.confirmation.tap(try held.cell(row: 4), reading: held.small, enabled: true)
@@ -112,7 +112,7 @@ struct CmuxPaneAttachTests {
         await held.session.end()
     }
 
-    @Test func aScreenThatChangedUnderAHeldTapReceivesNoClick() async throws {
+    @Test(.timeLimit(.minutes(1))) func aScreenThatChangedUnderAHeldTapReceivesNoClick() async throws {
         let held = try await HeldTap()
         held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
         held.wheel.paint(columns: 20, rows: 6, mouse: true, lines: ["next question"], sequence: 1)
@@ -122,11 +122,13 @@ struct CmuxPaneAttachTests {
         await held.session.end()
     }
 
-    @Test func aReplacementScreenDropsTheHeldChoiceAndASecondTapStartsANewSelection() async throws {
+    @Test(.timeLimit(.minutes(1))) func aReplacementScreenDropsTheHeldChoiceAndASecondTapStartsANewSelection() async throws {
         let held = try await HeldTap()
         let first = try held.cell(row: 2)
         held.confirmation.tap(first, reading: held.large, enabled: true)
         let question = ["Which colour?", "1. Red", "2. Green"]
+        let painting = Task { var output = held.session.output.makeAsyncIterator(); _ = try? await output.next() }
+        defer { painting.cancel() }
         held.wheel.paint(columns: 20, rows: 6, mouse: true, lines: question, sequence: 1)
         let viewport = question + Array(repeating: "", count: held.size.rows - question.count)
         try await settles { held.attach.mouseTarget(column: 3, row: 2, size: held.size, viewport: viewport) != nil }
@@ -143,7 +145,7 @@ struct CmuxPaneAttachTests {
         await held.session.end()
     }
 
-    @Test func aTapSpentOnTheConfirmationConsumesTheKeyboardAction() async throws {
+    @Test(.timeLimit(.minutes(1))) func aTapSpentOnTheConfirmationConsumesTheKeyboardAction() async throws {
         let held = try await HeldTap()
         let toggle = TerminalClickConfirmation.Reading(choice: .option(3), label: "Medium", confirms: false)
         #expect(held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true))
@@ -156,7 +158,7 @@ struct CmuxPaneAttachTests {
         await held.session.end()
     }
 
-    @Test func aToggleOrAnOffSettingClicksAtOnceAndReleasesWhatWasHeld() async throws {
+    @Test(.timeLimit(.minutes(1))) func aToggleOrAnOffSettingClicksAtOnceAndReleasesWhatWasHeld() async throws {
         let held = try await HeldTap()
         held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
         let toggle = TerminalClickConfirmation.Reading(choice: .option(3), label: "Medium", confirms: false)
@@ -173,7 +175,7 @@ struct CmuxPaneAttachTests {
         await held.session.end()
     }
 
-    @Test func aTapOutsideEveryChoiceClearsAHeldTapAndOtherwiseClicks() async throws {
+    @Test(.timeLimit(.minutes(1))) func aTapOutsideEveryChoiceClearsAHeldTapAndOtherwiseClicks() async throws {
         let held = try await HeldTap()
         held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
         held.confirmation.tap(try held.cell(row: 0), reading: nil, enabled: true)
@@ -409,8 +411,17 @@ struct CmuxPaneAttachTests {
     }
 
     /// Waits for what the input queue and its retries write on their own.
-    private func settles(_ condition: () -> Bool) async throws {
-        while !condition() { try await Task.sleep(for: .milliseconds(10)) }
+    private func settles(
+        _ condition: () -> Bool, within limit: Duration = .seconds(10), sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        let deadline = ContinuousClock.now + limit
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("The condition did not hold within \(limit).", sourceLocation: sourceLocation)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     @Test(.timeLimit(.minutes(1))) func aSizeHeldFromBeforeARefusedResizeIsStillGivenBack() async throws {
