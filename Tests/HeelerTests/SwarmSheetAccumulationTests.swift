@@ -30,6 +30,7 @@ struct SwarmSheetAccumulationTests {
         var parsed: Int
         var rows: Int
         var heights: Int
+        var parseJobs: Int
         var footprint: UInt64
     }
 
@@ -61,6 +62,14 @@ struct SwarmSheetAccumulationTests {
                 Issue.record("the process footprint could not be read: \(error)")
                 return 0
             }
+        #else
+            return 0
+        #endif
+    }
+
+    private static func parseJobs(of model: ChatSwarmBoardModel) -> Int {
+        #if DEBUG
+            return model.sheetActivity.parseJobsStarted
         #else
             return 0
         #endif
@@ -142,7 +151,7 @@ struct SwarmSheetAccumulationTests {
                     pollMilliseconds: pollMilliseconds, compareMilliseconds: compareMilliseconds,
                     modelStepMilliseconds: modelStepMilliseconds, settleMilliseconds: settleMilliseconds,
                     posts: next.boardPosts.count, parsed: counts.parsed, rows: counts.rows,
-                    heights: counts.heights, footprint: Self.footprint()))
+                    heights: counts.heights, parseJobs: Self.parseJobs(of: model), footprint: Self.footprint()))
         }
         return recorded
     }
@@ -234,7 +243,7 @@ struct SwarmSheetAccumulationTests {
             print(
                 "TIMING swarm.open.cycle n=\(index) ms=\(cycle.milliseconds) pollMs=\(cycle.pollMilliseconds) "
                     + "compareMs=\(cycle.compareMilliseconds) modelStepMs=\(cycle.modelStepMilliseconds) settleWallMs=\(cycle.settleMilliseconds) posts=\(cycle.posts) "
-                    + "parsed=\(cycle.parsed) rows=\(cycle.rows) heights=\(cycle.heights) footprintMB=\(cycle.footprint / 1_048_576)"
+                    + "parsed=\(cycle.parsed) rows=\(cycle.rows) heights=\(cycle.heights) parseJobs=\(cycle.parseJobs) footprintMB=\(cycle.footprint / 1_048_576)"
             )
         }
         let polls = Self.mean(cycles.map(\.pollMilliseconds)[...])

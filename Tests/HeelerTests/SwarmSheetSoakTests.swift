@@ -213,8 +213,22 @@ struct SwarmSheetSoakTests {
     }
 
     @Test func theRealSheetOverTheRealChatPollWithSixtyMembersStaysFlat() async throws {
+        try await pollSoak(postEvery: Self.postEvery, workersAdvance: true, label: "swarm.soak.poll")
+    }
+
+    /// Posts arrive and the workers stay still: the footprint that grows here is the posts.
+    @Test func theRealSheetOverTheRealChatPollWithOnlyPostsArrivingStaysFlat() async throws {
+        try await pollSoak(postEvery: Self.postEvery, workersAdvance: false, label: "swarm.soak.poll.boardOnly")
+    }
+
+    /// Workers advance and no post ever arrives: the footprint that grows here is the refresh, not the posts.
+    @Test func theRealSheetOverTheRealChatPollOnAnUnchangedBoardStaysFlat() async throws {
+        try await pollSoak(postEvery: Self.publishes + 1, workersAdvance: true, label: "swarm.soak.poll.still")
+    }
+
+    private func pollSoak(postEvery: Int, workersAdvance: Bool, label: String) async throws {
         let polls = Self.publishes
-        let all = SwarmPerfFixture.posts(count: Self.startingPosts + polls / Self.postEvery + 1, bodyBytes: 3_000)
+        let all = SwarmPerfFixture.posts(count: Self.startingPosts + polls / postEvery + 1, bodyBytes: 3_000)
         let coordinator = "48193a76-cd29-4463-9c08-1cf07508f016"
         let root = "/home/dev/.gemini/antigravity-cli"
         let swarmDirectory = "\(root)/brain/\(coordinator)/.system_generated/swarm"
@@ -299,12 +313,12 @@ struct SwarmSheetSoakTests {
 
         var samples: [Sample] = []
         for poll in 1...polls {
-            if poll % Self.postEvery == 0, held < all.count {
+            if poll % postEvery == 0, held < all.count {
                 board += Self.boardLine(all[held])
                 held += 1
                 await files.write(board, at: "\(swarmDirectory)/board.jsonl")
             }
-            for offset in 0..<6 {
+            for offset in 0..<(workersAdvance ? 6 : 0) {
                 let worker = (poll * 6 + offset) % workerIDs.count
                 transcripts[worker] += Self.workerStep(poll + 2)
                 await files.write(
@@ -330,9 +344,9 @@ struct SwarmSheetSoakTests {
                     heights: counts.heights, posts: mounted.numberOfItems(inSection: 0),
                     stepWallMilliseconds: stepWallMilliseconds))
         }
-        try Self.report(samples, held: held, label: "swarm.soak.poll")
+        try Self.report(samples, held: held, label: label)
         let steps = chat.agySwarm?.members.map(\.steps).max() ?? 0
-        #expect(steps >= 10, "the worker transcripts advanced to \(steps) steps")
+        if workersAdvance { #expect(steps >= 10, "the worker transcripts advanced to \(steps) steps") }
     }
 }
 #endif
