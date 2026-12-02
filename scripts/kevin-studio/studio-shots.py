@@ -169,6 +169,20 @@ def exercise(label, device, testplan, dest, deadline):
         raise RuntimeError(f"{label}: xcodebuild exit {status}\n" + ("\n".join(issues) or str(log)))
 
 
+def device_runtime(model, anchor, installed):
+    """Duo ships a separate build at the same iOS version as the anchor."""
+    target = "com.apple.CoreSimulator.SimDeviceType." + model
+    version = next(r["version"] for r in installed if r["identifier"] == anchor)
+    compatible = [r["identifier"] for r in installed
+                  if r["isAvailable"] and r["version"] == version
+                  and any(t["identifier"] == target for t in r.get("supportedDeviceTypes", []))]
+    if anchor in compatible:
+        return anchor
+    if len(compatible) == 1:
+        return compatible[0]
+    raise ValueError(f"{model} needs one compatible iOS {version} runtime, found {compatible}")
+
+
 def main():
     tree = Path(os.environ["KEVIN_TREE"]).resolve()
     os.chdir(tree)
@@ -192,9 +206,12 @@ def main():
         if not runtime:
             raise ValueError(f"KEVIN_SIM_ID={anchor!r} is unavailable. Devices: " + ", ".join(
                 f"{d['name']} ({d['udid']})" for devices in runtimes.values() for d in devices))
+        installed = json.loads(sim("list", "runtimes", "-j"))["runtimes"]
         for label, model in DEVICES.items():
+            selected = device_runtime(model, runtime, installed)
+            print(f"SHOTS_DEVICE {label} {selected}", flush=True)
             device = sim("create", f"Kevin layout {label} {uuid.uuid4().hex[:6]}",
-                         "com.apple.CoreSimulator.SimDeviceType." + model, runtime)
+                         "com.apple.CoreSimulator.SimDeviceType." + model, selected)
             owned[label] = str(uuid.UUID(device)).upper()
         dd = root / "kevin-dd"
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
