@@ -46,6 +46,14 @@ struct BlockedCardStoreTests {
                 case .paste(let text): await pane.paste(text)
                 }
             }
+            let readAndType = io.typeWhileShowing
+            io.sendHeadsUpDigit = { digit, stamp, authorized in
+                guard let readAndType else { throw TransportError.cancelled }
+                try await readAndType(.keys([digit])) { screen in
+                    guard screen.cmuxDialogRead == stamp else { return false }
+                    return await authorized(screen)
+                }
+            }
             store = BlockedCardStore(program: .claude, io: io, clock: .init(now: clock.clock.now, sleep: { duration in
                 if manuallyTimed || duration >= .seconds(1) { try await clock.parkedSleep(for: duration) }
                 else { try await clock.clock.sleep(duration) }

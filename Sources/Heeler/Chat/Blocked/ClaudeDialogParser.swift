@@ -120,16 +120,17 @@ struct ClaudeHeadsUp: Equatable, Sendable {
 
         func send(_ digit: String, io: BlockedScreenIO, current: @escaping @MainActor @Sendable () -> Bool) async throws {
             guard localWrites >= 0, offer.options.contains(where: { $0.digit == digit }),
-                  let type = io.typeWhileShowing else { throw TransportError.cancelled }
+                  let sendDigit = io.sendHeadsUpDigit else { throw TransportError.cancelled }
             let first = try await io.readScreen()
-            guard !Task.isCancelled, await current(), Self.read(first) == self,
-                  InputBoxStateDetector.detect(first, program: .claude).isSendable else { throw TransportError.cancelled }
+            let authorized: @MainActor @Sendable (ANSIScreen) -> Bool = { screen in
+                !Task.isCancelled && current() && screen.claudeRun == run && ClaudeHeadsUp.read(screen) == offer
+                    && InputBoxStateDetector.detect(screen, program: .claude).isSendable
+            }
+            guard let stamp = first.cmuxDialogRead, stamp.holder.program == .claude,
+                  stamp.showsLiveRows, stamp.localWrites == localWrites, await authorized(first)
+            else { throw TransportError.cancelled }
             do {
-                try await type(.keys([digit])) { screen in
-                    guard !Task.isCancelled, await current(), screen.cmuxDialogRead == first.cmuxDialogRead,
-                          Self.read(screen) == self else { return false }
-                    return InputBoxStateDetector.detect(screen, program: .claude).isSendable
-                }
+                try await sendDigit(digit, stamp, authorized)
             } catch let error where error is TerminalAttachInputError || error is HerdrCoreChatTyping.Refusal {
                 throw error
             } catch {

@@ -42,6 +42,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
     private var noticeTargets: [ClaudeHeadsUp.Option] = []
     private var noticeDown: (shown: ClaudeHeadsUp.Shown, digit: String)?
     private var sentNotice: ClaudeHeadsUp?
+    private var noticeAttempt: UUID?
     private var dialog: BlockedDialog?
     private var layout: TerminalDialogLayout?
     private var arm = TerminalDialogArm()
@@ -97,6 +98,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
 
     func clear() {
         disarm()
+        noticeAttempt = nil
         sending?.cancel()
         if down != nil || noticeDown != nil { staleTouch = true }
     }
@@ -140,7 +142,10 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
             let read = grid.chatScreen
             screen = read
             headsUp = next.program == .claude ? ClaudeHeadsUp.read(read) : nil
-            if sentNotice != headsUp { sentNotice = nil }
+            if sentNotice != headsUp {
+                sentNotice = nil
+                noticeAttempt = nil
+            }
             dialog = BlockedDialogParser.parse(read, program: next.program).dialog
         }
         frame = next
@@ -246,12 +251,17 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
     private func activateNotice(_ shown: ClaudeHeadsUp.Shown, digit: String) {
         guard let frame, sending == nil, sentNotice != shown.offer else { return }
         sentNotice = shown.offer
+        let attempt = UUID()
+        noticeAttempt = attempt
         sending = Task { [weak self] in
             guard let self else { return }
-            defer { sending = nil }
+            defer {
+                sending = nil
+                if noticeAttempt == attempt { noticeAttempt = nil }
+            }
             do {
                 try await shown.send(digit, io: frame.io) { [weak self] in
-                    guard let self, view?.window?.windowScene?.activationState == .foregroundActive,
+                    guard let self, noticeAttempt == attempt, view?.window?.windowScene?.activationState == .foregroundActive,
                           let next = source?.frame(), next.sameTerminal(as: frame), headsUp == shown.offer,
                           !noticeTargets.isEmpty, next.claudeRun == shown.run, next.localWrites == shown.localWrites
                     else { return false }

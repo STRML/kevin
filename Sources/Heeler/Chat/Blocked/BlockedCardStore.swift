@@ -47,6 +47,10 @@ struct BlockedScreenIO: Sendable {
     /// check, and throws why not. nil where a key is one request, and the card's
     /// read just before it stands.
     var typeWhileShowing: (@Sendable (Typing, @escaping @Sendable (ANSIScreen) async -> Bool) async throws -> Void)? = nil
+    /// cmux checks the read stamp before queuing this digit and the live offer and view again in its write turn.
+    var sendHeadsUpDigit: (@MainActor @Sendable (
+        String, CmuxDialogRead, @escaping @MainActor @Sendable (ANSIScreen) -> Bool
+    ) async throws -> Void)? = nil
     /// Called once a final answer's keys have left Heeler (ADR 0046).
     var recordAnswer: (@Sendable (BlockedAnswerKind) async -> Void)? = nil
 

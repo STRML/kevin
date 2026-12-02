@@ -69,6 +69,37 @@ struct CmuxChatProjectionTests {
         }
     }
 
+    @Test(.timeLimit(.minutes(1))) func theWriteTurnReadsTheClaudeRunFromCurrentInventory() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        try f.list(1, program: "claude", state: "working")
+        while p.claudeRuns[f.pane] == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let previous = try #require(p.claudeRuns[f.pane]?.id)
+        await f.answerAttaches()
+        let lease = try await p.openChat(f.pane)
+        await f.link.files.setProcessEnvironment(["CMUX_SURFACE_ID": f.pane], forProcess: 42, name: "claude", start: "one")
+        let read = try await lease.read()
+        #expect(read.screen.claudeRun == previous)
+
+        try f.list(1, foreground: 99, program: "claude", state: "working")
+        while p.claudeRuns[f.pane]?.pid != 99 { try await Task.sleep(for: .milliseconds(5)) }
+        try f.list(1, program: "claude", state: "working")
+        while p.claudeRuns[f.pane]?.pid != 42 { try await Task.sleep(for: .milliseconds(5)) }
+        let current = try #require(p.claudeRuns[f.pane]?.id)
+        #expect(current != previous)
+        await #expect(throws: CmuxChatTyping.ScreenChanged.self) {
+            _ = try await lease.writeUnlessTyped(.keys(["1"]), read.localWrites) { sight in
+                #expect(sight.foreground == read.foreground)
+                #expect(sight.screen.rows == read.screen.rows)
+                #expect(sight.screen.claudeRun == current)
+                guard sight.screen.claudeRun == previous else { throw CmuxChatTyping.ScreenChanged() }
+            }
+        }
+        #expect(await f.typed().isEmpty)
+        await lease.close()
+    }
+
     @Test(.timeLimit(.minutes(1))) func chatSharesOneWriterAndRereadsTheProcessAfterAcknowledgedPaste() async throws {
         let f = Fixture()
         let p = try await f.connect()

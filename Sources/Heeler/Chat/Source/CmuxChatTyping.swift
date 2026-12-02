@@ -116,6 +116,9 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         io.checksTrustWithStaleWorkingReport = true
         io.readScreen = { try await self.readScreen() }
         io.typeWhileShowing = { input, check in try await self.type(input, whileShowing: check) }
+        io.sendHeadsUpDigit = { digit, stamp, authorized in
+            try await self.sendHeadsUpDigit(digit, from: stamp, whileShowing: authorized)
+        }
         return io
     }
 
@@ -198,10 +201,19 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
     }
     func press(_ keys: [String]) async throws { try await type(.keys(keys)) }
 
+    func sendHeadsUpDigit(_ digit: String, from stamp: CmuxDialogRead,
+                          whileShowing authorized: @escaping @MainActor @Sendable (ANSIScreen) -> Bool) async throws {
+        try await type(.keys([digit]), whileShowing: { screen in
+            guard screen.cmuxDialogRead == stamp else { return false }
+            return await authorized(screen)
+        }, atWrite: authorized)
+    }
+
     private func type(
         _ input: BlockedScreenIO.Typing,
         whileShowing check: (@Sendable (ANSIScreen) async -> Bool)? = nil,
-        holds: (@MainActor @Sendable () -> Bool)? = nil
+        holds: (@MainActor @Sendable () -> Bool)? = nil,
+        atWrite: ScreenTest? = nil
     ) async throws {
         let expected = inputHolder
         try await withInput { attach in
@@ -221,7 +233,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
             if check != nil {
                 var multiline = false
                 if case .paste(let text) = input { multiline = text.contains(where: \.isNewline) }
-                let question = Self.sameQuestion(as: sample, for: input)
+                let question = atWrite ?? Self.sameQuestion(as: sample)
                 basis = (sample.localWrites, Self.unmoved(
                     since: sample, needsPasteMode: multiline, screen: { (holds?() ?? true) && question($0) }))
             }
@@ -500,13 +512,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
 
     /// As `sameDialog`, and where `sample` shows no dialog to compare, every row
     /// has to be unchanged.
-    private static func sameQuestion(as sample: CmuxChatSnapshot, for input: BlockedScreenIO.Typing) -> ScreenTest {
-        // A spinner may repaint above an AbovePrompt offer during its checked digit send.
-        if sample.holder.program == .claude, case .keys(let keys) = input, keys.count == 1,
-           let offer = ClaudeHeadsUp.read(sample.screen), offer.options.contains(where: { $0.digit == keys.first }),
-           InputBoxStateDetector.detect(sample.screen, program: .claude).isSendable {
-            return { ClaudeHeadsUp.read($0) == offer && InputBoxStateDetector.detect($0, program: .claude).isSendable }
-        }
+    private static func sameQuestion(as sample: CmuxChatSnapshot) -> ScreenTest {
         let dialogHolds = sameDialog(as: sample)
         let showsDialog = BlockedDialogParser.parse(sample.screen, program: sample.holder.program).fingerprint != nil
         let rows = sample.screen.rows
