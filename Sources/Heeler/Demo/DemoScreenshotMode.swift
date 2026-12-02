@@ -1914,7 +1914,8 @@
             let (output, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
             let input = TerminalAttachInputQueue()
             terminalContinuations[target] = continuation
-            let text = target == .swarmBoard
+            let isSwarmBoard: Bool = { if case .swarmBoard = target { return true } else { return false } }()
+            let text = isSwarmBoard
                 ? "\u{1b}[2J\u{1b}[H\u{1b}[1mSWARM BOARD\u{1b}[0m\r\n\r\nRoom       Member       Status\r\nheeler     coordinator  working\r\nheeler     verifier     ready\r\n"
                 : profile.terminalOutputs[target.identifier] ?? DemoScreenshotFixture.terminalOutput
             continuation.yield(Data(text.utf8))
