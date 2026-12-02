@@ -27,6 +27,7 @@ struct LayoutResponse: Codable {
     let id: UUID
     /// Nil when the touch and accessibility receiver identify the requested control.
     let hits: [String?]
+    var darkAppearance: Bool? = nil
     var calibrationIssues: [String]? = nil
     var draft: DraftViewport? = nil
 }
@@ -91,6 +92,7 @@ enum DemoLayoutProbe {
                     .filter { !$0.isHidden && $0.alpha > 0.01 && $0.isUserInteractionEnabled }
                     .sorted { $0.windowLevel.rawValue > $1.windowLevel.rawValue }
                 var reply = LayoutResponse(id: request.id, hits: request.targets.map { mismatch($0, in: windows) })
+                reply.darkAppearance = windows.first(where: \.isKeyWindow).map { $0.traitCollection.userInterfaceStyle == .dark }
                 if request.inspectDraft { reply.draft = draftViewport(in: windows) }
                 if request.calibrate { reply.calibrationIssues = calibrate(in: windows) }
                 do {
@@ -160,7 +162,10 @@ enum DemoLayoutProbe {
     }
 
     private static func identifier(_ element: NSObject) -> String {
-        (element as? any UIAccessibilityIdentification)?.accessibilityIdentifier ?? ""
+        if let view = element as? UIView { return view.accessibilityIdentifier ?? "" }
+        if let item = element as? UIBarItem { return item.accessibilityIdentifier ?? "" }
+        if let item = element as? UIAccessibilityElement { return item.accessibilityIdentifier ?? "" }
+        return (element as? any UIAccessibilityIdentification)?.accessibilityIdentifier ?? ""
     }
 
     private static func sameFrame(_ a: CGRect, _ b: CGRect) -> Bool {
@@ -177,10 +182,12 @@ enum DemoLayoutProbe {
         guard !wanted.label.isEmpty && element.accessibilityLabel == wanted.label else { return false }
         if wanted.identifier.isEmpty { return true }
         // The AX bar item owns the identifier. UIKit delivers touches to its label-bearing wrapper.
-        guard let view = element as? UIView, String(describing: type(of: view)) == "_UIButtonBarButton" else { return false }
+        guard let view = element as? UIView else { return false }
+        let wrapper = String(describing: type(of: view))
         var ancestor = view.superview
         while let v = ancestor {
-            if v is UINavigationBar || v is UIToolbar { return true }
+            if wrapper == "_UIButtonBarButton" && (v is UINavigationBar || v is UIToolbar) { return true }
+            if wrapper == "_UITabButton" && v is UITabBar { return true }
             ancestor = v.superview
         }
         return false
@@ -198,7 +205,7 @@ enum DemoLayoutProbe {
 
     private static func rowOwns(_ receiver: UIView, cell: UIView, content: UIView, target: LayoutTarget) -> Bool {
         guard target.identifier.hasPrefix("agent.row."),
-              sameFrame(target.frame, UIAccessibility.convertToScreenCoordinates(cell.bounds, in: cell)),
+              UIAccessibility.convertToScreenCoordinates(cell.bounds, in: cell).contains(target.center),
               containsRowOwner(in: content, id: target.identifier) else { return false }
         if receiver === cell || receiver === content { return true }
         // SwiftUI List can expose the row as an AX button while its collection cell's
@@ -206,7 +213,7 @@ enum DemoLayoutProbe {
         guard receiver.isDescendant(of: content), containsRowOwner(in: receiver, id: target.identifier),
               receiver is any UIContentView || String(describing: type(of: receiver)).hasPrefix("CellHostingView<")
         else { return false }
-        return sameFrame(target.frame, UIAccessibility.convertToScreenCoordinates(receiver.bounds, in: receiver))
+        return UIAccessibility.convertToScreenCoordinates(receiver.bounds, in: receiver).contains(target.center)
     }
 
     private static func containsRowOwner(in view: UIView, id: String) -> Bool {
@@ -259,7 +266,7 @@ enum DemoLayoutProbe {
         marker.isUserInteractionEnabled = false
         cell.contentView.addSubview(marker)
         let row = LayoutTarget(identifier: marker.rowID, label: "First Agent",
-                               frame: UIAccessibility.convertToScreenCoordinates(cell.bounds, in: cell))
+                               frame: UIAccessibility.convertToScreenCoordinates(cell.bounds.insetBy(dx: 4, dy: 8), in: cell))
         if let hit = mismatch(row, in: windows) { issues.append("owned cell content hit \(hit)") }
         marker.rowID = "agent.row.other"
         if mismatch(row, in: windows) == nil { issues.append("another Agent's cell escaped detection") }

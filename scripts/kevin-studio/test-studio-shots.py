@@ -70,16 +70,30 @@ class RelayTests(unittest.TestCase):
 
             bad.write_bytes(png_header(1206, 2622))
             (runner / "layout--agents--portrait.png").write_bytes(png_header(1206, 2622))
+            issue = "agents/portrait: agent.row.alpha center hit console.tab-menu"
+            (runner / "layout--agents--portrait.txt").write_text(issue)
             (runner / "layout-request.json").write_text("next scene")
             relay.step(time.monotonic() + 3)
             self.assertIn("1206x2622", relay.invalid[bad.name])
             self.assertTrue((dest / "agents-iphone-17-portrait.png").exists())
             self.assertFalse((dest / "agents-iphone-17-landscape.png").exists())
+            report = "agents-iphone-17-portrait.txt"
+            self.assertEqual((dest / report).read_text(), issue)
+            failures = []
+            shots.index(dest, failures)
+            self.assertIn(f'href="{report}"', (dest / "index.html").read_text())
+            self.assertTrue(any("1 layout issues" in failure for failure in failures))
             self.assertEqual((relay.documents[shots.APP] / "layout-request.json").read_text(), "next scene")
             bad.write_bytes(png_header(2622, 1206))
             relay.step(time.monotonic() + 3)
             self.assertFalse(relay.invalid)
             self.assertTrue((dest / "agents-iphone-17-landscape.png").exists())
+
+    def test_light_device_fails_before_running_xctest(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(shots, "sim", return_value="light"), patch.object(shots, "run_logged") as run:
+            with self.assertRaisesRegex(RuntimeError, "ipad: expected dark appearance"):
+                shots.exercise("ipad", "udid", "plan", Path(root), time.monotonic() + 8)
+            run.assert_not_called()
 
     def test_only_initial_duo_shell_crash_gets_one_deadline_bounded_reboot(self):
         crash = f"Testing failed:\nSimulator device failed to launch {shots.RUNNER}. The system shell probably crashed."
@@ -95,7 +109,7 @@ class RelayTests(unittest.TestCase):
                     code = 71 if len(attempts) == 1 else status_after_reboot
                     log.write_text(output if code else "passed")
                     return code
-                with patch.object(shots, "run_logged", run), patch.object(shots, "sim") as sim, contextlib.redirect_stdout(io.StringIO()):
+                with patch.object(shots, "run_logged", run), patch.object(shots, "sim", return_value="dark") as sim, contextlib.redirect_stdout(io.StringIO()):
                     if expected_attempts == 2 and status_after_reboot == 0:
                         shots.exercise(label, "udid", "plan", dest, time.monotonic() + 8)
                     else:
@@ -105,7 +119,9 @@ class RelayTests(unittest.TestCase):
                 operations = [c.args[0] for c in sim.call_args_list]
                 self.assertEqual(operations.count("shutdown"), expected_attempts - 1)
                 self.assertEqual(operations.count("bootstatus"), expected_attempts - 1)
-                self.assertEqual(operations.count("io"), 2 * expected_attempts if label == shots.DUO_OUTER else 0)
+                self.assertNotIn("io", operations)
+                self.assertEqual([call.args[2:] for call in sim.call_args_list if call.args[0] == "ui"],
+                                 [("appearance", "dark"), ("appearance",)] * expected_attempts)
                 for call in sim.call_args_list:
                     self.assertGreater(call.kwargs["timeout"], 0)
                     self.assertLessEqual(call.kwargs["timeout"], 8)

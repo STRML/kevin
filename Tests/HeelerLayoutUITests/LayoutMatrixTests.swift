@@ -8,6 +8,7 @@ final class LayoutMatrixTests: XCTestCase {
     private var run = UUID()
 
     private func launch(_ scene: String, pane: String? = nil, capture: String? = nil) throws {
+        XCUIDevice.shared.orientation = .portrait
         run = UUID()
         app.launchArguments = ["--demo-screenshots", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         if scene.hasPrefix("chat-") { app.launchArguments.append("--demo-chat") }
@@ -116,8 +117,8 @@ final class LayoutMatrixTests: XCTestCase {
     func testLandscapeTerminalAndSwitcher() throws { try terminalAndSwitcher(.landscapeLeft, "landscape") }
 
     private func terminalAndSwitcher(_ orientation: UIDeviceOrientation, _ name: String) throws {
-        XCUIDevice.shared.orientation = orientation
         try launch("terminal", pane: "mobile:p1")
+        XCUIDevice.shared.orientation = orientation
         try ready(element("agent.header.surface"), "Terminal")
         XCTAssertFalse(app.keyboards.firstMatch.exists, "Terminal down still shows the system keyboard")
         try capture("terminal-down", name)
@@ -150,7 +151,6 @@ final class LayoutMatrixTests: XCTestCase {
     func testFoldedDuoDragScrollsTheDraftToItsFirstLine() throws {
         let model = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"]
         try XCTSkipUnless(model == "iPhone19,4", "Exercises the folded iPhone Duo")
-        XCUIDevice.shared.orientation = .portrait
         try launch("chat-draft", pane: "mobile:p1")
         XCTAssertEqual(app.frame.width, 466, accuracy: 1)
         XCTAssertEqual(app.frame.height, 678, accuracy: 1)
@@ -189,8 +189,8 @@ final class LayoutMatrixTests: XCTestCase {
 
     func testHeaderCentersWithNativeKeyboardInTerminalAndChat() throws {
         for (orientation, name) in orientations {
-            XCUIDevice.shared.orientation = orientation
             try launch("terminal", pane: "mobile:p1")
+            XCUIDevice.shared.orientation = orientation
             try keyboardAction("Show keyboard")
             let keyboard = app.keyboards.firstMatch
             try ready(keyboard, "Terminal keyboard in \(name)")
@@ -198,15 +198,24 @@ final class LayoutMatrixTests: XCTestCase {
             let surface = element("agent.header.surface")
             let more = element("agent.header.more")
             let timeline = element("chat.timeline")
-            let menuAction = app.buttons.matching(NSPredicate(format: "label IN %@", ["Expand", "Collapse"])).firstMatch
+            let actions = app.buttons.matching(NSPredicate(format: "label IN %@", ["Expand", "Collapse"]))
+            func openMore(_ detail: String) throws {
+                try tap(more, "\(detail)/\(name) More center")
+                let deadline = ContinuousClock.now + .seconds(5)
+                repeat {
+                    if actions.allElementsBoundByIndex.contains(where: { $0.isHittable }) { return }
+                    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+                } while ContinuousClock.now < deadline
+                throw Failure(message: "\(detail)/\(name) More center did not expose Expand or Collapse")
+            }
 
             try tap(surface, "Terminal/\(name) Show Chat center")
             try ready(timeline, "Terminal/\(name) surface switch must open Chat")
             let editor = element("Message the Agent")
             try tap(editor, "Chat/\(name) composer")
             try ready(keyboard, "Chat keyboard in \(name)")
-            try tap(more, "Chat/\(name) More center")
-            try tap(menuAction, "Chat/\(name) More must open its own menu")
+            try openMore("Chat")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.72)).tap()
             try tap(editor, "Chat/\(name) composer")
             try ready(keyboard, "Chat keyboard before return to Terminal in \(name)")
 
@@ -217,8 +226,7 @@ final class LayoutMatrixTests: XCTestCase {
             try ready(showChat, "Chat/\(name) surface switch must open Terminal")
             if !keyboard.exists { try keyboardAction("Show keyboard") }
             try ready(keyboard, "Terminal keyboard before More in \(name)")
-            try tap(more, "Terminal/\(name) More center")
-            try ready(menuAction, "Terminal/\(name) More must open its own menu")
+            try openMore("Terminal")
         }
     }
 
@@ -253,12 +261,23 @@ final class LayoutMatrixTests: XCTestCase {
         try launch("settings-keys")
         try tab("Settings")
         let link = element("settings.terminal.keys")
-        for _ in 0..<6 {
-            if link.exists && link.isHittable { break }
-            app.swipeUp()
+        let top = element("settings.keys.top-navigation")
+        try both("settings-keys") {
+            if !top.exists && !(link.exists && link.isHittable) {
+                let form = app.collectionViews.containing(.any, identifier: "settings.agentList.fields").firstMatch
+                try ready(form, "Settings form")
+                let viewport = form.frame.intersection(app.frame)
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                let start = origin.withOffset(CGVector(dx: viewport.midX, dy: viewport.minY + viewport.height * 0.75))
+                let end = origin.withOffset(CGVector(dx: viewport.midX, dy: viewport.minY + viewport.height * 0.3))
+                for _ in 0..<6 {
+                    if link.exists && link.isHittable { break }
+                    start.press(forDuration: 0.05, thenDragTo: end)
+                }
+            }
+            if !top.exists { try tap(link, "Settings → Terminal → Keys") }
+            try ready(top, "Keys settings")
         }
-        try tap(link, "Settings → Terminal → Keys")
-        try both("settings-keys") { try ready(element("Navigation at top while typing"), "Keys settings") }
     }
 
     private var orientations: [(UIDeviceOrientation, String)] { [(.portrait, "portrait"), (.landscapeLeft, "landscape")] }
@@ -266,13 +285,23 @@ final class LayoutMatrixTests: XCTestCase {
     private func both(_ scene: String, check: () throws -> Void) throws {
         for (orientation, name) in orientations {
             XCUIDevice.shared.orientation = orientation
-            try check()
-            try capture(scene, name)
+            do {
+                try check()
+                try capture(scene, name)
+            } catch {
+                XCTFail("\(scene)/\(name): \(error.localizedDescription)")
+            }
         }
     }
 
     private func capture(_ scene: String, _ orientation: String) throws {
         let frame = app.frame
+        if ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4" {
+            let expected = orientation == "portrait" ? CGSize(width: 466, height: 678) : CGSize(width: 678, height: 466)
+            guard frame.size == expected else {
+                throw Failure(message: "\(scene)/\(orientation) Duo app is on \(frame.size), expected outer window \(expected)")
+            }
+        }
         guard XCUIDevice.shared.orientation == (orientation == "portrait" ? .portrait : .landscapeLeft),
               (frame.width < frame.height) == (orientation == "portrait") else {
             throw Failure(message: "\(scene) failed to rotate to \(orientation): \(frame)")
@@ -292,36 +321,38 @@ final class LayoutMatrixTests: XCTestCase {
         var keyboards: [CGRect] = []
         var inventory: [String: [CGRect]] = [:]
         collect(snapshot, frame: frame, controls: &controls, keyboards: &keyboards, inventory: &inventory)
-        for failure in Self.missingOrClipped(try requiredControls(scene), inventory: inventory, screen: frame) {
-            XCTFail("\(scene)/\(orientation): \(failure)")
-        }
+        let sceneName = "\(scene)/\(orientation)"
+        var issues = Self.missingOrClipped(try requiredControls(scene), inventory: inventory, screen: frame)
         if scene == "swarms-picker" || scene == "swarms-hive" {
             for id in ["swarms.keyboard", "swarms.keys.expand"] where inventory[id] != nil {
-                XCTFail("\(scene)/\(orientation): unexpected terminal control \(id)")
+                issues.append("unexpected terminal control \(id)")
             }
         }
-        if scene == "swarms" {
-            XCTAssertTrue(controls.contains { $0.label == "Left Arrow" && frame.contains($0.frame) },
-                          "\(scene)/\(orientation): shared key row is missing its visible Left Arrow")
+        if scene == "swarms" && !controls.contains(where: { $0.label == "Left Arrow" && frame.contains($0.frame) }) {
+            issues.append("shared key row is missing its visible Left Arrow")
         }
-        XCTAssertFalse(controls.isEmpty, "\(scene) has no visible app controls")
-        if scene == "terminal-native" { XCTAssertFalse(keyboards.isEmpty, "\(scene) missing system keyboard") }
-        let response = try probe(controls, scene: "\(scene)/\(orientation)")
-        XCTAssertEqual(response.hits.count, controls.count, "\(scene) incomplete center hit tests")
+        if controls.isEmpty { issues.append("no visible app controls") }
+        if scene == "terminal-native" && keyboards.isEmpty { issues.append("missing system keyboard") }
+        let response = try probe(controls, scene: sceneName)
+        if response.darkAppearance != true { issues.append("foreground app window did not confirm dark appearance") }
+        if response.hits.count != controls.count { issues.append("incomplete center hit tests") }
         for (i, target) in controls.enumerated() {
-            let context = "\(scene)/\(orientation): \(target.name) \(target.frame)"
-            XCTAssertTrue(frame.contains(target.frame), "\(context) clipped by screen \(frame)")
+            let name = "\(target.name) \(target.frame)"
+            if !frame.contains(target.frame) { issues.append("\(name) clipped by screen \(frame)") }
             for rect in keyboards where Self.overlaps(target.frame, rect) {
-                XCTFail("\(context) overlaps system keyboard \(rect)")
+                issues.append("\(name) overlaps system keyboard \(rect)")
             }
             if response.hits.indices.contains(i), let mismatch = response.hits[i] {
-                XCTFail("\(context) center hit \(mismatch)")
+                issues.append("\(name) center hit \(mismatch)")
             }
-            for other in controls.dropFirst(i + 1) {
-                if Self.overlaps(target.frame, other.frame) {
-                    XCTFail("\(context) overlaps \(other.name) \(other.frame)")
-                }
+            for other in controls.dropFirst(i + 1) where Self.overlaps(target.frame, other.frame) {
+                issues.append("\(name) overlaps \(other.name) \(other.frame)")
             }
+        }
+        if let first = issues.first {
+            let report = issues.map { "\(sceneName): \($0)" }.joined(separator: "\n")
+            try report.write(to: file.deletingPathExtension().appendingPathExtension("txt"), atomically: true, encoding: .utf8)
+            XCTFail("\(sceneName): \(issues.count) layout issues. First: \(first)")
         }
     }
 
