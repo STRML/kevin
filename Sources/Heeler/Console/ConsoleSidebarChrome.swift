@@ -585,12 +585,12 @@ struct ConsoleTabsMenu<ExtraItems: View>: View {
 
     var body: some View {
         Menu {
+            extraItems()
             Picker("Tabs", selection: Binding(get: { control.selection }, set: { control.select($0) })) {
                 ForEach(control.tabs) { @Sendable item in
                     Label(item.title, systemImage: item.symbol).tag(item)
                 }
             }
-            extraItems()
         } label: {
             Label("Tabs", systemImage: "line.3.horizontal")
                 .frame(width: buttonSize, height: buttonSize)

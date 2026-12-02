@@ -204,6 +204,11 @@ struct AgentDetailHeader: View {
         .foregroundStyle(palette.foreground)
     }
 
+    private var hiddenTitleMenu: AgentHeaderModelMenu? {
+        guard let controls = sessionControls, !controls.modelChoices.isEmpty else { return nil }
+        return AgentHeaderModelMenu(controls: controls, settings: sessionSettings, isRecovering: statusTitle != nil)
+    }
+
     enum CoverContents {
         case title, controls, moreInTabs
     }
@@ -230,10 +235,11 @@ struct AgentDetailHeader: View {
                 ConsoleTabsMenu(control: consoleTabs, buttonSize: Self.controlSize) {
                     if contents == .moreInTabs {
                         Menu("More", systemImage: "ellipsis") {
-                            AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details)
+                            AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details, modelMenu: hiddenTitleMenu)
                         }
                     }
                 }
+                .menuOrder(.fixed)
                 .labelStyle(.iconOnly)
                 .frame(width: Self.controlSize, height: Self.controlSize)
                 .background(ThemeVeil.strip, in: Capsule())
@@ -250,7 +256,8 @@ struct AgentDetailHeader: View {
                 }
             } else {
                 AgentDetailHeaderTrailingControls(palette: palette, isExpanded: $isExpanded, actions: actions,
-                                                  surfaceSwitch: surfaceSwitch, details: details)
+                                                  surfaceSwitch: surfaceSwitch, details: details,
+                                                  modelMenu: contents == .title && showsTitle ? nil : hiddenTitleMenu)
             }
         }
         .frame(width: width, height: Self.controlSize, alignment: .leading)
@@ -318,33 +325,7 @@ struct AgentDetailHeader: View {
                 Menu {
                     AgentDetailHeaderDetailItems(lines: lines)
                     if let controls {
-                        Menu("Model", systemImage: "cpu") {
-                            Section("Model") {
-                                Picker("Model", selection: Binding(
-                                    get: { controls.modelChoices.first { controls.modelMatches(sessionSettings?.model, $0.id) }?.id ?? "" },
-                                    set: { controls.setModel($0) })
-                                ) {
-                                    ForEach(controls.modelChoices, id: \.id) { choice in
-                                        Text(choice.title).tag(choice.id)
-                                    }
-                                }
-                                .labelsHidden()
-                                .disabled(!controls.isEnabled || statusTitle != nil)
-                            }
-                            if !controls.effortChoices.isEmpty {
-                                Section("Effort") {
-                                    Picker("Effort", selection: Binding(
-                                        get: { sessionSettings?.effort ?? "" }, set: { controls.setEffort($0) })
-                                    ) {
-                                        ForEach(controls.effortChoices, id: \.self) { level in
-                                            Text(level).tag(level)
-                                        }
-                                    }
-                                    .labelsHidden()
-                                    .disabled(!controls.isEnabled || statusTitle != nil)
-                                }
-                            }
-                        }
+                        AgentHeaderModelMenu(controls: controls, settings: sessionSettings, isRecovering: statusTitle != nil)
                     }
                 } label: {
                     titleLabel(title)
@@ -465,6 +446,8 @@ struct AgentDetailHeaderTrailingControls: View {
     /// What the menu's header says of the Agent.
     var details: [AgentDetailHeaderDetails.Line] = []
 
+    var modelMenu: AgentHeaderModelMenu? = nil
+
     /// A bar button's glyph size and weight, as Show Sidebar beside these
     /// draws it, so the symbols keep the balance SF Symbols gives them.
     static let glyphFont = Font.system(size: 17)
@@ -494,7 +477,7 @@ struct AgentDetailHeaderTrailingControls: View {
     /// item that folds or unfolds the header.
     private func moreMenu(width: CGFloat) -> some View {
         Menu {
-            AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details)
+            AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details, modelMenu: modelMenu)
         } label: {
             Image(systemName: "ellipsis")
                 .font(Self.glyphFont)
@@ -553,6 +536,42 @@ private struct AgentDetailSurfaceGlyph: View {
     }
 }
 
+struct AgentHeaderModelMenu: View {
+    let controls: AgentSessionControls
+    let settings: AgentSessionSettings?
+    let isRecovering: Bool
+
+    var body: some View {
+        Menu("Model", systemImage: "cpu") {
+            Section("Model") {
+                Picker("Model", selection: Binding(
+                    get: { controls.modelChoices.first { controls.modelMatches(settings?.model, $0.id) }?.id ?? "" },
+                    set: { controls.setModel($0) })
+                ) {
+                    ForEach(controls.modelChoices, id: \.id) { choice in
+                        Text(choice.title).tag(choice.id)
+                    }
+                }
+                .labelsHidden()
+                .disabled(!controls.isEnabled || isRecovering)
+            }
+            if !controls.effortChoices.isEmpty {
+                Section("Effort") {
+                    Picker("Effort", selection: Binding(
+                        get: { settings?.effort ?? "" }, set: { controls.setEffort($0) })
+                    ) {
+                        ForEach(controls.effortChoices, id: \.self) { level in
+                            Text(level).tag(level)
+                        }
+                    }
+                    .labelsHidden()
+                    .disabled(!controls.isEnabled || isRecovering)
+                }
+            }
+        }
+    }
+}
+
 /// The More menu's items: the screen's actions, then the item that folds
 /// or unfolds the header.
 private struct AgentDetailHeaderMenuItems: View {
@@ -561,9 +580,12 @@ private struct AgentDetailHeaderMenuItems: View {
     /// Heads the menu: what the title pill leaves out.
     var details: [AgentDetailHeaderDetails.Line] = []
 
+    var modelMenu: AgentHeaderModelMenu? = nil
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        if let modelMenu { modelMenu }
         if !details.isEmpty {
             Section {
                 AgentDetailHeaderDetailItems(lines: details)
@@ -1013,8 +1035,8 @@ private struct AgentDetailToolbar: ViewModifier {
                 }
             }
     }
-    /// UIKit reports status items and hardware occlusions in the window's own coordinates.
-    /// Lay the controls in one continuous part of the band, respecting reserved margins.
+
+    /// UIKit's bar region leaves room for the live status items on the cover display.
     private static func statusBandRow(in window: UIWindow) -> CGRect? {
         let windowFrame = window.bounds
         let safe = window.safeAreaInsets
@@ -1027,7 +1049,6 @@ private struct AgentDetailToolbar: ViewModifier {
               band.insetBy(dx: -0.01, dy: -0.01).contains(bar) else { return nil }
         return bar.insetBy(dx: 4, dy: 0)
     }
-
 }
 #endif
 
