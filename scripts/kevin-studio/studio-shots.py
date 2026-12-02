@@ -51,23 +51,41 @@ class LayoutRelay:
         self.documents = {}
         self.stamps = {}
         self.retry_at = 0
+        self.timeouts = {}
 
-    def step(self):
+    def locate(self, bundle, deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"{self.label}: deadline locating {bundle}")
+        try:
+            container = sim("get_app_container", self.device, bundle, "data", timeout=min(30, remaining))
+        except subprocess.TimeoutExpired as error:
+            attempt = self.timeouts.get(bundle, 0) + 1
+            self.timeouts[bundle] = attempt
+            reason = f"{self.label}: {shlex.join(error.cmd)} timed out after {error.timeout:g}s (attempt {attempt}/3)"
+            if attempt >= 3:
+                raise RuntimeError(reason) from error
+            print(f"SHOTS_RETRY {reason}", flush=True)
+            return None
+        except RuntimeError:
+            return None  # XCTest may still be installing this bundle.
+        documents = Path(container) / "Documents"
+        return documents if documents.is_dir() else None
+
+    def step(self, deadline):
         if len(self.documents) != 2:
             if time.monotonic() < self.retry_at:
                 return
             self.retry_at = time.monotonic() + 0.5
-            for bundle in (RUNNER, APP):
-                if bundle not in self.documents:
-                    try:
-                        container = sim("get_app_container", self.device, bundle, "data", timeout=3)
-                    except RuntimeError:
-                        continue  # XCTest is still installing the runner/app.
-                    documents = Path(container) / "Documents"
-                    if documents.is_dir():
+            missing = [bundle for bundle in (RUNNER, APP) if bundle not in self.documents]
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(missing)) as lookups:
+                futures = {bundle: lookups.submit(self.locate, bundle, deadline) for bundle in missing}
+                for bundle, future in futures.items():
+                    if documents := future.result():
                         self.documents[bundle] = documents
             if len(self.documents) != 2:
                 return
+            (self.documents[RUNNER] / "layout-relay-ready").touch()
         for image in self.documents[RUNNER].glob("layout--*--*.png"):
             if image.name in self.copied:
                 continue
@@ -97,10 +115,10 @@ def run_logged(args, logfile, deadline, relay=None):
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"deadline reached, see {logfile}")
                 if relay:
-                    relay.step()
+                    relay.step(deadline)
                 time.sleep(0.1)
             if relay:
-                relay.step()
+                relay.step(deadline)
             return process.returncode
         finally:
             if process.poll() is None:
