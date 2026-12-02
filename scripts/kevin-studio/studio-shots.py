@@ -208,14 +208,20 @@ def main():
                 f"{d['name']} ({d['udid']})" for devices in runtimes.values() for d in devices))
         installed = json.loads(sim("list", "runtimes", "-j"))["runtimes"]
         for label, model in DEVICES.items():
-            selected = device_runtime(model, runtime, installed)
-            print(f"SHOTS_DEVICE {label} {selected}", flush=True)
-            device = sim("create", f"Kevin layout {label} {uuid.uuid4().hex[:6]}",
-                         "com.apple.CoreSimulator.SimDeviceType." + model, selected)
-            owned[label] = str(uuid.UUID(device)).upper()
+            try:
+                selected = device_runtime(model, runtime, installed)
+                print(f"SHOTS_DEVICE {label} {selected}", flush=True)
+                device = sim("create", f"Kevin layout {label} {uuid.uuid4().hex[:6]}",
+                             "com.apple.CoreSimulator.SimDeviceType." + model, selected)
+                owned[label] = str(uuid.UUID(device)).upper()
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                failures.append(f"{label}: simulator setup failed: {error}")
+        if not owned:
+            raise RuntimeError("No layout simulators could be created")
         dd = root / "kevin-dd"
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            boots = [pool.submit(sim, "bootstatus", device, "-b", timeout=100) for device in owned.values()]
+            boots = {label: pool.submit(sim, "bootstatus", device, "-b", timeout=100)
+                     for label, device in owned.items()}
             built = run_logged(["xcodebuild", "build-for-testing", "-project", "Heeler.xcodeproj",
                                 "-scheme", "HeelerLayoutUITests", "-destination", f"platform=iOS Simulator,id={anchor}",
                                 "-derivedDataPath", str(dd), "-clonedSourcePackagesDirPath", ".ci/source-packages",
@@ -223,14 +229,19 @@ def main():
                                 "COMPILER_INDEX_STORE_ENABLE=NO"], dest / "logs/build.log", deadline)
             if built:
                 raise RuntimeError(f"build-for-testing exited {built}, see logs/build.log")
-            for job in boots:
-                job.result()
+            booted = {}
+            for label, job in boots.items():
+                try:
+                    job.result()
+                    booted[label] = owned[label]
+                except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                    failures.append(f"{label}: simulator boot failed: {error}")
             sdk = command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version")
             plans = list((dd / "Build/Products").glob(f"HeelerLayoutUITests_*iphonesimulator{sdk}-arm64.xctestrun"))
             if len(plans) != 1:
                 raise ValueError(f"expected one UI test plan for simulator SDK {sdk}, found {plans}")
             plan = plans[0]
-            jobs = [pool.submit(exercise, label, device, plan, dest, deadline) for label, device in owned.items()]
+            jobs = [pool.submit(exercise, label, device, plan, dest, deadline) for label, device in booted.items()]
             for job in jobs:
                 try:
                     job.result()
