@@ -184,16 +184,23 @@ struct SwarmSheetAccumulationTests {
 
     @Test func aSnapshotAloneMovesTheBoardWindowWithoutABuildOfTheRows() async throws {
         let window = 100
-        let posts = SwarmPerfFixture.posts(count: window + 40, bodyBytes: 1_500)
+        let shift = 40
+        let posts = SwarmPerfFixture.posts(count: window + shift, bodyBytes: 1_500)
         let model = ChatSwarmBoardModel()
         let first = Array(posts[0..<window])
-        model.ensureBlocks(swarmID: Self.swarmID, posts: Array(first.suffix(30)))
+        let departing = Set(first.prefix(shift).map(\.seq))
+        let height = ChatMeasuredHeight(height: 120, width: 390, contentSizeCategory: "large", revision: 1)
+        model.ensureBlocks(swarmID: Self.swarmID, posts: Array(first.prefix(shift)))
         _ = model.buildState(
             swarmID: Self.swarmID, filter: .all, posts: first, knownSeqs: Set(first.map(\.seq)), highlightedSeq: nil)
+        for post in first.prefix(shift) { model.recordMeasuredHeight(height, for: post.seq) }
         await model.settled()
-        #expect(model.cachedPostSeqs.rows.count == window)
+        let seeded = model.cachedPostSeqs
+        #expect(departing.isSubset(of: seeded.parsed), "the departing posts were not parsed before the move")
+        #expect(departing.isSubset(of: seeded.heights), "the departing posts had no height before the move")
+        #expect(seeded.rows.count == window)
 
-        let second = Array(posts[40..<(window + 40)])
+        let second = Array(posts[shift..<(window + shift)])
         let snapshot = AgySwarmSnapshot(
             id: Self.swarmID, title: "Swarm", head: second.count, members: [], messages: second, boardRevision: 2,
             channels: [], systemAlerts: [], overview: nil, isLive: true)
@@ -201,8 +208,13 @@ struct SwarmSheetAccumulationTests {
         await model.settled()
         let known = Set(second.map(\.seq))
         let held = model.cachedPostSeqs
-        #expect(held.rows.isSubset(of: known), "rows held outside the window: \(held.rows.subtracting(known).count)")
-        #expect(held.parsed.isSubset(of: known), "parsed posts held outside the window: \(held.parsed.subtracting(known).count)")
+        #expect(held.rows.isDisjoint(with: departing), "rows held for departed posts: \(held.rows.intersection(departing).count)")
+        #expect(held.parsed.isDisjoint(with: departing), "parsed posts held for departed posts: \(held.parsed.intersection(departing).count)")
+        #expect(held.heights.isDisjoint(with: departing), "heights held for departed posts: \(held.heights.intersection(departing).count)")
+        #expect(held.rows.isSubset(of: known))
+
+        for seq in departing { model.recordMeasuredHeight(height, for: seq) }
+        #expect(model.cachedPostSeqs.heights.isDisjoint(with: departing), "a late height record for a departed post was kept")
     }
 
     @Test func aBoardKeptOpenThroughManyRefreshesStaysFlat() async throws {
