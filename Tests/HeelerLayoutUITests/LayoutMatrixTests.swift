@@ -199,14 +199,24 @@ final class LayoutMatrixTests: XCTestCase {
             let more = element("agent.header.more")
             let timeline = element("chat.timeline")
             let actions = app.buttons.matching(NSPredicate(format: "label IN %@", ["Expand", "Collapse"]))
-            func openMore(_ detail: String) throws {
-                try tap(more, "\(detail)/\(name) More center")
+            func moreActionIsHittable() -> Bool {
+                actions.allElementsBoundByIndex.contains { $0.isHittable }
+            }
+            func waitForMoreAction(hittable: Bool, _ context: String) throws {
                 let deadline = ContinuousClock.now + .seconds(5)
                 repeat {
-                    if actions.allElementsBoundByIndex.contains(where: { $0.isHittable }) { return }
+                    if moreActionIsHittable() == hittable { return }
                     RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
                 } while ContinuousClock.now < deadline
-                throw Failure(message: "\(detail)/\(name) More center did not expose Expand or Collapse")
+                throw Failure(message: "\(context): expected Expand or Collapse hittable = \(hittable)")
+            }
+            func openMore(_ detail: String) throws {
+                let context = "\(detail)/\(name) More center"
+                guard !moreActionIsHittable() else {
+                    throw Failure(message: "\(context): Expand or Collapse was already hittable before the tap")
+                }
+                try tap(more, context)
+                try waitForMoreAction(hittable: true, context)
             }
 
             try tap(surface, "Terminal/\(name) Show Chat center")
@@ -216,6 +226,7 @@ final class LayoutMatrixTests: XCTestCase {
             try ready(keyboard, "Chat keyboard in \(name)")
             try openMore("Chat")
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.72)).tap()
+            try waitForMoreAction(hittable: false, "Chat/\(name) More dismissal")
             try tap(editor, "Chat/\(name) composer")
             try ready(keyboard, "Chat keyboard before return to Terminal in \(name)")
 
