@@ -365,6 +365,13 @@ final class SteppedClock: Sendable {
         #expect(await started.channel.isClosed)
     }
 
+    /// Stands in for a task that is busy until it is cancelled, for at most ten seconds so that a
+    /// test which ends early without cancelling it cannot leave it spinning.
+    private static func spinUntilCancelled() async {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !Task.isCancelled, ContinuousClock.now < deadline { await Task.yield() }
+    }
+
     /// Waits a bounded time for a condition; on the deadline it records what was not met at the
     /// caller's line and ends the test, so a missing condition fails instead of holding a run.
     private func eventually(
@@ -441,7 +448,7 @@ final class SteppedClock: Sendable {
         try await attach(started)
         let (session, command) = (started.session, input)
         let task = Task {
-            while !Task.isCancelled { await Task.yield() }
+            await Self.spinUntilCancelled()
             return try await session.send(command)
         }
         task.cancel()
@@ -600,7 +607,7 @@ final class SteppedClock: Sendable {
         try await attach(started)
         let session = started.session
         let task = Task {
-            while !Task.isCancelled { await Task.yield() }
+            await Self.spinUntilCancelled()
             return try await session.send(release)
         }
         task.cancel()
@@ -934,6 +941,7 @@ final class SteppedClock: Sendable {
         let reading = Task {
             for try await _ in events {}
         }
+        defer { reading.cancel() }
         try await Task.sleep(for: .milliseconds(20))
         reading.cancel()
         try await eventually("the exec closed") { await channel.isClosed }
@@ -950,13 +958,14 @@ final class SteppedClock: Sendable {
         let reading = Task {
             if eventsRead == 0 {
                 busy.record("busy")
-                while !Task.isCancelled { await Task.yield() }
+                await Self.spinUntilCancelled()
             }
             for try await _ in events {
                 busy.record("busy")
-                while !Task.isCancelled { await Task.yield() }
+                await Self.spinUntilCancelled()
             }
         }
+        defer { reading.cancel() }
         await channel.emit(Self.connected)
         #expect(try await soon { busy.value != nil })
         reading.cancel()
