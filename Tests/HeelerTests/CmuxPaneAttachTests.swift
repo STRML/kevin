@@ -121,6 +121,47 @@ struct CmuxPaneAttachTests {
         await held.session.end()
     }
 
+    @Test func sendRetargetsTheHeldCellOnTheScreenAsItIsNow() async throws {
+        let held = try await HeldTap()
+        let rows = Array(repeating: "", count: 6)
+        held.confirmation.resolve = { [attach = held.attach, size = held.size] _ in
+            attach.mouseTarget(column: 3, row: 2, size: size, viewport: rows)
+        }
+        held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
+        held.wheel.paint(columns: 20, rows: 6, mouse: true, lines: ["12s elapsed"], sequence: 1)
+        #expect(held.confirmation.held?.label == "Large")
+        held.confirmation.send()
+        try await settles { !held.wheel.writes.isEmpty }
+        try await held.quiet()
+        #expect(held.clicks() == [[3, 2]])
+        #expect(held.confirmation.held == nil)
+        await held.session.end()
+    }
+
+    @Test func sendWritesNothingAndClearsWhenTheChoiceCannotBeRetargeted() async throws {
+        let held = try await HeldTap()
+        held.confirmation.resolve = { _ in nil }
+        held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
+        held.confirmation.send()
+        try await held.quiet()
+        #expect(held.confirmation.held == nil)
+        #expect(held.wheel.writes.isEmpty)
+        await held.session.end()
+    }
+
+    @Test func aTapSpentOnTheConfirmationConsumesTheKeyboardAction() async throws {
+        let held = try await HeldTap()
+        let toggle = TerminalClickConfirmation.Reading(choice: .option(3), label: "Medium", confirms: false)
+        #expect(held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true))
+        #expect(held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true))
+        #expect(!held.confirmation.tap(try held.cell(row: 3), reading: toggle, enabled: true))
+        held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
+        #expect(held.confirmation.tap(try held.cell(row: 0), reading: nil, enabled: true))
+        #expect(!held.confirmation.tap(try held.cell(row: 0), reading: nil, enabled: true))
+        #expect(!held.confirmation.tap(try held.cell(row: 4), reading: held.small, enabled: false))
+        await held.session.end()
+    }
+
     @Test func aToggleOrAnOffSettingClicksAtOnceAndReleasesWhatWasHeld() async throws {
         let held = try await HeldTap()
         held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
