@@ -799,11 +799,12 @@ struct AgyMountedFrameTests {
             sheetWindow = second
         }
         // The member followers read 256 KiB a call about once a second, so a backlog this size takes minutes by design.
-        var memberBacklog: UInt64 = 0
+        var memberSizes: [String: UInt64] = [:]
         for index in 0..<Soak.memberCount {
-            memberBacklog += (try await files.fileStatus(atPath: Soak.member(index)))?.size ?? 0
+            memberSizes[Soak.member(index)] = (try await files.fileStatus(atPath: Soak.member(index)))?.size ?? 0
         }
-        await settle(chat, files: files, seconds: max(120, Int(memberBacklog / (256 << 10)) + 90))
+        let memberBacklog = memberSizes.values.reduce(0, +)
+        await settle(chat, files: files, seconds: max(120, Int(memberBacklog / (256 << 10)) + 90), readToEnd: memberSizes)
 
         let startOffset = chat.conversation.readOffset
         let baselineEnd = (try await files.fileStatus(atPath: Soak.transcript))?.size ?? 0
@@ -941,13 +942,17 @@ struct AgyMountedFrameTests {
     /// Waits until the Chat has stopped reading: the transcript offset, the board revision and the post count held,
     /// and the Host returned no more than a poll's anchor re-reads, for three seconds, so the opening backfill of the
     /// transcript, the board and every member is over before the baseline.
-    private func settle(_ chat: AgentChatStore, files: VirtualHostFiles, seconds: Int) async {
+    private func settle(
+        _ chat: AgentChatStore, files: VirtualHostFiles, seconds: Int, readToEnd targets: [String: UInt64] = [:]
+    ) async {
         var last: (UInt64, Int, Int)?
         var steady = 0
         for _ in 0..<(seconds * 2) {
             let now = (chat.conversation.readOffset, chat.agySwarm?.boardRevision ?? 0, chat.agySwarm?.postCount ?? 0)
             let returned = await files.drainReturnedBytes().values.reduce(0, +)
-            steady = last.map { $0 == now } == true && returned < 32 << 10 ? steady + 1 : 0
+            var atEnd = true
+            for (path, size) in targets where await files.returnedEnd(of: path) < size { atEnd = false }
+            steady = last.map { $0 == now } == true && returned < 32 << 10 && atEnd ? steady + 1 : 0
             if steady >= 6 { return }
             last = now
             try? await Task.sleep(for: .milliseconds(500))
