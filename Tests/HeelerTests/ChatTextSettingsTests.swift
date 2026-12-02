@@ -34,9 +34,10 @@ struct ChatTextSettingsTests {
         #expect(AgentDisplayDensity.comfortable.timelineGap(24, startsTurn: true) == 24)
     }
 
-    @Test func activeToolButtonsOccupySeparateTouchTargets() {
+    @Test func comfortableToolButtonsAreTouchTargetsAndCompactDrawsThemAtTheirContent() {
+        #expect(AgentDisplayDensity.comfortable.toolRowHeight(hasAction: true) >= 44)
+        #expect(AgentDisplayDensity.compact.toolRowHeight(hasAction: true) == 0)
         for density in AgentDisplayDensity.allCases {
-            #expect(density.toolRowHeight(hasAction: true) >= 44)
             #expect(density.toolRowHeight(hasAction: false) == density.toolHeight)
         }
     }
@@ -202,18 +203,17 @@ struct ChatTextSettingsTests {
 
     @Test func aGapNextToAToolRowTakesOffTheBlankRoomItsHeightLeavesAroundTheLine() {
         let compact = AgentDisplayDensity.compact
-        // A 44 pt row around a 22 pt line has 11 pt above and below it; a plain
-        // 28 pt row has 3.
-        #expect(compact.toolRowSlack(.actionable, percent: 100) == 11)
+        // A row that opens is drawn at its content, so it has none; a plain 28 pt
+        // row around a 22 pt line has 3.
+        #expect(compact.toolRowSlack(.actionable, percent: 100) == 0)
         #expect(compact.toolRowSlack(.passive, percent: 100) == 3)
         #expect(compact.toolRowSlack(nil, percent: 100) == 0)
         #expect(compact.timelineGap(10, percent: 100, slack: 11) == 0)
         #expect(compact.timelineGap(24, startsTurn: true, percent: 100, slack: 3) == 7)
-        // A larger text leaves less room in the same 44 pt, so less is taken off.
-        #expect(abs(compact.toolRowSlack(.actionable, percent: 160) - 4.4) < 0.001)
+        // A larger text fills the plain row, so nothing is taken off.
         #expect(compact.toolRowSlack(.passive, percent: 160) == 0)
-        #expect(abs(compact.timelineGap(24, startsTurn: true, percent: 160, slack: 4.4) - 11.6) < 0.001)
         #expect(AgentDisplayDensity.comfortable.toolRowSlack(.actionable, percent: 100) == 0)
+        #expect(AgentDisplayDensity.comfortable.toolRowSlack(.passive, percent: 100) == 0)
     }
 
     @Test func onlyTheRowsThatDrawAFortyFourPointTargetCountAsActionable() {
@@ -245,17 +245,32 @@ struct ChatTextSettingsTests {
         }
     }
 
-    @Test func aRowBesideAnActionableToolRowTakesNoGapAndBesideAPlainOneTakesLess() {
-        // assistant, tool summary, user, tool, image tool, assistant
-        #expect(Self.sequence().map { $0.topSpacing(in: .compact, percent: 100) } == [6, 0, 0, 0, 0, 0])
+    @Test func aRowThatOpensKeepsTheOrdinaryGapAndBesideAPlainOneTheGapLosesItsRoom() {
+        // assistant, tool summary, user, tool, image tool, assistant: plain compact gaps.
+        #expect(Self.sequence().map { $0.topSpacing(in: .compact, percent: 100) } == [6, 6, 10, 6, 6, 6])
 
         var rows = Self.rows([
             .tool(Self.declinedTool), .user(ChatUserMessage(text: "ok")), .tool(Self.ranTool),
             .user(ChatUserMessage(text: "again")),
         ])
         ChatTimelineProjection.applyAdjacency(to: &rows)
-        // After a plain row the user's 10 pt gap loses its 3 pt; after an actionable one it is gone.
-        #expect(rows.map { $0.topSpacing(in: .compact, percent: 100) } == [6, 7, 0, 0])
+        // A plain 28 pt row's 3 pt of room comes off the gap beside it, on either side.
+        #expect(rows.map { $0.topSpacing(in: .compact, percent: 100) } == [3, 7, 6, 10])
+    }
+
+    @Test func aRowThatOpensExtendsItsTapAreaUpThroughTheGapAboveIt() {
+        var rows = Self.sequence()
+        // The summary after the assistant's text: its 6 pt gap is part of its target.
+        #expect(rows[1].toolRowTapGap(in: .compact, percent: 100) == 6)
+        #expect(rows[3].toolRowTapGap(in: .compact, percent: 100) == 6)
+        // Text, a bubble and a plain row have none, and comfortable draws its own 44 pt.
+        #expect(rows[0].toolRowTapGap(in: .compact, percent: 100) == 0)
+        #expect(rows[2].toolRowTapGap(in: .compact, percent: 100) == 0)
+        rows = Self.rows([.tool(Self.declinedTool)])
+        #expect(rows[0].toolRowTapGap(in: .compact, percent: 100) == 0)
+        #expect(Self.sequence()[1].toolRowTapGap(in: .comfortable, percent: 100) == 0)
+        // Larger text, larger gap, larger target.
+        #expect(Self.sequence()[1].toolRowTapGap(in: .compact, percent: 160) == 9.6)
     }
 
     @Test func theAdjacencyBitFollowsTheRowsThatAreShownAndMovesTheRowsPlacement() {
@@ -349,21 +364,21 @@ struct ChatTextSettingsTests {
         let afterTool = try await height(of: user.id, in: .compact, percent: 100, rows: [tool, user])
         let afterText = try await height(of: user.id, in: .compact, percent: 100, rows: [assistant, user])
         let afterPlain = try await height(of: user.id, in: .compact, percent: 100, rows: [plain, user])
-        // After a tool row the 44 pt row's own room stands for the gap; after text it is 10 pt.
-        #expect(abs(afterText - afterTool - 10) <= 0.5)
-        // After a plain 28 pt row, 3 pt of its room is counted.
-        #expect(abs(afterPlain - afterTool - 7) <= 0.5)
+        // A row that opens is drawn at its content, so the gap after it is the ordinary 10 pt.
+        #expect(abs(afterText - afterTool) <= 0.5)
+        // After a plain 28 pt row, 3 pt of its room comes off.
+        #expect(abs(afterText - afterPlain - 3) <= 0.5)
         // First, the builder's 8 pt is 6 in compact.
-        #expect(abs(first - afterTool - 6) <= 0.5)
-        // A fold takes the tool row away: the user row is configured again, with the gap of the row it now follows.
-        _ = try await height(of: user.id, in: .compact, percent: 100, rows: [assistant, tool, user])
+        #expect(abs(afterText - first - 4) <= 0.5)
+        // A fold takes the plain row away: the user row is configured again, with the gap of the row it now follows.
+        _ = try await height(of: user.id, in: .compact, percent: 100, rows: [assistant, plain, user])
         let folded = try await height(of: user.id, in: .compact, percent: 100, rows: [assistant, user])
         #expect(abs(folded - afterText) <= 0.5)
         // The gap grows with the Chat text size.
         let afterTextLarge = try await height(of: user.id, in: .compact, percent: 160, rows: [assistant, user])
         let afterToolLarge = try await height(of: user.id, in: .compact, percent: 160, rows: [tool, user])
-        // 16 pt after text, and 4.4 pt of a tool row's room off it after one.
-        #expect(abs(afterTextLarge - afterToolLarge - 4.4) <= 0.5)
+        #expect(abs(afterTextLarge - afterToolLarge) <= 0.5)
+        #expect(afterTextLarge - afterText >= 5.5)
         // Comfortable keeps the builder's 24 whatever the row follows.
         let comfortableText = try await height(of: user.id, in: .comfortable, percent: 100, rows: [assistant, user])
         let comfortableTool = try await height(of: user.id, in: .comfortable, percent: 100, rows: [tool, user])
