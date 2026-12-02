@@ -1033,6 +1033,7 @@ struct AgentChatSurfaceView: View {
         ChatTimelineActions(
             loadOlder: { chat?.loadOlder() },
             canLoadOlder: { chat?.canLoadOlder ?? false },
+            loadNewer: { chat?.loadNewer() },
             loadOlderAutomatically: { chat?.loadOlder(automatic: true) },
             followingChanged: {
                 floatingControls.isFollowing = $0

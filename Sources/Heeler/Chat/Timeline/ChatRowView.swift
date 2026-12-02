@@ -98,7 +98,7 @@ struct ChatRowView: View {
         case .notice(let notice):
             ChatNoticeRow(notice: notice)
         case .divider(let divider):
-            ChatDividerRow(divider: divider)
+            ChatDividerRow(divider: divider, loadNewer: actions.loadNewer)
         case .pending(let echo):
             ChatPendingBubble(echo: echo, precomputedMarked: row.precomputedMarkedText)
         case .olderHistory(let older):
@@ -1359,16 +1359,25 @@ private struct ChatNoticeRow: View {
 private struct ChatDividerRow: View {
     @Environment(\.chatFonts) private var chatFonts
     let divider: ChatDivider
+    var loadNewer: () -> Void = {}
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         VStack(spacing: 4) {
             HStack(spacing: 10) {
                 line
-                Text(title)
-                    .font(chatFonts.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
+                if divider.kind == .skippedHistory {
+                    Button(action: loadNewer) {
+                        Text(title)
+                            .font(chatFonts.caption.weight(.medium))
+                            .fixedSize()
+                    }
+                } else {
+                    Text(title)
+                        .font(chatFonts.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                }
                 line
             }
             if divider.kind == .compaction, let detail = divider.detail, !detail.isEmpty {
@@ -1381,6 +1390,7 @@ private struct ChatDividerRow: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: [title, divider.accessibilityPreview].compactMap { $0 }.joined(separator: ", ")))
+        .onAppear { if divider.kind == .skippedHistory { loadNewer() } }
     }
 
     private var line: some View {
@@ -1394,6 +1404,7 @@ private struct ChatDividerRow: View {
         switch divider.kind {
         case .compaction: String(localized: "Context compacted")
         case .historyUnavailable: String(localized: "Earlier messages couldn't be read")
+        case .skippedHistory: String(localized: "Load later messages")
         }
     }
 }
