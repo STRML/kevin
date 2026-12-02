@@ -850,6 +850,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private var hostColumnCap: Int?
     private var fittedFontSize: Float?
     private var isAwaitingFitMetrics = false
+    private var fitAttempt = (key: [Int](), steps: 0)
+    private static let fitStepLimit = 6
     private var fitRecheck: Task<Void, Never>?
     private static let fitRecheckDelay: Duration = .milliseconds(300)
     var onFontSizeChanged: ((Float) -> Void)?
@@ -1308,13 +1310,17 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         let scale = window?.screen.nativeScale ?? traitCollection.displayScale
         guard scale > 0 else { return }
         let current = fittedFontSize ?? appliedFontSize
+        let viewPixels = Int(bounds.width * scale)
+        let key = [viewPixels, hostColumnCap ?? 0, Int(appliedFontSize * 100)]
+        if fitAttempt.key != key { fitAttempt = (key, 0) }
         let next = TerminalWidthFit.fontSize(
             base: appliedFontSize, current: current, cellPixels: cellPixels.width,
-            viewPixels: Int(bounds.width * scale), cap: hostColumnCap)
-        guard next != current,
+            viewPixels: viewPixels, cap: hostColumnCap)
+        guard next != current, fitAttempt.steps < Self.fitStepLimit,
             terminalController.setTerminalConfiguration(
                 Self.terminalConfiguration(size: next, family: appliedFontFamily))
         else { return }
+        fitAttempt.steps += 1
         fittedFontSize = next == appliedFontSize ? nil : next
         awaitFitMetrics()
     }

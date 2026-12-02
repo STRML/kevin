@@ -21,16 +21,18 @@ enum TerminalWidthFit {
     /// The font size that makes `cap` columns fill `viewPixels`, given the size
     /// the surface has now and the cell it measured there. It is `base` while
     /// there is no cap or the cap is as wide as the base cell would need, and
-    /// `current` once the cell is as wide as the cap needs, so measuring again
-    /// never grows it. Short of that it aims at the narrowest such cell, whole
-    /// pixels wide, so the Host keeps every column it can supply.
+    /// `current` once the cell is exactly as wide as the cap needs, so measuring
+    /// again changes nothing. Otherwise it aims at that narrowest cell, whole
+    /// pixels wide, from either side, so the Host keeps every column it can
+    /// supply, after a narrower view as after a wider cap.
     static func fontSize(base: Float, current: Float, cellPixels: Int, viewPixels: Int, cap: Int?) -> Float {
         guard let cap, cap > 0, cellPixels > 0, current > 0, viewPixels > 0 else { return base }
         let baseCell = Double(cellPixels) * Double(base) / Double(current)
         guard Int(Double(viewPixels) / baseCell) > cap else { return base }
         let wanted = (viewPixels + cap - 1) / cap
-        guard cellPixels < wanted else { return current }
-        let grown = Float(Double(current) * Double(wanted) / Double(cellPixels))
-        return min(max(grown, current + smallestStep), largestSize)
+        guard cellPixels != wanted else { return current }
+        let aimed = Float(Double(current) * Double(wanted) / Double(cellPixels))
+        guard cellPixels < wanted else { return min(max(aimed, base), current) }
+        return min(max(aimed, current + smallestStep), largestSize)
     }
 }
