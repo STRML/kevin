@@ -230,7 +230,13 @@ struct InputShortcutStripPresentationTests {
             let previous = scene.keyWindow
             let window = UIWindow(windowScene: scene)
             let actualOuterDisplay = [window.bounds.width, window.bounds.height].sorted() == [466, 678]
-            if !actualOuterDisplay { window.frame = CGRect(x: 0, y: 0, width: 466, height: 678) }
+            if ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4" {
+                try #require(actualOuterDisplay, "Fold the Duo to its outer display before running this test. Window \(window.bounds)")
+            }
+            if !actualOuterDisplay {
+                window.traitOverrides.userInterfaceIdiom = .phone
+                window.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+            }
 
             let sample = DemoScreenshotComposition.make()
             let console = sample.console
