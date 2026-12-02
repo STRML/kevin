@@ -34,6 +34,7 @@ struct BlockedCardStoreTests {
                 if let readGate { await readGate.waitUntilOpen() }
                 return sample
             }
+            let changedMessage = BlockedCardStore.changedMessage
             io.typeWhileShowing = { input, check in
                 var screen = try await pane.read()
                 let alreadyTyped = await !pane.keys.isEmpty
@@ -42,7 +43,7 @@ struct BlockedCardStoreTests {
                                                           localWrites: read.localWrites + 1)
                 }
                 guard await check(screen) else {
-                    throw HerdrCoreChatTyping.Refusal(message: BlockedCardStore.changedMessage)
+                    throw HerdrCoreChatTyping.Refusal(message: changedMessage)
                 }
                 switch input {
                 case .keys(let keys): await pane.send(keys)
