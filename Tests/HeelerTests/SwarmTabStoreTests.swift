@@ -206,15 +206,18 @@ struct SwarmTabStoreTests {
 
     // MARK: Sessions
 
-    private func makeSessionStore(_ probe: Probe, made: @escaping @MainActor (UUID, UInt64?) -> Void = { _, _ in })
-        -> SwarmTabStore
-    {
-        let defaults = UserDefaults(suiteName: UUID().uuidString)!
-        return SwarmTabStore(
+    private static let hive = SwarmBoardLaunch(source: .live(room: "room"), mode: .hive)!
+
+    private func makeSessionStore(
+        _ probe: Probe, defaults: UserDefaults = UserDefaults(suiteName: UUID().uuidString)!,
+        made: @escaping @MainActor (UUID, UInt64?) -> Void = { _, _ in }
+    ) -> SwarmTabStore {
+        SwarmTabStore(
             probe: { try await probe.ask($0) }, defaults: defaults, sleep: { _ in },
-            makeSession: { id, generation in
+            makeSession: { id, generation, launch in
                 made(id, generation)
-                return SwarmTerminalStore(hostID: id, generation: generation, runTerminal: { _, _ in })
+                return SwarmTerminalStore(
+                    hostID: id, generation: generation, launch: launch, runTerminal: { _, _ in })
             })
     }
 
@@ -225,13 +228,13 @@ struct SwarmTabStoreTests {
         let store = makeSessionStore(probe) { _, _ in made += 1 }
         store.update([connection(one, "a", generation: 1)])
         await store.waitForProbes()
-        let first = store.startSession(for: one)
+        let first = store.startSession(for: one, launch: Self.hive)
         #expect(first != nil)
-        #expect(store.startSession(for: one) === first)
+        #expect(store.startSession(for: one, launch: Self.hive) === first)
         #expect(store.session(for: one) === first)
         store.update([connection(one, "a", generation: nil)])
         #expect(store.session(for: one) === first)
-        #expect(store.startSession(for: one) == nil)
+        #expect(store.startSession(for: one, launch: Self.hive) == nil)
         #expect(made == 1)
     }
 
@@ -241,10 +244,10 @@ struct SwarmTabStoreTests {
         let store = makeSessionStore(probe)
         store.update([connection(one, "a", generation: 1)])
         await store.waitForProbes()
-        let first = store.startSession(for: one)
+        let first = store.startSession(for: one, launch: Self.hive)
         store.update([connection(one, "a", generation: 2)])
         await store.waitForProbes()
-        let second = store.startSession(for: one)
+        let second = store.resumeSession(for: one)
         #expect(second !== first)
         #expect(second?.generation == 2)
     }
@@ -256,8 +259,8 @@ struct SwarmTabStoreTests {
         let store = makeSessionStore(probe)
         store.update([connection(one, "a", generation: 1), connection(two, "b", generation: 1)])
         await store.waitForProbes()
-        #expect(store.startSession(for: one) == nil)
-        #expect(store.startSession(for: two) != nil)
+        #expect(store.startSession(for: one, launch: Self.hive) == nil)
+        #expect(store.startSession(for: two, launch: Self.hive) != nil)
         store.update([connection(one, "a", generation: 1)])
         #expect(store.session(for: two) == nil)
     }
@@ -269,13 +272,81 @@ struct SwarmTabStoreTests {
         let store = makeSessionStore(probe)
         store.update([connection(one, "a", generation: 1), connection(two, "b", generation: 1)])
         await store.waitForProbes()
-        let first = store.startSession(for: one)
-        let second = store.startSession(for: two)
+        let first = store.startSession(for: one, launch: Self.hive)
+        let second = store.startSession(for: two, launch: Self.hive)
         first?.noteOutput(Data("\u{07}\u{07}".utf8))
         second?.noteOutput(Data("\u{07}".utf8))
         #expect(store.unseenBells == 3)
         first?.clearBells()
         #expect(store.unseenBells == 1)
+    }
+
+    @Test func openingARoomRunsItInTheChosenModeAndAnotherRoomReplacesIt() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let store = makeSessionStore(probe)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        #expect(store.session(for: one) == nil)
+        let first = store.open(.live(room: "alpha"), on: one)
+        #expect(first?.launch == SwarmBoardLaunch(source: .live(room: "alpha"), mode: .hive))
+        #expect(store.open(.live(room: "alpha"), on: one) === first)
+        let second = store.open(.archived(id: "alpha:1796175854991"), on: one)
+        #expect(second !== first)
+        #expect(store.session(for: one) === second)
+    }
+
+    @Test func aNameThatCouldBreakOutOfTheCommandLineOpensNothing() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let store = makeSessionStore(probe)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        #expect(store.open(.live(room: "x'; rm -rf ~; '"), on: one) == nil)
+        #expect(store.open(.archived(id: "x:1 --bell"), on: one) == nil)
+        #expect(store.session(for: one) == nil)
+    }
+
+    @Test func switchingModeRelaunchesTheSameRoomWithTheNewSubcommandAndIsRemembered() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let store = makeSessionStore(probe, defaults: defaults)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        let hive = store.open(.live(room: "alpha"), on: one)
+        store.setMode(.cards, on: one)
+        let cards = store.session(for: one)
+        #expect(cards !== hive)
+        #expect(cards?.launch.arguments == "--room=alpha view cards --bell")
+        store.setMode(.board, on: one)
+        #expect(store.session(for: one)?.launch.arguments == "--room=alpha board --bell")
+        let reopened = makeSessionStore(probe, defaults: defaults)
+        #expect(reopened.mode == .board)
+    }
+
+    @Test func theModeIsHiveUntilOneIsChosenAndChoosingWithNoRoomOpenOnlyRemembersIt() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let store = makeSessionStore(probe)
+        #expect(store.mode == .hive)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        store.setMode(.cards, on: one)
+        #expect(store.session(for: one) == nil)
+        #expect(store.open(.live(room: "alpha"), on: one)?.launch.mode == .cards)
+    }
+
+    @Test func goingBackEndsTheRoomsBoardAndLeavesThePickerToShow() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let store = makeSessionStore(probe)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        store.open(.live(room: "alpha"), on: one)
+        store.closeRoom(on: one)
+        #expect(store.session(for: one) == nil)
+        #expect(store.resumeSession(for: one) == nil)
     }
 
     // MARK: A Host that is away
@@ -324,7 +395,7 @@ struct SwarmTabStoreTests {
         store.update([connection(one, "a", generation: 1)])
         await store.waitForProbes()
         store.update([connection(one, "a", generation: nil)])
-        #expect(store.startSession(for: one) == nil)
+        #expect(store.startSession(for: one, launch: Self.hive) == nil)
     }
 
     @Test func aHostThatNoLongerHasTheCLILosesItsBoardAndItsBells() async {
@@ -333,7 +404,7 @@ struct SwarmTabStoreTests {
         let store = makeSessionStore(probe)
         store.update([connection(one, "a", generation: 1)])
         await store.waitForProbes()
-        let board = store.startSession(for: one)
+        let board = store.startSession(for: one, launch: Self.hive)
         board?.noteOutput(Data("\u{07}".utf8))
         #expect(store.unseenBells == 1)
         store.update([connection(one, "a", generation: 2)])
@@ -349,8 +420,8 @@ struct SwarmTabStoreTests {
         let store = makeSessionStore(probe)
         store.update([connection(one, "a", generation: 1), connection(two, "b", generation: 1)])
         await store.waitForProbes()
-        let first = store.startSession(for: one)
-        let second = store.startSession(for: two)
+        let first = store.startSession(for: one, launch: Self.hive)
+        let second = store.startSession(for: two, launch: Self.hive)
         first?.noteOutput(Data("\u{07}".utf8))
         second?.noteOutput(Data("\u{07}\u{07}".utf8))
         store.update([connection(one, "a", generation: nil), connection(two, "b", generation: 1)])

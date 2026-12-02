@@ -9,7 +9,9 @@ struct SwarmTerminalStoreTests {
     private let host = UUID()
 
     private func makeStore(generation: UInt64? = 1) -> SwarmTerminalStore {
-        SwarmTerminalStore(hostID: host, generation: generation, runTerminal: { _, _ in })
+        SwarmTerminalStore(
+            hostID: host, generation: generation,
+            launch: SwarmBoardLaunch(source: .live(room: "room"), mode: .board)!, runTerminal: { _, _ in })
     }
 
     @Test func theBoardsBellsAreCountedAndTitlesAreNot() {

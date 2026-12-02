@@ -10,6 +10,8 @@ final class SwarmTerminalStore {
     let hostID: UUID
     /// The Host's transport generation this session was made for. Another one is another session.
     let generation: UInt64?
+    /// The room and mode this session runs. Another launch is another session.
+    let launch: SwarmBoardLaunch
     let input = TerminalInputController()
     /// Keeps the terminal's surface across the tab being switched away and back, so it neither
     /// goes blank nor repaints from nothing.
@@ -21,13 +23,14 @@ final class SwarmTerminalStore {
     @ObservationIgnored private var scanner = TerminalBellScanner()
     @ObservationIgnored private let runTerminal: TerminalSessionRunner
 
-    init(hostID: UUID, generation: UInt64?, runTerminal: @escaping TerminalSessionRunner) {
+    init(hostID: UUID, generation: UInt64?, launch: SwarmBoardLaunch, runTerminal: @escaping TerminalSessionRunner) {
         self.hostID = hostID
         self.generation = generation
+        self.launch = launch
         self.runTerminal = runTerminal
         input.sendsTapClicks = true
         terminal = AttachTerminalStore.makeSwarmBoard(
-            input: input, generation: generation, runTerminal: runTerminal, observeOutput: { _ in })
+            launch: launch, input: input, generation: generation, runTerminal: runTerminal, observeOutput: { _ in })
         bindOutput()
     }
 
@@ -70,7 +73,7 @@ final class SwarmTerminalStore {
     /// A store whose output reaches the bell scanner: it can only name `self` once `self` exists.
     private func bindOutput() {
         terminal = AttachTerminalStore.makeSwarmBoard(
-            input: input, generation: generation, runTerminal: runTerminal,
+            launch: launch, input: input, generation: generation, runTerminal: runTerminal,
             observeOutput: { [weak self] data in self?.noteOutput(data) })
     }
 }
@@ -78,11 +81,11 @@ final class SwarmTerminalStore {
 extension AttachTerminalStore {
     /// The store for a swarm board session: a plain PTY, never a Take Over.
     static func makeSwarmBoard(
-        input: TerminalInputController, generation: UInt64?, runTerminal: @escaping TerminalSessionRunner,
+        launch: SwarmBoardLaunch, input: TerminalInputController, generation: UInt64?, runTerminal: @escaping TerminalSessionRunner,
         observeOutput: @escaping @MainActor @Sendable (Data) -> Void
     ) -> AttachTerminalStore {
         AttachTerminalStore(
-            target: .swarmBoard, takeover: false, input: input, transportGeneration: generation,
+            target: .swarmBoard(launch), takeover: false, input: input, transportGeneration: generation,
             observeOutput: observeOutput, runTerminal: runTerminal)
     }
 }

@@ -10,16 +10,16 @@ import Synchronization
 enum TerminalAttachTarget: Sendable, Hashable {
     case agentPane(String)
     case terminal(String)
-    /// The swarm CLI's board in a PTY of its own on the Host (`SwarmBoardCommand`):
-    /// no herdr pane, so nothing here names one.
-    case swarmBoard
+    /// One room in the swarm CLI's hive, cards or board in a PTY of its own on the Host
+    /// (`SwarmBoardCommand`): no herdr pane, so nothing here names one.
+    case swarmBoard(SwarmBoardLaunch)
 
     var identifier: String {
         switch self {
         case .agentPane(let identifier), .terminal(let identifier):
             identifier
-        case .swarmBoard:
-            "swarm-board"
+        case .swarmBoard(let launch):
+            "swarm-board \(launch.arguments)"
         }
     }
 }

@@ -4070,7 +4070,7 @@ actor HeelerSSHTransport: Transport {
     /// The swarm board's PTY: the same pumps, admission and session as an attach, but with no
     /// herdr socket, API or probe filter, and the board's own command.
     func attachSwarmBoard(_ request: TerminalAttachRequest) async throws -> TerminalAttachSession {
-        guard request.target == .swarmBoard else {
+        guard case .swarmBoard(let launch) = request.target else {
             throw TransportError.channelFailed(detail: String(localized: "Not the swarm board."))
         }
         guard terminalChannelStates[request.target] == nil else {
@@ -4084,7 +4084,7 @@ actor HeelerSSHTransport: Transport {
             let channel: any HeelerSSHAttachChannel
             do {
                 channel = try await connection.openPTY(
-                    command: SwarmBoardCommand.execLine,
+                    command: SwarmBoardCommand.execLine(for: launch),
                     columns: request.cols,
                     rows: request.rows,
                     timeout: requestTimeout)

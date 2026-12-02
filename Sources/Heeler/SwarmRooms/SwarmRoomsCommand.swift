@@ -6,6 +6,10 @@ enum SwarmRoomsCommand {
         execute("/usr/bin/env SWARM_ARCHIVE_IDLE_HOURS=0 swarm --json rooms")
     }
 
+    static func archivedRooms() -> String {
+        execute("swarm --json rooms --archived")
+    }
+
     /// Whether the CLI is on the Host: on `PATH`, else in `~/.local/bin`. Exits 0 or 1
     /// and starts no swarm, so it reaches no Redis.
     static func installed() -> String {
@@ -14,6 +18,11 @@ enum SwarmRoomsCommand {
 
     static func roster(room: String) -> String {
         execute("\(inRoom(room)) --json roster")
+    }
+
+    /// The latest posts, one JSON record a line.
+    static func tail(room: String, count: Int) -> String {
+        execute("\(inRoom(room)) --json tail -n \(count)")
     }
 
     static func post(room: String, recipients: String) -> String {
