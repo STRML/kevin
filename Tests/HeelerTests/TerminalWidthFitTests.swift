@@ -1,4 +1,6 @@
+import GhosttyTerminal
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -145,5 +147,109 @@ struct TerminalWidthFitTests {
         #expect(TerminalWidthFit.cap(in: report(server: nil, local: 140)) == nil)
         #expect(TerminalWidthFit.cap(in: report(server: 111, local: 140, owner: "me")) == 111)
         #expect(TerminalWidthFit.cap(in: report(server: 111, local: 140, owner: "other")) == nil)
+    }
+
+    /// The real controller calls back through terminalDidResize before its font setter returns.
+    /// Stop a nested write in the fake so the unfixed regression reports a failure without exhausting the stack.
+    @MainActor private final class SynchronousController {
+        let view = TerminalScreenView.makeConfiguredTerminal(fontSize: 7)
+        var writes: [(size: Float, family: String?)] = []
+        var maxDepth = 0
+        var depth = 0
+        var accepts = true
+        var measuredCell: (Float) -> Int = { Int((Double($0) * 1.8).rounded(.up)) }
+
+        init() {
+            view.traitOverrides.displayScale = 3
+            view.bounds.size = CGSize(width: 390, height: 500)
+            view.writeTerminalFont = { [weak self] size, family in
+                guard let self else { return false }
+                depth += 1
+                defer { depth -= 1 }
+                maxDepth = max(maxDepth, depth)
+                writes.append((size, family))
+                guard depth == 1 else { return false }
+                // The first action can still carry the old cell. The second carries the new one.
+                deliver(cell: 13)
+                deliver(cell: accepts ? measuredCell(size) : 13)
+                return accepts
+            }
+        }
+
+        func deliver(cell: Int) {
+            view.terminalDidResize(TerminalGridMetrics(columns: 60, rows: 30, widthPixels: 1170,
+                heightPixels: 900, cellWidthPixels: UInt32(cell), cellHeightPixels: 30))
+        }
+
+        func drain() async {
+            for _ in 0..<16 {
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.main.async { continuation.resume() }
+                }
+            }
+        }
+    }
+
+    @Test func synchronousGhosttyMetricsAreCoalescedAfterTheConfigurationReturns() async {
+        let controller = SynchronousController()
+        let view = controller.view
+        view.applyHostColumnCap(60)
+        controller.deliver(cell: 13)
+        #expect(controller.writes.isEmpty, "Ghostty is still delivering the metrics action")
+        await controller.drain()
+        #expect(controller.maxDepth == 1)
+        #expect(controller.writes.count == 1)
+        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 20)
+        controller.deliver(cell: 20)
+        await controller.drain()
+        #expect(controller.writes.count == 1, "Stable metrics must not reapply the configuration")
+
+        view.bounds.size.width = 300
+        view.applyHostColumnCap(50)
+        await controller.drain()
+        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 18)
+        #expect(controller.maxDepth == 1)
+    }
+
+    @Test func fontSettingsCannotReenterTheWriterAndARefusalCanBeRetried() async {
+        let controller = SynchronousController()
+        let view = controller.view
+        view.applyHostColumnCap(60)
+        controller.accepts = false
+        #expect(!view.applyFontSize(10))
+        #expect(!view.applyFontFamily("Menlo"))
+        await controller.drain()
+        #expect(controller.writes.count == 2)
+        #expect(view.appliedFontSize == 7)
+        #expect(view.appliedFontFamily == nil)
+        controller.accepts = true
+        #expect(view.applyFontSize(10))
+        #expect(view.applyFontFamily("Menlo"))
+        await controller.drain()
+        #expect(view.appliedFontSize == 10)
+        #expect(view.appliedFontFamily == "Menlo")
+        #expect(controller.maxDepth == 1)
+        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 20)
+    }
+
+    @Test func aChangingCapCannotResetThePerSecondSafetyLimit() async throws {
+        let controller = SynchronousController()
+        let view = controller.view
+        controller.deliver(cell: 13)
+        await controller.drain()
+        for index in 0..<40 {
+            view.applyHostColumnCap(index.isMultiple(of: 2) ? 60 : nil)
+            await controller.drain()
+        }
+        #expect(controller.maxDepth == 1)
+        #expect((1...6).contains(controller.writes.count), "A changing fit key must share the per-view budget")
+        view.applyHostColumnCap(45)
+        try await Task.sleep(for: .milliseconds(1150))
+        await controller.drain()
+        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 26)
+        let settled = controller.writes.count
+        controller.deliver(cell: 26)
+        await controller.drain()
+        #expect(controller.writes.count == settled)
     }
 }

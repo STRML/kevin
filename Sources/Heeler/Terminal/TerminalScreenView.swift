@@ -927,6 +927,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// The columns the Host keeps for this terminal, when fewer than fit the
     /// width. The size the surface draws at grows until they span it.
     private var hostColumnCap: Int?
+    lazy var writeTerminalFont: (Float, String?) -> Bool = { [terminalController] size, family in
+        terminalController.setTerminalConfiguration(HeelerTerminalView.terminalConfiguration(size: size, family: family))
+    }
     private var fittedFontSize: Float?
     private var isAwaitingFitMetrics = false
     private var fitAttempt = (key: [Int](), steps: 0)
@@ -1387,8 +1390,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     func applyFontSize(_ fontSize: Float) -> Bool {
         let clamped = TerminalZoomSettings.clamped(fontSize)
         guard clamped != appliedFontSize,
-            terminalController.setTerminalConfiguration(
-                Self.terminalConfiguration(size: clamped, family: appliedFontFamily))
+            writeTerminalFont(clamped, appliedFontFamily)
         else {
             return false
         }
@@ -1419,8 +1421,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             base: appliedFontSize, current: current, cellPixels: cellPixels.width,
             viewPixels: viewPixels, cap: hostColumnCap)
         guard next != current, fitAttempt.steps < Self.fitStepLimit,
-            terminalController.setTerminalConfiguration(
-                Self.terminalConfiguration(size: next, family: appliedFontFamily))
+            writeTerminalFont(next, appliedFontFamily)
         else { return }
         fitAttempt.steps += 1
         fittedFontSize = next == appliedFontSize ? nil : next
@@ -1449,8 +1450,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     @discardableResult
     func applyFontFamily(_ family: String?) -> Bool {
         guard family != appliedFontFamily,
-            terminalController.setTerminalConfiguration(
-                Self.terminalConfiguration(size: fittedFontSize ?? appliedFontSize, family: family))
+            writeTerminalFont(fittedFontSize ?? appliedFontSize, family)
         else {
             return false
         }
