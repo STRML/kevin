@@ -439,7 +439,8 @@ struct ClaudeWindowTrimTests {
         let expected = await keeping.open(directories: ["/home/dev/proj"], context: following)
         #expect(Self.newest(back).last?.id.rawValue == "text:b3001", "the newest reply is not the last entry")
         #expect(back.transcript.entries.count <= 1_300, "\(back.transcript.entries.count) entries held at the tail")
-        #expect(Self.newest(back).suffix(20) == Self.newest(await keeping.poll(context: following)).suffix(20))
+        let keptPoll = await keeping.poll(context: following)
+        #expect(Self.newest(back).suffix(20) == Self.newest(keptPoll).suffix(20))
         _ = expected
     }
 
@@ -591,7 +592,7 @@ struct ClaudeWindowTrimTests {
         await files.append(conversation.begin(), to: Self.path)
         snapshot = await engine.poll(context: reading)
         let live7 = await engine.holdsLiveTail
-        #expectlive7
+        #expect(live7)
         #expect(snapshot.layoutGeneration == generation, "a poll reset the window while the reader browsed")
 
         var pages = 0
@@ -636,7 +637,8 @@ struct ClaudeWindowTrimTests {
             try await Task.sleep(for: .milliseconds(10))
             waited += 1
         }
-        #expect(await gate.isParked, "the poll never reached the Host")
+        let parkedAtHost = await gate.isParked
+        #expect(parkedAtHost, "the poll never reached the Host")
         let reopened = await engine.open(directories: ["/home/dev/proj"], context: reading)
         let live8 = await engine.holdsLiveTail
         #expect(!live8)
@@ -674,7 +676,8 @@ struct ClaudeWindowTrimTests {
             try await Task.sleep(for: .milliseconds(10))
             waited += 1
         }
-        #expect(await gate.isParked, "the first poll never reached a read")
+        let parkedAtRead = await gate.isParked
+        #expect(parkedAtRead, "the first poll never reached a read")
         await files.append(conversation.turn(), to: Self.path)
         let second = await engine.poll(context: reading)
         let size = try #require(try await files.fileStatus(atPath: Self.path)?.size)
