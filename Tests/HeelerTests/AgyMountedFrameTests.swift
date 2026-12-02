@@ -532,18 +532,19 @@ struct AgyMountedFrameTests {
         }
     }
 
-    /// What the agent and its swarm write while the Chat is open: a coordinator step every half second, and on each
-    /// fourth tick a board post and a step for one member.
-    @MainActor
-    private final class SwarmProducer {
+    /// What the agent and its swarm write while the Chat is open, off the main actor so the measured main actor sees
+    /// only the Chat's own work. A coordinator step every half second, alternating a planner call with its result,
+    /// and on each fourth tick a board post and a planner/result pair for one member.
+    private actor SwarmProducer {
         private let files: VirtualHostFiles
         private var coordinator: AgySyntheticTranscript
         private var members: [AgySyntheticTranscript]
-        private var seq: Int
+        private(set) var lastPostSeq: Int
         private let postBytes: Int
         private var ticks = 0
         private(set) var coordinatorSteps = 0
         private(set) var posts = 0
+        private(set) var membersWritten: Set<Int> = []
 
         init(
             files: VirtualHostFiles, coordinator: AgySyntheticTranscript, members: [AgySyntheticTranscript], seq: Int,
@@ -552,24 +553,31 @@ struct AgyMountedFrameTests {
             self.files = files
             self.coordinator = coordinator
             self.members = members
-            self.seq = seq
+            self.lastPostSeq = seq
             self.postBytes = postBytes
         }
 
-        func step() async {
+        func run() async {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+                await step()
+            }
+        }
+
+        private func step() async {
             ticks += 1
-            for chunk in coordinator.tail(steps: 1) {
-                await files.append(chunk, to: Soak.transcript)
-                coordinatorSteps += 1
-            }
+            let line = ticks.isMultiple(of: 2) ? coordinator.result() : coordinator.plannerWithCall().line
+            await files.append(line, to: Soak.transcript)
+            coordinatorSteps += 1
             guard ticks.isMultiple(of: 4) else { return }
-            seq += 1
+            lastPostSeq += 1
             posts += 1
-            await files.append(Soak.post(seq, bytes: postBytes), to: Soak.swarm + "/board.jsonl")
+            await files.append(Soak.post(lastPostSeq, bytes: postBytes), to: Soak.swarm + "/board.jsonl")
             let index = (ticks / 4) % Soak.memberCount
-            for chunk in members[index].tail(steps: 1) {
-                await files.append(chunk, to: Soak.member(index))
-            }
+            await files.append(members[index].plannerWithCall().line, to: Soak.member(index))
+            await files.append(members[index].result(), to: Soak.member(index))
+            membersWritten.insert(index)
         }
     }
 
@@ -594,14 +602,24 @@ struct AgyMountedFrameTests {
         }
     }
 
-    private static func footprintMB() -> Double {
+    /// The process footprint in MB as it stands, or NaN with a recorded issue where the reading is unavailable.
+    private static func rawFootprintMB() -> Double {
         #if targetEnvironment(simulator)
-            malloc_zone_pressure_relief(nil, 0)
-            guard let sample = try? ProcessMemorySample.current() else { return 0 }
+            guard let sample = try? ProcessMemorySample.current() else {
+                Issue.record("The process footprint could not be read")
+                return .nan
+            }
             return Double(sample.footprintBytes) / 1_048_576
         #else
-            return 0
+            Issue.record("The footprint is only measured on the Simulator")
+            return .nan
         #endif
+    }
+
+    /// The footprint after the allocator returned its free pages, which is what stays held.
+    private static func footprintMB() -> Double {
+        malloc_zone_pressure_relief(nil, 0)
+        return rawFootprintMB()
     }
 
     private func waitFor(_ what: String, seconds: Int = 30, _ condition: @MainActor () -> Bool) async {
@@ -642,22 +660,23 @@ struct AgyMountedFrameTests {
         defer { heartbeat.stop() }
         let producer = SwarmProducer(
             files: files, coordinator: coordinator, members: members, seq: initialPosts, postBytes: postBytes)
-        let producing = Task { @MainActor in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
-                await producer.step()
-            }
-        }
-        defer { producing.cancel() }
-        var footprints: [Double] = []
+        let baseline = Self.footprintMB()
+        print("PERF agy.soak.producerOnly scale=x\(scale) t=0s footprintMB=\(String(format: "%.1f", baseline)) setupBaseline=true")
+        _ = await files.drainReturnedBytes()
+        let producing = Task { await producer.run() }
         for sample in 1...(seconds / 10) {
             try? await Task.sleep(for: .seconds(10))
-            footprints.append(Self.footprintMB())
+            let footprint = Self.footprintMB()
+            let steps = await producer.coordinatorSteps
+            let posts = await producer.posts
             print(
-                "PERF agy.soak.producerOnly scale=x\(scale) t=\(sample * 10)s footprintMB=\(String(format: "%.1f", footprints.last ?? 0)) "
+                "PERF agy.soak.producerOnly scale=x\(scale) t=\(sample * 10)s footprintMB=\(String(format: "%.1f", footprint)) "
+                    + "growthFromBaselineMB=\(String(format: "%.1f", footprint - baseline)) produced=\(steps)steps/\(posts)posts "
                     + "mainActorStallMs=\(String(format: "%.1f", heartbeat.longestStallMs))")
             heartbeat.reset()
         }
+        producing.cancel()
+        await producing.value
     }
 
     /// The real Chat surface for an Antigravity agent, through a `ConsoleStore` over virtual Host files, with a swarm
@@ -695,7 +714,6 @@ struct AgyMountedFrameTests {
         await waitFor("the platform") { store.hostPlatforms[host.id] != nil }
         let row = try #require(store.agents.first)
         let chat = try #require(store.chatStore(for: row, program: .agy))
-        chat.show()
 
         let suite = "agy-soak-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -703,19 +721,39 @@ struct AgyMountedFrameTests {
         let settings = TerminalSettings(
             themes: .init(defaults: defaults), zoom: .init(defaults: defaults), fonts: .init(defaults: defaults),
             snippets: .init(defaults: defaults))
+        let probe = FrameProbe()
+        probe.start()
+        defer { probe.stop() }
+        let heartbeat = Heartbeat()
+        heartbeat.start()
+        defer { heartbeat.stop() }
+
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.rootViewController = UIHostingController(
-            rootView: AgyChatMount(store: store, selected: row.id, host: host, settings: settings))
-        window.isHidden = false
         var sheetWindow: UIWindow?
-        defer {
+        func unmount() {
             window.isHidden = true
             window.rootViewController = nil
             sheetWindow?.isHidden = true
             sheetWindow?.rootViewController = nil
         }
+        defer { unmount() }
+
+        let openStart = CACurrentMediaTime()
+        window.rootViewController = UIHostingController(
+            rootView: AgyChatMount(store: store, selected: row.id, host: host, settings: settings))
+        window.isHidden = false
+        await waitFor("the surface to show the Chat", seconds: 60) { chat.hasBeenShown }
+        await waitFor("the Chat to follow the coordinator's transcript live", seconds: 60) { Self.isLive(chat) }
         await waitFor("the transcript to load") { !chat.conversation.transcript.entries.isEmpty }
         await waitFor("the swarm") { chat.agySwarm != nil }
+        print(
+            "PERF agy.soak.open scale=\(label) toLiveMs=\(String(format: "%.0f", Self.ms(openStart))) "
+                + "mainActorStallMs=\(String(format: "%.1f", heartbeat.longestStallMs)) "
+                + "frameGapMs=\(String(format: "%.1f", probe.longestGapMs)) hitches=\(probe.hitches)")
+        #expect(Self.isLive(chat), "the Chat never reached a live following state on the coordinator (\(label))")
+        heartbeat.reset()
+        probe.resetGaps()
+
         if sheetOpen {
             let second = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
             second.rootViewController = UIHostingController(
@@ -725,91 +763,137 @@ struct AgyMountedFrameTests {
             second.isHidden = false
             sheetWindow = second
         }
+        await settle(chat, seconds: 120)
 
-        let probe = FrameProbe()
-        probe.start()
-        defer { probe.stop() }
-        let heartbeat = Heartbeat()
-        heartbeat.start()
-        defer { heartbeat.stop() }
+        let startOffset = chat.conversation.readOffset
+        let startEntryOffset = chat.conversation.transcript.entries.last?.sourceOffset
+        let startRevision = chat.agySwarm?.boardRevision ?? 0
+        let startKnownPosts = chat.agySwarm?.knownPostSeqs.contains(initialPosts) ?? false
+        #expect(startKnownPosts, "the board never caught up to its \(initialPosts) starting posts (\(label))")
+        let baseline = Self.footprintMB()
+        print("PERF agy.soak.baseline scale=\(label) footprintMB=\(String(format: "%.1f", baseline)) readOffset=\(startOffset)")
         let producer = SwarmProducer(
             files: files, coordinator: coordinator, members: members, seq: initialPosts, postBytes: postBytes)
-        let producing = Task { @MainActor in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
-                await producer.step()
-            }
-        }
-        defer { producing.cancel() }
-
-        let startEntries = chat.conversation.transcript.entries.count
-        let startRevision = chat.agySwarm?.boardRevision ?? 0
-        let startPosts = chat.agySwarm?.postCount ?? 0
         _ = await files.drainReturnedBytes()
-        var footprints: [Double] = []
+        let producing = Task { await producer.run() }
+        heartbeat.reset()
+        probe.resetGaps()
+
+        var samples: [(raw: Double, relieved: Double)] = []
         var worstStall = 0.0
+        var memberBytes: [String: Int] = [:]
         for sample in 1...(seconds / 10) {
             try await Task.sleep(for: .seconds(10))
-            let footprint = Self.footprintMB()
-            footprints.append(footprint)
+            let raw = Self.rawFootprintMB()
+            let relieved = Self.footprintMB()
+            samples.append((raw, relieved))
             worstStall = max(worstStall, heartbeat.longestStallMs)
             var kinds: [String: Int] = [:]
-            for (path, bytes) in await files.drainReturnedBytes() { kinds[Soak.category(path), default: 0] += bytes }
+            for (path, bytes) in await files.drainReturnedBytes() {
+                kinds[Soak.category(path), default: 0] += bytes
+                if Soak.category(path) == "member" { memberBytes[path, default: 0] += bytes }
+            }
             let returned = kinds.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value / 1_024)KB" }.joined(separator: ",")
             await files.clearRecords()
+            let steps = await producer.coordinatorSteps
+            let posts = await producer.posts
             print(
-                "PERF agy.soak scale=\(label) t=\(sample * 10)s footprintMB=\(String(format: "%.1f", footprint)) "
+                "PERF agy.soak scale=\(label) t=\(sample * 10)s footprintRawMB=\(String(format: "%.1f", raw)) "
+                    + "footprintReliefMB=\(String(format: "%.1f", relieved)) "
+                    + "growthFromBaselineMB=\(String(format: "%.1f", relieved - baseline)) "
                     + "mainActorStallMs=\(String(format: "%.1f", heartbeat.longestStallMs)) "
                     + "frameGapMs=\(String(format: "%.1f", probe.longestGapMs)) hitches=\(probe.hitches) "
                     + "entries=\(chat.conversation.transcript.entries.count) boardPosts=\(chat.agySwarm?.postCount ?? 0) "
-                    + "boardRevision=\(chat.agySwarm?.boardRevision ?? 0) produced=\(producer.coordinatorSteps)steps/\(producer.posts)posts "
-                    + "returned[\(returned)]")
+                    + "boardRevision=\(chat.agySwarm?.boardRevision ?? 0) readOffset=\(chat.conversation.readOffset) "
+                    + "produced=\(steps)steps/\(posts)posts returned[\(returned)]")
             heartbeat.reset()
             probe.resetGaps()
         }
         producing.cancel()
-        await waitFor("the last steps to show", seconds: 15) {
-            chat.conversation.transcript.entries.count > startEntries
+        await producing.value
+        let steps = await producer.coordinatorSteps
+        let posts = await producer.posts
+        let lastPostSeq = await producer.lastPostSeq
+        let written = await producer.membersWritten
+        let finalEnd = (try await files.fileStatus(atPath: Soak.transcript))?.size ?? 0
+        await waitFor("the Chat to read every produced step", seconds: 30) { chat.conversation.readOffset == finalEnd }
+        await waitFor("the board to show the last post", seconds: 30) {
+            chat.agySwarm?.knownPostSeqs.contains(lastPostSeq) ?? false
         }
 
-        let first = footprints.dropFirst(2).first ?? footprints.first ?? 0
-        let last = footprints.last ?? 0
-        let finalEntries = chat.conversation.transcript.entries.count
+        let finalOffset = chat.conversation.readOffset
+        let finalEntryOffset = chat.conversation.transcript.entries.last?.sourceOffset
         let finalRevision = chat.agySwarm?.boardRevision ?? 0
-        let finalPosts = chat.agySwarm?.postCount ?? 0
-        window.isHidden = true
-        window.rootViewController = nil
-        sheetWindow?.isHidden = true
-        sheetWindow?.rootViewController = nil
+        let lastPostShown = chat.agySwarm?.knownPostSeqs.contains(lastPostSeq) ?? false
+        let stalledMembers = written.filter { memberBytes[Soak.member($0), default: 0] == 0 }
+        let relievedSamples = samples.map(\.relieved)
+        let first = relievedSamples.first ?? .nan
+        let last = relievedSamples.last ?? .nan
+        let beforeUnmount = Self.footprintMB()
+        unmount()
+        try await Task.sleep(for: .seconds(5))
+        let afterUnmount = Self.footprintMB()
         chat.end()
         try await Task.sleep(for: .seconds(5))
-        let afterDismiss = Self.footprintMB()
+        let afterForcedEnd = Self.footprintMB()
+        func mb(_ value: Double) -> String { String(format: "%.1f", value) }
         print(
-            "PERF agy.soak.recovery scale=\(label) footprintBeforeDismissMB=\(String(format: "%.1f", last)) "
-                + "footprintFiveSecondsAfterDismissMB=\(String(format: "%.1f", afterDismiss)) storeStillHeld=true")
+            "PERF agy.soak.recovery scale=\(label) beforeUnmountMB=\(mb(beforeUnmount)) "
+                + "unmountedStoreHeldFiveSecondsMB=\(mb(afterUnmount)) "
+                + "afterForcedEndOfAgentChatFiveSecondsMB=\(mb(afterForcedEnd))")
         print(
-            "PERF agy.soak.summary scale=\(label) seconds=\(seconds) footprintFirstMB=\(String(format: "%.1f", first)) "
-                + "footprintLastMB=\(String(format: "%.1f", last)) peakMB=\(String(format: "%.1f", footprints.max() ?? 0)) "
-                + "worstMainActorStallMs=\(String(format: "%.1f", worstStall)) frameWaitTimeouts=\(probe.timeouts)")
-        #expect(finalEntries > startEntries, "the Chat never showed the \(producer.coordinatorSteps) appended steps (\(label))")
-        #expect(finalRevision > startRevision, "the swarm board never advanced (\(label))")
-        #expect(finalPosts > startPosts, "the swarm showed none of the \(producer.posts) new posts (\(label))")
+            "PERF agy.soak.summary scale=\(label) seconds=\(seconds) baselineMB=\(mb(baseline)) footprintFirstMB=\(mb(first)) "
+                + "footprintLastMB=\(mb(last)) peakRawMB=\(mb(samples.map(\.raw).max() ?? .nan)) "
+                + "worstMainActorStallMs=\(String(format: "%.1f", worstStall)) frameWaitTimeouts=\(probe.timeouts) "
+                + "offsets=\(startOffset)->\(finalOffset) produced=\(steps)steps/\(posts)posts "
+                + "membersWritten=\(written.count) membersReadSinceBaseline=\(written.count - stalledMembers.count)")
+        #expect(steps > 0 && posts > 0, "the producer wrote nothing (\(label))")
+        #expect(finalOffset == finalEnd && finalOffset > startOffset, "the Chat did not read to the end of the file (\(label))")
+        #expect(finalEntryOffset != startEntryOffset, "the newest entry never moved on from the baseline (\(label))")
+        #expect(finalRevision > startRevision && lastPostShown, "the swarm board never showed the last of \(posts) new posts (\(label))")
+        #expect(stalledMembers.isEmpty, "\(stalledMembers.count) written members were never read again (\(label))")
         #expect(worstStall < 250, "the main actor stalled \(worstStall) ms (\(label)); a 250 ms diagnostic bar")
         #expect(last - first < 40, "the footprint grew \(last - first) MB between \(first) and \(last) MB (\(label)); a 40 MB diagnostic bar")
+        #expect(!relievedSamples.contains(where: \.isNaN), "a footprint reading was unavailable (\(label))")
+    }
+
+    /// HEELER_SOAK_SECONDS, at least ten so a sample is taken; three minutes otherwise.
+    private static var soakSeconds: Int {
+        max(10, ProcessInfo.processInfo.environment["HEELER_SOAK_SECONDS"].flatMap(Int.init) ?? 180)
+    }
+
+    private static func isLive(_ chat: AgentChatStore) -> Bool {
+        guard case .following = chat.conversation.phase else { return false }
+        return !chat.conversation.isFromCache && chat.conversation.readFailure == nil
+    }
+
+    /// Waits until the Chat has stopped reading: the transcript offset, the board revision and the post count held
+    /// for three seconds, so the opening backfill is over before the baseline.
+    private func settle(_ chat: AgentChatStore, seconds: Int) async {
+        var last: (UInt64, Int, Int)?
+        var steady = 0
+        for _ in 0..<(seconds * 2) {
+            let now = (chat.conversation.readOffset, chat.agySwarm?.boardRevision ?? 0, chat.agySwarm?.postCount ?? 0)
+            steady = last.map { $0 == now } == true ? steady + 1 : 0
+            if steady >= 6 { return }
+            last = now
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        Issue.record("The Chat was still reading after \(seconds) seconds")
     }
 
     @Test(.timeLimit(.minutes(8))) func aMountedAgyChatWithATenTimesSwarmHoldsItsFootprintAndFrameGapsForThreeMinutes() async throws {
-        let seconds = ProcessInfo.processInfo.environment["HEELER_SOAK_SECONDS"].flatMap(Int.init) ?? 180
+        let seconds = Self.soakSeconds
         try await soak(scale: 10, sheetOpen: false, seconds: seconds)
     }
 
     @Test(.timeLimit(.minutes(8))) func aMountedAgyChatWithATenTimesSwarmAndItsSheetOpenHoldsItsFootprintAndFrameGaps() async throws {
-        let seconds = ProcessInfo.processInfo.environment["HEELER_SOAK_SECONDS"].flatMap(Int.init) ?? 180
+        let seconds = Self.soakSeconds
         try await soak(scale: 10, sheetOpen: true, seconds: seconds)
     }
 
     @Test(.timeLimit(.minutes(8))) func theProducerAndVirtualFilesAloneAtTenTimesTheSwarmForComparison() async throws {
-        let seconds = ProcessInfo.processInfo.environment["HEELER_SOAK_SECONDS"].flatMap(Int.init) ?? 180
+        let seconds = Self.soakSeconds
         await producerOnly(scale: 10, seconds: seconds)
     }
 
