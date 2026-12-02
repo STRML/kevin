@@ -847,6 +847,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                                     id: workID, kind: .timer, title: title, subtitle: subtitle,
                                     state: .running, launchOffset: 0, launchedAt: startTime ?? result.createdAt,
                                     lastActivityAt: result.createdAt))
+                            applyRecordedEnd(workID)
                         } else {
                             let kind: ChatBackgroundWorkItem.Kind = toolName == "run_workflow" ? .workflow : .command
                             let fallback = kind == .workflow ? String(localized: "Workflow") : String(localized: "Command")
@@ -856,6 +857,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                                     id: workID, kind: kind, title: title, subtitle: summary == title ? nil : summary,
                                     state: .running, launchOffset: 0, launchedAt: startTime ?? result.createdAt,
                                     lastActivityAt: result.createdAt))
+                            applyRecordedEnd(workID)
                         }
                     }
                 }
@@ -942,6 +944,10 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             }
             // agy adds the notice to every resumed conversation; it says
             // something only when a task or subagent was still running.
+            if transcript.backgroundWorkStop == nil {
+                transcript.backgroundWorkStop = ChatBackgroundWorkEnd(
+                    state: .stopped, offset: step.offset, endedAt: step.createdAt, stopsCommands: true)
+            }
             let stoppedTasks = tasks.values.filter {
                 calls[$0].taskEnd == nil && !calls[$0].killedByManageTask && !calls[$0].stoppedByRestart
                     && !calls[$0].scheduleEnded && !(calls[$0].name == "schedule" && calls[$0].isDaemon)
@@ -1136,11 +1142,24 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             }
         }
 
+        /// Work a task listing names that ended in the loaded steps, before
+        /// the listing, which has no launch to show it with.
+        private mutating func applyRecordedEnd(_ id: String) {
+            guard let end = transcript.backgroundWorkEnds[id], let index = backgroundIndexByID[id] else { return }
+            transcript.backgroundWork[index].apply(end)
+        }
+
         private mutating func endBackgroundWork(
             id: String, state: ChatBackgroundWorkItem.State, offset: UInt64, step: AgyStep,
             fallbackDate: Date? = nil
         ) {
-            guard let index = backgroundIndexByID[id] else { return }
+            guard let index = backgroundIndexByID[id] else {
+                // Work launched above the window: the engine carries it, and
+                // this ends it.
+                transcript.backgroundWorkEnds[id] = ChatBackgroundWorkEnd(
+                    state: state, offset: offset, endedAt: fallbackDate ?? Self.endDate(of: step, launchedAt: nil))
+                return
+            }
             let launchedAt = transcript.backgroundWork[index].launchedAt
             transcript.backgroundWork[index].state = state
             transcript.backgroundWork[index].endOffset = offset
