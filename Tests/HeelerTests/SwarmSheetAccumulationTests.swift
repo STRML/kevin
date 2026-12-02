@@ -155,9 +155,11 @@ struct SwarmSheetAccumulationTests {
         var heldRows = 0
         var heldParsed = 0
         var heldHeights = 0
+        var lastKnown: Set<Int> = []
         for cycle in 0...Self.cycles {
             let live = Array(posts[(cycle * step)..<(cycle * step + window)])
             let known = Set(live.map(\.seq))
+            lastKnown = known
             model.ensureBlocks(swarmID: Self.swarmID, posts: Array(live.suffix(30)))
             _ = model.buildState(
                 swarmID: Self.swarmID, filter: .all, posts: live, knownSeqs: known, highlightedSeq: nil)
@@ -174,6 +176,33 @@ struct SwarmSheetAccumulationTests {
         #expect(heldRows <= window, "rows memoised: \(heldRows) for a window of \(window)")
         #expect(heldParsed <= window, "parsed posts held: \(heldParsed) for a window of \(window)")
         #expect(heldHeights <= window, "heights held: \(heldHeights) for a window of \(window)")
+        let held = model.cachedPostSeqs
+        #expect(held.rows.isSubset(of: lastKnown), "rows held for posts outside the window: \(held.rows.subtracting(lastKnown).count)")
+        #expect(held.parsed.isSubset(of: lastKnown), "parsed posts held outside the window: \(held.parsed.subtracting(lastKnown).count)")
+        #expect(held.heights.isSubset(of: lastKnown), "heights held outside the window: \(held.heights.subtracting(lastKnown).count)")
+    }
+
+    @Test func aSnapshotAloneMovesTheBoardWindowWithoutABuildOfTheRows() async throws {
+        let window = 100
+        let posts = SwarmPerfFixture.posts(count: window + 40, bodyBytes: 1_500)
+        let model = ChatSwarmBoardModel()
+        let first = Array(posts[0..<window])
+        model.ensureBlocks(swarmID: Self.swarmID, posts: Array(first.suffix(30)))
+        _ = model.buildState(
+            swarmID: Self.swarmID, filter: .all, posts: first, knownSeqs: Set(first.map(\.seq)), highlightedSeq: nil)
+        await model.settled()
+        #expect(model.cachedPostSeqs.rows.count == window)
+
+        let second = Array(posts[40..<(window + 40)])
+        let snapshot = AgySwarmSnapshot(
+            id: Self.swarmID, title: "Swarm", head: second.count, members: [], messages: second, boardRevision: 2,
+            channels: [], systemAlerts: [], overview: nil, isLive: true)
+        model.warm(swarm: snapshot)
+        await model.settled()
+        let known = Set(second.map(\.seq))
+        let held = model.cachedPostSeqs
+        #expect(held.rows.isSubset(of: known), "rows held outside the window: \(held.rows.subtracting(known).count)")
+        #expect(held.parsed.isSubset(of: known), "parsed posts held outside the window: \(held.parsed.subtracting(known).count)")
     }
 
     @Test func aBoardKeptOpenThroughManyRefreshesStaysFlat() async throws {
