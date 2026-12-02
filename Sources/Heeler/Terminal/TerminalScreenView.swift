@@ -1032,8 +1032,16 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private var terminalCellSize = CGSize(width: 8, height: 16)
     private var touchScrollAccumulator = TerminalTouchScrollAccumulator()
     private nonisolated(unsafe) var touchScrollMomentumDisplayLink: CADisplayLink?
-    private var touchScrollMomentumVelocityY: CGFloat = 0
+    private var touchScrollMomentum: TerminalTouchMomentum?
     private var touchScrollMomentumTimestamp: CFTimeInterval = 0
+    private lazy var slideDriver = TerminalScrollSlideDriver(surface: slideSurface)
+    private nonisolated(unsafe) var slideDisplayLink: CADisplayLink?
+    private var slideLearningTask: Task<Void, Never>?
+    private var pinnedStrips: [UIImageView] = []
+    private var pinnedKey: String?
+    /// Where the rows that scroll sit on screen, top and bottom edge; nil when nothing is pinned.
+    private var pinnedBand: (top: CGFloat, bottom: CGFloat)?
+    private let bandMask = CALayer()
     /// Where the pointer sat when its scroll began.
     private var pointerScrollLocation: CGPoint?
     /// Presses whose began event was rewritten through armed modifiers, so
@@ -1455,6 +1463,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     func receiveTracked(_ data: Data) {
         terminalSession.receive(data)
         scheduleViewportSnapshot()
+        scheduleSlideLearning()
     }
 
     /// A remounted surface takes over modes already set, which its
@@ -1513,6 +1522,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     deinit {
         viewportSnapshotTask?.cancel()
         touchScrollMomentumDisplayLink?.invalidate()
+        slideDisplayLink?.invalidate()
     }
 
     private func scheduleViewportSnapshot(after delay: Duration = .milliseconds(50)) {
@@ -2485,6 +2495,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         let rows = touchScrollAccumulator.rows(
             for: translationY,
             pointsPerRow: max(8, terminalCellSize.height))
+        slideDrag(by: translationY)
         guard rows != 0 else { return 0 }
         applyScroll(towardOlderContent: rows > 0, rowCount: abs(rows), at: point)
         onTouchScroll?(rows > 0)
@@ -2946,15 +2957,18 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             stopTouchScrollMomentum()
             touchScrollAccumulator.reset()
             onScrollDragBegan?()
+            beginSlide()
         case .changed:
-            _ = scrollTouch(translationY: gesture.translation(in: self).y)
-            gesture.setTranslation(.zero, in: self)
+            let space = superview ?? self
+            _ = scrollTouch(translationY: gesture.translation(in: space).y)
+            gesture.setTranslation(.zero, in: space)
         case .ended:
             startTouchScrollMomentum(velocityY: gesture.velocity(in: self).y)
         case .cancelled, .failed:
             stopTouchScrollMomentum()
             touchScrollAccumulator.reset()
             onScrollDragBegan?()
+            liftSlide(gliding: false)
         default:
             break
         }
@@ -2974,21 +2988,25 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             if gesture.state == .began {
                 stopTouchScrollMomentum()
                 onScrollDragBegan?()
+                beginSlide()
                 let location = gesture.location(in: self)
                 let translation = gesture.translation(in: self)
                 pointerScrollLocation = CGPoint(
                     x: location.x - translation.x,
                     y: location.y - translation.y)
             }
+            let space = superview ?? self
             _ = scrollTouch(
-                translationY: gesture.translation(in: self).y,
+                translationY: gesture.translation(in: space).y,
                 at: pointerScrollLocation ?? gesture.location(in: self))
-            gesture.setTranslation(.zero, in: self)
+            gesture.setTranslation(.zero, in: space)
             if gesture.state == .ended {
                 pointerScrollLocation = nil
+                liftSlide(gliding: false)
             }
         default:
             pointerScrollLocation = nil
+            liftSlide(gliding: false)
         }
     }
 
@@ -2996,15 +3014,18 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         guard canScrollCurrentScreen else {
             stopTouchScrollMomentum()
             touchScrollAccumulator.reset()
+            liftSlide(gliding: false)
             return
         }
-        guard abs(velocityY) >= 80 else {
+        guard let momentum = TerminalTouchMomentum(velocity: velocityY) else {
             touchScrollAccumulator.reset()
+            liftSlide(gliding: false)
             return
         }
         stopTouchScrollMomentum()
-        touchScrollMomentumVelocityY = max(-4_000, min(4_000, velocityY))
+        touchScrollMomentum = momentum
         touchScrollMomentumTimestamp = 0
+        liftSlide(gliding: true)
         let displayLink = CADisplayLink(
             target: TouchScrollMomentumTicker(self),
             selector: #selector(TouchScrollMomentumTicker.tick(_:)))
@@ -3013,7 +3034,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
 
     fileprivate func advanceTouchScrollMomentum(_ displayLink: CADisplayLink) {
-        guard canScrollCurrentScreen, abs(touchScrollMomentumVelocityY) >= 20 else {
+        guard canScrollCurrentScreen, touchScrollMomentum != nil else {
             stopTouchScrollMomentum()
             touchScrollAccumulator.reset()
             return
@@ -3023,17 +3044,199 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             return
         }
 
-        let elapsed = min(1.0 / 30.0, displayLink.timestamp - touchScrollMomentumTimestamp)
+        let elapsed = displayLink.timestamp - touchScrollMomentumTimestamp
         touchScrollMomentumTimestamp = displayLink.timestamp
-        _ = scrollTouch(translationY: touchScrollMomentumVelocityY * elapsed)
-        touchScrollMomentumVelocityY *= pow(0.998, elapsed * 1_000)
+        guard let points = touchScrollMomentum?.advance(elapsed: elapsed) else {
+            stopTouchScrollMomentum()
+            touchScrollAccumulator.reset()
+            return
+        }
+        _ = scrollTouch(translationY: points)
     }
 
     private func stopTouchScrollMomentum() {
         touchScrollMomentumDisplayLink?.invalidate()
         touchScrollMomentumDisplayLink = nil
-        touchScrollMomentumVelocityY = 0
+        touchScrollMomentum = nil
         touchScrollMomentumTimestamp = 0
+        slideDriver.glideEnded(at: slideClock)
+    }
+
+    // MARK: Scroll slide
+
+    /// The picture follows the finger at once only where scroll units go to a
+    /// cmux pane, whose grids arrive some tens of milliseconds behind them.
+    private var slidesWithFinger: Bool {
+        TerminalScrollSlideDriver.isEnabled && isRemoteScrollEnabled && modeTracker.tracksMouse
+            && inputController?.liveCmuxPane != nil
+    }
+
+    private var slideClock: Duration {
+        .seconds(CACurrentMediaTime())
+    }
+
+    private var slideSurface: TerminalScrollSlideDriver.Surface {
+        .init(
+            rowTexts: { [weak self] in
+                self?.terminalSession.readViewportText()?
+                    .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            },
+            frameToken: { [weak self] in self?.presentedFrameToken },
+            rowHeight: { [weak self] in self?.terminalCellSize.height ?? 0 },
+            rows: { [weak self] in self?.terminalGridSize.rows ?? 0 },
+            presentedOffset: { [weak self] in self?.layer.presentation()?.affineTransform().ty ?? 0 },
+            show: { [weak self] offset, easing in self?.showSlide(offset: offset, easing: easing) },
+            isEligible: { [weak self] in self.map { $0.slidesWithFinger && $0.window != nil } ?? false },
+            pin: { [weak self] bands in self?.pinRows(bands) ?? false })
+    }
+
+    func beginSlide() {
+        guard slidesWithFinger else { return }
+        slideDriver.begin(at: slideClock)
+        if slideDriver.needsTicks, superview?.backgroundColor == nil {
+            superview?.backgroundColor = cornerColor()
+        }
+        startSlideTicks()
+    }
+
+    /// Which rows a scroll leaves in place is learned from output that scrolls
+    /// the screen with no finger on it, so the first touch already knows.
+    private func scheduleSlideLearning() {
+        guard slidesWithFinger, slideLearningTask == nil else { return }
+        slideLearningTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard let self else { return }
+            self.slideLearningTask = nil
+            self.slideDriver.learn()
+        }
+    }
+
+    private func slideDrag(by points: CGFloat) {
+        guard slidesWithFinger else { return }
+        slideDriver.drag(by: points, at: slideClock)
+    }
+
+    func liftSlide(gliding: Bool) {
+        slideDriver.lift(gliding: gliding, at: slideClock)
+    }
+
+    private func startSlideTicks() {
+        guard slideDisplayLink == nil, slideDriver.needsTicks else { return }
+        let link = CADisplayLink(
+            target: ScrollSlideTicker(self), selector: #selector(ScrollSlideTicker.tick(_:)))
+        slideDisplayLink = link
+        link.add(to: .main, forMode: .common)
+    }
+
+    fileprivate func slideTick(_ link: CADisplayLink) {
+        guard !slideDriver.tick(at: .seconds(link.timestamp)) else { return }
+        link.invalidate()
+        slideDisplayLink = nil
+    }
+
+    private func showSlide(offset: CGFloat, easing: Bool) {
+        superview?.clipsToBounds = true
+        let target = CGAffineTransform(translationX: 0, y: offset)
+        guard easing else {
+            layer.removeAllAnimations()
+            transform = target
+            if offset == 0 { removePinnedStrips() } else { moveBandMask(to: offset, easing: false) }
+            return
+        }
+        moveBandMask(to: offset, easing: true)
+        UIView.animate(
+            withDuration: 0.12, delay: 0,
+            options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
+        ) {
+            self.transform = target
+        } completion: { [weak self] _ in
+            guard let self, self.transform.ty == 0 else { return }
+            self.removePinnedStrips()
+        }
+    }
+
+    /// Keeps the rows a scroll leaves in place where they are: pictures of
+    /// them, cut from the frame on screen, sit over the sliding view at the
+    /// places they belong, and the rows between slide beneath them.
+    private func pinRows(_ bands: TerminalPinnedBands) -> Bool {
+        guard !bands.isEmpty else {
+            removePinnedStrips()
+            return true
+        }
+        guard let superview, bounds.width > 0 else { return false }
+        let rows = terminalGridSize.rows
+        let texts = terminalSession.readViewportText()?
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init) ?? []
+        let held = texts.prefix(bands.top) + texts.suffix(bands.bottom)
+        let key = "\(bands.top)|\(bands.bottom)|\(rows)|\(bounds.size)|" + held.joined(separator: "\n")
+        let mapper = gridPointMapper
+        let cell = mapper.cellSize.height
+        let topHeight = bands.top > 0 ? mapper.gridOrigin.y + CGFloat(bands.top) * cell : 0
+        let bottomTop = mapper.gridOrigin.y + CGFloat(rows - bands.bottom) * cell
+        let bottomHeight = bands.bottom > 0 ? bounds.height - bottomTop : 0
+        if key != pinnedKey || pinnedStrips.isEmpty {
+            removePinnedStrips()
+            guard let image = snapshotImage() else { return false }
+            for (y, height) in [(CGFloat(0), topHeight), (bottomTop, bottomHeight)] where height > 0 {
+                let scale = image.scale
+                let crop = CGRect(x: 0, y: y * scale, width: image.size.width * scale, height: height * scale)
+                guard let piece = image.cgImage?.cropping(to: crop) else {
+                    removePinnedStrips()
+                    return false
+                }
+                let strip = UIImageView(image: UIImage(cgImage: piece, scale: scale, orientation: .up))
+                strip.isUserInteractionEnabled = false
+                strip.layer.zPosition = layer.zPosition + 1
+                pinnedStrips.append(strip)
+                superview.insertSubview(strip, aboveSubview: self)
+            }
+            pinnedKey = key
+        }
+        pinnedBand = (topHeight, bands.bottom > 0 ? bottomTop : bounds.height)
+        moveBandMask(to: transform.ty, easing: false)
+        let origin = CGPoint(x: center.x - bounds.width / 2, y: center.y - bounds.height / 2)
+        var next = pinnedStrips.makeIterator()
+        for (y, height) in [(CGFloat(0), topHeight), (bottomTop, bottomHeight)] where height > 0 {
+            next.next()?.frame = CGRect(x: origin.x, y: origin.y + y, width: bounds.width, height: height)
+        }
+        return true
+    }
+
+    /// The sliding picture shows only between the pinned bands: its own copies
+    /// of the header and the input box would otherwise travel through the body
+    /// beside the still ones. The mask is in the picture's own space: the part
+    /// of the picture's own body (between its pinned rows) that lands inside the
+    /// band on screen, so for an offset d it is the band shifted back by d and
+    /// cut to the body, and none of the picture's pinned pixels are in it.
+    private func moveBandMask(to offset: CGFloat, easing: Bool) {
+        guard let band = pinnedBand else { return }
+        let top = max(band.top, band.top - offset)
+        let bottom = max(top, min(band.bottom, band.bottom - offset))
+        let frame = CGRect(x: 0, y: top, width: bounds.width, height: bottom - top)
+        let from = bandMask.presentation()?.position.y ?? bandMask.position.y
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bandMask.backgroundColor = UIColor.black.cgColor
+        bandMask.removeAllAnimations()
+        bandMask.frame = frame
+        if layer.mask !== bandMask { layer.mask = bandMask }
+        CATransaction.commit()
+        guard easing else { return }
+        let ease = CABasicAnimation(keyPath: "position.y")
+        ease.fromValue = from
+        ease.toValue = bandMask.position.y
+        ease.duration = 0.12
+        ease.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        bandMask.add(ease, forKey: "ease")
+    }
+
+    private func removePinnedStrips() {
+        pinnedStrips.forEach { $0.removeFromSuperview() }
+        pinnedStrips = []
+        pinnedKey = nil
+        pinnedBand = nil
+        bandMask.removeAllAnimations()
+        layer.mask = nil
     }
 
     private func reliableInputDidBegin() {
@@ -3094,6 +3297,20 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
 
     func terminalDidDetachSurface() {
         removeOrphanedSurfaceLayers()
+    }
+}
+
+@MainActor
+private final class ScrollSlideTicker: NSObject {
+    private weak var terminal: HeelerTerminalView?
+
+    init(_ terminal: HeelerTerminalView) {
+        self.terminal = terminal
+    }
+
+    @objc func tick(_ displayLink: CADisplayLink) {
+        guard let terminal else { return displayLink.invalidate() }
+        terminal.slideTick(displayLink)
     }
 }
 

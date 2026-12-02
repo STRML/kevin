@@ -1,0 +1,429 @@
+import CoreGraphics
+import Testing
+
+@testable import Heeler
+
+@MainActor
+@Suite("Terminal scroll slide driver")
+struct TerminalScrollSlideDriverTests {
+    /// A document the Host scrolls through, a viewport of it, and the
+    /// picture's offset as the driver last set it.
+    private final class Fake {
+        let rowCount = 12
+        let rowHeight: CGFloat = 20
+        var top = 100
+        var frame = 0
+        var shown: [(offset: CGFloat, easing: Bool)] = []
+        var presented: CGFloat = 0
+        var unreadable = false
+        /// Rows the screen is shorter by, as after a resize.
+        var drop = 0
+        var eligible = true
+        var canPin = true
+        var pinned: [TerminalPinnedBands] = []
+        /// Rows kept still at the top and bottom, as a chat TUI keeps a header and its input box.
+        var header = 0
+        var footer = 0
+
+        var rows: [String] {
+            (0..<(rowCount - drop)).map { index in
+                if index < header { return "header \(index)" }
+                if index >= rowCount - footer { return "input \(index)" }
+                return "line \(top + index) of the document"
+            }
+        }
+
+        func hostScrolls(_ lines: Int) {
+            top -= lines
+        }
+
+        func present() {
+            frame += 1
+        }
+
+        func redraw() {
+            top += 5_000
+        }
+
+        lazy var surface = TerminalScrollSlideDriver.Surface(
+            rowTexts: { [unowned self] in unreadable ? nil : rows },
+            frameToken: { [unowned self] in "frame \(frame)" },
+            rowHeight: { [unowned self] in rowHeight },
+            rows: { [unowned self] in rowCount },
+            presentedOffset: { [unowned self] in presented },
+            show: { [unowned self] offset, easing in
+                shown.append((offset, easing))
+                presented = offset
+            },
+            isEligible: { [unowned self] in eligible },
+            pin: { [unowned self] bands in
+                pinned.append(bands)
+                return canPin || bands.isEmpty
+            })
+    }
+
+    private func make(known: Bool = true) -> (TerminalScrollSlideDriver, Fake) {
+        let fake = Fake()
+        return (TerminalScrollSlideDriver(surface: fake.surface, bandsKnown: known), fake)
+    }
+
+    private func ms(_ value: Int) -> Duration { .milliseconds(value) }
+
+    @Test func thePictureFollowsTheFingerBeforeAnyFrameComes() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 6, at: ms(8))
+        driver.drag(by: 11, at: ms(16))
+        #expect(fake.shown.map(\.offset) == [6, 17])
+        #expect(fake.shown.allSatisfy { !$0.easing })
+    }
+
+    @Test func aFrameThatMovedRowsTakesThemOffOnceItIsOnScreen() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        #expect(fake.shown.last?.offset == 70)
+        fake.present()
+        driver.tick(at: ms(24))
+        #expect(fake.shown.last?.offset == 10)
+    }
+
+    @Test func aFrameThatNeverShowsIsAppliedAfterItsDeadlineTicks() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        driver.tick(at: ms(24))
+        #expect(fake.shown.last?.offset == 70)
+        driver.tick(at: ms(32))
+        #expect(fake.shown.last?.offset == 10)
+    }
+
+    @Test func theContentDoesNotMoveWhenAGridArrivesMidDrag() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        var travel: CGFloat = 0
+        var landed = 0
+        var clock = 0
+        for step in 0..<40 {
+            clock += 8
+            driver.drag(by: 4, at: ms(clock))
+            travel += 4
+            if step % 9 == 8 {
+                fake.hostScrolls(2)
+                clock += 8
+                driver.tick(at: ms(clock))
+                fake.present()
+                clock += 8
+                driver.tick(at: ms(clock))
+                landed += 2
+            }
+            let displayed = CGFloat(landed) * fake.rowHeight + driver.offset
+            let expected = travel
+            #expect(displayed == expected)
+        }
+    }
+
+    @Test func aFrameThatCannotBeMatchedEasesThePictureToTheGrid() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 30, at: ms(8))
+        fake.redraw()
+        driver.tick(at: ms(16))
+        #expect(fake.shown.last?.offset == 0)
+        #expect(fake.shown.last?.easing == true)
+        #expect(driver.offset == 0)
+    }
+
+    @Test func aGridThatNeverComesLeavesThePictureEasedBackAfterTheSettleTime() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 55, at: ms(8))
+        driver.lift(gliding: false, at: ms(16))
+        #expect(driver.tick(at: ms(100)))
+        #expect(fake.shown.last?.offset == 55)
+        #expect(!driver.tick(at: ms(16) + TerminalScrollSlideDriver.settleAfter))
+        #expect(fake.shown.last?.offset == 0)
+        #expect(fake.shown.last?.easing == true)
+        #expect(!driver.needsTicks)
+    }
+
+    @Test func aGlideKeepsTheSlideAliveUntilItEnds() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 30, at: ms(8))
+        driver.lift(gliding: true, at: ms(16))
+        #expect(driver.tick(at: ms(2_000)))
+        #expect(fake.shown.last?.offset == 30)
+        driver.glideEnded(at: ms(2_000))
+        #expect(driver.tick(at: ms(2_100)))
+        #expect(!driver.tick(at: ms(2_000) + TerminalScrollSlideDriver.settleAfter))
+    }
+
+    @Test func reversingNeverMovesTheContentTheOldWayEvenWhenAnOldGridLands() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 60, at: ms(8))
+        var displayed: [CGFloat] = []
+        func record(landed: Int) { displayed.append(CGFloat(landed) * fake.rowHeight + driver.offset) }
+        var landed = 0
+        record(landed: landed)
+        driver.drag(by: -15, at: ms(16))
+        record(landed: landed)
+        fake.hostScrolls(3)
+        driver.tick(at: ms(24))
+        fake.present()
+        driver.tick(at: ms(32))
+        landed += 3
+        record(landed: landed)
+        driver.drag(by: -9, at: ms(40))
+        record(landed: landed)
+        #expect(zip(displayed, displayed.dropFirst()).allSatisfy { $0 >= $1 })
+    }
+
+    @Test func aFarBehindGridNeverLeavesThePictureBeyondOneScreen() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 10, at: ms(8))
+        fake.hostScrolls(9)
+        driver.tick(at: ms(16))
+        fake.present()
+        driver.tick(at: ms(24))
+        let screen: CGFloat = 240
+        #expect(abs(driver.offset) <= screen)
+        for index in 0..<400 { driver.drag(by: 33, at: ms(30 + index)) }
+        #expect(driver.offset == screen)
+    }
+
+    @Test func aNewTouchCatchesThePictureWhereItIsMidEase() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 40, at: ms(8))
+        driver.lift(gliding: false, at: ms(16))
+        _ = driver.tick(at: ms(16) + TerminalScrollSlideDriver.settleAfter)
+        fake.presented = 18
+        driver.begin(at: ms(400))
+        #expect(driver.offset == 18)
+        driver.drag(by: 2, at: ms(408))
+        #expect(fake.shown.last?.offset == 20)
+    }
+
+    @Test func anUnreadableScreenLeavesTheOffsetWhereTheFingerPutIt() {
+        let (driver, fake) = make()
+        fake.unreadable = true
+        driver.begin(at: ms(0))
+        driver.drag(by: 25, at: ms(8))
+        driver.tick(at: ms(16))
+        #expect(fake.shown.last?.offset == 25)
+    }
+
+    @Test func cancellingPutsThePictureBackOnTheGridAtOnce() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 25, at: ms(8))
+        driver.cancel()
+        #expect(fake.shown.last?.offset == 0)
+        #expect(fake.shown.last?.easing == false)
+        #expect(!driver.needsTicks)
+    }
+
+    @Test func rowsThatStayWhereTheyAreArePinnedOnceAFrameShowsThem() {
+        let (driver, fake) = make()
+        fake.header = 2
+        fake.footer = 3
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        fake.present()
+        driver.tick(at: ms(24))
+        #expect(fake.pinned.last == TerminalPinnedBands(top: 2, bottom: 3))
+    }
+
+    @Test func aSecondTouchPinsTheKnownBandsBeforeAnyFrameComes() {
+        let (driver, fake) = make()
+        fake.footer = 3
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        fake.present()
+        driver.tick(at: ms(24))
+        driver.lift(gliding: false, at: ms(30))
+        fake.pinned = []
+        driver.begin(at: ms(100))
+        #expect(fake.pinned == [TerminalPinnedBands(top: 0, bottom: 3)])
+    }
+
+    @Test func theContentBetweenPinnedRowsDoesNotMoveWhenAGridArrives() {
+        let (driver, fake) = make()
+        fake.header = 1
+        fake.footer = 2
+        driver.begin(at: ms(0))
+        driver.drag(by: 50, at: ms(8))
+        let before = fake.shown.last?.offset
+        fake.hostScrolls(2)
+        driver.tick(at: ms(16))
+        fake.present()
+        driver.tick(at: ms(24))
+        let after = fake.shown.last?.offset
+        #expect(before == 50)
+        #expect(after == 10)
+        #expect(fake.pinned.last == TerminalPinnedBands(top: 1, bottom: 2))
+    }
+
+    @Test func anIneligibleSurfaceEndsTheSlideAndPutsThePictureBack() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 25, at: ms(8))
+        fake.eligible = false
+        #expect(!driver.tick(at: ms(16)))
+        #expect(fake.shown.last?.offset == 0)
+        #expect(fake.shown.last?.easing == false)
+        #expect(fake.pinned.last == TerminalPinnedBands())
+        #expect(!driver.needsTicks)
+    }
+
+    @Test func aFingerThatNeverReportsLeavingIsTakenAsLiftedAfterTheStaleTime() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 25, at: ms(8))
+        #expect(driver.tick(at: ms(8) + TerminalScrollSlideDriver.settleAfter))
+        #expect(!driver.tick(at: ms(8) + TerminalScrollSlideDriver.fingerStale))
+        #expect(fake.shown.last?.offset == 0)
+        #expect(fake.shown.last?.easing == true)
+    }
+
+    @Test func aDelayedFrameFromTheOldDirectionAfterAReversalKeepsTheContentStill() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 60, at: ms(8))
+        driver.drag(by: -40, at: ms(16))
+        let rowHeight: CGFloat = 20
+        let before = fake.shown.last?.offset ?? .nan
+        fake.hostScrolls(3)
+        driver.tick(at: ms(24))
+        fake.present()
+        driver.tick(at: ms(32))
+        let after = fake.shown.last?.offset ?? .nan
+        let landedRows: CGFloat = 3
+        #expect(before == 20)
+        #expect(after == -40)
+        #expect(landedRows * rowHeight + after == before)
+    }
+
+    @Test func noSnapshotToPinWithEndsTheSlideSoNoPinnedRowTravels() {
+        let (driver, fake) = make()
+        fake.footer = 3
+        fake.canPin = false
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        fake.present()
+        driver.tick(at: ms(24))
+        #expect(!driver.needsTicks)
+        #expect(fake.shown.last?.offset == 0)
+        #expect(fake.shown.last?.easing == false)
+    }
+
+    @Test func rowsLeftInPlaceByScrollingOutputAreLearnedBeforeAnyTouch() {
+        let (driver, fake) = make(known: false)
+        fake.header = 1
+        fake.footer = 2
+        driver.learn()
+        fake.hostScrolls(2)
+        driver.learn()
+        driver.begin(at: ms(0))
+        #expect(fake.pinned == [TerminalPinnedBands(top: 1, bottom: 2)])
+        driver.drag(by: 9, at: ms(8))
+        #expect(fake.shown.last?.offset == 9)
+    }
+
+    @Test func aRedrawForgetsTheBandsSoTheNextTouchOnlyWatches() {
+        let (driver, fake) = make(known: false)
+        fake.footer = 2
+        driver.learn()
+        fake.hostScrolls(2)
+        driver.learn()
+        fake.redraw()
+        driver.learn()
+        driver.begin(at: ms(0))
+        driver.drag(by: 9, at: ms(8))
+        #expect(fake.pinned.isEmpty)
+        #expect(fake.shown.isEmpty)
+    }
+
+    @Test func aRedrawMidDragLeavesTheRestOfTheDragOnTheGridAndTeachesTheNextTouch() {
+        let (driver, fake) = make()
+        fake.footer = 2
+        driver.begin(at: ms(0))
+        driver.drag(by: 30, at: ms(8))
+        fake.redraw()
+        driver.tick(at: ms(16))
+        let shownAfterRedraw = fake.shown.count
+        #expect(fake.shown.last?.offset == 0)
+        driver.drag(by: 25, at: ms(24))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(32))
+        fake.present()
+        driver.tick(at: ms(40))
+        driver.drag(by: 25, at: ms(48))
+        #expect(fake.shown.count == shownAfterRedraw)
+        #expect(driver.offset == 0)
+        driver.lift(gliding: false, at: ms(50))
+        #expect(!driver.tick(at: ms(50) + TerminalScrollSlideDriver.settleAfter))
+        driver.begin(at: ms(600))
+        #expect(fake.pinned.last == TerminalPinnedBands(top: 0, bottom: 2))
+        driver.drag(by: 11, at: ms(608))
+        #expect(fake.shown.last?.offset == 11)
+    }
+
+    @Test func aChangeOfScreenHeightForgetsTheBands() {
+        let (driver, fake) = make(known: false)
+        fake.footer = 2
+        driver.learn()
+        fake.hostScrolls(2)
+        driver.learn()
+        fake.drop = 1
+        driver.learn()
+        driver.begin(at: ms(0))
+        driver.drag(by: 9, at: ms(8))
+        #expect(fake.shown.isEmpty)
+    }
+
+    @Test func aScreenThatChangedOnlyAtItsEndLearnsNoBands() {
+        let (driver, fake) = make(known: false)
+        driver.learn()
+        fake.footer = 1
+        driver.learn()
+        driver.begin(at: ms(0))
+        driver.drag(by: 9, at: ms(8))
+        #expect(fake.pinned.isEmpty)
+        #expect(fake.shown.isEmpty)
+    }
+
+    @Test func aFirstTouchOnAScreenWithUnknownBandsOnlyWatchesAndTeachesTheNext() {
+        let (driver, fake) = make(known: false)
+        fake.header = 1
+        fake.footer = 2
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        fake.present()
+        driver.tick(at: ms(24))
+        #expect(fake.shown.isEmpty)
+        #expect(fake.pinned.isEmpty)
+        driver.lift(gliding: false, at: ms(30))
+        #expect(!driver.tick(at: ms(30) + TerminalScrollSlideDriver.settleAfter))
+        #expect(fake.shown.isEmpty)
+        driver.begin(at: ms(500))
+        #expect(fake.pinned == [TerminalPinnedBands(top: 1, bottom: 2)])
+        driver.drag(by: 11, at: ms(508))
+        #expect(fake.shown.last?.offset == 11)
+    }
+}
