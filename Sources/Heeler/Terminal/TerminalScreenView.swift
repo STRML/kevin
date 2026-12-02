@@ -1047,6 +1047,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// What each of the last display ticks of a slide cost on the main thread,
     /// in milliseconds, for the frame-budget gate.
     private(set) var slideTickMilliseconds: [Double] = []
+    /// How many frames the slide has taken off its offset, for the gates.
+    var slideCompensations: Int { slideDriver.compensations }
     private var slideLearningTask: Task<Void, Never>?
     private var pinnedStrips: [UIImageView] = []
     private var pinnedKey: String?

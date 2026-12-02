@@ -13,11 +13,15 @@ struct TerminalScrollSlideDriverTests {
         let rowHeight: CGFloat = 20
         var top = 100
         var frame = 0
+        /// Whether the frame token can be read at all.
+        var tokenless = false
         var shown: [(offset: CGFloat, easing: Bool)] = []
         var presented: CGFloat = 0
         var unreadable = false
         /// Rows the screen is shorter by, as after a resize.
         var drop = 0
+        /// Rows at the top left empty, as a screen with a blank margin.
+        var blankTop = 0
         var eligible = true
         var canPin = true
         var pinned: [TerminalPinnedBands] = []
@@ -32,6 +36,7 @@ struct TerminalScrollSlideDriverTests {
 
         var rows: [String] {
             (0..<(rowCount - drop)).map { index in
+                if index < blankTop { return "" }
                 if index < header { return "header \(index)" }
                 if index >= rowCount - footer { return "input \(index)" }
                 return "line \(top + index) of the document"
@@ -62,7 +67,7 @@ struct TerminalScrollSlideDriverTests {
 
         lazy var surface = TerminalScrollSlideDriver.Surface(
             rowTexts: { [unowned self] in unreadable ? nil : rows },
-            frameToken: { [unowned self] in "frame \(frame)" },
+            frameToken: { [unowned self] in tokenless ? nil : "frame \(frame)" },
             rowHeight: { [unowned self] in rowHeight },
             rows: { [unowned self] in rowCount },
             presentedOffset: { [unowned self] in presented },
@@ -210,6 +215,7 @@ struct TerminalScrollSlideDriverTests {
         upFake.pixelsEnabled = true
         up.begin(at: ms(0))
         up.drag(by: -70, at: ms(8))
+        up.tick(at: ms(12))
         upFake.hostScrolls(-3)
         up.tick(at: ms(16))
         upFake.paint(row: 0)
@@ -239,6 +245,7 @@ struct TerminalScrollSlideDriverTests {
         upFake.footer = 1
         up.begin(at: ms(0))
         up.drag(by: -70, at: ms(8))
+        up.tick(at: ms(12))
         upFake.hostScrolls(-3)
         up.tick(at: ms(16))
         upFake.paint(row: 0)
@@ -247,6 +254,92 @@ struct TerminalScrollSlideDriverTests {
         #expect(upFake.shown.last?.offset == -70)
         up.tick(at: ms(40))
         #expect(upFake.shown.last?.offset == -10)
+    }
+
+    @Test func aSecondDragWithNoReadableTokenNeverTakesItsBaselineFromTheFirst() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        driver.begin(at: ms(0))
+        driver.drag(by: 30, at: ms(8))
+        fake.paint()
+        driver.lift(gliding: false, at: ms(16))
+        _ = driver.tick(at: ms(16) + TerminalScrollSlideDriver.settleAfter)
+        #expect(!driver.needsTicks)
+        fake.tokenless = true
+        driver.begin(at: ms(600))
+        driver.drag(by: 70, at: ms(608))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(616))
+        #expect(fake.shown.last?.offset == 70)
+        fake.paint()
+        driver.tick(at: ms(624))
+        #expect(fake.shown.last?.offset == 10)
+    }
+
+    @Test func reversingTheDragForgetsTheBaselineSoAFrameWaitsOnTheTokenInsteadOfAMovedMask() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        driver.drag(by: -120, at: ms(16))
+        fake.hostScrolls(-3)
+        fake.paint(row: 0)
+        driver.tick(at: ms(24))
+        #expect(fake.shown.last?.offset == -50)
+        fake.present()
+        driver.tick(at: ms(32))
+        #expect(fake.shown.last?.offset == -50)
+        driver.tick(at: ms(40))
+        #expect(fake.shown.last?.offset == 10)
+    }
+
+    @Test func reversingWhileAFrameWaitsOnItsProbeDoesNotTakeAMovedMaskForNewPixels() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        #expect(fake.shown.last?.offset == 70)
+        driver.drag(by: -120, at: ms(18))
+        fake.paint(row: 0)
+        fake.paint(row: fake.rowCount - 1)
+        driver.tick(at: ms(24))
+        #expect(fake.shown.last?.offset == -50)
+        fake.present()
+        driver.tick(at: ms(32))
+        #expect(fake.shown.last?.offset == -50)
+        driver.tick(at: ms(40))
+        #expect(fake.shown.last?.offset == -110)
+    }
+
+    @Test func aQuietScreenCostsNoPixelReadsAndAMovedTokenCostsTwoTicksOfThem() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        driver.begin(at: ms(0))
+        driver.drag(by: 30, at: ms(8))
+        let afterBegin = fake.probed.count
+        for step in 0..<20 { driver.tick(at: ms(16 + 4 * step)) }
+        #expect(fake.probed.count == afterBegin + 2)
+        fake.present()
+        for step in 20..<40 { driver.tick(at: ms(16 + 4 * step)) }
+        #expect(fake.probed.count == afterBegin + 2 + 4)
+    }
+
+    @Test func aFrameWhoseOnlyEligibleRowIsTheHiddenEndHasNoProbeAndWaitsOnTheToken() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        fake.blankTop = 2
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        fake.paint(row: fake.rowCount - 1)
+        driver.tick(at: ms(24))
+        driver.tick(at: ms(32))
+        #expect(fake.shown.last?.offset == 70)
+        driver.tick(at: ms(40))
+        #expect(fake.shown.last?.offset == 10)
     }
 
     @Test func aTokenThatFirstChangesOnTheLastWaitingTickStillWaitsOneMoreFrame() {

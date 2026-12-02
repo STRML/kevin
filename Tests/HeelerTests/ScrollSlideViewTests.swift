@@ -230,25 +230,41 @@ struct ScrollSlideViewTests {
     /// the smaller offset is shown that frame, not the one the token changed in,
     /// or the picture shows the content twice moved. Prints `SCROLLGATE G2swap`.
     @Test func theOffsetChangesOneDisplayFrameAfterTheFrameToken() async throws {
-        let rig = try await Self.rig()
+        try await swapGate(label: "G2swap", pinned: false, reversed: false)
+    }
+
+    /// The same swap after a reversed drag on a pinned screen, where the band
+    /// mask has moved: the baseline must not be the old mask's pixels.
+    @Test func theOffsetStillChangesOnThePixelTickAfterAReversedPinnedDrag() async throws {
+        try await swapGate(label: "G2swapReversed", pinned: true, reversed: true)
+    }
+
+    private func swapGate(label: String, pinned: Bool, reversed: Bool) async throws {
+        let rig = try await Self.rig(pinned: pinned)
         defer { rig.window.isHidden = true }
         let rows = min(rig.view.measuredGrid?.rows ?? 20, 30)
         rig.view.receive(Data("\u{1B}[?25l".utf8))
         rig.view.beginSlide()
         rig.view.scrollTouch(translationY: rig.rowHeight)
+        if reversed {
+            try await Task.sleep(for: .milliseconds(100))
+            rig.view.scrollTouch(translationY: -2 * rig.rowHeight)
+        }
+        let startOffset = reversed ? -rig.rowHeight : rig.rowHeight
+        let top = reversed ? 101 : 99
         try await Task.sleep(for: .milliseconds(200))
         let bodyRow = 5
         let sampler = Sampler(rig.view) { Self.rowHash(rig.view, row: bodyRow) }
         defer { sampler.stop() }
         try await Task.sleep(for: .milliseconds(50))
         let sentAt = sampler.samples.count
-        rig.view.receive(Self.screen(top: 99, rows: rows))
+        rig.view.receive(Self.screen(top: top, rows: rows, pinned: pinned))
         let swapped = await Self.eventually(timeout: .seconds(3)) { abs(offset(rig.view)) < 0.5 }
         try await Task.sleep(for: .milliseconds(100))
         sampler.stop()
         let samples = sampler.samples
         guard sentAt >= 1, samples.count > sentAt, let last = samples.last else {
-            Issue.record("G2swap: the display link gave \(samples.count) samples, \(sentAt) before the send, so nothing was measured")
+            Issue.record("\(label): the display link gave \(samples.count) samples, \(sentAt) before the send, so nothing was measured")
             await rig.session?.end()
             return
         }
@@ -258,14 +274,14 @@ struct ScrollSlideViewTests {
         let validPixels = before.picture != nil && settled != nil && before.picture != settled
         let frameAt = after.first { $0.element.token != before.token }.map { $0.offset - sentAt }
         let pixelsAt = validPixels ? after.first { $0.element.picture == settled }.map { $0.offset - sentAt } : nil
-        let offsetAt = after.first { abs($0.element.offset - rig.rowHeight) > 0.5 }.map { $0.offset - sentAt }
+        let offsetAt = after.first { abs($0.element.offset - startOffset) > 0.5 }.map { $0.offset - sentAt }
         let gap = frameAt.flatMap { frame in offsetAt.map { $0 - frame } }
         let agreement = pixelsAt.flatMap { pixel in offsetAt.map { $0 - pixel } }
-        let scrolled = rig.view.terminalSession.readViewportText()?.contains("line \(99 + bodyRow) ") == true
+        let scrolled = rig.view.terminalSession.readViewportText()?.contains("line \(top + bodyRow) ") == true
         let same = swapped && scrolled && validPixels && (agreement == 0)
             && (gap.map { (0...2).contains($0) } ?? false)
         let detail = "swapped=\(swapped) scrolled=\(scrolled) validPixels=\(validPixels) samples=\(samples.count) frameChangedAtTick=\(frameAt.map(String.init) ?? "never") pixelsChangedAtTick=\(pixelsAt.map(String.init) ?? "never") offsetChangedAtTick=\(offsetAt.map(String.init) ?? "never") gapTicks=\(gap.map(String.init) ?? "none") offsetMinusPixelsTicks=\(agreement.map(String.init) ?? "none") (body row \(bodyRow) hashed alone each tick; pixelsChangedAtTick is the first tick the row equals its settled picture, which must differ from the picture before the send; the offset must change on that same tick: +1 is the late compensation, -1 is early, and either fails)"
-        print("SCROLLGATE G2swap \(same ? "PASS" : "FAIL") \(detail)")
+        print("SCROLLGATE \(label) \(same ? "PASS" : "FAIL") \(detail)")
         #expect(same, "\(detail)")
         await rig.session?.end()
     }
@@ -313,9 +329,11 @@ struct ScrollSlideViewTests {
             try await Task.sleep(for: .milliseconds(17))
         }
         let costs = rig.view.slideTickMilliseconds
+        let compensations = rig.view.slideCompensations
+        let pinnedStrips = strips(rig.view).count
         rig.view.liftSlide(gliding: false)
-        guard costs.count >= 30 else {
-            Issue.record("only \(costs.count) slide ticks were measured")
+        guard costs.count >= 60, compensations >= 4, pinnedStrips == 2 else {
+            Issue.record("not the load the gate needs: \(costs.count) ticks (60 wanted), \(compensations) compensations (4 wanted of 6 frames), \(pinnedStrips) pinned strips (2 wanted)")
             await rig.session?.end()
             return
         }
@@ -324,7 +342,7 @@ struct ScrollSlideViewTests {
         let p95 = sorted[Int(Double(costs.count) * 0.95)]
         let worst = sorted[costs.count - 1]
         let passed = mean < 4 && p95 < 8 && worst < 16
-        print("SCROLLGATE tickCost \(passed ? "PASS" : "FAIL") ticks=\(costs.count) msMean=\(mean) msP95=\(p95) msMax=\(worst) (budget mean 4, p95 8, max 16 of a 16.7 ms tick, pinned drag, 6 frames landing)")
+        print("SCROLLGATE tickCost \(passed ? "PASS" : "FAIL") ticks=\(costs.count) msMean=\(mean) msP95=\(p95) msMax=\(worst) compensations=\(compensations) pinnedStrips=\(pinnedStrips) (budget mean 4, p95 8, max 16 of a 16.7 ms tick, pinned drag, 6 frames landing)")
         #expect(passed, "ticks \(costs.count), mean \(mean) ms, p95 \(p95) ms, max \(worst) ms")
         await rig.session?.end()
     }
