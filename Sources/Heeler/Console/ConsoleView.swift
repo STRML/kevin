@@ -26,7 +26,6 @@ struct ConsoleView: View {
     @State var isSettingsTabSelected = false
     @State var isUsageTabSelected = false
     @State var isGitHubTabSelected = false
-    @State var isSwarmsTabSelected = false
     @State var isShowingGitHubListMenu = false
     @State var gitHubListMenuTitleFrame: CGRect? = nil
     @State var isSettingsShownUnderHosts = false
@@ -286,13 +285,6 @@ struct ConsoleView: View {
                 MainActorContent { usageTab() }
             }
             .hidden(!console.isUsageEnabled)
-            Tab(ConsoleTab.swarms.title, systemImage: ConsoleTab.swarmsSymbol, value: ConsoleTab.swarms) {
-                MainActorContent {
-                    SwarmsTabView(console: console, terminal: terminal, isSelected: isSwarmsTabSelected)
-                }
-            }
-            .badge(isSwarmsTabSelected ? 0 : console.swarmTab.unseenBells)
-            .hidden(!console.swarmTab.isTabShown)
             Tab(ConsoleTab.hosts.title, systemImage: "server.rack", value: ConsoleTab.hosts) {
                 MainActorContent {
                     hostList(
@@ -328,14 +320,11 @@ struct ConsoleView: View {
                 if isSettingsTabSelected { return settingsUnderHosts ? .hosts : .settings }
                 if isUsageTabSelected, console.isUsageEnabled { return .usage }
                 if isGitHubTabSelected, console.isGitHubEnabled { return .github }
-                if isSwarmsTabSelected, console.swarmTab.isTabShown { return .swarms }
                 return shownListTab
             },
             set: { requested in
                 var tab = requested
-                if tab == .usage && !console.isUsageEnabled || tab == .github && !console.isGitHubEnabled
-                    || tab == .swarms && !console.swarmTab.isTabShown
-                {
+                if tab == .usage && !console.isUsageEnabled || tab == .github && !console.isGitHubEnabled {
                     tab = shownListTab
                 }
                 if tab == .settings, settingsUnderHosts, !usesSidebarNavigation {
@@ -350,7 +339,6 @@ struct ConsoleView: View {
                 isSettingsTabSelected = tab == .settings
                 isUsageTabSelected = tab == .usage
                 isGitHubTabSelected = tab == .github
-                isSwarmsTabSelected = tab == .swarms
                 guard tab.isList else { return }
                 if tab != leavingList, horizontalSizeClass == .regular {
                     swapListSelection(from: leavingList, to: tab)
@@ -455,7 +443,6 @@ struct ConsoleView: View {
         isSettingsTabSelected = false
         isUsageTabSelected = false
         isGitHubTabSelected = false
-        isSwarmsTabSelected = false
         startAgentRequest = nil
         isStartingTerminal = false
         connectionDetailRequest = nil

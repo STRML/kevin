@@ -62,7 +62,6 @@ extension ConsoleView {
         var lists: [ConsoleTab] = [.agents, .terminals]
         if console.isGitHubEnabled { lists.append(.github) }
         if console.isUsageEnabled { lists.append(.usage) }
-        if console.swarmTab.isTabShown { lists.append(.swarms) }
         return lists
     }
 
@@ -442,7 +441,7 @@ extension ConsoleView {
                     focus: $focusedSearch, tab: .terminals,
                     prompt: "Search Terminals", showsField: !usesSidebarNavigation))
             }
-        case .github, .usage, .swarms, .hosts, .settings:
+        case .github, .usage, .hosts, .settings:
             EmptyView()
         }
     }

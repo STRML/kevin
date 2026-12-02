@@ -235,7 +235,6 @@ struct SidebarListChoices: View {
         case .terminals: "terminal"
         case .github: ConsoleTab.gitHubSymbol
         case .usage: "chart.bar.xaxis"
-        case .swarms: ConsoleTab.swarmsSymbol
         default: "sparkles"
         }
     }

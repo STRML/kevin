@@ -60,7 +60,7 @@ struct SwarmsTabView: View {
                 Label {
                     Text(verbatim: selectedName)
                 } icon: {
-                    Image(systemName: ConsoleTab.swarmsSymbol)
+                    Image(systemName: "person.3")
                 }
             }
             .disabled(store.hosts.count < 2)
@@ -125,7 +125,7 @@ struct SwarmsTabView: View {
     }
 
     private var selectedName: String {
-        store.hosts.first { $0.hostID == store.selectedHostID }?.name ?? ConsoleTab.swarms.title
+        store.hosts.first { $0.hostID == store.selectedHostID }?.name ?? String(localized: "Swarms")
     }
 }
 
