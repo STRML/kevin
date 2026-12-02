@@ -1,0 +1,95 @@
+import Foundation
+import Observation
+
+/// Which Hosts have the swarm CLI, and which of them the Swarms tab shows.
+///
+/// Each Host is asked once for each connection it makes, not on every update, and
+/// keeps its last answer while it is away or being asked again, so the tab does
+/// not flicker through a reconnect. A Host that cannot say is asked a few times
+/// more; one that still cannot keeps what it had.
+@MainActor
+@Observable
+final class SwarmTabStore {
+    struct Connection: Equatable, Sendable {
+        let hostID: UUID
+        let name: String
+        /// The Host's transport generation while it is connected; nil while it is away.
+        let generation: UInt64?
+    }
+
+    private static let retryDelays: [Duration] = [.seconds(3), .seconds(10)]
+    static let retries = retryDelays.count
+    private static let chosenKey = "swarmTabHost"
+
+    private(set) var connections: [Connection] = []
+    private var answers: [UUID: Bool] = [:]
+    private var chosen: UUID?
+    @ObservationIgnored private var asked: [UUID: UInt64] = [:]
+    @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private let probe: @Sendable (UUID) async throws -> Bool
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
+
+    init(
+        probe: @escaping @Sendable (UUID) async throws -> Bool,
+        defaults: UserDefaults = .standard,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
+        self.probe = probe
+        self.defaults = defaults
+        self.sleep = sleep
+        chosen = defaults.string(forKey: Self.chosenKey).flatMap(UUID.init(uuidString:))
+    }
+
+    /// The Hosts with the CLI, in the order they were given.
+    var hosts: [Connection] { connections.filter { answers[$0.hostID] == true } }
+
+    var isTabShown: Bool { !hosts.isEmpty }
+
+    /// The chosen Host while it has the CLI, else the first that does.
+    var selectedHostID: UUID? {
+        let present = hosts
+        return present.first { $0.hostID == chosen }?.hostID ?? present.first?.hostID
+    }
+
+    func select(_ hostID: UUID) {
+        guard hosts.contains(where: { $0.hostID == hostID }) else { return }
+        chosen = hostID
+        defaults.set(hostID.uuidString, forKey: Self.chosenKey)
+    }
+
+    /// Every Host the app knows, and each one's generation while connected.
+    func update(_ next: [Connection]) {
+        connections = next
+        let known = Set(next.map(\.hostID))
+        for id in Array(answers.keys) where !known.contains(id) { answers[id] = nil }
+        for id in Array(tasks.keys) where !known.contains(id) { tasks.removeValue(forKey: id)?.cancel() }
+        for id in Array(asked.keys) where !known.contains(id) { asked[id] = nil }
+        for connection in next {
+            guard let generation = connection.generation, asked[connection.hostID] != generation else { continue }
+            let id = connection.hostID
+            asked[id] = generation
+            tasks[id]?.cancel()
+            tasks[id] = Task { [weak self] in await self?.ask(id, generation: generation) }
+        }
+    }
+
+    /// Returns once every question now on its way has been answered or given up.
+    func waitForProbes() async {
+        for task in Array(tasks.values) { await task.value }
+    }
+
+    private func ask(_ id: UUID, generation: UInt64) async {
+        for attempt in 0...Self.retries {
+            do {
+                let present = try await probe(id)
+                guard !Task.isCancelled, asked[id] == generation else { return }
+                answers[id] = present
+                return
+            } catch {
+                guard !Task.isCancelled, asked[id] == generation, attempt < Self.retries else { return }
+                try? await sleep(Self.retryDelays[attempt])
+            }
+        }
+    }
+}
