@@ -102,6 +102,30 @@ final class LayoutMatrixTests: XCTestCase {
         XCTAssertFalse(Self.overlaps(button.offsetBy(dx: 0, dy: -7), keyboard))
     }
 
+    func testAgentsFilterSortSurvivesRelaunchAndReordersTheList() throws {
+        try launch("agents")
+        func choose(_ name: String) throws {
+            let filter = app.buttons["Filter Agents"].firstMatch
+            try revealSidebar(unlessVisible: filter, scene: "Agents filter")
+            try tap(filter, "Filter Agents")
+            try tap(element("agents.filter.sort"), "Sort picker")
+            try tap(app.buttons[name].firstMatch, "Choose \(name)")
+        }
+        func expectAuditBeforePolish(_ expected: Bool) throws {
+            app.terminate()
+            try launch("agents")
+            let audit = agentRow("mobile:p4")
+            let polish = agentRow("mobile:p1")
+            try revealSidebar(unlessVisible: audit, scene: "Sorted Agents")
+            try ready(polish, "Polish the Attach experience")
+            XCTAssertEqual(audit.frame.midY < polish.frame.midY, expected)
+        }
+        try choose("Name")
+        try expectAuditBeforePolish(true)
+        try choose("Recent Activity")
+        try expectAuditBeforePolish(false)
+    }
+
     func testCaptureAgents() throws {
         try launch("agents")
         try both("agents") {

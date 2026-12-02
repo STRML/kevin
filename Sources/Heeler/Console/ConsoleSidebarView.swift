@@ -454,7 +454,8 @@ extension ConsoleView {
         ConsoleListFilterChoices(
             hosts: Self.hostFilterChoices(in: hosts), hostFilter: hostFilterBinding,
             agentStatuses: tab == .agents ? listPresentation : nil,
-            counts: statusFilterCounts)
+            counts: statusFilterCounts,
+            order: tab == .agents ? Binding(get: { console.switcherOrder }, set: { console.setSwitcherOrder($0) }) : nil)
             .presentationCompactAdaptation(.popover)
     }
 

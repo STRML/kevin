@@ -493,6 +493,22 @@ def peek_boot(connect, timeout):
     return boot if isinstance(boot, str) and 0 < len(boot) <= 128 else None
 
 
+def pane_output_at(terminal):
+    """A macOS PTY slave's mtime is its last output. Reading its input changes atime."""
+    program = (terminal.get("agent_source") or os.path.basename(terminal.get("foreground_executable") or "")).lower()
+    tty = terminal.get("tty")
+    if (program not in ("pi", "omp", "oh-my-pi", "oh_my_pi") or not terminal["is_ready"]
+            or not tty or not re.fullmatch(r"ttys[0-9]+", tty)):
+        return None
+    try:
+        info = os.lstat("/dev/" + tty)
+    except OSError:
+        return None
+    if info.st_uid == os.getuid() and stat.S_ISCHR(info.st_mode):
+        return info.st_mtime_ns // 1_000_000
+    return None
+
+
 def summarized(inventory):
     return {
         terminal["id"] for workspace in inventory["workspaces"] for terminal in workspace["terminals"]
@@ -501,7 +517,7 @@ def summarized(inventory):
 
 def without_summaries(inventory):
     return dict(inventory, workspaces=[
-        dict(workspace, terminals=[{k: v for k, v in terminal.items() if k != "summary"}
+        dict(workspace, terminals=[{k: v for k, v in terminal.items() if k not in ("summary", "output_at_ms")}
                                    for terminal in workspace["terminals"]])
         for workspace in inventory["workspaces"]])
 
@@ -1094,6 +1110,9 @@ class Loop:
         self.refresh_summaries()
         for workspace in inventory["workspaces"]:
             for terminal in workspace["terminals"]:
+                output_at = pane_output_at(terminal)
+                if output_at is not None:
+                    terminal["output_at_ms"] = output_at
                 summary = self.occupied(terminal)
                 if summary is not None:
                     terminal["summary"] = summary

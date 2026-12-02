@@ -345,9 +345,11 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
         let foregroundPID: Int?
         let foregroundExecutable: String?
         fileprivate(set) var summary: CmuxAgentSummary?
+        fileprivate(set) var outputAt: Int?
 
         enum CodingKeys: String, CodingKey {
             case id, title, tty, summary
+            case outputAt = "output_at_ms"
             case foregroundPID = "foreground_pid"
             case foregroundExecutable = "foreground_executable"
             case currentDirectory = "current_directory"
@@ -370,6 +372,9 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
             foregroundPID = try values.decodeIfPresent(Int.self, forKey: .foregroundPID)
             foregroundExecutable = try values.decodeIfPresent(String.self, forKey: .foregroundExecutable)
             summary = try? values.decode(CmuxAgentSummary.self, forKey: .summary)
+            if let stamp = try? values.decode(Int.self, forKey: .outputAt), (1...253_402_300_799_999).contains(stamp) {
+                outputAt = stamp
+            }
         }
     }
 
@@ -413,6 +418,7 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
             return zip(current.terminals, old.terminals).allSatisfy { row, previous in
                 var compared = previous
                 compared.summary = row.summary
+                compared.outputAt = row.outputAt
                 return row == compared
             }
         }

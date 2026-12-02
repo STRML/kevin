@@ -354,6 +354,7 @@ struct CmuxChatProjectionTests {
 
         list.setScrollActive(true, userInitiated: true)
         list.updateScrollOffsetFromTop(156)
+        let publications = store.chatDisplayPublicationCount
         try inventory(ompAge: 1)
         let updated = [0, 1, 8, 2, 10, 4, 5, 3, 7, 6, 9].map { panes[$0] }
         try await waitForProjection("OMP output reaches the strip") { chips() == updated }
@@ -361,6 +362,11 @@ struct CmuxChatProjectionTests {
         list.setScrollActive(false)
         #expect(flat() == updated)
         #expect(hostSection() == updated)
+        let omp = try #require(store.switcherAgents.first { $0.id.paneID == panes[8] })
+        let member = try #require(store.listMessageMember(for: omp))
+        #expect(store.chatDisplayPublicationCount == publications)
+        #expect(member.message == nil)
+        #expect(member.activityAt == now - 60_000)
 
         let name = try #require(AgentSwitcherOrder(rawValue: "name"))
         store.setSwitcherOrder(name)

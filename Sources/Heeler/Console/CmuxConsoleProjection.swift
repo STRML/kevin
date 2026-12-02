@@ -6,7 +6,12 @@ import UIKit
 @MainActor @Observable
 final class AgentListMessageCell {
     var value: CmuxAgentSummary?
-    init(_ value: CmuxAgentSummary?) { self.value = value }
+    var outputAt: Int?
+
+    init(_ value: CmuxAgentSummary?, outputAt: Int? = nil) {
+        self.value = value
+        self.outputAt = outputAt
+    }
 }
 
 struct AgentListMessageMember: Equatable, Sendable {
@@ -21,6 +26,12 @@ struct AgentListMessageMember: Equatable, Sendable {
     @MainActor var message: CmuxAgentSummary? {
         guard let value = cell.value, value.kind != .ask || status == .blocked else { return nil }
         return value
+    }
+
+    /// The instant used both for the row's age and for Recent Activity.
+    @MainActor var activityAt: Int? {
+        guard let output = cell.outputAt else { return message?.at }
+        return max(output, message?.at ?? output)
     }
 
     @MainActor static func workspacePreview(in members: [Self], collapsed: Bool) -> (text: String, date: Date)? {
@@ -330,18 +341,22 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         let terminals = inventory.uniqueTerminals
         for (pane, cell) in summaryCells where agentsByPane[pane] == nil {
             cell.value = nil
+            cell.outputAt = nil
             summaryCells.removeValue(forKey: pane)
         }
         for pane in agentsByPane.keys {
             let next = terminals[pane]?.summary
+            let outputAt = terminals[pane]?.outputAt
             let previous = summaryCells[pane]?.value
-            if previous?.at != next?.at || (previous?.kind == .ask) != (next?.kind == .ask) {
+            if previous?.at != next?.at || (previous?.kind == .ask) != (next?.kind == .ask)
+                || summaryCells[pane]?.outputAt != outputAt {
                 activityChanged = true
             }
             if let cell = summaryCells[pane] {
                 if cell.value != next { cell.value = next }
+                if cell.outputAt != outputAt { cell.outputAt = outputAt }
             } else {
-                summaryCells[pane] = AgentListMessageCell(next)
+                summaryCells[pane] = AgentListMessageCell(next, outputAt: outputAt)
             }
         }
         return activityChanged
@@ -433,7 +448,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private func invalidate(_ reason: any Error) {
         generation = nil
         inventory = nil
-        for cell in summaryCells.values { cell.value = nil }
+        for cell in summaryCells.values {
+            cell.value = nil
+            cell.outputAt = nil
+        }
         summaryCells.removeAll()
         claudeRuns.removeAll()
         for id in Array(surfaces.keys) { drop(id, reason: reason) }

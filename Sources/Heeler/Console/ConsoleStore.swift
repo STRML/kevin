@@ -105,7 +105,7 @@ final class ConsoleStore {
     /// Live rows plus saved Chat entry points while a Host is unproven. The
     /// separate `agents` property remains the only realtime inventory.
     private(set) var chatDisplayAgents: [ConsoleAgent] = []
-    /// The bottom bar's independent ordering of the display rows, with global pins first.
+    /// Shared order for the Agents list and switcher, with global pins first.
     private(set) var switcherAgents: [ConsoleAgent] = []
     private(set) var switcherOrder: AgentSwitcherOrder
     @ObservationIgnored private let switcherDefaults: UserDefaults
@@ -4036,6 +4036,7 @@ final class ConsoleStore {
         guard switcherOrder != order else { return }
         switcherOrder = order
         ConsoleListPresentationStore.saveSwitcherOrder(order, in: switcherDefaults)
+        nextChatDisplayPublication = nil
         rebuildChatDisplayAgents()
     }
 
@@ -4066,7 +4067,7 @@ final class ConsoleStore {
         var activity = [ConsoleAgent.ID: Int]()
         if switcherOrder == .recentActivity {
             for row in rows {
-                activity[row.id] = listMessageMember(for: row)?.message?.at
+                activity[row.id] = listMessageMember(for: row)?.activityAt
             }
         }
         return ConsoleListPresentationStore.switcherRows(switcherOrder, priority: rows, desktop: desktop,
