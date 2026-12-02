@@ -229,7 +229,7 @@ struct ScrollSlideViewTests {
         let frameAt = samples.firstIndex { $0.token != first }
         let offsetAt = samples.firstIndex { abs($0.offset - rig.rowHeight) > 0.5 }
         let gap = frameAt.flatMap { frame in offsetAt.map { $0 - frame } }
-        let same = gap.map { (1...2).contains($0) } ?? false
+        let same = swapped && (gap.map { (1...2).contains($0) } ?? false)
         let detail = "swapped=\(swapped) samples=\(samples.count) frameChangedAtTick=\(frameAt.map(String.init) ?? "never") offsetChangedAtTick=\(offsetAt.map(String.init) ?? "never") gapTicks=\(gap.map(String.init) ?? "none") (the pixels land one display frame after the token, so 1 is exact and 2 is link phase)"
         print("SCROLLGATE G2swap \(same ? "PASS" : "FAIL") \(detail)")
         #expect(same, "\(detail)")

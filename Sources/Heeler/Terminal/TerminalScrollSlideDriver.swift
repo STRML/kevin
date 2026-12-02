@@ -216,7 +216,8 @@ final class TerminalScrollSlideDriver {
         held.ticks += 1
         if held.shownAtTick == nil, surface.frameToken() != held.token { held.shownAtTick = held.ticks }
         let onScreen = held.shownAtTick.map { held.ticks > $0 } ?? false
-        guard onScreen || held.ticks >= Self.framesBeforeApply else {
+        let overdue = held.shownAtTick == nil && held.ticks >= Self.framesBeforeApply
+        guard onScreen || overdue else {
             pending = held
             return
         }

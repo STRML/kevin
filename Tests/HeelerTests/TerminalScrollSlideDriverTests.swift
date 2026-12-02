@@ -117,6 +117,21 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.shown.last?.offset == 10)
     }
 
+    @Test func aTokenThatFirstChangesOnTheLastWaitingTickStillWaitsOneMoreFrame() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        driver.tick(at: ms(24))
+        driver.tick(at: ms(32))
+        fake.present()
+        driver.tick(at: ms(40))
+        #expect(fake.shown.last?.offset == 70)
+        driver.tick(at: ms(48))
+        #expect(fake.shown.last?.offset == 10)
+    }
+
     @Test func theContentDoesNotMoveWhenAGridArrivesMidDrag() {
         let (driver, fake) = make()
         driver.begin(at: ms(0))
