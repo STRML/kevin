@@ -357,6 +357,9 @@ struct ClaudeWindowTrimTests {
             kept = await keeping.poll(context: reading)
         }
 
+        let size = try #require(try await files.fileStatus(atPath: Self.path)?.size)
+        #expect(trimmed.readOffset == size, "the trimmed engine reads to \(trimmed.readOffset) of \(size) bytes")
+        #expect(kept.readOffset == size, "the untrimmed engine reads to \(kept.readOffset) of \(size) bytes")
         let startAfter = try #require(trimmed.windowStart)
         #expect(startAfter > startBefore, "the window still starts at \(startAfter)")
         #expect(trimmed.transcript.entries.count <= 1_100, "\(trimmed.transcript.entries.count) entries held while following")
