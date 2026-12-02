@@ -7,6 +7,7 @@ import Testing
 /// width, so the text size is a floor and nothing is left blank at the side.
 /// The cell model is a monospace face 0.6 em wide at three pixels a point,
 /// rounded up to whole pixels as a surface measures it.
+@MainActor
 @Suite("Terminal width fit", .timeLimit(.minutes(1)))
 struct TerminalWidthFitTests {
     static let percents = [70, 80, 85, 100, 160]
