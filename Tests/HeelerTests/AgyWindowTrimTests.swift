@@ -294,6 +294,34 @@ struct AgyWindowTrimTests {
         #expect(Self.runningWork(last.transcript).isEmpty, "cron cap \(cap): still running after its last fire")
     }
 
+    @Test func aCronsFirstFireReadAgainFromAnOlderPageIsCountedOnceAndTheSecondDistinctFireEndsIt() throws {
+        var list = StepList()
+        list.add("USER_EXPLICIT", "USER_INPUT", content: "<USER_REQUEST>\nTick twice\n</USER_REQUEST>")
+        let task = list.launchCron(iterations: 2)
+        list.filler(3)
+        list.message(from: task, "tick")
+        list.filler(3)
+        list.message(from: task, "tick")
+        list.filler(3)
+        let lines = list.jsonl.lines
+        func context(_ first: Int) -> ChatProjectionContext {
+            ChatProjectionContext(windowStart: lines[first].offset, activity: .idle)
+        }
+        var reducer = AgyTranscriptReducer()
+        reducer.append(Array(lines[..<10]))
+        _ = reducer.transcript(ChatProjectionContext(windowStart: 0, activity: .idle))
+        reducer.drop(before: lines[8].offset)
+        let work = "agy:task:\(task)"
+        func ended(_ first: Int) -> Bool {
+            reducer.transcript(context(first)).backgroundWorkEnds[work] != nil
+        }
+        #expect(!ended(8), "the cron ended on the first cut")
+        reducer.prepend(Array(lines[4..<8]))
+        #expect(!ended(4), "the first fire read again from an older page ended the cron")
+        reducer.append(Array(lines[10...]))
+        #expect(ended(4), "the second distinct fire did not end the cron")
+    }
+
     @Test func manyLaunchCutAndFinishCyclesLeaveABoundedWorkListThatKeepsWhatStillRuns() async throws {
         var list = StepList()
         list.add("USER_EXPLICIT", "USER_INPUT", content: "<USER_REQUEST>\nRead everything\n</USER_REQUEST>")
