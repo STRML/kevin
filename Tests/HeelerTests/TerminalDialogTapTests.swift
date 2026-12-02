@@ -542,6 +542,8 @@ extension TerminalDialogTapTests {
         confirmation.send()
         let other = try #require(BlockedDialogParser.parse(question(), program: .claude).dialog)
         confirmation.keep(dialog: other, layout: nil)
+        #expect(confirmation.attempt?.writing == true)
+        writes.finish?(.sent(after: nil))
         #expect(confirmation.attempt == nil)
     }
 
@@ -552,6 +554,9 @@ extension TerminalDialogTapTests {
         confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 5)
         try holdOption2(on: confirmation, in: dialog)
         confirmation.send()
+        confirmation.keep(dialog: nil, layout: nil, sequence: 5)
+        writes.finish?(.sent(after: 5))
+        #expect(confirmation.attempt != nil)
         confirmation.keep(dialog: nil, layout: nil, sequence: 5)
         #expect(confirmation.attempt != nil)
         confirmation.keep(dialog: nil, layout: nil, sequence: 6)
