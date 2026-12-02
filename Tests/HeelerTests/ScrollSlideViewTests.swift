@@ -63,12 +63,13 @@ struct ScrollSlideViewTests {
     }
 
     /// A header of two rows and an input box of three that a scroll leaves
-    /// where they are, when `pinned`.
+    /// where they are, when `pinned`. They are painted to the edge of the
+    /// screen whatever its width, so a block of that colour spans the full row.
     private static func screen(top: Int, rows: Int, pinned: Bool = false) -> Data {
         var text = ""
         for row in 0..<rows {
             let line: String
-            if pinned, row < 2 || row >= rows - 3 { line = String(repeating: "█", count: 40) }
+            if pinned, row < 2 || row >= rows - 3 { line = "\u{1B}[44mpinned \(row)\u{1B}[K\u{1B}[0m" }
             else { line = "line \(top + row) of the document" }
             text += "\u{1B}[\(row + 1);1H\u{1B}[2K" + line
         }
@@ -80,7 +81,7 @@ struct ScrollSlideViewTests {
     @MainActor
     private final class Sampler: NSObject {
         private let view: HeelerTerminalView
-        private(set) var samples: [(token: String?, offset: CGFloat)] = []
+        private(set) var samples: [(token: String?, offset: CGFloat, picture: Int?)] = []
         private var link: CADisplayLink?
 
         init(_ view: HeelerTerminalView) {
@@ -92,7 +93,7 @@ struct ScrollSlideViewTests {
         }
 
         @objc private func tick() {
-            samples.append((view.presentedFrameToken, view.transform.ty))
+            samples.append((view.presentedFrameToken, view.transform.ty, view.snapshotImage()?.pngData()?.hashValue))
         }
 
         func stop() {
@@ -216,22 +217,28 @@ struct ScrollSlideViewTests {
         let rig = try await Self.rig()
         defer { rig.window.isHidden = true }
         let rows = min(rig.view.measuredGrid?.rows ?? 20, 30)
+        rig.view.receive(Data("\u{1B}[?25l".utf8))
         rig.view.beginSlide()
         rig.view.scrollTouch(translationY: rig.rowHeight)
+        try await Task.sleep(for: .milliseconds(200))
         let sampler = Sampler(rig.view)
         defer { sampler.stop() }
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(50))
+        let sentAt = sampler.samples.count
         rig.view.receive(Self.screen(top: 99, rows: rows))
         let swapped = await Self.eventually(timeout: .seconds(3)) { abs(offset(rig.view)) < 0.5 }
         try await Task.sleep(for: .milliseconds(100))
         sampler.stop()
         let samples = sampler.samples
-        let first = samples.first?.token
-        let frameAt = samples.firstIndex { $0.token != first }
-        let offsetAt = samples.firstIndex { abs($0.offset - rig.rowHeight) > 0.5 }
+        let after = samples.enumerated().filter { $0.offset >= sentAt }
+        let token = samples[max(sentAt - 1, 0)].token
+        let picture = samples[max(sentAt - 1, 0)].picture
+        let frameAt = after.first { $0.element.token != token }.map { $0.offset - sentAt }
+        let pixelsAt = after.first { $0.element.picture != picture }.map { $0.offset - sentAt }
+        let offsetAt = after.first { abs($0.element.offset - rig.rowHeight) > 0.5 }.map { $0.offset - sentAt }
         let gap = frameAt.flatMap { frame in offsetAt.map { $0 - frame } }
         let same = swapped && (gap.map { (1...2).contains($0) } ?? false)
-        let detail = "swapped=\(swapped) samples=\(samples.count) frameChangedAtTick=\(frameAt.map(String.init) ?? "never") offsetChangedAtTick=\(offsetAt.map(String.init) ?? "never") gapTicks=\(gap.map(String.init) ?? "none") (the pixels land one display frame after the token, so 1 is exact and 2 is link phase)"
+        let detail = "swapped=\(swapped) samples=\(samples.count) frameChangedAtTick=\(frameAt.map(String.init) ?? "never") pixelsChangedAtTick=\(pixelsAt.map(String.init) ?? "never") offsetChangedAtTick=\(offsetAt.map(String.init) ?? "never") gapTicks=\(gap.map(String.init) ?? "none") (the pixels land one display frame after the token, so 1 is exact and 2 is link phase)"
         print("SCROLLGATE G2swap \(same ? "PASS" : "FAIL") \(detail)")
         #expect(same, "\(detail)")
         await rig.session?.end()
