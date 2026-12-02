@@ -97,6 +97,13 @@ struct SwarmRoomsClient: Sendable {
         return try Self.decode([SwarmRoom].self, result: result)
     }
 
+    /// Whether the swarm CLI is on the Host. A Host that cannot say throws.
+    func isInstalled(waitsForSlot: Bool = true) async throws -> Bool {
+        let result = try await execute(SwarmRoomsCommand.installed(), Data(), waitsForSlot)
+        guard result.reachedEOF else { throw SwarmRoomsError.commandFailed }
+        return result.exitStatus == 0
+    }
+
     func waitForAvailability(
         sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) async -> Bool {
