@@ -162,6 +162,11 @@ struct AgyLongTranscriptTests {
     private static func run(steps: Int, label: String) async throws -> Run {
         var builder = Builder()
         let data = builder.conversation(steps: steps)
+        return try await run(data: data, steps: steps, builder: builder, label: label)
+    }
+
+    private static func run(data: Data, steps: Int, builder: Builder, label: String) async throws -> Run {
+        var builder = builder
         let files = VirtualHostFiles()
         await files.write(data, at: path)
         let baseline = footprintMB()
@@ -218,6 +223,19 @@ struct AgyLongTranscriptTests {
             "GROWTH agy.long scale=\(label) afterOpenMB=\(result.openMB) afterAppendsMB=\(result.afterAppendsMB) "
                 + "afterReleaseMB=\(result.releasedMB)")
         return result
+    }
+
+    /// `HEELER_AGY_TRANSCRIPT` names a copy of a real `transcript_full.jsonl` outside the repo; without it this
+    /// test does nothing, and no real transcript is ever committed.
+    @Test func aRealTranscriptCopyOpensAndFollowsWithinTheSameBounds() async throws {
+        guard let path = ProcessInfo.processInfo.environment["HEELER_AGY_TRANSCRIPT"] else { return }
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        let steps = data.reduce(0) { $0 + ($1 == 0x0A ? 1 : 0) }
+        var builder = Builder()
+        builder.index = steps
+        let result = try await Self.run(data: data, steps: steps, builder: builder, label: "real")
+        #expect(result.openReadMB <= 12, "opening a \(result.fileMB) MB transcript read \(result.openReadMB) MB")
+        #expect(result.appendReadMB <= 12, "50 appends read \(result.appendReadMB) MB")
     }
 
     @Test func openingAndFollowingALongTranscriptCostsWhatItsWindowCostsAtEveryLength() async throws {
