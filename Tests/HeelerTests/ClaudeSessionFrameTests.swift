@@ -57,7 +57,10 @@ struct ClaudeSessionFrameTests {
 
     private static func rawFootprintMB() -> Double {
         #if targetEnvironment(simulator)
-            guard let sample = try? ProcessMemorySample.current() else { return 0 }
+            guard let sample = try? ProcessMemorySample.current() else {
+                Issue.record("The process footprint could not be read, so no peak in this run is valid")
+                return 0
+            }
             return Double(sample.footprintBytes) / 1_048_576
         #else
             return 0
