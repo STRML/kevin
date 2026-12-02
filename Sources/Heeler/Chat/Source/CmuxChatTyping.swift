@@ -39,6 +39,7 @@ typealias CmuxChatCheck = @MainActor @Sendable (CmuxChatSight) throws -> Void
 
 enum CmuxChatDelivery: Equatable, Sendable {
     case sent
+    case acknowledged(CmuxAnswerFence)
     /// cmux holds the input until the terminal can take it.
     case queued
 }
@@ -116,6 +117,11 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         io.checksTrustWithStaleWorkingReport = true
         io.readScreen = { try await self.readScreen() }
         io.typeWhileShowing = { input, check in try await self.type(input, whileShowing: check) }
+        io.writeAnswer = { input, check, atWrite in
+            let delivery = try await self.type(input, whileShowing: check, atWrite: atWrite)
+            guard case .acknowledged(let fence) = delivery else { throw CmuxFailure.deliveryUnknown }
+            return fence
+        }
         io.sendHeadsUpDigit = { digit, stamp, authorized in
             try await self.sendHeadsUpDigit(digit, from: stamp, whileShowing: authorized)
         }
@@ -209,14 +215,15 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         }, atWrite: authorized)
     }
 
+    @discardableResult
     private func type(
         _ input: BlockedScreenIO.Typing,
         whileShowing check: (@Sendable (ANSIScreen) async -> Bool)? = nil,
         holds: (@MainActor @Sendable () -> Bool)? = nil,
         atWrite: ScreenTest? = nil
-    ) async throws {
+    ) async throws -> CmuxChatDelivery {
         let expected = inputHolder
-        try await withInput { attach in
+        return try await withInput { attach in
             let sample = try await attach.read()
             if let check {
                 guard sample.showsLiveRows else { throw Refusal(message: Self.notLive) }
@@ -238,7 +245,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                     since: sample, needsPasteMode: multiline, screen: { (holds?() ?? true) && question($0) }))
             }
             do {
-                try await write(input, on: attach, restingOn: basis)
+                return try await write(input, on: attach, restingOn: basis)
             } catch is TypedElsewhere, is ScreenChanged {
                 throw Refusal(message: BlockedCardStore.changedMessage)
             }
@@ -299,7 +306,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 } catch {
                     return .outcomeUnknown
                 }
-                guard pasted == .sent else { return .refused(.notSubmitted(Self.queuedPaste)) }
+                guard pasted != .queued else { return .refused(.notSubmitted(Self.queuedPaste)) }
                 // A session recheck rereads the evidence, so its age counts from there.
                 let evidenceStarted = clock.now()
                 if let refusal = await verifying?.refusal(staged: text) { return .refused(refusal) }

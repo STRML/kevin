@@ -107,6 +107,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         var sizeClaims = CmuxSizeClaims()
         var sizeWasSet = false
         let input: CmuxPaneInput
+        let attachmentOrder: Int
+        func position(_ sequence: Int) -> CmuxAnswerFence {
+            .init(connection: connectionID, pane: id, attachment: attachmentOrder, sequence: sequence)
+        }
         /// What Terminal views have been given to send to the pane.
         var localWrites: Int { input.tally.count }
         /// Whether some of it can still reach the program.
@@ -125,6 +129,8 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
              input: CmuxPaneInput, reopen: Bool, after prior: Task<Void, Never>?) {
             self.id = id
             self.input = input
+            input.attachmentOrder += 1
+            attachmentOrder = input.attachmentOrder
             self.generation = generation
             self.connectionID = connectionID
             self.transport = transport
@@ -840,6 +846,7 @@ struct CmuxSizeClaims {
 /// it, and the order its writes leave in.
 @MainActor
 final class CmuxPaneInput {
+    fileprivate var attachmentOrder = 0
     /// Typing, pastes and the wheel, which can move a list's selection.
     let tally = TerminalInputTally()
     let writes = CmuxWriteOrder()

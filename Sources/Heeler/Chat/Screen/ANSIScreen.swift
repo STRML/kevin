@@ -75,6 +75,8 @@ struct ANSIScreen: Sendable {
     /// The width supplied by a terminal protocol that reports its grid.
     let reportedColumns: Int?
     var cmuxDialogRead: CmuxDialogRead?
+    var cmuxFrame: CmuxAnswerFence?
+    var blockedReadNumber = 0
     /// The uninterrupted Claude foreground process this Chat read can present as Blocked.
     var claudeRun: UUID?
 

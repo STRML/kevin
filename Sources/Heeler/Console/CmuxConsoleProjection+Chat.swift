@@ -90,6 +90,10 @@ extension CmuxConsoleProjection {
             let io = await self.typing(paneID).blockedScreen
             try await io.type(input, whileShowing: check)
         }
+        io.writeAnswer = { [weak self] input, check, atWrite in
+            guard let self, let write = self.typing(paneID).blockedScreen.writeAnswer else { throw CmuxFailure.notConnected }
+            return try await write(input, check, atWrite)
+        }
         io.sendHeadsUpDigit = { [weak self] digit, stamp, authorized in
             guard let self else { throw CmuxFailure.notConnected }
             try await self.typing(paneID).sendHeadsUpDigit(digit, from: stamp, whileShowing: authorized)
@@ -172,6 +176,7 @@ extension CmuxConsoleProjection {
         try Task.checkCancellation()
         try require(surface, user: user)
         var screen = grid.chatScreen
+        screen.cmuxFrame = surface.position(surface.gridSequence)
         screen.cmuxDialogRead = CmuxDialogRead(holder: holder, showsLiveRows: grid.showsLiveRows, localWrites: localWrites)
         if run == claudeRuns[pane]?.id { screen.claudeRun = run }
         let blocked = BlockedDialogParser.parse(screen, program: program).fingerprint != nil
@@ -248,6 +253,7 @@ extension CmuxConsoleProjection {
                 }
                 typed = counted
                 if reply.queued { delivery = .queued }
+                else if delivery != .queued { delivery = reply.afterSeq.map { .acknowledged(surface.position($0)) } ?? .sent }
             } catch where index == 0 {
                 throw Self.firstWriteError(error)
             }

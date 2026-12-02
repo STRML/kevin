@@ -118,7 +118,8 @@ struct ClaudeHeadsUp: Equatable, Sendable {
             return Self(offer: offer, run: run, localWrites: stamp.localWrites)
         }
 
-        func send(_ digit: String, io: BlockedScreenIO, current: @escaping @MainActor @Sendable () -> Bool) async throws {
+        @discardableResult
+        func send(_ digit: String, io: BlockedScreenIO, fenced: Bool = false, current: @escaping @MainActor @Sendable () -> Bool) async throws -> CmuxAnswerFence? {
             guard localWrites >= 0, offer.options.contains(where: { $0.digit == digit }),
                   let sendDigit = io.sendHeadsUpDigit else { throw TransportError.cancelled }
             let first = try await io.readScreen()
@@ -130,7 +131,14 @@ struct ClaudeHeadsUp: Equatable, Sendable {
                   stamp.showsLiveRows, stamp.localWrites == localWrites, await authorized(first)
             else { throw TransportError.cancelled }
             do {
+                if fenced, let writeAnswer = io.writeAnswer {
+                    return try await writeAnswer(.keys([digit]), { screen in
+                        guard screen.cmuxDialogRead == stamp else { return false }
+                        return await authorized(screen)
+                    }, authorized)
+                }
                 try await sendDigit(digit, stamp, authorized)
+                return nil
             } catch let error where error is TerminalAttachInputError || error is HerdrCoreChatTyping.Refusal {
                 throw error
             } catch {

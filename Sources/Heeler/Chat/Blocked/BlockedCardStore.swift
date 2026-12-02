@@ -51,6 +51,9 @@ struct BlockedScreenIO: Sendable {
     var sendHeadsUpDigit: (@MainActor @Sendable (
         String, CmuxDialogRead, @escaping @MainActor @Sendable (ANSIScreen) -> Bool
     ) async throws -> Void)? = nil
+    /// Returns the Host fence for this checked write, including the final input in a multi-step answer.
+    var writeAnswer: (@MainActor @Sendable (Typing, @escaping @Sendable (ANSIScreen) async -> Bool,
+        (@MainActor @Sendable (ANSIScreen) -> Bool)?) async throws -> CmuxAnswerFence)? = nil
     /// Called once a final answer's keys have left Heeler (ADR 0046).
     var recordAnswer: (@Sendable (BlockedAnswerKind) async -> Void)? = nil
 
@@ -184,6 +187,11 @@ final class BlockedCardStore {
     let program: ChatProgram
     private(set) var content: Content = .none
     private(set) var headsUp: ClaudeHeadsUp.Shown?
+    private(set) var delivery: AnswerDelivery?
+    @ObservationIgnored private var issuedRead = 0
+    @ObservationIgnored private var appliedRead = 0
+    @ObservationIgnored private var newestFrame: CmuxAnswerFence?
+    @ObservationIgnored private var transcriptClosed: AnswerDelivery?
     private(set) var headsUpAnswered = false
     @ObservationIgnored private var headsUpAttempt: UUID?
 
@@ -197,21 +205,22 @@ final class BlockedCardStore {
     }
 
     func answerHeadsUp(_ digit: String, shown: ClaudeHeadsUp.Shown) async throws {
-        guard headsUp == shown, !headsUpAnswered, headsUpAttempt == nil else { throw TransportError.cancelled }
+        guard headsUp == shown, !headsUpAnswered, headsUpAttempt == nil, delivery == nil else { throw TransportError.cancelled }
+        let receipt = beginDelivery(.headsUp(shown, digit))
         let attempt = UUID()
         headsUpAttempt = attempt
         defer { if headsUpAttempt == attempt { headsUpAttempt = nil } }
         do {
-            try await shown.send(digit, io: io) { [weak self] in
+            receipt.lastWrite = try await shown.send(digit, io: io, fenced: true) { [weak self] in
                 self?.headsUpAttempt == attempt && self?.headsUp == shown
             }
-        } catch let error as ClaudeHeadsUp.DeliveryUnknown {
-            if headsUpAttempt == attempt { headsUpAnswered = true }
+        } catch {
+            finishWrite(receipt, succeeded: false)
             throw error
         }
         if headsUpAttempt == attempt {
             headsUpAnswered = true
-            requestClaudeRead()
+            finishWrite(receipt, succeeded: true)
         }
     }
     /// What the `.unreadable` card says in place of its sentence and key
@@ -264,6 +273,9 @@ final class BlockedCardStore {
 
     func displayedInputSessionChanged() {
         guard captureSessionCheck != nil else { return }
+        discardDelivery()
+        transcriptClosed = nil
+        newestFrame = nil
         inputConversationGeneration += 1
         firstSeen = nil
         shownSessionCheck = nil
@@ -275,7 +287,7 @@ final class BlockedCardStore {
 
     /// Whether Stop acts: also after an answer that showed no effect, as a
     /// way out of a dialog that keeps the card waiting.
-    var canStop: Bool { readRexRequests == nil ? progress != .acting : progress == .ready }
+    var canStop: Bool { delivery == nil && (readRexRequests == nil ? progress != .acting : progress == .ready) }
 
     /// Whether the card takes the Composer's place: while it shows, and
     /// while herdr reports Blocked before a read has decided it, when the
@@ -287,7 +299,7 @@ final class BlockedCardStore {
     /// a Blocked one whose answer just handed the turn back
     /// (`answerHandedTurnBack`).
     var replacesComposer: Bool {
-        content != .none || (activity == .blocked && !answerHandedTurnBack) || awaitsFirstUnknownRead
+        delivery?.request.card != nil || content != .none || (activity == .blocked && !answerHandedTurnBack) || awaitsFirstUnknownRead
     }
 
     @ObservationIgnored private let io: BlockedScreenIO
@@ -471,6 +483,8 @@ final class BlockedCardStore {
 
     /// The Agent or its Host is gone.
     func end() {
+        discardDelivery()
+        transcriptClosed = nil
         isVisible = false
         updateWatching()
         clear()
@@ -515,6 +529,7 @@ final class BlockedCardStore {
     /// whose results confirm an answer or, on Grok Build, whose starts show
     /// it took.
     func update(transcript: ChatTranscript, recordEnd: UInt64? = nil) {
+        if let current = rexRecordEnd, let recordEnd, recordEnd < current, delivery != nil { return }
         let waiting = Set(pendingRequests.compactMap(\.callID))
         let transcriptAdvanced = rexRecordEnd != recordEnd || pendingRequests != transcript.pendingRequests
         pendingRequests = transcript.pendingRequests
@@ -568,6 +583,11 @@ final class BlockedCardStore {
             unconfirmedFingerprint = nil
         }
         resolvedToolUseIDs = resolved
+        if let delivery, delivery.phase != .answering, let floor = delivery.transcriptBarrier,
+           let recordEnd, recordEnd > floor, let id = delivery.request.card?.request?.callID, resolved.contains(id) {
+            transcriptClosed = delivery
+            closeDelivery()
+        }
         // An idle Claude's question reads only while its call is open.
         if !readsScreen, progress != .acting, content != .none { clear() }
         updateWatching()
@@ -665,7 +685,7 @@ final class BlockedCardStore {
     /// Whether the screen may show a dialog the card answers.
     private var readsScreen: Bool {
         let canReadPending = activity != .unknown || (program == .devin && !io.holdsDialogsWhileUnknown)
-        return (program.pinsComposerToSession && !pendingRequests.isEmpty && canReadPending) || activity == .blocked || readsIdleQuestion || readsIdleGatedCall || readsIdleTrust || readsUnknownTrust
+        return delivery != nil || (program.pinsComposerToSession && !pendingRequests.isEmpty && canReadPending) || activity == .blocked || readsIdleQuestion || readsIdleGatedCall || readsIdleTrust || readsUnknownTrust
             || readsWorkingTrust || checksCmuxClaude || readsIdleOnce
     }
 
@@ -698,13 +718,152 @@ final class BlockedCardStore {
         if awaitsFirstUnknownRead { awaitsFirstUnknownRead = false }
     }
 
+    private var hasAnswerEvidence: Bool { io.writeAnswer != nil || checksCmuxClaude || rexRecordEnd != nil || readRexRecordEnd != nil }
+
+    private func tracksAnswer(_ action: DialogAction, on card: BlockedCard) -> Bool {
+        guard hasAnswerEvidence else { return false }
+        switch card.dialog.kind {
+        case .claudeQuestion, .claudeQuestionReview, .codexQuestion, .codexAsyncQuestion, .grokQuestion,
+             .ompQuestion, .ompQuestionReview, .openCodeQuestion, .agyQuestion, .devinQuestion,
+             .droidQuestion, .droidQuestionReview:
+            switch action {
+            case .choose, .submitSelection, .respond, .amend: return true
+            default: return false
+            }
+        default: return false
+        }
+    }
+
+    private func beginDelivery(_ request: AnswerDelivery.Request) -> AnswerDelivery {
+        let receipt = AnswerDelivery(request)
+        receipt.readBarrier = issuedRead
+        receipt.transcriptBarrier = rexRecordEnd
+        receipt.fence = newestFrame
+        delivery = receipt
+        return receipt
+    }
+
+    private func finishUnsent(_ receipt: AnswerDelivery?) {
+        if let receipt, delivery === receipt, receipt.phase == .answering { finishWrite(receipt, succeeded: false) }
+    }
+
+    private func finishWrite(_ receipt: AnswerDelivery, succeeded: Bool) {
+        guard delivery === receipt else { return }
+        receipt.readBarrier = issuedRead
+        receipt.fence = receipt.lastWrite ?? newestFrame
+        receipt.phase = succeeded ? .sent : .notDelivered
+        if succeeded {
+            let clock = clock
+            let deadline = clock.now() + .seconds(5)
+            receipt.deadline = Task { [weak self, weak receipt] in
+                do { try await clock.sleep(max(.zero, deadline - clock.now())) } catch { return }
+                guard !Task.isCancelled, let receipt, self?.delivery === receipt, receipt.phase == .sent else { return }
+                receipt.phase = .notDelivered
+            }
+        }
+        requestClaudeRead()
+    }
+
+    private func discardDelivery() {
+        delivery?.deadline?.cancel()
+        delivery = nil
+    }
+
+    private func closeDelivery() {
+        let question = delivery?.request.card != nil
+        discardDelivery()
+        if question {
+            claudeDialogWatch?.forgetOccupant()
+            clear()
+            quietSince = clock.now()
+        } else {
+            showHeadsUp(nil)
+            headsUpAnswered = false
+        }
+    }
+
+    /// The watcher and the final write's immediate read share the same confirmation rule.
+    private func holdsDelivery(on read: DialogObservation) -> Bool {
+        if let closed = transcriptClosed {
+            if !closed.accepts(read.screen) || read.result.fingerprint.map({ closed.fingerprint?.matches($0) == true }) == true {
+                return true
+            }
+            transcriptClosed = nil
+        }
+        guard let receipt = delivery else { return false }
+        guard receipt.phase != .answering, receipt.accepts(read.screen) else { return true }
+        if case .headsUp(let original, _) = receipt.request {
+            guard let stamp = read.screen.cmuxDialogRead, stamp.showsLiveRows else { return true }
+            if let next = ClaudeHeadsUp.Shown.read(read.screen), next.run == original.run, next.offer == original.offer {
+                headsUp = next
+                return true
+            }
+        } else {
+            switch read.result {
+            case .unrecognized: return true
+            case .dialog(let dialog) where receipt.fingerprint?.matches(dialog.fingerprint) == true: return true
+            default: break
+            }
+        }
+        closeDelivery()
+        return false
+    }
+
+    func retryDelivery(_ receipt: AnswerDelivery) async {
+        guard delivery === receipt, receipt.phase == .notDelivered else { return }
+        receipt.phase = .answering // Reserve the retry before its first asynchronous read.
+        guard let read = await observeBeforeActing(), delivery === receipt,
+              receipt.accepts(read.screen) else {
+            if delivery === receipt { receipt.phase = .notDelivered }
+            return
+        }
+        let retry = receipt.retry
+        if case .headsUp(let original, let digit) = retry {
+            guard let shown = ClaudeHeadsUp.Shown.read(read.screen), shown.run == original.run,
+                  shown.offer == original.offer else { closeDelivery(); requestClaudeRead(); return }
+            discardDelivery()
+            headsUp = shown
+            headsUpAnswered = false
+            do { try await answerHeadsUp(digit, shown: shown) } catch {}
+            return
+        }
+        guard let expected = retry.card, let current = read.result.dialog,
+              expected.dialog.fingerprint.matches(current.fingerprint),
+              expected.conversationGeneration == nil || expected.conversationGeneration == inputConversationGeneration,
+              expected.target == observedDroidTarget,
+              expected.request?.callID == matchingRequest(for: current)?.callID else {
+            receipt.phase = .notDelivered
+            _ = holdsDelivery(on: read)
+            return
+        }
+        discardDelivery()
+        progress = .ready
+        unconfirmedFingerprint = nil
+        present(read)
+        guard case .card(let card) = content, card.dialog.fingerprint.matches(current.fingerprint) else {
+            delivery = receipt
+            receipt.phase = .notDelivered
+            return
+        }
+        switch retry {
+        case .question(_, let action): await perform(action, shownCard: card)
+        case .form(_, let answers): await submit(answers, shownCard: card)
+        case .headsUp: break
+        }
+        if delivery == nil, case .card(let stillShown) = content,
+           stillShown.dialog.fingerprint.matches(current.fingerprint) {
+            receipt.phase = .notDelivered
+            delivery = receipt
+        }
+    }
+
     // MARK: Actions
 
     /// Answers the card's dialog. After an answer that showed no effect only
     /// Stop goes until the screen changes, so a second tap is never a
     /// resend.
     func perform(_ action: DialogAction, shownCard: BlockedCard? = nil) async {
-        guard progress == .ready || (action == .dismiss && canStop), case .card(let shown) = content else { return }
+        guard delivery == nil, progress == .ready || (action == .dismiss && canStop), case .card(let shown) = content else { return }
         if let saved = shownCard?.conversationGeneration, saved != inputConversationGeneration {
             notice = Self.changedMessage
             return
@@ -726,6 +885,8 @@ final class BlockedCardStore {
             notice = String(localized: "Review the full command in this Droid terminal. Chat could not verify its approval details.")
             return
         }
+        let receipt = tracksAnswer(action, on: shown) ? beginDelivery(.question(shown, action)) : nil
+        defer { finishUnsent(receipt) }
         var answered: BlockedCard?
         var answerKind: BlockedAnswerKind = .unknown
         let isConfirmed = await act(
@@ -827,7 +988,7 @@ final class BlockedCardStore {
     /// page once it lists the same answers. A page that shows anything else
     /// stops the answers there, on the generic card.
     func submit(_ answers: [QuestionFormAnswer], shownCard: BlockedCard? = nil) async {
-        guard progress == .ready, case .card(let shown) = content, let form = QuestionForm(card: shown),
+        guard delivery == nil, progress == .ready, case .card(let shown) = content, let form = QuestionForm(card: shown),
             answers.count == form.questions.count
         else { return }
         guard beginRexAnswer(shown, from: shownCard) else { return }
@@ -838,6 +999,8 @@ final class BlockedCardStore {
         }
         progress = .acting
         notice = nil
+        let receipt = hasAnswerEvidence ? beginDelivery(.form(shown, answers)) : nil
+        defer { finishUnsent(receipt) }
         // A text the dialog won't take would stop the answers part way.
         for text in answers.compactMap(\.typedText) {
             do {
@@ -916,6 +1079,10 @@ final class BlockedCardStore {
             stopPartWay(on: page.fingerprint, last: current, reason: reviewProblem)
             return
         }
+        let reviewCard = BlockedCard(conversationGeneration: shown.conversationGeneration, target: shown.target,
+            dialog: page, request: shown.request, rexRecordEnd: shown.rexRecordEnd, cmuxRead: current.screen.cmuxDialogRead)
+        receipt?.retry = .question(reviewCard, .choose(ordinal: submitOption.ordinal))
+        receipt?.fingerprint = page.fingerprint
         guard case .sent = await send(plan.steps, to: page.fingerprint) else { return }
         holdAnsweredRexCall()
         await io.recordAnswer?(.answer)
@@ -1079,6 +1246,7 @@ final class BlockedCardStore {
         // Composer back.
         defer { endFirstUnknownRead() }
         guard !Task.isCancelled, progress != .acting, readsScreen, claudeDialogWatch?.id == watchID else { return }
+        if let observation, holdsDelivery(on: observation) { return }
         if claudeDialogWatch != nil {
             if let screen = observation?.screen, screen.cmuxDialogRead?.showsLiveRows == true {
                 showHeadsUp(ClaudeHeadsUp.Shown.read(screen))
@@ -1203,7 +1371,15 @@ final class BlockedCardStore {
             expectedStepFocus = fresh.result.dialog?.focus
         }
         waitingWhenSent = waitingCalls(answering: fresh.result.dialog)
-        guard case .sent = await send(plan.steps, to: shown) else { return false }
+        var steps = plan.steps
+        if delivery?.request.card != nil, case .expect(let effect) = steps.last {
+            // The final page transition confirms this answer. There are no subsequent keys to guard.
+            switch effect {
+            case .page, .queuedNotice: steps.removeLast()
+            default: break
+            }
+        }
+        guard case .sent = await send(steps, to: shown) else { return false }
         await onSent?()
         return await confirm(plan, on: shown)
     }
@@ -1405,8 +1581,10 @@ final class BlockedCardStore {
                     try await type(.paste(text), over: fingerprint)
                     checked = nil
                 case .expect(let expectation):
-                    let check = await poll(within: timing.expectationWindow) {
-                        expectation.isMet(by: $0, fingerprint: fingerprint)
+                    let fence = delivery?.lastWrite
+                    let check = await poll(within: timing.expectationWindow) { observation in
+                        if let fence, observation.screen.cmuxFrame?.follows(fence) != true { return false }
+                        return expectation.isMet(by: observation, fingerprint: fingerprint)
                     }
                     guard check.isMet else {
                         var reason = stopReason
@@ -1438,6 +1616,9 @@ final class BlockedCardStore {
 
     /// Types over the dialog with `fingerprint`, or over a screen that shows none.
     private func type(_ typing: BlockedScreenIO.Typing, over fingerprint: DialogFingerprint?) async throws {
+        if let receipt = delivery, receipt.phase == .answering, receipt.request.card != nil {
+            receipt.transcriptBarrier = rexRecordEnd
+        }
         let program = program
         let checksFocus = program.pinsComposerToSession || actingRexCard != nil
         let leavesDialogsToCards = readRexRequests != nil && actingRexCard == nil
@@ -1486,12 +1667,20 @@ final class BlockedCardStore {
             if io.typeWhileShowing == nil {
                 guard try await verify(io.readScreen()) else { throw HerdrCoreChatTyping.Refusal(message: Self.changedMessage) }
             }
-            try await io.type(typing, whileShowing: verify)
+            if let receipt = delivery, receipt.request.card != nil, let write = io.writeAnswer {
+                receipt.lastWrite = try await write(typing, verify, nil)
+            } else {
+                try await io.type(typing, whileShowing: verify)
+            }
         } else {
             if leavesDialogsToCards, io.typeWhileShowing == nil {
                 guard try await check(io.readScreen()) else { throw HerdrCoreChatTyping.Refusal(message: Self.changedMessage) }
             }
-            try await io.type(typing, whileShowing: { check($0) })
+            if let receipt = delivery, receipt.request.card != nil, let write = io.writeAnswer {
+                receipt.lastWrite = try await write(typing, { check($0) }, nil)
+            } else {
+                try await io.type(typing, whileShowing: { check($0) })
+            }
         }
     }
 
@@ -1546,7 +1735,7 @@ final class BlockedCardStore {
     }
 
     private func holdAnsweredRexCall() {
-        guard let card = actingRexCard, let key = Self.rexKey(of: card), let session = actingSessionCheck else { return }
+        guard delivery?.request.card == nil, let card = actingRexCard, let key = Self.rexKey(of: card), let session = actingSessionCheck else { return }
         answeredRexKeys[session.sessionID, default: []].insert(key)
         visibleClaudeRun = nil
     }
@@ -1589,6 +1778,25 @@ final class BlockedCardStore {
     /// says whether it showed.
     @discardableResult
     private func confirm(_ plan: DialogActionPlan, on fingerprint: DialogFingerprint) async -> Bool {
+        if let receipt = delivery, receipt.request.card != nil {
+            if let floor = receipt.transcriptBarrier, let end = rexRecordEnd, end > floor,
+               let id = receipt.request.card?.request?.callID, resolvedToolUseIDs.contains(id) {
+                receipt.readBarrier = issuedRead
+                receipt.fence = receipt.lastWrite ?? newestFrame
+                transcriptClosed = receipt
+                closeDelivery()
+                return true
+            }
+            receipt.fingerprint = fingerprint
+            finishWrite(receipt, succeeded: true)
+            progress = .unconfirmed
+            // One read can already carry the closing frame. The watcher handles later frames.
+            if let observation = await observe(), delivery === receipt, !holdsDelivery(on: observation) {
+                sampleClaudeDialog(observation)
+                present(observation)
+            }
+            return delivery !== receipt
+        }
         let confirmation = await poll(within: timing.confirmationWindow) {
             plan.confirmation.isMet(by: $0, fingerprint: fingerprint)
         }
@@ -1743,7 +1951,9 @@ final class BlockedCardStore {
     private func observe() async -> DialogObservation? {
         if checksCmuxClaude, !isVisible || isSuspended || !cmuxConnected { return nil }
         let watchID = claudeDialogWatch?.id
-        guard let screen = try? await io.readScreen() else {
+        issuedRead += 1
+        let number = issuedRead
+        guard var screen = try? await io.readScreen() else {
             if progress == .acting, let watchID, claudeDialogWatch?.id == watchID {
                 sampleClaudeDialog(nil)
             }
@@ -1755,6 +1965,11 @@ final class BlockedCardStore {
             }
             return nil
         }
+        guard number >= appliedRead else { return nil }
+        if let frame = screen.cmuxFrame, let latest = newestFrame, latest.follows(frame) { return nil }
+        appliedRead = number
+        if let frame = screen.cmuxFrame { newestFrame = frame }
+        screen.blockedReadNumber = number
         if program == .devin, awaitingSession {
             droidStartupGuidance = DevinInputBox.guidance(screen) ?? String(localized: "Open this terminal to finish Devin startup. Chat needs the foreground client’s local session lock.")
         }
