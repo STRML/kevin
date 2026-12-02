@@ -69,6 +69,29 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
 
     mutating func prepend(_ lines: [ChatLine]) { append(lines) }
 
+    func trimOffset(maxCount: Int, maxBytes: Int) -> UInt64? {
+        var count = 0
+        var bytes = 0
+        for index in orderedSteps.indices.reversed() {
+            count += 1
+            bytes += orderedSteps[index].length
+            guard count > maxCount || bytes > maxBytes else { continue }
+            return index + 1 < orderedSteps.count ? orderedSteps[index + 1].offset : nil
+        }
+        return nil
+    }
+
+    mutating func drop(before offset: UInt64) {
+        let dropped = orderedSteps.firstIndex { $0.offset >= offset } ?? orderedSteps.count
+        guard dropped > 0 || invalid.contains(where: { $0 < offset }) || oversized.contains(where: { $0 < offset })
+        else { return }
+        orderedSteps.removeFirst(dropped)
+        steps = steps.filter { $0.key >= offset }
+        invalid = invalid.filter { $0 >= offset }
+        oversized = oversized.filter { $0 >= offset }
+        lineage = UUID()
+    }
+
     func transcript(_ context: ChatProjectionContext) -> ChatTranscript {
         let ordered = orderedSteps
         var projection: Projection

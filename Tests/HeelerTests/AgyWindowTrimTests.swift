@@ -1,0 +1,165 @@
+#if DEBUG
+import Foundation
+import Testing
+
+@testable import Heeler
+
+/// Chat holds the steps it read, and a long conversation read back through older pages holds all of them. While the
+/// timeline follows the tail nobody sees the top of that window, so the engine lets go of it and reads it again when
+/// the reader scrolls there.
+@MainActor
+@Suite("Antigravity window trim", .serialized)
+struct AgyWindowTrimTests {
+    private static let id = "00000000-0000-4000-8000-0000000000bb"
+    private static let path = "/home/dev/.gemini/antigravity-cli/brain/\(id)/.system_generated/logs/transcript_full.jsonl"
+
+    private static func milliseconds(since start: ContinuousClock.Instant) -> Double {
+        let elapsed = ContinuousClock.now - start
+        return Double(elapsed.components.attoseconds) / 1e15 + Double(elapsed.components.seconds) * 1000
+    }
+
+    // MARK: Reducer
+
+    @Test(arguments: AgyIncrementalProjectionTests.fixtures)
+    func aReducerThatDroppedTheStepsBeforeAnOffsetEqualsOneThatNeverHeldThem(fixture: String) throws {
+        let all = try ChatFixture.lines("agy/\(fixture).jsonl")
+        for cut in stride(from: 1, to: all.count, by: 2) {
+            var dropped = AgyTranscriptReducer()
+            dropped.append(all)
+            _ = dropped.transcript(ChatProjectionContext(windowStart: 0, activity: .working))
+            dropped.drop(before: all[cut].offset)
+            var never = AgyTranscriptReducer()
+            never.append(Array(all[cut...]))
+            for activity in [ChatAgentActivity.working, .idle] {
+                let context = ChatProjectionContext(windowStart: all[cut].offset, activity: activity)
+                #expect(dropped.transcript(context) == never.transcript(context), "\(fixture) dropped before line \(cut), \(activity)")
+            }
+        }
+    }
+
+    @Test func aReducerOverItsCapNamesTheOffsetThatKeepsTheNewestStepsUnderIt() throws {
+        var conversation = AgySyntheticTranscript()
+        var framer = JSONLLineFramer(startOffset: 0)
+        var reducer = AgyTranscriptReducer()
+        let lines = framer.append(conversation.conversation(steps: 3_000))
+        reducer.append(lines)
+        #expect(reducer.trimOffset(maxCount: 3_000, maxBytes: .max) == nil, "a window at its cap named an offset")
+        let cut = try #require(reducer.trimOffset(maxCount: 1_000, maxBytes: .max))
+        let kept = lines.filter { $0.offset >= cut }
+        #expect(kept.count <= 1_000 && kept.count >= 990, "keeping from \(cut) holds \(kept.count) steps")
+        let bytes = try #require(reducer.trimOffset(maxCount: .max, maxBytes: 2 << 20))
+        let keptBytes = lines.filter { $0.offset >= bytes }.reduce(0) { $0 + $1.length }
+        #expect(keptBytes <= 2 << 20, "keeping from \(bytes) holds \(keptBytes) bytes")
+    }
+
+    // MARK: Engine
+
+    private static func engine(_ files: VirtualHostFiles) -> ChatConversationEngine {
+        ChatConversationEngine(
+            reference: ConversationReference(program: .agy, sessionID: id),
+            cacheKey: ChatCacheKey(hostID: UUID(), herdrSession: "", program: .agy, conversationID: id),
+            files: files.hostFiles(), cache: VolatileChatTranscriptCache(), adapter: .agy)
+    }
+
+    private static func fill(_ engine: ChatConversationEngine, to count: Int, context: ChatProjectionContext) async
+        -> ChatConversationSnapshot
+    {
+        var snapshot = await engine.open(directories: ["/home/dev/proj"], context: context)
+        var requests = 0
+        while snapshot.transcript.entries.count < count, snapshot.older != .reachedStart, requests < 400 {
+            snapshot = await engine.loadOlder(context: context, automatic: false)
+            requests += 1
+        }
+        return snapshot
+    }
+
+    private static func tailIDs(_ snapshot: ChatConversationSnapshot) -> [ChatEntry] {
+        Array(snapshot.transcript.entries.suffix(200))
+    }
+
+    @Test func aWindowFilledByOlderPagesStaysUntilTheTimelineFollowsTheTail() async throws {
+        var conversation = AgySyntheticTranscript()
+        let files = VirtualHostFiles()
+        await files.write(conversation.conversation(steps: 8_000), at: Self.path)
+        let engine = Self.engine(files)
+        let reading = ChatProjectionContext(activity: .idle, followsTail: false)
+        var snapshot = await Self.fill(engine, to: 4_000, context: reading)
+        let held = snapshot.transcript.entries.count
+        #expect(held >= 4_000)
+        for chunk in conversation.tail(steps: 20) {
+            await files.append(chunk, to: Self.path)
+            snapshot = await engine.poll(context: reading)
+        }
+        #expect(snapshot.transcript.entries.count >= held, "a window the reader scrolled in lost entries")
+    }
+
+    @Test func aFollowedWindowOverItsCapLetsGoOfItsTopAndReadsItAgainOnRequest() async throws {
+        var conversation = AgySyntheticTranscript()
+        let files = VirtualHostFiles()
+        await files.write(conversation.conversation(steps: 8_000), at: Self.path)
+        let trimming = Self.engine(files)
+        let keeping = Self.engine(files)
+        let reading = ChatProjectionContext(activity: .idle, followsTail: false)
+        let following = ChatProjectionContext(activity: .idle, followsTail: true)
+        var trimmed = await Self.fill(trimming, to: 4_000, context: reading)
+        var kept = await Self.fill(keeping, to: 4_000, context: reading)
+        let heldBefore = trimmed.transcript.entries.count
+        let startBefore = try #require(trimmed.windowStart)
+
+        for chunk in conversation.tail(steps: 50) {
+            await files.append(chunk, to: Self.path)
+            trimmed = await trimming.poll(context: following)
+            kept = await keeping.poll(context: reading)
+        }
+
+        let startAfter = try #require(trimmed.windowStart)
+        print("TIMING agy.trim heldBefore=\(heldBefore) heldAfter=\(trimmed.transcript.entries.count)")
+        #expect(startAfter > startBefore, "the window still starts at \(startAfter)")
+        #expect(trimmed.transcript.entries.count <= 3_000, "\(trimmed.transcript.entries.count) entries held while following")
+        #expect(trimmed.transcript.entries.count >= 1_500, "the trim left only \(trimmed.transcript.entries.count) entries")
+        #expect(trimmed.older == .available, "the head was not reached: \(trimmed.older)")
+        #expect(Self.tailIDs(trimmed) == Self.tailIDs(kept), "the newest entries differ from a window that kept everything")
+
+        let mark = await files.reads.count
+        let back = await trimming.loadOlder(context: reading, automatic: false)
+        #expect(back.transcript.entries.count > trimmed.transcript.entries.count, "older history was not read again")
+        #expect(back.windowStart ?? .max < startAfter)
+        let read = await files.reads.dropFirst(mark).reduce(0) { $0 + $1.maxBytes }
+        #expect(read <= 12 << 20, "one older page requested \(read) bytes")
+        #expect(Self.tailIDs(back) == Self.tailIDs(kept))
+    }
+
+    @Test func eachAppendCostsTheSameWhateverTheWindowThatWasRequested() async throws {
+        var conversation = AgySyntheticTranscript()
+        let files = VirtualHostFiles()
+        await files.write(conversation.conversation(steps: 24_000), at: Self.path)
+        let engine = Self.engine(files)
+        let reading = ChatProjectionContext(activity: .idle, followsTail: false)
+        let following = ChatProjectionContext(activity: .idle, followsTail: true)
+        var snapshot = await engine.open(directories: ["/home/dev/proj"], context: reading)
+        var means: [(requested: Int, held: Int, mean: Double)] = []
+        for requested in [500, 2_000, 10_000] {
+            var requests = 0
+            while snapshot.transcript.entries.count < requested, snapshot.older != .reachedStart, requests < 400 {
+                snapshot = await engine.loadOlder(context: reading, automatic: false)
+                requests += 1
+            }
+            var total = 0.0
+            var held = 0
+            for chunk in conversation.tail(steps: 50) {
+                await files.append(chunk, to: Self.path)
+                let start = ContinuousClock.now
+                snapshot = await engine.poll(context: following)
+                total += Self.milliseconds(since: start)
+                held = max(held, snapshot.transcript.entries.count)
+            }
+            print("TIMING agy.trim.cost requested=\(requested) heldMax=\(held) appendMeanMs=\(total / 50)")
+            means.append((requested, held, total / 50))
+        }
+        let first = try #require(means.first)
+        let last = try #require(means.last)
+        #expect(last.held <= 4_000, "\(last.held) entries held after asking for \(last.requested)")
+        #expect(last.mean <= first.mean * 2 + 15, "an append cost \(last.mean) ms after \(last.requested) against \(first.mean) ms")
+    }
+}
+#endif

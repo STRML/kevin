@@ -455,6 +455,11 @@ extension TranscriptFollower: ChatTranscriptSource {
         olderSearchEnd = windowStart ?? 0
     }
 
+    mutating func dropWindow(before offset: UInt64) {
+        guard let start = windowStart, offset > start, offset <= readOffset else { return }
+        windowStart = offset
+    }
+
     /// Spent once the window has moved back `olderSearch` bytes since the
     /// request began.
     var olderSearchExhausted: Bool {

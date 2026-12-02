@@ -1691,11 +1691,16 @@ struct ChatProjectionContext: Equatable, Sendable {
 
     var requiresIndependentInputSession: Bool
 
+    /// Whether the timeline is showing the newest entries, so the top of the
+    /// window is out of sight and may be let go of.
+    var followsTail: Bool
+
     init(
         windowStart: UInt64 = 0, activity: ChatAgentActivity = .unknown, skillNames: Set<String> = [],
-        requiresIndependentInputSession: Bool = false
+        requiresIndependentInputSession: Bool = false, followsTail: Bool = false
     ) {
         self.requiresIndependentInputSession = requiresIndependentInputSession
+        self.followsTail = followsTail
         self.windowStart = windowStart
         self.activity = activity
         self.skillNames = skillNames
@@ -1722,10 +1727,20 @@ protocol ChatTranscriptReducer: Sendable {
     /// row. Nil when the line no longer holds that call, as after the file
     /// was rewritten.
     func output(of line: ChatLine, for tool: ChatToolActivity) -> ChatToolOutput?
+    /// Where the window would start to hold at most `maxCount` of the newest
+    /// lines and `maxBytes` of them; nil when it already does, or when the
+    /// program's reducer keeps no window to trim.
+    func trimOffset(maxCount: Int, maxBytes: Int) -> UInt64?
+    /// Lets go of the lines that start before `offset`.
+    mutating func drop(before offset: UInt64)
 }
 
 extension ChatTranscriptReducer {
     var unsupportedFormat: String? { nil }
+
+    func trimOffset(maxCount: Int, maxBytes: Int) -> UInt64? { nil }
+
+    mutating func drop(before offset: UInt64) {}
 
     func output(of line: ChatLine, for tool: ChatToolActivity) -> ChatToolOutput? { nil }
 }
