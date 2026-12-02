@@ -168,6 +168,16 @@ struct ChatTextSettingsTests {
             #expect(caretIsVisible(), "width \(width), caret \(editor.caretRect(for: selection.end)), bounds \(editor.bounds), content \(editor.contentSize)")
             #expect(abs(editor.bounds.height - cap) <= 1 && editor.contentOffset.y > 0)
         }
+        let lastCaret = editor.caretRect(for: editor.endOfDocument)
+        let evidence = "width \(width), end caret \(lastCaret), editor \(editor.bounds), content \(editor.contentSize)"
+        print("COMPOSER_CARET \(evidence)")
+        #expect(lastCaret.maxY <= editor.contentSize.height + 1, "\(evidence)")
+        editor.selectedRange = NSRange(location: 0, length: (editor.text as NSString).length)
+        editor.insertText("short")
+        try await settle { editor.bounds.height <= middleHeight && !editor.isScrollEnabled }
+        #expect(editor.text == "short")
+        #expect(editor.bounds.height <= middleHeight && !editor.isScrollEnabled)
+        #expect(abs(editor.contentOffset.y + editor.adjustedContentInset.top) <= 1)
     }
 
     @MainActor private func makeWindow(hosting controller: UIViewController) throws -> UIWindow {

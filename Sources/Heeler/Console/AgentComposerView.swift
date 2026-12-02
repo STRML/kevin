@@ -1486,12 +1486,21 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
             onEdit(textView.text, textView.selectedRange)
             onComposingChange(textView.markedTextRange != nil)
             textView.invalidateIntrinsicContentSize()
+            (textView as? AgentComposerUITextView)?.requestCaretLayout()
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             (textView as? AgentComposerUITextView)?.requestCaretLayout()
             onEdit(textView.text, textView.selectedRange)
             onComposingChange(textView.markedTextRange != nil)
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate { (scrollView as? AgentComposerUITextView)?.resumeDeferredCaretLayout() }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            (scrollView as? AgentComposerUITextView)?.resumeDeferredCaretLayout()
         }
 
         func textView(
@@ -1574,6 +1583,20 @@ final class AgentComposerUITextView: UITextView {
     var claimsKeyboardWhenReady = false
     private var laidOutSize: CGSize = .zero
     private var needsCaretLayout = true
+    private var deferredCaretLayout = false
+    private var endOfDraftHeight: CGFloat = 0
+    private var nativeContentSize: CGSize?
+
+    // After a wrap-width change UIKit can report a scroll extent one line
+    // shorter than its own end caret. Keep the last line reachable even if
+    // UIKit publishes that shorter size again after laying out the editor.
+    override var contentSize: CGSize {
+        get { super.contentSize }
+        set {
+            nativeContentSize = newValue
+            super.contentSize = CGSize(width: newValue.width, height: max(newValue.height, endOfDraftHeight))
+        }
+    }
     /// Sends the draft for a hardware Return, the way the Send button does.
     var onHardwareReturn: (() -> Void)?
     /// Stages the clipboard's image or video. A text view takes only text, so
@@ -1768,25 +1791,53 @@ final class AgentComposerUITextView: UITextView {
         setNeedsLayout()
     }
 
+    func resumeDeferredCaretLayout() {
+        if deferredCaretLayout { setNeedsLayout() }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         defer { updateEdgeFade() }
         let size = bounds.size
-        guard size.width > 0, size.height > 0, needsCaretLayout || size != laidOutSize else { return }
+        let scrolling = isTracking || isDragging || isDecelerating
+        guard size.width > 0, size.height > 0,
+              needsCaretLayout || size != laidOutSize || (deferredCaretLayout && !scrolling)
+        else { return }
         needsCaretLayout = false
+        deferredCaretLayout = false
         laidOutSize = size
 
-        // SwiftUI can measure other widths before choosing this one. The actual
-        // viewport determines whether UIKit's vertical pan recognizer is enabled.
-        let scrolls = textContainer.maximumNumberOfLines == 0
-            && draftSize(fitting: size.width).height > size.height + 0.5
-        if isScrollEnabled != scrolls { isScrollEnabled = scrolls }
-        guard scrolls, isFirstResponder, !isTracking, !isDragging, !isDecelerating,
-              let selection = selectedTextRange, selection.isEmpty
-        else { return }
+        updateDraftScrolling(in: size)
+        guard isScrollEnabled, isFirstResponder, let selection = selectedTextRange, selection.isEmpty else { return }
+        if scrolling {
+            deferredCaretLayout = true
+            return
+        }
         let caret = caretRect(for: selection.end)
         if !caret.isEmpty && !bounds.inset(by: adjustedContentInset).contains(caret) {
             scrollRectToVisible(caret, animated: false)
+        }
+    }
+
+    private func updateDraftScrolling(in size: CGSize) {
+        // SwiftUI can measure other widths before choosing this one. The actual
+        // viewport determines whether UIKit's vertical pan recognizer is enabled.
+        let expanded = textContainer.maximumNumberOfLines == 0
+        let fittedHeight = expanded ? draftSize(fitting: size.width).height : 0
+        let lastCaret = expanded ? caretRect(for: endOfDocument) : .zero
+        let lastLineBottom = lastCaret.isEmpty ? 0 : ceil(lastCaret.maxY + textContainerInset.bottom)
+        let scrolls = expanded && max(fittedHeight, lastLineBottom) > size.height + 0.5
+        let minimumHeight = scrolls ? lastLineBottom : 0
+        if endOfDraftHeight != minimumHeight {
+            let measured = nativeContentSize ?? super.contentSize
+            endOfDraftHeight = minimumHeight
+            if super.contentSize.height != max(measured.height, minimumHeight) {
+                contentSize = measured
+            }
+        }
+        if isScrollEnabled != scrolls {
+            isScrollEnabled = scrolls
+            if !scrolls { setContentOffset(CGPoint(x: 0, y: -adjustedContentInset.top), animated: false) }
         }
     }
 
