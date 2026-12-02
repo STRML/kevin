@@ -1213,7 +1213,6 @@ struct TerminalAgentSwitcherRow: View {
     private static let composerGlyphPointSize: CGFloat = 14
     private static let glyphSlotSize: CGFloat = 18
     private static let groupedGlyphOffset: CGFloat = 2
-    @Environment(\.inTypingNavigation) private var inHeader
     @Environment(\.displayScale) private var displayScale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.agentSwitcherScroll) private var scroll
@@ -1226,18 +1225,12 @@ struct TerminalAgentSwitcherRow: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            HStack(spacing: 0) {
-                StripRepresentable(switcher: switcher, scroll: scroll, minimumHeight: minimumHeight)
-                Rectangle()
-                    .fill(Color(uiColor: .separator))
-                    .frame(width: hairline, height: min(rowHeight - 16, max(20, rowHeight * 0.5)))
-                if inHeader, geometry.size.width < expandedControlsWidth + 80 {
-                    compactKeyboardMenu
-                } else {
-                    keyboardButtons
-                }
-            }
+        HStack(spacing: 0) {
+            StripRepresentable(switcher: switcher, scroll: scroll, minimumHeight: minimumHeight)
+            Rectangle()
+                .fill(Color(uiColor: .separator))
+                .frame(width: hairline, height: min(rowHeight - 16, max(20, rowHeight * 0.5)))
+            keyboardButtons
         }
         .frame(height: rowHeight)
         .background(alignment: .top) {
@@ -1246,26 +1239,6 @@ struct TerminalAgentSwitcherRow: View {
                 .frame(height: hairline)
         }
         .background(ThemeVeil.strip)
-    }
-
-    private var expandedControlsWidth: CGFloat {
-        52 + (modeControl == nil ? 0 : 44) + (isKeyboardUp && switchKeyboard != nil ? 44 : 0)
-    }
-
-    private var compactKeyboardMenu: some View {
-        Menu {
-            Button(isKeyboardUp ? String(localized: "Dismiss keyboard") : String(localized: "Show keyboard"), action: toggleKeyboard)
-            if isKeyboardUp, let switchKeyboard {
-                Button(isToolsKeyboardPresented ? String(localized: "Show iOS keyboard") : String(localized: "Show tools keyboard"),
-                       action: switchKeyboard)
-            }
-            if case let .button(_, label, _, action) = modeControl {
-                Button(label, action: action)
-            }
-        } label: {
-            Image(systemName: "keyboard").frame(width: 44, height: rowHeight).contentShape(.rect)
-        }
-        .accessibilityLabel("Keyboard controls")
     }
 
     @ViewBuilder private var keyboardButtons: some View {

@@ -1170,7 +1170,7 @@ struct AgentTerminalView: View {
                 palette: themePalette)
         }
         .padding(.top, terminalTopInset)
-        .typingNavigationHeader {
+        .typingNavigationHeader(headerTop: backHeaderTop, contentTop: terminalTopInset) {
             ZStack(alignment: .top) {
                 if headerControlPlacement == .floating || isBackHeaderExpanded || connectionRecoveryTitle != nil {
                     AgentDetailHeaderBackdrop(color: themePalette.background, top: backHeaderTop)

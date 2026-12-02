@@ -117,7 +117,6 @@ struct AgentDetailHeader: View {
 
     @Environment(\.consoleTabs) private var consoleTabs
     @Environment(\.movesConsoleTabsForTyping) private var movesConsoleTabsForTyping
-    @Environment(\.typingNavigation) private var typingNavigation
     @State private var trailingWidth: CGFloat = 0
     @State private var trailingSafeInset: CGFloat = 0
     @State private var frame = CGRect.zero
@@ -164,15 +163,13 @@ struct AgentDetailHeader: View {
         let _ = PerfTrace.count("AgentDetailHeader.body")
         HStack(alignment: .top, spacing: Self.rowSpacing) {
             leadingSlot
-            if movesConsoleTabsForTyping, let consoleTabs {
+            if movesConsoleTabsForTyping, controlPlacement != .horizontalToolbar, let consoleTabs {
                 ConsoleTabsMenu(control: consoleTabs)
                     .labelStyle(.iconOnly)
                     .frame(width: Self.controlSize, height: Self.controlSize)
                     .background(ThemeVeil.strip, in: Capsule())
             }
-            if let typingNavigation {
-                typingNavigation.environment(\.inTypingNavigation, true).frame(maxWidth: .infinity)
-            } else if showsTitle, let title {
+            if showsTitle, let title {
                 titlePill(title)
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
             } else {
@@ -189,6 +186,13 @@ struct AgentDetailHeader: View {
         }
         .padding(.leading, trailingSafeInset)
         .foregroundStyle(palette.foreground)
+        .toolbar {
+            if controlPlacement == .horizontalToolbar, movesConsoleTabsForTyping, let consoleTabs {
+                ToolbarItem(placement: .topBarLeading) {
+                    ConsoleTabsMenu(control: consoleTabs)
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -197,10 +201,10 @@ struct AgentDetailHeader: View {
             if let onBack {
                 AgentDetailHeaderBackButton(attentionCount: attentionCount, action: onBack)
                     .frame(
-                        width: showsTitle && typingNavigation == nil
+                        width: showsTitle
                             ? max(barSlot(\.leading), AgentDetailHeaderBackButton.width(count: attentionCount)) : nil,
                         alignment: .leading)
-            } else if showsTitle || (typingNavigation != nil && controlPlacement == .horizontalToolbar) {
+            } else if showsTitle {
                 Color.clear.frame(width: barSlot(\.leading))
             }
         }
@@ -210,7 +214,7 @@ struct AgentDetailHeader: View {
     private var trailingControls: some View {
         switch controlPlacement {
         case .horizontalToolbar:
-            if showsTitle || typingNavigation != nil {
+            if showsTitle {
                 Color.clear.frame(width: barSlot(\.trailing), height: Self.controlSize)
             }
         case .floating where holdsControlRoom:
@@ -929,19 +933,10 @@ private struct TypingNavigationPreference: PreferenceKey {
     }
 }
 
-private struct TypingNavigationKey: EnvironmentKey {
-    static var defaultValue: AnyView? { nil }
-}
-
 extension EnvironmentValues {
-    var typingNavigation: AnyView? {
-        get { self[TypingNavigationKey.self] }
-        set { self[TypingNavigationKey.self] = newValue }
-    }
     @Entry var movesConsoleTabsForTyping = false
     @Entry var consoleKeyboardNavigation: ConsoleKeyboardNavigation? = nil
     @Entry var hostsTypingNavigation = false
-    @Entry var inTypingNavigation = false
 }
 
 struct TypingNavigationSlot<Bar: View>: View {
@@ -960,14 +955,39 @@ struct TypingNavigationSlot<Bar: View>: View {
     }
 }
 
-extension View {
-    func typingNavigationHeader<Header: View>(@ViewBuilder _ header: @escaping () -> Header) -> some View {
-        overlayPreferenceValue(TypingNavigationPreference.self) { switcher in
-            header()
-                .environment(\.typingNavigation, switcher)
+private struct TypingNavigationHeader<Header: View>: ViewModifier {
+    let headerTop: CGFloat
+    let contentTop: CGFloat
+    @ViewBuilder let header: () -> Header
+    @Environment(\.detailBarRow) private var nativeBar
+    @State private var rowHeight: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        let rowTop = max(headerTop + AgentDetailHeader.controlSize, nativeBar?.bottom ?? 0, contentTop)
+        content
+            .padding(.top, rowHeight > 0 ? rowTop - contentTop + rowHeight : 0)
+            .overlayPreferenceValue(TypingNavigationPreference.self) { switcher in
+                ZStack(alignment: .top) {
+                    header()
+                    VStack(spacing: 0) {
+                        if let switcher { switcher }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeight = $0 }
+                    .padding(.top, rowTop)
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        }
-        .environment(\.hostsTypingNavigation, true)
+            }
+            .environment(\.hostsTypingNavigation, true)
+    }
+}
+
+extension View {
+    func typingNavigationHeader<Header: View>(
+        headerTop: CGFloat, contentTop: CGFloat, @ViewBuilder _ header: @escaping () -> Header
+    ) -> some View {
+        modifier(TypingNavigationHeader(headerTop: headerTop, contentTop: contentTop, header: header))
     }
 }
 
