@@ -932,9 +932,13 @@ struct AgyMountedFrameTests {
         #expect(runningAtEnd == 1, "\(runningAtEnd) background commands running at the end, one was launched and never ended (\(label))")
         #expect(stalledMembers.isEmpty, "\(stalledMembers.count) written members were never read again (\(label))")
         if scale >= 10 {
+            let considered = await files.statuses.contains(Soak.coordinatorCompact)
             let ownRead = await files.returnedEnd(of: Soak.coordinatorCompact)
             let ownSize = (try await files.fileStatus(atPath: Soak.coordinatorCompact))?.size ?? 0
-            print("PERF agy.soak.selffollow scale=\(label) coordinatorCompactMB=\(ownSize / 1_048_576) returnedEnd=\(ownRead)")
+            print(
+                "PERF agy.soak.selffollow scale=\(label) coordinatorCompactMB=\(ownSize / 1_048_576) returnedEnd=\(ownRead) "
+                    + "statted=\(considered) freshOpenOnly=true")
+            #expect(considered, "the follower never looked at the coordinator's compact transcript, so zero bytes proves nothing (\(label))")
             #expect(ownSize > 16 << 20, "the coordinator's compact transcript is \(ownSize) bytes, not over the follower's limit")
             #expect(ownRead == 0, "the coordinator's own compact transcript was read to \(ownRead) of \(ownSize) bytes (\(label))")
         }
