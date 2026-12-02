@@ -1,4 +1,5 @@
 #if DEBUG
+import Darwin
 import Foundation
 import SwiftUI
 import Testing
@@ -90,6 +91,12 @@ struct SwarmSheetSoakTests {
         #else
             return 0
         #endif
+    }
+
+    /// The footprint after the allocator hands back what it has freed, so growth read from it is memory still in use.
+    private static func relievedFootprint() -> Double {
+        malloc_zone_pressure_relief(nil, 0)
+        return Double(footprint()) / 1_048_576
     }
 
     private static func members(step: Int) -> [AgySwarmSnapshot.Member] {
@@ -255,6 +262,11 @@ struct SwarmSheetSoakTests {
         try await pollSoak(postEvery: Self.postEvery, workersAdvance: false, label: "swarm.soak.poll.boardOnly")
     }
 
+    /// A post on every poll, 300 of them: growth that stays linear here is retained per post, growth that levels off is a cache filling.
+    @Test func theRealSheetOverTheRealChatPollWithAPostOnEveryPollStaysFlat() async throws {
+        try await pollSoak(postEvery: 1, workersAdvance: false, label: "swarm.soak.poll.dense")
+    }
+
     /// Workers advance and no post ever arrives: the footprint that grows here is the refresh, not the posts.
     @Test func theRealSheetOverTheRealChatPollOnAnUnchangedBoardStaysFlat() async throws {
         try await pollSoak(postEvery: Self.publishes + 1, workersAdvance: true, label: "swarm.soak.poll.still")
@@ -344,6 +356,8 @@ struct SwarmSheetSoakTests {
             try await Task.sleep(for: .milliseconds(20))
         } while ContinuousClock.now < deadline
         let mounted = try #require(list, "the real sheet never showed \(held) rows")
+        try await Task.sleep(for: .milliseconds(300))
+        let relievedStart = Self.relievedFootprint()
 
         var samples: [Sample] = []
         let probe = StallProbe()
@@ -381,6 +395,17 @@ struct SwarmSheetSoakTests {
                     heights: counts.heights, posts: mounted.numberOfItems(inSection: 0),
                     stepWallMilliseconds: stepWallMilliseconds, mainStallMilliseconds: mainStallMilliseconds))
         }
+        let relievedEnd = Self.relievedFootprint()
+        presentation.open = false
+        for _ in 0..<10 {
+            try await Task.sleep(for: .milliseconds(100))
+            window.layoutIfNeeded()
+        }
+        let relievedAfterDismiss = Self.relievedFootprint()
+        print(
+            "GROWTH \(label).relieved posts=\(held) startMB=\(relievedStart) endMB=\(relievedEnd) "
+                + "afterDismissMB=\(relievedAfterDismiss) heldMB=\(relievedEnd - relievedStart) "
+                + "keptAfterDismissMB=\(relievedAfterDismiss - relievedStart)")
         try Self.report(samples, held: held, label: label)
         let steps = chat.agySwarm?.members.map(\.steps).max() ?? 0
         if workersAdvance { #expect(steps >= 10, "the worker transcripts advanced to \(steps) steps") }
