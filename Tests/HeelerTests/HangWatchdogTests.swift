@@ -16,16 +16,19 @@ struct HangWatchdogTests {
         let clock = Clock()
         let recorded = OSAllocatedUnfairLock(initialState: [(report: DiagnosticReport, isSettled: Bool)]())
         let screen = OSAllocatedUnfairLock(initialState: "Agents")
+        /// How many stacks the watchdog asked for.
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
         let watchdog: HangWatchdog
 
         /// `stacks` are what the sampler answers in turn, the last one for good; none means it cannot sample.
         init(stacks: [[UInt]] = []) {
-            let clock = clock, recorded = recorded, screen = screen
+            let clock = clock, recorded = recorded, screen = screen, attempts = attempts
             let queue = OSAllocatedUnfairLock(initialState: stacks)
             watchdog = HangWatchdog(
                 now: { clock.now }, context: { screen.withLock { $0 } },
                 sampler: {
-                    queue.withLock { $0.count > 1 ? $0.removeFirst() : $0.first }
+                    attempts.withLock { $0 += 1 }
+                    return queue.withLock { $0.count > 1 ? $0.removeFirst() : $0.first }
                 },
                 record: { report, isSettled in recorded.withLock { $0.append((report, isSettled)) } })
         }
@@ -162,6 +165,18 @@ struct HangWatchdogTests {
         #expect(offsets(top) == [3, 4])
         #expect(top["count"] as? Int == 2)
         #expect(diagnostic["samples"] as? Int == 4)
+    }
+
+    @Test func aSamplerThatCannotReadTheThreadIsNotAskedAgainAfterTenSeconds() {
+        let rig = Rig()
+        rig.watchdog.mainTicked()
+        for _ in 0..<300 {
+            rig.clock.advance(0.1)
+            rig.watchdog.check()
+        }
+        let asked = rig.attempts.withLock { $0 }
+        #expect(asked <= HangWatchdog.mostSamples)
+        #expect(asked >= HangWatchdog.mostSamples - 10)
     }
 
     @Test func aStallPastTenSecondsStopsBeingSampledAndKeepsTheLastWrite() {

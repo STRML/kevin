@@ -11,8 +11,10 @@ final class HangWatchdog: Sendable {
     /// A stall that no stack could be taken of is still noted once it is this long.
     static let markerThreshold: TimeInterval = 2
     static let interval: TimeInterval = 0.1
-    /// Ten seconds of stacks.
+    /// Ten seconds of attempts at a stack, successful or not.
     static let mostSamples = 100
+    /// A stall is sampled only this long, whatever the attempts say.
+    static let sampleWindow: TimeInterval = 11
     /// Stacks taken between writes of the report.
     static let samplesPerWrite = 10
 
@@ -21,6 +23,8 @@ final class HangWatchdog: Sendable {
         /// Set by the main thread when it answers, so that the watchdog's thread writes the end.
         var endedAt: Date?
         var profile = StallProfile()
+        /// Stacks tried for, whether or not the thread could be read.
+        var attempts = 0
         var unsaved = 0
         var wrote = false
     }
@@ -48,8 +52,16 @@ final class HangWatchdog: Sendable {
     private let runningTimer = OSAllocatedUnfairLock<(any DispatchSourceTimer)?>(initialState: nil)
     private let tickPending = OSAllocatedUnfairLock(initialState: false)
 
+    /// Elapsed time must not jump with the wall clock, so this runs on the uptime clock from a
+    /// wall-clock origin; the dates it gives are for names and reports.
+    static let monotonicNow: @Sendable () -> Date = {
+        origin.wall.addingTimeInterval(ProcessInfo.processInfo.systemUptime - origin.uptime)
+    }
+
+    private static let origin = (wall: Date(), uptime: ProcessInfo.processInfo.systemUptime)
+
     init(
-        now: @escaping @Sendable () -> Date = { Date() },
+        now: @escaping @Sendable () -> Date = HangWatchdog.monotonicNow,
         context: @escaping @Sendable () -> String,
         details: @escaping @Sendable () -> [String: any Sendable] = { [:] },
         sampler: @escaping @Sendable () -> [UInt]? = { nil },
@@ -93,7 +105,9 @@ final class HangWatchdog: Sendable {
             guard state.active, now().timeIntervalSince(state.lastTick) >= Self.sampleThreshold else { return .idle }
             let began = state.lastTick
             if state.stall == nil { state.stall = Stall(began: began) }
-            return (state.stall?.profile.total ?? 0) < Self.mostSamples ? .sample : .idle
+            let attempts = state.stall?.attempts ?? 0
+            let elapsed = now().timeIntervalSince(began)
+            return attempts < Self.mostSamples && elapsed < Self.sampleWindow ? .sample : .idle
         }
         switch step {
         case .idle: break
@@ -107,6 +121,7 @@ final class HangWatchdog: Sendable {
         let time = now()
         let toWrite = state.withLock { state -> Stall? in
             guard var stall = state.stall, stall.endedAt == nil else { return nil }
+            stall.attempts += 1
             if let stack {
                 stall.profile.add(stack)
                 stall.unsaved += 1
@@ -116,7 +131,7 @@ final class HangWatchdog: Sendable {
             let seconds = time.timeIntervalSince(stall.began)
             let due = stall.wrote ? stall.unsaved >= Self.samplesPerWrite
                 : stall.profile.total > 0 || seconds >= Self.markerThreshold
-            let full = stall.profile.total >= Self.mostSamples && stall.unsaved > 0
+            let full = stall.attempts >= Self.mostSamples && stall.unsaved > 0
             guard due || full else {
                 state.stall = stall
                 return nil

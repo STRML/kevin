@@ -69,8 +69,9 @@ enum DiagnosticsRuntime {
         startWatchdogs(store: store)
     }
 
-    /// Each report is on disk before the call returns, because the app may be killed next. The
-    /// list and the Mac copy hear of a stall once it has ended, not on each of its writes.
+    /// Each report is on disk before the call returns, because the app may be killed next. A stall
+    /// that is still going is kept out of the list and the Mac copy until it ends, or until the next
+    /// launch finds it, so neither takes a version that is about to change.
     private static func startWatchdogs(store: DiagnosticsStore) {
         let folder = store.folder
         let reload: @Sendable () -> Void = { Task { @MainActor in store.reload() } }
@@ -80,7 +81,7 @@ enum DiagnosticsRuntime {
             details: { DiagnosticsContext.snapshot() },
             sampler: { sampler?.sample() },
             record: { report, isSettled in
-                folder.write(report)
+                folder.write(report, isSettled: isSettled)
                 if isSettled { reload() }
             })
         let center = NotificationCenter.default

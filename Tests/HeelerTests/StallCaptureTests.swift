@@ -115,3 +115,63 @@ struct StallCaptureTests {
         #expect(DiagnosticReport(file: report.file)?.id == report.id)
     }
 }
+
+@MainActor
+@Suite("Stall reports in the store")
+struct StallReportStoreTests {
+    private let began = Date(timeIntervalSince1970: 1_796_100_000)
+
+    private func stall(seconds: Double, samples: Int) -> DiagnosticReport {
+        var profile = StallProfile()
+        for _ in 0..<samples { profile.add([1, 2, 3]) }
+        return .stall(began: began, stalledSeconds: seconds, context: "Agents", profile: profile, details: [:])
+    }
+
+    private func files(in folder: DiagnosticsFolder) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.directory.path)) ?? []).sorted()
+    }
+
+    @Test func aStallStillGoingStaysOutOfTheListAndTheCopyUntilItEnds() {
+        let folder = DiagnosticsFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.directory) }
+        let store = DiagnosticsStore(folder: folder)
+        let partial = stall(seconds: 0.6, samples: 1)
+        folder.write(partial, isSettled: false)
+        store.reload()
+        #expect(store.reports.isEmpty)
+        #expect(store.pending(for: "mac").isEmpty)
+
+        let final = stall(seconds: 2, samples: 12)
+        #expect(final.id == partial.id)
+        folder.write(final, isSettled: true)
+        store.reload()
+        #expect(store.reports.map(\.id) == [final.id])
+        #expect(store.reports.first?.headline == "Main thread stalled 2.0 s · Agents")
+        #expect(store.pending(for: "mac").map(\.id) == [final.id])
+        #expect(files(in: folder) == [final.hostFileName])
+    }
+
+    @Test func aStallTheAppWasKilledInIsFoundAsItLastWasAtTheNextLaunch() {
+        let folder = DiagnosticsFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.directory) }
+        let partial = stall(seconds: 3.4, samples: 30)
+        folder.write(partial, isSettled: false)
+
+        let relaunched = DiagnosticsStore(folder: folder)
+        #expect(relaunched.reports.map(\.id) == [partial.id])
+        #expect(relaunched.reports.first?.headline == "Main thread stalled 3.4 s · Agents")
+        #expect(files(in: folder) == [partial.hostFileName])
+    }
+
+    @Test func aSettledReportWinsOverAnOlderUnsettledOneAtTheNextLaunch() {
+        let folder = DiagnosticsFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.directory) }
+        let final = stall(seconds: 5, samples: 50)
+        folder.write(final, isSettled: true)
+        folder.write(stall(seconds: 1, samples: 5), isSettled: false)
+
+        let relaunched = DiagnosticsStore(folder: folder)
+        #expect(relaunched.reports.first?.headline == "Main thread stalled 5.0 s · Agents")
+        #expect(files(in: folder) == [final.hostFileName])
+    }
+}

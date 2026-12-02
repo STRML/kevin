@@ -19,12 +19,16 @@ final class StallStackSampler: @unchecked Sendable {
         #endif
     }
 
+    static let resumeAttempts = 5
+
     private let thread: mach_port_t
     private let stackLow: UInt
     private let stackHigh: UInt
     private let buffer: UnsafeMutablePointer<UInt>
     /// One sample at a time: the buffer is shared.
     private let turn = NSLock()
+    /// Set under `turn` when a suspended thread could not be resumed.
+    private var isBroken = false
 
     /// Made on the main thread, which is the one it samples.
     init?() {
@@ -52,9 +56,9 @@ final class StallStackSampler: @unchecked Sendable {
         #if arch(arm64)
             turn.lock()
             defer { turn.unlock() }
-            guard pthread_main_np() == 0, thread_suspend(thread) == KERN_SUCCESS else { return nil }
+            guard !isBroken, pthread_main_np() == 0, thread_suspend(thread) == KERN_SUCCESS else { return nil }
             let count = captureWhileSuspended()
-            thread_resume(thread)
+            guard resumeThread() else { return nil }
             guard count > 0 else { return nil }
             return (0..<count).map { buffer[$0] }
         #else
@@ -63,6 +67,13 @@ final class StallStackSampler: @unchecked Sendable {
     }
 
     #if arch(arm64)
+        /// A thread that cannot be resumed stays stopped: say so once and never suspend it again.
+        private func resumeThread() -> Bool {
+            for _ in 0..<Self.resumeAttempts where thread_resume(thread) == KERN_SUCCESS { return true }
+            isBroken = true
+            return false
+        }
+
         /// No allocation, no lock, no call that might either.
         private func captureWhileSuspended() -> Int {
             var state = arm_thread_state64_t()
@@ -111,6 +122,8 @@ final class StallStackSampler: @unchecked Sendable {
 /// in that build's dSYM.
 struct StallFrame: Equatable, Sendable {
     let address: UInt
+    /// The address as the stack held it, where it carried a signature that was stripped.
+    let signed: UInt?
     let image: String
     let uuid: String?
     let imageBase: UInt
@@ -124,6 +137,7 @@ struct StallFrame: Equatable, Sendable {
             "base": "0x" + String(imageBase, radix: 16),
             "offset": Int(address &- imageBase),
         ]
+        if let signed { json["signed"] = "0x" + String(signed, radix: 16) }
         if let uuid { json["uuid"] = uuid }
         if let symbol { json["symbol"] = symbol }
         return json
@@ -136,25 +150,42 @@ struct StallFrame: Equatable, Sendable {
 }
 
 extension StallFrame {
-    /// Names each address. Allocates, so it runs after the thread is released.
+    /// How many low bits of an address a return address of a pointer-authenticated image keeps, from
+    /// the widest user address space down: its signature sits above them.
+    private static let addressWidths = [47, 40, 39, 38, 37, 36, 35, 34]
+
+    /// Names each address. Allocates, so it runs after the thread is released. An address no image
+    /// holds may carry a pointer signature (the system's frames are signed): it is named by the
+    /// first stripped form an image does hold, and the signed form stays in the report.
     static func describe(_ addresses: [UInt]) -> [StallFrame] {
         var uuids: [UInt: String?] = [:]
         return addresses.map { address in
             var info = Dl_info()
-            guard dladdr(UnsafeRawPointer(bitPattern: address), &info) != 0, let base = info.dli_fbase else {
-                return StallFrame(address: address, image: "?", uuid: nil, imageBase: 0, symbol: nil)
+            guard let found = resolve(address, into: &info), let base = info.dli_fbase else {
+                return StallFrame(address: address, signed: nil, image: "?", uuid: nil, imageBase: 0, symbol: nil)
             }
             let imageBase = UInt(bitPattern: base)
             let path = info.dli_fname.map { String(cString: $0) } ?? "?"
             let uuid = uuids[imageBase] ?? imageUUID(at: imageBase)
             uuids[imageBase] = .some(uuid)
             let symbol = info.dli_sname.map {
-                "\(String(cString: $0))+\(address &- UInt(bitPattern: info.dli_saddr))"
+                "\(String(cString: $0))+\(found &- UInt(bitPattern: info.dli_saddr))"
             }
             return StallFrame(
-                address: address, image: path.split(separator: "/").last.map(String.init) ?? path,
+                address: found, signed: found == address ? nil : address,
+                image: path.split(separator: "/").last.map(String.init) ?? path,
                 uuid: uuid, imageBase: imageBase, symbol: symbol)
         }
+    }
+
+    private static func resolve(_ address: UInt, into info: inout Dl_info) -> UInt? {
+        if dladdr(UnsafeRawPointer(bitPattern: address), &info) != 0 { return address }
+        for width in addressWidths {
+            let stripped = address & ((1 << UInt(width)) - 1)
+            guard stripped != address, stripped != 0 else { continue }
+            if dladdr(UnsafeRawPointer(bitPattern: stripped), &info) != 0 { return stripped }
+        }
+        return nil
     }
 
     /// The `LC_UUID` of the Mach-O image loaded at an address.
