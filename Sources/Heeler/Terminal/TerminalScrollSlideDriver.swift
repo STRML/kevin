@@ -35,7 +35,8 @@ final class TerminalScrollSlideDriver {
         var rowPixels: (_ row: Int) -> Int?
         /// Whether output has reached the terminal lately enough that its rows
         /// may have changed. Reading the rows costs a few milliseconds, so a
-        /// tick that no output precedes does not read them.
+        /// tick that no output precedes does not read them, unless the frame
+        /// token moved: a frame was drawn, so the rows it shows are worth a read.
         var outputIsFresh: () -> Bool
     }
 
@@ -219,7 +220,9 @@ final class TerminalScrollSlideDriver {
     }
 
     private func readNewFrame(at now: Duration) {
-        if baseline != nil, !surface.outputIsFresh() { return refreshIdlePixels() }
+        if baseline != nil, !surface.outputIsFresh(), surface.frameToken() == idleToken {
+            return refreshIdlePixels()
+        }
         guard let rows = surface.rowTexts() else { return }
         guard let baseline else {
             self.baseline = rows

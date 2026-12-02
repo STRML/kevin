@@ -338,6 +338,42 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.shown.last?.offset == -30)
     }
 
+    @Test func rowsThatBecomeReadableAfterTheOutputWindowAreReadWhenTheirFrameIsDrawn() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.outputFresh = false
+        for step in 0..<10 { driver.tick(at: ms(16 + 4 * step)) }
+        fake.hostScrolls(3)
+        let reads = fake.textReads
+        driver.tick(at: ms(60))
+        #expect(fake.textReads == reads)
+        fake.present()
+        driver.tick(at: ms(64))
+        #expect(fake.textReads == reads + 1)
+        driver.tick(at: ms(72))
+        driver.tick(at: ms(80))
+        driver.tick(at: ms(88))
+        #expect(fake.shown.last?.offset == 10)
+    }
+
+    @Test func aPaneThatKeepsUpdatingKeepsTheContentWhereTheFingerPutIt() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        var clock = 16
+        for _ in 0..<10 {
+            fake.hostScrolls(1)
+            fake.present()
+            fake.paint()
+            driver.tick(at: ms(clock))
+            clock += 8
+        }
+        let expected: CGFloat = -130
+        #expect(fake.shown.last?.offset == expected)
+    }
+
     @Test func aQuietScreenCostsNoPixelReadsAndAMovedTokenCostsTwoTicksOfThem() {
         let (driver, fake) = make()
         fake.pixelsEnabled = true
