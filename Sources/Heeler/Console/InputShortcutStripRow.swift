@@ -63,7 +63,7 @@ struct InputShortcutStripRow<Accessory: View>: View {
     private func sizedItem(_ item: InputShortcutStripItem) -> some View {
         itemView(item)
             .frame(
-                width: strip.usesRoundKeys ? 44 : InputChromeLayout.compactWidth(for: item),
+                width: InputChromeLayout.compactWidth(for: item),
                 height: InputChromeLayout.shortcutRowHeight)
     }
 
@@ -72,7 +72,7 @@ struct InputShortcutStripRow<Accessory: View>: View {
         switch item {
         case .key(let key):
             keyButton(key)
-        case .keyboard, .modifier, .paste, .more:
+        case .keyboard, .modifier, .paste, .more, .edit:
             accessory(item)
         }
     }
@@ -80,15 +80,8 @@ struct InputShortcutStripRow<Accessory: View>: View {
     @ViewBuilder
     private func keyButton(_ key: AgentQuickKey) -> some View {
         if key == .backspace {
-            TerminalBackspaceButton(usesSymbol: strip.usesRoundKeys, isToolbar: true) { send(key) }
+            TerminalBackspaceButton(isToolbar: true) { send(key) }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if strip.usesRoundKeys {
-            Button { send(key) } label: {
-                keyLabel(key)
-            }
-            .buttonStyle(AgentTerminalKeyButtonStyle())
-            .accessibilityLabel(key.accessibilityLabel)
-            .accessibilityHint(keyAccessibilityHint)
         } else {
             Button {
                 send(key)

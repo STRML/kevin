@@ -37,7 +37,7 @@ struct AgentControlKeyboard: View {
 
                 GeometryReader { viewport in
                     HStack(spacing: 0) {
-                        AgentQuickKeyPad(isEnabled: isEnabled, send: send)
+                        AgentQuickKeyPad(isEnabled: isEnabled, customKeyboard: true, send: send)
                             .frame(width: contentWidth)
                             .frame(width: viewport.size.width, height: viewport.size.height)
                             .accessibilityElement(children: .contain)
@@ -108,7 +108,7 @@ struct AgentControlKeyboard: View {
     }
 
     private func clearModifiers() {
-        keyboardControl.setModifierArmed([.control, .option, .shift], armed: false)
+        keyboardControl.setModifierArmed([.control, .option, .command, .shift], armed: false)
     }
 }
 
@@ -119,6 +119,7 @@ struct AgentQuickKeyPad: View {
     let isEnabled: Bool
     /// The dock's margins; a card lines the keys up with its own content.
     var insets = EdgeInsets(top: 4, leading: 10, bottom: 8, trailing: 10)
+    var customKeyboard = false
     let send: (AgentQuickKey) -> Void
 
     private nonisolated static let rows: [[AgentQuickKey]] = [
@@ -128,31 +129,46 @@ struct AgentQuickKeyPad: View {
     ]
 
     var body: some View {
-        VStack(spacing: 8) {
-            ForEach(Self.rows.indices, id: \.self) { @Sendable row in
-                HStack(spacing: 8) {
-                    ForEach(Self.rows[row], id: \.self) { @Sendable key in
-                        MainActorContent {
-                            if key == .backspace {
-                                TerminalBackspaceButton {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    send(key)
-                                }
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            } else {
-                                keyButton(key)
-                            }
+        if customKeyboard {
+            CustomKeyboardRows(page: .agent, spacing: 8, insets: insets) { row in
+                switch row {
+                case .agentEditing: keyRow(Self.rows[0])
+                case .agentNavigation: keyRow(Self.rows[1])
+                case .agentAnswer: keyRow(Self.rows[2])
+                default: EmptyView()
+                }
+            }
+        } else {
+            // The generic blocked card offers every fallback key independently of keyboard settings.
+            VStack(spacing: 8) {
+                ForEach(Self.rows.indices, id: \.self) { @Sendable index in
+                    MainActorContent { keyRow(Self.rows[index]) }.frame(maxHeight: .infinity)
+                }
+            }
+            .padding(insets)
+        }
+    }
+
+    private func keyRow(_ keys: [AgentQuickKey]) -> some View {
+        HStack(spacing: 8) {
+            ForEach(keys, id: \.self) { @Sendable key in
+                MainActorContent {
+                    if key == .backspace {
+                        TerminalBackspaceButton {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            send(key)
                         }
-                        .disabled(!isEnabled)
-                        .opacity(isEnabled ? 1 : 0.45)
-                        .accessibilityLabel(key.accessibilityLabel)
-                        .accessibilityHint("Sends this key directly to the Agent")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        keyButton(key)
                     }
                 }
-                .frame(maxHeight: .infinity)
+                .disabled(!isEnabled)
+                .opacity(isEnabled ? 1 : 0.45)
+                .accessibilityLabel(key.accessibilityLabel)
+                .accessibilityHint("Sends this key directly to the Agent")
             }
         }
-        .padding(insets)
     }
 
     private func keyButton(_ key: AgentQuickKey) -> some View {

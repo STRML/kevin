@@ -16,13 +16,18 @@ struct WindowReader: UIViewRepresentable {
     /// the subtree sits in its window rather than on the window alone.
     var onView: ((UIWindow, UIView) -> Void)? = nil
 
+    var onLayout: (() -> Void)? = nil
+
     func makeUIView(context: Context) -> WindowReaderView {
-        WindowReaderView(onWindow: onWindow, onView: onView)
+        let view = WindowReaderView(onWindow: onWindow, onView: onView)
+        view.onLayout = onLayout
+        return view
     }
 
     func updateUIView(_ view: WindowReaderView, context: Context) {
         view.onWindow = onWindow
         view.onView = onView
+        view.onLayout = onLayout
         if let window = view.window {
             onWindow(window)
             onView?(window, view)
@@ -33,6 +38,30 @@ struct WindowReader: UIViewRepresentable {
 final class WindowReaderView: UIView {
     var onWindow: (UIWindow) -> Void
     var onView: ((UIWindow, UIView) -> Void)?
+
+    var onLayout: (() -> Void)?
+    private var layoutCallbackScheduled = false
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        scheduleLayoutCallback()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        scheduleLayoutCallback()
+    }
+
+    private func scheduleLayoutCallback() {
+        guard onLayout != nil, !layoutCallbackScheduled else { return }
+        layoutCallbackScheduled = true
+        // The hosting controller settles its safe area in this layout pass.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.layoutCallbackScheduled = false
+            if self.window != nil { self.onLayout?() }
+        }
+    }
 
     init(onWindow: @escaping (UIWindow) -> Void, onView: ((UIWindow, UIView) -> Void)? = nil) {
         self.onWindow = onWindow

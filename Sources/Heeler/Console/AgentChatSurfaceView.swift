@@ -33,6 +33,7 @@ struct AgentChatSurfaceView: View {
     /// Swaps the detail back to the Agent terminal.
     private let selectSurface: (AgentDetailSurface) -> Void
 
+    @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keySettings = TerminalKeyConfiguration()
     @State private var fallbackTimeline = ChatTimelineModel()
     private var activeTimeline: ChatTimelineModel { chat?.timeline ?? fallbackTimeline }
     @State private var skillsStore: SkillsPaneStore?
@@ -510,6 +511,7 @@ struct AgentChatSurfaceView: View {
                     manageSnippets: { sharedModals.isManagingSnippets = true },
                     agentKeys: isBoundAntigravity ? nil : session.agentKeys,
                     height: composerKeyboardLayout.availableToolsHeight)
+                .customKeyboardForTabNavigation(isToolsShown)
                 .opacity(isToolsShown ? 1 : 0)
                 .disabled(!isToolsShown)
                 .allowsHitTesting(isToolsShown)
@@ -521,7 +523,7 @@ struct AgentChatSurfaceView: View {
         .overlay(alignment: .top) {
             AgentDetailHeaderBackdrop(color: themeColors.background, top: backHeaderTop)
         }
-        .overlay(alignment: .top) {
+        .typingNavigationHeader {
             KeyedContent(key: headerChromeKey) {
                 AgentDetailHeader(
                     palette: themePalette,
@@ -561,7 +563,7 @@ struct AgentChatSurfaceView: View {
                 },
                 onView: { window, view in
                     keyboardInset.attach(to: window, contentAnchor: view)
-                })
+                }, onLayout: keyboardInset.contentEdgeDidChange)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
@@ -2160,7 +2162,8 @@ struct AgentChatSurfaceView: View {
             currentHeight: keyboardInset.height,
             lastPresentedHeight: keyboardInset.lastPresentedHeight,
             presentation: composerKeyboardPresentation,
-            softwareKeyboardDismissed: keyboardInset.isSoftwareKeyboardDismissed)
+            softwareKeyboardDismissed: keyboardInset.isSoftwareKeyboardDismissed,
+            keyboardHeight: keySettings.keyboardHeight, windowHeight: keyboardInset.windowHeight)
     }
 
     private func prepareComposerKeyboardPresentation(
