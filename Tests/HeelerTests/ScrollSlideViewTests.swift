@@ -36,7 +36,8 @@ struct ScrollSlideViewTests {
     }
 
     /// A Host that scrolls a document by the wheel lines it is sent (positive: older, so the top row's number
-    /// falls) and repaints the whole grid 120 ms after each write, with the rows as they stood at that write.
+    /// falls) and, once `repaints` is on, repaints the whole grid 120 ms after each write, with the rows as they
+    /// stood at that write.
     @MainActor private final class FakeHost {
         var top = 100
         var rows = 20
@@ -45,12 +46,15 @@ struct ScrollSlideViewTests {
         private(set) var peakSignedLines = 0
         private(set) var writes = 0
         weak var view: HeelerTerminalView?
+        /// Off, the Host only counts what it is sent: the tests that script their own repaints keep them.
+        var repaints = false
 
         func wheel(lines: Int) {
             writes += 1
             signedLines += lines
             peakSignedLines = max(peakSignedLines, signedLines)
             top -= lines
+            guard repaints else { return }
             let top = top
             let rows = rows
             Task { @MainActor [weak self] in
@@ -264,6 +268,7 @@ struct ScrollSlideViewTests {
         let host = rig.host
         let gridRows = try #require(view.measuredGrid?.rows, "the terminal measured no grid")
         host.rows = gridRows
+        host.repaints = true
         view.receive(Self.screen(top: 100, rows: gridRows))
         let seeded = await Self.eventually { Self.topRow(view) == 100 && Self.numbers(view, rows: gridRows) != nil }
         try #require(seeded, "the full grid never showed the seed")
