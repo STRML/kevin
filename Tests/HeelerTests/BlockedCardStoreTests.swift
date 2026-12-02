@@ -131,6 +131,48 @@ struct BlockedCardStoreTests {
         #expect(reports == [chat.stamp.holder.connectionID, nil])
     }
 
+    @Test(arguments: ["claude-heads-up-52", "claude-heads-up-100", "claude-heads-up-100-short", "claude-heads-up-52-short"])
+    func headsUpOffersADigitWithoutBlockingTheComposer(fixture: String) async throws {
+        let chat = try ScriptChat(fixture)
+        let store = chat.store
+        defer { store.end() }
+        var reports: [UUID?] = []
+        store.onVisibleClaudeDialogChange = { reports.append($0) }
+        store.update(transcript: Self.transcript(), recordEnd: 41)
+        store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        let shown = try #require(store.headsUp)
+        #expect(shown.offer.heading == "Heads up")
+        #expect(shown.offer.text == (fixture.hasSuffix("short") ? "The fixture is ready." :
+            "In compact chat, the tap area on tool rows is now about 28 pt, smaller than the 44 pt you were told earlier."))
+        #expect(shown.offer.options.map(\.label) == ["Learn more", "Knew this already", "Dismiss"])
+        #expect(!store.replacesComposer)
+        #expect(reports.isEmpty)
+        let clear = try ScriptChat.screen("claude-01-ready", stamp: chat.stamp)
+        await chat.pane.react(to: ["0"], with: clear)
+        try await store.answerHeadsUp("0", shown: shown)
+        #expect(await chat.pane.keys == [["0"]])
+        #expect(await chat.pane.pastes.isEmpty)
+        store.update(transcript: Self.transcript(), recordEnd: 42)
+        try await chat.tick()
+        #expect(store.headsUp == nil)
+    }
+
+    @Test func headsUpRefusesAReplacementAndAnUnanchoredRead() async throws {
+        let chat = try ScriptChat("claude-heads-up-52")
+        defer { chat.store.end() }
+        chat.store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        let shown = try #require(chat.store.headsUp)
+        for screen in [try ScriptChat.screen("claude-heads-up-100-short", stamp: chat.stamp),
+                       try ScriptChat.screen("claude-heads-up-52", stamp: chat.stamp, live: false),
+                       try ScriptChat.screen("claude-heads-up-52", stamp: chat.stamp, writes: 1)] {
+            await chat.pane.show(screen)
+            await #expect(throws: (any Error).self) { try await chat.store.answerHeadsUp("1", shown: shown) }
+        }
+        #expect(await chat.pane.keys.isEmpty)
+    }
+
     @Test func aBlockedReportWakesAClearWatchAtTheNextEligibleSecond() async throws {
         let chat = try ScriptChat("claude-01-ready")
         defer { chat.store.end() }

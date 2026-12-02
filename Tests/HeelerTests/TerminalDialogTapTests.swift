@@ -4,6 +4,25 @@ import Testing
 
 @MainActor
 struct TerminalDialogTapTests {
+    @Test(arguments: ["claude-heads-up-52", "claude-heads-up-100"])
+    func aHeadsUpDigitBelongsOnlyToItsPaintedLabel(fixture: String) throws {
+        let screen = try ScreenFixture.screen(fixture)
+        let offer = try #require(ClaudeHeadsUp.read(screen))
+        var viewport = screen.rows.map(\.text)
+        let option = try #require(offer.options.first)
+        func targets(_ width: Int) -> [ClaudeHeadsUp.Option] {
+            offer.targets(screen: screen, viewport: viewport, columns: width, firstRow: 0)
+        }
+        #expect(targets(screen.columns).contains(option))
+        #expect(option.digit == "1")
+        #expect(option.columns.count == "1: Learn more".count)
+        #expect(!targets(option.columns.lowerBound + 2).contains(option))
+        viewport[option.row - 1] = "a different notice"
+        #expect(targets(screen.columns).isEmpty)
+        let copy = ScreenFixture.synthetic(screen.rows.map(\.text))
+        #expect(ClaudeHeadsUp.read(copy) == nil)
+    }
+
     private func question() throws -> ANSIScreen {
         try ScreenFixture.screen("claude-39-c8-phone-question-titled-rule")
     }
