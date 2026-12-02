@@ -1482,7 +1482,7 @@ struct AgentRowSecondaryLineTests {
     }
 
     @Test func aLayoutWithTwoFilledDetailRowsKeepsBoth() {
-        let layout = AgentRowLayout(rows: [[.init(.workspace)], [.init(.agent)], [.init(.pane)]])
+        let layout = AgentRowLayout(rows: [[.init(.agent)], [.init(.workspace)], [.init(.directory)]])
         #expect(lines(layout).hasSeveralDetailRows)
     }
 }
