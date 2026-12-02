@@ -12,6 +12,19 @@ extension ToolbarContent {
     }
 }
 
+extension SearchFieldPlacement {
+    /// Where the Console lists put their search field: at the bottom, by the
+    /// thumb, where the system lays a toolbar search out on an iPhone, and in
+    /// the navigation bar's drawer before that.
+    static var consoleList: SearchFieldPlacement {
+        if #available(iOS 26.0, *) {
+            .toolbar
+        } else {
+            .navigationBarDrawer(displayMode: .automatic)
+        }
+    }
+}
+
 struct ConsoleListSearch: ViewModifier {
     @Binding var text: String
     @Binding var isPresented: Bool
@@ -25,7 +38,7 @@ struct ConsoleListSearch: ViewModifier {
             content
                 .searchable(
                     text: $text, isPresented: $isPresented,
-                    placement: .navigationBarDrawer(displayMode: .automatic), prompt: prompt)
+                    placement: .consoleList, prompt: prompt)
                 .searchFocused(focus, equals: tab)
         } else {
             content

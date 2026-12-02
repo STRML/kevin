@@ -38,6 +38,9 @@ struct AgentCardView: View {
     /// avoids running `AgentRowRenderer` twice per pass.
     var precomputedPresentation: AgentCardPresentation? = nil
     var messageMember: AgentListMessageMember?
+    /// Whether the Agent ended a turn since the user last opened it: a dot
+    /// at the row's leading edge.
+    var isUnread = false
 
     var cardColumn = CardIconWidth()
 
@@ -99,16 +102,35 @@ struct AgentCardView: View {
                     markView(side: leadSide, speaksStatus: speaksStatus)
                     VStack(alignment: .leading, spacing: 6) {
                         titleLine(presentation, trailing: lines.title)
-                        lastMessage
-                        detailLineViews(lines.details)
+                        // One secondary line: the last message when there is one, else the
+                        // detail. A layout that asks for several detail rows gets them all.
+                        if messageMember?.message != nil, !lines.hasSeveralDetailRows {
+                            lastMessage
+                        } else {
+                            detailLineViews(lines.details)
+                        }
                     }
                 }
             }
         }
         .padding(.vertical, 4)
+        .overlay(alignment: .leading) { unreadDot }
         // Terminal blank rows become bounded extra card spacing on a phone.
         .padding(.bottom, CGFloat(min(layout.rowGap, 3)) * 8)
     }
+
+    /// In the list's leading margin, so the avatar and text keep their places.
+    @ViewBuilder private var unreadDot: some View {
+        if isUnread {
+            Circle()
+                .fill(Color.accentColor)
+                .frame(width: Self.unreadDotDiameter, height: Self.unreadDotDiameter)
+                .offset(x: -(Self.unreadDotDiameter + 4))
+                .accessibilityHidden(true)
+        }
+    }
+
+    private static let unreadDotDiameter: CGFloat = 8
 
     @ViewBuilder private var lastMessage: some View {
         if let messageMember { AgentListMessageRow(member: messageMember) }
@@ -129,7 +151,8 @@ struct AgentCardView: View {
         let spoken = speaksStatus ? status.displayTitle : nil
         return AgentStatusAvatar(mark: mark, status: status, diameter: side)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: [mark.label, spoken].compactMap { $0 }.joined(separator: ", ")))
+            .accessibilityLabel(Text(verbatim: [mark.label, spoken, isUnread ? String(localized: "Unread") : nil]
+                .compactMap { $0 }.joined(separator: ", ")))
     }
 
     /// Row 1, or the heading in its place, with the pin, its right side,
@@ -529,6 +552,11 @@ struct AgentCardLines: Equatable, Sendable {
     var title: [AgentCardTrailing] = []
     var details: [Line] = []
 
+    /// Whether the layout itself asks for more than one line under the title.
+    var hasSeveralDetailRows: Bool {
+        details.lazy.filter { !$0.leading.isEmpty || !$0.trailing.isEmpty }.count > 1
+    }
+
     /// `headingTakesTitle` where a heading stands in Row 1's place, so every
     /// row is a line under it. `showsHost`, `showsTotals`, and
     /// `showsStatusBadge` say whether those entries have anything to show.
@@ -691,18 +719,19 @@ private struct AgentListMessageRow: View {
     let member: AgentListMessageMember
 
     var body: some View {
-        if let message = member.message { AgentListMessageLine(text: message.displayText) }
+        if let message = member.message { AgentListMessageLine(text: message.displayText, lineLimit: 1) }
     }
 }
 
 struct AgentListMessageLine: View {
     let text: String
+    var lineLimit = 2
 
     var body: some View {
         Text(verbatim: text)
             .font(.caption)
             .foregroundStyle(.secondary)
-            .lineLimit(2)
+            .lineLimit(lineLimit)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilitySortPriority(-1)
