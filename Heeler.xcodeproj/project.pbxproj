@@ -521,6 +521,7 @@
 		5630D846E337F799F65AF9C6 /* RexHostSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5EE143261333946161B82EB /* RexHostSessionTests.swift */; };
 		56FB82623D1BEA5ADAD48E45 /* HostRouteUpgrader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5278D4D4C23E4D947961CC33 /* HostRouteUpgrader.swift */; };
 		57131CD69FE8F9F4D47C92F9 /* ChatFileDiffView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10A5B1E17E7BBF6E3F89CF89 /* ChatFileDiffView.swift */; };
+		572EC8E2FA3FD24C0D029EC5 /* AgyLongTranscriptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A49BBEB429777D9DE06EC84 /* AgyLongTranscriptTests.swift */; };
 		57397D869ECAA1D57E215943 /* OpenCodeProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30F3752FD23CAA0C27F52D10 /* OpenCodeProbe.swift */; };
 		5766D55A0DEE0FD1D4DB01DC /* ChatTranscriptCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29DEFD952316075758AE9C93 /* ChatTranscriptCacheTests.swift */; };
 		5789049E3BA965EB057C4577 /* FilePreparerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C833B5BA50276247A54258B /* FilePreparerTests.swift */; };
@@ -2391,6 +2392,7 @@
 		8A2264E7800812F7AAB8FBD6 /* LocalizedPhrasing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalizedPhrasing.swift; sourceTree = "<group>"; };
 		8A2FCEACBD9B47F8318023DC /* HostListeningPorts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostListeningPorts.swift; sourceTree = "<group>"; };
 		8A304385C10168BBF70A6DCC /* CmuxGridFixtureWidths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CmuxGridFixtureWidths.swift; sourceTree = "<group>"; };
+		8A49BBEB429777D9DE06EC84 /* AgyLongTranscriptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgyLongTranscriptTests.swift; sourceTree = "<group>"; };
 		8A5133D53C01C516C97A3C61 /* HerdrCoreLaunch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreLaunch.swift; sourceTree = "<group>"; };
 		8A5A7ECE6245AB6B0E18B914 /* SwarmPerfFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwarmPerfFixture.swift; sourceTree = "<group>"; };
 		8A777E3AFA0AB7A8DC84F614 /* HerdrCoreFirstPaintTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreFirstPaintTests.swift; sourceTree = "<group>"; };
@@ -3190,6 +3192,7 @@
 				BFB9887828E1532687B4E56B /* AgyDialogParserTests.swift */,
 				E9697C438D82B97C38E78903 /* AgyDialogPlannerTests.swift */,
 				DD5FFC61FCFABE53F589116B /* AgyInputBoxDetectorTests.swift */,
+				8A49BBEB429777D9DE06EC84 /* AgyLongTranscriptTests.swift */,
 				BCFD962B174719B5E4067E80 /* AgyModelSessionTests.swift */,
 				21F628ADBD5C56632A59B1AE /* AgyPromptHistoryWitnessTests.swift */,
 				38CA261AE7CC593BEA13D060 /* AgySwarmTests.swift */,
@@ -6417,6 +6420,7 @@
 				3ECDC98A0455300DCE624E49 /* AgyDialogParserTests.swift in Sources */,
 				C1F5D8A8563AA09C29DE9850 /* AgyDialogPlannerTests.swift in Sources */,
 				C83A50EEE2D253794CB4F4E9 /* AgyInputBoxDetectorTests.swift in Sources */,
+				572EC8E2FA3FD24C0D029EC5 /* AgyLongTranscriptTests.swift in Sources */,
 				C73CB619B44A54701352537E /* AgyModelSessionTests.swift in Sources */,
 				4F7640BFEBE281C9796F08A4 /* AgyPromptHistoryWitnessTests.swift in Sources */,
 				9105663E7BC714536CA78880 /* AgySwarmTests.swift in Sources */,
