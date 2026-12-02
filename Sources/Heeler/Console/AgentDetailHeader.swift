@@ -919,8 +919,7 @@ private struct AgentDetailToolbar: ViewModifier {
                     // Native pixels identify the active panel across rotation and Display Zoom.
                     let size = display.nativeBounds.size
                     let coverPanel = min(size.width, size.height) == 1398 && max(size.width, size.height) == 2034
-                    let narrowVerticalPanel = verticalToolbar && min(window.bounds.width, window.bounds.height) < 600
-                    let outer = window.traitCollection.userInterfaceIdiom == .phone && (coverPanel || narrowVerticalPanel)
+                    let outer = window.traitCollection.userInterfaceIdiom == .phone && coverPanel
                     if outerDisplay != outer { outerDisplay = outer }
                 })
                 if outerDisplay {
