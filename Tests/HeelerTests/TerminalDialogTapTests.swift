@@ -632,6 +632,29 @@ extension TerminalDialogTapTests {
         }
     }
 
+    @Test func withNoLiveMouseTargetAnAgySendAndItsRetryTypeNothing() async throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        let dialog = try ansibleDialog()
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.resolve = { _, _ in nil }
+        confirmation.send()
+        #expect(writes.typed.isEmpty)
+        #expect(confirmation.held?.choice == .option(2))
+        #expect(confirmation.attempt == nil)
+
+        let aimed = target()
+        confirmation.resolve = { _, _ in aimed }
+        confirmation.send()
+        writes.finish?(.sent)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(confirmation.attempt?.failed == true)
+        confirmation.resolve = { _, _ in nil }
+        confirmation.retry()
+        #expect(writes.typed == [.option(2)])
+        #expect(confirmation.attempt?.failed == true)
+    }
+
     @Test func withConfirmationOffAnAgyTapTypesAtOnceAndNeverClicks() throws {
         let writes = Writes()
         let confirmation = makeConfirmation(writing: writes)
