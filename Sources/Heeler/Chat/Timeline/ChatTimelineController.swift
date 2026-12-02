@@ -431,6 +431,12 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
             guard let self, let row = rowsByID[id] else { return }
             PerfTrace.count("chat.cell.configure")
             cellBuilds += 1
+            let configureBegan = ChatHostingCell.configureObserver == nil ? nil : ContinuousClock.now
+            defer {
+                if let configureBegan, let observer = ChatHostingCell.configureObserver {
+                    observer(id, configureBegan.millisecondsUntilNow)
+                }
+            }
             cell.rowID = id
             cell.rowRevision = row.revision
             let isExpanded = expanded.contains(id)
@@ -2210,6 +2216,8 @@ final class ChatHostingCell: UICollectionViewCell {
 
     /// Told how long the self-sizing of each row took, in milliseconds, for tests.
     @MainActor static var measureObserver: ((ChatRowID, Double) -> Void)?
+    /// Told how long configuring each row's cell took, in milliseconds, for tests.
+    @MainActor static var configureObserver: ((ChatRowID, Double) -> Void)?
 
     /// A hosted row pads itself by the safe area it overlaps, which for a
     /// row scrolling under the status bar or home indicator changes with
@@ -2227,12 +2235,11 @@ final class ChatHostingCell: UICollectionViewCell {
             return layoutAttributes
         }
         let span = PerfTrace.begin("chat.cell.measure")
-        let began = ContinuousClock.now
+        let began = Self.measureObserver == nil ? nil : ContinuousClock.now
         defer {
             PerfTrace.end(span)
-            if let observer = Self.measureObserver, let rowID {
-                let elapsed = ContinuousClock.now - began
-                observer(rowID, Double(elapsed.components.attoseconds) / 1e15 + Double(elapsed.components.seconds) * 1000)
+            if let began, let observer = Self.measureObserver, let rowID {
+                observer(rowID, began.millisecondsUntilNow)
             }
         }
         let size = contentView.systemLayoutSizeFitting(
@@ -2314,5 +2321,12 @@ extension ChatTimelineController: UIGestureRecognizerDelegate {
     @objc func tapGap(_ recognizer: UITapGestureRecognizer) {
         guard recognizer.state == .ended else { return }
         endGapTap(at: recognizer.location(in: collectionView))
+    }
+}
+
+private extension ContinuousClock.Instant {
+    var millisecondsUntilNow: Double {
+        let elapsed = ContinuousClock.now - self
+        return Double(elapsed.components.attoseconds) / 1e15 + Double(elapsed.components.seconds) * 1000
     }
 }
