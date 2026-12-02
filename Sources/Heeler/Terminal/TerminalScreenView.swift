@@ -2957,8 +2957,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             onScrollDragBegan?()
             beginSlide()
         case .changed:
-            _ = scrollTouch(translationY: gesture.translation(in: self).y)
-            gesture.setTranslation(.zero, in: self)
+            let space = superview ?? self
+            _ = scrollTouch(translationY: gesture.translation(in: space).y)
+            gesture.setTranslation(.zero, in: space)
         case .ended:
             startTouchScrollMomentum(velocityY: gesture.velocity(in: self).y)
         case .cancelled, .failed:
@@ -2992,10 +2993,11 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                     x: location.x - translation.x,
                     y: location.y - translation.y)
             }
+            let space = superview ?? self
             _ = scrollTouch(
-                translationY: gesture.translation(in: self).y,
+                translationY: gesture.translation(in: space).y,
                 at: pointerScrollLocation ?? gesture.location(in: self))
-            gesture.setTranslation(.zero, in: self)
+            gesture.setTranslation(.zero, in: space)
             if gesture.state == .ended {
                 pointerScrollLocation = nil
                 liftSlide(gliding: false)
