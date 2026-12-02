@@ -22,6 +22,9 @@ struct SwarmSheetAccumulationTests {
 
     private struct Cycle {
         var milliseconds: Double
+        var pollMilliseconds: Double
+        var compareMilliseconds: Double
+        var modelMilliseconds: Double
         var posts: Int
         var parsed: Int
         var rows: Int
@@ -44,6 +47,11 @@ struct SwarmSheetAccumulationTests {
     private static func workerStep(_ index: Int) -> String {
         #"{"step_index":\#(index),"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"/repo/F\#(index).swift\""}}]}"#
             + "\n"
+    }
+
+    private static func milliseconds(since start: ContinuousClock.Instant) -> Double {
+        let elapsed = ContinuousClock.now - start
+        return Double(elapsed.components.attoseconds) / 1e15 + Double(elapsed.components.seconds) * 1000
     }
 
     private static func footprint() -> UInt64 {
@@ -96,12 +104,17 @@ struct SwarmSheetAccumulationTests {
             await files.write(transcript, at: transcriptPath)
 
             let start = ContinuousClock.now
+            var phase = start
             let polled = await follower.poll(
                 root: Self.root, coordinatorID: Self.coordinatorID, hasSwarmHint: true,
                 files: files.hostFiles(), at: Self.baseDate.addingTimeInterval(Double(cycle)),
                 isCancellation: { @Sendable _ in false })
             let next = try #require(polled)
+            let pollMilliseconds = Self.milliseconds(since: phase)
+            phase = ContinuousClock.now
             if next != held { held = next }
+            let compareMilliseconds = Self.milliseconds(since: phase)
+            phase = ContinuousClock.now
             model.warm(swarm: next)
             let tail = Array(next.boardPosts.suffix(30))
             model.ensureBlocks(swarmID: Self.swarmID, posts: tail)
@@ -111,6 +124,7 @@ struct SwarmSheetAccumulationTests {
             for post in tail { model.recordMeasuredHeight(ChatMeasuredHeight(height: 120, width: 390, contentSizeCategory: "large", revision: 1), for: post.seq) }
             model.forgetMeasuredHeights(keeping: Set(next.boardPosts.map(\.seq)))
             await model.settled()
+            let modelMilliseconds = Self.milliseconds(since: phase)
             let elapsed = ContinuousClock.now - start
 
             guard cycle >= 8 else { continue }
@@ -119,6 +133,8 @@ struct SwarmSheetAccumulationTests {
                 Cycle(
                     milliseconds: Double(elapsed.components.attoseconds) / 1e15
                         + Double(elapsed.components.seconds) * 1000,
+                    pollMilliseconds: pollMilliseconds, compareMilliseconds: compareMilliseconds,
+                    modelMilliseconds: modelMilliseconds,
                     posts: next.boardPosts.count, parsed: counts.parsed, rows: counts.rows,
                     heights: counts.heights, footprint: Self.footprint()))
         }
@@ -169,10 +185,15 @@ struct SwarmSheetAccumulationTests {
         for index in stride(from: 0, to: cycles.count, by: 20) {
             let cycle = cycles[index]
             print(
-                "TIMING swarm.open.cycle n=\(index) ms=\(cycle.milliseconds) posts=\(cycle.posts) "
+                "TIMING swarm.open.cycle n=\(index) ms=\(cycle.milliseconds) pollMs=\(cycle.pollMilliseconds) "
+                    + "compareMs=\(cycle.compareMilliseconds) modelMs=\(cycle.modelMilliseconds) posts=\(cycle.posts) "
                     + "parsed=\(cycle.parsed) rows=\(cycle.rows) heights=\(cycle.heights) footprintMB=\(cycle.footprint / 1_048_576)"
             )
         }
+        let polls = Self.mean(cycles.map(\.pollMilliseconds)[...])
+        let compares = Self.mean(cycles.map(\.compareMilliseconds)[...])
+        let models = Self.mean(cycles.map(\.modelMilliseconds)[...])
+        print("TIMING swarm.open.split meanPollMs=\(polls) meanCompareMs=\(compares) meanModelMs=\(models)")
         print("GROWTH swarm.open cycles=\(cycles.count) earlyMs=\(earlyMs) lateMs=\(lateMs) footprintGrowthMB=\(growthMB) bytesPerCycle=\(slope)")
 
         let last = try #require(cycles.last)
