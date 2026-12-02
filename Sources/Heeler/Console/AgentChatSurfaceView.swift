@@ -511,6 +511,7 @@ struct AgentChatSurfaceView: View {
                     manageSnippets: { sharedModals.isManagingSnippets = true },
                     agentKeys: isBoundAntigravity ? nil : session.agentKeys,
                     height: composerKeyboardLayout.availableToolsHeight)
+                .customKeyboardForTabNavigation(isToolsShown)
                 .opacity(isToolsShown ? 1 : 0)
                 .disabled(!isToolsShown)
                 .allowsHitTesting(isToolsShown)

@@ -330,7 +330,9 @@ struct ShellTerminalView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
                     shortcutRowSlot
-                    inputRow
+                    TypingNavigationSlot(atTop: keySettings.navigationAtTopWhileTyping && (isKeysDockPresented || keyboardInset.height > 0)) {
+                        inputRow
+                    }
                 }
                     // On the keyboard while it opens and closes, as Agent
                     // detail's Composer; the Keys dock is not a keyboard that
@@ -351,6 +353,7 @@ struct ShellTerminalView: View {
                         settings: terminal,
                         height: keyboardLayout.availableToolsHeight,
                         control: keyboardControl)
+                    .customKeyboardForTabNavigation(isKeysDockPresented)
                     .opacity(isKeysDockPresented ? 1 : 0)
                     .disabled(!isKeysDockPresented)
                     .allowsHitTesting(isKeysDockPresented)
@@ -365,7 +368,7 @@ struct ShellTerminalView: View {
             // only as the owner of the status bar appearance, and this inset
             // keeps terminal output below the system clock.
             .padding(.top, terminalTopInset)
-            .overlay(alignment: .top) {
+            .typingNavigationHeader {
                 AgentDetailHeader(
                     palette: themePalette,
                     isExpanded: $isBackHeaderExpanded,
@@ -923,6 +926,7 @@ struct ShellTerminalInputRow: View {
     /// Matches the Composer chrome's small glyphs, or the row's icons read as
     /// borrowed from a different set.
     static let glyphPointSize: CGFloat = 12
+    @Environment(\.inTypingNavigation) private var inHeader
     @Environment(\.displayScale) private var displayScale
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
@@ -936,6 +940,36 @@ struct ShellTerminalInputRow: View {
     private static let sideWidth = InputChromeLayout.shellAccessoryButtonWidth * 2
 
     var body: some View {
+        if inHeader {
+            ViewThatFits(in: .horizontal) {
+                headerControls.fixedSize()
+                ScrollView(.horizontal) { headerControls }.scrollIndicators(.hidden)
+            }
+            .frame(height: 44)
+        } else {
+            bottomControls
+        }
+    }
+
+    private var headerControls: some View {
+        HStack(spacing: 0) {
+            more
+            pasteButton
+            if !isShortcutRowEnabled { TerminalQuickRowButton(custom: mode == .controls, shows: true) }
+            Menu {
+                Picker("Terminal keyboard mode", selection: $mode) {
+                    Text("Text").tag(TerminalKeyboardMode.text)
+                    Text("Keys").tag(TerminalKeyboardMode.controls)
+                }
+                Button("Dismiss keyboard", action: toggleKeyboard)
+            } label: {
+                Image(systemName: "keyboard").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Keyboard controls")
+        }
+    }
+
+    private var bottomControls: some View {
         HStack(spacing: 0) {
             HStack(spacing: 0) {
                 more

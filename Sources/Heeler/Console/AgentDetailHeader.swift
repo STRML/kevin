@@ -115,6 +115,8 @@ struct AgentDetailHeader: View {
     var controlPlacement = AgentDetailHeaderControlPlacement.floating
     var holdsControlRoom = false
 
+    @Environment(\.consoleTabs) private var consoleTabs
+    @Environment(\.movesConsoleTabsForTyping) private var movesConsoleTabsForTyping
     @Environment(\.typingNavigation) private var typingNavigation
     @State private var trailingWidth: CGFloat = 0
     @State private var trailingSafeInset: CGFloat = 0
@@ -162,6 +164,12 @@ struct AgentDetailHeader: View {
         let _ = PerfTrace.count("AgentDetailHeader.body")
         HStack(alignment: .top, spacing: Self.rowSpacing) {
             leadingSlot
+            if movesConsoleTabsForTyping, let consoleTabs {
+                ConsoleTabsMenu(control: consoleTabs)
+                    .labelStyle(.iconOnly)
+                    .frame(width: Self.controlSize, height: Self.controlSize)
+                    .background(ThemeVeil.strip, in: Capsule())
+            }
             if let typingNavigation {
                 typingNavigation.environment(\.inTypingNavigation, true).frame(maxWidth: .infinity)
             } else if showsTitle, let title {
@@ -930,6 +938,8 @@ extension EnvironmentValues {
         get { self[TypingNavigationKey.self] }
         set { self[TypingNavigationKey.self] = newValue }
     }
+    @Entry var movesConsoleTabsForTyping = false
+    @Entry var consoleKeyboardNavigation: ConsoleKeyboardNavigation? = nil
     @Entry var hostsTypingNavigation = false
     @Entry var inTypingNavigation = false
 }
@@ -958,5 +968,41 @@ extension View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .environment(\.hostsTypingNavigation, true)
+    }
+}
+
+/// Each app-drawn keyboard registers for its own visible lifetime in this window.
+@MainActor @Observable
+final class ConsoleKeyboardNavigation {
+    private var docks: Set<UUID> = []
+
+    func setDock(_ id: UUID, visible: Bool) {
+        if visible {
+            if !docks.contains(id) { docks.insert(id) }
+        } else if docks.contains(id) {
+            docks.remove(id)
+        }
+    }
+
+    func movesTabs(enabled: Bool, nativeHeight: CGFloat) -> Bool {
+        enabled && (nativeHeight > 0 || !docks.isEmpty)
+    }
+}
+
+private struct CustomDockNavigation: ViewModifier {
+    let visible: Bool
+    @Environment(\.consoleKeyboardNavigation) private var navigation
+    @State private var token = UUID()
+
+    func body(content: Content) -> some View {
+        content.onAppear { navigation?.setDock(token, visible: visible) }
+            .onChange(of: visible) { _, shown in navigation?.setDock(token, visible: shown) }
+            .onDisappear { navigation?.setDock(token, visible: false) }
+    }
+}
+
+extension View {
+    func customKeyboardForTabNavigation(_ visible: Bool) -> some View {
+        modifier(CustomDockNavigation(visible: visible))
     }
 }

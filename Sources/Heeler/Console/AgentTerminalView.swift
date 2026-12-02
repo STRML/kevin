@@ -1145,6 +1145,7 @@ struct AgentTerminalView: View {
                     height: composerKeyboardLayout.availableToolsHeight,
                     quickKeysEnabled: true,
                     sendQuickKey: sendAgentQuickKey)
+                .customKeyboardForTabNavigation(isToolsShown)
                 .opacity(isToolsShown ? 1 : 0)
                 .disabled(!isToolsShown)
                 .allowsHitTesting(isToolsShown)
