@@ -58,7 +58,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             return
         }
         lineage = UUID()
-        if existed { toolCache.removeAll() }
+        toolCache.removeAll()
         var low = 0
         var high = orderedSteps.count
         while low < high {
@@ -105,6 +105,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
 
     mutating func drop(before offset: UInt64) {
         ownCaches()
+        toolCache.removeAll()
         let dropped = orderedSteps.firstIndex { $0.offset >= offset } ?? orderedSteps.count
         guard dropped > 0 || invalid.contains(where: { $0 < offset }) || oversized.contains(where: { $0 < offset })
         else { return }
@@ -351,8 +352,9 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             return copy
         }
 
-        /// Forgets every row: a step written again at an offset it already
-        /// held may say something else the fingerprint does not see.
+        /// Forgets every row. A step written again at an offset it already
+        /// held, or an earlier record that shares a step index with a later
+        /// one, may say something else the fingerprint does not see.
         func removeAll() {
             lock.lock()
             entries = [:]
