@@ -45,7 +45,17 @@ struct ClaudeSessionFrameTests {
         func next() async -> CFTimeInterval { await withCheckedContinuation { waiters.append($0) } }
     }
 
+    /// What the process holds once the allocator hands back what it only caches, as the other soaks measure it.
     private static func footprintMB() -> Double {
+        #if targetEnvironment(simulator)
+            malloc_zone_pressure_relief(nil, 0)
+            return rawFootprintMB()
+        #else
+            return 0
+        #endif
+    }
+
+    private static func rawFootprintMB() -> Double {
         #if targetEnvironment(simulator)
             guard let sample = try? ProcessMemorySample.current() else { return 0 }
             return Double(sample.footprintBytes) / 1_048_576
@@ -193,10 +203,12 @@ struct ClaudeSessionFrameTests {
                         + "contentPt=\(Int(timeline.contentSize.height)) footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
             }
         }
+        let olderRaw = Self.rawFootprintMB() - baseline
         print(
             "PERF claude.session.older pages=\(page) entries=\(snapshot.transcript.entries.count) older=\(snapshot.older) "
                 + "worstPageToFrameMs=\(String(format: "%.1f", worstPage.ms)) worstPageGapMs=\(String(format: "%.1f", worstPage.gap)) "
-                + "atEntries=\(worstPage.entries) footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
+                + "atEntries=\(worstPage.entries) rawMB=\(String(format: "%.1f", olderRaw)) "
+                + "footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
         frames.reset()
         var olderStepWorst = 0.0
         let olderTravel = max(0, timeline.contentSize.height - timeline.bounds.height)
@@ -248,7 +260,17 @@ struct ClaudeSessionFrameTests {
                 window.layoutIfNeeded()
                 if let shown = top(of: ids[gap - 1]) { anchor = (ids[gap - 1], shown) }
             }
-            if anchor == nil { pagesWithoutAnchor += 1 }
+            if anchor == nil {
+                if pagesWithoutAnchor == 0 {
+                    let inSnapshot = snapshot.transcript.entries.firstIndex { $0.id.rawValue == "history-gap" }
+                    let inRows = ids.firstIndex(of: gapRow)
+                    print(
+                        "DIAG claude.session.gap snapshotEntries=\(snapshot.transcript.entries.count) gapInSnapshot=\(String(describing: inSnapshot)) "
+                            + "rows=\(ids.count) gapInRows=\(String(describing: inRows)) visibleRows=\(visibleRows().count) "
+                            + "newer=\(snapshot.newer) contentPt=\(Int(timeline.contentSize.height))")
+                }
+                pagesWithoutAnchor += 1
+            }
             frames.reset()
             let start = CACurrentMediaTime()
             snapshot = await engine.loadNewer(context: context)

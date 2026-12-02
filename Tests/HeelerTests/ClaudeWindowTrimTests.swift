@@ -384,8 +384,9 @@ struct ClaudeWindowTrimTests {
         await first.save(force: true)
 
         let reopened = try Self.engine(files, cache: cache)
-        await reopened.setWindowLimit(count: 1_000, bytes: 1 << 20)
+        await reopened.setWindowLimit(count: 400, bytes: 1 << 20)
         let following = ChatProjectionContext(activity: .idle, followsTail: true)
+        _ = await reopened.restore()
         var snapshot = await reopened.open(directories: ["/home/dev/proj"], context: following)
         let restored = snapshot.transcript.entries.count
         let openedAt = try #require(snapshot.windowStart ?? filled.windowStart)
