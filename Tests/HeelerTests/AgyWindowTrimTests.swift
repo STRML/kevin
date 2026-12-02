@@ -48,8 +48,71 @@ struct AgyWindowTrimTests {
         let kept = lines.filter { $0.offset >= cut }
         #expect(kept.count <= 1_000 && kept.count >= 990, "keeping from \(cut) holds \(kept.count) steps")
         let bytes = try #require(reducer.trimOffset(maxCount: .max, maxBytes: 2 << 20))
-        let keptBytes = lines.filter { $0.offset >= bytes }.reduce(0) { $0 + $1.length }
+        let keptBytes = lines.filter { $0.offset >= bytes }.dropLast().reduce(0) { $0 + $1.length }
         #expect(keptBytes <= 2 << 20, "keeping from \(bytes) holds \(keptBytes) bytes")
+    }
+
+    private static func runningWork(_ transcript: ChatTranscript) -> [String] {
+        transcript.backgroundWork.filter { $0.state == .running }.map(\.id).sorted()
+    }
+
+    @Test(arguments: AgyIncrementalProjectionTests.fixtures)
+    func workLaunchedBeforeACutAndEndingAfterItIsStillRunningAndEndsWhenItsPageIsReadAgain(fixture: String) throws {
+        let all = try ChatFixture.lines("agy/\(fixture).jsonl")
+        let idle = ChatProjectionContext(windowStart: 0, activity: .idle)
+        let fullEnd = AgyIncrementalProjectionTests.projected(all, activity: .idle)
+        for read in stride(from: 2, to: all.count, by: 2) {
+            var reducer = AgyTranscriptReducer()
+            reducer.append(Array(all[..<read]))
+            let whole = reducer.transcript(idle)
+            guard let cut = reducer.trimOffset(maxCount: max(2, read / 2), maxBytes: .max) else { continue }
+            reducer.drop(before: cut)
+            let trimmed = reducer.transcript(ChatProjectionContext(windowStart: cut, activity: .idle))
+            #expect(
+                Self.runningWork(trimmed) == Self.runningWork(whole),
+                "\(fixture): work running after \(read) lines changed when the window was cut at \(cut)")
+            reducer.append(Array(all[read...]))
+            let ended = reducer.transcript(ChatProjectionContext(windowStart: cut, activity: .idle))
+            #expect(
+                Self.runningWork(ended) == Self.runningWork(fullEnd),
+                "\(fixture): work running at the end differs after a cut at \(cut) with \(read) lines read")
+            reducer.prepend(Array(all[..<all.firstIndex { $0.offset >= cut }!]))
+            #expect(reducer.transcript(idle) == fullEnd, "\(fixture): cut at \(cut), read to \(read)")
+        }
+    }
+
+    @Test(arguments: AgyIncrementalProjectionTests.fixtures)
+    func workThatIsStillRunningHoldsBackNoMoreThanTwiceTheCap(fixture: String) throws {
+        let all = try ChatFixture.lines("agy/\(fixture).jsonl")
+        for read in stride(from: 2, to: all.count, by: 2) {
+            var reducer = AgyTranscriptReducer()
+            reducer.append(Array(all[..<read]))
+            _ = reducer.transcript(ChatProjectionContext(windowStart: 0, activity: .idle))
+            guard let cut = reducer.trimOffset(maxCount: 3, maxBytes: .max) else { continue }
+            #expect(all[..<read].filter { $0.offset >= cut }.count <= 6, "\(fixture): \(read) lines read, cut at \(cut)")
+        }
+    }
+
+    @Test func aNewestRecordOverTheByteCapIsKeptWhileItsPredecessorsAreEvicted() throws {
+        var conversation = AgySyntheticTranscript()
+        var data = conversation.conversation(steps: 3_000)
+        let padded = String(decoding: conversation.result().utf8, as: UTF8.self)
+            .replacingOccurrences(of: "Created At:", with: String(repeating: "a", count: 6 << 20) + " Created At:")
+        data.append(Data(padded.utf8))
+        var framer = JSONLLineFramer(startOffset: 0, lineCap: 8 << 20)
+        let lines = framer.append(data)
+        let newest = try #require(lines.last)
+        #expect(newest.length > 5 << 20, "the newest record is \(newest.length) bytes")
+        var reducer = AgyTranscriptReducer()
+        reducer.append(lines)
+        let cut = try #require(reducer.trimOffset(maxCount: .max, maxBytes: 5 << 20), "an oversized newest record held back every eviction")
+        let kept = lines.filter { $0.offset >= cut }
+        #expect(kept.last == newest)
+        #expect(kept.count > 1, "the newest record evicted its predecessors too")
+        #expect(kept.dropLast().reduce(0) { $0 + $1.length } <= 5 << 20)
+        #expect(
+            lines.dropLast().reduce(0) { $0 + $1.length } > 5 << 20, "the predecessors fit under the cap, so nothing was evicted")
+        #expect(kept.count < lines.count, "no record was evicted")
     }
 
     // MARK: Engine
