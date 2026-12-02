@@ -196,6 +196,51 @@ struct AgyLongTranscriptTests {
         return result
     }
 
+    /// Reading back through a long conversation fills the window; the agent keeps appending meanwhile. An append
+    /// must cost the same with 5,000 entries loaded as with 20,000, and the process must not hold more than a few
+    /// kilobytes for each.
+    @Test func appendsStayCheapAsOlderHistoryFillsTheWindow() async throws {
+        var conversation = AgySyntheticTranscript()
+        let data = conversation.conversation(steps: Self.fullSteps * 2)
+        let files = VirtualHostFiles()
+        await files.write(data, at: Self.path)
+        let baseline = Self.footprintMB()
+        let engine = ChatConversationEngine(
+            reference: ConversationReference(program: .agy, sessionID: Self.id),
+            cacheKey: ChatCacheKey(hostID: UUID(), herdrSession: "", program: .agy, conversationID: Self.id),
+            files: files.hostFiles(), cache: VolatileChatTranscriptCache(), adapter: .agy)
+        let context = ChatProjectionContext(activity: .idle)
+        var snapshot = await engine.open(directories: ["/home/dev/proj"], context: context)
+        let rowBuilder = ChatRowBuilder()
+        var revision = 1
+        var arms: [(entries: Int, mean: Double, worst: Double, megabytes: Double)] = []
+        for target in [5_000, 10_000, 20_000] {
+            var requests = 0
+            while snapshot.transcript.entries.count < target, snapshot.older != .reachedStart, requests < 400 {
+                snapshot = await Self.loadOlder(engine, context: context, automatic: false)
+                requests += 1
+            }
+            let entries = snapshot.transcript.entries.count
+            let megabytes = Self.footprintMB() - baseline
+            let cost = await Self.appends(
+                &conversation, files: files, engine: engine, rowBuilder: rowBuilder, context: context, revision: &revision)
+            snapshot = cost.last ?? snapshot
+            print(
+                "TIMING agy.window target=\(target) entries=\(entries) requests=\(requests) appendMeanMs=\(cost.cost.mean) "
+                    + "appendWorstMs=\(cost.cost.worst) loadedMB=\(megabytes)")
+            arms.append((entries, cost.cost.mean, cost.cost.worst, megabytes))
+        }
+        let first = try #require(arms.first)
+        let last = try #require(arms.last)
+        #expect(last.entries >= 15_000, "paging back loaded only \(last.entries) entries")
+        #expect(
+            last.mean <= first.mean * 3 + 30,
+            "an append cost \(last.mean) ms with \(last.entries) entries loaded against \(first.mean) ms with \(first.entries)")
+        #expect(
+            last.megabytes <= Double(last.entries) * 20 / 1_024,
+            "\(last.megabytes) MB held for \(last.entries) loaded entries")
+    }
+
     /// `HEELER_AGY_TRANSCRIPT` names a copy of a real `transcript_full.jsonl` outside the repo; without it this
     /// test does nothing, and no real transcript is ever committed.
     @Test func aRealTranscriptCopyOpensAndFollowsWithinTheSameBounds() async throws {
