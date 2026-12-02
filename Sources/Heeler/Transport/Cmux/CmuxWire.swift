@@ -487,6 +487,15 @@ struct CmuxReply: Equatable, Sendable {
     /// From a scroll, click or wheel: how many screens the Host had sent when it dispatched the
     /// command. A screen of this number or lower cannot show it; a later one may.
     var afterSeq: Int?
+    /// From an attach: what this script does that an older one did not.
+    var features: Set<String> = []
+
+    enum Feature: String, Sendable {
+        /// A reply to typed input, a paste or a key names the screens out when it was sent.
+        case typedFence = "typed_fence"
+    }
+
+    func names(_ feature: Feature) -> Bool { features.contains(feature.rawValue) }
 }
 
 struct CmuxCommandError: Error, Equatable, Sendable {
@@ -633,11 +642,12 @@ enum CmuxEvent: Equatable, Sendable {
         let ok: Bool?
         let queued: Bool?
         let afterSeq: Int?
+        let features: [String]?
         let error: Failure?
         let grid: Presence?
 
         enum CodingKeys: String, CodingKey {
-            case t, gen, socket, reason, detail, attachment, released, seq, active, id, ok, queued, error, grid
+            case t, gen, socket, reason, detail, attachment, released, seq, active, id, ok, queued, error, grid, features
             case afterSeq = "after_seq"
             case surfaceID = "surface_id"
             case workspaceID = "workspace_id"
@@ -711,7 +721,7 @@ enum CmuxEvent: Equatable, Sendable {
             let reply = CmuxReply(
                 surfaceID: header.surfaceID, workspaceID: header.workspaceID, attachment: attachment(header),
                 sizeReleased: header.released ?? false, queued: header.queued ?? false, gridSequence: header.seq,
-                afterSeq: header.afterSeq)
+                afterSeq: header.afterSeq, features: Set(header.features ?? []))
             return .result(id: id, .success(reply))
         }
         guard let error = header.error else { return nil }
