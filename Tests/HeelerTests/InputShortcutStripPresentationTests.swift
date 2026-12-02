@@ -223,7 +223,8 @@ struct InputShortcutStripPresentationTests {
             #expect(rgb[0] >= 253 && rgb[1] <= 2 && rgb[2] <= 2, "Header fill at switcher \(row): \(rgb[0]), \(rgb[1]), \(rgb[2])")
         }
 
-        #if DEBUG && targetEnvironment(simulator)
+        #if DEBUG && targetEnvironment(simulator) && compiler(>=6.4)
+        @available(iOS 27.1, *)
         @Test func foldedDuoTerminalAndBothInputRowsReachTheWindowSafeEdges() async throws {
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             let previous = scene.keyWindow
@@ -237,10 +238,10 @@ struct InputShortcutStripPresentationTests {
             defer { console.setHosts([]) }
             await console.resume()
             let inventoryDeadline = ContinuousClock.now + .seconds(5)
-            while console.agents.isEmpty && ContinuousClock.now < inventoryDeadline {
+            while !console.agents.contains(where: { $0.agent.name == "reviewer" }) && ContinuousClock.now < inventoryDeadline {
                 try await Task.sleep(for: .milliseconds(20))
             }
-            let agent = try #require(console.agents.first)
+            let agent = try #require(console.agents.first { $0.agent.name == "reviewer" })
             let suite = "duo-layout-" + UUID().uuidString
             let defaults = try #require(UserDefaults(suiteName: suite))
             defer { defaults.removePersistentDomain(forName: suite) }
@@ -249,13 +250,15 @@ struct InputShortcutStripPresentationTests {
             keys.showsNativeRow = true
             defaults.set(keys.rawValue, forKey: TerminalKeyConfiguration.defaultsKey)
             sample.inputMode.select(.direct)
-            let detail = AgentTerminalView(
+            sample.detailSurface.select(.terminal)
+            let detail = AgentDetailView(
                 agent: agent, console: console, terminal: .init(themes: sample.terminalThemes, zoom: sample.terminalZoom,
                     fonts: sample.terminalFonts, snippets: sample.snippets), inputMode: sample.inputMode,
-                hosts: sample.hosts.hosts, activity: sample.activity,
+                detailSurface: sample.detailSurface, hosts: sample.hosts.hosts, activity: sample.activity,
                 keyboardHandoff: TerminalKeyboardHandoff(hardwareKeyboard: HardwareKeyboard { false }),
-                keyboardInset: TerminalKeyboardInset(), isOnStage: { true }, onSwitch: { _ in }, onClosed: {},
-                session: console.composerSession(for: agent))
+                keyboardInset: TerminalKeyboardInset(), stage: .init(isVisible: { true }, terminalAccess: { .holds }),
+                onSwitch: { _ in }, onClosed: {})
+                .environment(\.showsDetailBackButton, true)
             let host = UIHostingController(rootView: NavigationStack {
                 if actualOuterDisplay {
                     detail.readsVerticalToolbar()
@@ -276,7 +279,7 @@ struct InputShortcutStripPresentationTests {
 
             var frames: [String: CGRect] = [:]
             var previousFrames: [String: CGRect] = [:]
-            let labels = ["Toggle Keyboard", "Hide quick key row", "Show keyboard"]
+            let labels = ["Back", "Show Chat", "More", "Toggle Keyboard", "Hide quick key row", "Show keyboard"]
             let deadline = ContinuousClock.now + .seconds(5)
             repeat {
                 window.layoutIfNeeded()
@@ -292,7 +295,7 @@ struct InputShortcutStripPresentationTests {
                     frames["Ghostty"] = grid.convert(grid.bounds, to: window)
                     frames["Chips"] = chips.convert(chips.bounds, to: window)
                 }
-                if frames.count == 5 && frames == previousFrames { break }
+                if frames.count == labels.count + 2 && frames == previousFrames { break }
                 previousFrames = frames
                 try await Task.sleep(for: .milliseconds(20))
             } while ContinuousClock.now < deadline
@@ -303,6 +306,19 @@ struct InputShortcutStripPresentationTests {
             let last = try #require(frames["Hide quick key row"])
             let keyboard = try #require(frames["Show keyboard"])
             let evidence = "Duo outer=\(actualOuterDisplay), window=\(window.bounds), safe=\(safe), frames=\(frames)"
+            let back = try #require(frames["Back"], "\(evidence)")
+            let chat = try #require(frames["Show Chat"], "\(evidence)")
+            let more = try #require(frames["More"], "\(evidence)")
+            #expect(abs(back.midY - chat.midY) <= 2 && abs(chat.midY - more.midY) <= 2, "\(evidence)")
+            #expect(back.maxX <= chat.minX + 1 && chat.maxX <= more.minX + 1, "\(evidence)")
+            #expect(grid.minY >= max(back.maxY, chat.maxY, more.maxY) - 1, "\(evidence)")
+            if actualOuterDisplay {
+                let status = try #require(scene.statusBarManager?.statusBarFrame)
+                #expect(status.width > status.height && grid.minY >= status.maxY - 1, "Status \(status). \(evidence)")
+                if window.bounds.height > window.bounds.width {
+                    #expect(safe.width > window.bounds.width * 0.9, "\(evidence)")
+                }
+            }
             #expect(abs(grid.minX - safe.minX) <= 1 && abs(grid.maxX - safe.maxX) <= 1, "\(evidence)")
             let margin = AgentDisplayDensity.compact.horizontalInset
             #expect(abs(first.minX - margin - safe.minX) <= 1 && abs(last.maxX + margin - safe.maxX) <= 1, "\(evidence)")
