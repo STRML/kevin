@@ -4828,6 +4828,7 @@
       }
     },
     "%lld online" : {},
+    "%lld other agents need attention" : {},
     "%lld other tool" : {
       "localizations" : {
         "ja" : {
@@ -5002,9 +5003,6 @@
           }
         }
       }
-    },
-    "%lld pt" : {
-      "shouldTranslate" : false
     },
     "%lld reconnecting" : {
       "comment" : "Chip counting Hosts that are reconnecting.",
@@ -6007,6 +6005,7 @@
         }
       }
     },
+    "1 other agent needs attention" : {},
     "1 peer" : {
       "comment" : "EasyTier peer count",
       "localizations" : {
@@ -9061,28 +9060,6 @@
         }
       }
     },
-    "Adds an image or file to the draft" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "画像またはファイルを下書きに追加します"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "向草稿添加图片或文件"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "將圖片或檔案加入草稿"
-          }
-        }
-      }
-    },
     "Adds it as a Host" : {
       "localizations" : {
         "ja" : {
@@ -9462,6 +9439,7 @@
         }
       }
     },
+    "Agent details" : {},
     "Agent detection timed out." : {
       "localizations" : {
         "ja" : {
@@ -10047,6 +10025,7 @@
         }
       }
     },
+    "All Settings" : {},
     "All States" : {
       "localizations" : {
         "ja" : {
@@ -11191,6 +11170,7 @@
         }
       }
     },
+    "Applies to the next terminal key" : {},
     "Apply This Change" : {
       "localizations" : {
         "ja" : {
@@ -14871,6 +14851,7 @@
         }
       }
     },
+    "Chat text size" : {},
     "Chat's last few tries timed out. The Host may be under heavy load. The Agent keeps running." : {},
     "Check Again" : {
       "localizations" : {
@@ -17779,6 +17760,7 @@
         }
       }
     },
+    "Comfortable" : {},
     "Command" : {
       "localizations" : {
         "ja" : {
@@ -17889,6 +17871,7 @@
         }
       }
     },
+    "Compact" : {},
     "Compaction cancelled" : {
       "localizations" : {
         "ja" : {
@@ -18885,6 +18868,7 @@
         }
       }
     },
+    "Control" : {},
     "Control Keys" : {
       "localizations" : {
         "ja" : {
@@ -22498,6 +22482,7 @@
         }
       }
     },
+    "Density" : {},
     "Deny" : {
       "localizations" : {
         "ja" : {
@@ -23198,6 +23183,7 @@
         }
       }
     },
+    "Display" : {},
     "Documentation" : {
       "localizations" : {
         "ja" : {
@@ -31669,6 +31655,7 @@
         }
       }
     },
+    "Hide Agent Status" : {},
     "Hide Composer" : {
       "localizations" : {
         "ja" : {
@@ -34725,50 +34712,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "跳板主機：%@\n\n請先把新金鑰與在跳板主機上執行指令所印出的內容比對。金鑰變更可能代表跳板主機已重新安裝，也可能是遭到攻擊。"
-          }
-        }
-      }
-    },
-    "Jump to Latest" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "最新へ移動"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "跳至最新"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "跳到最新"
-          }
-        }
-      }
-    },
-    "Jump to Top" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "先頭へ移動"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "跳至顶部"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "跳到頂部"
           }
         }
       }
@@ -39863,28 +39806,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "訊息"
-          }
-        }
-      }
-    },
-    "Message Agent" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "エージェントにメッセージを送る"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "向 Agent 发消息"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "傳訊息給 Agent"
           }
         }
       }
@@ -47673,6 +47594,7 @@
         }
       }
     },
+    "Opens attachments and Agent actions" : {},
     "Opens field actions" : {
       "localizations" : {
         "ja" : {
@@ -49443,6 +49365,7 @@
         }
       }
     },
+    "Pastes the clipboard into the draft" : {},
     "Pastes the clipboard into the terminal" : {
       "localizations" : {
         "ja" : {
@@ -54759,6 +54682,7 @@
         }
       }
     },
+    "Reset Chat text size" : {},
     "Reset Machine ID" : {
       "localizations" : {
         "ja" : {
@@ -54803,6 +54727,7 @@
         }
       }
     },
+    "Reset Terminal text size" : {},
     "Reset saved Agent List Fields?" : {
       "localizations" : {
         "ja" : {
@@ -57455,29 +57380,6 @@
         }
       }
     },
-    "Select model and effort for %@" : {
-      "comment" : "VoiceOver hint of the Agent header settings button. %@ is the Agent's title.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ のモデルとエフォートを選択します"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "为 %@ 选择模型和推理强度"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "為 %@ 選擇模型與推理強度"
-          }
-        }
-      }
-    },
     "Selected" : {
       "localizations" : {
         "ja" : {
@@ -58557,6 +58459,7 @@
         }
       }
     },
+    "Shift" : {},
     "Shift Enter" : {
       "localizations" : {
         "ja" : {
@@ -58645,6 +58548,7 @@
         }
       }
     },
+    "Show Agent Status" : {},
     "Show Agent Terminal" : {
       "localizations" : {
         "ja" : {
@@ -59766,6 +59670,7 @@
         }
       }
     },
+    "Shows folder, model and effort for %@" : {},
     "Shows the Host's ports" : {
       "localizations" : {
         "ja" : {
@@ -64201,6 +64106,7 @@
         }
       }
     },
+    "Terminal text size" : {},
     "Terminal theme preview" : {
       "localizations" : {
         "ja" : {
@@ -64330,28 +64236,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "文字"
-          }
-        }
-      }
-    },
-    "Text Size" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "文字サイズ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "文字大小"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "文字大小"
           }
         }
       }
@@ -76929,6 +76813,7 @@
         }
       }
     },
+    "Toggle Keyboard" : {},
     "Token Usage" : {
       "localizations" : {
         "ja" : {
