@@ -296,6 +296,18 @@ agent_state) apart from `surfaces` of every kind (captured). The loop keeps term
 appear. cmux derives `agent_source` and `agent_state` from the agent processes it tracks (source), and both were null
 for a plain shell (captured).
 
+`agent_state` is the text of the newest sidebar status entry of the agent key registered to the pane (source,
+`Workspace+MobileAgentStatus.swift`), not an enumeration. The hooks write "Running", "Running subagents", "Waiting",
+"Idle", "<Agent> needs input" ("Needs input" for Amp), "<Agent> error", and Codex's "rate limit", "auth error" and
+"network error" (source, `CLI/cmux.swift`). With the verbose Claude status they write a tool's own text instead:
+"Reading <file>", "Editing <file>", "Writing <file>", "Running <command>", "Searching <pattern>", "Grep <pattern>",
+"Fetching URL", "Search: <query>" and "Web search" (source, `describeToolUse`). A subagent's description or a bare tool
+name is also possible. Ending a session clears the entry, so `agent_state` is then null.
+
+cmux localizes these words, and a tool's argument can read like a status. Heeler therefore reads only the wording above
+and never what follows a tool's verb. Any other text, and null, is Idle for a pane that holds an Agent. None of this was
+seen on a live cmux. Reading the rest needs structured evidence, such as the Helper's hook-file lifecycle.
+
 ## Creating a terminal
 
 `surface.create` takes `workspace_id`, `working_directory`, `initial_command` and `startup_environment`, answers with

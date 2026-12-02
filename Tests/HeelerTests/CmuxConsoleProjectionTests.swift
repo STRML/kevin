@@ -135,6 +135,81 @@ struct CmuxConsoleProjectionTests {
             #expect(panes[ids[2]]?.workspaceID == workspace)
         }
     }
+
+    /// What cmux sends as `agent_state` is the text of the pane's sidebar status
+    /// entry (cmux's own wording), and null once the agent's session ended.
+    @Test func everyListedAgentHasAStatusAndTheFilterCountsAddUp() throws {
+        let cases: [(terminal: [String: Any], status: AgentStatus)] = [
+            (["agent_source": "claude_code", "agent_state": "Running"], .working),
+            (["agent_source": "claude_code", "agent_state": "Running subagents"], .working),
+            (["agent_source": "codex", "agent_state": "Waiting"], .working),
+            (["agent_source": "claude_code", "agent_state": "Claude Code needs input"], .blocked),
+            (["agent_source": "codex", "agent_state": "Codex needs input"], .blocked),
+            (["agent_source": "amp", "agent_state": "Needs input"], .blocked),
+            (["agent_source": "codex", "agent_state": "Codex error"], .error),
+            (["agent_source": "claude_code", "agent_state": "Idle"], .idle),
+            (["agent_source": "claude_code", "agent_state": NSNull()], .idle),
+            (["agent_source": "claude_code", "agent_state": "  "], .idle),
+            (["agent_source": "claude_code", "agent_state": "Inactif"], .idle),
+            // Claude's verbose status while a tool runs (cmux `describeToolUse`): work, whatever the tool's argument says.
+            (["agent_source": "claude_code", "agent_state": "Reading main.swift"], .working),
+            (["agent_source": "claude_code", "agent_state": "Editing CmuxOrganization.swift"], .working),
+            (["agent_source": "claude_code", "agent_state": "Writing notes.md"], .working),
+            (["agent_source": "claude_code", "agent_state": "Running error"], .working),
+            (["agent_source": "claude_code", "agent_state": "Running error.log"], .working),
+            (["agent_source": "claude_code", "agent_state": "Searching *.swift"], .working),
+            (["agent_source": "claude_code", "agent_state": "Grep needs input"], .working),
+            (["agent_source": "claude_code", "agent_state": "Fetching URL"], .working),
+            (["agent_source": "claude_code", "agent_state": "Search: error"], .working),
+            (["agent_source": "claude_code", "agent_state": "Web search"], .working),
+            // Codex's failures, as cmux words them.
+            (["agent_source": "codex", "agent_state": "Codex rate limit"], .error),
+            (["agent_source": "codex", "agent_state": "Codex auth error"], .error),
+            (["agent_source": "codex", "agent_state": "Codex network error"], .error),
+            // Text no hook is known to write says nothing readable, and a tool's own argument is no attention signal.
+            (["agent_source": "claude_code", "agent_state": "Fix the login error"], .idle),
+            (["agent_source": "claude_code", "agent_state": "TodoWrite"], .idle),
+            (["foreground_executable": "/Users/dev/bin/omp"], .idle),
+            (["foreground_executable": "/opt/bin/agy"], .idle),
+        ]
+        let terminals: [[String: Any]] = cases.enumerated().map { index, entry in
+            var terminal = entry.terminal
+            terminal["id"] = UUID().uuidString
+            terminal["title"] = "Terminal \(index)"
+            return terminal
+        }
+        let json: [String: Any] = [
+            "groups": [],
+            "workspaces": [["id": UUID().uuidString, "window_id": UUID().uuidString, "title": "Build",
+                            "current_directory": "/work", "is_selected": false, "is_pinned": false,
+                            "unread_count": 0, "has_unread": false, "terminals": terminals]],
+        ]
+        let inventory = try JSONDecoder().decode(CmuxInventory.self, from: JSONSerialization.data(withJSONObject: json))
+        let builder = ConsolePaneRowBuilder(host: Host(address: "mac", username: "dev", serverKind: .cmux),
+                                            inventory: CmuxOrganization.snapshot(inventory))
+        let agents = builder.agentRows(liveChange: { _ in nil })
+        #expect(agents.count == cases.count)
+        for (index, entry) in cases.enumerated() {
+            let id = try #require(terminals[index]["id"] as? String)
+            #expect(agents[id]?.agent.status == entry.status, "terminal \(index) \(entry.terminal)")
+        }
+        // The four filter choices' counts add up to the Agents listed.
+        let counts = Dictionary(grouping: agents.values.map { ConsoleAgentStatusFilter($0.agent.status) }) { $0 }
+            .mapValues(\.count)
+        #expect(ConsoleAgentStatusFilter.allCases.map { counts[$0] ?? 0 }.reduce(0, +) == agents.count)
+        #expect(counts == [.working: 13, .blocked: 7, .idle: 8])
+        // Choosing any one filter, an agent shows under exactly one of them.
+        for agent in agents.values {
+            let shown = ConsoleAgentStatusFilter.allCases.filter { Set([$0]).admits(agent) }
+            #expect(shown.count == 1, "\(agent.agent.status.rawValue)")
+        }
+    }
+
+    @Test func aStatusNoOneCouldReadStillLandsInTheIdleFilter() {
+        #expect(ConsoleAgentStatusFilter(.unknown) == .idle)
+        #expect(ConsoleAgentStatusFilter(AgentStatus(rawValue: "mystery")) == .idle)
+        #expect(ConsoleAgentStatusFilter(.error) == .blocked)
+    }
 }
 
 actor RecordingCmuxTransport: CmuxTransport {

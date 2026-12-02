@@ -895,7 +895,7 @@ extension ConsoleView {
     }
 
     var statusFilterCounts: [ConsoleAgentStatusFilter: Int] {
-        Dictionary(grouping: searchedAgents.compactMap { ConsoleAgentStatusFilter($0.agent.status) }) { $0 }
+        Dictionary(grouping: searchedAgents.map { ConsoleAgentStatusFilter($0.agent.status) }) { $0 }
             .mapValues(\.count)
     }
 
