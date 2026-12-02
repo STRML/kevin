@@ -6,6 +6,21 @@ import UIKit
 @testable import Heeler
 
 @MainActor
+private func waitForProjection(
+    _ description: String, interval: Duration = .milliseconds(5), sourceLocation: SourceLocation = #_sourceLocation,
+    until ready: @MainActor () async -> Bool
+) async throws {
+    let clock = ContinuousClock()
+    let deadline = clock.now + .seconds(5)
+    var observed = await ready()
+    while !observed, clock.now < deadline {
+        try await clock.sleep(until: min(clock.now + interval, deadline))
+        observed = await ready()
+    }
+    try #require(observed, "Timed out waiting for \(description)", sourceLocation: sourceLocation)
+}
+
+@MainActor
 struct CmuxChatProjectionTests {
     @MainActor private struct Fixture {
         let host = Host(address: "test-mac", username: "dev", serverKind: .cmux)
@@ -60,8 +75,25 @@ struct CmuxChatProjectionTests {
             let projection = CmuxConsoleProjection(host: host, connect: { [link] in link }, chatDeadline: deadline, onChange: {})
             projection.start(isActive: true)
             try inventory()
-            while projection.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+            try await waitForProjection("the first inventory") { !projection.isAwaitingSnapshot }
             return projection
+        }
+
+        func openTerminal(on projection: CmuxConsoleProjection) async throws -> (TerminalAttachSession, Task<Void, any Error>) {
+            let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
+            let handler = TerminalSessionHandler { session in
+                feed.yield(session)
+                for try await _ in session.output {}
+            }
+            let runner = projection.terminalRunner()
+            let request = TerminalAttachRequest(target: .terminal(pane), cols: 80, rows: 24)
+            let run = Task {
+                defer { feed.finish() }
+                try await AsyncDeadline.run(for: .seconds(10)) { try await runner(request, handler) }
+            }
+            var sessions = opened.makeAsyncIterator()
+            let first = await sessions.next()
+            return (try #require(first, "The terminal runner ended before handing off its session"), run)
         }
 
         func seed(start: String) async {
@@ -74,7 +106,7 @@ struct CmuxChatProjectionTests {
         let p = try await f.connect()
         defer { p.end() }
         try f.list(1, program: "claude", state: "working")
-        while p.claudeRuns[f.pane] == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForProjection("Claude’s first foreground run") { p.claudeRuns[f.pane] != nil }
         let previous = try #require(p.claudeRuns[f.pane]?.id)
         await f.answerAttaches()
         let lease = try await p.openChat(f.pane)
@@ -83,9 +115,9 @@ struct CmuxChatProjectionTests {
         #expect(read.screen.claudeRun == previous)
 
         try f.list(1, foreground: 99, program: "claude", state: "working")
-        while p.claudeRuns[f.pane]?.pid != 99 { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForProjection("the intervening Claude PID") { p.claudeRuns[f.pane]?.pid == 99 }
         try f.list(1, program: "claude", state: "working")
-        while p.claudeRuns[f.pane]?.pid != 42 { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForProjection("the returning Claude PID") { p.claudeRuns[f.pane]?.pid == 42 }
         let current = try #require(p.claudeRuns[f.pane]?.id)
         #expect(current != previous)
         await #expect(throws: CmuxChatTyping.ScreenChanged.self) {
@@ -127,7 +159,7 @@ struct CmuxChatProjectionTests {
         await lease.close()
         let state = p.chatInputStates[f.pane]
         try f.inventory(2)
-        while p.generation != 2 || p.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForProjection("inventory from the second connection") { p.generation == 2 && !p.isAwaitingSnapshot }
         #expect(cards !== (p.checkedChatTyping(at: f.pane) as? CmuxChatTyping))
         #expect(state === p.chatInputStates[f.pane])
         // A Composer's sender follows the reconnect (below); a typing taken before it does not.
@@ -169,7 +201,7 @@ struct CmuxChatProjectionTests {
         try f.list(1, program: "claude", state: "working")
         await console.reactivate()
         defer { console.setHosts([]) }
-        while console.agents.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForProjection("the first listed agent") { !console.agents.isEmpty }
         let agent = try #require(console.agents.first)
         let chat = try #require(console.chatStore(for: agent, program: .claude))
         let publish = try #require(chat.blocked.onVisibleClaudeDialogChange)
@@ -179,13 +211,10 @@ struct CmuxChatProjectionTests {
         let run = try #require(screen.claudeRun)
         let commands = await f.link.commands.count
         func waitForDisplay(_ status: AgentStatus, renamed: Bool = false) async throws {
-            let deadline = ContinuousClock.now + .seconds(3)
-            while ContinuousClock.now < deadline {
-                if let row = console.chatDisplayAgents.first, row.agent.status == status,
-                   !renamed || row.workspaceLabel == "Updated" { return }
-                try await Task.sleep(for: .milliseconds(5))
+            try await waitForProjection("the Chat display to publish the expected status and workspace") {
+                guard let row = console.chatDisplayAgents.first else { return false }
+                return row.agent.status == status && (!renamed || row.workspaceLabel == "Updated")
             }
-            Issue.record("Timed out waiting for the display publication")
         }
         publish(run)
         try await waitForDisplay(.blocked)
@@ -205,20 +234,23 @@ struct CmuxChatProjectionTests {
             let previous = json.replacingOccurrences(of: #""foreground_pid":42"#, with: #""foreground_pid":99"#)
             let channel = ScriptedCmuxChannel()
             let session = CmuxHostLoopSession(exec: ScriptedCmuxExec([channel]))
-            let events = try await session.events()
-            var pending = events.makeAsyncIterator()
-            await channel.emit(#"{"t":"connected","gen":1,"socket":"fixture.sock"}"#)
-            _ = try await pending.next()
-            await channel.emit(previous)
-            await channel.emit(json)
-            while !(await channel.isDrained) { try await Task.sleep(for: .milliseconds(5)) }
-            await channel.end()
-            guard let delivered = try await pending.next() else {
-                Issue.record("Expected the latest inventory from the host session")
-                return
+            defer { Task { await channel.end() } }
+            let delivered = try await AsyncDeadline.run(for: .seconds(10)) {
+                let events = try await session.events()
+                var pending = events.makeAsyncIterator()
+                await channel.emit(#"{"t":"connected","gen":1,"socket":"fixture.sock"}"#)
+                _ = try await pending.next()
+                await channel.emit(previous)
+                await channel.emit(json)
+                try await waitForProjection("the host session to drain both inventories") { await channel.isDrained }
+                await channel.end()
+                let next = try await pending.next()
+                let inventory = try #require(next, "Expected the coalesced inventory from the host session")
+                let end = try await pending.next()
+                #expect(end == nil)
+                return inventory
             }
             f.link.eventsPipe.continuation.yield(delivered)
-            #expect(try await pending.next() == nil)
         case "connection":
             try f.emit(#"{"t":"connected","gen":2,"socket":"fixture.sock"}"#)
             try f.list(2, program: "claude", state: "working", title: "Updated")
@@ -236,11 +268,7 @@ struct CmuxChatProjectionTests {
         default: .working
         }
         if change != "hidden" {
-            let deadline = ContinuousClock.now + .seconds(3)
-            while console.agents.first?.workspaceLabel != "Updated", ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            try #require(console.agents.first?.workspaceLabel == "Updated")
+            try await waitForProjection("the renamed workspace") { console.agents.first?.workspaceLabel == "Updated" }
         }
         try await waitForDisplay(expected, renamed: change != "hidden")
         #expect(console.chatDisplayAgents.first?.agent.status == expected)
@@ -269,11 +297,7 @@ struct CmuxChatProjectionTests {
             try f.emit(#"{"t":"inventory","gen":1,"workspaces":[{"id":"\#(f.workspace)","terminals":[\#(a),\#(b)]}],"groups":[]}"#)
         }
         func waitForFirst(_ id: String) async throws {
-            let deadline = ContinuousClock.now + .seconds(3)
-            while store.switcherAgents.first?.id.paneID != id, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            try #require(store.switcherAgents.first?.id.paneID == id)
+            try await waitForProjection("the switcher’s leading pane") { store.switcherAgents.first?.id.paneID == id }
         }
         store.setHosts([f.host])
         defer { store.setHosts([]) }
@@ -338,7 +362,7 @@ struct CmuxChatProjectionTests {
         try f.emit(#"{"t":"connected","gen":1,"socket":"fixture.sock"}"#)
         try emit(0)
         await store.reactivate()
-        while store.agents.count != 13 { try await Task.sleep(for: .milliseconds(1)) }
+        try await waitForProjection("all 13 agents", interval: .milliseconds(1)) { store.agents.count == 13 }
         let first = try #require(store.agents.first { $0.id.paneID == f.pane })
         let chat = try #require(store.chatStore(for: first, program: .claude))
         await f.link.files.setProcessEnvironment(["CMUX_SURFACE_ID": f.pane], forProcess: 42, name: "claude", start: "one")
@@ -361,7 +385,7 @@ struct CmuxChatProjectionTests {
             window.isHidden = true
             window.rootViewController = nil
         }
-        while chat.viewerTokens.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForProjection("the Chat viewer to mount") { !chat.viewerTokens.isEmpty }
         let mountedViewers = chat.viewerTokens
         let firstPublication = store.chatDisplayPublicationCount
         let mounted = ConsoleDetailIdentity(shown: .agent(first.id), opening: 1)
@@ -371,7 +395,9 @@ struct CmuxChatProjectionTests {
             clock.advance(.milliseconds(50))
             try emit(frame)
             if frame.isMultiple(of: 20) { badge(frame.isMultiple(of: 40) ? nil : run) }
-            while store.agents.first?.agent.terminalTitle != "tick \(frame)" { try await Task.sleep(for: .milliseconds(1)) }
+            try await waitForProjection("inventory frame \(frame)", interval: .milliseconds(1)) {
+                store.agents.first?.agent.terminalTitle == "tick \(frame)"
+            }
             if store.chatDisplayAgents != previous {
                 publications.append(clock.clock.now())
                 #expect(store.switcherAgents.map(\.id.paneID) == panes)
@@ -382,7 +408,9 @@ struct CmuxChatProjectionTests {
             #expect(ConsoleDetailIdentity(shown: .agent(current.id), opening: 1) == mounted)
         }
         clock.advance(.milliseconds(250))
-        while store.chatDisplayAgents.first?.agent.terminalTitle != "tick 200" { try await Task.sleep(for: .milliseconds(1)) }
+        try await waitForProjection("the trailing display publication", interval: .milliseconds(1)) {
+            store.chatDisplayAgents.first?.agent.terminalTitle == "tick 200"
+        }
         #expect(store.chatDisplayAgents.count == 13)
         #expect(!publications.isEmpty)
         #expect(publications.count <= 40)
@@ -399,7 +427,7 @@ struct CmuxChatProjectionTests {
         try f.inventory()
         await console.reactivate()
         defer { console.setHosts([]) }
-        while console.agents.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForProjection("the first listed agent", interval: .milliseconds(10)) { !console.agents.isEmpty }
         let agent = try #require(console.agents.first)
         let chat = try #require(console.chatStore(for: agent, program: .omp))
         let check = try #require(chat.composerSessionInputCheck)
@@ -558,7 +586,7 @@ extension CmuxChatProjectionTests {
         let asked = await f.link.commands.count
         let next = await f.link.nextScreen
         let check = Task { try await lease.read() }
-        while await f.link.commands.count == asked { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForProjection("the screen read’s transport command") { await f.link.commands.count > asked }
         func emit(_ text: String, sequence: Int) throws {
             f.link.eventsPipe.continuation.yield(
                 try #require(Fixture.grid(of: f.pane, showing: text, sequence: sequence)))
@@ -582,13 +610,14 @@ extension CmuxChatProjectionTests {
         let pane = f.pane
         let keys = ChatAgentKeysStore { [weak p] names in try await p?.sendAgentKeys(names, to: pane) }
         let gate = ScriptedTransportCallGate()
+        defer { Task { await gate.open() } }
         await f.link.script { command in
             guard case .input = command else { return }
             await gate.waitUntilOpen()
             throw CmuxFailure.command(.init(code: .expired, message: "late"))
         }
         let refused = Task { await keys.deliver(["x"]) }
-        await gate.waitForEntry()
+        try await waitForProjection("entry into the held transport operation") { await gate.entryCount > 0 }
         let behind = Task { await keys.deliver(["enter"]) }
         try await Task.sleep(for: .milliseconds(100))
         await gate.open()
@@ -631,17 +660,10 @@ extension CmuxChatProjectionTests {
         defer { p.end() }
         await f.seed(start: "one")
         await f.answerAttaches()
-        let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
-        let handler = TerminalSessionHandler { session in
-            feed.yield(session)
-            for try await _ in session.output {}
-        }
-        let runner = p.terminalRunner()
-        let request = TerminalAttachRequest(target: .terminal(f.pane), cols: 80, rows: 24)
-        let run = Task { try await runner(request, handler) }
-        var sessions = opened.makeAsyncIterator()
-        let terminal = try #require(await sessions.next())
+        let (terminal, run) = try await f.openTerminal(on: p)
+        defer { run.cancel() }
         let gate = ScriptedTransportCallGate()
+        defer { Task { await gate.open() } }
         await f.link.script { command in
             guard case .input(_, _, true) = command else { return }
             await gate.waitUntilOpen()
@@ -650,17 +672,17 @@ extension CmuxChatProjectionTests {
                                             live: { p })
         let send = try #require(offered)
         let outcome = Task { await send.send("draft", route: .terminal, attach: nil, verifying: nil) }
-        await gate.waitForEntry()
+        try await waitForProjection("entry into the held transport operation") { await gate.entryCount > 0 }
         // It waits its turn behind the paste, and counts from the moment it is typed.
         let screen = try await p.openSurface(f.pane, user: UUID())
         terminal.send(Data(" && more".utf8))
-        while screen.localWrites == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForProjection("Terminal input to enter the queue") { screen.localWrites > 0 }
         await gate.open()
         guard case .refused(.notSubmitted) = await outcome.value else {
             Issue.record("A draft joined by other typing was not held")
             return
         }
-        while await f.typed().count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForProjection("both queued inputs") { await f.typed().count >= 2 }
         #expect(await f.typed() == [
             .input(f.held, text: "draft", paste: true), .input(f.held, text: " && more", paste: false),
         ])
@@ -678,17 +700,10 @@ extension CmuxChatProjectionTests {
         defer { p.end() }
         await f.seed(start: "one")
         await f.answerAttaches()
-        let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
-        let handler = TerminalSessionHandler { session in
-            feed.yield(session)
-            for try await _ in session.output {}
-        }
-        let runner = p.terminalRunner()
-        let request = TerminalAttachRequest(target: .terminal(f.pane), cols: 80, rows: 24)
-        let run = Task { try await runner(request, handler) }
-        var sessions = opened.makeAsyncIterator()
-        let terminal = try #require(await sessions.next())
+        let (terminal, run) = try await f.openTerminal(on: p)
+        defer { run.cancel() }
         let gate = ScriptedTransportCallGate()
+        defer { Task { await gate.open() } }
         await f.link.script { command in
             guard case .key = command else { return }
             await gate.waitUntilOpen()
@@ -697,13 +712,13 @@ extension CmuxChatProjectionTests {
                                             live: { p })
         let send = try #require(offered)
         let outcome = Task { await send.send("draft", route: .terminal, attach: nil, verifying: nil) }
-        await gate.waitForEntry()
+        try await waitForProjection("entry into the held transport operation") { await gate.entryCount > 0 }
         terminal.send(Data("late".utf8))
         try await Task.sleep(for: .milliseconds(300))
         #expect(await f.typed() == [.input(f.held, text: "draft", paste: true), .key(f.held, .enter)])
         await gate.open()
         #expect(await outcome.value == .submitted)
-        while await f.typed().count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForProjection("the paste, Enter and Terminal key") { await f.typed().count >= 3 }
         #expect(await f.typed().last == .input(f.held, text: "late", paste: false))
         await terminal.end()
         try await run.value
@@ -719,23 +734,16 @@ extension CmuxChatProjectionTests {
         defer { p.end() }
         await f.seed(start: "one")
         await f.answerAttaches()
-        let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
-        let handler = TerminalSessionHandler { session in
-            feed.yield(session)
-            for try await _ in session.output {}
-        }
-        let runner = p.terminalRunner()
-        let request = TerminalAttachRequest(target: .terminal(f.pane), cols: 80, rows: 24)
-        let run = Task { try await runner(request, handler) }
-        var sessions = opened.makeAsyncIterator()
-        let terminal = try #require(await sessions.next())
+        let (terminal, run) = try await f.openTerminal(on: p)
+        defer { run.cancel() }
         let gate = ScriptedTransportCallGate()
+        defer { Task { await gate.open() } }
         await f.link.script { command in
             guard case .input = command else { return }
             await gate.waitUntilOpen()
         }
         terminal.send(Data("1".utf8))
-        await gate.waitForEntry()
+        try await waitForProjection("entry into the held transport operation") { await gate.entryCount > 0 }
         let chat = try #require(p.checkedChatTyping(at: f.pane) as? CmuxChatTyping)
         _ = try await chat.readScreen()
         let answer = Task { try await chat.blockedScreen.type(.keys(["2"]), whileShowing: { _ in true }) }
@@ -762,24 +770,17 @@ extension CmuxChatProjectionTests {
         defer { p.end() }
         await f.seed(start: "one")
         await f.answerAttaches()
-        let (opened, feed) = AsyncStream.makeStream(of: TerminalAttachSession.self)
-        let handler = TerminalSessionHandler { session in
-            feed.yield(session)
-            for try await _ in session.output {}
-        }
-        let runner = p.terminalRunner()
-        let request = TerminalAttachRequest(target: .terminal(f.pane), cols: 80, rows: 24)
-        let run = Task { try await runner(request, handler) }
-        var sessions = opened.makeAsyncIterator()
-        let terminal = try #require(await sessions.next())
+        let (terminal, run) = try await f.openTerminal(on: p)
+        defer { run.cancel() }
         let ownership = try #require(terminal.sizeOwnership)
         let gate = ScriptedTransportCallGate()
+        defer { Task { await gate.open() } }
         await f.link.script { command in
             guard case .viewport = command else { return }
             await gate.waitUntilOpen()
         }
         let take = Task { await ownership.take() }
-        await gate.waitForEntry()
+        try await waitForProjection("entry into the held transport operation") { await gate.entryCount > 0 }
         switch held {
         case .key: terminal.send(Data("1".utf8))
         case .paste: try #require(terminal.paster).paste("1")
@@ -794,7 +795,7 @@ extension CmuxChatProjectionTests {
         await gate.open()
         #expect(await take.value == .taken)
         if held != .scroll {
-            while await f.typed().isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            try await waitForProjection("the Terminal’s queued input") { await f.typed().count > 0 }
             #expect(await f.typed() == [.input(f.held, text: "1", paste: held == .paste)])
         }
         await terminal.end()
@@ -839,7 +840,7 @@ extension CmuxChatProjectionTests {
         let sequence = await f.link.nextScreen
         f.link.eventsPipe.continuation.yield(try #require(
             Fixture.grid(of: f.pane, showing: "scrolled back", sequence: sequence, anchor: "viewport")))
-        while surface.grid?.showsLiveRows != false { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForProjection("the replacement viewport") { surface.grid?.showsLiveRows == false }
         await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
             try await lease.writeUnlessTyped(.keys(["1"]), read.localWrites, { _ in })
         }
@@ -868,25 +869,26 @@ extension CmuxChatProjectionTests {
         let chat = try #require(p.checkedChatTyping(at: f.pane) as? CmuxChatTyping)
         _ = try await chat.readScreen()
         let gate = ScriptedTransportCallGate()
+        defer { Task { await gate.open() } }
         let answer = Task {
             try await chat.blockedScreen.type(.paste("one\ntwo"), whileShowing: { _ in
                 await gate.waitUntilOpen()
                 return true
             })
         }
-        await gate.waitForEntry()
+        try await waitForProjection("entry into the held transport operation") { await gate.entryCount > 0 }
         let surface = try await p.openSurface(f.pane, user: UUID())
         if moved == .foreground {
             try f.list(1, foreground: 99)
-            while p.inventory?.workspaces.first?.terminals.first?.foregroundPID != 99 {
-                try await Task.sleep(for: .milliseconds(5))
+            try await waitForProjection("the new foreground process") {
+                p.inventory?.workspaces.first?.terminals.first?.foregroundPID == 99
             }
         }
         let sequence = await f.link.nextScreen
         f.link.eventsPipe.continuation.yield(try #require(Fixture.grid(
             of: f.pane, showing: moved == .screen ? "second question" : "first question", sequence: sequence,
             bracketedPaste: moved != .pasteMode)))
-        while surface.gridSequence < sequence { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForProjection("the replacement grid sequence") { surface.gridSequence >= sequence }
         await gate.open()
         if moved == .nothing {
             try await answer.value
@@ -907,7 +909,7 @@ extension CmuxChatProjectionTests {
         defer { console.setHosts([]) }
         try f.inventory()
         await console.reactivate()
-        while console.agents.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForProjection("the first listed agent") { !console.agents.isEmpty }
         let row = try #require(console.agents.first)
         let router = AgentNotificationRouter()
         router.agentsDidChange([row])
@@ -917,7 +919,7 @@ extension CmuxChatProjectionTests {
         let ticket = try #require(router.cardLanding)
         if scenario == "reconnect" || scenario == "coveredBeforeReconnect" {
             try f.emit(#"{"t":"connected","gen":1,"socket":"fixture.sock"}"#)
-            while console.hostStatuses[row.hostID] != .connecting { try await Task.sleep(for: .milliseconds(5)) }
+            try await waitForProjection("the notification host to reconnect") { console.hostStatuses[row.hostID] == .connecting }
             #expect(console.detailAgent(for: row.id) != nil)
             #expect(!console.notificationCardReady(for: row, keepingTo: pin))
             #expect(router.cardLanding == ticket)
@@ -927,7 +929,7 @@ extension CmuxChatProjectionTests {
                 #expect(!router.takeShellReturn(for: row.id, repeatLanding: router.repeatLandings))
             }
             try f.list(1)
-            while console.hostStatuses[row.hostID] != .connected { try await Task.sleep(for: .milliseconds(5)) }
+            try await waitForProjection("fresh notification inventory") { console.hostStatuses[row.hostID] == .connected }
         }
         await f.seed(start: "one")
 
@@ -970,7 +972,7 @@ extension CmuxChatProjectionTests {
         let send = try #require(offered as? CmuxComposerSend)
         let before = send.typing
         try f.inventory(2)
-        while p.generation != 2 || p.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForProjection("inventory from the second connection") { p.generation == 2 && !p.isAwaitingSnapshot }
         let now = try #require(p.checkedChatTyping(at: f.pane) as? CmuxChatTyping)
         #expect(before !== now)
         #expect(send.typing === now)
@@ -1000,7 +1002,7 @@ extension CmuxChatProjectionTests {
         await f.answerAttaches(generation: 2)
         try f.emit(#"{"t":"connected","gen":2,"socket":"fixture.sock"}"#)
         try f.list(2, program: occupant == .same ? "omp" : "codex")
-        while p.generation != 2 || p.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitForProjection("inventory from the second connection") { p.generation == 2 && !p.isAwaitingSnapshot }
         let outcome = await send.send("draft", route: .terminal, attach: nil, verifying: nil)
         let typed = await f.typed()
         switch occupant {
