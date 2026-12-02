@@ -212,9 +212,23 @@ struct ChatSwarmBoardRow: Sendable, Equatable {
 
 /// Keeps pre-parsed Markdown blocks, row revisions, and measured cell heights
 /// for an Agent's Swarm Board across tab switches and sheet presentations.
+#if DEBUG
+/// Counts scheduled work through completion, including a cancelled job still unwinding.
+@MainActor
+final class ChatSwarmSheetActivity {
+    var tasks = 0
+    var delays = 0
+    var parseJobsStarted = 0
+}
+#endif
+
 @MainActor
 @Observable
 final class ChatSwarmBoardModel {
+    #if DEBUG
+    let sheetActivity = ChatSwarmSheetActivity()
+    #endif
+
     private struct RowSource: Equatable {
         var message: AgySwarmSnapshot.BoardMessage
         var citedSeqs: [Int]
@@ -365,6 +379,27 @@ final class ChatSwarmBoardModel {
         measuredHeights = measuredHeights.filter { kept.contains($0.key) }
     }
 
+    deinit { parseTask?.cancel() }
+
+    /// Brief feedback for the current board. A dismissal or a new task ID cancels the delay.
+    func waitForFeedback(_ duration: Duration) async -> Bool {
+        #if DEBUG
+        let activity = sheetActivity
+        activity.delays += 1
+        activity.tasks += 1
+        defer {
+            activity.delays -= 1
+            activity.tasks -= 1
+        }
+        #endif
+        do {
+            try await Task.sleep(for: duration)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     func settled() async {
         await parseTask?.value
     }
@@ -384,8 +419,6 @@ final class ChatSwarmBoardModel {
         rowMemos.removeAll()
         measuredHeights.removeAll()
         lastScopeKey = nil
-        let oldParser = parser
-        Task { await oldParser.reset() }
         parser = ChatSwarmMarkdownParser()
     }
 
@@ -411,7 +444,15 @@ final class ChatSwarmBoardModel {
         let batch = missing.map { (key: $0.key, source: $0.source) }
         let seqByKey = Dictionary(missing.map { ($0.key, $0.seq) }, uniquingKeysWith: { first, _ in first })
 
+        #if DEBUG
+        let activity = sheetActivity
+        activity.tasks += 1
+        activity.parseJobsStarted += 1
+        #endif
         parseTask = Task { [weak self] in
+            #if DEBUG
+            defer { activity.tasks -= 1 }
+            #endif
             await parser.parseBatch(batch) { [weak self] entries in
                 guard let self, self.trackedSwarmID == swarmID else { return }
                 var changed = false
