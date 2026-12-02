@@ -180,3 +180,30 @@ private extension TerminalKeyModifiers {
         }
     }
 }
+
+/// Sends or drops the choice a tap is holding. It floats above the key row
+/// without taking layout space: a bar that shrank the terminal would resize the
+/// program and redraw the menu it asks about.
+struct TerminalClickConfirmationBar: View {
+    let confirmation: TerminalClickConfirmation
+
+    var body: some View {
+        if let held = confirmation.held {
+            HStack(spacing: 12) {
+                Button { confirmation.send() } label: {
+                    Text("Send \u{201C}\(held.label)\u{201D}")
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("terminal.confirm.send")
+                Button("Cancel", role: .cancel) { confirmation.cancel() }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("terminal.confirm.cancel")
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity)
+            .background(.regularMaterial)
+        }
+    }
+}
