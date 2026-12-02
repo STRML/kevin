@@ -12,55 +12,6 @@ import Testing
 struct SwarmSheetPerfTests {
     private static let swarmID = "perf-swarm"
 
-    // MARK: Synthetic rooms (never real room text)
-
-    private struct Generator {
-        var state: UInt64 = 0x9E37_79B9_7F4A_7C15
-        mutating func next(_ bound: Int) -> Int {
-            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-            return Int((state >> 33) % UInt64(bound))
-        }
-    }
-
-    private static let words = [
-        "kernel", "tile", "bandwidth", "quant", "decode", "prefill", "router", "cache", "shard", "verify",
-        "stall", "metric", "tensor", "round", "track", "merge", "bench", "layout", "sweep", "probe",
-    ]
-
-    private static func paragraph(_ rng: inout Generator, words count: Int) -> String {
-        (0..<count).map { _ in words[rng.next(words.count)] }.joined(separator: " ")
-    }
-
-    private static func body(bytes target: Int, seed: Int, citing: Int?) -> String {
-        var rng = Generator(state: UInt64(seed) &* 2_654_435_761 &+ 1)
-        var text = citing.map { "See #\($0) first.\n\n" } ?? ""
-        while text.utf8.count < target {
-            switch rng.next(4) {
-            case 0:
-                text += paragraph(&rng, words: 90) + "\n\n"
-            case 1:
-                text += "```swift\n" + (0..<6).map { "let v\($0) = \(paragraph(&rng, words: 3).replacingOccurrences(of: " ", with: "_"))" }
-                    .joined(separator: "\n") + "\n```\n\n"
-            case 2:
-                text += "| track | tok/s | note |\n|---|---|---|\n"
-                    + (0..<5).map { "| t\($0) | \(rng.next(900)) | \(paragraph(&rng, words: 4)) |" }.joined(separator: "\n") + "\n\n"
-            default:
-                text += (0..<5).map { _ in "- " + paragraph(&rng, words: 12) }.joined(separator: "\n") + "\n\n"
-            }
-        }
-        return text
-    }
-
-    private static func posts(count: Int, bodyBytes: Int) -> [AgySwarmSnapshot.BoardMessage] {
-        (1...count).map { seq in
-            AgySwarmSnapshot.BoardMessage(
-                seq: seq, agent: "worker-\(seq % 60)",
-                text: body(bytes: bodyBytes, seed: seq, citing: seq > 1 ? seq - 1 : nil),
-                time: "2026-12-01 18:40:00", timestamp: nil, channel: seq % 7 == 0 ? "perf" : "main",
-                isBrief: false, isControl: false, mentions: ["coordinator"], channelMentions: [], mentionsAll: false)
-        }
-    }
-
     // MARK: Measuring
 
     private static func milliseconds(reps: Int = 5, _ work: () -> Void) -> Double {
@@ -95,7 +46,7 @@ struct SwarmSheetPerfTests {
     @Test func theCostOfRebuildingTheBoardRowsDoesNotFollowTheLengthOfThePosts() {
         var costs: [Int: Double] = [:]
         for scale in [1, 2, 4, 8] {
-            let posts = Self.posts(count: 70, bodyBytes: 2_800 * scale)
+            let posts = SwarmPerfFixture.posts(count: 70, bodyBytes: 2_800 * scale)
             costs[scale] = steadyMilliseconds(posts)
             print("TIMING swarm.buildState posts=70 bodyScale=\(scale) totalKB=\(totalKB(posts)) ms=\(costs[scale] ?? 0)")
         }
@@ -107,7 +58,7 @@ struct SwarmSheetPerfTests {
     @Test func theCostPerPostDoesNotGrowWithThePostCount() {
         var perPost: [Int: Double] = [:]
         for count in [285, 570, 1_354] {
-            let posts = Self.posts(count: count, bodyBytes: 3_000)
+            let posts = SwarmPerfFixture.posts(count: count, bodyBytes: 3_000)
             let milliseconds = steadyMilliseconds(posts)
             perPost[count] = milliseconds / Double(count)
             print("TIMING swarm.buildState posts=\(count) bodyScale=1 totalKB=\(totalKB(posts)) ms=\(milliseconds)")
@@ -118,18 +69,18 @@ struct SwarmSheetPerfTests {
     }
 
     @Test func aPostArrivingWhileTheSheetIsOpenCostsAboutOneMoreRebuild() {
-        let posts = Self.posts(count: 285, bodyBytes: 3_000)
+        let posts = SwarmPerfFixture.posts(count: 285, bodyBytes: 3_000)
         let model = ChatSwarmBoardModel()
         buildState(model, posts)
         let steady = Self.milliseconds { buildState(model, posts) }
-        let grown = posts + Self.posts(count: 286, bodyBytes: 12_000).suffix(1)
+        let grown = posts + SwarmPerfFixture.posts(count: 286, bodyBytes: 12_000).suffix(1)
         let arrival = Self.milliseconds(reps: 1) { buildState(model, grown) }
         print("TIMING swarm.newPost posts=285 steadyMs=\(steady) arrivalMs=\(arrival)")
         #expect(arrival <= steady * 3 + 5)
     }
 
     @Test func openingTheHeelerCmuxRoomColdStaysUnderTheMainThreadStepBudget() {
-        let posts = Self.posts(count: 1_354, bodyBytes: 3_000)
+        let posts = SwarmPerfFixture.posts(count: 1_354, bodyBytes: 3_000)
         let model = ChatSwarmBoardModel()
         let cold = Self.milliseconds(reps: 1) { buildState(model, posts) }
         print("TIMING swarm.open posts=1354 totalKB=\(totalKB(posts)) ms=\(cold)")
@@ -137,7 +88,7 @@ struct SwarmSheetPerfTests {
     }
 
     @Test func filteringToOneChannelCostsNoMoreThanTheWholeBoard() {
-        let posts = Self.posts(count: 285, bodyBytes: 12_000)
+        let posts = SwarmPerfFixture.posts(count: 285, bodyBytes: 12_000)
         let model = ChatSwarmBoardModel()
         buildState(model, posts)
         let channel = posts.filter { ChatSwarmBoardFilter.channel("perf").matches($0) }
@@ -154,7 +105,7 @@ struct SwarmSheetPerfTests {
     // MARK: The preview every row and cell reads
 
     @Test func aPostKeepsOnlyTheStartOfItsPreviewAndNeverTheWholeBody() {
-        for post in Self.posts(count: 20, bodyBytes: 12_000) {
+        for post in SwarmPerfFixture.posts(count: 20, bodyBytes: 12_000) {
             #expect(post.singleLinePreview.count <= AgySwarmSnapshot.BoardMessage.previewLimit)
             #expect(!post.singleLinePreview.contains("\n"))
         }
@@ -165,7 +116,7 @@ struct SwarmSheetPerfTests {
             "alpha", "  ", "\n", "\t", "beta\u{00A0}gamma", "\u{2028}", "e\u{0301}", "😀", "👨‍👩‍👧", "x", "  \n  ",
             "```", "|", "#12", "@coordinator",
         ]
-        var rng = Generator(state: 7)
+        var rng = SwarmPerfFixture.Generator(state: 7)
         for round in 0..<400 {
             let text = (0..<(round % 90)).map { _ in pieces[rng.next(pieces.count)] }.joined(separator: rng.next(2) == 0 ? "" : " ")
             let naive = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
