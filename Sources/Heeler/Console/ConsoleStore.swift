@@ -266,6 +266,9 @@ final class ConsoleStore {
     let gitHub: GitHubStore
     /// The Swarms tab: which Hosts have the swarm CLI, and the boards running on them.
     @ObservationIgnored lazy var swarmTab: SwarmTabStore = makeSwarmTab()
+    @ObservationIgnored private lazy var diagnosticsSync = DiagnosticsHostSync(store: .shared)
+    /// The connection each Host last had its diagnostics copied over, so a Host that cannot take them is asked once a connection.
+    @ObservationIgnored private var diagnosticsGenerations: [Host.ID: UInt64] = [:]
     /// The connection on which each record's gh last needed the macOS
     /// desktop session, by its transport generation.
     @ObservationIgnored private var gitHubDesktopRoutes: [Host.ID: UInt64] = [:]
@@ -3424,6 +3427,7 @@ final class ConsoleStore {
     /// A core Host's Add needs it too, once an Agent has a Composer to show it.
     private func requestHostPlatforms(_ current: [any ConsoleHostProjection]) {
         updateSwarmTab()
+        copyDiagnostics(to: current)
         for projection in current
         where projection.status == .connected && !projection.isAwaitingSnapshot {
             let hostID = projection.host.id
@@ -5498,6 +5502,30 @@ extension ConsoleStore {
                 }
                 return SwarmTabStore.Connection(hostID: host.id, name: host.hostName, generation: generation)
             })
+    }
+
+    /// Sends each connected Mac the crash and hang diagnostics it has not had, once each.
+    private func copyDiagnostics(to current: [any ConsoleHostProjection]) {
+        for projection in current
+        where projection.status == .connected && !projection.isAwaitingSnapshot {
+            let hostID = projection.host.id
+            let hostKey = hostID.uuidString
+            guard diagnosticsGenerations[hostID] != projection.transportGeneration,
+                diagnosticsSync.hasPending(for: hostKey)
+            else { continue }
+            diagnosticsGenerations[hostID] = projection.transportGeneration
+            let sync = diagnosticsSync
+            Task {
+                if let rex = projection as? RexConsoleProjection {
+                    try? await rex.session.withConnection { connection in
+                        guard let services = connection.transport.hostServices else { return }
+                        await sync.copyPending(hostKey: hostKey, services: services)
+                    }
+                } else {
+                    try? await projection.withHostServices { await sync.copyPending(hostKey: hostKey, services: $0) }
+                }
+            }
+        }
     }
 
     /// Whether the swarm CLI is on the Host. A connected Host whose services cannot run it

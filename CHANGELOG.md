@@ -9,6 +9,7 @@ Entries reference the pull request that made the change.
 
 ### Added
 
+- See Kevin's own crashes, hangs and CPU or disk-write exceptions in **Settings › Diagnostics**, with the type, signal and top frames of each, and share one as a file. iOS hands them over at the next launch. Kevin copies each once to `~/Library/Logs/Kevin/diagnostics` on a connected Mac Host. TestFlight builds also note when the main thread stalls for 2 seconds, and which tab was open. (Kevin build 48)
 - Answer Claude Code’s **Heads up** tips above the Chat composer or tap a numbered choice in the cmux terminal while Claude continues working. (Kevin build 47)
 - Choose **Display** in an Agent’s menu to adjust Chat text, Terminal zoom, and spacing across the app. Compact is the default. The iPhone Composer puts its controls beside the draft and keeps more of the conversation visible with the keyboard open. (Kevin build 46)
 
