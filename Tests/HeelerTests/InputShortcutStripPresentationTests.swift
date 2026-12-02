@@ -211,10 +211,7 @@ struct InputShortcutStripPresentationTests {
             #expect(abs(face.width - metrics.face) < 0.1 && abs(face.height - metrics.face) < 0.1)
             #expect(native.configuration.cornerStyle == .fixed)
             #expect(abs(native.configuration.cornerRadius * native.transform.a - metrics.radius) < 0.1)
-            for x in [CGFloat(0.5), slot.bounds.midX, slot.bounds.maxX - 0.5] {
-                let point = CGPoint(x: x, y: slot.bounds.midY)
-                #expect(native.point(inside: slot.convert(point, to: native), with: nil))
-            }
+            #expect(native.configuration.baseBackgroundColor == PinnedPasteControl.keyCapFill.resolvedColor(with: slot.traitCollection))
 
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
@@ -242,6 +239,13 @@ struct InputShortcutStripPresentationTests {
                 let tab = try rgb(at: dx, dy, neighbor: true)
                 #expect(zip(paste, tab).allSatisfy { abs($0 - $1) <= 3 },
                         "Paste \(paste), Tab \(tab) at (\(dx), \(dy)), \(percent)%, dark \(dark)")
+            }
+            // Hit-test the enabled key even when the simulator's clipboard is empty.
+            native.isEnabled = true
+            for x in [CGFloat(0.5), slot.bounds.midX, slot.bounds.maxX - 0.5] {
+                let point = slot.convert(CGPoint(x: x, y: slot.bounds.midY), to: window)
+                let receiver = try #require(window.hitTest(point, with: nil))
+                #expect(receiver === native || receiver.isDescendant(of: native), "Paste hit \(point) reached \(receiver)")
             }
         }
 
