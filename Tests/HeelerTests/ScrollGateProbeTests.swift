@@ -159,6 +159,81 @@ struct ScrollGateProbeTests {
         #expect(passed)
     }
 
+    /// The rows of the image where more than half the pixels differ from the
+    /// top-left one: where a full-width block row was drawn.
+    private static func inkBand(_ image: UIImage) -> (first: Int, last: Int)? {
+        guard let cg = image.cgImage else { return nil }
+        let width = cg.width, height = cg.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let drew = bytes.withUnsafeMutableBytes { raw -> Bool in
+            guard let context = CGContext(
+                data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drew else { return nil }
+        let (r, g, b) = (bytes[0], bytes[1], bytes[2])
+        var first: Int?
+        var last = 0
+        for y in 0..<height {
+            var inked = 0
+            for x in 0..<width {
+                let at = (y * width + x) * 4
+                if bytes[at] != r || bytes[at + 1] != g || bytes[at + 2] != b { inked += 1 }
+            }
+            if inked * 2 > width {
+                first = first ?? y
+                last = y
+            }
+        }
+        return first.map { ($0, last) }
+    }
+
+    /// When the surface's frame token changes after bytes arrive, the frame
+    /// the render server shows is the one with the expected row in it. Draws a
+    /// full-width block row at a different row each round and reads what is on
+    /// screen at the moment the token moves, then for up to ten display frames
+    /// after, to say how many frames the token runs ahead of the pixels.
+    @Test func g2bTheExpectedRowIsOnScreenWhenTheTokenChanges() async throws {
+        let host = try await Self.host()
+        defer { host.window.isHidden = true }
+        let grid = try #require(host.view.measuredGrid)
+        let mapper = host.view.gridPointMapper
+        host.view.receive(Data("\u{1B}[?25l".utf8))
+        var atToken: [Bool] = []
+        var lagFrames: [Int] = []
+        for round in 0..<8 {
+            let row = 3 + round
+            guard row < grid.rows else { break }
+            let before = host.view.presentedFrameToken
+            let block = String(repeating: "█", count: grid.columns)
+            host.view.receive(Data("\u{1B}[2J\u{1B}[\(row + 1);1H\(block)".utf8))
+            let moved = await Self.eventually(timeout: .seconds(1)) { host.view.presentedFrameToken != before }
+            guard moved else { break }
+            let expected = mapper.gridOrigin.y + (CGFloat(row) + 0.5) * mapper.cellSize.height
+            func shows() -> Bool {
+                guard let image = host.view.snapshotImage(), let band = Self.inkBand(image) else { return false }
+                let center = CGFloat(band.first + band.last) / 2 / image.scale
+                return abs(center - expected) < mapper.cellSize.height * 0.6
+            }
+            var lag = 0
+            while !shows(), lag < 10 {
+                lag += 1
+                await Self.pause(17)
+            }
+            atToken.append(lag == 0)
+            lagFrames.append(lag)
+        }
+        let passed = atToken.count == 8 && lagFrames.allSatisfy { $0 <= 3 }
+        Self.report(
+            "G2px", passed,
+            "rounds=\(atToken.count)/8 pixelsAlreadyThereAtToken=\(atToken.filter { $0 }.count) lagFrames=\(lagFrames) (lag 10 = never matched)")
+        #expect(passed)
+    }
+
     // MARK: G3
 
     /// A snapshot of the drawn frame has ink in it, also while the view is

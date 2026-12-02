@@ -82,3 +82,36 @@ struct TerminalTouchMomentum: Equatable {
         return points
     }
 }
+
+/// The rows at the top and bottom of a screen that a scroll leaves where they
+/// are: a header, or the input box of a chat TUI. Read from two screens the
+/// Host drew either side of a scroll.
+struct TerminalPinnedBands: Equatable {
+    var top = 0
+    var bottom = 0
+
+    var isEmpty: Bool { top == 0 && bottom == 0 }
+
+    /// Rows that read alike at the same place on both screens, at the top and at
+    /// the bottom, without the blank rows that end each run: a blank row at the
+    /// edge of what scrolls says nothing about being pinned. A screen pair of
+    /// different heights has no bottom band, and bands leaving less than two
+    /// rows to scroll count as none.
+    static func between(old: [String], new: [String]) -> TerminalPinnedBands {
+        let count = min(old.count, new.count)
+        var top = 0
+        while top < count, old[top] == new[top] { top += 1 }
+        while top > 0, isBlank(old[top - 1]) { top -= 1 }
+        var bottom = 0
+        if old.count == new.count {
+            while bottom < count - top, old[count - 1 - bottom] == new[count - 1 - bottom] { bottom += 1 }
+            while bottom > 0, isBlank(old[count - bottom]) { bottom -= 1 }
+        }
+        guard top + bottom <= count - 2 else { return TerminalPinnedBands() }
+        return TerminalPinnedBands(top: top, bottom: bottom)
+    }
+
+    private static func isBlank(_ row: String) -> Bool {
+        row.allSatisfy(\.isWhitespace)
+    }
+}

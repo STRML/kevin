@@ -1036,6 +1036,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private var touchScrollMomentumTimestamp: CFTimeInterval = 0
     private lazy var slideDriver = TerminalScrollSlideDriver(surface: slideSurface)
     private nonisolated(unsafe) var slideDisplayLink: CADisplayLink?
+    private var pinnedStrips: [UIImageView] = []
+    private var pinnedKey: String?
     /// Where the pointer sat when its scroll began.
     private var pointerScrollLocation: CGPoint?
     /// Presses whose began event was rewritten through armed modifiers, so
@@ -2997,6 +2999,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             }
         default:
             pointerScrollLocation = nil
+            liftSlide(gliding: false)
         }
     }
 
@@ -3074,7 +3077,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             rowHeight: { [weak self] in self?.terminalCellSize.height ?? 0 },
             rows: { [weak self] in self?.terminalGridSize.rows ?? 0 },
             presentedOffset: { [weak self] in self?.layer.presentation()?.affineTransform().ty ?? 0 },
-            show: { [weak self] offset, easing in self?.showSlide(offset: offset, easing: easing) })
+            show: { [weak self] offset, easing in self?.showSlide(offset: offset, easing: easing) },
+            isEligible: { [weak self] in self.map { $0.slidesWithFinger && $0.window != nil } ?? false },
+            pin: { [weak self] bands in self?.pinRows(bands) })
     }
 
     func beginSlide() {
@@ -3115,12 +3120,61 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         guard easing else {
             layer.removeAllAnimations()
             transform = target
+            if offset == 0 { removePinnedStrips() }
             return
         }
         UIView.animate(
             withDuration: 0.12, delay: 0,
             options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
-        ) { self.transform = target }
+        ) {
+            self.transform = target
+        } completion: { [weak self] _ in
+            guard let self, self.transform.ty == 0 else { return }
+            self.removePinnedStrips()
+        }
+    }
+
+    /// Keeps the rows a scroll leaves in place where they are: pictures of
+    /// them, cut from the frame on screen, sit over the sliding view at the
+    /// places they belong, and the rows between slide beneath them.
+    private func pinRows(_ bands: TerminalPinnedBands) {
+        guard !bands.isEmpty, let superview, bounds.width > 0 else { return removePinnedStrips() }
+        let rows = terminalGridSize.rows
+        let texts = terminalSession.readViewportText()?
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init) ?? []
+        let held = texts.prefix(bands.top) + texts.suffix(bands.bottom)
+        let key = "\(bands.top)|\(bands.bottom)|\(rows)|\(bounds.size)|" + held.joined(separator: "\n")
+        let mapper = gridPointMapper
+        let cell = mapper.cellSize.height
+        let topHeight = bands.top > 0 ? mapper.gridOrigin.y + CGFloat(bands.top) * cell : 0
+        let bottomTop = mapper.gridOrigin.y + CGFloat(rows - bands.bottom) * cell
+        let bottomHeight = bands.bottom > 0 ? bounds.height - bottomTop : 0
+        if key != pinnedKey || pinnedStrips.isEmpty {
+            removePinnedStrips()
+            guard let image = snapshotImage() else { return }
+            for (y, height) in [(CGFloat(0), topHeight), (bottomTop, bottomHeight)] where height > 0 {
+                let scale = image.scale
+                let crop = CGRect(x: 0, y: y * scale, width: image.size.width * scale, height: height * scale)
+                guard let piece = image.cgImage?.cropping(to: crop) else { continue }
+                let strip = UIImageView(image: UIImage(cgImage: piece, scale: scale, orientation: .up))
+                strip.isUserInteractionEnabled = false
+                strip.layer.zPosition = layer.zPosition + 1
+                pinnedStrips.append(strip)
+                superview.insertSubview(strip, aboveSubview: self)
+            }
+            pinnedKey = key
+        }
+        let origin = CGPoint(x: center.x - bounds.width / 2, y: center.y - bounds.height / 2)
+        var next = pinnedStrips.makeIterator()
+        for (y, height) in [(CGFloat(0), topHeight), (bottomTop, bottomHeight)] where height > 0 {
+            next.next()?.frame = CGRect(x: origin.x, y: origin.y + y, width: bounds.width, height: height)
+        }
+    }
+
+    private func removePinnedStrips() {
+        pinnedStrips.forEach { $0.removeFromSuperview() }
+        pinnedStrips = []
+        pinnedKey = nil
     }
 
     private func reliableInputDidBegin() {

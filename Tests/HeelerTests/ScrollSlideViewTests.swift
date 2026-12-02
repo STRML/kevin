@@ -15,12 +15,15 @@ struct ScrollSlideViewTests {
         let window: UIWindow
         let view: HeelerTerminalView
         let session: TerminalAttachSession?
+        /// Held so the view's weak reference to it stays live for the whole test.
+        let controller: TerminalInputController?
         let rowHeight: CGFloat
     }
 
-    private static func rig(cmux: Bool = true) async throws -> Rig {
+    private static func rig(cmux: Bool = true, pinned: Bool = false) async throws -> Rig {
         let view = TerminalScreenView.makeConfiguredTerminal()
         var session: TerminalAttachSession?
+        var input: TerminalInputController?
         if cmux {
             let pane = CmuxPaneAttach(surfaceID: "P", write: { _ in }, release: {})
             let opened = pane.open()
@@ -29,6 +32,7 @@ struct ScrollSlideViewTests {
             controller.sessionDidBecomeLive(generation)
             view.inputController = controller
             session = opened
+            input = controller
         }
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
@@ -42,15 +46,30 @@ struct ScrollSlideViewTests {
         window.layoutIfNeeded()
         try #require(await eventually { window.layoutIfNeeded(); return view.measuredGrid != nil })
         view.receive(Data("\u{1B}[?1049h\u{1B}[?1000h\u{1B}[?1006h".utf8))
-        view.receive(screen(top: 100, rows: min(view.measuredGrid?.rows ?? 20, 30)))
-        try #require(await eventually { view.terminalSession.readViewportText()?.contains("line 100 ") == true })
-        return Rig(window: window, view: view, session: session, rowHeight: view.gridPointMapper.cellSize.height)
+        let rows = min(view.measuredGrid?.rows ?? 20, 30)
+        view.receive(screen(top: 100, rows: rows, pinned: pinned))
+        try #require(await eventually { view.terminalSession.readViewportText()?.contains("line 102 ") == true })
+        return Rig(
+            window: window, view: view, session: session, controller: input,
+            rowHeight: view.gridPointMapper.cellSize.height)
     }
 
-    private static func screen(top: Int, rows: Int) -> Data {
+    /// A header of two rows and an input box of three that a scroll leaves
+    /// where they are, when `pinned`.
+    private static func screen(top: Int, rows: Int, pinned: Bool = false) -> Data {
         var text = ""
-        for row in 0..<rows { text += "\u{1B}[\(row + 1);1H\u{1B}[2Kline \(top + row) of the document" }
+        for row in 0..<rows {
+            let line: String
+            if pinned, row < 2 { line = "header \(row)" }
+            else if pinned, row >= rows - 3 { line = "input \(row)" }
+            else { line = "line \(top + row) of the document" }
+            text += "\u{1B}[\(row + 1);1H\u{1B}[2K" + line
+        }
         return Data(text.utf8)
+    }
+
+    private func strips(_ view: UIView) -> [UIImageView] {
+        (view.superview?.subviews ?? []).compactMap { $0 as? UIImageView }
     }
 
     private static func eventually(
@@ -118,5 +137,38 @@ struct ScrollSlideViewTests {
         rig.view.beginSlide()
         rig.view.scrollTouch(translationY: 7)
         #expect(offset(rig.view) == 0)
+    }
+
+    @Test func pinnedRowsStayWhereTheyAreWhileTheRestSlides() async throws {
+        let rig = try await Self.rig(pinned: true)
+        defer { rig.window.isHidden = true }
+        let rows = min(rig.view.measuredGrid?.rows ?? 20, 30)
+        rig.view.beginSlide()
+        rig.view.scrollTouch(translationY: 3 * rig.rowHeight + 4)
+        rig.view.receive(Self.screen(top: 97, rows: rows, pinned: true))
+        let pinned = await Self.eventually(timeout: .seconds(3)) { strips(rig.view).count == 2 && abs(offset(rig.view) - 4) < 0.5 }
+        #expect(pinned, "strips \(strips(rig.view).count), offset \(offset(rig.view))")
+        let home = CGPoint(x: rig.view.center.x - rig.view.bounds.width / 2, y: rig.view.center.y - rig.view.bounds.height / 2)
+        let found = strips(rig.view).sorted { $0.frame.minY < $1.frame.minY }
+        if found.count == 2 {
+            #expect(found[0].frame.minY == home.y)
+            #expect(abs(found[1].frame.maxY - (home.y + rig.view.bounds.height)) < 0.01)
+            #expect(found[0].frame.maxY < found[1].frame.minY)
+        }
+        rig.view.liftSlide(gliding: false)
+        let gone = await Self.eventually(timeout: .seconds(3)) { strips(rig.view).isEmpty && abs(offset(rig.view)) < 0.01 }
+        #expect(gone, "strips \(strips(rig.view).count), offset \(offset(rig.view))")
+        await rig.session?.end()
+    }
+
+    @Test func aSlideEndsWhenTheScreenStopsTakingTheWheel() async throws {
+        let rig = try await Self.rig()
+        defer { rig.window.isHidden = true }
+        rig.view.beginSlide()
+        rig.view.scrollTouch(translationY: 12)
+        rig.view.receive(Data("\u{1B}[?1000l".utf8))
+        let ended = await Self.eventually(timeout: .seconds(3)) { abs(offset(rig.view)) < 0.01 }
+        #expect(ended, "offset left at \(offset(rig.view))")
+        await rig.session?.end()
     }
 }

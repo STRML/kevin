@@ -16,8 +16,19 @@ struct TerminalScrollSlideDriverTests {
         var shown: [(offset: CGFloat, easing: Bool)] = []
         var presented: CGFloat = 0
         var unreadable = false
+        var eligible = true
+        var pinned: [TerminalPinnedBands] = []
+        /// Rows kept still at the top and bottom, as a chat TUI keeps a header and its input box.
+        var header = 0
+        var footer = 0
 
-        var rows: [String] { (0..<rowCount).map { "line \(top + $0) of the document" } }
+        var rows: [String] {
+            (0..<rowCount).map { index in
+                if index < header { return "header \(index)" }
+                if index >= rowCount - footer { return "input \(index)" }
+                return "line \(top + index) of the document"
+            }
+        }
 
         func hostScrolls(_ lines: Int) {
             top -= lines
@@ -40,7 +51,9 @@ struct TerminalScrollSlideDriverTests {
             show: { [unowned self] offset, easing in
                 shown.append((offset, easing))
                 presented = offset
-            })
+            },
+            isEligible: { [unowned self] in eligible },
+            pin: { [unowned self] bands in pinned.append(bands) })
     }
 
     private func make() -> (TerminalScrollSlideDriver, Fake) {
@@ -209,5 +222,90 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.shown.last?.offset == 0)
         #expect(fake.shown.last?.easing == false)
         #expect(!driver.needsTicks)
+    }
+
+    @Test func rowsThatStayWhereTheyAreArePinnedOnceAFrameShowsThem() {
+        let (driver, fake) = make()
+        fake.header = 2
+        fake.footer = 3
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        fake.present()
+        driver.tick(at: ms(24))
+        #expect(fake.pinned.last == TerminalPinnedBands(top: 2, bottom: 3))
+    }
+
+    @Test func aSecondTouchPinsTheKnownBandsBeforeAnyFrameComes() {
+        let (driver, fake) = make()
+        fake.footer = 3
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        fake.present()
+        driver.tick(at: ms(24))
+        driver.lift(gliding: false, at: ms(30))
+        fake.pinned = []
+        driver.begin(at: ms(100))
+        #expect(fake.pinned == [TerminalPinnedBands(top: 0, bottom: 3)])
+    }
+
+    @Test func theContentBetweenPinnedRowsDoesNotMoveWhenAGridArrives() {
+        let (driver, fake) = make()
+        fake.header = 1
+        fake.footer = 2
+        driver.begin(at: ms(0))
+        driver.drag(by: 50, at: ms(8))
+        let before = fake.shown.last?.offset
+        fake.hostScrolls(2)
+        driver.tick(at: ms(16))
+        fake.present()
+        driver.tick(at: ms(24))
+        let after = fake.shown.last?.offset
+        #expect(before == 50)
+        #expect(after == 10)
+        #expect(fake.pinned.last == TerminalPinnedBands(top: 1, bottom: 2))
+    }
+
+    @Test func anIneligibleSurfaceEndsTheSlideAndPutsThePictureBack() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 25, at: ms(8))
+        fake.eligible = false
+        #expect(!driver.tick(at: ms(16)))
+        #expect(fake.shown.last?.offset == 0)
+        #expect(fake.shown.last?.easing == false)
+        #expect(fake.pinned.last == TerminalPinnedBands())
+        #expect(!driver.needsTicks)
+    }
+
+    @Test func aFingerThatNeverReportsLeavingIsTakenAsLiftedAfterTheStaleTime() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 25, at: ms(8))
+        #expect(driver.tick(at: ms(8) + TerminalScrollSlideDriver.settleAfter))
+        #expect(!driver.tick(at: ms(8) + TerminalScrollSlideDriver.fingerStale))
+        #expect(fake.shown.last?.offset == 0)
+        #expect(fake.shown.last?.easing == true)
+    }
+
+    @Test func aDelayedFrameFromTheOldDirectionAfterAReversalKeepsTheContentStill() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 60, at: ms(8))
+        driver.drag(by: -40, at: ms(16))
+        let rowHeight: CGFloat = 20
+        let before = fake.shown.last?.offset ?? .nan
+        fake.hostScrolls(3)
+        driver.tick(at: ms(24))
+        fake.present()
+        driver.tick(at: ms(32))
+        let after = fake.shown.last?.offset ?? .nan
+        let landedRows: CGFloat = 3
+        #expect(before == 20)
+        #expect(after == -40)
+        #expect(landedRows * rowHeight + after == before)
     }
 }

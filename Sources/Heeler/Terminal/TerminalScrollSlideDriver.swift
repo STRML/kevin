@@ -21,6 +21,12 @@ final class TerminalScrollSlideDriver {
         var presentedOffset: () -> CGFloat
         /// Moves the picture; `easing` runs it to the offset over a short time.
         var show: (_ offset: CGFloat, _ easing: Bool) -> Void
+        /// Whether a slide may run at all: the surface is on a cmux pane, on a
+        /// screen that takes the wheel, and in a window.
+        var isEligible: () -> Bool
+        /// The rows a scroll leaves in place, which the view keeps still while
+        /// the rest of the picture slides; empty puts them back.
+        var pin: (_ bands: TerminalPinnedBands) -> Void
     }
 
     /// How many display ticks a frame may take to show after its rows are read.
@@ -29,10 +35,14 @@ final class TerminalScrollSlideDriver {
     static let settleAfter: Duration = .milliseconds(250)
     /// The most rows one frame may move: more is a redraw, not a scroll.
     static let maximumShift = 12
+    /// A finger that has not moved for this long is taken as lifted: the touch
+    /// ended without telling us.
+    static let fingerStale: Duration = .seconds(3)
 
     private struct Pending {
         let rows: [String]
         let shift: Int
+        let bands: TerminalPinnedBands
         let token: String?
         var ticks = 0
     }
@@ -45,6 +55,7 @@ final class TerminalScrollSlideDriver {
     private var fingerDown = false
     private var gliding = false
     private var lastMovement: Duration = .zero
+    private var bands = TerminalPinnedBands()
 
     init(surface: Surface) {
         self.surface = surface
@@ -68,6 +79,7 @@ final class TerminalScrollSlideDriver {
         slide?.takeOver(offset: held)
         pending = nil
         baseline = surface.rowTexts()
+        if !bands.isEmpty { surface.pin(bands) }
     }
 
     func drag(by points: CGFloat, at now: Duration) {
@@ -97,13 +109,19 @@ final class TerminalScrollSlideDriver {
         pending = nil
         guard slide != nil else { return }
         slide = nil
+        bands = TerminalPinnedBands()
         surface.show(0, false)
+        surface.pin(bands)
     }
 
     /// One display tick. Returns whether another is needed.
     @discardableResult
     func tick(at now: Duration) -> Bool {
         guard slide != nil else { return false }
+        guard surface.isEligible() else {
+            cancel()
+            return false
+        }
         if pending != nil {
             applyPendingIfShown()
         } else {
@@ -120,17 +138,27 @@ final class TerminalScrollSlideDriver {
             return
         }
         guard rows != baseline else { return }
-        switch matcher.match(old: baseline, new: rows) {
+        var edges = TerminalPinnedBands.between(old: baseline, new: rows)
+        if rows.count != surface.rows() { edges.bottom = 0 }
+        switch matcher.match(old: scrolling(baseline, edges), new: scrolling(rows, edges)) {
         case .shift(let shift) where shift != 0:
-            pending = Pending(rows: rows, shift: shift, token: surface.frameToken())
+            pending = Pending(rows: rows, shift: shift, bands: edges, token: surface.frameToken())
             lastMovement = now
         case .shift:
             self.baseline = rows
         case .ambiguous, .unmatched:
             self.baseline = rows
+            bands = TerminalPinnedBands()
             easeBack()
             lastMovement = now
         }
+    }
+
+    /// The rows between the pinned bands, which are the only ones that vote on
+    /// how far a scroll moved: pinned rows all say zero and would outvote it.
+    private func scrolling(_ rows: [String], _ bands: TerminalPinnedBands) -> [String] {
+        let end = max(bands.top, rows.count - bands.bottom)
+        return Array(rows[min(bands.top, rows.count)..<min(end, rows.count)])
     }
 
     private func applyPendingIfShown() {
@@ -144,10 +172,13 @@ final class TerminalScrollSlideDriver {
         pending = nil
         baseline = held.rows
         slide?.gridShifted(rows: held.shift)
+        bands = held.bands
+        surface.pin(bands)
         showOffset(easing: false)
     }
 
     private func settleIfIdle(at now: Duration) {
+        if fingerDown, now - lastMovement >= Self.fingerStale { fingerDown = false }
         guard !fingerDown, !gliding, pending == nil, now - lastMovement >= Self.settleAfter else { return }
         easeBack()
         slide = nil

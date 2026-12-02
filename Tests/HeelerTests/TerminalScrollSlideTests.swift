@@ -116,4 +116,46 @@ struct TerminalScrollSlideTests {
         let moved = try #require(step)
         #expect(abs(moved - 40) < 1e-9)
     }
+
+    private func screen(top: Int, header: Int = 0, footer: Int = 0, rows: Int = 12) -> [String] {
+        (0..<rows).map { index in
+            if index < header { return "header \(index)" }
+            if index >= rows - footer { return "input \(index)" }
+            return "line \(top + index)"
+        }
+    }
+
+    @Test func rowsThatStayPutAtBothEdgesAreBands() {
+        let bands = TerminalPinnedBands.between(
+            old: screen(top: 10, header: 2, footer: 3), new: screen(top: 7, header: 2, footer: 3))
+        #expect(bands == TerminalPinnedBands(top: 2, bottom: 3))
+    }
+
+    @Test func aScreenWithNothingPinnedHasNoBands() {
+        let bands = TerminalPinnedBands.between(old: screen(top: 10), new: screen(top: 7))
+        #expect(bands.isEmpty)
+    }
+
+    @Test func aBlankRowAtTheEdgeOfWhatScrollsIsNotPinned() {
+        var old = screen(top: 10, header: 1, footer: 1)
+        var new = screen(top: 7, header: 1, footer: 1)
+        old[1] = ""
+        new[1] = ""
+        old[10] = ""
+        new[10] = ""
+        let bands = TerminalPinnedBands.between(old: old, new: new)
+        #expect(bands == TerminalPinnedBands(top: 1, bottom: 1))
+    }
+
+    @Test func screensOfDifferentHeightsHaveNoBottomBand() {
+        let bands = TerminalPinnedBands.between(
+            old: screen(top: 10, header: 1, footer: 2), new: screen(top: 7, header: 1, footer: 2, rows: 11))
+        #expect(bands == TerminalPinnedBands(top: 1, bottom: 0))
+    }
+
+    @Test func bandsThatLeaveNothingToScrollCountAsNone() {
+        let bands = TerminalPinnedBands.between(
+            old: screen(top: 10, header: 6, footer: 5), new: screen(top: 7, header: 6, footer: 5))
+        #expect(bands.isEmpty)
+    }
 }
