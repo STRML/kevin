@@ -1811,6 +1811,7 @@ actor ChatConversationEngine {
         self.source = source
         self.reducer = reducer
         droppedWork = [:]
+        windowWasTrimmed = false
         isCacheBacked = false
         hasFollowed = true
         olderUnreadable = false
@@ -1874,6 +1875,9 @@ actor ChatConversationEngine {
     /// The most steps and bytes a window holds while the timeline follows the
     /// tail; it is let go of down to this once a quarter over.
     private var windowLimit = (count: 2_000, bytes: 4 << 20)
+    /// Set once the window let go of its top: the saved rows above it are
+    /// read again by a request for older history, not joined back in.
+    private var windowWasTrimmed = false
 
     func setWindowLimit(count: Int, bytes: Int) {
         windowLimit = (count, bytes)
@@ -1922,6 +1926,7 @@ actor ChatConversationEngine {
         }
         reducer?.drop(before: cut)
         current.dropWindow(before: cut)
+        windowWasTrimmed = true
         source = current
         update { $0.readsFromStart = false }
     }
@@ -1929,7 +1934,8 @@ actor ChatConversationEngine {
     /// The saved document when its entries continue the live window without
     /// a gap, in the words the live rows use.
     private func joinedCache(windowStart: UInt64) -> ChatCacheDocument? {
-        guard adapter.joinsCachedHistory, let cached, cached.isWorded(in: localization), windowStart > 0,
+        guard adapter.joinsCachedHistory, !windowWasTrimmed, let cached, cached.isWorded(in: localization),
+            windowStart > 0,
             cached.coverageEnd >= windowStart, cached.coverageStart < windowStart
         else { return nil }
         return cached
