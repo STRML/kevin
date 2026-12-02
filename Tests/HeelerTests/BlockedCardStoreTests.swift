@@ -166,6 +166,22 @@ struct BlockedCardStoreTests {
         #expect(store.headsUp == nil)
     }
 
+    @Test func anotherReadOfTheSameHeadsUpCannotOfferASecondAnswer() async throws {
+        let chat = try ScriptChat("claude-heads-up-52")
+        defer { chat.store.end() }
+        chat.store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        let shown = try #require(chat.store.headsUp)
+        try await chat.store.answerHeadsUp("2", shown: shown)
+        await chat.pane.show(try ScriptChat.screen("claude-01-ready", stamp: chat.stamp))
+        try await chat.tick()
+        await chat.pane.show(try ScriptChat.screen("claude-heads-up-52", stamp: chat.stamp))
+        try await chat.tick()
+        #expect(chat.store.headsUpAnswered)
+        await #expect(throws: (any Error).self) { try await chat.store.answerHeadsUp("2", shown: shown) }
+        #expect(await chat.pane.keys == [["2"]])
+    }
+
     @Test func aNoticeDigitIsRefusedIfTerminalInputArrivesInsideTheWriteLane() async throws {
         let chat = try ScriptChat("claude-heads-up-52", terminalTypesBeforeWrite: true)
         defer { chat.store.end() }
