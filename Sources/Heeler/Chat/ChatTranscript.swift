@@ -1348,18 +1348,15 @@ struct ChatBackgroundWorkEnd: Equatable, Sendable {
     var offset: UInt64
     var endedAt: Date?
     var usage: ChatBackgroundWorkItem.Usage?
-    /// Whether a stop of all work reaches a background command too.
-    var stopsCommands: Bool
 
     init(
         state: ChatBackgroundWorkItem.State, offset: UInt64, endedAt: Date? = nil,
-        usage: ChatBackgroundWorkItem.Usage? = nil, stopsCommands: Bool = false
+        usage: ChatBackgroundWorkItem.Usage? = nil
     ) {
         self.state = state
         self.offset = offset
         self.endedAt = endedAt
         self.usage = usage
-        self.stopsCommands = stopsCommands
     }
 }
 
@@ -1557,6 +1554,10 @@ struct ChatTranscript: Equatable, Sendable {
     /// The first record among the loaded lines that stopped all Background
     /// Work, which ends work launched above them with no end of its own.
     var backgroundWorkStop: ChatBackgroundWorkEnd?
+    /// The first record among the loaded lines that stopped all work of a
+    /// kind, command included, which ends work of that kind launched above
+    /// them with no end of its own.
+    var backgroundWorkKindStops: [ChatBackgroundWorkItem.Kind: ChatBackgroundWorkEnd] = [:]
     /// Pending-count caps recorded at turn boundaries inside a tail window,
     /// retiring excess running work carried from above `windowStart`.
     var backgroundWorkTurnCaps: [ChatTurnPendingAllowance]
@@ -1656,7 +1657,9 @@ struct ChatTranscript: Equatable, Sendable {
                 let firstEndedAt = item.kind == .command && item.state == end.state ? item.endedAt : nil
                 item.apply(end)
                 item.endedAt = [firstEndedAt, item.endedAt].compactMap(\.self).min()
-            } else if item.state == .running, let stop = backgroundWorkStop, item.kind != .command || stop.stopsCommands {
+            } else if item.state == .running, let stop = backgroundWorkKindStops[item.kind] {
+                item.apply(stop)
+            } else if item.state == .running, item.kind != .command, let stop = backgroundWorkStop {
                 // Claude Code's `agents_killed` says nothing of a command.
                 item.apply(stop)
             }

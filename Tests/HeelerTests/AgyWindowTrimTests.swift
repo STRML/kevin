@@ -93,34 +93,141 @@ struct AgyWindowTrimTests {
         }
     }
 
+    /// Feeds `lines` to an engine that follows the tail with a window of `cap` steps, `linesPerPoll` lines to a poll, and
+    /// compares the work running after every poll with a reducer that never trims.
+    private static func followAndCompareRunningWork(
+        _ lines: [ChatLine], data: Data, label: String, cap: Int, linesPerPoll: Int
+    ) async -> (trimmed: Bool, last: ChatConversationSnapshot?) {
+        func chunk(_ index: Int) -> Data {
+            let end = index + 1 < lines.count ? Int(lines[index + 1].offset) : data.count
+            return data.subdata(in: Int(lines[index].offset)..<end)
+        }
+        let files = VirtualHostFiles()
+        await files.write(chunk(0) + chunk(1), at: path)
+        let engine = Self.engine(files)
+        await engine.setWindowLimit(count: cap, bytes: .max)
+        let following = ChatProjectionContext(activity: .idle, followsTail: true)
+        var last = await engine.open(directories: ["/home/dev/proj"], context: following)
+        var trimmed = false
+        for first in stride(from: 2, to: lines.count, by: linesPerPoll) {
+            let end = min(first + linesPerPoll, lines.count) - 1
+            for index in first...end { await files.append(chunk(index), to: path) }
+            last = await engine.poll(context: following)
+            trimmed = trimmed || (last.windowStart ?? 0) > 0
+            let want = runningWork(AgyIncrementalProjectionTests.projected(Array(lines[...end]), activity: .idle))
+            #expect(
+                runningWork(last.transcript) == want,
+                "\(label), cap \(cap), \(linesPerPoll) lines a poll: work running after \(end + 1) lines")
+        }
+        return (trimmed, last)
+    }
+
     @Test(arguments: AgyIncrementalProjectionTests.fixtures, [1, 2, 4], [1, 3])
     func workRunningAtEveryPollMatchesAnUntrimmedReducerWhileTheEngineTrimsInThePoll(
         fixture: String, cap: Int, linesPerPoll: Int
     ) async throws {
         let data = try ChatFixture.data("agy/\(fixture).jsonl")
         let lines = JSONLLineFramer.lines(in: data)
-        func chunk(_ index: Int) -> Data {
-            let end = index + 1 < lines.count ? Int(lines[index + 1].offset) : data.count
-            return data.subdata(in: Int(lines[index].offset)..<end)
+        let result = await Self.followAndCompareRunningWork(
+            lines, data: data, label: fixture, cap: cap, linesPerPoll: linesPerPoll)
+        #expect(result.trimmed || lines.count < 8, "\(fixture): the window was never trimmed, so it tested nothing")
+    }
+
+    // MARK: Subagents launched above the cut
+
+    private static let subagentID = "11111111-1111-4000-8000-000000000001"
+
+    private static func dated(_ step: JSONValue, at index: Int) -> JSONValue {
+        guard case .object(var fields) = step else { return step }
+        fields["created_at"] = .string(
+            "2026-11-07T\(String(format: "%02d:%02d:%02d", 8 + index / 3_600, index / 60 % 60, index % 60))Z")
+        return .object(fields)
+    }
+
+    private struct StepList {
+        var steps: [JSONValue] = []
+
+        mutating func add(_ source: String, _ type: String, content: String? = nil, calls: KeyValuePairs<String, JSONValue> = [:]) {
+            steps.append(
+                AgyWindowTrimTests.dated(
+                    AgyToolActivityTests.step(steps.count, source, type, content: content, calls: calls), at: steps.count))
         }
-        let files = VirtualHostFiles()
-        await files.write(chunk(0) + chunk(1), at: Self.path)
-        let engine = Self.engine(files)
-        await engine.setWindowLimit(count: cap, bytes: .max)
-        let following = ChatProjectionContext(activity: .idle, followsTail: true)
-        _ = await engine.open(directories: ["/home/dev/proj"], context: following)
-        var trimmed = false
-        for first in stride(from: 2, to: lines.count, by: linesPerPoll) {
-            let last = min(first + linesPerPoll, lines.count) - 1
-            for index in first...last { await files.append(chunk(index), to: Self.path) }
-            let snapshot = await engine.poll(context: following)
-            trimmed = trimmed || (snapshot.windowStart ?? 0) > 0
-            let want = Self.runningWork(AgyIncrementalProjectionTests.projected(Array(lines[...last]), activity: .idle))
-            #expect(
-                Self.runningWork(snapshot.transcript) == want,
-                "\(fixture), cap \(cap), \(linesPerPoll) lines a poll: work running after \(last + 1) lines")
+
+        mutating func launchSubagent(_ id: String) {
+            add("MODEL", "PLANNER_RESPONSE", calls: ["invoke_subagent": .object(["TypeName": .string("research"), "Role": .string("Reader")])])
+            add("MODEL", "GENERIC", content: AgyTranscriptReducerTests.launchedSubagentResult(id))
         }
-        #expect(trimmed || lines.count < 8, "\(fixture): the window was never trimmed, so it tested nothing")
+
+        mutating func message(from sender: String, _ content: String) {
+            add(
+                "SYSTEM_SDK", "SYSTEM_MESSAGE",
+                content: AgyTranscriptReducerTests.systemMessage(timestamp: "2026-11-07T16:24:30Z", sender: sender, content: content))
+        }
+
+        mutating func filler(_ count: Int) {
+            for _ in 0..<count { add("MODEL", "PLANNER_RESPONSE", content: "Working on it.") }
+        }
+
+        var jsonl: (data: Data, lines: [ChatLine]) {
+            let data = Data(AgyToolActivityTests.jsonl(steps).utf8)
+            return (data, JSONLLineFramer.lines(in: data))
+        }
+    }
+
+    @Test(arguments: ["reply", "error", "kill", "killAll", "restart"], [1, 3])
+    func aSubagentLaunchedAboveTheCutEndsWhenItsReplyErrorKillOrRestartIsReadAfterIt(ending: String, linesPerPoll: Int)
+        async throws
+    {
+        let id = Self.subagentID
+        var list = StepList()
+        list.add("USER_EXPLICIT", "USER_INPUT", content: "<USER_REQUEST>\nRead the router\n</USER_REQUEST>")
+        list.launchSubagent(id)
+        list.filler(10)
+        switch ending {
+        case "reply": list.message(from: id, "Found 3 callers.")
+        case "error":
+            list.message(
+                from: "system",
+                "The subagent Reader (research) with id \"\(id)\" encountered an error and has either stopped or failed to start execution: boom")
+        case "kill":
+            list.add(
+                "MODEL", "PLANNER_RESPONSE",
+                calls: ["manage_subagents": .object(["Action": .string("kill"), "ConversationIds": .array([.string(id)])])])
+            list.add("MODEL", "GENERIC", content: "Killed 1 subagent.")
+        case "killAll":
+            list.add("MODEL", "PLANNER_RESPONSE", calls: ["manage_subagents": .object(["Action": .string("kill_all")])])
+            list.add("MODEL", "GENERIC", content: "Killed all subagents.")
+        default: list.message(from: "system", AgyTranscriptReducer.restartNotice + ".")
+        }
+        list.filler(10)
+        let file = list.jsonl
+        let result = await Self.followAndCompareRunningWork(
+            file.lines, data: file.data, label: ending, cap: 2, linesPerPoll: linesPerPoll)
+        #expect(result.trimmed, "\(ending): the window was never trimmed, so it tested nothing")
+        let last = try #require(result.last)
+        #expect(Self.runningWork(last.transcript).isEmpty, "\(ending): the subagent still shows as running")
+    }
+
+    @Test func manyLaunchCutAndFinishCyclesLeaveABoundedWorkListThatKeepsWhatStillRuns() async throws {
+        var list = StepList()
+        list.add("USER_EXPLICIT", "USER_INPUT", content: "<USER_REQUEST>\nRead everything\n</USER_REQUEST>")
+        var neverReplied = 0
+        for cycle in 0..<150 {
+            let id = String(format: "%08d-1111-4000-8000-000000000001", cycle)
+            list.launchSubagent(id)
+            list.filler(1)
+            if cycle % 10 == 0 {
+                neverReplied += 1
+            } else {
+                list.message(from: id, "Done.")
+            }
+        }
+        let file = list.jsonl
+        let result = await Self.followAndCompareRunningWork(
+            file.lines, data: file.data, label: "cycles", cap: 4, linesPerPoll: 7)
+        let last = try #require(result.last)
+        #expect(Self.runningWork(last.transcript).count == neverReplied)
+        #expect(last.transcript.backgroundWork.count <= neverReplied + 40, "\(last.transcript.backgroundWork.count) items held")
     }
 
     @Test func aNewestRecordOverTheByteCapIsKeptWhileItsPredecessorsAreEvicted() throws {
