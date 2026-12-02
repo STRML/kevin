@@ -931,6 +931,11 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         terminalController.setTerminalConfiguration(HeelerTerminalView.terminalConfiguration(size: size, family: family))
     }
     private var fittedFontSize: Float?
+    private var isApplyingFont = false
+    private var receivedMetricsDuringFontChange = false
+    private var fitQueued = false
+    private var recentFits: [ContinuousClock.Instant] = []
+    private var rateLimitRetry: Task<Void, Never>?
     private var isAwaitingFitMetrics = false
     private var fitAttempt = (key: [Int](), steps: 0)
     private static let fitStepLimit = 6
@@ -1389,28 +1394,57 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     @discardableResult
     func applyFontSize(_ fontSize: Float) -> Bool {
         let clamped = TerminalZoomSettings.clamped(fontSize)
-        guard clamped != appliedFontSize,
-            writeTerminalFont(clamped, appliedFontFamily)
-        else {
+        guard !isApplyingFont, clamped != appliedFontSize else { return false }
+        let current = fittedFontSize ?? appliedFontSize
+        if abs(clamped - current) >= Self.fontTolerance, !setFont(size: clamped, family: appliedFontFamily) {
             return false
         }
         appliedFontSize = clamped
         fittedFontSize = nil
-        awaitFitMetrics()
+        requestFit()
         return true
     }
 
     func applyHostColumnCap(_ cap: Int?) {
         guard cap != hostColumnCap else { return }
         hostColumnCap = cap
-        fitToHostColumns()
+        requestFit()
+    }
+
+    private static let fontTolerance: Float = 0.01
+
+    // Updating Ghostty's config can deliver multiple grid measurements before the
+    // setter returns. Consume the latest one only after the caller commits its state.
+    private func setFont(size: Float, family: String?) -> Bool {
+        guard !isApplyingFont else { return false }
+        isApplyingFont = true
+        receivedMetricsDuringFontChange = false
+        let accepted = writeTerminalFont(size, family)
+        isApplyingFont = false
+        guard accepted else { return false }
+        if receivedMetricsDuringFontChange {
+            finishFitMetrics()
+        } else {
+            awaitFitMetrics()
+        }
+        return true
+    }
+
+    private func requestFit() {
+        guard !fitQueued, hostColumnCap != nil || fittedFontSize != nil else { return }
+        fitQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            fitQueued = false
+            fitToHostColumns()
+        }
     }
 
     /// Grows the cell until the Host's columns fill the width, and goes back
     /// to the text size once there is no such limit. Reads the cell the surface
     /// measured, so it waits for the measurement after each change.
     private func fitToHostColumns() {
-        guard !isAwaitingFitMetrics, let cellPixels, bounds.width > 0 else { return }
+        guard !isApplyingFont, !isAwaitingFitMetrics, let cellPixels, bounds.width > 0 else { return }
         let scale = window?.screen.nativeScale ?? traitCollection.displayScale
         guard scale > 0 else { return }
         let current = fittedFontSize ?? appliedFontSize
@@ -1420,12 +1454,26 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         let next = TerminalWidthFit.fontSize(
             base: appliedFontSize, current: current, cellPixels: cellPixels.width,
             viewPixels: viewPixels, cap: hostColumnCap)
-        guard next != current, fitAttempt.steps < Self.fitStepLimit,
-            writeTerminalFont(next, appliedFontFamily)
-        else { return }
+        guard abs(next - current) >= Self.fontTolerance, fitAttempt.steps < Self.fitStepLimit else { return }
+        let now = ContinuousClock.now
+        recentFits.removeAll { $0.duration(to: now) >= .seconds(1) }
+        if recentFits.count >= Self.fitStepLimit, let oldest = recentFits.first {
+            if rateLimitRetry == nil {
+                RecentSpans.note("terminal.widthFit.rateLimited")
+                rateLimitRetry = Task { [weak self] in
+                    try? await Task.sleep(until: oldest.advanced(by: .seconds(1)), clock: .continuous)
+                    guard let self, !Task.isCancelled else { return }
+                    rateLimitRetry = nil
+                    requestFit()
+                }
+            }
+            return
+        }
+        recentFits.append(now)
+        guard setFont(size: next, family: appliedFontFamily) else { return }
         fitAttempt.steps += 1
+        if fitAttempt.steps == Self.fitStepLimit { RecentSpans.note("terminal.widthFit.stepLimit") }
         fittedFontSize = next == appliedFontSize ? nil : next
-        awaitFitMetrics()
     }
 
     private func awaitFitMetrics() {
@@ -1440,21 +1488,25 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
 
     private func finishFitMetrics() {
-        guard isAwaitingFitMetrics else { return fitToHostColumns() }
+        if isApplyingFont {
+            receivedMetricsDuringFontChange = true
+            return
+        }
         fitRecheck?.cancel()
         fitRecheck = nil
         isAwaitingFitMetrics = false
-        fitToHostColumns()
+        requestFit()
     }
 
     @discardableResult
     func applyFontFamily(_ family: String?) -> Bool {
         guard family != appliedFontFamily,
-            writeTerminalFont(fittedFontSize ?? appliedFontSize, family)
+            setFont(size: fittedFontSize ?? appliedFontSize, family: family)
         else {
             return false
         }
         appliedFontFamily = family
+        fitAttempt.steps = 0
         return true
     }
 

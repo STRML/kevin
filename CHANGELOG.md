@@ -65,6 +65,8 @@ Entries reference the pull request that made the change.
 
 ### Fixed
 
+- Fixed a crash when Ghostty reported a new cell size while the Terminal was fitting a Host’s column limit. This could also happen while viewing Chat. (Kevin build 51)
+
 - On the folded iPhone Duo in portrait, Chat and Agent Terminal place the title, Back, surface switch and More together below the clock. Long titles truncate between the buttons. (Kevin build 50)
 - The Agent switcher and terminal keyboard controls get a full-width row below the header while typing, so the Chat and More buttons leave the keyboard toggle accessible. (Kevin build 48)
 - Paste uses the same rounded square and fill as the other Agent quick keys in light and dark appearance. (Kevin build 48)
