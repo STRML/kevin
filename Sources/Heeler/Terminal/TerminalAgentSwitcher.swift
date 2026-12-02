@@ -459,6 +459,7 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
     private var pendingUpdate: (items: [TerminalAgentSwitcherItem], selectedID: ConsoleAgent.ID?)?
     private var throttle = TerminalAgentSwitcherUpdateThrottle()
     private var isFlushScheduled = false
+    private var holdsOrderForDrag = false
     private var isWritingOffset = false
     private struct RevealSignature: Equatable {
         let offset: CGFloat
@@ -514,10 +515,10 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
         scheduleFlush()
     }
 
-    private func scheduleFlush() {
-        guard !isFlushScheduled else { return }
+    private func scheduleFlush(after minimumDelay: Duration = .zero) {
+        guard !isFlushScheduled, !holdsOrderForDrag, pendingUpdate != nil else { return }
         isFlushScheduled = true
-        let delay = throttle.delay(at: .now)
+        let delay = max(minimumDelay, throttle.delay(at: .now))
         let seconds = Double(delay.components.seconds) + Double(delay.components.attoseconds) / 1e18
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
             self?.flush()
@@ -526,7 +527,13 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
 
     private func flush() {
         isFlushScheduled = false
-        guard let pending = pendingUpdate else { return }
+        guard let pending = pendingUpdate, !holdsOrderForDrag else { return }
+        // A finger can rest on a chip before UIKit recognizes a drag. A tap
+        // has no drag-end delegate callback, so check again on the next tick.
+        if scrollView.isTracking {
+            scheduleFlush(after: TerminalAgentSwitcherUpdateThrottle.interval)
+            return
+        }
         guard throttle.delay(at: .now) == .zero else {
             scheduleFlush()
             return
@@ -741,15 +748,31 @@ final class TerminalAgentSwitcherBar: UIView, UIScrollViewDelegate,
         super.didMoveToWindow()
         if window != nil {
             setNeedsLayout()
+        } else if holdsOrderForDrag {
+            finishDrag()
         }
     }
 
     /// The user looking around the strip outranks keeping the open Agent in
     /// view; the next switch arms it again.
     func scrollViewWillBeginDragging(_: UIScrollView) {
+        holdsOrderForDrag = true
         userScrolled = true
         scrollsToSelectionOnLayout = false
         restoredOffset = nil
+    }
+
+    func scrollViewDidEndDragging(_: UIScrollView, willDecelerate: Bool) {
+        if !willDecelerate { finishDrag() }
+    }
+
+    func scrollViewDidEndDecelerating(_: UIScrollView) {
+        finishDrag()
+    }
+
+    private func finishDrag() {
+        holdsOrderForDrag = false
+        scheduleFlush()
     }
 
     /// A scroll position the user did not ask for — UIKit clamping the strip
@@ -1190,6 +1213,7 @@ struct TerminalAgentSwitcherRow: View {
     private static let composerGlyphPointSize: CGFloat = 14
     private static let glyphSlotSize: CGFloat = 18
     private static let groupedGlyphOffset: CGFloat = 2
+    @Environment(\.inTypingNavigation) private var inHeader
     @Environment(\.displayScale) private var displayScale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.agentSwitcherScroll) private var scroll
@@ -1202,33 +1226,18 @@ struct TerminalAgentSwitcherRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            StripRepresentable(switcher: switcher, scroll: scroll, minimumHeight: minimumHeight)
-            Rectangle()
-                .fill(Color(uiColor: .separator))
-                .frame(width: hairline, height: min(rowHeight - 16, max(20, rowHeight * 0.5)))
-            if let modeControl {
-                modeControlView(modeControl)
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                StripRepresentable(switcher: switcher, scroll: scroll, minimumHeight: minimumHeight)
+                Rectangle()
+                    .fill(Color(uiColor: .separator))
+                    .frame(width: hairline, height: min(rowHeight - 16, max(20, rowHeight * 0.5)))
+                if inHeader, geometry.size.width < expandedControlsWidth + 80 {
+                    compactKeyboardMenu
+                } else {
+                    keyboardButtons
+                }
             }
-            if isKeyboardUp, let switchKeyboard {
-                trailingIconButton(
-                    systemImage: isToolsKeyboardPresented
-                        ? "keyboard" : "wrench.and.screwdriver",
-                    pointSize: Self.glyphPointSize,
-                    horizontalOffset: 0,
-                    accessibilityLabel: isToolsKeyboardPresented
-                        ? String(localized: "Show iOS keyboard") : String(localized: "Show tools keyboard"),
-                    action: switchKeyboard)
-            }
-            trailingIconButton(
-                systemImage: isKeyboardUp
-                    ? "keyboard.chevron.compact.down" : "keyboard",
-                pointSize: Self.glyphPointSize,
-                horizontalOffset: -Self.groupedGlyphOffset,
-                accessibilityLabel: isKeyboardUp ? String(localized: "Dismiss keyboard") : String(localized: "Show keyboard"),
-                action: toggleKeyboard)
-            .modifier(KeyboardPull(action: pullKeyboard))
-            .padding(.trailing, 8)
         }
         .frame(height: rowHeight)
         .background(alignment: .top) {
@@ -1237,6 +1246,51 @@ struct TerminalAgentSwitcherRow: View {
                 .frame(height: hairline)
         }
         .background(ThemeVeil.strip)
+    }
+
+    private var expandedControlsWidth: CGFloat {
+        52 + (modeControl == nil ? 0 : 44) + (isKeyboardUp && switchKeyboard != nil ? 44 : 0)
+    }
+
+    private var compactKeyboardMenu: some View {
+        Menu {
+            Button(isKeyboardUp ? String(localized: "Dismiss keyboard") : String(localized: "Show keyboard"), action: toggleKeyboard)
+            if isKeyboardUp, let switchKeyboard {
+                Button(isToolsKeyboardPresented ? String(localized: "Show iOS keyboard") : String(localized: "Show tools keyboard"),
+                       action: switchKeyboard)
+            }
+            if case let .button(_, label, _, action) = modeControl {
+                Button(label, action: action)
+            }
+        } label: {
+            Image(systemName: "keyboard").frame(width: 44, height: rowHeight).contentShape(.rect)
+        }
+        .accessibilityLabel("Keyboard controls")
+    }
+
+    @ViewBuilder private var keyboardButtons: some View {
+        if let modeControl {
+            modeControlView(modeControl)
+        }
+        if isKeyboardUp, let switchKeyboard {
+            trailingIconButton(
+                systemImage: isToolsKeyboardPresented
+                    ? "keyboard" : "wrench.and.screwdriver",
+                pointSize: Self.glyphPointSize,
+                horizontalOffset: 0,
+                accessibilityLabel: isToolsKeyboardPresented
+                    ? String(localized: "Show iOS keyboard") : String(localized: "Show tools keyboard"),
+                action: switchKeyboard)
+        }
+        trailingIconButton(
+            systemImage: isKeyboardUp
+                ? "keyboard.chevron.compact.down" : "keyboard",
+            pointSize: Self.glyphPointSize,
+            horizontalOffset: -Self.groupedGlyphOffset,
+            accessibilityLabel: isKeyboardUp ? String(localized: "Dismiss keyboard") : String(localized: "Show keyboard"),
+            action: toggleKeyboard)
+        .modifier(KeyboardPull(action: pullKeyboard))
+        .padding(.trailing, 8)
     }
 
     @ViewBuilder

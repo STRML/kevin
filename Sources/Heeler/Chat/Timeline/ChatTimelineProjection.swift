@@ -201,11 +201,20 @@ enum ChatTimelineProjection {
                 })?.id))
         }
         output.rows.append(contentsOf: pending)
-        for index in output.rows.indices {
-            output.rows[index].topSpacing = ChatRowBuilder.spacing(
-                before: output.rows[index].content, after: index > 0 ? output.rows[index - 1].content : nil)
-        }
+        applyAdjacency(to: &output.rows)
         return output
+    }
+
+    /// Spaces each row by the row that is actually above it once grouping,
+    /// folding and filtering are done, and notes whether that row is a tool
+    /// row, whose own room stands for part of the gap. Every row is set, so
+    /// nothing stale survives a fold.
+    static func applyAdjacency(to rows: inout [ChatRow]) {
+        for index in rows.indices {
+            let previous = index > 0 ? rows[index - 1].content : nil
+            rows[index].topSpacing = ChatRowBuilder.spacing(before: rows[index].content, after: previous)
+            rows[index].followsToolRow = previous?.toolRowKind
+        }
     }
 
     /// Projects `rows` while keeping a newly settled `.turn` or `.group` open

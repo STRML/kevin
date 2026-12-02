@@ -8,6 +8,85 @@ import UIKit
 @MainActor
 @Suite("Keys keyboard", .serialized)
 struct TerminalKeysKeyboardTests {
+    @Test func nativeKeyboardPlacesTheShellInputRowInItsHeaderAndReturnsItsHeightToGhostty() async throws {
+        let suite = "shell-nav-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var preferences = TerminalKeyConfiguration()
+        preferences.showsNativeRow = false
+        preferences.navigationAtTopWhileTyping = false
+        defaults.set(preferences.rawValue, forKey: TerminalKeyConfiguration.defaultsKey)
+
+        let center = NotificationCenter()
+        let inset = TerminalKeyboardInset(notificationCenter: center) { $0.height }
+        let store = ShellTerminalStore(identity: .init(paneID: "shell", tabID: "tab", terminalID: "term"),
+            transportGeneration: nil, isOnStage: { true }, runTerminal: { _, _ in throw CancellationError() })
+        let settings = TerminalSettings(themes: .init(defaults: defaults), zoom: .init(defaults: defaults),
+            fonts: .init(defaults: defaults), snippets: .init(defaults: defaults))
+        let shell = ShellTerminalView(store: store, agentID: .init(hostID: UUID(), paneID: "shell"),
+            terminal: settings, activity: AppActivityCoordinator(), isReturning: false, managesLifecycle: false,
+            keyboardInsetOverride: inset, onBack: {})
+        let host = UIHostingController(rootView: shell.defaultAppStorage(defaults).environment(\.accessibilityReduceMotion, true))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        let frame = CGRect(x: 0, y: window.bounds.maxY - 250, width: window.bounds.width, height: 250)
+        center.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil,
+            userInfo: [UIResponder.keyboardFrameEndUserInfoKey: frame, UIResponder.keyboardAnimationDurationUserInfoKey: 0])
+        try #require(await Self.eventually { inset.height == 250 })
+        window.layoutIfNeeded()
+
+        func descendant<T: UIView>(_ type: T.Type, in view: UIView) -> T? {
+            if let match = view as? T { return match }
+            for child in view.subviews {
+                if let match = descendant(type, in: child) { return match }
+            }
+            return nil
+        }
+        let surface = try #require(descendant(HeelerTerminalView.self, in: host.view))
+        let bottom = try #require(descendant(PinnedPasteView.self, in: host.view))
+        let bottomY = bottom.convert(bottom.bounds, to: host.view).midY
+        let before = surface.bounds.height
+        preferences.navigationAtTopWhileTyping = true
+        defaults.set(preferences.rawValue, forKey: TerminalKeyConfiguration.defaultsKey)
+        try #require(await Self.eventually {
+            window.layoutIfNeeded()
+            guard let top = descendant(PinnedPasteView.self, in: host.view) else { return false }
+            return top.convert(top.bounds, to: host.view).midY + 44 < bottomY && surface.bounds.height > before + 47
+        })
+        #expect(abs(surface.bounds.height - before - 48) <= 1)
+    }
+
+    @Test func movingABottomTabBarRebasesAnAlreadyVisibleKeyboardWithoutAnotherFrame() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let owner = UIViewController()
+        window.rootViewController = owner
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let anchor = UIView()
+        owner.view.addSubview(anchor)
+        owner.additionalSafeAreaInsets.bottom = 49
+        window.layoutIfNeeded()
+        let oldEdge = try #require(TerminalKeyboardInset.contentBottomInset(of: anchor, in: window))
+        let center = NotificationCenter()
+        let inset = TerminalKeyboardInset(notificationCenter: center) { $0.height - oldEdge }
+        inset.attach(to: window, contentAnchor: anchor)
+        center.post(name: UIResponder.keyboardWillShowNotification, object: nil,
+            userInfo: [UIResponder.keyboardFrameEndUserInfoKey: CGRect(x: 0, y: 300, width: 390, height: 340),
+                       UIResponder.keyboardAnimationDurationUserInfoKey: 0])
+        try #require(await Self.eventually { inset.height > 0 })
+        let before = inset.height
+        owner.additionalSafeAreaInsets.bottom = 0
+        window.layoutIfNeeded()
+        inset.contentEdgeDidChange()
+        #expect(abs(inset.height - before - 49) <= 1)
+        #expect(abs(inset.keyboardRideRaise - inset.height) <= 1)
+    }
+
     /// Skills sits right beside the control keys when the agent has a skills
     /// source; without one the tab does not exist at all.
     @Test func skillsTabAppearsOnlyWithASkillsContext() throws {
@@ -81,13 +160,17 @@ struct TerminalKeysKeyboardTests {
             inset: inset, presentation: text).contentInset == 0)
     }
 
-    /// The optional shortcut row shows only while turned on and in Text
-    /// mode; the Keys keyboard already carries every key on it.
-    @Test func shortcutRowShowsOnlyWhenEnabledInTextMode() {
-        #expect(ShellTerminalView.showsShortcutRow(isEnabled: true, keyboardMode: .text))
-        #expect(!ShellTerminalView.showsShortcutRow(isEnabled: true, keyboardMode: .controls))
-        #expect(!ShellTerminalView.showsShortcutRow(isEnabled: false, keyboardMode: .text))
-        #expect(!ShellTerminalView.showsShortcutRow(isEnabled: false, keyboardMode: .controls))
+    @Test func shellRowChoiceMigratesWithoutOverwritingNewKeyboardSettings() throws {
+        let name = "shell-row-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(false, forKey: "shell-terminal.shortcut-row")
+        TerminalKeyConfiguration.migrateShellRow(in: defaults)
+        let saved = try #require(defaults.string(forKey: TerminalKeyConfiguration.defaultsKey))
+        #expect(!TerminalKeyConfiguration(rawValue: saved).showsNativeRow)
+        defaults.set(true, forKey: "shell-terminal.shortcut-row")
+        TerminalKeyConfiguration.migrateShellRow(in: defaults)
+        #expect(defaults.string(forKey: TerminalKeyConfiguration.defaultsKey) == saved)
     }
 
     /// Keys suppresses the system keyboard, so its will-hide is a real

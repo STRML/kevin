@@ -357,9 +357,9 @@ is [DemoChatSample](../../Sources/Heeler/Demo/DemoChatSample.swift).
   line under the sidebar's bar stand in for the header.
   Settings' switch and each segment's filters:
   [GitHubSettings](../../Sources/Heeler/GitHub/GitHubSettings.swift), the switch
-  through `ConsoleStore.setGitHubEnabled(_:)`; with Usage also on, Settings
-  moves under the Hosts tab (`ConsoleView.settingsUnderHosts`,
-  `HostListSettingsLink`). Read
+  through `ConsoleStore.setGitHubEnabled(_:)`. Settings is always a tab, and
+  Hosts open from its first row ([ADR 0071](../adr/0071-settings-is-a-tab-and-hosts-open-from-it.md);
+  `ConsoleTab.shown(_:)` lists the tabs for the tab bar and the sidebar). Read
   [ADR 0065](../adr/0065-the-github-tab-runs-gh-on-a-host-and-holds-no-token.md).
   No focused tests yet.
 - **GitHub Detail and Send to Agent:**

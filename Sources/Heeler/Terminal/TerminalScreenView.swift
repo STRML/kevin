@@ -38,6 +38,10 @@ struct TerminalClipboard {
 final class TerminalKeyboardControl {
     weak var terminal: HeelerTerminalView? {
         didSet {
+            if oldValue !== terminal {
+                pendingModifiers = []
+                lockedModifiers = []
+            }
             oldValue?.onFirstResponderChange = nil
             if oldValue?.keyboardControl === self {
                 oldValue?.keyboardControl = nil
@@ -77,8 +81,22 @@ final class TerminalKeyboardControl {
     /// surfaces (#270). Tapping a modifier arms it for the next key only —
     /// on-screen `sendQuickKey` or the next physical press / `insertText`.
     /// Firing any mapped key consumes and clears it; tapping the armed
-    /// modifier again disarms it. No lock mode.
+    /// modifier again disarms it. The quick row also offers an explicit lock.
     private(set) var pendingModifiers = TerminalKeyModifiers()
+    private(set) var lockedModifiers = TerminalKeyModifiers()
+
+    func toggleModifierLock(_ modifier: TerminalKeyModifiers) {
+        if lockedModifiers.contains(modifier) {
+            setModifierArmed(modifier, armed: false)
+        } else {
+            lockedModifiers.insert(modifier)
+            pendingModifiers.insert(modifier)
+        }
+    }
+
+    func consumeModifiers() {
+        pendingModifiers = lockedModifiers
+    }
 
     func isModifierArmed(_ modifier: TerminalKeyModifiers) -> Bool {
         pendingModifiers.contains(modifier)
@@ -88,7 +106,8 @@ final class TerminalKeyboardControl {
         if armed {
             pendingModifiers.insert(modifier)
         } else {
-            pendingModifiers.remove(modifier)
+            lockedModifiers.subtract(modifier)
+            pendingModifiers.subtract(modifier)
         }
     }
 
@@ -105,13 +124,14 @@ final class TerminalKeyboardControl {
         guard let terminal, terminal.sendQuickKey(key, modifiers: modifiers) else {
             return false
         }
-        pendingModifiers = []
+        consumeModifiers()
         return true
     }
 
     /// Control-only interrupt (Ctrl-C). Pre-armed Alt/Shift are discarded so
     /// the advertised chord cannot become Ctrl+Alt+C.
     func sendInterrupt() {
+        lockedModifiers = []
         pendingModifiers = []
         guard let terminal, terminal.sendQuickKey(.character("c"), modifiers: .control) else {
             return
@@ -237,6 +257,7 @@ struct TerminalScreenView: UIViewRepresentable {
     /// drive remote scroll without holding the UIKit view itself.
     var inputController: TerminalInputController?
     var dialogSource: TerminalDialogSource?
+    var clickConfirmation: TerminalClickConfirmation?
     var scrollControl: TerminalScrollControl?
     var isLocalInputEnabled = true
     /// Independent of keyboard mode: Composer still permits remote scrolling.
@@ -296,6 +317,7 @@ struct TerminalScreenView: UIViewRepresentable {
         view.setRemoteScrollEnabled(isRemoteScrollEnabled)
         view.inputController = inputController
         view.setDialogSource(dialogSource)
+        view.clickConfirmation = clickConfirmation
         reportDisplayColors()
         view.onCellPixelsChange = { [weak feed] width, height in
             feed?.updateDisplayFacts { $0.cell = .init(width: width, height: height) }
@@ -381,6 +403,7 @@ struct TerminalScreenView: UIViewRepresentable {
         view.setRemoteScrollEnabled(isRemoteScrollEnabled)
         view.inputController = inputController
         view.setDialogSource(dialogSource)
+        view.clickConfirmation = clickConfirmation
         if claimsKeyboardOnEnable, let keyboardHandoffID {
             DispatchQueue.main.async { [weak view, weak keyboardControl] in
                 guard let view,
@@ -773,6 +796,17 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private let clipboard: TerminalClipboard
     private var dialogInteraction: TerminalDialogInteraction?
     private var dialogScrollbar: TerminalScrollbar?
+    private let confirmBand = UIView()
+    var clickConfirmation: TerminalClickConfirmation? {
+        didSet {
+            guard oldValue !== clickConfirmation else { return }
+            oldValue?.cancel()
+            oldValue?.onChange = {}
+            clickConfirmation?.deliver = { [weak self] target in self?.sendConfirmedClick(target) }
+            clickConfirmation?.onChange = { [weak self] in self?.layoutConfirmBand() }
+            layoutConfirmBand()
+        }
+    }
     weak var inputController: TerminalInputController? {
         didSet { synchronizeTextSession() }
     }
@@ -784,6 +818,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         let pane = inputController?.liveCmuxPane
         let current = pane.map(ObjectIdentifier.init)
         guard current != documentPane || pane?.inputEpoch != paneInputEpoch else { return }
+        clickConfirmation?.cancel()
         documentPane = current
         paneInputEpoch = pane?.inputEpoch
         forgetTypedLine()
@@ -810,6 +845,36 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                                 size: .init(columns: mapper.columns, rows: mapper.rows),
                                 viewport: text.components(separatedBy: "\n"))
     }
+    private func clickOrHold(_ target: CmuxPaneAttach.MouseTarget, at point: CGPoint) -> Bool {
+        guard let confirmation = clickConfirmation else { sendConfirmedClick(target); return false }
+        let reading = gridPointMapper.cell(at: point).flatMap {
+            dialogInteraction?.reading(row: $0.row - 1, column: $0.column - 1)
+        }
+        return confirmation.tap(target, reading: reading, enabled: TerminalClickConfirmation.isEnabled())
+    }
+
+    private func sendConfirmedClick(_ target: CmuxPaneAttach.MouseTarget) {
+        inputController?.liveCmuxPane?.click(target)
+        forgetTypedLine()
+    }
+
+    private func layoutConfirmBand() {
+        guard let held = clickConfirmation?.held, let region = dialogInteraction?.region(of: held.choice) else {
+            confirmBand.isHidden = true
+            return
+        }
+        if confirmBand.superview == nil {
+            confirmBand.isUserInteractionEnabled = false
+            confirmBand.isAccessibilityElement = false
+            confirmBand.layer.cornerRadius = 3
+            addSubview(confirmBand)
+        }
+        confirmBand.backgroundColor = UIColor.tintColor.withAlphaComponent(0.28)
+        confirmBand.frame = region
+        confirmBand.isHidden = false
+        bringSubviewToFront(confirmBand)
+    }
+
     func clickAccessibleOption(at point: CGPoint, grid: CmuxGrid) -> Bool {
         guard let pane = inputController?.liveCmuxPane, let cell = mouseCell(at: point, in: pane),
               cell.grid == grid else { return false }
@@ -2761,13 +2826,23 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                 return
             }
             if let touchedCell, let current = mouseCell(at: point, in: pane), current.sameCell(as: touchedCell) {
-                pane.click(current)
-                forgetTypedLine()
+                if clickOrHold(current, at: point) { return }
             }
             if tapAction(at: point) == .report(raisesKeyboard: true), !isLocalInputEnabled {
                 dialogInteraction?.source?.focusInput()
                 return
             }
+        }
+        // A program that reads the mouse takes the tap as a click; the keyboard then comes from its
+        // button or a hardware key. cmux took its own branch above.
+        if inputController?.sendsTapClicks == true, inputController?.liveCmuxPane == nil, isLocalInputEnabled,
+            case .report = tapAction(at: point),
+            let cell = gridPointMapper.cell(at: point),
+            let click = modeTracker.clickSequence(column: cell.column, row: cell.row)
+        {
+            dialogInteraction?.clear()
+            callbackBridge.onSend?(click)
+            return
         }
         if isLocalInputEnabled, tapAction(at: point) == .report(raisesKeyboard: true) { requestKeyboard() }
     }

@@ -7,7 +7,6 @@ struct TerminalFullKeyboardLayout {
     let contentWidth: CGFloat
     let horizontalInset: CGFloat
     let keySpacing: CGFloat
-    let rowHeight: CGFloat
 
     static let rowSpacing: CGFloat = 4
 
@@ -16,7 +15,11 @@ struct TerminalFullKeyboardLayout {
         horizontalInset = 6 + 6 * expansion
         keySpacing = 4 + 2 * expansion
         contentWidth = max(0, size.width - horizontalInset * 2)
-        rowHeight = max(0, (size.height - 12 - 5 * Self.rowSpacing) / 6)
+    }
+
+    static func rowHeight(count: Int, height: CGFloat, insets: EdgeInsets, spacing: CGFloat) -> CGFloat {
+        let available = height - insets.top - insets.bottom - CGFloat(max(0, count - 1)) * spacing
+        return max(44, available / CGFloat(max(1, count)))
     }
 
     var characterWidth: CGFloat { max(0, (contentWidth - 9 * keySpacing) / 10) }
@@ -31,7 +34,7 @@ struct TerminalFullKeyboardLayout {
 }
 
 /// The shared full keyboard used by Agent tools and Open Terminal's Keys dock.
-/// Its six rows always fit the height supplied by the measured keyboard dock.
+/// A short dock scrolls vertically to keep each enabled row within reach.
 struct TerminalFullKeyboard: View {
     let isEnabled: Bool
     let keyboardControl: TerminalKeyboardControl
@@ -46,75 +49,78 @@ struct TerminalFullKeyboard: View {
         GeometryReader { geometry in
             if geometry.size.width >= 1, geometry.size.height >= 1 {
                 let layout = TerminalFullKeyboardLayout(size: geometry.size)
-                VStack(spacing: TerminalFullKeyboardLayout.rowSpacing) {
-                    utilityRow(spacing: layout.keySpacing)
-                        .frame(height: layout.rowHeight)
-                    numberRow(layout: layout)
-                        .frame(height: layout.rowHeight)
-                    characterRow(showsSymbols ? "-/\\:;()$&@" : "qwertyuiop", layout: layout)
-                        .frame(height: layout.rowHeight)
-                    characterRow(showsSymbols ? "[]=+#%^*{}" : "asdfghjkl", layout: layout)
-                        .padding(.horizontal, showsSymbols ? 0 : layout.homeRowInset)
-                        .frame(height: layout.rowHeight)
-                    HStack(spacing: layout.keySpacing) {
-                        modifierKey(.shift, title: "Shift", image: "shift", label: String(localized: "Shift modifier"))
-                            .frame(width: layout.sideKeyWidth(characterCount: showsSymbols ? 6 : 7))
-                        ForEach(
-                            Array(showsSymbols ? ".,?!'`" : "zxcvbnm"), id: \.self
-                        ) { @Sendable character in
-                            MainActorContent { characterKey(character) }
-                                .frame(width: layout.characterWidth)
-                        }
-                        TerminalBackspaceButton(usesSymbol: true, isAccessibilityHidden: !environmentEnabled) {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            send(.backspace)
-                        }
-                        .frame(width: layout.sideKeyWidth(characterCount: showsSymbols ? 6 : 7))
-                        .frame(maxHeight: .infinity)
-                        .disabled(!isEnabled)
-                        .opacity(isEnabled ? 1 : 0.45)
+                CustomKeyboardRows(page: .terminal, spacing: TerminalFullKeyboardLayout.rowSpacing,
+                    insets: EdgeInsets(top: 4, leading: layout.horizontalInset, bottom: 8, trailing: layout.horizontalInset)) { row in
+                    switch row {
+                    case .utility: utilityRow(spacing: layout.keySpacing)
+                    case .numbers: numberRow(layout: layout)
+                    case .upperLetters:
+                        characterRow(showsSymbols ? "-/\\:;()$&@" : "qwertyuiop", layout: layout)
+                    case .homeLetters:
+                        characterRow(showsSymbols ? "[]=+#%^*{}" : "asdfghjkl", layout: layout)
+                            .padding(.horizontal, showsSymbols ? 0 : layout.homeRowInset)
+                    case .lowerLetters: lowerRow(layout: layout)
+                    case .spaceAndModifiers: spaceRow(layout: layout)
+                    default: EmptyView()
                     }
-                    .frame(height: layout.rowHeight)
-                    HStack(spacing: layout.keySpacing) {
-                        modifierKey(.control, title: "Ctrl", label: String(localized: "Control modifier"))
-                            .frame(width: layout.bottomKeyWidth)
-                        modifierKey(.option, title: "Alt", label: String(localized: "Option modifier"))
-                            .frame(width: layout.bottomKeyWidth)
-                        TerminalKeyboardKeyCap(
-                            title: "Fn", label: String(localized: "Function key layer"), isEnabled: isEnabled,
-                            isSelected: showsFunctionKeys
-                        ) { showsFunctionKeys.toggle() }
-                        .frame(width: layout.bottomKeyWidth)
-                        TerminalKeyboardKeyCap(
-                            title: showsSymbols ? "ABC" : "#+=", label: String(localized: "Symbol key layer"),
-                            isEnabled: isEnabled, isSelected: showsSymbols
-                        ) { showsSymbols.toggle() }
-                        .frame(width: layout.bottomKeyWidth)
-                        characterKey(" ", title: String(localized: "Space"))
-                            .frame(width: layout.spaceWidth)
-                        key(.left)
-                            .frame(width: layout.bottomKeyWidth)
-                        key(.down)
-                            .frame(width: layout.bottomKeyWidth)
-                        key(.up)
-                            .frame(width: layout.bottomKeyWidth)
-                        key(.right)
-                            .frame(width: layout.bottomKeyWidth)
-                        key(.enter, image: "return")
-                            .frame(width: layout.bottomKeyWidth)
-                    }
-                    .frame(height: layout.rowHeight)
                 }
-                .padding(.horizontal, layout.horizontalInset)
-                .padding(.top, 4)
-                .padding(.bottom, 8)
-                .frame(width: geometry.size.width, height: geometry.size.height)
-                .clipped()
                 .accessibilityHidden(!environmentEnabled)
             } else {
                 Color.clear
                     .accessibilityHidden(true)
             }
+        }
+    }
+
+    private func lowerRow(layout: TerminalFullKeyboardLayout) -> some View {
+        HStack(spacing: layout.keySpacing) {
+            modifierKey(.shift, title: "Shift", image: "shift", label: String(localized: "Shift modifier"))
+                .frame(width: layout.sideKeyWidth(characterCount: showsSymbols ? 6 : 7))
+            ForEach(
+                Array(showsSymbols ? ".,?!'`" : "zxcvbnm"), id: \.self
+            ) { @Sendable character in
+                MainActorContent { characterKey(character) }
+                    .frame(width: layout.characterWidth)
+            }
+            TerminalBackspaceButton(usesSymbol: true, isAccessibilityHidden: !environmentEnabled) {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                send(.backspace)
+            }
+            .frame(width: layout.sideKeyWidth(characterCount: showsSymbols ? 6 : 7))
+            .frame(maxHeight: .infinity)
+            .disabled(!isEnabled)
+            .opacity(isEnabled ? 1 : 0.45)
+        }
+    }
+
+    private func spaceRow(layout: TerminalFullKeyboardLayout) -> some View {
+        HStack(spacing: layout.keySpacing) {
+            modifierKey(.control, title: "Ctrl", label: String(localized: "Control modifier"))
+                .frame(width: layout.bottomKeyWidth)
+            modifierKey(.option, title: "Alt", label: String(localized: "Option modifier"))
+                .frame(width: layout.bottomKeyWidth)
+            TerminalKeyboardKeyCap(
+                title: "Fn", label: String(localized: "Function key layer"), isEnabled: isEnabled,
+                isSelected: showsFunctionKeys
+            ) { showsFunctionKeys.toggle() }
+            .frame(width: layout.bottomKeyWidth)
+            TerminalKeyboardKeyCap(
+                title: showsSymbols ? "ABC" : "#+=", label: String(localized: "Symbol key layer"),
+                isEnabled: isEnabled, isSelected: showsSymbols
+            ) { showsSymbols.toggle() }
+            .frame(width: layout.bottomKeyWidth)
+            characterKey(" ", title: String(localized: "Space"))
+                .frame(width: layout.spaceWidth)
+            key(.left)
+                .frame(width: layout.bottomKeyWidth)
+            key(.down)
+                .frame(width: layout.bottomKeyWidth)
+            key(.up)
+                .frame(width: layout.bottomKeyWidth)
+            key(.right)
+                .frame(width: layout.bottomKeyWidth)
+            key(.enter, image: "return")
+                .frame(width: layout.bottomKeyWidth)
         }
     }
 
@@ -192,6 +198,45 @@ struct TerminalFullKeyboard: View {
         ) { keyboardControl.toggleModifier(modifier) }
         .accessibilityValue(modifiers.contains(modifier) ? "Armed" : "Not armed")
         .accessibilityHint("Applies to the next remote key; tap again to cancel")
+    }
+}
+
+/// All row choices remain reachable on a short landscape dock. The disclosure
+/// belongs to the keyboard itself, even when every configurable row is folded.
+struct CustomKeyboardRows<Content: View>: View {
+    let page: CustomKeyboardPage
+    let spacing: CGFloat
+    let insets: EdgeInsets
+    @ViewBuilder var rowContent: (CustomKeyboardRow) -> Content
+    @AppStorage(TerminalKeyConfiguration.defaultsKey) private var settings = TerminalKeyConfiguration()
+    @State private var expanded = false
+
+    var body: some View {
+        GeometryReader { geometry in
+            let rows = settings.visibleRows(in: page, expanded: expanded)
+            let toggle = settings.hasRowToggle(in: page)
+            let count = rows.count + (toggle ? 1 : 0)
+            let height = TerminalFullKeyboardLayout.rowHeight(count: count, height: geometry.size.height, insets: insets, spacing: spacing)
+            ScrollView(.vertical) {
+                VStack(spacing: spacing) {
+                    ForEach(rows, id: \.self) { @Sendable row in
+                        MainActorContent { rowContent(row) }.frame(height: height)
+                    }
+                    if toggle {
+                        Button {
+                            expanded.toggle()
+                        } label: {
+                            Label(expanded ? String(localized: "Fewer rows") : String(localized: "More rows"),
+                                  systemImage: expanded ? "chevron.up" : "chevron.down")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(insets)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
     }
 }
 

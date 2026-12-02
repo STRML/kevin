@@ -9,8 +9,6 @@ struct ConsoleHostsTabRequest {
     let id = UUID()
     var hostID: Host.ID?
     var opensHostHelper = false
-    var showsSettings = false
-    let origin: ConsoleTab?
 }
 
 struct ConsoleNoticesAndResets: ViewModifier {
@@ -25,7 +23,6 @@ struct ConsoleNoticesAndResets: ViewModifier {
     let removeSavedChat: (ConsoleAgent) -> Void
     let leaveUsage: () -> Void
     let leaveGitHub: () -> Void
-    let moveSettings: (_ underHosts: Bool) -> Void
 
     func body(content: Content) -> some View {
         content
@@ -43,7 +40,7 @@ struct ConsoleNoticesAndResets: ViewModifier {
                 remove: removeSavedChat))
             .modifier(ConsoleTabSwitchResets(
                 isUsageEnabled: console.isUsageEnabled, isGitHubEnabled: console.isGitHubEnabled,
-                leaveUsage: leaveUsage, leaveGitHub: leaveGitHub, moveSettings: moveSettings))
+                leaveUsage: leaveUsage, leaveGitHub: leaveGitHub))
     }
 }
 
@@ -111,7 +108,6 @@ struct ConsoleTabSwitchResets: ViewModifier {
     let isGitHubEnabled: Bool
     let leaveUsage: () -> Void
     let leaveGitHub: () -> Void
-    let moveSettings: (_ underHosts: Bool) -> Void
 
     func body(content: Content) -> some View {
         content
@@ -120,9 +116,6 @@ struct ConsoleTabSwitchResets: ViewModifier {
             }
             .onChange(of: isGitHubEnabled) { _, enabled in
                 if !enabled { leaveGitHub() }
-            }
-            .onChange(of: isUsageEnabled && isGitHubEnabled) { _, underHosts in
-                moveSettings(underHosts)
             }
     }
 }
@@ -213,8 +206,7 @@ extension ConsoleView {
                 savedChatRemovalMessage: savedChatRemovalMessage(for:),
                 removeSavedChat: removeSavedChat,
                 leaveUsage: leaveUsage,
-                leaveGitHub: leaveGitHub,
-                moveSettings: moveSettings(underHosts:)))
+                leaveGitHub: leaveGitHub))
             .alert("Could Not Close", isPresented: tabCloseErrorPresented) {
                 Button("OK", role: .cancel) { tabCloseError = nil }
             } message: {
@@ -257,13 +249,23 @@ extension ConsoleView {
             .sheet(isPresented: $isShowingHostIssues) {
                 ConsoleSheetContent(sheetPresentation) { hostIssuesSheet(presentation: $0) }
             }
-            .sheet(isPresented: $isShowingHostsSheet, onDismiss: { hostsTabRequest = nil }) {
+            .sheet(isPresented: $isShowingHostsSheet, onDismiss: {
+                hostsTabRequest = nil
+                if returnsToSettingsFromHosts {
+                    returnsToSettingsFromHosts = false
+                    isShowingSettingsSheet = true
+                }
+            }) {
                 ConsoleSheetContent(sheetPresentation) { presentation in
                     hostList(onDone: { isShowingHostsSheet = false })
                         .modifier(ConsoleSheetPresentationModifier(presentation: presentation))
                 }
             }
             .sheet(isPresented: $isShowingSettingsSheet, onDismiss: {
+                if opensHostsAfterSettings {
+                    opensHostsAfterSettings = false
+                    showHosts()
+                }
                 guard let pending = pendingSettingsHost else { return }
                 pendingSettingsHost = nil
                 presentHosts(pending.id, opensHostHelper: pending.opensHostHelper)
@@ -385,12 +387,21 @@ extension ConsoleView {
 
     func presentHosts(_ id: Host.ID? = nil, opensHostHelper: Bool = false) {
         if let id {
-            hostsTabRequest = ConsoleHostsTabRequest(
-                hostID: id,
-                opensHostHelper: opensHostHelper,
-                origin: usesSidebarNavigation || currentTab == .hosts ? nil : currentTab)
+            hostsTabRequest = ConsoleHostsTabRequest(hostID: id, opensHostHelper: opensHostHelper)
         }
         showHosts()
+    }
+
+    /// The Hosts row of Settings. Where Settings is a sheet it closes first, and
+    /// Hosts opens as that sheet goes, as for a Host added from Settings.
+    func openHostsFromSettings() {
+        if isShowingSettingsSheet {
+            opensHostsAfterSettings = true
+            returnsToSettingsFromHosts = true
+            isShowingSettingsSheet = false
+        } else {
+            showHosts()
+        }
     }
 
     func reconnectHost(_ id: Host.ID) async {

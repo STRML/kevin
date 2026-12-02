@@ -105,8 +105,10 @@ final class ConsoleStore {
     /// Live rows plus saved Chat entry points while a Host is unproven. The
     /// separate `agents` property remains the only realtime inventory.
     private(set) var chatDisplayAgents: [ConsoleAgent] = []
-    /// The same display rows in the Host's pane order. Selecting or updating an Agent keeps its place.
+    /// The bottom bar's independent ordering of the display rows, with global pins first.
     private(set) var switcherAgents: [ConsoleAgent] = []
+    private(set) var switcherOrder: AgentSwitcherOrder
+    @ObservationIgnored private let switcherDefaults: UserDefaults
     private(set) var attentionAgentIDs: Set<ConsoleAgent.ID> = []
     #if DEBUG
         @ObservationIgnored private(set) var chatDisplayPublicationCount = 0
@@ -262,6 +264,8 @@ final class ConsoleStore {
     @ObservationIgnored private let usageSettings: AgentUsageSettings
     /// The GitHub tab's lists (ADR 0065).
     let gitHub: GitHubStore
+    /// The Swarms tab: which Hosts have the swarm CLI, and the boards running on them.
+    @ObservationIgnored lazy var swarmTab: SwarmTabStore = makeSwarmTab()
     /// The connection on which each record's gh last needed the macOS
     /// desktop session, by its transport generation.
     @ObservationIgnored private var gitHubDesktopRoutes: [Host.ID: UInt64] = [:]
@@ -389,6 +393,7 @@ final class ConsoleStore {
         coreMacOSChatPrograms: Set<ChatProgram> = HostCapabilities.confirmedMacOSCoreChatPrograms,
         coreWindowsChatPrograms: Set<ChatProgram> = HostCapabilities.confirmedWindowsCoreChatPrograms,
         chatDisplayClock: BlockedCardClock = .live,
+        switcherDefaults: UserDefaults = .standard,
         chatTiming: AgentChatStore.Timing = AgentChatStore.Timing(),
         chatNow: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -396,6 +401,8 @@ final class ConsoleStore {
         self.coreMacOSChatPrograms = coreMacOSChatPrograms
         self.coreWindowsChatPrograms = coreWindowsChatPrograms
         self.chatDisplayClock = chatDisplayClock
+        self.switcherDefaults = switcherDefaults
+        self.switcherOrder = ConsoleListPresentationStore.switcherOrder(in: switcherDefaults)
         self.chatTiming = chatTiming
         self.chatNow = chatNow
         self.coreSendClock = coreSendClock
@@ -472,6 +479,7 @@ final class ConsoleStore {
         let hosts = catalogHosts.filter(\.serverKind.isConfirmed)
         let incoming = Dictionary(hosts.map { ($0.id, $0) }) { _, last in last }
         catalog = hosts
+        updateSwarmTab()
         applyUsageChoices()
         // A tmux Host's stored paths are what a connection last resolved (ADR
         // 0044), and a Rex Host's first stored socket what one looked up (ADR
@@ -3034,6 +3042,9 @@ final class ConsoleStore {
                     CmuxConsoleProjection(
                         host: host, connect: { [connectCmux, viewports = CmuxViewportLedger.persisted(for: host.id)] in
                             try await connectCmux(host, viewports)
+                        }, onActivityChange: { [weak self] in
+                            guard let self, self.switcherOrder == .recentActivity else { return }
+                            self.rebuildChatDisplayAgents()
                         }, onChange: onChange)
                 case .rex:
                     RexConsoleProjection(
@@ -3412,6 +3423,7 @@ final class ConsoleStore {
     /// usually already known to the transport, which learned it connecting.
     /// A core Host's Add needs it too, once an Agent has a Composer to show it.
     private func requestHostPlatforms(_ current: [any ConsoleHostProjection]) {
+        updateSwarmTab()
         for projection in current
         where projection.status == .connected && !projection.isAwaitingSnapshot {
             let hostID = projection.host.id
@@ -3981,6 +3993,15 @@ final class ConsoleStore {
                 first, _ in first
             }
         }
+        if savedChatEntries != nextSavedEntries { savedChatEntries = nextSavedEntries }
+        var nextStructures: [Host.ID: [ChatCachedWorkspace]] = [:]
+        for projection in projections.values where showsSavedChats(for: projection) {
+            let structure = cachedChats.structure(on: projection.host)
+            if !structure.isEmpty { nextStructures[projection.host.id] = structure }
+        }
+        if savedWorkspaceStructures != nextStructures {
+            savedWorkspaceStructures = nextStructures
+        }
         let line = orderedSwitcherAgents(nextDisplay)
         let attention = Set(displayedLive.compactMap { row -> ConsoleAgent.ID? in
             switch row.agent.status.rawValue {
@@ -4003,15 +4024,13 @@ final class ConsoleStore {
             if switcherChanged { switcherAgents = line }
             if attentionAgentIDs != attention { attentionAgentIDs = attention }
         }
-        if savedChatEntries != nextSavedEntries { savedChatEntries = nextSavedEntries }
-        var nextStructures: [Host.ID: [ChatCachedWorkspace]] = [:]
-        for projection in projections.values where showsSavedChats(for: projection) {
-            let structure = cachedChats.structure(on: projection.host)
-            if !structure.isEmpty { nextStructures[projection.host.id] = structure }
-        }
-        if savedWorkspaceStructures != nextStructures {
-            savedWorkspaceStructures = nextStructures
-        }
+    }
+
+    func setSwitcherOrder(_ order: AgentSwitcherOrder) {
+        guard switcherOrder != order else { return }
+        switcherOrder = order
+        ConsoleListPresentationStore.saveSwitcherOrder(order, in: switcherDefaults)
+        rebuildChatDisplayAgents()
     }
 
     private func orderedSwitcherAgents(_ rows: [ConsoleAgent]) -> [ConsoleAgent] {
@@ -4030,7 +4049,7 @@ final class ConsoleStore {
             }
             if let position = row.snapshotOrder { lastSwitcherPosition[row.id] = position }
         }
-        return rows.sorted { a, b in
+        let desktop = rows.sorted { a, b in
             if a.hostID != b.hostID {
                 return (hostRanks[a.hostID] ?? .max, a.hostID.uuidString)
                     < (hostRanks[b.hostID] ?? .max, b.hostID.uuidString)
@@ -4038,6 +4057,14 @@ final class ConsoleStore {
             return (lastSwitcherPosition[a.id] ?? .max, switcherInsertionRank[a.id] ?? .max)
                 < (lastSwitcherPosition[b.id] ?? .max, switcherInsertionRank[b.id] ?? .max)
         }
+        var activity = [ConsoleAgent.ID: Int]()
+        if switcherOrder == .recentActivity {
+            for row in rows {
+                activity[row.id] = listMessageMember(for: row)?.message?.at
+            }
+        }
+        return ConsoleListPresentationStore.switcherRows(switcherOrder, priority: rows, desktop: desktop,
+            hosts: catalog, saved: savedWorkspaceStructures, pins: pins, activity: activity)
     }
 
     /// What a detail column shows for this selection: an Agent on the list, the
@@ -5433,5 +5460,64 @@ extension ConsoleStore: GitHubHostAccess {
         agents.filter { agent in
             records.contains(agent.hostID) && !isSavedChat(agent.id) && capabilities(for: agent.hostID).composerSend
         }
+    }
+}
+
+// MARK: Swarms tab
+
+extension ConsoleStore {
+    fileprivate func makeSwarmTab() -> SwarmTabStore {
+        SwarmTabStore(
+            probe: { [weak self] hostID in
+                guard let self else { throw TransportError.cancelled }
+                return try await self.swarmCLIInstalled(on: hostID)
+            },
+            makeSession: { [weak self] hostID, generation in
+                SwarmTerminalStore(
+                    hostID: hostID, generation: generation,
+                    runTerminal: { request, handler in
+                        guard let self else { throw TransportError.cancelled }
+                        let terminal = try await self.attachSwarmBoard(on: hostID, request)
+                        try await handler.runEndingSession(terminal)
+                    })
+            })
+    }
+
+    /// Tells the Swarms tab which Hosts are connected, and their generations. A Host on native
+    /// Windows has no `/bin/sh` to ask or run the board in, so it is never asked.
+    fileprivate func updateSwarmTab() {
+        swarmTab.update(
+            catalog.map { host in
+                let capabilities = capabilities(for: host.id)
+                var generation: UInt64?
+                if let projection = projections[host.id], projection.status == .connected,
+                    !projection.isAwaitingSnapshot, hostPlatforms[host.id] != .nativeWindows,
+                    !capabilities.isNativeWindowsCore, !capabilities.isNativeWindowsTUI
+                {
+                    generation = projection.transportGeneration
+                }
+                return SwarmTabStore.Connection(hostID: host.id, name: host.hostName, generation: generation)
+            })
+    }
+
+    func swarmCLIInstalled(on hostID: Host.ID) async throws -> Bool {
+        guard let client = await swarmRoomsClient(on: hostID) else { throw TransportError.cancelled }
+        return try await client.isInstalled()
+    }
+
+    func attachSwarmBoard(on hostID: Host.ID, _ request: TerminalAttachRequest) async throws -> TerminalAttachSession {
+        guard let projection = projections[hostID], projection.status == .connected else {
+            throw TransportError.sshUnreachable(detail: String(localized: "The Host is not connected."))
+        }
+        if let rex = projection as? RexConsoleProjection {
+            let session = try await rex.session.withConnection {
+                try await $0.transport.hostServices?.attachSwarmBoard(request)
+            }
+            guard let session else {
+                throw TransportError.sshUnreachable(detail: String(localized: "The Host is not connected."))
+            }
+            return session
+        }
+        return try await projection.withHostServices { try await $0.attachSwarmBoard(request) }
     }
 }

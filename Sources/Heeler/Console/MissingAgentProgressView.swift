@@ -19,6 +19,8 @@ struct MissingAgentProgressView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
 
+    @Environment(\.movesConsoleTabsForTyping) private var showsTypingTabs
+
     var body: some View {
         let palette = theme.palette(for: appearance)
         let chromeScheme = theme.chromeColorScheme(for: appearance)
@@ -32,7 +34,7 @@ struct MissingAgentProgressView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .top) {
-            if showsStatus {
+            if showsStatus || showsTypingTabs {
                 AgentDetailHeader(
                     palette: palette,
                     isExpanded: .constant(true),

@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 enum TerminalDialogChoice: Hashable, Sendable {
     case option(Int)
@@ -150,5 +151,90 @@ struct TerminalDialogArm {
     mutating func clear() {
         choice = nil
         expiry = nil
+    }
+}
+
+/// A tap that would click a choice in a program that reads the mouse, held until
+/// the user sends it: with Send, with a second tap on the same choice, or not at
+/// all. A toggle, a tab and a tap outside every choice answer nothing, so they
+/// are never held.
+@MainActor
+@Observable
+final class TerminalClickConfirmation {
+    static let defaultsKey = "confirm-terminal-taps"
+
+    struct Reading {
+        let choice: TerminalDialogChoice
+        let label: String
+        let confirms: Bool
+    }
+
+    struct Held {
+        let target: CmuxPaneAttach.MouseTarget
+        let choice: TerminalDialogChoice
+        let label: String
+    }
+
+    private(set) var held: Held?
+    @ObservationIgnored var deliver: (CmuxPaneAttach.MouseTarget) -> Void = { _ in }
+    @ObservationIgnored var onChange: () -> Void = {}
+
+    static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: defaultsKey) as? Bool ?? true
+    }
+
+    static func reading(of choice: TerminalDialogChoice, in dialog: BlockedDialog) -> Reading? {
+        switch choice {
+        case .tab(let title):
+            return Reading(choice: choice, label: title, confirms: false)
+        case .notes:
+            return Reading(choice: choice, label: String(localized: "Notes"), confirms: false)
+        case .option(let ordinal):
+            guard let option = dialog.option(ordinal) else { return nil }
+            let answersNothing = option.isChecked != nil || option.role == .otherText
+            return Reading(choice: choice, label: option.label, confirms: !answersNothing)
+        }
+    }
+
+    /// True when the tap was spent on the confirmation (held, sent, or it
+    /// cleared a held choice); false when it clicked at once or nothing was held.
+    @discardableResult
+    func tap(_ target: CmuxPaneAttach.MouseTarget, reading: Reading?, enabled: Bool) -> Bool {
+        let wasHeld = held != nil
+        guard enabled, let reading else {
+            release()
+            if !enabled || !wasHeld { deliver(target) }
+            return enabled && wasHeld
+        }
+        guard reading.confirms else { release(); deliver(target); return false }
+        if let current = held, current.choice == reading.choice {
+            release()
+            deliver(current.target)
+        } else {
+            hold(Held(target: target, choice: reading.choice, label: reading.label))
+        }
+        return true
+    }
+
+    func send() {
+        guard let current = held else { return }
+        release()
+        deliver(current.target)
+    }
+
+    func keep(whileGridIs grid: CmuxGrid) {
+        if let current = held, current.target.grid != grid { release() }
+    }
+
+    func cancel() { release() }
+
+    private func release() {
+        guard held != nil else { return }
+        hold(nil)
+    }
+
+    private func hold(_ next: Held?) {
+        held = next
+        onChange()
     }
 }

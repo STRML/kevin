@@ -240,6 +240,7 @@ struct AgentTerminalView: View {
     }
 
     /// Bumped to put the Composer's keyboard away.
+    @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keySettings = TerminalKeyConfiguration()
     @State private var composerKeyboardDismissRequest = 0
     /// Follows the Agent's own session file for the usage strip (#325).
     @State private var sessionUsage = AgentSessionUsageStore()
@@ -248,6 +249,7 @@ struct AgentTerminalView: View {
     /// Nil for agent kinds without a skills source catalog.
     @State private var skillsStore: SkillsPaneStore?
     @State private var keyboardControl = TerminalKeyboardControl()
+    @State private var clickConfirmation = TerminalClickConfirmation()
     @State private var messageJump: AgentMessageJumpWiring
     @State private var composerKeyboardPresentation: AgentComposerKeyboardPresentation = .hidden
     /// Keeps Composer mounted while its visible system keyboard moves to the
@@ -528,6 +530,7 @@ struct AgentTerminalView: View {
             attach.requestPaste(text, bracketedPaste: bracketed)
         }
         screen.keyboardControl = keyboardControl
+        screen.clickConfirmation = clickConfirmation
         screen.scrollControl = messageJump.scrollControl
         // Agent input is natural-language authored text in both Composer and
         // Direct Input. Matching the Composer's sentence case lets UIKit
@@ -919,7 +922,8 @@ struct AgentTerminalView: View {
             usesToolsKeyboard: usesDirectToolsKeyboard,
             expectsSystemKeyboard: expectsDirectSystemKeyboard,
             currentHeight: keyboardInset.height,
-            lastPresentedHeight: keyboardInset.lastPresentedHeight)
+            lastPresentedHeight: keyboardInset.lastPresentedHeight,
+            keyboardHeight: keySettings.keyboardHeight, windowHeight: keyboardInset.windowHeight)
     }
 
     private var activeKeyboardPresentation: AgentComposerKeyboardPresentation {
@@ -938,7 +942,8 @@ struct AgentTerminalView: View {
             currentHeight: keyboardInset.height,
             lastPresentedHeight: keyboardInset.lastPresentedHeight,
             presentation: composerKeyboardPresentation,
-            softwareKeyboardDismissed: keyboardInset.isSoftwareKeyboardDismissed)
+            softwareKeyboardDismissed: keyboardInset.isSoftwareKeyboardDismissed,
+            keyboardHeight: keySettings.keyboardHeight, windowHeight: keyboardInset.windowHeight)
     }
 
     /// On a cmux Host an image staged from this page goes into the Agent's
@@ -1118,6 +1123,10 @@ struct AgentTerminalView: View {
         // switching to whether or not the user is typing.
         .safeAreaInset(edge: .bottom, spacing: 0) {
             inputChrome
+                .overlay(alignment: .top) {
+                    TerminalClickConfirmationBar(confirmation: clickConfirmation)
+                        .alignmentGuide(.top) { $0[.bottom] }
+                }
                 .ridesKeyboard(
                     keyboardInset, layoutInset: composerKeyboardLayout.contentInset,
                     isEnabled: composerRidesKeyboard)
@@ -1142,6 +1151,7 @@ struct AgentTerminalView: View {
                     height: composerKeyboardLayout.availableToolsHeight,
                     quickKeysEnabled: true,
                     sendQuickKey: sendAgentQuickKey)
+                .customKeyboardForTabNavigation(isToolsShown)
                 .opacity(isToolsShown ? 1 : 0)
                 .disabled(!isToolsShown)
                 .allowsHitTesting(isToolsShown)
@@ -1159,7 +1169,7 @@ struct AgentTerminalView: View {
                 palette: themePalette)
         }
         .padding(.top, terminalTopInset)
-        .overlay(alignment: .top) {
+        .typingNavigationHeader {
             ZStack(alignment: .top) {
                 if headerControlPlacement == .floating || isBackHeaderExpanded || connectionRecoveryTitle != nil {
                     AgentDetailHeaderBackdrop(color: themePalette.background, top: backHeaderTop)
@@ -1198,7 +1208,7 @@ struct AgentTerminalView: View {
                 },
                 onView: { window, view in
                     keyboardInset.attach(to: window, contentAnchor: view)
-                })
+                }, onLayout: keyboardInset.contentEdgeDidChange)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
@@ -1374,13 +1384,15 @@ struct AgentTerminalView: View {
         AgentDirectInputChrome(
             context: AgentDirectInputChromeContext(
                 presentation: .init(
+                    textPercent: terminal.zoom.percent,
                     status: agent.agent.status,
                     hostTelemetry: hostTelemetry,
                     changes: statusChanges,
                     chromeColorScheme: terminal.themes.selection(for: themeAppearance)
                         .chromeColorScheme(for: themeAppearance),
                     isKeyboardUp: directSwitcherKeyboardIsUp,
-                    isToolsKeyboardPresented: usesDirectToolsKeyboard),
+                    isToolsKeyboardPresented: usesDirectToolsKeyboard,
+                    placesKeyboardNavigationAtTop: activeKeyboardPresentation == .tools || keyboardInset.height > 0),
                 interactions: .init(
                     switcher: agentSwitcher,
                     actions: composerActions(anchorsClose: true),
@@ -1445,8 +1457,9 @@ struct AgentTerminalView: View {
             collapsesWithoutKeyboard: false,
             terminalKeys: { toggle in
                 AgentTerminalKeyStrip(
-                    surface: .agentComposer, keyboardControl: keyboardControl, toggleKeyboard: toggle,
-                    sendKey: sendAgentQuickKey, paste: composer.insertIntoDraft) { EmptyView() }
+                    surface: .agentComposer, percent: terminal.zoom.percent, keyboardControl: keyboardControl, toggleKeyboard: toggle,
+                    sendKey: sendAgentQuickKey, paste: composer.insertIntoDraft,
+                    customKeyboard: composerKeyboardPresentation == .tools, restoresInParent: true) { EmptyView() }
             },
             interrupt: stopInterrupt,
             offersSend: console.capabilities(for: agent.hostID).composerSend)
@@ -2260,7 +2273,7 @@ private struct AttachLinksView: View {
     }
 }
 
-private struct AgentTerminalKeyboardInsetModifier: ViewModifier {
+struct AgentTerminalKeyboardInsetModifier: ViewModifier {
     let height: CGFloat
 
     func body(content: Content) -> some View {

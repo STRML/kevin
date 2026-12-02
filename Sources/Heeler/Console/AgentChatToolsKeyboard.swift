@@ -87,7 +87,7 @@ private struct ChatAgentKeysPage: View {
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 10)
                     .frame(minHeight: 26)
-                AgentQuickKeyPad(isEnabled: true) { store.press($0) }
+                AgentQuickKeyPad(isEnabled: true, customKeyboard: true) { store.press($0) }
             }
             .frame(width: min(geometry.size.width, InputChromeLayout.maxKeyboardContentWidth))
             .frame(width: geometry.size.width, height: geometry.size.height)

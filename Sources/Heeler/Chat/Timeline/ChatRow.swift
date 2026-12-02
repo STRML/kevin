@@ -76,6 +76,21 @@ struct ChatRow: Identifiable, Sendable {
         case olderHistory(ChatOlderHistory)
         case turnHeader(ChatTurnHeader)
         case toolGroup(ChatToolGroup)
+
+        /// Whether the row is one of the tool rows, and which kind: one that opens (a
+        /// call with details to show, a group's header, reasoning with text, a turn's
+        /// fold) is a tap target, drawn at its content in compact and 44 pt in
+        /// comfortable, and a plain one is 28 pt. Nil for anything else.
+        var toolRowKind: ChatToolRowKind? {
+            switch self {
+            case .toolGroup: .actionable
+            case .tool(let tool):
+                tool.hasExpandableDetails || tool.title.contains(where: \.isNewline) ? .actionable : .passive
+            case .reasoning(let reasoning): reasoning.text.isEmpty ? .passive : .actionable
+            case .turnHeader(let header): header.isFoldable ? .actionable : .passive
+            default: nil
+            }
+        }
     }
 
     let id: ChatRowID
@@ -85,6 +100,10 @@ struct ChatRow: Identifiable, Sendable {
     let revision: Int
     /// Space above the row: tight within a turn, looser between turns.
     var topSpacing: CGFloat
+    /// The kind of tool row the row before this one is, if it is one: its height
+    /// already leaves blank room above and below its line. Set from the rows
+    /// that are shown (`ChatTimelineProjection.applyAdjacency`), never before.
+    var followsToolRow: ChatToolRowKind?
     /// Shown inside an open tool group, under its header.
     var isNested = false
     /// The model's text inside an open turn fold, which reads as the
@@ -113,9 +132,14 @@ struct ChatRow: Identifiable, Sendable {
         }
     }
 
-    func topSpacing(in density: AgentDisplayDensity) -> CGFloat {
-        if case .turnHeader = content { return density.timelineGap(topSpacing, startsTurn: true) }
-        return density.timelineGap(topSpacing)
+    func topSpacing(in density: AgentDisplayDensity, percent: Int = 100) -> CGFloat {
+        let slack =
+            density.toolRowSlack(content.toolRowKind, percent: percent)
+            + density.toolRowSlack(followsToolRow, percent: percent)
+        if case .turnHeader = content {
+            return density.timelineGap(topSpacing, startsTurn: true, percent: percent, slack: slack)
+        }
+        return density.timelineGap(topSpacing, percent: percent, slack: slack)
     }
 
     /// The text the row wraps, for the layout's first guess at its height.
@@ -123,8 +147,8 @@ struct ChatRow: Identifiable, Sendable {
     /// stays a line or two whatever it ran.
     var extent: ChatRowExtent? { extent(in: .comfortable) }
 
-    func extent(in density: AgentDisplayDensity) -> ChatRowExtent? {
-        let topSpacing = self.topSpacing(in: density)
+    func extent(in density: AgentDisplayDensity, percent: Int = 100) -> ChatRowExtent? {
+        let topSpacing = self.topSpacing(in: density, percent: percent)
         switch content {
         case .assistant(let source, let blocks):
             return ChatRowExtent(
@@ -228,7 +252,8 @@ struct ChatRow: Identifiable, Sendable {
     /// What the timeline lays out: a row placed differently is measured
     /// again, and a cell styled differently is configured again.
     var placement: ChatRowPlacement {
-        ChatRowPlacement(topSpacing: topSpacing, isNested: isNested, isMuted: isMuted)
+        ChatRowPlacement(
+            topSpacing: topSpacing, isNested: isNested, isMuted: isMuted, followsToolRow: followsToolRow)
     }
 
     /// Whether the row holds controls besides its own disclosure, which
@@ -405,6 +430,13 @@ struct ChatRowPlacement: Hashable, Sendable {
     var topSpacing: CGFloat
     var isNested: Bool
     var isMuted: Bool
+    var followsToolRow: ChatToolRowKind?
+}
+
+/// What a tool row is, by the height it draws: a tap target, or a plain line.
+enum ChatToolRowKind: Hashable, Sendable {
+    case actionable
+    case passive
 }
 
 /// The header of a turn: how long the running turn has worked, or the
