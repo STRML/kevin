@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import Heeler
 
@@ -24,7 +25,7 @@ struct DiagnosticsHostSyncTests {
         func copy(
             to host: InMemoryHostFiles, key: String = "mac", generation: UInt64 = 1, kernel: String?
         ) async -> DiagnosticsHostSync.Outcome {
-            await sync.copyPending(hostKey: key, generation: generation, kernel: kernel, services: host)
+            await sync.copyPending(hostKey: key, generation: generation, kernel: { kernel }, services: host)
         }
 
         func shouldAttempt(key: String = "mac", generation: UInt64 = 1, kernel: String?) -> Bool {
@@ -69,7 +70,9 @@ struct DiagnosticsHostSyncTests {
         let relaunched = DiagnosticsStore(folder: rig.folder)
         await host.clearJournal()
         let again = DiagnosticsHostSync(store: relaunched)
-        #expect(await again.copyPending(hostKey: "mac", generation: 1, kernel: darwin, services: host) == .nothingPending)
+        #expect(
+            await again.copyPending(hostKey: "mac", generation: 1, kernel: { HerdrCoreLocator.macOSKernel }, services: host)
+                == .nothingPending)
         #expect(await host.journal.isEmpty)
     }
 
@@ -96,15 +99,41 @@ struct DiagnosticsHostSyncTests {
         await host.onNextReplace { _ in for await _ in gate { break } }
 
         let copy = Task { await rig.copy(to: host, kernel: darwin) }
-        while await host.replaceCalls < 1 { await Task.yield() }
+        let parked = try await waitUntil { await host.replaceCalls >= 1 }
         let marker = DiagnosticReport.watchdog(date: end.addingTimeInterval(60), stalledSeconds: 2.1, context: "Swarms")
         rig.store.add([marker])
         #expect(!rig.shouldAttempt(kernel: darwin))
         release.yield()
         release.finish()
 
+        #expect(parked)
         #expect(await copy.value == .sent(3, failed: false))
         #expect(await host.files["\(directory)/\(marker.hostFileName)"] == marker.file)
+        #expect(rig.store.pending(for: "mac").isEmpty)
+    }
+
+    /// True once `condition` holds, false after ten seconds, so a copy that never gets there fails the test and does not hang it.
+    private func waitUntil(_ condition: () async -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        return false
+    }
+
+    @Test func aKernelThatArrivesWhileTheHostIsBeingAskedWhatItIsIsUsedByTheSameRun() async throws {
+        let rig = try rig()
+        defer { rig.cleanUp() }
+        let host = InMemoryHostFiles(home: macHome)
+        let kernel = KernelBox()
+        await host.onNextStatus { _ in kernel.set(HerdrCoreLocator.macOSKernel) }
+
+        let outcome = await rig.sync.copyPending(
+            hostKey: "mac", generation: 1, kernel: { kernel.value }, services: host)
+        #expect(outcome == .sent(2, failed: false))
+        #expect(await host.statusCalls == 1)
+        #expect(await host.files.count == 2)
         #expect(rig.store.pending(for: "mac").isEmpty)
     }
 
@@ -217,6 +246,13 @@ struct DiagnosticsHostSyncTests {
         await host.setHomeFailure(nil)
         #expect(await rig.copy(to: host, kernel: darwin) == .sent(2, failed: false))
     }
+}
+
+/// The kernel a Host's connection has reported so far, changed from the Host's side of a test.
+private final class KernelBox: Sendable {
+    private let held = OSAllocatedUnfairLock<String?>(initialState: nil)
+    var value: String? { held.withLock { $0 } }
+    func set(_ kernel: String?) { held.withLock { $0 = kernel } }
 }
 
 @MainActor

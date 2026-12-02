@@ -29,6 +29,8 @@ actor InMemoryHostFiles: HostServices {
     private var replaceFailure: (any Error)?
     private var homeFailure: (any Error)?
     private var statusFailure: (any Error)?
+    private var beforeNextStatus: (@Sendable (InMemoryHostFiles) async -> Void)?
+    private(set) var statusCalls = 0
     private let home: String
 
     init(files: [String: Data] = [:], home: String = "/home/dev") {
@@ -113,7 +115,17 @@ actor InMemoryHostFiles: HostServices {
         statusFailure = failure
     }
 
+    /// Runs once, before the next stat answers, so a test can change the world while it waits.
+    func onNextStatus(_ step: @escaping @Sendable (InMemoryHostFiles) async -> Void) {
+        beforeNextStatus = step
+    }
+
     func fileStatus(atPath path: String) async throws -> RemoteFileStatus? {
+        statusCalls += 1
+        if let step = beforeNextStatus {
+            beforeNextStatus = nil
+            await step(self)
+        }
         if let statusFailure { throw statusFailure }
         if let file = files[path] { return RemoteFileStatus(kind: .regular, size: UInt64(file.count)) }
         return folders.contains(path) ? RemoteFileStatus(kind: .directory, size: nil) : nil

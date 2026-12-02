@@ -5519,8 +5519,10 @@ extension ConsoleStore {
             let generation = projection.transportGeneration
             // A cmux Host is a Mac by definition; the other Servers report their kernel, and a Host
             // that has none yet is asked for a file only macOS has. A kernel that arrives later runs this again.
-            let kernel = projection.host.serverKind == .cmux ? HerdrCoreLocator.macOSKernel : projection.kernel
-            guard diagnosticsSync.shouldAttempt(hostKey: hostKey, generation: generation, kernel: kernel) else {
+            let kernel: @MainActor () -> String? = {
+                projection.host.serverKind == .cmux ? HerdrCoreLocator.macOSKernel : projection.kernel
+            }
+            guard diagnosticsSync.shouldAttempt(hostKey: hostKey, generation: generation, kernel: kernel()) else {
                 continue
             }
             let sync = diagnosticsSync

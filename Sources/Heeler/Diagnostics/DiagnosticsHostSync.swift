@@ -51,11 +51,12 @@ final class DiagnosticsHostSync {
 
     /// Writes each pending report to `~/Library/Logs/Kevin/diagnostics/` once, and goes on until
     /// nothing is pending, so a report that lands during the copy is not left for a reconnect.
-    /// `kernel` is what the Host's connection reported. With none, the Host is asked for a file only
-    /// macOS has, and one that cannot say is left alone. A failure stops the copy and leaves the rest pending.
+    /// `kernel` reads what the Host's connection has reported so far. With none, the Host is asked for a
+    /// file only macOS has, and one that cannot say is left alone, unless a kernel arrived while it was
+    /// being asked. A failure stops the copy and leaves the rest pending.
     @discardableResult
     func copyPending(
-        hostKey: String, generation: UInt64, kernel: String?, services: any HostServices
+        hostKey: String, generation: UInt64, kernel: @MainActor () -> String?, services: any HostServices
     ) async -> Outcome {
         guard inFlight.insert(hostKey).inserted else { return .sent(0, failed: false) }
         defer { inFlight.remove(hostKey) }
@@ -65,10 +66,13 @@ final class DiagnosticsHostSync {
             let pending = store.pending(for: hostKey)
             if pending.isEmpty { return sent == 0 ? .nothingPending : .sent(sent, failed: false) }
             if folder == nil {
-                switch await destination(kernel: kernel, services: services) {
+                let evidence = kernel()
+                switch await destination(kernel: evidence, services: services) {
                 case .folder(let path): folder = path
                 case .skip(let outcome):
-                    if !outcome.needsRetry { setAside[hostKey] = Evidence(generation: generation, kernel: kernel) }
+                    if outcome.needsRetry { return outcome }
+                    if kernel() != evidence { continue }
+                    setAside[hostKey] = Evidence(generation: generation, kernel: evidence)
                     return outcome
                 }
             }
