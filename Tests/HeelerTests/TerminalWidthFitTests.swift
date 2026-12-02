@@ -20,6 +20,11 @@ struct TerminalWidthFitTests {
         Int((Double(size) * 0.6 * 3).rounded(.up))
     }
 
+    /// What the Host paints into the width: the columns it keeps of the ones asked for.
+    static func hostPaint(_ settled: Settled, cap: Int, viewPixels: Int) -> Int {
+        min(settled.columns, cap) * settled.cellPixels
+    }
+
     struct Settled {
         var size: Float
         var columns: Int
@@ -70,7 +75,20 @@ struct TerminalWidthFitTests {
             #expect(settled.size > Self.baseSize(percent), "\(width.name) at \(percent)%")
             #expect(settled.columns <= cap, "\(width.name) at \(percent)%")
             #expect(width.pixels - settled.spanPixels < settled.cellPixels, "\(width.name) at \(percent)%")
+            let painted = Self.hostPaint(settled, cap: cap, viewPixels: width.pixels)
+            #expect(width.pixels - painted < settled.cellPixels, "\(width.name) at \(percent)%")
         }
+    }
+
+    @Test("the cell lands on the narrowest one that stays under the cap, so no column the Host can supply is lost")
+    func theCellIsTheNarrowestThatFits() {
+        for (percent, pixels, cap) in [(70, 1170, 60), (80, 1170, 60), (50, 3072, 300), (70, 3072, 60), (85, 1170, 90)] {
+            let settled = Self.settle(percent: percent, viewPixels: pixels, cap: cap)
+            #expect(settled.cellPixels == (pixels + cap - 1) / cap, "\(pixels) px, cap \(cap) at \(percent)%")
+        }
+        let phone = Self.settle(percent: 70, viewPixels: 1170, cap: 60)
+        #expect(phone.cellPixels == 20)
+        #expect(phone.columns == 58)
     }
 
     @Test("the Host's 300 column limit on an iPad at 50% fills the width")
@@ -85,8 +103,7 @@ struct TerminalWidthFitTests {
     func aFittedSizeHolds() {
         let settled = Self.settle(percent: 70, viewPixels: 1170, cap: 80)
         let again = TerminalWidthFit.fontSize(
-            base: Self.baseSize(70), current: settled.size, cellPixels: settled.cellPixels, viewPixels: 1170,
-            cap: settled.columns)
+            base: Self.baseSize(70), current: settled.size, cellPixels: settled.cellPixels, viewPixels: 1170, cap: 80)
         #expect(again == settled.size)
     }
 
