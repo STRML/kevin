@@ -344,6 +344,16 @@ final class GitHubStore {
         }
     }
 
+    /// The tab came back to a failure that already waits for a time: the wait
+    /// goes on to that time, without a read before it.
+    private func rearm(
+        _ key: RetryKey, failure: GitHubReadFailure?, filter: GitHubListFilter? = nil,
+        ask: @escaping @MainActor () async -> Void
+    ) {
+        guard retryTasks[key] == nil else { return }
+        settleRetry(key, failure: failure, filter: filter, ask: ask)
+    }
+
     private func forgetRetry(_ key: RetryKey) {
         retryTasks[key]?.cancel()
         retryTasks[key] = nil
@@ -412,7 +422,10 @@ final class GitHubStore {
         if filter.isDefault {
             guard !state.isReading else { return }
             // Until a rate limit ends, only a pull or Check Again asks again.
-            if case .rateLimited(let retryAt?) = state.failure, now() < retryAt { return }
+            if case .rateLimited(let retryAt?) = state.failure, now() < retryAt {
+                rearm(.list(host.id), failure: state.failure) { [weak self] in await self?.read(host) }
+                return
+            }
             if let list = state.list, state.failure == nil,
                 now().timeIntervalSince(list.readAt) < Self.staleAfter
             {
@@ -425,7 +438,12 @@ final class GitHubStore {
         guard isConnected(host) else { return }
         if let results = state.results[kind], results.filter == filter {
             if results.isReading { return }
-            if case .rateLimited(let retryAt?) = state.failure, now() < retryAt { return }
+            if case .rateLimited(let retryAt?) = state.failure, now() < retryAt {
+                rearm(.results(host.id, kind), failure: state.failure, filter: filter) { [weak self] in
+                    await self?.readResults(kind, filter: filter, on: host)
+                }
+                return
+            }
             if results.failure == nil, let readAt = results.readAt, now().timeIntervalSince(readAt) < Self.staleAfter {
                 return
             }

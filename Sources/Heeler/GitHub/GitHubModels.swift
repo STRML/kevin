@@ -417,12 +417,13 @@ extension GitHubReadFailure {
         }
     }
 
-    /// GitHub or the way to it is having trouble: the list on screen stays
-    /// and the tab says it is trying again, with no error page.
+    /// GitHub or the way to it is having trouble, or is limiting reads: the
+    /// rows on screen stay, or placeholders until a retry lands them, and the
+    /// tab says when it asks again, with no error page.
     var isOutage: Bool {
         switch self {
-        case .serviceTrouble, .timedOut: true
-        case .rateLimited, .notInstalled, .notSignedIn, .offline, .unsupported, .failed: false
+        case .serviceTrouble, .timedOut, .rateLimited: true
+        case .notInstalled, .notSignedIn, .offline, .unsupported, .failed: false
         }
     }
 }

@@ -207,6 +207,32 @@ struct GitHubTransientFailureTests {
         #expect(rig.store.retry(showing: .pullRequest, on: rig.host) == nil)
     }
 
+    @Test func comingBackToARateLimitThatStillWaitsKeepsWaitingForItsEndWithoutReadingEarly() async {
+        let limited = Self.frames(
+            1, out: "HTTP/2.0 429 Too Many Requests\nretry-after: 30\n\n{\"message\":\"API rate limit exceeded\"}", err: "")
+        let rig = rig([limited])
+        await rig.store.appear(showing: .pullRequest)
+        await rig.sleeper.waitForSleeps(1)
+        #expect(await rig.sleeper.delays == [.seconds(31)])
+        rig.store.tab(isVisible: false)
+        rig.store.tab(isVisible: true)
+        await rig.store.appear(showing: .pullRequest)
+        await rig.sleeper.waitForSleeps(2)
+        #expect(await rig.sleeper.delays == [.seconds(31), .seconds(31)])
+        #expect(rig.gh.runs == 1)
+        await rig.sleeper.release()
+        await waitUntil { rig.gh.runs == 2 }
+        #expect(rig.gh.runs == 2)
+    }
+
+    @Test func aRateLimitWithNoEndShowsTheTimeTheNextAskIsScheduledFor() throws {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let status = try #require(
+            GitHubHostStatus(failure: .rateLimited(retryAt: nil), isConnected: true, retryAt: now.addingTimeInterval(4)))
+        #expect(status.subtitle(readAt: nil, now: now) == "Rate limited · Try again in 4s")
+        #expect(GitHubReadFailure.rateLimited(retryAt: nil).isOutage)
+    }
+
     @Test func aRateLimitWithAnEndIsAskedAgainOnlyAfterIt() async {
         let now = Date(timeIntervalSince1970: 1_000)
         #expect(GitHubReadFailure.rateLimited(retryAt: now.addingTimeInterval(30)).retryDelay(attempt: 4, now: now)

@@ -866,8 +866,8 @@ private struct GitHubShowMoreFailureRow: View {
     }
 }
 
-/// A read that failed with nothing to show for it: GitHub's rate limit, with
-/// when it ends, or gh's own words.
+/// A read that failed with nothing to show for it, for a reason waiting does
+/// not clear: gh's own words, and Check Again.
 private struct GitHubReadFailureView: View {
     let failure: GitHubReadFailure?
     /// For a changed filter's search, which GitHub may refuse however often
@@ -876,26 +876,12 @@ private struct GitHubReadFailureView: View {
     let checkAgain: () -> Void
 
     var body: some View {
-        if case .rateLimited(let retryAt) = failure {
-            ContentUnavailableView {
-                Label("GitHub's Rate Limit Was Reached", systemImage: "hourglass")
-            } description: {
-                if let retryAt {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        Text(GitHubBanner.retry(at: retryAt, now: context.date))
-                    }
-                }
-            } actions: {
-                actions
-            }
-        } else {
-            ContentUnavailableView {
-                Label("Could Not Read GitHub", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(failure.map(GitHubBannerText.message(for:)) ?? "")
-            } actions: {
-                actions
-            }
+        ContentUnavailableView {
+            Label("Could Not Read GitHub", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(failure.map(GitHubBannerText.message(for:)) ?? "")
+        } actions: {
+            actions
         }
     }
 
@@ -1045,7 +1031,7 @@ struct GitHubHostStatus: Equatable {
             kind = .offline
         } else {
             switch failure {
-            case .rateLimited(let retryAt): kind = .rateLimited(retryAt: retryAt)
+            case .rateLimited(let end): kind = .rateLimited(retryAt: end ?? retryAt)
             case .serviceTrouble(let status): kind = .unavailable(status: status, retryAt: retryAt)
             case .timedOut: kind = .unavailable(status: nil, retryAt: retryAt)
             case .failed(let words): kind = .failed(.failed(words))
