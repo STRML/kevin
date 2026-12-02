@@ -414,6 +414,7 @@ struct AgentDetailHeaderTrailingControls: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .accessibilityLabel("More")
+        .accessibilityIdentifier("agent.header.more")
     }
 }
 
@@ -436,6 +437,7 @@ private struct AgentDetailSurfaceButton: View {
             .labelStyle(.iconOnly)
         }
         .accessibilityHint(target.showAccessibilityHint)
+        .accessibilityIdentifier("agent.header.surface")
     }
 }
 

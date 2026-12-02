@@ -2705,6 +2705,7 @@ private struct ClaudeHeadsUpNotice: View {
                     }
                 }
             } label: { Text(verbatim: option.label) }
+            .accessibilityIdentifier("chat.heads-up.\(option.digit)")
         }
     }
 }

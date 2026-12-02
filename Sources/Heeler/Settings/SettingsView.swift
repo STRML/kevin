@@ -430,8 +430,10 @@ struct TerminalKeysSettingsView: View {
         List {
             Section("Quick row") {
                 Toggle("Show key row with native keyboard", isOn: $keys.showsNativeRow)
+                    .accessibilityIdentifier("settings.keys.native-row")
                 Toggle("Show key row with custom keyboard", isOn: $keys.showsCustomRow)
                 Toggle("Navigation at top while typing", isOn: $keys.navigationAtTopWhileTyping)
+                    .accessibilityIdentifier("settings.keys.top-navigation")
             }
             Section("Custom keyboard") {
                 Picker("Height", selection: $keys.keyboardHeight) {
