@@ -27,6 +27,119 @@ enum ClaudeDialogParser {
     }
 }
 
+/// The nonblocking AbovePrompt offer from Claude's built-in "You should know" plugin.
+struct ClaudeHeadsUp: Equatable, Sendable {
+    struct Option: Equatable, Sendable {
+        let digit: String
+        let label: String
+        let row: Int
+        let columns: Range<Int>
+    }
+
+    let heading: String
+    let text: String
+    let options: [Option]
+
+    static func read(_ screen: ANSIScreen) -> Self? {
+        guard let box = ClaudeInputBox.locate(in: screen), box.glyph == "❯", box.topRule > 0 else { return nil }
+        var index = box.topRule - 1
+        if screen.rows[index].isBlank { index -= 1 }
+        var options: [Option] = []
+        while index >= 0, let row = readOptions(screen.rows[index]) {
+            options.insert(contentsOf: row, at: 0)
+            index -= 1
+        }
+        let digits = options.map(\.digit)
+        guard [["1", "2", "0"], ["1", "2", "3", "0"], ["1", "2", "4", "0"],
+               ["1", "2", "3", "4", "0"]].contains(digits) else { return nil }
+        var lines: [String] = []
+        while index >= 0 {
+            let row = screen.rows[index]
+            for heading in ["Heads up", "You should know"] {
+                let prefix = "✦ \(heading) ·"
+                if row.trimmedText.hasPrefix(prefix), let start = row.indent,
+                   row.run(at: start + TerminalCellWidth.width(of: "✦ "))?.style.isDim == true {
+                    let first = row.trimmedText.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+                    if !first.isEmpty { lines.insert(first, at: 0) }
+                    guard !lines.isEmpty else { return nil }
+                    return Self(heading: heading, text: lines.joined(separator: " "), options: options)
+                }
+            }
+            guard !row.isBlank, (row.indent ?? 0) >= 2 else { return nil }
+            lines.insert(row.trimmedText, at: 0)
+            index -= 1
+        }
+        return nil
+    }
+
+    private static let labels = [
+        "1": ["Learn more"], "2": ["Knew this already"], "3": ["What is this", "Return to topic"],
+        "4": ["Disable", "Press again to disable"], "0": ["Dismiss"]
+    ]
+
+    private static func readOptions(_ row: ScreenRow) -> [Option]? {
+        let line = ScreenRow.normalizedSpaces(row.text)
+        var tail = line[...]
+        var options: [Option] = []
+        while true {
+            tail = tail.drop(while: \.isWhitespace)
+            guard let key = tail.first else { break }
+            let digit = String(key)
+            let column = TerminalCellWidth.width(of: line[..<tail.startIndex])
+            guard let choices = labels[digit], tail.hasPrefix("\(digit):"),
+                  row.run(at: column)?.style.foreground != nil else { return nil }
+            tail = tail.dropFirst(2).drop(while: \.isWhitespace)
+            guard let label = choices.first(where: { tail.hasPrefix($0) }) else { return nil }
+            tail = tail.dropFirst(label.count)
+            guard tail.first?.isWhitespace != false else { return nil }
+            let end = TerminalCellWidth.width(of: line[..<tail.startIndex])
+            options.append(Option(digit: digit, label: label, row: row.index, columns: column..<end))
+        }
+        return options.isEmpty ? nil : options
+    }
+
+    struct DeliveryUnknown: LocalizedError {
+        var errorDescription: String? { String(localized: "Answer stopped. Check the terminal before trying again.") }
+    }
+
+    @MainActor static func feedback(for error: any Error) -> String {
+        (error as? DeliveryUnknown)?.errorDescription ?? (error as? HerdrCoreChatTyping.Refusal)?.message
+            ?? BlockedCardStore.changedMessage
+    }
+
+    struct Shown: Equatable, Sendable {
+        let offer: ClaudeHeadsUp
+        let run: UUID
+        let localWrites: Int
+
+        static func read(_ screen: ANSIScreen) -> Self? {
+            guard let stamp = screen.cmuxDialogRead, stamp.showsLiveRows, stamp.holder.program == .claude,
+                  let run = screen.claudeRun, let offer = ClaudeHeadsUp.read(screen) else { return nil }
+            return Self(offer: offer, run: run, localWrites: stamp.localWrites)
+        }
+
+        func send(_ digit: String, io: BlockedScreenIO, current: @escaping @MainActor @Sendable () -> Bool) async throws {
+            guard localWrites >= 0, offer.options.contains(where: { $0.digit == digit }),
+                  let sendDigit = io.sendHeadsUpDigit else { throw TransportError.cancelled }
+            let first = try await io.readScreen()
+            let authorized: @MainActor @Sendable (ANSIScreen) -> Bool = { screen in
+                !Task.isCancelled && current() && screen.claudeRun == run && ClaudeHeadsUp.read(screen) == offer
+                    && InputBoxStateDetector.detect(screen, program: .claude).isSendable
+            }
+            guard let stamp = first.cmuxDialogRead, stamp.holder.program == .claude,
+                  stamp.showsLiveRows, stamp.localWrites == localWrites, await authorized(first)
+            else { throw TransportError.cancelled }
+            do {
+                try await sendDigit(digit, stamp, authorized)
+            } catch let error where error is TerminalAttachInputError || error is HerdrCoreChatTyping.Refusal {
+                throw error
+            } catch {
+                throw DeliveryUnknown()
+            }
+        }
+    }
+}
+
 /// Claude's prompt: one or more input rows between two full-width rules,
 /// the first starting with `❯` (or `!` in shell mode) and a blank at column
 /// 0, on no background. Past prompts in the history carry a background.

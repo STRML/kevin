@@ -353,9 +353,11 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
               let grid = surface.grid, grid.showsLiveRows,
               let pid = inventory?.workspaces.lazy.flatMap(\.terminals).first(where: { $0.id == pane })?.foregroundPID,
               pid > 0 else { return nil }
+        let counted = surface.localWrites
         return TerminalDialogFrame(agent: id, connection: surface.connectionID, attachment: attachment, pid: pid,
                                    program: program, grid: grid, sequence: surface.gridSequence,
-                                   io: terminalDialogIO(pane))
+                                   io: terminalDialogIO(pane), claudeRun: claudeRuns[pane]?.id,
+                                   localWrites: surface.hasPendingInput ? CmuxPaneInput.unsettled : counted)
     }
 
     private func show(_ grid: CmuxGrid, _ sequence: Int, on surface: Surface) {

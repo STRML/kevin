@@ -9,6 +9,7 @@ Entries reference the pull request that made the change.
 
 ### Added
 
+- Answer Claude Code’s **Heads up** tips above the Chat composer or tap a numbered choice in the cmux terminal while Claude continues working. (Kevin build 47)
 - Choose **Display** in an Agent’s menu to adjust Chat text, Terminal zoom, and spacing across the app. Compact is the default. The iPhone Composer puts its controls beside the draft and keeps more of the conversation visible with the keyboard open. (Kevin build 46)
 
 - Tap **Stop** in an Antigravity CLI Agent's **Chat** on macOS and Linux Rex Hosts once Heeler has identified its conversation, as on other Hosts. Stop interrupts the turn and then ends the background commands that turn started, through Antigravity CLI's `/tasks`. A command Heeler can't end is named under the Composer with how to stop it in the terminal. (PR #917)

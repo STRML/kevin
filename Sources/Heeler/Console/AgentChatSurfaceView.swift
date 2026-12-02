@@ -2041,6 +2041,9 @@ struct AgentChatSurfaceView: View {
     private var backgroundWorkStrip: some View {
         VStack(spacing: 0) {
             if let chat, presentation == .timeline {
+                if let notice = chat.blocked.headsUp {
+                    ClaudeHeadsUpNotice(shown: notice, store: chat.blocked)
+                }
                 BackgroundWorkInset(
                     chat: chat,
                     isHostConnected: isHostConnected,
@@ -2659,5 +2662,49 @@ private struct SwitchQuestion: Equatable, Sendable {
         var copy = self
         copy.answer = continuation
         return copy
+    }
+}
+
+private struct ClaudeHeadsUpNotice: View {
+    let shown: ClaudeHeadsUp.Shown
+    let store: BlockedCardStore
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: shown.offer.heading).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(verbatim: shown.offer.text)
+            ViewThatFits(in: .horizontal) {
+                HStack { actions }
+                VStack(alignment: .leading) { actions }
+            }
+            .buttonStyle(.bordered)
+            .disabled(store.headsUpAnswered || shown.localWrites < 0)
+            if let error { Text(verbatim: error).foregroundStyle(.secondary) }
+        }
+        .font(.subheadline)
+        .padding(.horizontal)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial)
+        .onChange(of: shown.offer, initial: true) { _, offer in
+            error = nil
+            UIAccessibility.post(notification: .announcement, argument: "\(offer.heading). \(offer.text)")
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        ForEach(shown.offer.options, id: \.digit) { option in
+            Button {
+                Task {
+                    do { try await store.answerHeadsUp(option.digit, shown: shown) }
+                    catch {
+                        if store.headsUp == shown {
+                            self.error = ClaudeHeadsUp.feedback(for: error)
+                        }
+                    }
+                }
+            } label: { Text(verbatim: option.label) }
+        }
     }
 }

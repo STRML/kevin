@@ -4,6 +4,34 @@ import Testing
 
 @MainActor
 struct TerminalDialogTapTests {
+    @Test(arguments: ["claude-heads-up-52", "claude-heads-up-100"])
+    func aHeadsUpDigitBelongsOnlyToItsPaintedLabel(fixture: String) throws {
+        let screen = try ScreenFixture.screen(fixture)
+        let offer = try #require(ClaudeHeadsUp.read(screen))
+        var viewport = screen.rows.map(\.text)
+        let option = try #require(offer.options.first)
+        func targets(_ width: Int) -> [ClaudeHeadsUp.Option] {
+            offer.targets(screen: screen, viewport: viewport, columns: width, firstRow: 0)
+        }
+        #expect(targets(screen.columns).contains(option))
+        #expect(option.digit == "1")
+        #expect(option.columns.count == "1: Learn more".count)
+        #expect(!targets(option.columns.lowerBound + 2).contains(option))
+        viewport[option.row - 1] = "a different notice"
+        #expect(targets(screen.columns).isEmpty)
+        let copy = ScreenFixture.synthetic(screen.rows.map(\.text))
+        #expect(ClaudeHeadsUp.read(copy) == nil)
+    }
+
+    @Test func headsUpKeepsTheHotkeysWhenThePluginWrapsItsButtons() throws {
+        let text = try ScreenFixture.text("claude-heads-up-52-short")
+        let wrap = text.replacingOccurrences(of: "   \u{1B}[34m0:",
+            with: "\n  \u{1B}[34m3:\u{1B}[0m What is this   \u{1B}[34m0:")
+        let offer = try #require(ClaudeHeadsUp.read(ANSIScreenDecoder.decode(wrap)))
+        #expect(offer.options.map(\.digit) == ["1", "2", "3", "0"])
+        #expect(offer.options[2].row == offer.options[1].row + 1)
+    }
+
     private func question() throws -> ANSIScreen {
         try ScreenFixture.screen("claude-39-c8-phone-question-titled-rule")
     }

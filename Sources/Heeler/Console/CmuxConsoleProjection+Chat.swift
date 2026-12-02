@@ -90,6 +90,10 @@ extension CmuxConsoleProjection {
             let io = await self.typing(paneID).blockedScreen
             try await io.type(input, whileShowing: check)
         }
+        io.sendHeadsUpDigit = { [weak self] digit, stamp, authorized in
+            guard let self else { throw CmuxFailure.notConnected }
+            try await self.typing(paneID).sendHeadsUpDigit(digit, from: stamp, whileShowing: authorized)
+        }
         return io
     }
 
@@ -232,8 +236,10 @@ extension CmuxConsoleProjection {
                             throw CmuxFailure.deliveryUnknown
                         }
                         if index == 0 {
+                            var screen = grid.chatScreen
+                            screen.claudeRun = self.claudeRuns[surface.id]?.id
                             try check(CmuxChatSight(
-                                screen: grid.chatScreen, bracketedPaste: Self.takesBracketedPaste(grid),
+                                screen: screen, bracketedPaste: Self.takesBracketedPaste(grid),
                                 foreground: self.chatForeground(surface.id)))
                         }
                     }
