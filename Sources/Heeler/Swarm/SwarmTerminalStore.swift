@@ -11,6 +11,9 @@ final class SwarmTerminalStore {
     /// The Host's transport generation this session was made for. Another one is another session.
     let generation: UInt64?
     let input = TerminalInputController()
+    /// Keeps the terminal's surface across the tab being switched away and back, so it neither
+    /// goes blank nor repaints from nothing.
+    let retention = TerminalSurfaceRetention()
     private(set) var terminal: AttachTerminalStore
     /// Bells rung since the tab last showed this session.
     private(set) var bellCount = 0
