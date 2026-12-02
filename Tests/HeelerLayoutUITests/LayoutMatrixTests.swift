@@ -109,6 +109,9 @@ final class LayoutMatrixTests: XCTestCase {
             try revealSidebar(unlessVisible: filter, scene: "Agents filter")
             try tap(filter, "Filter Agents")
             try tap(element("agents.filter.sort"), "Sort picker")
+            for option in ["Recent Activity", "Workspace", "Host", "Name"] {
+                try ready(app.buttons[option].firstMatch, "Sort choice \(option)")
+            }
             try tap(app.buttons[name].firstMatch, "Choose \(name)")
         }
         func expectAuditBeforePolish(_ expected: Bool) throws {

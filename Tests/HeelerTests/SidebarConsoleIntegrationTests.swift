@@ -48,13 +48,9 @@ struct SidebarConsoleIntegrationTests {
         }
     }
 
-    /// A Rex Agent takes its place in the same order as the other kinds':
-    /// Blocked, Done (a finished turn this device has not looked at), Working,
-    /// Idle, then Unknown, as `RexAgentRule` and `RexTurnState` read each
-    /// terminal, whatever order Rex lists them in. The flat list, the Host
-    /// filter, By Host and By Workspace agree, for a Host whose one Server is
-    /// Rex and for one with a Herdr TUI Server on beside it, and a Pin on a
-    /// Rex Agent leads as any Pin does.
+    /// Rex and Herdr share status priority in the live inventory. With no
+    /// timestamps, Recent Activity preserves desktop order within each group.
+    /// Pinning a Rex Agent promotes it in both presentations.
     @Test func rexAgentsTakeTheirPlaceInTheOneStatusPriorityOrder() async throws {
         let suite = "sidebar-rex-order-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
