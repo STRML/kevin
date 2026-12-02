@@ -12,7 +12,26 @@ import UIKit
 @MainActor
 @Suite("Scroll slide view", .serialized)
 struct ScrollSlideViewTests {
+    /// Sets the pixel-slide setting for as long as a test's rig lives and puts back what was there.
+    private final class SlideSetting {
+        private let previous: Any?
+
+        init(_ on: Bool) {
+            previous = UserDefaults.standard.object(forKey: TerminalScrollSlideDriver.defaultsKey)
+            UserDefaults.standard.set(on, forKey: TerminalScrollSlideDriver.defaultsKey)
+        }
+
+        deinit {
+            if let previous {
+                UserDefaults.standard.set(previous, forKey: TerminalScrollSlideDriver.defaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: TerminalScrollSlideDriver.defaultsKey)
+            }
+        }
+    }
+
     private struct Rig {
+        let setting: SlideSetting
         let window: UIWindow
         let view: HeelerTerminalView
         let session: TerminalAttachSession?
@@ -21,7 +40,8 @@ struct ScrollSlideViewTests {
         let rowHeight: CGFloat
     }
 
-    private static func rig(cmux: Bool = true, pinned: Bool = false) async throws -> Rig {
+    private static func rig(cmux: Bool = true, pinned: Bool = false, slide: Bool = true) async throws -> Rig {
+        let setting = SlideSetting(slide)
         let view = TerminalScreenView.makeConfiguredTerminal()
         var session: TerminalAttachSession?
         var input: TerminalInputController?
@@ -58,7 +78,7 @@ struct ScrollSlideViewTests {
         }
         try await Task.sleep(for: .milliseconds(200))
         return Rig(
-            window: window, view: view, session: session, controller: input,
+            setting: setting, window: window, view: view, session: session, controller: input,
             rowHeight: view.gridPointMapper.cellSize.height)
     }
 
@@ -178,6 +198,64 @@ struct ScrollSlideViewTests {
         rig.view.receive(Self.screen(top: 9_000, rows: min(rig.view.measuredGrid?.rows ?? 20, 30)))
         let eased = await Self.eventually(timeout: .seconds(3)) { abs(offset(rig.view)) < 0.5 }
         #expect(eased, "offset left at \(offset(rig.view))")
+        await rig.session?.end()
+    }
+
+    @Test func withTheSettingOffAScrollTouchNeverMovesThePicture() async throws {
+        let rig = try await Self.rig(slide: false)
+        defer { rig.window.isHidden = true }
+        rig.view.beginSlide()
+        rig.view.scrollTouch(translationY: 7)
+        #expect(offset(rig.view) == 0)
+        await rig.session?.end()
+    }
+
+    /// the user's build 49 report: a drag showed blank rows below the picture until the Host repainted. With the slide off
+    /// (the default) a 600 pt drag at 1,500 pt/s, the Host answering 120 ms after each touch event with rows it has
+    /// scrolled, leaves the picture on the grid and every row of every display frame painted. Prints
+    /// `PERF scroll.exposeBlankFrames`; clamping to held rows and prefetching are not built, since the alternate
+    /// screen holds no row beyond the one it shows.
+    @Test func withTheSettingOffADragNeverShowsABlankFrame() async throws {
+        let rig = try await Self.rig(slide: false)
+        defer { rig.window.isHidden = true }
+        let rows = min(rig.view.measuredGrid?.rows ?? 20, 30)
+        var blankFrames = 0
+        var movedFrames = 0
+        var frames = 0
+        let view = rig.view
+        let sampler = Sampler(view) {
+            frames += 1
+            if abs(view.transform.ty) > 0.01 { movedFrames += 1 }
+            let shown = view.terminalSession.readViewportText()?.split(separator: "\n", omittingEmptySubsequences: false) ?? []
+            let painted = shown.prefix(rows).allSatisfy { !$0.allSatisfy(\.isWhitespace) }
+            if !painted { blankFrames += 1 }
+            return nil
+        }
+        defer { sampler.stop() }
+        rig.view.beginSlide()
+        let steps = 25
+        let perStep = 600.0 / Double(steps)
+        var scrolledRows = 0
+        for step in 1...steps {
+            rig.view.scrollTouch(translationY: CGFloat(perStep) * CGFloat(step))
+            let answered = Int(Double(step) * perStep / Double(rig.rowHeight))
+            if answered > scrolledRows {
+                scrolledRows = answered
+                let top = 100 - scrolledRows
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(120))
+                    view.receive(Self.screen(top: top, rows: rows))
+                }
+            }
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        rig.view.liftSlide(gliding: false)
+        try await Task.sleep(for: .milliseconds(400))
+        sampler.stop()
+        print("PERF scroll.exposeBlankFrames=\(blankFrames) offsetMovedFrames=\(movedFrames) frames=\(frames) rowsScrolled=\(scrolledRows) (slide off; clampedFrames and rowsPrefetched do not apply: no held rows beyond the screen)")
+        #expect(frames > 30, "the display link ticked \(frames) times")
+        #expect(movedFrames == 0, "the picture moved on \(movedFrames) frames with the slide off")
+        #expect(blankFrames == 0, "\(blankFrames) frames showed a blank row")
         await rig.session?.end()
     }
 

@@ -7,6 +7,10 @@ Entries reference the pull request that made the change.
 
 ## [Unreleased]
 
+### Changed
+
+- Scrolling a full-screen program (Claude Code, Antigravity) goes back to whole rows, so the screen never shows blank space while it waits for the Mac. The pixel-smooth slide is behind **Settings › Terminal › Pixel scrolling (experimental)**, off by default. (Kevin build 50)
+
 ### Added
 
 - Pick a swarm from large rows on the Swarms tab, each showing who is online, working or blocked, when the room last spoke, and a **Stalled** mark. Open an archived room read-only. A room opens as a hexagon hive drawn by the app (each hexagon at least 44 pt, tap one for its state and recent posts) or as the CLI's terminal hive, **Cards** or **Board**, and Heeler remembers your choice. (Kevin build 48)

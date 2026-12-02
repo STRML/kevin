@@ -40,8 +40,14 @@ final class TerminalScrollSlideDriver {
         var outputIsFresh: () -> Bool
     }
 
+    /// The setting that turns the slide on. Off by default: on the alternate screen the phone holds
+    /// no row beyond the screen it shows, so a slide exposes unpainted cells until the Host repaints.
+    static let defaultsKey = "terminal.pixel-scrolling"
+
     /// Off, every scroll goes in whole rows as before the slide existed.
-    static let isEnabled = true
+    static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: defaultsKey) as? Bool ?? false
+    }
     /// How many display ticks a frame may take to show after its rows are read.
     /// The pixels reach the screen a display frame after the surface's token
     /// changes, and not by the same number of frames each time (the G2px gate

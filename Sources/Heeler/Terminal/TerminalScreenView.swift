@@ -3100,7 +3100,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// The picture follows the finger at once only where scroll units go to a
     /// cmux pane, whose grids arrive some tens of milliseconds behind them.
     private var slidesWithFinger: Bool {
-        TerminalScrollSlideDriver.isEnabled && isRemoteScrollEnabled && modeTracker.tracksMouse
+        TerminalScrollSlideDriver.isEnabled() && isRemoteScrollEnabled && modeTracker.tracksMouse
             && inputController?.liveCmuxPane != nil
     }
 
