@@ -10,10 +10,10 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 full=$(git -C "$REPO" rev-parse --verify "${1:?commit}^{commit}") || exit 2
 short=${full:0:9}
 pick_box() {
-  # Fewest checks already running on the box first, then the most free memory. Only group B boxes by default:
-  # a check queued on build-host-1/build-host-2 blocks the Latch hold that returns group A after a Kevin test borrow.
+  # Fewest checks already running on the box first, then the most free memory. Only group A boxes by default:
+  # Kevin test batches borrow group B (build-host-3), and a check queued there would block its return.
   local best="" bestfree=0 bestbusy=99 b out free busy
-  for b in ${KCHECK_BOXES:-build-host-3 build-host-4}; do
+  for b in ${KCHECK_BOXES:-build-host-1 build-host-2}; do
     out=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$b" 'vm_stat | awk "/Pages free|Pages inactive/{s+=\$NF}END{printf \"%d \", s*16384/1073741824}"; pgrep -f kcheck-remote.sh | wc -l' 2>/dev/null) || continue
     free=${out%% *}; busy=$(echo "${out#* }" | tr -d ' ')
     [ -n "$free" ] && [ "$free" -ge 60 ] || continue
