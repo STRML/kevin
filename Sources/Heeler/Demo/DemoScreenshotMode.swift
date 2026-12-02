@@ -17,6 +17,7 @@
 
         static let layoutRun = ProcessInfo.processInfo.environment["KEVIN_LAYOUT_RUN"].flatMap(UUID.init(uuidString:))
         static let layoutScene = layoutRun == nil ? nil : ProcessInfo.processInfo.environment["KEVIN_LAYOUT_SCENE"]
+        static let layoutPane = layoutRun == nil ? nil : ProcessInfo.processInfo.environment["KEVIN_LAYOUT_PANE"]
         static let layoutScreen: String? = {
             guard layoutRun != nil, let encoded = ProcessInfo.processInfo.environment["KEVIN_LAYOUT_ANSI"],
                   let data = Data(base64Encoded: encoded) else { return nil }
@@ -70,6 +71,7 @@
         @State private var pushRegistration: PushRegistrationStore
         @State private var notificationPreferences: NotificationPreferencesStore
         @State private var notificationRouter: AgentNotificationRouter
+        @State private var didOpenLayoutPane = false
         @State private var bannerStore: AgentNotificationBannerStore
         @State private var liveActivities: HostLiveActivityCoordinator
         @State private var activity: AppActivityCoordinator
@@ -109,6 +111,12 @@
                 snippets: snippets)
         }
 
+        // Pane names are unique in this local fixture. Wait for its published inventory.
+        private var layoutAgent: ConsoleAgent.ID? {
+            guard let pane = DemoScreenshotMode.layoutPane else { return nil }
+            return console.agents.first { $0.id.paneID == pane }?.id
+        }
+
         private var reachableHosts: Set<Host.ID> {
             Set(hosts.hosts.map(\.id).filter(console.canReachNotificationFiles))
         }
@@ -134,6 +142,7 @@
                     await DemoLayoutProbe.serve(run) { wait in
                         let boards = console.swarmTab
                         switch wait {
+                        case .paneSelected: return layoutAgent != nil && notificationRouter.path.last == layoutAgent
                         case .swarmListed: return boards.isTabShown
                         case .boardLive:
                             guard let host = boards.selectedHostID, let session = boards.session(for: host) else { return false }
@@ -141,6 +150,12 @@
                                 && session.launch.mode == .board && session.status == .live
                         }
                     }
+                }
+            }
+            .onChange(of: layoutAgent, initial: true) { _, agent in
+                if let agent, !didOpenLayoutPane {
+                    didOpenLayoutPane = true
+                    notificationRouter.path = [agent]
                 }
             }
             .task(id: notificationRouter.path.last) {

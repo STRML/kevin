@@ -178,6 +178,13 @@ struct ChatTextSettingsTests {
                 + "selection \(editor.selectedRange), caret \(String(describing: caret)), bounds \(editor.bounds), "
                 + "content \(editor.contentSize), cap \(cap), scroll \(editor.isScrollEnabled), focus \(editor.isFirstResponder)"
             print("COMPOSER_CARET \(evidence)")
+            if !caretIsVisible() {
+                let container = editor.textContainer
+                let viewport = editor.textLayoutManager?.textViewportLayoutController
+                print("COMPOSER_LAYOUT \(step) width \(width), container \(container.size), maxLines \(container.maximumNumberOfLines), "
+                    + "heightTracksView \(container.heightTracksTextView), viewport \(String(describing: viewport?.viewportBounds)), "
+                    + "viewportRange \(String(describing: viewport?.viewportRange))")
+            }
             #expect(editor.text == expected && editor.selectedRange == end, "\(evidence)")
             #expect(caretIsVisible(), "\(evidence)")
             #expect(editor.isScrollEnabled && abs(editor.bounds.height - cap) <= 1 && editor.contentOffset.y > 0, "\(evidence)")

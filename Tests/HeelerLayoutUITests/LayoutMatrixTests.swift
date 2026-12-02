@@ -14,16 +14,14 @@ final class LayoutMatrixTests: XCTestCase {
         if scene.hasPrefix("chat-") { app.launchArguments.append("--demo-chat") }
         if scene == "swarms" { app.launchArguments += ["-swarmRoomMode", "hive", "-swarmNativeHive", "YES"] }
         app.launchEnvironment = ["KEVIN_LAYOUT_RUN": run.uuidString, "KEVIN_LAYOUT_SCENE": scene]
+        if let pane { app.launchEnvironment["KEVIN_LAYOUT_PANE"] = pane }
         if let capture {
             let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: capture, withExtension: "ansi"))
             app.launchEnvironment["KEVIN_LAYOUT_ANSI"] = try Data(contentsOf: url).base64EncodedString()
         }
         app.launch()
         if let pane {
-            let row = agentRow(pane)
-            try revealSidebar(unlessVisible: row, scene: scene)
-            try tap(row, "\(scene) open \(pane)")
-            try ready(element("agent.header.surface"), "\(scene) Agent detail")
+            _ = try probe([], scene: "\(scene) fixture pane \(pane)", wait: .paneSelected)
         }
     }
 
@@ -104,7 +102,7 @@ final class LayoutMatrixTests: XCTestCase {
         XCTAssertFalse(Self.overlaps(button.offsetBy(dx: 0, dy: -7), keyboard))
     }
 
-    func testAgents() throws {
+    func testCaptureAgents() throws {
         try launch("agents")
         try both("agents") {
             let row = agentRow("checkout:p3")
@@ -113,12 +111,12 @@ final class LayoutMatrixTests: XCTestCase {
         }
     }
 
-    func testPortraitTerminalAndSwitcher() throws { try terminalAndSwitcher(.portrait, "portrait") }
-    func testLandscapeTerminalAndSwitcher() throws { try terminalAndSwitcher(.landscapeLeft, "landscape") }
+    func testCapturePortraitTerminalAndSwitcher() throws { try terminalAndSwitcher(.portrait, "portrait") }
+    func testCaptureLandscapeTerminalAndSwitcher() throws { try terminalAndSwitcher(.landscapeLeft, "landscape") }
 
     private func terminalAndSwitcher(_ orientation: UIDeviceOrientation, _ name: String) throws {
         try launch("terminal", pane: "mobile:p1")
-        XCUIDevice.shared.orientation = orientation
+        try rotate(orientation, scene: "Terminal")
         try ready(element("agent.header.surface"), "Terminal")
         XCTAssertFalse(app.keyboards.firstMatch.exists, "Terminal down still shows the system keyboard")
         try capture("terminal-down", name)
@@ -159,7 +157,8 @@ final class LayoutMatrixTests: XCTestCase {
         try tap(editor, "Chat draft")
         let keyboard = app.keyboards.firstMatch
         try ready(keyboard, "Chat keyboard")
-        let newline = keyboard.keys.matching(NSPredicate(format: "label ==[c] 'return'")).firstMatch
+        let newline = keyboard.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'Return' OR label ==[c] 'return'")).firstMatch
         for line in 1...12 {
             if line > 1 { try tap(newline, "Software Return for line \(line)") }
             editor.typeText("line \(line)")
@@ -189,69 +188,116 @@ final class LayoutMatrixTests: XCTestCase {
 
     func testHeaderCentersWithNativeKeyboardInTerminalAndChat() throws {
         for (orientation, name) in orientations {
-            try launch("terminal", pane: "mobile:p1")
-            XCUIDevice.shared.orientation = orientation
-            try keyboardAction("Show keyboard")
-            let keyboard = app.keyboards.firstMatch
-            try ready(keyboard, "Terminal keyboard in \(name)")
-
-            let surface = element("agent.header.surface")
-            let more = element("agent.header.more")
-            let timeline = element("chat.timeline")
-            let actions = app.buttons.matching(NSPredicate(format: "label IN %@", ["Expand", "Collapse"]))
-            func moreActionIsHittable() -> Bool {
-                actions.allElementsBoundByIndex.contains { $0.isHittable }
+            do { try checkHeaderCenters(orientation, name) }
+            catch {
+                recordHeaderFailure(orientation: name, error: error)
+                XCTFail("Physical header/\(name): \(error.localizedDescription)")
             }
-            func waitForMoreAction(hittable: Bool, _ context: String) throws {
-                let deadline = ContinuousClock.now + .seconds(5)
-                repeat {
-                    if moreActionIsHittable() == hittable { return }
-                    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
-                } while ContinuousClock.now < deadline
-                throw Failure(message: "\(context): expected Expand or Collapse hittable = \(hittable)")
-            }
-            func openMore(_ detail: String) throws {
-                let context = "\(detail)/\(name) More center"
-                guard !moreActionIsHittable() else {
-                    throw Failure(message: "\(context): Expand or Collapse was already hittable before the tap")
-                }
-                try tap(more, context)
-                try waitForMoreAction(hittable: true, context)
-            }
-
-            try tap(surface, "Terminal/\(name) Show Chat center")
-            try ready(timeline, "Terminal/\(name) surface switch must open Chat")
-            let editor = element("Message the Agent")
-            try tap(editor, "Chat/\(name) composer")
-            try ready(keyboard, "Chat keyboard in \(name)")
-            try openMore("Chat")
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.72)).tap()
-            try waitForMoreAction(hittable: false, "Chat/\(name) More dismissal")
-            try tap(editor, "Chat/\(name) composer")
-            try ready(keyboard, "Chat keyboard before return to Terminal in \(name)")
-
-            try tap(surface, "Chat/\(name) Show Agent Terminal center")
-            XCTAssertTrue(timeline.waitForNonExistence(timeout: 5), "Chat/\(name) surface switch left Chat visible")
-            let showChat = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
-                                                           "agent.header.surface", "Show Chat")).firstMatch
-            try ready(showChat, "Chat/\(name) surface switch must open Terminal")
-            if !keyboard.exists { try keyboardAction("Show keyboard") }
-            try ready(keyboard, "Terminal keyboard before More in \(name)")
-            try openMore("Terminal")
         }
     }
 
-    func testHeadsUp() throws {
+    private func recordHeaderFailure(orientation: String, error: any Error) {
+        let scope = "header-\(orientation)"
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "\(scope)-screen"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+
+        let ax = XCTAttachment(string: "\(error.localizedDescription)\n\n\(app.debugDescription)")
+        ax.name = "\(scope)-accessibility"
+        ax.lifetime = .keepAlways
+        add(ax)
+
+        let relayReady = URL.documentsDirectory.appendingPathComponent("layout-relay-ready")
+        if FileManager.default.fileExists(atPath: relayReady.path),
+           let response = try? probe([], scene: scope, inspectWindows: true, responseTimeout: .seconds(2)),
+           let tree = response.windowTree {
+            let views = XCTAttachment(string: tree)
+            views.name = "\(scope)-UIKit-windows"
+            views.lifetime = .keepAlways
+            add(views)
+        }
+    }
+
+    private func tapHeader(_ element: XCUIElement, _ context: String) throws {
+        try ready(element, context)
+        let target = LayoutTarget(identifier: element.identifier, label: element.label, frame: element.frame)
+        let response = try probe([target], scene: context)
+        guard response.hits.count == 1 else { throw Failure(message: "\(context) missing receiver result") }
+        let ownership = response.hits[0].map { "mismatch \($0)" } ?? "matched"
+        print("HEADER_CENTER \(context) target=\(target.name) \(target.frame) hitView=\(response.centerReceiver ?? "none") ownership=\(ownership)")
+        try tap(element, context)
+    }
+
+    private func checkHeaderCenters(_ orientation: UIDeviceOrientation, _ name: String) throws {
+        try launch("terminal", pane: "mobile:p1")
+        try rotate(orientation, scene: "Physical header")
+        try keyboardAction("Show keyboard")
+        let keyboard = app.keyboards.firstMatch
+        try ready(keyboard, "Terminal keyboard in \(name)")
+
+        let surface = element("agent.header.surface")
+        let more = element("agent.header.more")
+        let timeline = element("chat.timeline")
+        let actions = app.buttons.matching(NSPredicate(format: "label IN %@", ["Expand", "Collapse"]))
+        func moreActionIsHittable() -> Bool {
+            actions.allElementsBoundByIndex.contains { $0.isHittable }
+        }
+        func waitForMoreAction(hittable: Bool, _ context: String) throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            repeat {
+                if moreActionIsHittable() == hittable { return }
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+            } while ContinuousClock.now < deadline
+            throw Failure(message: "\(context): expected Expand or Collapse hittable = \(hittable)")
+        }
+        func openMore(_ detail: String) throws {
+            let context = "\(detail)/\(name) More center"
+            guard !moreActionIsHittable() else {
+                throw Failure(message: "\(context): Expand or Collapse was already hittable before the tap")
+            }
+            try tapHeader(more, context)
+            try waitForMoreAction(hittable: true, context)
+            print("HEADER_ACTION \(context) opened Expand/Collapse")
+        }
+
+        try tapHeader(surface, "Terminal/\(name) Show Chat center")
+        try ready(timeline, "Terminal/\(name) surface switch must open Chat")
+        print("HEADER_ACTION Terminal/\(name) surface opened Chat")
+        let editor = element("Message the Agent")
+        try tap(editor, "Chat/\(name) composer")
+        try ready(keyboard, "Chat keyboard in \(name)")
+        try openMore("Chat")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.72)).tap()
+        try waitForMoreAction(hittable: false, "Chat/\(name) More dismissal")
+        print("HEADER_ACTION Chat/\(name) More dismissed")
+        try tap(editor, "Chat/\(name) composer after More dismissal")
+        try ready(keyboard, "Chat keyboard before return to Terminal in \(name)")
+
+        try tapHeader(surface, "Chat/\(name) Show Agent Terminal center")
+        guard timeline.waitForNonExistence(timeout: 5) else {
+            throw Failure(message: "Chat/\(name) surface switch left Chat visible")
+        }
+        let showChat = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                                                       "agent.header.surface", "Show Chat")).firstMatch
+        try ready(showChat, "Chat/\(name) surface switch must open Terminal")
+        print("HEADER_ACTION Chat/\(name) surface opened Terminal")
+        if !keyboard.exists { try keyboardAction("Show keyboard") }
+        try ready(keyboard, "Terminal keyboard before More in \(name)")
+        try openMore("Terminal")
+    }
+
+    func testCaptureHeadsUp() throws {
         try launch("chat-heads-up", pane: "docs:p2", capture: "claude-heads-up-52-short")
         try both("chat-heads-up") { try ready(element("chat.heads-up.1"), "Heads up") }
     }
 
-    func testQuestion() throws {
+    func testCaptureQuestion() throws {
         try launch("chat-question", pane: "checkout:p3", capture: "claude-39-c8-phone-question-titled-rule")
         try both("chat-question") { try ready(element("chat.blocked.minimize"), "Question card") }
     }
 
-    func testSwarms() throws {
+    func testCaptureSwarms() throws {
         try launch("swarms")
         // Opening the tab menu before the offline capability probe returns leaves
         // an already-presented picker with no Swarms entry.
@@ -268,7 +314,7 @@ final class LayoutMatrixTests: XCTestCase {
         try both("swarms") { try ready(element("swarms.keyboard"), "Swarms board keyboard controls") }
     }
 
-    func testTerminalSettings() throws {
+    func testCaptureTerminalSettings() throws {
         try launch("settings-keys")
         try tab("Settings")
         let link = element("settings.terminal.keys")
@@ -293,10 +339,35 @@ final class LayoutMatrixTests: XCTestCase {
 
     private var orientations: [(UIDeviceOrientation, String)] { [(.portrait, "portrait"), (.landscapeLeft, "landscape")] }
 
+    private func rotate(_ orientation: UIDeviceOrientation, scene: String) throws {
+        if XCUIDevice.shared.orientation != orientation { XCUIDevice.shared.orientation = orientation }
+        guard ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4" else { return }
+        let window = app.frame.size
+        if orientation == .portrait && window == CGSize(width: 466, height: 678) {
+            print("DUO_GEOMETRY \(scene) portrait appWindow=\(window)")
+            return
+        }
+        let desired: LayoutOrientation = orientation == .portrait ? .portrait : .landscape
+        let reply = try probe([], scene: scene, orientation: desired)
+        print("DUO_GEOMETRY \(scene) \(desired.rawValue) appWindow=\(app.frame.size) sceneResult=\(reply.orientationResult ?? "missing")")
+        guard reply.orientationResult == desired.rawValue else {
+            throw Failure(message: "\(scene) Duo rotation: \(reply.orientationResult ?? "missing scene evidence")")
+        }
+    }
+
+    func testLandscapeRequiresWideBoundsAndAnOrientedInterface() {
+        let narrow = CGSize(width: 466, height: 678)
+        let wide = CGSize(width: 678, height: 466)
+        XCTAssertFalse(LayoutOrientation.landscape.matches(.landscapeRight, size: narrow))
+        XCTAssertFalse(LayoutOrientation.landscape.matches(.portrait, size: wide))
+        XCTAssertTrue(LayoutOrientation.landscape.matches(.landscapeRight, size: wide))
+        XCTAssertTrue(LayoutOrientation.portrait.matches(.portrait, size: narrow))
+    }
+
     private func both(_ scene: String, check: () throws -> Void) throws {
         for (orientation, name) in orientations {
-            XCUIDevice.shared.orientation = orientation
             do {
+                try rotate(orientation, scene: scene)
                 try check()
                 try capture(scene, name)
             } catch {
@@ -436,9 +507,10 @@ final class LayoutMatrixTests: XCTestCase {
     }
 
     private func probe(_ controls: [LayoutTarget], scene: String, wait: LayoutWait? = nil,
-                       calibrate: Bool = false, inspectDraft: Bool = false) throws -> LayoutResponse {
+                       calibrate: Bool = false, inspectDraft: Bool = false, orientation: LayoutOrientation? = nil,
+                       inspectWindows: Bool = false, responseTimeout: Duration = .seconds(10)) throws -> LayoutResponse {
         let request = LayoutRequest(calibrate: calibrate, wait: wait, inspectDraft: inspectDraft,
-                                    run: run, id: UUID(), targets: controls)
+                                    orientation: orientation, inspectWindows: inspectWindows, run: run, id: UUID(), targets: controls)
         let documents = URL.documentsDirectory
         try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
         try JSONEncoder().encode(request).write(to: documents.appendingPathComponent("layout-request.json"), options: .atomic)
@@ -451,7 +523,7 @@ final class LayoutMatrixTests: XCTestCase {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
         }
         let url = documents.appendingPathComponent("layout-response.json")
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + responseTimeout
         var hits: LayoutResponse?
         repeat {
             if let data = try? Data(contentsOf: url), let reply = try? JSONDecoder().decode(LayoutResponse.self, from: data),
