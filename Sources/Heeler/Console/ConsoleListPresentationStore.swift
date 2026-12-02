@@ -342,19 +342,20 @@ struct ConsoleHostAgentStatusCounts: Equatable {
 }
 
 /// One choice of the Agents list's status filter. Blocked carries Error:
-/// both ask for the user, and the list already sorts them together.
+/// both ask for the user, and the list already sorts them together. An Agent
+/// with no status anyone could read has no live signal, so it is Idle: every
+/// Agent is under exactly one choice, and the counts add up to the list.
 enum ConsoleAgentStatusFilter: String, CaseIterable, Identifiable, Sendable {
     case blocked, working, done, idle
 
     var id: String { rawValue }
 
-    init?(_ status: AgentStatus) {
+    init(_ status: AgentStatus) {
         switch status {
         case .blocked, .error: self = .blocked
         case .working: self = .working
         case .done: self = .done
-        case .idle: self = .idle
-        default: return nil
+        default: self = .idle
         }
     }
 
@@ -371,9 +372,9 @@ enum ConsoleAgentStatusFilter: String, CaseIterable, Identifiable, Sendable {
 }
 
 extension Set<ConsoleAgentStatusFilter> {
-    /// Empty admits everything; an unknown status shows only unfiltered.
+    /// Empty admits everything.
     func admits(_ agent: ConsoleAgent) -> Bool {
-        isEmpty || ConsoleAgentStatusFilter(agent.agent.status).map(contains) == true
+        isEmpty || contains(ConsoleAgentStatusFilter(agent.agent.status))
     }
 }
 

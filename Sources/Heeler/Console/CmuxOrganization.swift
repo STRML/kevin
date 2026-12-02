@@ -26,7 +26,7 @@ enum CmuxOrganization {
                 let kind = agentKind(terminal.agentSource) ?? terminal.foregroundExecutable.flatMap { path in
                     agentKind((path as NSString).lastPathComponent)
                 }
-                let status = agentStatus(terminal.agentState)
+                let status = agentStatus(terminal.agentState, holdsAgent: kind != nil)
                 tabs.append(TabInfo(agentStatus: status, focused: terminal.isFocused, label: title,
                                     number: index + 1, paneCount: 1, tabID: id, workspaceID: space.id))
                 panes.append(PaneInfo(
@@ -59,14 +59,24 @@ enum CmuxOrganization {
         }
     }
 
-    private static func agentStatus(_ state: String?) -> AgentStatus {
-        switch state?.lowercased() {
-        case "running", "working": .working
-        case "blocked", "waiting_for_input", "needs_input": .blocked
-        case "done", "completed": .done
-        case "error", "failed": .error
-        case "idle": .idle
-        default: .unknown
+    /// `state` is the text of the pane's sidebar status entry in cmux's own
+    /// wording, such as "Running", "Idle", "Claude Code needs input", "Codex
+    /// error" or "Running subagents", and null once the agent's session ended
+    /// or cmux restarted. A pane that holds an Agent and says nothing
+    /// readable is Idle; one that holds none stays unknown.
+    private static func agentStatus(_ state: String?, holdsAgent: Bool) -> AgentStatus {
+        let words = (state ?? "").lowercased().split(whereSeparator: { !$0.isLetter }).joined(separator: " ")
+        switch words {
+        case "blocked", "awaiting approval", "waiting for input": return .blocked
+        case "done", "completed": return .done
+        case "idle": return .idle
+        case "working", "waiting": return .working
+        case "failed": return .error
+        default: break
         }
+        if words.hasSuffix("needs input") { return .blocked }
+        if words.hasSuffix("error") || words.hasSuffix("rate limit") { return .error }
+        if words.hasPrefix("running") { return .working }
+        return holdsAgent ? .idle : .unknown
     }
 }
