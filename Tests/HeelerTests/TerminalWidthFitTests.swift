@@ -33,9 +33,9 @@ struct TerminalWidthFitTests {
     }
 
     /// Applies the fit the way the view does after each measurement, until it holds.
-    static func settle(percent: Int, viewPixels: Int, cap: Int?) -> Settled {
+    static func settle(percent: Int, viewPixels: Int, cap: Int?, from start: Float? = nil) -> Settled {
         let base = baseSize(percent)
-        var size = base
+        var size = start ?? base
         for _ in 0..<12 {
             let next = TerminalWidthFit.fontSize(
                 base: base, current: size, cellPixels: cellPixels(size), viewPixels: viewPixels, cap: cap)
@@ -97,6 +97,19 @@ struct TerminalWidthFitTests {
         #expect(settled.columns <= 300)
         #expect(3072 - settled.spanPixels < settled.cellPixels)
         #expect(settled.size > Self.baseSize(50))
+    }
+
+    @Test("a view that narrows from a fitted size comes down to the narrower cell, and holds there")
+    func aNarrowerViewShrinksTheFittedCell() {
+        let wide = Self.settle(percent: 70, viewPixels: 3072, cap: 60)
+        #expect(wide.cellPixels == 52)
+        let narrow = Self.settle(percent: 70, viewPixels: 1170, cap: 60, from: wide.size)
+        #expect(narrow.cellPixels == 20)
+        #expect(narrow.columns == 58)
+        #expect(narrow.size >= Self.baseSize(70))
+        let again = TerminalWidthFit.fontSize(
+            base: Self.baseSize(70), current: narrow.size, cellPixels: narrow.cellPixels, viewPixels: 1170, cap: 60)
+        #expect(again == narrow.size)
     }
 
     @Test("a fitted size holds when measured again, so the fit never ratchets")
