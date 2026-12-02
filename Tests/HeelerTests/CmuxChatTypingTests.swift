@@ -55,6 +55,7 @@ struct CmuxChatTypingTests {
         var writes: [String] = []
         var queued: Set<String> = []
         var answerFence: CmuxAnswerFence?
+        var frame: CmuxAnswerFence?
         var readDelay: (() -> Void)?
         var closes = 0
         /// What a Terminal view has typed into the pane.
@@ -100,6 +101,7 @@ struct CmuxChatTypingTests {
                     let holder = CmuxChatHolder(surfaceID: "surface", connectionID: self.connectionID,
                                                 pid: self.pid, program: self.program, start: self.start)
                     var screen = ANSIScreenDecoder.decode(self.paint)
+                    screen.cmuxFrame = self.frame
                     if let run = self.claudeRun {
                         screen.claudeRun = run
                         screen.cmuxDialogRead = CmuxDialogRead(holder: holder, showsLiveRows: self.live, localWrites: self.localWrites)
@@ -542,20 +544,11 @@ struct CmuxChatTypingTests {
         pane.blocked = true
         pane.paint = try ScreenFixture.text(fixture)
         let typing = CmuxChatTyping(open: { try pane.open() })
-        let raw = typing.blockedScreen
-        let holder = CmuxChatHolder(surfaceID: "surface", connectionID: pane.connectionID, pid: pane.pid,
-                                    program: program, start: pane.start)
-        let stamp = CmuxDialogRead(holder: holder, showsLiveRows: true, localWrites: pane.localWrites)
-        let liveRows: @Sendable (ANSIScreen) -> ANSIScreen = { read in
-            var screen = read
-            screen.cmuxDialogRead = stamp
-            return screen
-        }
-        var io = raw
-        io.readScreen = { liveRows(try await raw.readScreen()) }
-        io.typeWhileShowing = { input, verify in
-            try await raw.type(input) { await verify(liveRows($0)) }
-        }
+        pane.claudeRun = program == .claude ? UUID() : nil
+        let fence = CmuxAnswerFence(connection: pane.connectionID, pane: "surface", attachment: 1, sequence: 10)
+        pane.frame = fence
+        pane.answerFence = fence
+        let io = typing.blockedScreen
         let time = ManualClock()
         let pacedClock = BlockedCardClock(now: time.clock.now, sleep: { duration in
             if duration >= .seconds(1) { try await time.parkedSleep(for: duration) }
@@ -585,7 +578,12 @@ struct CmuxChatTypingTests {
             return
         }
         #expect(shown.dialog.kind == kind)
-        pane.afterWrite = { pane.paint = ""; pane.blocked = false }
+        pane.afterWrite = {
+            pane.paint = ""
+            pane.blocked = false
+            pane.frame = CmuxAnswerFence(connection: fence.connection, pane: fence.pane,
+                                         attachment: fence.attachment, sequence: fence.sequence + 1)
+        }
         await store.perform(.choose(ordinal: 1), shownCard: shown)
         #expect(pane.writes == ["1"])
         pane.afterWrite = nil

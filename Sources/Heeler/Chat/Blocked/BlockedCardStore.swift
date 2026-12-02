@@ -228,7 +228,15 @@ final class BlockedCardStore {
                 self?.isCurrent(receipt) == true && self?.headsUp == shown && self?.progress != .acting
             }
         } catch {
-            finishWrite(receipt, succeeded: false)
+            if isCurrent(receipt) {
+                if receipt.mayHaveWritten || error is ClaudeHeadsUp.DeliveryUnknown {
+                    receipt.mayHaveWritten = true
+                    finishWrite(receipt, succeeded: false)
+                } else {
+                    headsUpDelivery = nil
+                    if !isVisible || isSuspended { showHeadsUp(nil) }
+                }
+            }
             throw error
         }
         if isCurrent(receipt) {
@@ -770,7 +778,9 @@ final class BlockedCardStore {
     }
 
     private func finishUnsent(_ receipt: AnswerDelivery?) {
-        if let receipt, delivery === receipt, receipt.phase == .answering { finishWrite(receipt, succeeded: false) }
+        guard let receipt, delivery === receipt, receipt.phase == .answering else { return }
+        if receipt.mayHaveWritten { finishWrite(receipt, succeeded: false) }
+        else { discardDelivery() }
     }
 
     private func finishWrite(_ receipt: AnswerDelivery, succeeded: Bool) {
@@ -779,6 +789,7 @@ final class BlockedCardStore {
         receipt.fence = receipt.lastWrite ?? newestFrame
         receipt.phase = succeeded ? .sent : .notDelivered
         if succeeded {
+            receipt.mayHaveWritten = true
             let clock = clock
             let deadline = clock.now() + .seconds(5)
             receipt.deadline = Task { [weak self, weak receipt] in
@@ -822,7 +833,9 @@ final class BlockedCardStore {
                 closeHeadsUp()
                 showHeadsUp(next)
                 if let next, receipt.sameProcess(on: screen), next.offer == original.offer {
-                    beginDelivery(.headsUp(next, digit)).phase = .notDelivered
+                    let replacement = beginDelivery(.headsUp(next, digit))
+                    replacement.mayHaveWritten = true
+                    replacement.phase = .notDelivered
                 }
                 return
             }
@@ -884,6 +897,7 @@ final class BlockedCardStore {
         let replacement = beginDelivery(old.request)
         replacement.fingerprint = old.fingerprint
         replacement.formPage = old.formPage
+        replacement.mayHaveWritten = old.mayHaveWritten
         replacement.phase = .notDelivered
         return true
     }
@@ -1660,15 +1674,18 @@ final class BlockedCardStore {
         _ steps: [DialogStep], to fingerprint: DialogFingerprint,
         stopReason: String = BlockedCardStore.stoppedMessage, turnedReason: String? = nil
     ) async -> StepsOutcome {
+        let receipt = delivery
         var checked: DialogObservation?
         for step in steps {
             do {
                 switch step {
                 case .keys(let keys):
                     try await type(.keys(keys), over: fingerprint)
+                    receipt?.mayHaveWritten = true
                     checked = nil
                 case .paste(let text):
                     try await type(.paste(text), over: fingerprint)
+                    receipt?.mayHaveWritten = true
                     checked = nil
                 case .expect(let expectation):
                     let fence = delivery?.lastWrite
@@ -1692,6 +1709,11 @@ final class BlockedCardStore {
                     }
                 }
             } catch {
+                // A rejected screen check and a local queue refusal sent none of this step.
+                // An earlier successful step or an ambiguous transport error still needs a receipt.
+                if !(error is HerdrCoreChatTyping.Refusal || error is TerminalAttachInputError) {
+                    receipt?.mayHaveWritten = true
+                }
                 if program.pinsComposerToSession { unconfirmedFingerprint = fingerprint }
                 if actingRexCard != nil, !(error is HerdrCoreChatTyping.Refusal) {
                     holdAnsweredRexCall()
@@ -1734,11 +1756,11 @@ final class BlockedCardStore {
             return now?.matches(fingerprint) == true
         }
         if program.pinsComposerToSession {
-            guard let card = actingDroidCard else { throw TransportError.cancelled }
+            guard let card = actingDroidCard else { throw HerdrCoreChatTyping.Refusal(message: Self.changedMessage) }
             try await typeDroid(typing, on: card, whileShowing: check)
         } else if let readRexRequests, let card = actingRexCard {
             guard let session = actingSessionCheck, let key = Self.rexKey(of: card) else {
-                throw TransportError.cancelled
+                throw HerdrCoreChatTyping.Refusal(message: Self.changedMessage)
             }
             let io = io
             let readRexRecordEnd = readRexRecordEnd
@@ -1840,7 +1862,7 @@ final class BlockedCardStore {
             return check(latest)
         }
         if io.typeWhileShowing == nil {
-            guard await canStillAnswer(card), try await check(io.readScreen()) else { throw TransportError.cancelled }
+            guard await canStillAnswer(card), try await check(io.readScreen()) else { throw HerdrCoreChatTyping.Refusal(message: Self.changedMessage) }
         }
         try await io.type(typing, whileShowing: verify)
     }
