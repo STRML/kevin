@@ -290,6 +290,7 @@ struct GitHubTransientFailureTests {
         let rig = rig([Self.answer()], cache: cache)
         await cache.save(lastGood(), for: rig.host.id)
         rig.gh.gate = true
+        defer { rig.gh.open() }
         let reading = Task { await rig.store.appear(showing: .pullRequest) }
         await waitUntil { rig.gh.entered }
         let shown = try #require(rig.store.shown(.pullRequest, on: rig.host))
@@ -306,6 +307,7 @@ struct GitHubTransientFailureTests {
         let rig = rig([Self.failing("gh: HTTP 502")], cache: FileGitHubListCache(root: root, now: clock))
         await FileGitHubListCache(root: root, now: clock).save(lastGood(), for: rig.host.id)
         rig.gh.gate = true
+        defer { rig.gh.open() }
         let reading = Task { await rig.store.appear(showing: .pullRequest) }
         await waitUntil { rig.gh.entered }
         #expect(rig.gh.entered)
