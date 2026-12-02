@@ -33,6 +33,23 @@ struct AgyIncrementalProjectionTests {
         }
     }
 
+    @Test(arguments: fixtures)
+    func olderStepsPrependedAfterAProjectionLeaveItEqualToOneBuiltFromScratch(fixture: String) throws {
+        let all = try ChatFixture.lines("agy/\(fixture).jsonl")
+        for cut in stride(from: 1, to: all.count, by: 3) {
+            var kept = AgyTranscriptReducer()
+            kept.append(Array(all[cut...]))
+            _ = kept.transcript(ChatProjectionContext(windowStart: all[cut].offset, activity: .working))
+            kept.prepend(Array(all[..<cut]))
+            var fresh = AgyTranscriptReducer()
+            fresh.append(all)
+            for activity in [ChatAgentActivity.working, .idle] {
+                let context = ChatProjectionContext(windowStart: 0, activity: activity)
+                #expect(kept.transcript(context) == fresh.transcript(context), "\(fixture) cut at line \(cut), \(activity)")
+            }
+        }
+    }
+
     @Test func anAppendedStepCostsAFractionOfTheFirstProjectionOfALongConversation() {
         var conversation = AgySyntheticTranscript()
         var framer = JSONLLineFramer(startOffset: 0)
@@ -58,7 +75,7 @@ struct AgyIncrementalProjectionTests {
         print("TIMING agy.project entries=\(cold.entries.count) coldMs=\(coldMilliseconds) warmMs=\(warmMilliseconds)")
         #expect(cold.entries.count >= 1_500)
         #expect(
-            warmMilliseconds <= coldMilliseconds * 0.5,
+            warmMilliseconds <= coldMilliseconds * 0.2,
             "a projection after one appended step took \(warmMilliseconds) ms against \(coldMilliseconds) ms for the first")
     }
 }
