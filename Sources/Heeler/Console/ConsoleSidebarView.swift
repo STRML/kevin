@@ -374,7 +374,7 @@ extension ConsoleView {
                 text: tab == .terminals ? $terminalSearchText : $agentSearchText,
                 isPresented: tab == .terminals
                     ? $isTerminalSearchPresented : $isAgentSearchPresented,
-                placement: .navigationBarDrawer(displayMode: .automatic),
+                placement: .consoleList,
                 prompt: tab == .terminals ? String(localized: "Search Terminals") : String(localized: "Search Agents"))
             .searchFocused($focusedSearch, equals: tab)
             .sidebarSearchDrawer(following: tab)
