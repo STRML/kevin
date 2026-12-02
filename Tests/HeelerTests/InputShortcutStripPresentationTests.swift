@@ -204,7 +204,7 @@ struct InputShortcutStripPresentationTests {
                 toggleKeyboard: {}, switchKeyboard: {}, keyboardControl: TerminalKeyboardControl(),
                 sendQuickKey: { _ in }, paste: { _ in }, showComposer: {}, restoreComposerThen: { $0() })
             func content(keyboardUp: Bool) -> some View {
-                MountedDetail(keyboardUp: keyboardUp, interactions: interactions, regular: width == 744)
+                MountedDetail(keyboardUp: keyboardUp, interactions: interactions)
                     .environment(\.movesConsoleTabsForTyping, keyboardUp)
                     .environment(\.consoleTabs, ConsoleTabsControl(tabs: [.agents, .settings], selection: .agents, select: { _ in }))
                     .environment(\.horizontalSizeClass, width == 744 ? .regular : .compact)
@@ -218,6 +218,7 @@ struct InputShortcutStripPresentationTests {
             let window = UIWindow(windowScene: scene)
             let host = UIHostingController(rootView: content(keyboardUp: true))
             host.safeAreaRegions = []
+            host.traitOverrides.horizontalSizeClass = width == 744 ? .regular : .compact
             window.rootViewController = host
             window.makeKeyAndVisible()
             defer {
@@ -232,7 +233,7 @@ struct InputShortcutStripPresentationTests {
                 let deadline = ContinuousClock.now + .seconds(5)
                 repeat {
                     window.layoutIfNeeded()
-                    if let bar = Self.switcher(in: host.view), bar.chips.count == items.count,
+                    if let bar = Self.descendant(TerminalAgentSwitcherBar.self, in: host.view), bar.chips.count == items.count,
                        let canvas = host.view.viewWithTag(70301) {
                         let frame = bar.convert(bar.bounds, to: window)
                         let canvasTop = canvas.convert(canvas.bounds, to: window).minY
@@ -258,6 +259,11 @@ struct InputShortcutStripPresentationTests {
             defaults.set(settings.rawValue, forKey: TerminalKeyConfiguration.defaultsKey)
             let top = try await switcher(atTop: true)
             let row = top.convert(top.bounds, to: window)
+            let nativeBar = try #require(Self.descendant(UINavigationBar.self, in: window))
+            let band = nativeBar.convert(nativeBar.bounds, to: window)
+            #expect(nativeBar.traitCollection.horizontalSizeClass == (width == 744 ? .regular : .compact))
+            try #require(!nativeBar.isHidden && nativeBar.alpha > 0 && band.height >= AgentDetailHeader.controlSize)
+            #expect(row.minY >= band.maxY - 1, "Switcher \(row) is covered by native navigation bar \(band)")
             #expect(abs(row.minX) <= 1)
             #expect(abs(row.width - bottomSize.width) <= 1 && abs(row.height - bottomSize.height) <= 1)
             let chips = visibleChips(top)
@@ -265,14 +271,17 @@ struct InputShortcutStripPresentationTests {
             let canvas = try #require(host.view.viewWithTag(70301))
             #expect(canvas.convert(canvas.bounds, to: window).minY >= row.maxY - 1)
 
-            let headerLabels = [width == 744 ? "Show Sidebar" : "Back", "Tabs", "Show Chat", "More"]
+            let headerLabels = ["Show Sidebar", "Tabs", "Show Chat", "More"]
             let switcherLabels = ["Show Composer", "Show tools keyboard", "Dismiss keyboard"]
             let controls = Self.controls(in: window)
+            let nativeControls = Self.controls(in: nativeBar)
             var frames: [(String, CGRect)] = []
             for label in headerLabels + switcherLabels {
-                let control = try #require(controls[label], "Missing \(label)")
+                let isHeaderControl = headerLabels.contains(label)
+                let control = try #require((isHeaderControl ? nativeControls : controls)[label], "Missing \(label)")
                 let frame = window.convert(control.accessibilityFrame, from: window.screen.coordinateSpace)
-                if headerLabels.contains(label) {
+                if isHeaderControl {
+                    #expect(band.contains(CGPoint(x: frame.midX, y: frame.midY)), "\(label) sits outside the native bar")
                     #expect(frame.maxY <= row.minY + 1, "\(label) overlaps the switcher")
                 }
                 frames.append((label, frame))
@@ -303,7 +312,6 @@ struct InputShortcutStripPresentationTests {
         private struct MountedDetail: View {
             let keyboardUp: Bool
             let interactions: AgentDirectInputChromeContext.Interactions
-            let regular: Bool
             @State private var bar: NavigationBarBand?
 
             private var placement: AgentDetailHeaderControlPlacement {
@@ -312,22 +320,18 @@ struct InputShortcutStripPresentationTests {
 
             private let surface = AgentDetailSurfaceSwitch(current: .terminal, select: { _ in })
             var body: some View {
-                if regular {
-                    NavigationStack {
-                        detail
-                            .ignoresSafeArea(.container, edges: .top)
-                            .navigationBarTitleDisplayMode(.inline)
-                            .toolbar {
-                                ToolbarItem(placement: .topBarLeading) {
-                                    Button("Show Sidebar", systemImage: "sidebar.left") {}
-                                }
-                            }
-                            .detailHeaderBarControls(placement, palette: .system, isExpanded: .constant(false),
-                                actions: [], surfaceSwitch: surface)
-                            .background { NavigationBarTopReader { bar = $0 } }
-                    }
-                } else {
+                NavigationStack {
                     detail
+                        .ignoresSafeArea(.container, edges: .vertical)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarLeading) {
+                                Button("Show Sidebar", systemImage: "sidebar.left") {}
+                            }
+                        }
+                        .detailHeaderBarControls(placement, palette: .system, isExpanded: .constant(false),
+                            actions: [], surfaceSwitch: surface)
+                        .background { NavigationBarTopReader { bar = $0 } }
                 }
             }
 
@@ -344,7 +348,7 @@ struct InputShortcutStripPresentationTests {
                 }
                 .padding(.top, contentTop)
                 .typingNavigationHeader(headerTop: headerTop, contentTop: contentTop) {
-                    AgentDetailHeader(palette: .system, isExpanded: .constant(false), onBack: regular ? nil : {},
+                    AgentDetailHeader(palette: .system, isExpanded: .constant(false), onBack: nil,
                         surfaceSwitch: surface, controlPlacement: placement)
                         .padding(.horizontal, 12)
                         .padding(.top, headerTop)
@@ -355,15 +359,15 @@ struct InputShortcutStripPresentationTests {
 
         private enum LayoutError: Error { case switcherDidNotReachEdge(atTop: Bool) }
 
-        private static func switcher(in view: UIView) -> TerminalAgentSwitcherBar? {
-            if let bar = view as? TerminalAgentSwitcherBar { return bar }
+        private static func descendant<V: UIView>(_ type: V.Type, in view: UIView) -> V? {
+            if let match = view as? V { return match }
             for child in view.subviews {
-                if let bar = switcher(in: child) { return bar }
+                if let match = descendant(type, in: child) { return match }
             }
             return nil
         }
 
-        private static func controls(in window: UIWindow) -> [String: NSObject] {
+        private static func controls(in root: UIView) -> [String: NSObject] {
             var result: [String: NSObject] = [:]
             var visited = Set<ObjectIdentifier>()
             func visit(_ object: NSObject) {
@@ -374,7 +378,7 @@ struct InputShortcutStripPresentationTests {
                 for case let child as NSObject in object.accessibilityElements ?? [] { visit(child) }
                 (object as? UIView)?.subviews.forEach(visit)
             }
-            visit(window)
+            visit(root)
             return result
         }
     }
