@@ -11,6 +11,7 @@ final class LayoutMatrixTests: XCTestCase {
         run = UUID()
         app.launchArguments = ["--demo-screenshots", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         if scene.hasPrefix("chat-") { app.launchArguments.append("--demo-chat") }
+        if scene == "swarms" { app.launchArguments += ["-swarmRoomMode", "hive", "-swarmNativeHive", "YES"] }
         app.launchEnvironment = ["KEVIN_LAYOUT_RUN": run.uuidString, "KEVIN_LAYOUT_SCENE": scene]
         app.launchEnvironment["KEVIN_LAYOUT_PANE"] = pane
         if let capture {
@@ -159,10 +160,15 @@ final class LayoutMatrixTests: XCTestCase {
         // an already-presented picker with no Swarms entry.
         _ = try probe([], scene: "Connected fixture board Host", wait: .swarmListed)
         try tab("Swarms")
-        try both("swarms") {
-            try ready(element("swarms.host"), "Swarms header")
-            _ = try probe([], scene: "Live board terminal", wait: .boardLive)
+        let room = element("swarms.room.heeler-cmux")
+        try both("swarms-picker") { try ready(room, "Swarms picker with fixture rooms") }
+        try tap(room, "Open heeler-cmux")
+        try both("swarms-hive") {
+            try ready(element("swarms.hive.bee.coordinator"), "heeler-cmux native hive with roster")
         }
+        try tap(app.segmentedControls["swarms.room.mode"].buttons["Board"], "Open heeler-cmux board")
+        _ = try probe([], scene: "Live heeler-cmux board terminal", wait: .boardLive)
+        try both("swarms") { try ready(element("swarms.keyboard"), "Swarms board keyboard controls") }
     }
 
     func testTerminalSettings() throws {
@@ -252,7 +258,9 @@ final class LayoutMatrixTests: XCTestCase {
         case "switcher": return [["agent.header.more"], keyboard]
         case "chat-heads-up": return header + [["chat.heads-up.1"], ["chat.heads-up.2"], ["chat.heads-up.0"]]
         case "chat-question": return header + [["chat.blocked.minimize"]]
-        case "swarms": return [["swarms.keyboard"], ["swarms.host"]]
+        case "swarms-picker": return [["swarms.host"], ["swarms.room.heeler-cmux"]]
+        case "swarms-hive": return [["swarms.host"], ["swarms.room.back"], ["swarms.room.mode"], ["swarms.room.nativeToggle"]]
+        case "swarms": return [["swarms.host"], ["swarms.room.back"], ["swarms.room.mode"], ["swarms.keyboard"]]
         case "settings-keys": return [["settings.keys.native-row"], ["settings.keys.top-navigation"]]
         default: throw Failure(message: "No required controls for \(scene)")
         }

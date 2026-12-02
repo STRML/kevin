@@ -13,7 +13,7 @@ import time
 import uuid
 
 SCENES = ("agents", "terminal-down", "terminal-native", "terminal-keys", "switcher",
-          "chat-heads-up", "chat-question", "swarms", "settings-keys")
+          "chat-heads-up", "chat-question", "swarms-picker", "swarms-hive", "swarms", "settings-keys")
 DEVICES = {"iphone-17": "iPhone-17", "iphone-17-pro-max": "iPhone-17-Pro-Max", "ipad": "iPad-A16"}
 ORIENTATIONS = ("portrait", "landscape")
 APP = "com.samuelreed.kevin"
