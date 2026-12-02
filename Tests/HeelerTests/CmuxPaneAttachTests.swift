@@ -411,6 +411,8 @@ struct CmuxPaneAttachTests {
     }
 
     /// Waits for what the input queue and its retries write on their own.
+    private struct SettleTimeout: Error {}
+
     private func settles(
         _ condition: () -> Bool, within limit: Duration = .seconds(10), sourceLocation: SourceLocation = #_sourceLocation
     ) async throws {
@@ -418,7 +420,7 @@ struct CmuxPaneAttachTests {
         while !condition() {
             guard ContinuousClock.now < deadline else {
                 Issue.record("The condition did not hold within \(limit).", sourceLocation: sourceLocation)
-                return
+                throw SettleTimeout()
             }
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -866,7 +868,14 @@ extension CmuxPaneAttachTests {
             }, scroll: { input, withdrawal in
                 await self.turn?.waitUntilOpen()
                 guard !withdrawal.isCancelled else { throw TerminalAttachInputError.notSent }
-                while self.connectionHeld, !withdrawal.isCancelled { try await Task.sleep(for: .milliseconds(10)) }
+                let deadline = ContinuousClock.now + .seconds(10)
+                while self.connectionHeld, !withdrawal.isCancelled {
+                    guard ContinuousClock.now < deadline else {
+                        Issue.record("The held connection was never released or withdrawn within 10 seconds.")
+                        throw SettleTimeout()
+                    }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
                 guard !withdrawal.isCancelled else { throw TerminalAttachInputError.notSent }
                 try await self.record(input)
                 return self.receipt?(self.scrolls.count)
