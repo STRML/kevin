@@ -1,0 +1,37 @@
+# Building Kevin on build-host-1
+
+Use these scripts to build and test Kevin on build-host-1 instead of the laptop. build-host-1 compiles the app and runs the simulator suite. The Mac runs only the prebuilt live tests and the signing steps.
+
+```
+Mac: rsync the tree to the same absolute path on build-host-1
+Studio queue: borrow build-host-1 (this drains group A for the run)
+  studio-test.sh        build for testing, then the app suite (25-minute watchdog)
+  studio-live-build.sh  HeelerLiveTests bundle; the Mac runs it with test-without-building -xctestrun
+  studio-archive.sh     unsigned Release archive; copy it to the Mac
+Mac: mac-sign-archive.sh <previous archive> <new archive>, then xcodebuild -exportArchive
+Mac: compare each bundle's entitlements with the previous IPA before you upload
+```
+
+The tree must sit at the same absolute path on both machines, because SwiftPM's artifact cache records absolute paths.
+
+## Queue a run
+
+From demo-repo, run `bench/studio-cluster/queue-add <name> <job file>` with a job file like this one:
+
+```
+BOX=build-host-1
+DONE_RE='KEVIN-DONE'
+bash ~/bench/cluster-job.sh borrow build-host-1 --both-down -- env KEVIN_TREE=<tree> KEVIN_SIM_ID=<udid> KEVIN_BUILD=<n> bash <tree>/scripts/kevin-studio/studio-test.sh
+```
+
+Set `KEVIN_SIM_ID` to the simulator's UDID rather than its name: build-host-1 has two iOS 27.2 runtimes, so the name `iPhone 17` is ambiguous.
+
+## One-time setup on build-host-1 (done 2026-12-01)
+
+1. Run `sudo xcodebuild -runFirstLaunch`. CoreSimulator was older than Xcode 27.2 expects.
+2. Run `xcodebuild -downloadPlatform iOS` to install the iOS 27.2 runtime. The 27.0 image stopped loading after step 1.
+
+## Traps
+
+- iOS 27.2 refuses ad hoc signing for device builds. An unsigned archive exported as is loses `aps-environment` and the shared app group, so always run `mac-sign-archive.sh` before export and compare the entitlements with the last shipped IPA.
+- A test wait without a deadline hangs the suite and keeps group A borrowed. The watchdog in `studio-test.sh` stops the run after 25 minutes.
