@@ -17,9 +17,11 @@ import UIKit
 /// The capture is script(1) output with no timing: a replay sends it at a uniform byte rate (the capture's mean,
 /// times the speed), which loses the original redraw bursts. Copies of it joined end to end are a throughput stress
 /// test and say nothing about a room ten times the size. Run it with the capture's path in
-/// `HEELER_SWARMBOARD_TTYREC` (`TEST_RUNNER_` prefixed for xcodebuild); without it the suite is skipped.
+/// `HEELER_SWARMBOARD_TTYREC` (`TEST_RUNNER_` prefixed for xcodebuild). Without it the suite is skipped; a path
+/// that cannot be read fails it. A heartbeat off the main thread reads the longest wait of the main queue, and the
+/// footprint is read raw at its peak and after the allocator hands back what it has freed.
 @MainActor
-@Suite("Swarm board terminal replay", .serialized, .enabled(if: SwarmBoardReplay.capturePath != nil))
+@Suite("Swarm board terminal replay", .serialized, .enabled(if: SwarmBoardReplay.configuredPath != nil))
 struct SwarmBoardTerminalReplayTests {
     private static let frameBudgetMilliseconds = 33.4
     private static let footprintGrowthBudgetMB = 16.0
@@ -38,15 +40,33 @@ struct SwarmBoardTerminalReplayTests {
         try await replay(label: "swarmboard.capturegrid.10xbytes", speed: 1, copies: 10, size: .capture)
     }
 
-    /// The 60x50 stream into a phone-width board. Its grid is not the one it was recorded at, so the picture is
-    /// not the board's: this reads the cost of the width, not what the board looks like there.
-    @Test func atThePhoneWidthTheCaptureReplayedAtItsOwnRateKeepsEveryFrameAndStaysFlat() async throws {
-        try await replay(label: "swarmboard.phonewidth.1x", speed: 1, copies: 1, size: .phone)
+    /// The 60x50 stream into a board in a 390 x 844 window. This is a constrained width, not a folded Duo layout, and
+    /// its grid is not the one the stream was recorded at: it reads the cost of the width, not the board there.
+    @Test func inA390PointWindowTheCaptureReplayedAtItsOwnRateKeepsEveryFrameAndStaysFlat() async throws {
+        try await replay(label: "swarmboard.window390x844.1x", speed: 1, copies: 1, size: .window(390, 844))
+    }
+
+    /// The same stream in a window the size of the Duo's outer panel (466 x 678). It is the window's size only: the
+    /// folded layout and the grid the board would be recorded at there are not checked.
+    @Test func inA466x678WindowTheCaptureReplayedAtItsOwnRateKeepsEveryFrameAndStaysFlat() async throws {
+        try await replay(label: "swarmboard.window466x678.1x", speed: 1, copies: 1, size: .window(466, 678))
     }
 
     private enum Size {
         case capture
-        case phone
+        case window(CGFloat, CGFloat)
+
+        var isCapture: Bool {
+            if case .capture = self { return true }
+            return false
+        }
+
+        var windowSize: CGSize {
+            switch self {
+            case .capture: CGSize(width: 390, height: 700)
+            case .window(let width, let height): CGSize(width: width, height: height)
+            }
+        }
     }
 
     private struct Second {
@@ -100,6 +120,40 @@ struct SwarmBoardTerminalReplayTests {
             seconds[index].frames += 1
             seconds[index].worstGap = max(seconds[index].worstGap, gap)
             if gap > SwarmBoardTerminalReplayTests.frameBudgetMilliseconds { seconds[index].late += 1 }
+        }
+    }
+
+    /// A timer off the main thread that asks the main queue to answer every 5 ms: the longest wait for an answer is
+    /// the longest the main thread went without serving its queue, whether or not a frame was due.
+    private final class Heartbeat: @unchecked Sendable {
+        private let lock = NSLock()
+        private var worst = 0.0
+        private var timer: DispatchSourceTimer?
+        private let queue = DispatchQueue(label: "swarm-replay.heartbeat", qos: .userInteractive)
+
+        func start() {
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now(), repeating: .milliseconds(5))
+            timer.setEventHandler { [weak self] in
+                let asked = CACurrentMediaTime()
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    let waited = (CACurrentMediaTime() - asked) * 1000
+                    self.lock.lock()
+                    self.worst = max(self.worst, waited)
+                    self.lock.unlock()
+                }
+            }
+            timer.resume()
+            self.timer = timer
+        }
+
+        func stop() -> Double {
+            timer?.cancel()
+            timer = nil
+            lock.lock()
+            defer { lock.unlock() }
+            return worst
         }
     }
 
@@ -227,16 +281,16 @@ struct SwarmBoardTerminalReplayTests {
     }
 
     private static func mountedRig(_ size: Size) async throws -> Rig {
-        let rig = try Rig(width: 390, height: size == .phone ? 844 : 700)
-        if size == .capture { try await rig.fit(cols: 60, rows: 50) }
+        let rig = try Rig(width: size.windowSize.width, height: size.windowSize.height)
+        if size.isCapture { try await rig.fit(cols: 60, rows: 50) }
         try await rig.waitForLiveAttach()
-        _ = await rig.transport.emitAttachOutput(Data("\u{1B}[?1049h\u{1B}[?1000h\u{1B}[?1006h".utf8))
         try await Task.sleep(for: .milliseconds(300))
         return rig
     }
 
     private func replay(label: String, speed: Double, copies: Int, size: Size) async throws {
-        let capture = try #require(SwarmBoardReplay.capture(), "the capture could not be read")
+        let path = try #require(SwarmBoardReplay.configuredPath)
+        let capture = try #require(SwarmBoardReplay.capture(), "the capture at \(path) could not be read")
         let stream = (0..<copies).reduce(into: Data()) { $0.append(capture) }
 
         let reference = try await Self.mountedRig(size)
@@ -247,20 +301,32 @@ struct SwarmBoardTerminalReplayTests {
         #expect(expected.contains("esc back"), "the board's key legend never reached the reference viewport")
 
         let rig = try await Self.mountedRig(size)
-        let grid = rig.terminal?.measuredGrid
+        let terminal = try #require(rig.terminal, "the board mounted no terminal view")
+        let grid = terminal.measuredGrid
+        let visible = terminal.window != nil && !terminal.isHidden && terminal.bounds.width > 0 && terminal.bounds.height > 0
+        #expect(visible, "the board's terminal view was not mounted and visible")
         #expect(grid?.cols == referenceGrid?.cols && grid?.rows == referenceGrid?.rows, "the two boards measured different grids")
-        if size == .capture {
+        if size.isCapture {
             #expect((grid?.cols ?? 0) >= 60 && (grid?.rows ?? 0) >= 50, "the board measured \(String(describing: grid)), under 60x50")
         }
         let baseMB = Self.relievedFootprintMB()
+        var peakMB = baseMB
 
         let rate = Double(capture.count) / SwarmBoardReplay.capturedSeconds * speed * Double(copies)
         let duration = Double(stream.count) / rate
         let probe = Probe()
+        let heartbeat = Heartbeat()
         probe.start()
+        heartbeat.start()
+        var heartbeatWorst: Double?
+        defer {
+            probe.stop()
+            if heartbeatWorst == nil { _ = heartbeat.stop() }
+        }
         let began = ContinuousClock.now
         var sent = 0
-        var sampled = 0
+        var sampledSecond = 0
+        var lastPeakSample = ContinuousClock.now
         var midChecked = false
         while sent < stream.count {
             try await Task.sleep(for: .milliseconds(8))
@@ -271,9 +337,14 @@ struct SwarmBoardTerminalReplayTests {
             _ = await rig.transport.emitAttachOutput(piece)
             probe.sent(bytes: piece.count)
             sent = due
-            if Int(elapsed) > sampled {
-                sampled = Int(elapsed)
-                probe.sampleFootprint(Self.footprintMB())
+            if Self.seconds(since: lastPeakSample) >= 0.25 {
+                lastPeakSample = ContinuousClock.now
+                let now = Self.footprintMB()
+                peakMB = max(peakMB, now)
+                if Int(elapsed) > sampledSecond {
+                    sampledSecond = Int(elapsed)
+                    probe.sampleFootprint(now)
+                }
             }
             if !midChecked, elapsed > duration / 2 {
                 midChecked = true
@@ -282,6 +353,7 @@ struct SwarmBoardTerminalReplayTests {
                 #expect(middle.filter { !$0.isWhitespace }.count > 200, "half way the board was close to blank")
             }
         }
+        let sendSeconds = Self.seconds(since: began)
         let lastSent = ContinuousClock.now
         var drained = rig.viewport() == expected
         while !drained, Self.seconds(since: lastSent) < 15 {
@@ -290,6 +362,9 @@ struct SwarmBoardTerminalReplayTests {
         }
         let drainSeconds = Self.seconds(since: lastSent)
         probe.stop()
+        let worstStall = heartbeat.stop()
+        heartbeatWorst = worstStall
+        peakMB = max(peakMB, Self.footprintMB())
         let endMB = Self.relievedFootprintMB()
         await rig.close()
 
@@ -302,15 +377,17 @@ struct SwarmBoardTerminalReplayTests {
         let late = probe.gaps.filter { $0 > Self.frameBudgetMilliseconds }.count
         let growth = endMB - baseMB
         print(
-            "PERF \(label) grid=\(grid.map { "\($0.cols)x\($0.rows)" } ?? "?") bytes=\(stream.count) seconds=\(Self.round(duration)) "
-                + "frames=\(probe.gaps.count) p50GapMs=\(Self.round(Self.percentile(probe.gaps, 0.5))) "
-                + "p99GapMs=\(Self.round(Self.percentile(probe.gaps, 0.99))) worstGapMs=\(Self.round(worstGap)) late=\(late) "
+            "PERF \(label) grid=\(grid.map { "\($0.cols)x\($0.rows)" } ?? "?") visible=\(visible) bytes=\(stream.count) "
+                + "plannedS=\(Self.round(duration)) sendS=\(Self.round(sendSeconds)) frames=\(probe.gaps.count) "
+                + "p50GapMs=\(Self.round(Self.percentile(probe.gaps, 0.5))) p99GapMs=\(Self.round(Self.percentile(probe.gaps, 0.99))) "
+                + "worstGapMs=\(Self.round(worstGap)) late=\(late) worstMainStallMs=\(Self.round(worstStall)) "
                 + "drainedAfterLastSendS=\(Self.round(drainSeconds)) viewportMatchesReference=\(drained) "
-                + "baseMB=\(Self.round(baseMB)) endMB=\(Self.round(endMB)) growthMB=\(Self.round(growth))")
+                + "baseMB=\(Self.round(baseMB)) peakMB=\(Self.round(peakMB)) endMB=\(Self.round(endMB)) growthMB=\(Self.round(growth))")
 
         #expect(drained, "the board's viewport still differed from the reference \(drainSeconds) s after the last byte was sent")
         #expect(probe.gaps.count >= Int(duration * 30), "the display link ticked \(probe.gaps.count) times in \(duration) s")
         #expect(worstGap <= Self.frameBudgetMilliseconds, "a frame came \(worstGap) ms after the one before it")
+        #expect(worstStall <= Self.frameBudgetMilliseconds, "the main thread went \(worstStall) ms without serving its queue")
         #expect(growth <= Self.footprintGrowthBudgetMB, "the process holds \(growth) MB more after the replay")
         #if targetEnvironment(simulator)
             #expect(baseMB > 0 && endMB > 0, "the footprint was not read")
@@ -321,14 +398,13 @@ struct SwarmBoardTerminalReplayTests {
 enum SwarmBoardReplay {
     static let capturedSeconds = 45.0
 
-    static var capturePath: String? {
-        let environment = ProcessInfo.processInfo.environment
-        if let path = environment["HEELER_SWARMBOARD_TTYREC"], FileManager.default.fileExists(atPath: path) { return path }
-        return nil
+    /// The path a job was configured with. Naming one that is not there fails the suite, not skips it.
+    static var configuredPath: String? {
+        ProcessInfo.processInfo.environment["HEELER_SWARMBOARD_TTYREC"].flatMap { $0.isEmpty ? nil : $0 }
     }
 
     static func capture() -> Data? {
-        capturePath.flatMap { FileManager.default.contents(atPath: $0) }
+        configuredPath.flatMap { FileManager.default.contents(atPath: $0) }
     }
 }
 #endif
