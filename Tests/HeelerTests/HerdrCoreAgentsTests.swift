@@ -173,7 +173,7 @@ struct HerdrCoreAgentsTests {
         defer { store.setHosts([]) }
         store.setHosts([host, tui])
         await store.resume()
-        try await waitUntil("both Hosts listed") { store.agents.count == 3 }
+        try await waitUntil("both Hosts published to the list") { store.chatDisplayAgents.count == 3 }
 
         let presentation = list()
         let byHost = presentation.sections(hosts: [host, tui], console: store)
@@ -212,16 +212,27 @@ struct HerdrCoreAgentsTests {
             ], document: Self.zetaThenAlpha)
         defer { store.setHosts([]) }
 
-        #expect(store.agents.map(\.agent.paneID) == ["z2", "z1", "a1"])
-        #expect(list().workspaceSections(hosts: [host], console: store).map(\.title) == ["Zeta", "Alpha"])
+        let desktopOrder = ["z2", "z1", "a1"]
+        let presentation = list()
+        try await waitUntil("three desktop panes on the list") { store.chatDisplayAgents.count == 3 }
+        #expect(store.agents.map(\.agent.paneID) == desktopOrder)
+        #expect(store.switcherAgents.map(\.agent.paneID) == desktopOrder)
+        #expect(presentation.workspaceSections(hosts: [host], console: store).map(\.title) == ["Zeta", "Alpha"])
 
         await transport.deliver(
             Self.statusEvent(sequence: 2, terminal: "a1", Self.report("blocked", app: "claude-code")))
         try await waitUntil("the Blocked Agent") { agent(store, "a1")?.agent.status == .blocked }
 
-        // Who needs you still comes first, and their Workspace with them.
-        #expect(store.agents.map(\.agent.paneID) == ["a1", "z2", "z1"])
-        #expect(list().workspaceSections(hosts: [host], console: store).map(\.title) == ["Alpha", "Zeta"])
+        // The live inventory can lead the next display publication by a quarter second.
+        try await waitUntil("Alpha's Blocked status on the list") {
+            store.chatDisplayAgents.contains { $0.id.paneID == "a1" && $0.agent.status == .blocked }
+        }
+        let priorityOrder = ["a1", "z2", "z1"]
+        #expect(store.agents.map(\.agent.paneID) == priorityOrder)
+        #expect(store.chatDisplayAgents.map(\.agent.paneID) == priorityOrder)
+        #expect(presentation.workspaceSections(hosts: [host], console: store).map(\.title) == ["Alpha", "Zeta"])
+        #expect(store.switcherAgents.map(\.agent.paneID) == desktopOrder)
+        #expect(store.switcherAgents.last?.agent.status == .blocked)
     }
 
     // MARK: Deltas
