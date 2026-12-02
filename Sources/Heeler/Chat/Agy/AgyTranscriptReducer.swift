@@ -31,6 +31,9 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
     /// projection: any step that lands elsewhere than the end of the file
     /// starts a new one, and a saved projection of another one is no use.
     private var lineage = UUID()
+    /// Timers and crons launched above the window that still run, so a fire
+    /// or a kill read below it finds them.
+    private var carriedSchedules: [String: ActiveSchedule] = [:]
 
     private mutating func ownCaches() {
         if !isKnownUniquelyReferenced(&toolCache) { toolCache = toolCache.copy() }
@@ -104,6 +107,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
     }
 
     mutating func drop(before offset: UInt64) {
+        carriedSchedules = checkpoint.schedulesLaunched(before: offset)
         ownCaches()
         toolCache.removeAll()
         let dropped = orderedSteps.firstIndex { $0.offset >= offset } ?? orderedSteps.count
@@ -126,7 +130,9 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             projection = saved.projection
             read = saved.count
         } else {
-            projection = Projection(activity: context.activity, windowStart: context.windowStart, toolCache: toolCache)
+            projection = Projection(
+                activity: context.activity, windowStart: context.windowStart, toolCache: toolCache,
+                schedules: carriedSchedules)
             // A fork's file starts where its parent stopped numbering,
             // without the parent's steps.
             if context.windowStart == 0, let first = ordered.first, let index = first.stepIndex, index > 0 {
@@ -330,7 +336,15 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         let isCron: Bool
         let maxIterations: Int?
         let timerCondition: String?
-        var firedCount = 0
+        /// Offsets of the fires seen, kept only when `maxIterations` counts them.
+        /// A seed carries the ones before the cut, and a fire read again from an
+        /// older page is counted once.
+        var fireOffsets: [UInt64] = []
+        var firedCount: Int { fireOffsets.count }
+        mutating func recordFire(at offset: UInt64) {
+            guard maxIterations != nil, !fireOffsets.contains(offset) else { return }
+            fireOffsets.append(offset)
+        }
     }
 
     /// The rows of the calls already built, so a projection over a long
@@ -423,6 +437,12 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             return saved?.projection.earliestUnfinishedCall
         }
 
+        func schedulesLaunched(before offset: UInt64) -> [String: ActiveSchedule] {
+            lock.lock()
+            defer { lock.unlock() }
+            return saved?.projection.schedulesLaunched(before: offset) ?? [:]
+        }
+
         func save(
             _ projection: Projection, lineage: UUID, activity: ChatAgentActivity, windowStart: UInt64,
             steps: [AgyStep]
@@ -465,10 +485,24 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             return running.filter { !$0.stoppedByRestart }.map(\.callOffset).min()
         }
 
-        init(activity: ChatAgentActivity, windowStart: UInt64 = 0, toolCache: ToolActivityCache) {
+        func schedulesLaunched(before offset: UInt64) -> [String: ActiveSchedule] {
+            schedules.filter { $0.value.callIndex.map { calls[$0].callOffset < offset } ?? true }
+                .mapValues { schedule in
+                    ActiveSchedule(
+                        callIndex: nil, isCron: schedule.isCron, maxIterations: schedule.maxIterations,
+                        timerCondition: schedule.timerCondition,
+                        fireOffsets: schedule.fireOffsets.filter { $0 < offset })
+                }
+        }
+
+        init(
+            activity: ChatAgentActivity, windowStart: UInt64 = 0, toolCache: ToolActivityCache,
+            schedules: [String: ActiveSchedule] = [:]
+        ) {
             self.activity = activity
             self.windowStart = windowStart
             self.toolCache = toolCache
+            self.schedules = schedules
             open = OpenTurn(turn: nil, isAboveWindow: true, startedAt: nil, isCompact: false)
         }
 
@@ -723,7 +757,11 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                         calls[subCall].subagentEnd = .init(outcome: .killed, text: nil, line: nil)
                     }
                     let workID = Self.subagentWorkID(subagentID)
-                    if let workIndex = backgroundIndexByID[workID],
+                    if backgroundIndexByID[workID] == nil, windowStart > 0 {
+                        endBackgroundWork(
+                            id: workID, state: .stopped, offset: result.offset, step: result,
+                            fallbackDate: result.createdAt ?? calls[callIndex].callCreatedAt)
+                    } else if let workIndex = backgroundIndexByID[workID],
                         transcript.backgroundWork[workIndex].state == .running
                     {
                         endBackgroundWork(
@@ -732,6 +770,10 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                     }
                 }
             case "kill_all":
+                if transcript.backgroundWorkKindStops[.subagent] == nil {
+                    transcript.backgroundWorkKindStops[.subagent] = ChatBackgroundWorkEnd(
+                        state: .stopped, offset: result.offset, endedAt: result.createdAt ?? calls[callIndex].callCreatedAt)
+                }
                 for subCall in subagents.values
                 where calls[subCall].subagentEnd == nil && !calls[subCall].stoppedByRestart {
                     calls[subCall].subagentEnd = .init(outcome: .killed, text: nil, line: nil)
@@ -801,7 +843,11 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                     calls[taskCall].killedByManageTask = true
                 }
                 let workID = Self.taskWorkID(taskID)
-                if let workIndex = backgroundIndexByID[workID], transcript.backgroundWork[workIndex].state == .running {
+                if backgroundIndexByID[workID] == nil, windowStart > 0 {
+                    endBackgroundWork(
+                        id: workID, state: .stopped, offset: result.offset, step: result,
+                        fallbackDate: result.createdAt ?? calls[callIndex].callCreatedAt)
+                } else if let workIndex = backgroundIndexByID[workID], transcript.backgroundWork[workIndex].state == .running {
                     endBackgroundWork(
                         id: workID, state: .stopped, offset: result.offset, step: result,
                         fallbackDate: result.createdAt ?? calls[callIndex].callCreatedAt)
@@ -847,6 +893,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                                     id: workID, kind: .timer, title: title, subtitle: subtitle,
                                     state: .running, launchOffset: 0, launchedAt: startTime ?? result.createdAt,
                                     lastActivityAt: result.createdAt))
+                            applyRecordedEnd(workID)
                         } else {
                             let kind: ChatBackgroundWorkItem.Kind = toolName == "run_workflow" ? .workflow : .command
                             let fallback = kind == .workflow ? String(localized: "Workflow") : String(localized: "Command")
@@ -856,6 +903,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                                     id: workID, kind: kind, title: title, subtitle: summary == title ? nil : summary,
                                     state: .running, launchOffset: 0, launchedAt: startTime ?? result.createdAt,
                                     lastActivityAt: result.createdAt))
+                            applyRecordedEnd(workID)
                         }
                     }
                 }
@@ -886,7 +934,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                     cancelTimers(triggeredBy: [sender], excluding: sender, offset: step.offset, step: step)
                     let workID = Self.taskWorkID(sender)
                     if active.isCron {
-                        active.firedCount += 1
+                        active.recordFire(at: step.offset)
                         if let workIndex = backgroundIndexByID[workID] {
                             let seenAt = Self.endDate(of: step, launchedAt: transcript.backgroundWork[workIndex].launchedAt)
                             transcript.backgroundWork[workIndex].lastActivityAt =
@@ -920,6 +968,10 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                     endBackgroundWork(id: workID, state: .completed, offset: step.offset, step: step)
                     return
                 }
+                if windowStart > 0 {
+                    // A reply from a subagent launched above the window.
+                    endBackgroundWork(id: workID, state: .completed, offset: step.offset, step: step)
+                }
             }
             guard let text = step.systemMessageText, text.hasPrefix(AgyTranscriptReducer.restartNotice) else {
                 if let sender = step.systemMessage?.sender {
@@ -942,6 +994,11 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             }
             // agy adds the notice to every resumed conversation; it says
             // something only when a task or subagent was still running.
+            for kind in [ChatBackgroundWorkItem.Kind.subagent, .command, .timer, .workflow]
+            where transcript.backgroundWorkKindStops[kind] == nil {
+                transcript.backgroundWorkKindStops[kind] = ChatBackgroundWorkEnd(
+                    state: .stopped, offset: step.offset, endedAt: step.createdAt)
+            }
             let stoppedTasks = tasks.values.filter {
                 calls[$0].taskEnd == nil && !calls[$0].killedByManageTask && !calls[$0].stoppedByRestart
                     && !calls[$0].scheduleEnded && !(calls[$0].name == "schedule" && calls[$0].isDaemon)
@@ -1136,11 +1193,24 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             }
         }
 
+        /// Work a task listing names that ended in the loaded steps, before
+        /// the listing, which has no launch to show it with.
+        private mutating func applyRecordedEnd(_ id: String) {
+            guard let end = transcript.backgroundWorkEnds[id], let index = backgroundIndexByID[id] else { return }
+            transcript.backgroundWork[index].apply(end)
+        }
+
         private mutating func endBackgroundWork(
             id: String, state: ChatBackgroundWorkItem.State, offset: UInt64, step: AgyStep,
             fallbackDate: Date? = nil
         ) {
-            guard let index = backgroundIndexByID[id] else { return }
+            guard let index = backgroundIndexByID[id] else {
+                // Work launched above the window: the engine carries it, and
+                // this ends it.
+                transcript.backgroundWorkEnds[id] = ChatBackgroundWorkEnd(
+                    state: state, offset: offset, endedAt: fallbackDate ?? Self.endDate(of: step, launchedAt: nil))
+                return
+            }
             let launchedAt = transcript.backgroundWork[index].launchedAt
             transcript.backgroundWork[index].state = state
             transcript.backgroundWork[index].endOffset = offset

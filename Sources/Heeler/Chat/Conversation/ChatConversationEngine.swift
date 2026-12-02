@@ -483,6 +483,8 @@ actor ChatConversationEngine {
     /// Teammates the Host showed running that no loaded record launched,
     /// by agent id, carried into every projection like saved work.
     private var foundTeammates: [String: ChatBackgroundWorkItem] = [:]
+    /// Work still running that a trim of the window let go of the launch of.
+    private var droppedWork: [String: ChatBackgroundWorkItem] = [:]
     private let agyBackgroundWorkLimits: AgyBackgroundWorkFollower.Limits
     private var agyBackgroundWork = AgyBackgroundWorkFollower()
     private struct FollowedSwarmWorker {
@@ -1808,6 +1810,7 @@ actor ChatConversationEngine {
         }
         self.source = source
         self.reducer = reducer
+        droppedWork = [:]
         isCacheBacked = false
         hasFollowed = true
         olderUnreadable = false
@@ -1870,19 +1873,53 @@ actor ChatConversationEngine {
 
     /// The most steps and bytes a window holds while the timeline follows the
     /// tail; it is let go of down to this once a quarter over.
-    static let windowLimit = (count: 2_000, bytes: 4 << 20)
+    private var windowLimit = (count: 2_000, bytes: 4 << 20)
+
+    func setWindowLimit(count: Int, bytes: Int) {
+        windowLimit = (count, bytes)
+    }
+
+    private static func quarterOver(_ limit: Int) -> Int {
+        limit > Int.max - limit / 4 ? Int.max : limit + limit / 4
+    }
+
+    /// Work the window let go of the launch of, kept until it ends: running
+    /// work stays, and only the newest few that finished stay to be shown.
+    private static let keptFinishedWork = 16
+
+    private func pruneDroppedWork(windowStart: UInt64) {
+        droppedWork = droppedWork.filter { $0.value.launchOffset < windowStart }
+        let finished = droppedWork.values.filter { $0.state != .running }
+            .sorted { ($0.endOffset ?? 0) > ($1.endOffset ?? 0) }
+        for item in finished.dropFirst(Self.keptFinishedWork) { droppedWork[item.id] = nil }
+    }
 
     /// Lets go of the top of a window nobody is looking at: the timeline
     /// follows the tail, so what it shows is the newest entries. The records
     /// stay in the file, and a request for older history reads them again.
+    /// The reducer projects first, so the work it keeps in the window is
+    /// found in the lines this poll read, and work it must let go of is kept
+    /// here until it ends.
     private func trimWindowIfNeeded() {
-        guard context.followsTail, olderSearch == nil, var current = source, let start = current.windowStart
+        let limit = windowLimit
+        let trigger = (count: Self.quarterOver(limit.count), bytes: Self.quarterOver(limit.bytes))
+        guard context.followsTail, olderSearch == nil, var current = source, let start = current.windowStart,
+            reducer?.trimOffset(maxCount: trigger.count, maxBytes: trigger.bytes) != nil
         else { return }
-        let limit = Self.windowLimit
-        guard
-            reducer?.trimOffset(maxCount: limit.count + limit.count / 4, maxBytes: limit.bytes + limit.bytes / 4) != nil,
+        var projecting = context
+        projecting.windowStart = start
+        guard let fresh = reducer?.transcript(projecting),
             let cut = reducer?.trimOffset(maxCount: limit.count, maxBytes: limit.bytes), cut > start
         else { return }
+        var seen = fresh
+        if !droppedWork.isEmpty {
+            seen.carryBackgroundWork(
+                droppedWork.values.sorted { $0.id < $1.id }, launchedBefore: start, latestPromptOffset: nil)
+        }
+        for item in seen.backgroundWork
+        where droppedWork[item.id] != nil || (item.state == .running && item.launchOffset < cut) {
+            droppedWork[item.id] = item
+        }
         reducer?.drop(before: cut)
         current.dropWindow(before: cut)
         source = current
@@ -1946,6 +1983,12 @@ actor ChatConversationEngine {
         if !foundTeammates.isEmpty {
             transcript.carryBackgroundWork(
                 foundTeammates.values.sorted { $0.id < $1.id }, launchedBefore: windowStart, latestPromptOffset: nil)
+        }
+        if !droppedWork.isEmpty {
+            transcript.carryBackgroundWork(
+                droppedWork.values.sorted { $0.id < $1.id }, launchedBefore: windowStart, latestPromptOffset: nil)
+            for item in transcript.backgroundWork where droppedWork[item.id] != nil { droppedWork[item.id] = item }
+            pruneDroppedWork(windowStart: windowStart)
         }
         if let directory = transcript.links.relocatedCwd { relocatedDirectory = directory }
         let older: ChatOlderHistory =
