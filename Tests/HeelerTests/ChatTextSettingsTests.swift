@@ -326,15 +326,21 @@ struct ChatTextSettingsTests {
         let window = try makeWindow(hosting: controller)
         defer { window.isHidden = true }
         var generation = 0
+        var revision = 0
 
+        /// A new generation reloads the timeline like a new conversation; the same one with a
+        /// bumped revision is an update, where only rows whose revision or placement changed are
+        /// configured again.
         func height(
-            of id: ChatRowID, in density: AgentDisplayDensity, percent: Int, rows: [ChatRow]
+            of id: ChatRowID, in density: AgentDisplayDensity, percent: Int, rows: [ChatRow],
+            sameGeneration: Bool = false
         ) async throws -> CGFloat {
             controller.setTypography(size: .large, font: .system, percent: percent, density: density)
             window.updateTraitsIfNeeded()
             window.layoutIfNeeded()
-            generation += 1
-            controller.apply(ChatTimelineState(generation: generation, revision: generation, rows: rows, isReady: true))
+            if !sameGeneration { generation += 1 }
+            revision += 1
+            controller.apply(ChatTimelineState(generation: generation, revision: revision, rows: rows, isReady: true))
             var last: CGFloat = 0
             let deadline = ContinuousClock.now + .seconds(2)
             while ContinuousClock.now < deadline {
@@ -370,10 +376,19 @@ struct ChatTextSettingsTests {
         #expect(abs(afterText - afterPlain - 3) <= 0.5)
         // First, the builder's 8 pt is 6 in compact.
         #expect(abs(afterText - first - 4) <= 0.5)
-        // A fold takes the plain row away: the user row is configured again, with the gap of the row it now follows.
-        _ = try await height(of: user.id, in: .compact, percent: 100, rows: [assistant, plain, user])
-        let folded = try await height(of: user.id, in: .compact, percent: 100, rows: [assistant, user])
+        // A fold takes the plain row away in the same generation and the user row keeps its own
+        // revision: only its placement differs, and its cell is configured again with the gap of
+        // the row it now follows.
+        let before = try await height(of: user.id, in: .compact, percent: 100, rows: [assistant, plain, user])
+        #expect(abs(before - afterPlain) <= 0.5)
+        let folded = try await height(
+            of: user.id, in: .compact, percent: 100, rows: [assistant, user], sameGeneration: true)
         #expect(abs(folded - afterText) <= 0.5)
+        #expect(folded - before >= 2.5)
+        // And back: the row returns, and the gap loses its 3 pt again.
+        let unfolded = try await height(
+            of: user.id, in: .compact, percent: 100, rows: [assistant, plain, user], sameGeneration: true)
+        #expect(abs(unfolded - before) <= 0.5)
         // The gap grows with the Chat text size.
         let afterTextLarge = try await height(of: user.id, in: .compact, percent: 160, rows: [assistant, user])
         let afterToolLarge = try await height(of: user.id, in: .compact, percent: 160, rows: [tool, user])
