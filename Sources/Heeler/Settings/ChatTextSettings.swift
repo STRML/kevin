@@ -96,12 +96,14 @@ enum AgentDisplayDensity: String, CaseIterable, Sendable {
         return max(0, base * CGFloat(percent) / 100 - slack)
     }
 
-    /// How much blank room a tap-target row has above and below its line of Chat
-    /// text: a 44 pt row around a line that grows with the text size. The gap
-    /// beside such a row is counted from the line, so this comes off it.
-    func actionRowSlack(percent: Int) -> CGFloat {
-        guard self == .compact else { return 0 }
-        return max(0, (Self.controlHeight - ChatTextMetrics.standard.lineHeight * CGFloat(percent) / 100) / 2)
+    /// How much blank room a tool row has above and below its line of Chat text:
+    /// its height, 44 pt for a tap target and 28 pt for a plain row, around a line
+    /// that grows with the text size. The gap beside such a row is counted from
+    /// the line, so this comes off it.
+    func toolRowSlack(_ kind: ChatToolRowKind?, percent: Int) -> CGFloat {
+        guard self == .compact, let kind else { return 0 }
+        let height = toolRowHeight(hasAction: kind == .actionable)
+        return max(0, (height - ChatTextMetrics.standard.lineHeight * CGFloat(percent) / 100) / 2)
     }
 
     var title: String { self == .compact ? String(localized: "Compact") : String(localized: "Comfortable") }

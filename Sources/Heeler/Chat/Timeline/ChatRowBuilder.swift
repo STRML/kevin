@@ -71,8 +71,7 @@ actor ChatRowBuilder {
         if hasOlderRow {
             let source = Source.older(input.older)
             let spacing = Self.spacing(before: source, after: nil)
-            let memo = buildMemo(
-                id: .olderHistory, source: source, spacing: spacing, follows: false, existing: olderMemo)
+            let memo = buildMemo(id: .olderHistory, source: source, spacing: spacing, existing: olderMemo)
             olderMemo = memo
             rows.append(memo.row)
         } else {
@@ -99,15 +98,12 @@ actor ChatRowBuilder {
                 }
                 let source = Source.entry(entry.content)
                 let spacing = Self.spacing(before: source, after: previousContent)
-                let follows = previousContent?.isToolRow ?? false
                 let existing = entryMemos[id]
                 let memo: Memo
-                if let existing, existing.topSpacing == spacing, existing.source == source,
-                    existing.row.followsToolRow == follows
-                {
+                if let existing, existing.topSpacing == spacing, existing.source == source {
                     memo = existing
                 } else {
-                    memo = buildMemo(id: id, source: source, spacing: spacing, follows: follows, existing: existing)
+                    memo = buildMemo(id: id, source: source, spacing: spacing, existing: existing)
                     entryMemos[id] = memo
                 }
                 entryRows.append(memo.row)
@@ -136,15 +132,12 @@ actor ChatRowBuilder {
                 }
                 let source = Source.pending(echo)
                 let spacing = Self.spacing(before: source, after: rows.last?.content)
-                let follows = rows.last?.content.isToolRow ?? false
                 let existing = pendingMemos[id]
                 let memo: Memo
-                if let existing, existing.topSpacing == spacing, existing.source == source,
-                    existing.row.followsToolRow == follows
-                {
+                if let existing, existing.topSpacing == spacing, existing.source == source {
                     memo = existing
                 } else {
-                    memo = buildMemo(id: id, source: source, spacing: spacing, follows: follows, existing: existing)
+                    memo = buildMemo(id: id, source: source, spacing: spacing, existing: existing)
                     pendingMemos[id] = memo
                 }
                 rows.append(memo.row)
@@ -167,12 +160,8 @@ actor ChatRowBuilder {
         cachedEntryRows = []
     }
 
-    private func buildMemo(
-        id: ChatRowID, source: Source, spacing: CGFloat, follows: Bool, existing: Memo?
-    ) -> Memo {
-        if let existing, existing.topSpacing == spacing, existing.source == source,
-            existing.row.followsToolRow == follows
-        {
+    private func buildMemo(id: ChatRowID, source: Source, spacing: CGFloat, existing: Memo?) -> Memo {
+        if let existing, existing.topSpacing == spacing, existing.source == source {
             return existing
         }
         lastRevision += 1
@@ -195,7 +184,6 @@ actor ChatRowBuilder {
             content: builtContent,
             revision: lastRevision,
             topSpacing: spacing,
-            followsToolRow: follows,
             precomputedMarkedText: markedText,
             precomputedMessageImages: messageImages,
             precomputedInlineDiffs: inlineDiffs)
