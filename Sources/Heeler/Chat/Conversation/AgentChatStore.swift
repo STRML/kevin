@@ -263,6 +263,9 @@ final class AgentChatStore {
     /// Whether a Chat view is showing this conversation.
     private(set) var isVisible = false
     private(set) var isReadingSavedCopy = true
+    private(set) var catchUpPresentation = ChatCatchUp.Presentation.none
+    @ObservationIgnored private var catchUp = ChatCatchUp()
+    @ObservationIgnored private var catchUpTimer: Task<Void, Never>?
     /// Changes whenever Chat starts following another conversation, which
     /// the timeline opens at its end instead of diffing into.
     private(set) var conversationGeneration = 0
@@ -916,6 +919,7 @@ final class AgentChatStore {
         isVisible = true
         hasBeenShown = true
         ChatOpenTrace.mark(.shown, agentID)
+        if viewers.count == 1 { beginCatchUp() }
         needsAgentRefresh = true
         needsLaunchCheck = true
         needsAgyScreenCheck = true
@@ -936,9 +940,39 @@ final class AgentChatStore {
         viewers.remove(viewer)
         guard viewers.isEmpty else { return }
         isVisible = false
+        updateCatchUp { $0.hidden() }
         stopLoop()
         startLoop(afterPause: true)
         blocked.hide()
+    }
+
+    private func beginCatchUp() {
+        updateCatchUp {
+            $0.shown(hasSavedCopy: !conversation.transcript.entries.isEmpty, at: now())
+            if !isHostConnected { $0.linkDown(at: now()) }
+        }
+    }
+
+    /// Applies a change to the catch-up signal and keeps one timer running
+    /// for as long as the signal has to change by itself: the seconds of a
+    /// reconnect, and the end of "Up to date".
+    private func updateCatchUp(_ change: (inout ChatCatchUp) -> Void) {
+        change(&catchUp)
+        let presentation = catchUp.presentation(at: now())
+        if catchUpPresentation != presentation { catchUpPresentation = presentation }
+        catchUpTimer?.cancel()
+        catchUpTimer = nil
+        let delay: Duration
+        switch presentation {
+        case .reconnecting: delay = .seconds(1)
+        case .upToDate: delay = .seconds(ChatCatchUp.upToDateDuration)
+        case .none, .updating: return
+        }
+        catchUpTimer = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.updateCatchUp { _ in }
+        }
     }
 
     /// The Chat views on screen, for a store that takes this one's place.
@@ -953,6 +987,7 @@ final class AgentChatStore {
 
     func resume() {
         isSuspended = false
+        if isVisible { beginCatchUp() }
         consecutiveAgentRefreshLinkFailures = 0
         needsAgentRefresh = true
         needsLaunchCheck = true
@@ -1191,9 +1226,11 @@ final class AgentChatStore {
         isHostConnected = isConnected
         refreshBackgroundWork()
         guard isConnected else {
+            if isVisible { updateCatchUp { $0.linkDown(at: now()) } }
             if isWatchingWhileHidden { stopLoop() }
             return
         }
+        if isVisible { updateCatchUp { $0.linkUp() } }
         // Whatever happened meanwhile sent no event this Chat saw, and opens
         // that failed while offline backed off against no Host rather than a
         // missing transcript.
@@ -1649,6 +1686,7 @@ final class AgentChatStore {
             lastAppliedRead = read
             if !snapshot.hasUnreadRecords { readToEndStartedAt = readStart }
             ChatOpenTrace.mark(.current, agentID)
+            updateCatchUp { $0.readSucceeded(at: now()) }
         }
         matchSends()
         if startSendReadBack() { matchSends() }

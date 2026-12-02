@@ -204,14 +204,12 @@ final class HostConsoleProjection: ConsoleHostProjection {
     /// reports `.connecting` while that attempt runs, and the Standing
     /// Failure keeps every status-derived surface presenting the same
     /// guidance until the activation answers.
-    private static let foregroundRevalidationTimeout: Duration = .seconds(5)
-
     func revalidate() async {
         if case .failed = status {
             beginNewActivation()
             await session.retry()
         } else {
-            await session.startRevalidation(timeout: Self.foregroundRevalidationTimeout)
+            await session.startRevalidation(timeout: ForegroundProbePolicy.timeout(latency: latency))
         }
     }
 

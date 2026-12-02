@@ -158,14 +158,12 @@ final class TmuxConsoleProjection: ConsoleHostProjection {
         await session.resume()
     }
 
-    private static let foregroundRevalidationTimeout: Duration = .seconds(5)
-
     func revalidate() async {
         if case .failed = status {
             beginNewActivation()
             await session.retry()
         } else {
-            await session.revalidate(timeout: Self.foregroundRevalidationTimeout)
+            await session.revalidate(timeout: ForegroundProbePolicy.timeout(latency: latency))
         }
     }
 

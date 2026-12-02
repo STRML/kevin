@@ -208,14 +208,12 @@ final class HerdrCoreConsoleProjection: ConsoleHostProjection {
         await session.resume()
     }
 
-    private static let foregroundRevalidationTimeout: Duration = .seconds(5)
-
     func revalidate() async {
         if case .failed = status {
             beginNewActivation()
             await session.retry()
         } else {
-            startRevalidation(timeout: Self.foregroundRevalidationTimeout)
+            startRevalidation(timeout: ForegroundProbePolicy.timeout(latency: latency))
         }
     }
 
