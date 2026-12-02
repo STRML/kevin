@@ -1455,3 +1455,29 @@ struct AgentUnreadLedgerTests {
         #expect(!relaunched.isUnread(agent))
     }
 }
+
+/// An Agents row has one line under the title unless its layout asks for more.
+@MainActor
+@Suite("Agent row secondary lines")
+struct AgentRowSecondaryLineTests {
+    private func lines(_ layout: AgentRowLayout) -> AgentCardLines {
+        let agent = ConsoleAgent(
+            hostID: UUID(), hostName: "devbox",
+            agent: Agent(
+                terminalID: "term", kind: "claude", title: "", status: .idle, workspaceID: "w", tabID: "w:t",
+                paneID: "p", cwd: "/work", revision: 1),
+            workspaceLabel: "proj", repositoryCheckout: nil)
+        let presentation = AgentCardPresentation(agent: agent, layout: layout, hiding: [], leadsWithMark: true)
+        return AgentCardLines(
+            presentation: presentation, headingTakesTitle: false, showsHost: false, showsTotals: false)
+    }
+
+    @Test func theConsoleDefaultHasOneDetailRow() {
+        #expect(!lines(.consoleDefault).hasSeveralDetailRows)
+    }
+
+    @Test func aLayoutWithTwoFilledDetailRowsKeepsBoth() {
+        let layout = AgentRowLayout(rows: [[.init(.workspace)], [.init(.agent)], [.init(.pane)]])
+        #expect(lines(layout).hasSeveralDetailRows)
+    }
+}

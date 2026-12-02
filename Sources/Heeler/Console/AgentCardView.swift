@@ -102,8 +102,9 @@ struct AgentCardView: View {
                     markView(side: leadSide, speaksStatus: speaksStatus)
                     VStack(alignment: .leading, spacing: 6) {
                         titleLine(presentation, trailing: lines.title)
-                        // One secondary line: the last message when there is one, else the details.
-                        if messageMember?.message != nil {
+                        // One secondary line: the last message when there is one, else the
+                        // detail. A layout that asks for several detail rows gets them all.
+                        if messageMember?.message != nil, !lines.hasSeveralDetailRows {
                             lastMessage
                         } else {
                             detailLineViews(lines.details)
@@ -550,6 +551,11 @@ struct AgentCardLines: Equatable, Sendable {
     /// Ends the title's line, before the status.
     var title: [AgentCardTrailing] = []
     var details: [Line] = []
+
+    /// Whether the layout itself asks for more than one line under the title.
+    var hasSeveralDetailRows: Bool {
+        details.lazy.filter { !$0.leading.isEmpty || !$0.trailing.isEmpty }.count > 1
+    }
 
     /// `headingTakesTitle` where a heading stands in Row 1's place, so every
     /// row is a line under it. `showsHost`, `showsTotals`, and
