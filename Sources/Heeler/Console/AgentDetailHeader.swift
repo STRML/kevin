@@ -338,10 +338,8 @@ enum AgentDetailHeaderControlPlacement: Equatable {
     var reservesHorizontalControlWidth: Bool { self != .verticalToolbar }
 }
 
-/// `AgentDetailHeader`'s trailing controls as an item of a horizontal detail
-/// column bar, beside Show Sidebar. The item draws the header's own capsule,
-/// so it keeps the floating header's size rather than the bar's wider item
-/// spacing.
+/// Actions of the native horizontal detail bar, beside Show Sidebar. Each
+/// button gets its own UIKit touch target within the trailing group.
 struct AgentDetailHeaderBarControls: ToolbarContent {
     let palette: TerminalThemePalette
     @Binding var isExpanded: Bool
@@ -367,12 +365,19 @@ struct AgentDetailHeaderBarControls: ToolbarContent {
             }
         }
         if showsTrailingControls {
-            ToolbarItem(placement: .topBarTrailing) {
-                AgentDetailHeaderTrailingControls(
-                    palette: palette, isExpanded: $isExpanded, actions: actions,
-                    surfaceSwitch: surfaceSwitch, details: details)
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if let surfaceSwitch {
+                    AgentDetailSurfaceButton(control: surfaceSwitch)
+                        .tint(palette.foreground)
+                }
+                Menu {
+                    AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details)
+                } label: {
+                    Label("More", systemImage: "ellipsis")
+                }
+                .tint(palette.foreground)
+                .accessibilityIdentifier("agent.header.more")
             }
-            .toolbarItemBackground(.hidden)
         }
     }
 }
@@ -785,9 +790,8 @@ private struct AgentDetailHeaderDetailItems: View {
 }
 
 extension View {
-    /// Puts `AgentDetailHeader`'s controls in their resolved bar. A horizontal
-    /// bar keeps the existing custom capsule; a vertical bar uses native
-    /// toolbar items and the system overflow menu.
+    /// Puts the actions in their native toolbar. On a vertical bar the system
+    /// supplies the overflow menu.
     ///
     /// `onBack` puts Back in the bar as well, for a screen whose header
     /// leaves it out. On iPhone Duo the system draws the bar along the
