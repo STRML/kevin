@@ -612,6 +612,54 @@ struct AgyMountedFrameTests {
         Issue.record("Timed out waiting for \(what)")
     }
 
+    /// The Host's files for a swarm: the 13.5k-step transcript, a roster, a board of 285 x scale posts and a transcript
+    /// of 600 x scale steps for each of the seven members. Scale 10 keeps the board under its 8 MiB ceiling.
+    private static func swarmFiles(scale: Int) async -> (
+        files: VirtualHostFiles, coordinator: AgySyntheticTranscript, members: [AgySyntheticTranscript],
+        postBytes: Int, initialPosts: Int
+    ) {
+        let files = VirtualHostFiles(home: "/home/dev")
+        var coordinator = AgySyntheticTranscript()
+        await files.write(coordinator.conversation(steps: 13_565), at: Soak.transcript)
+        await files.write(Soak.roster, at: Soak.swarm + "/members.json")
+        let postBytes = scale > 1 ? 2_500 : 8_000
+        let initialPosts = 285 * scale
+        await files.write((1...initialPosts).map { Soak.post($0, bytes: postBytes) }.joined(), at: Soak.swarm + "/board.jsonl")
+        var members: [AgySyntheticTranscript] = []
+        for index in 0..<Soak.memberCount {
+            var transcript = AgySyntheticTranscript()
+            await files.write(transcript.conversation(steps: 600 * scale), at: Soak.member(index))
+            members.append(transcript)
+        }
+        return (files, coordinator, members, postBytes, initialPosts)
+    }
+
+    /// The same producer and files with no Chat open, for the footprint the producer and the virtual files cost alone.
+    private func producerOnly(scale: Int, seconds: Int) async {
+        let (files, coordinator, members, postBytes, initialPosts) = await Self.swarmFiles(scale: scale)
+        let heartbeat = Heartbeat()
+        heartbeat.start()
+        defer { heartbeat.stop() }
+        let producer = SwarmProducer(
+            files: files, coordinator: coordinator, members: members, seq: initialPosts, postBytes: postBytes)
+        let producing = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                await producer.step()
+            }
+        }
+        defer { producing.cancel() }
+        var footprints: [Double] = []
+        for sample in 1...(seconds / 10) {
+            try? await Task.sleep(for: .seconds(10))
+            footprints.append(Self.footprintMB())
+            print(
+                "PERF agy.soak.producerOnly scale=x\(scale) t=\(sample * 10)s footprintMB=\(String(format: "%.1f", footprints.last ?? 0)) "
+                    + "mainActorStallMs=\(String(format: "%.1f", heartbeat.longestStallMs))")
+            heartbeat.reset()
+        }
+    }
+
     /// The real Chat surface for an Antigravity agent, through a `ConsoleStore` over virtual Host files, with a swarm
     /// (roster, board, member transcripts) on the Host and a producer writing to it for `seconds`. Prints a sample
     /// every ten seconds: footprint, the longest main-actor stall and display-link gap, and the bytes each kind of
@@ -619,20 +667,7 @@ struct AgyMountedFrameTests {
     /// swarm sheet's content is mounted beside the surface in a second window.
     private func soak(scale: Int, sheetOpen: Bool, seconds: Int) async throws {
         let label = "x\(scale)\(sheetOpen ? "-sheet" : "")"
-        let files = VirtualHostFiles(home: "/home/dev")
-        var coordinator = AgySyntheticTranscript()
-        await files.write(coordinator.conversation(steps: 13_565), at: Soak.transcript)
-        await files.write(Soak.roster, at: Soak.swarm + "/members.json")
-        let postBytes = scale > 1 ? 2_500 : 8_000
-        let initialPosts = 285 * scale
-        let board = (1...initialPosts).map { Soak.post($0, bytes: postBytes) }.joined()
-        await files.write(board, at: Soak.swarm + "/board.jsonl")
-        var members: [AgySyntheticTranscript] = []
-        for index in 0..<Soak.memberCount {
-            var transcript = AgySyntheticTranscript()
-            await files.write(transcript.conversation(steps: 600 * scale), at: Soak.member(index))
-            members.append(transcript)
-        }
+        let (files, coordinator, members, postBytes, initialPosts) = await Self.swarmFiles(scale: scale)
 
         let host = Host(address: "tui.example", username: "dev", serverKind: .herdrTUI)
         let info = AgentInfo(
@@ -739,13 +774,26 @@ struct AgyMountedFrameTests {
 
         let first = footprints.dropFirst(2).first ?? footprints.first ?? 0
         let last = footprints.last ?? 0
+        let finalEntries = chat.conversation.transcript.entries.count
+        let finalRevision = chat.agySwarm?.boardRevision ?? 0
+        let finalPosts = chat.agySwarm?.postCount ?? 0
+        window.isHidden = true
+        window.rootViewController = nil
+        sheetWindow?.isHidden = true
+        sheetWindow?.rootViewController = nil
+        chat.end()
+        try await Task.sleep(for: .seconds(5))
+        let afterDismiss = Self.footprintMB()
+        print(
+            "PERF agy.soak.recovery scale=\(label) footprintBeforeDismissMB=\(String(format: "%.1f", last)) "
+                + "footprintFiveSecondsAfterDismissMB=\(String(format: "%.1f", afterDismiss)) storeStillHeld=true")
         print(
             "PERF agy.soak.summary scale=\(label) seconds=\(seconds) footprintFirstMB=\(String(format: "%.1f", first)) "
                 + "footprintLastMB=\(String(format: "%.1f", last)) peakMB=\(String(format: "%.1f", footprints.max() ?? 0)) "
                 + "worstMainActorStallMs=\(String(format: "%.1f", worstStall)) frameWaitTimeouts=\(probe.timeouts)")
-        #expect(chat.conversation.transcript.entries.count > startEntries, "the Chat never showed the \(producer.coordinatorSteps) appended steps (\(label))")
-        #expect((chat.agySwarm?.boardRevision ?? 0) > startRevision, "the swarm board never advanced (\(label))")
-        #expect((chat.agySwarm?.postCount ?? 0) > startPosts, "the swarm showed none of the \(producer.posts) new posts (\(label))")
+        #expect(finalEntries > startEntries, "the Chat never showed the \(producer.coordinatorSteps) appended steps (\(label))")
+        #expect(finalRevision > startRevision, "the swarm board never advanced (\(label))")
+        #expect(finalPosts > startPosts, "the swarm showed none of the \(producer.posts) new posts (\(label))")
         #expect(worstStall < 250, "the main actor stalled \(worstStall) ms (\(label)); a 250 ms diagnostic bar")
         #expect(last - first < 40, "the footprint grew \(last - first) MB between \(first) and \(last) MB (\(label)); a 40 MB diagnostic bar")
     }
@@ -758,6 +806,11 @@ struct AgyMountedFrameTests {
     @Test(.timeLimit(.minutes(8))) func aMountedAgyChatWithATenTimesSwarmAndItsSheetOpenHoldsItsFootprintAndFrameGaps() async throws {
         let seconds = ProcessInfo.processInfo.environment["HEELER_SOAK_SECONDS"].flatMap(Int.init) ?? 180
         try await soak(scale: 10, sheetOpen: true, seconds: seconds)
+    }
+
+    @Test(.timeLimit(.minutes(8))) func theProducerAndVirtualFilesAloneAtTenTimesTheSwarmForComparison() async throws {
+        let seconds = ProcessInfo.processInfo.environment["HEELER_SOAK_SECONDS"].flatMap(Int.init) ?? 180
+        await producerOnly(scale: 10, seconds: seconds)
     }
 
     @Test(.timeLimit(.minutes(4))) func aMountedAgyChatWithAOneTimesSwarmHoldsItsFootprintAndFrameGaps() async throws {
