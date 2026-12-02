@@ -190,6 +190,7 @@ struct AgyMountedFrameTests {
     }
 
     /// Whether each poll after an append reached the byte the append wrote, and moved the newest entry or its row on.
+    @MainActor
     private struct PollCheck {
         var shortPolls = 0
         var unchangedPolls = 0

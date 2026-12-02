@@ -3682,7 +3682,6 @@
 				17292F6548C42EE456D6A397 /* WorkspaceTerminalPresentationTests.swift */,
 				442A5127B47FF6FF8840B0B9 /* WorktreeDetailStoreTests.swift */,
 				8AC4D9448CE3E0CDBBF8F3C2 /* WorktreeRemovalTests.swift */,
-				78AC259E9A98C30B31674C3C /* .claude */,
 				F09D5406EDB3C8B098F27EE8 /* ChatFixtures */,
 				F3E669D1CA6D978A80B0080D /* Fixtures */,
 				B62ADE8AB17B60B766C866C1 /* Support */,
@@ -4462,13 +4461,6 @@
 				1A3BD235B5209892137FCAF9 /* PhotosPickerImageSelection.swift */,
 			);
 			path = Images;
-			sourceTree = "<group>";
-		};
-		78AC259E9A98C30B31674C3C /* .claude */ = {
-			isa = PBXGroup;
-			children = (
-			);
-			path = .claude;
 			sourceTree = "<group>";
 		};
 		79A5ABBAB2C1535722C9D474 /* Diagnostics */ = {
