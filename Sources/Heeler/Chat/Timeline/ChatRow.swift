@@ -77,15 +77,17 @@ struct ChatRow: Identifiable, Sendable {
         case turnHeader(ChatTurnHeader)
         case toolGroup(ChatToolGroup)
 
-        /// Whether the row is one of the tool rows, and which kind: one that opens
-        /// (a call with details to show, a group's header, reasoning with text) is a
-        /// 44 pt tap target around one line, a plain one 28 pt. Nil for anything else.
+        /// Whether the row is one of the tool rows, and which kind: one that opens (a
+        /// call with details to show, a group's header, reasoning with text, a turn's
+        /// fold) is a tap target, drawn at its content in compact and 44 pt in
+        /// comfortable, and a plain one is 28 pt. Nil for anything else.
         var toolRowKind: ChatToolRowKind? {
             switch self {
             case .toolGroup: .actionable
             case .tool(let tool):
                 tool.hasExpandableDetails || tool.title.contains(where: \.isNewline) ? .actionable : .passive
             case .reasoning(let reasoning): reasoning.text.isEmpty ? .passive : .actionable
+            case .turnHeader(let header): header.isFoldable ? .actionable : .passive
             default: nil
             }
         }
@@ -128,6 +130,14 @@ struct ChatRow: Identifiable, Sendable {
         case .olderHistory: .olderStatus
         case .toolGroup: .tool
         }
+    }
+
+    /// How much of the gap above the row belongs to its tap area: in compact, a
+    /// row that opens is drawn at its content, so its tap area reaches up through
+    /// the gap above it. Nothing elsewhere.
+    func toolRowTapGap(in density: AgentDisplayDensity, percent: Int = 100) -> CGFloat {
+        guard density == .compact, content.toolRowKind == .actionable else { return 0 }
+        return topSpacing(in: density, percent: percent)
     }
 
     func topSpacing(in density: AgentDisplayDensity, percent: Int = 100) -> CGFloat {

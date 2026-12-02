@@ -77,7 +77,14 @@ enum AgentDisplayDensity: String, CaseIterable, Sendable {
     static let key = "agent.display-density"
     static let defaultValue: Self = .compact
     var toolHeight: CGFloat { self == .compact ? 28 : 36 }
-    func toolRowHeight(hasAction: Bool) -> CGFloat { hasAction ? Self.controlHeight : toolHeight }
+    /// The least height of a tool row. Comfortable draws one that opens as a 44 pt
+    /// touch target. Compact draws it at its content, one line, and reaches its
+    /// tap area up through the gap above it (`ChatRow.toolRowTapGap`); a row that
+    /// does not open is 28 pt.
+    func toolRowHeight(hasAction: Bool) -> CGFloat {
+        guard hasAction else { return toolHeight }
+        return self == .compact ? 0 : Self.controlHeight
+    }
     func showsStatus(typing: Bool, revealed: Bool) -> Bool {
         self == .compact ? revealed : !typing
     }
@@ -149,6 +156,10 @@ extension EnvironmentValues {
         get { self[ChatDensityKey.self] }
         set { self[ChatDensityKey.self] = newValue }
     }
+
+    /// How much of the gap above a tool row, inside the row, is part of its tap
+    /// area, which the row's views read.
+    @Entry var chatToolTopGap: CGFloat = 0
 
     var chatTextPercent: Int {
         get { self[ChatPercentKey.self] }
