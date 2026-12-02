@@ -91,6 +91,36 @@ struct SwarmSheetSoakTests {
         values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count)
     }
 
+    private static func report(_ samples: [Sample], held: Int, label: String) throws {
+        let early = samples.prefix(Self.window)
+        let late = samples.suffix(Self.window)
+        let earlyMs = Self.mean(early.map(\.milliseconds)[...])
+        let lateMs = Self.mean(late.map(\.milliseconds)[...])
+        let growthMB =
+            (Self.mean(late.map { Double($0.footprint) }[...]) - Self.mean(early.map { Double($0.footprint) }[...]))
+            / 1_048_576
+        for index in stride(from: 0, to: samples.count, by: 50) {
+            let sample = samples[index]
+            print(
+                "TIMING \(label) n=\(index) publishMs=\(sample.milliseconds) deferredLayoutMs=\(sample.deferredLayoutMilliseconds) posts=\(sample.posts) rows=\(sample.rows) "
+                    + "parsed=\(sample.parsed) heights=\(sample.heights) footprintMB=\(sample.footprint / 1_048_576)")
+        }
+        print("GROWTH \(label) cycles=\(samples.count) earlyMs=\(earlyMs) lateMs=\(lateMs) footprintGrowthMB=\(growthMB)")
+
+        let last = try #require(samples.last)
+        #expect(last.posts == held, "the list shows \(last.posts) rows for \(held) posts")
+        #expect(lateMs <= earlyMs * 1.5 + 5, "a publish costs \(lateMs) ms late against \(earlyMs) ms early")
+        #expect(growthMB <= 16, "the process holds \(growthMB) MB more after \(samples.count) cycles")
+        #expect(last.rows <= held && last.rows >= 0, "rows memoised: \(last.rows) for \(held) posts")
+        #expect(last.parsed <= held && last.parsed >= 0, "parsed posts held: \(last.parsed) for \(held) posts")
+        #expect(last.heights <= held && last.heights >= 0, "heights held: \(last.heights) for \(held) posts")
+        let worstStep = samples.map { max($0.milliseconds, $0.deferredLayoutMilliseconds) }.max() ?? 0
+        #expect(worstStep < 250, "a main-thread step took \(worstStep) ms")
+        #if targetEnvironment(simulator)
+            #expect(samples.allSatisfy { $0.footprint > 0 }, "the footprint was not read on every publish")
+        #endif
+    }
+
     @Test func theRealSheetKeptOpenThroughManyPublishedSnapshotsStaysFlat() async throws {
         let all = SwarmPerfFixture.posts(count: Self.startingPosts + Self.publishes / Self.postEvery + 1, bodyBytes: 3_000)
         let hostID = UUID()
@@ -158,33 +188,140 @@ struct SwarmSheetSoakTests {
                     parsed: counts.parsed, heights: counts.heights, posts: mounted.numberOfItems(inSection: 0)))
         }
 
-        let early = samples.prefix(Self.window)
-        let late = samples.suffix(Self.window)
-        let earlyMs = Self.mean(early.map(\.milliseconds)[...])
-        let lateMs = Self.mean(late.map(\.milliseconds)[...])
-        let growthMB =
-            (Self.mean(late.map { Double($0.footprint) }[...]) - Self.mean(early.map { Double($0.footprint) }[...]))
-            / 1_048_576
-        for index in stride(from: 0, to: samples.count, by: 50) {
-            let sample = samples[index]
-            print(
-                "TIMING swarm.soak n=\(index) publishMs=\(sample.milliseconds) deferredLayoutMs=\(sample.deferredLayoutMilliseconds) posts=\(sample.posts) rows=\(sample.rows) "
-                    + "parsed=\(sample.parsed) heights=\(sample.heights) footprintMB=\(sample.footprint / 1_048_576)")
-        }
-        print("GROWTH swarm.soak publishes=\(samples.count) earlyMs=\(earlyMs) lateMs=\(lateMs) footprintGrowthMB=\(growthMB)")
+        try Self.report(samples, held: held, label: "swarm.soak")
+    }
+    private final class SoakClock: @unchecked Sendable {
+        var date = Date(timeIntervalSince1970: 1_780_000_020)
+    }
 
-        let last = try #require(samples.last)
-        #expect(last.posts == held, "the list shows \(last.posts) rows for \(held) posts")
-        #expect(lateMs <= earlyMs * 1.5 + 5, "a publish costs \(lateMs) ms late against \(earlyMs) ms early")
-        #expect(growthMB <= 16, "the process holds \(growthMB) MB more after \(samples.count) publishes")
-        #expect(last.rows <= held && last.rows >= 0, "rows memoised: \(last.rows) for \(held) posts")
-        #expect(last.parsed <= held && last.parsed >= 0, "parsed posts held: \(last.parsed) for \(held) posts")
-        #expect(last.heights <= held && last.heights >= 0, "heights held: \(last.heights) for \(held) posts")
-        let worstStep = samples.map { max($0.milliseconds, $0.deferredLayoutMilliseconds) }.max() ?? 0
-        #expect(worstStep < 250, "a main-thread step took \(worstStep) ms")
-        #if targetEnvironment(simulator)
-            #expect(samples.allSatisfy { $0.footprint > 0 }, "the footprint was not read on every publish")
-        #endif
+    private static func boardLine(_ post: AgySwarmSnapshot.BoardMessage) -> String {
+        let object: [String: Any] = [
+            "seq": post.seq, "agent": post.agent, "text": post.text, "time": post.time, "channel": post.channel,
+        ]
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
+        return String(decoding: data, as: UTF8.self) + "\n"
+    }
+
+    private static func workerStep(_ index: Int) -> String {
+        #"{"step_index":\#(index),"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"/repo/F\#(index).swift\""}}]}"# + "\n"
+    }
+
+    @Test func theRealSheetOverTheRealChatPollWithSixtyMembersStaysFlat() async throws {
+        let polls = Self.publishes
+        let all = SwarmPerfFixture.posts(count: Self.startingPosts + polls / Self.postEvery + 1, bodyBytes: 3_000)
+        let coordinator = "48193a76-cd29-4463-9c08-1cf07508f016"
+        let root = "/home/dev/.gemini/antigravity-cli"
+        let swarmDirectory = "\(root)/brain/\(coordinator)/.system_generated/swarm"
+        let files = VirtualHostFiles()
+        await files.write(
+            #"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n/swarm audit\n</USER_REQUEST>"}"#
+                + "\n"
+                + #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"swarm_wait","args":{"wake_on":"anything"}}]}"#
+                + "\n",
+            at: "\(root)/brain/\(coordinator)/.system_generated/logs/transcript_full.jsonl")
+        let workerIDs = (1...60).map { String(format: "00000000-0000-4000-8000-%012d", $0) }
+        var entries = [
+            #""coordinator":{"conversation_id":"\#(coordinator)","role":"coordinator","phase":"WAITING","wake_mode":"anything","killed":false}"#
+        ]
+        var transcripts: [String] = []
+        for (index, id) in workerIDs.enumerated() {
+            entries.append(
+                #""worker-\#(index)":{"conversation_id":"\#(id)","role":"worker","model":"gemini-3-flash-preview","workspace_mode":"share","phase":"WORKING","wake_mode":"mentions","killed":false}"#
+            )
+            transcripts.append(Self.workerStep(1))
+            await files.write(
+                transcripts[index], at: "\(root)/brain/\(id)/.system_generated/logs/transcript.jsonl")
+        }
+        await files.write(
+            #"{"title":"Soak Swarm","members":{"# + entries.joined(separator: ",") + "}}",
+            at: "\(swarmDirectory)/members.json")
+        var held = Self.startingPosts
+        var board = all.prefix(held).map(Self.boardLine).joined()
+        await files.write(board, at: "\(swarmDirectory)/board.jsonl")
+
+        let agent = Agent(
+            terminalID: "term-agy", kind: ChatProgram.agy.rawValue, title: "", status: .idle,
+            workspaceID: "w1", tabID: "t1", paneID: "w1:p1", cwd: "/home/dev/proj", revision: 1,
+            agentSession: AgentSessionInfo(
+                agent: ChatProgram.agy.sessionNaming.agent, kind: .id,
+                source: ChatProgram.agy.sessionNaming.source, value: coordinator))
+        let hostID = UUID()
+        let clock = SoakClock()
+        let chat = AgentChatStore(
+            agentID: .init(hostID: hostID, paneID: agent.paneID), agent: agent, program: .agy,
+            source: .init(
+                hostID: hostID, socketLocation: .defaultSession, files: files.hostFiles(),
+                agentInfo: { agent }, cache: VolatileChatTranscriptCache(), adapter: .agy),
+            now: { clock.date })
+
+        var warmups = 0
+        while chat.agySwarm?.boardPosts.count != held, warmups < 40 {
+            clock.date += 1
+            await chat.step()
+            warmups += 1
+        }
+        let swarm = try #require(chat.agySwarm, "the poll never read the swarm")
+        #expect(swarm.boardPosts.count == held, "the poll read \(swarm.boardPosts.count) of \(held) posts")
+        #expect(swarm.members.count >= 60, "the poll read \(swarm.members.count) members")
+
+        let presentation = Presentation()
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: Presenter(chat: chat, presentation: presentation))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+        presentation.open = true
+        var list: UICollectionView?
+        let deadline = ContinuousClock.now + .seconds(8)
+        repeat {
+            window.layoutIfNeeded()
+            if let sheet = host.presentedViewController, let found = Self.boardCollection(in: sheet.view),
+                found.numberOfItems(inSection: 0) == held, !found.visibleCells.isEmpty
+            {
+                list = found
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        } while ContinuousClock.now < deadline
+        let mounted = try #require(list, "the real sheet never showed \(held) rows")
+
+        var samples: [Sample] = []
+        for poll in 1...polls {
+            if poll % Self.postEvery == 0, held < all.count {
+                board += Self.boardLine(all[held])
+                held += 1
+                await files.write(board, at: "\(swarmDirectory)/board.jsonl")
+            }
+            for offset in 0..<6 {
+                let worker = (poll * 6 + offset) % workerIDs.count
+                transcripts[worker] += Self.workerStep(poll + 2)
+                await files.write(
+                    transcripts[worker],
+                    at: "\(root)/brain/\(workerIDs[worker])/.system_generated/logs/transcript.jsonl")
+            }
+            clock.date += 1
+            let start = ContinuousClock.now
+            await chat.step()
+            window.layoutIfNeeded()
+            let milliseconds = Self.milliseconds(since: start)
+            try await Task.sleep(for: .milliseconds(16))
+            let deferredStart = ContinuousClock.now
+            window.layoutIfNeeded()
+            let deferredLayoutMilliseconds = Self.milliseconds(since: deferredStart)
+            let counts = chat.swarmBoard?.cacheCounts ?? (parsed: -1, rows: -1, heights: -1)
+            samples.append(
+                Sample(
+                    milliseconds: milliseconds, deferredLayoutMilliseconds: deferredLayoutMilliseconds,
+                    footprint: Self.footprint(), rows: counts.rows, parsed: counts.parsed,
+                    heights: counts.heights, posts: mounted.numberOfItems(inSection: 0)))
+        }
+        try Self.report(samples, held: held, label: "swarm.soak.poll")
     }
 }
 #endif
