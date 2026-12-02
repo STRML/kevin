@@ -265,6 +265,7 @@ final class LayoutMatrixTests: XCTestCase {
         let surface = element("agent.header.surface")
         let more = element("agent.header.more")
         let timeline = element("chat.timeline")
+        let screen = app.frame
         let menuItems = NSPredicate(format: "elementType == %d AND identifier IN %@",
             XCUIElement.ElementType.button.rawValue,
             ["textformat.size", "arrow.up.and.down.and.arrow.left.and.right",
@@ -272,21 +273,27 @@ final class LayoutMatrixTests: XCTestCase {
         let menu = app.collectionViews.containing(menuItems).firstMatch
         let action = menu.buttons.matching(NSPredicate(format: "label IN %@", ["Expand", "Collapse"])).firstMatch
         func menuViewport() throws -> CGRect {
-            let screen = app.frame
+            let bottom = keyboard.exists ? min(screen.maxY, keyboard.frame.minY) : screen.maxY
             let aboveKeyboard = CGRect(x: screen.minX, y: screen.minY, width: screen.width,
-                                       height: max(0, keyboard.frame.minY - screen.minY))
+                                       height: max(0, bottom - screen.minY))
             let viewport = menu.frame.intersection(aboveKeyboard)
             guard !viewport.isEmpty && !viewport.isNull else { throw Failure(message: "No visible header menu viewport") }
             return viewport
         }
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
-            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x - app.frame.minX, dy: y - app.frame.minY))
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x - screen.minX, dy: y - screen.minY))
         }
         func openMore(_ detail: String) throws {
             let context = "\(detail)/\(name) More center"
             guard !menu.exists else { throw Failure(message: "\(context): header menu was already present") }
             try tapHeader(more, context)
             try ready(menu, "\(context) header menu")
+            let initialActions = menu.buttons.matching(NSPredicate(format: "label IN %@",
+                ["Display", "Terminals", "Files", "Rename", "Expand", "Collapse"]))
+            guard let visible = initialActions.allElementsBoundByIndex.first(where: { $0.isHittable }) else {
+                throw Failure(message: "\(context): the menu is present but has no hittable header action")
+            }
+            print("HEADER_ACTION \(context) opened menu with hittable \(visible.label)")
             for _ in 0..<3 {
                 if action.exists && action.isHittable { break }
                 let rect = try menuViewport()
@@ -297,7 +304,7 @@ final class LayoutMatrixTests: XCTestCase {
             guard action.exists && action.isHittable else {
                 throw Failure(message: "\(context): menu opened but Expand or Collapse remained unreachable")
             }
-            print("HEADER_ACTION \(context) opened Expand/Collapse")
+            print("HEADER_ACTION \(context) Expand/Collapse reachable")
         }
 
         try tapHeader(surface, "Terminal/\(name) Show Chat center")
@@ -308,7 +315,6 @@ final class LayoutMatrixTests: XCTestCase {
         try ready(keyboard, "Chat keyboard in \(name)")
         try openMore("Chat")
         let viewport = try menuViewport()
-        let screen = app.frame
         let leftGap = viewport.minX - screen.minX
         let rightGap = screen.maxX - viewport.maxX
         guard max(leftGap, rightGap) > 2 else { throw Failure(message: "No outside point for Chat/\(name) More dismissal") }
