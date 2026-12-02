@@ -61,8 +61,7 @@ struct ScrollSlideViewTests {
         var text = ""
         for row in 0..<rows {
             let line: String
-            if pinned, row < 2 { line = "header \(row)" }
-            else if pinned, row >= rows - 3 { line = "input \(row)" }
+            if pinned, row < 2 || row >= rows - 3 { line = String(repeating: "█", count: 40) }
             else { line = "line \(top + row) of the document" }
             text += "\u{1B}[\(row + 1);1H\u{1B}[2K" + line
         }
@@ -251,6 +250,90 @@ struct ScrollSlideViewTests {
         let bottom = try #require(strips(rig.view).max { $0.frame.minY < $1.frame.minY })
         #expect(abs(band.minY - top.frame.maxY) < 0.5, "mask top \(band.minY) vs strip bottom \(top.frame.maxY)")
         #expect(abs(band.maxY - bottom.frame.minY) < 0.5, "mask bottom \(band.maxY) vs strip top \(bottom.frame.minY)")
+        await rig.session?.end()
+    }
+
+    /// The share of one pixel row of `image`, `y` points down, that has `color`.
+    private func share(of color: [UInt8], at y: CGFloat, in image: UIImage) -> Double {
+        guard let cg = image.cgImage else { return 0 }
+        let width = cg.width, height = cg.height
+        let row = min(max(Int(y * image.scale), 0), height - 1)
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let drew = bytes.withUnsafeMutableBytes { raw -> Bool in
+            guard let context = CGContext(
+                data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drew else { return 0 }
+        var same = 0
+        for x in 0..<width {
+            let at = (row * width + x) * 4
+            if abs(Int(bytes[at]) - Int(color[0])) < 12, abs(Int(bytes[at + 1]) - Int(color[1])) < 12,
+                abs(Int(bytes[at + 2]) - Int(color[2])) < 12 { same += 1 }
+        }
+        return Double(same) / Double(width)
+    }
+
+    private func pixel(of image: UIImage, atY y: CGFloat) -> [UInt8] {
+        guard let cg = image.cgImage else { return [0, 0, 0] }
+        var bytes = [UInt8](repeating: 0, count: 4)
+        let crop = CGRect(x: cg.width / 2, y: Int(y * image.scale), width: 1, height: 1)
+        guard let one = cg.cropping(to: crop) else { return [0, 0, 0] }
+        bytes.withUnsafeMutableBytes { raw in
+            CGContext(
+                data: raw.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?
+                .draw(one, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        return Array(bytes.prefix(3))
+    }
+
+    /// Pixels, not frames: header and input box are full-width blocks, the body
+    /// is text. At an offset either way, no row of the strip between a pinned
+    /// band and the body, where the picture's own copy of a pinned row would
+    /// have slid, may be that block colour.
+    @Test func noPinnedPixelsShowInTheBodyAtEitherOffset() async throws {
+        let rig = try await Self.rig(pinned: true)
+        defer { rig.window.isHidden = true }
+        let rows = min(rig.view.measuredGrid?.rows ?? 20, 30)
+        rig.view.beginSlide()
+        rig.view.scrollTouch(translationY: 3 * rig.rowHeight)
+        rig.view.receive(Self.screen(top: 97, rows: rows, pinned: true))
+        let learned = await Self.eventually(timeout: .seconds(3)) { strips(rig.view).count == 2 }
+        #expect(learned)
+        rig.view.liftSlide(gliding: false)
+        _ = await Self.eventually(timeout: .seconds(3)) { strips(rig.view).isEmpty && abs(offset(rig.view)) < 0.01 }
+
+        rig.view.beginSlide()
+        let pinnedNow = await Self.eventually(timeout: .seconds(3)) { strips(rig.view).count == 2 }
+        #expect(pinnedNow)
+        let found = strips(rig.view).sorted { $0.frame.minY < $1.frame.minY }
+        guard found.count == 2, let container = rig.view.superview else { return }
+        let headerBottom = found[0].frame.maxY
+        let footerTop = found[1].frame.minY
+        let render = UIGraphicsImageRenderer(bounds: container.bounds)
+        func shot() -> UIImage { render.image { _ in container.drawHierarchy(in: container.bounds, afterScreenUpdates: false) } }
+
+        let still = shot()
+        let block = pixel(of: still, atY: headerBottom / 2)
+        let drop = rig.rowHeight * 0.9
+        rig.view.scrollTouch(translationY: drop)
+        try await Task.sleep(for: .milliseconds(150))
+        let down = shot()
+        for y in stride(from: headerBottom + 2, to: headerBottom + drop - 2, by: 2) {
+            #expect(share(of: block, at: y, in: down) < 0.5, "offset +\(drop): block colour in the body at y=\(y)")
+        }
+        rig.view.scrollTouch(translationY: -2 * drop)
+        try await Task.sleep(for: .milliseconds(150))
+        let up = shot()
+        for y in stride(from: footerTop - drop + 2, to: footerTop - 2, by: 2) {
+            #expect(share(of: block, at: y, in: up) < 0.5, "offset -\(drop): block colour in the body at y=\(y)")
+        }
         await rig.session?.end()
     }
 }

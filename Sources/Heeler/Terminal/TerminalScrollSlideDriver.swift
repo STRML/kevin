@@ -60,6 +60,7 @@ final class TerminalScrollSlideDriver {
     private var gliding = false
     private var lastMovement: Duration = .zero
     private var bands = TerminalPinnedBands()
+    private var learnedRows: [String]?
 
     init(surface: Surface) {
         self.surface = surface
@@ -116,6 +117,21 @@ final class TerminalScrollSlideDriver {
         bands = TerminalPinnedBands()
         surface.show(0, false)
         _ = surface.pin(bands)
+    }
+
+    /// Reads the screen between touches: when it moved by whole rows with some
+    /// rows left in place, those are the pinned bands, known before the next
+    /// touch begins. Calls come a moment after output, never during a slide.
+    func learn() {
+        guard slide == nil, let rows = surface.rowTexts() else { return }
+        defer { learnedRows = rows }
+        guard let before = learnedRows, rows != before else { return }
+        var edges = TerminalPinnedBands.between(old: before, new: rows)
+        if rows.count != surface.rows() { edges.bottom = 0 }
+        guard case .shift(let shift) = matcher.match(old: scrolling(before, edges), new: scrolling(rows, edges)),
+            shift != 0
+        else { return }
+        bands = edges
     }
 
     /// One display tick. Returns whether another is needed.

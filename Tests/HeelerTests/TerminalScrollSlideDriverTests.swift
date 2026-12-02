@@ -327,4 +327,34 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.shown.last?.offset == 0)
         #expect(fake.shown.last?.easing == false)
     }
+
+    @Test func rowsLeftInPlaceByScrollingOutputAreLearnedBeforeAnyTouch() {
+        let (driver, fake) = make()
+        fake.header = 1
+        fake.footer = 2
+        driver.learn()
+        fake.hostScrolls(2)
+        driver.learn()
+        driver.begin(at: ms(0))
+        #expect(fake.pinned == [TerminalPinnedBands(top: 1, bottom: 2)])
+    }
+
+    @Test func aRedrawLearnsNoBands() {
+        let (driver, fake) = make()
+        fake.footer = 2
+        driver.learn()
+        fake.redraw()
+        driver.learn()
+        driver.begin(at: ms(0))
+        #expect(fake.pinned.isEmpty)
+    }
+
+    @Test func aScreenThatChangedOnlyAtItsEndLearnsNoBands() {
+        let (driver, fake) = make()
+        driver.learn()
+        fake.footer = 1
+        driver.learn()
+        driver.begin(at: ms(0))
+        #expect(fake.pinned.isEmpty)
+    }
 }

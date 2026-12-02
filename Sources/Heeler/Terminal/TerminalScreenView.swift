@@ -1036,6 +1036,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private var touchScrollMomentumTimestamp: CFTimeInterval = 0
     private lazy var slideDriver = TerminalScrollSlideDriver(surface: slideSurface)
     private nonisolated(unsafe) var slideDisplayLink: CADisplayLink?
+    private var slideLearningTask: Task<Void, Never>?
     private var pinnedStrips: [UIImageView] = []
     private var pinnedKey: String?
     /// Where the rows that scroll sit on screen, top and bottom edge; nil when nothing is pinned.
@@ -1462,6 +1463,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     func receiveTracked(_ data: Data) {
         terminalSession.receive(data)
         scheduleViewportSnapshot()
+        scheduleSlideLearning()
     }
 
     /// A remounted surface takes over modes already set, which its
@@ -3097,6 +3099,18 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         startSlideTicks()
     }
 
+    /// Which rows a scroll leaves in place is learned from output that scrolls
+    /// the screen with no finger on it, so the first touch already knows.
+    private func scheduleSlideLearning() {
+        guard slidesWithFinger, slideLearningTask == nil else { return }
+        slideLearningTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard let self else { return }
+            self.slideLearningTask = nil
+            self.slideDriver.learn()
+        }
+    }
+
     private func slideDrag(by points: CGFloat) {
         guard slidesWithFinger else { return }
         slideDriver.drag(by: points, at: slideClock)
@@ -3190,11 +3204,15 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
 
     /// The sliding picture shows only between the pinned bands: its own copies
     /// of the header and the input box would otherwise travel through the body
-    /// beside the still ones. The mask is in the picture's own space, so it
-    /// sits `offset` earlier than the band does on screen.
+    /// beside the still ones. The mask is in the picture's own space: the part
+    /// of the picture's own body (between its pinned rows) that lands inside the
+    /// band on screen, so for an offset d it is the band shifted back by d and
+    /// cut to the body, and none of the picture's pinned pixels are in it.
     private func moveBandMask(to offset: CGFloat, easing: Bool) {
         guard let band = pinnedBand else { return }
-        let frame = CGRect(x: 0, y: band.top - offset, width: bounds.width, height: band.bottom - band.top)
+        let top = max(band.top, band.top - offset)
+        let bottom = max(top, min(band.bottom, band.bottom - offset))
+        let frame = CGRect(x: 0, y: top, width: bounds.width, height: bottom - top)
         let from = bandMask.presentation()?.position.y ?? bandMask.position.y
         CATransaction.begin()
         CATransaction.setDisableActions(true)
