@@ -291,14 +291,18 @@ struct SwarmBoardTerminalReplayTests {
     private func replay(label: String, speed: Double, copies: Int, size: Size) async throws {
         let path = try #require(SwarmBoardReplay.configuredPath)
         let capture = try #require(SwarmBoardReplay.capture(), "the capture at \(path) could not be read")
-        let stream = (0..<copies).reduce(into: Data()) { $0.append(capture) }
+        let marker = "REPLAY-END-\(UUID().uuidString.prefix(8))"
+        var stream = (0..<copies).reduce(into: Data()) { $0.append(capture) }
+        stream.append(Data("\u{1B}[1;1H\u{1B}[2K\(marker)".utf8))
 
         let reference = try await Self.mountedRig(size)
-        _ = await reference.transport.emitAttachOutput(stream)
+        let referenceAccepted = await reference.transport.emitAttachOutput(stream)
+        #expect(referenceAccepted, "the reference attach refused the stream")
         let expected = try await reference.settledViewport()
         let referenceGrid = reference.terminal?.measuredGrid
         await reference.close()
         #expect(expected.contains("esc back"), "the board's key legend never reached the reference viewport")
+        #expect(expected.contains(marker), "the end-of-stream marker never reached the reference viewport")
 
         let rig = try await Self.mountedRig(size)
         let terminal = try #require(rig.terminal, "the board mounted no terminal view")
@@ -328,13 +332,14 @@ struct SwarmBoardTerminalReplayTests {
         var sampledSecond = 0
         var lastPeakSample = ContinuousClock.now
         var midChecked = false
+        var refused = 0
         while sent < stream.count {
             try await Task.sleep(for: .milliseconds(8))
             let elapsed = Self.seconds(since: began)
             let due = min(stream.count, Int(elapsed * rate))
             guard due > sent else { continue }
             let piece = stream.subdata(in: sent..<due)
-            _ = await rig.transport.emitAttachOutput(piece)
+            if await !rig.transport.emitAttachOutput(piece) { refused += 1 }
             probe.sent(bytes: piece.count)
             sent = due
             if Self.seconds(since: lastPeakSample) >= 0.25 {
@@ -355,10 +360,14 @@ struct SwarmBoardTerminalReplayTests {
         }
         let sendSeconds = Self.seconds(since: began)
         let lastSent = ContinuousClock.now
-        var drained = rig.viewport() == expected
+        func consumed() -> Bool {
+            let now = rig.viewport()
+            return now.contains(marker) && now == expected
+        }
+        var drained = consumed()
         while !drained, Self.seconds(since: lastSent) < 15 {
             try await Task.sleep(for: .milliseconds(100))
-            drained = rig.viewport() == expected
+            drained = consumed()
         }
         let drainSeconds = Self.seconds(since: lastSent)
         probe.stop()
@@ -381,10 +390,11 @@ struct SwarmBoardTerminalReplayTests {
                 + "plannedS=\(Self.round(duration)) sendS=\(Self.round(sendSeconds)) frames=\(probe.gaps.count) "
                 + "p50GapMs=\(Self.round(Self.percentile(probe.gaps, 0.5))) p99GapMs=\(Self.round(Self.percentile(probe.gaps, 0.99))) "
                 + "worstGapMs=\(Self.round(worstGap)) late=\(late) worstMainStallMs=\(Self.round(worstStall)) "
-                + "drainedAfterLastSendS=\(Self.round(drainSeconds)) viewportMatchesReference=\(drained) "
+                + "refusedEmissions=\(refused) drainedAfterLastSendS=\(Self.round(drainSeconds)) viewportMatchesReference=\(drained) "
                 + "baseMB=\(Self.round(baseMB)) peakMB=\(Self.round(peakMB)) endMB=\(Self.round(endMB)) growthMB=\(Self.round(growth))")
 
-        #expect(drained, "the board's viewport still differed from the reference \(drainSeconds) s after the last byte was sent")
+        #expect(refused == 0, "the attach refused \(refused) emissions")
+        #expect(drained, "the board's viewport never showed the end-of-stream marker and the reference picture \(drainSeconds) s after the last byte was sent")
         #expect(probe.gaps.count >= Int(duration * 30), "the display link ticked \(probe.gaps.count) times in \(duration) s")
         #expect(worstGap <= Self.frameBudgetMilliseconds, "a frame came \(worstGap) ms after the one before it")
         #expect(worstStall <= Self.frameBudgetMilliseconds, "the main thread went \(worstStall) ms without serving its queue")
