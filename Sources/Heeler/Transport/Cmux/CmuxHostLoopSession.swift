@@ -74,6 +74,9 @@ actor CmuxHostLoopSession {
         /// A line not started by then is dropped. One started keeps its write time.
         var sendBy: ContinuousClock.Instant?
         var cancellation: CmuxCancellation?
+        /// Set by the caller to take back a line that has not started out. One
+        /// started is left to finish whole, so the channel never sees half a line.
+        var withdrawal: CmuxCancellation?
     }
 
     private struct HostClock {
@@ -214,7 +217,9 @@ actor CmuxHostLoopSession {
     /// `deliveryUnknown` when the command may already be on its way, as a
     /// detach or a clear always may.
     @discardableResult
-    func send(_ command: CmuxCommand, generation: Int? = nil) async throws -> CmuxReply {
+    func send(
+        _ command: CmuxCommand, generation: Int? = nil, withdrawal: CmuxCancellation? = nil
+    ) async throws -> CmuxReply {
         if !command.isRelease { try Task.checkCancellation() }
         guard let current = live, let now = current.generation else { throw CmuxFailure.notConnected }
         if let generation, generation != now {
@@ -235,7 +240,7 @@ actor CmuxHostLoopSession {
             try await withCheckedThrowingContinuation { continuation in
                 enqueue(
                     command, id: id, on: current, generation: now, cancellation: cancellation,
-                    continuation: continuation)
+                    withdrawal: withdrawal, continuation: continuation)
             }
         } onCancel: {
             cancellation?.cancel()
@@ -249,10 +254,10 @@ actor CmuxHostLoopSession {
 
     private func enqueue(
         _ command: CmuxCommand, id: Int, on current: Live, generation: Int,
-        cancellation: CmuxCancellation? = nil,
+        cancellation: CmuxCancellation? = nil, withdrawal: CmuxCancellation? = nil,
         continuation: CheckedContinuation<CmuxReply, any Error>? = nil
     ) {
-        if cancellation?.isCancelled == true {
+        if cancellation?.isCancelled == true || withdrawal?.isCancelled == true {
             continuation?.resume(throwing: CancellationError())
             return
         }
@@ -284,7 +289,9 @@ actor CmuxHostLoopSession {
         }
         let expiry = command.isRelease ? nil : now().advanced(by: replyLimit)
         write(
-            Outgoing(id: id, line: line, expiry: expiry, sendBy: command.sendBy, cancellation: cancellation),
+            Outgoing(
+                id: id, line: line, expiry: expiry, sendBy: command.sendBy, cancellation: cancellation,
+                withdrawal: withdrawal),
             to: current)
     }
 
@@ -302,7 +309,7 @@ actor CmuxHostLoopSession {
         while let current = live, current.id == session, !current.unwritten.isEmpty {
             let next = current.unwritten.removeFirst()
             let remaining = next.expiry.map { now().duration(to: $0) } ?? replyLimit
-            let isCancelled = next.cancellation?.isCancelled == true
+            let isCancelled = next.cancellation?.isCancelled == true || next.withdrawal?.isCancelled == true
             let isStale = next.sendBy.map { now() >= $0 } ?? false
             if isCancelled || isStale || remaining <= .zero {
                 let unsent: any Error = isCancelled ? CancellationError() : CmuxFailure.notConnected
@@ -486,7 +493,7 @@ actor CmuxHostLoopSession {
             guard reply != nil else { return }
             current.forget(attachment)
             viewports.remove(attachment)
-        case .input, .key, .viewport, .settle, .scroll, .click, .createTerminal, .closeWorkspace:
+        case .input, .key, .viewport, .settle, .scroll, .click, .wheel, .createTerminal, .closeWorkspace:
             break
         }
     }
@@ -507,8 +514,9 @@ actor CmuxHostLoopSession {
     }
 }
 
-/// Set the moment a sender's task is cancelled, ahead of the actor hearing of it.
-private final class CmuxCancellation: Sendable {
+/// Set the moment a sender's task is cancelled, ahead of the actor hearing of it,
+/// or when a caller takes back a command that has not started out.
+final class CmuxCancellation: Sendable {
     private let cancelled = Mutex(false)
 
     var isCancelled: Bool { cancelled.withLock { $0 } }
@@ -616,7 +624,8 @@ extension CmuxCommand {
     /// The time it must have started out by, for one that does.
     fileprivate var sendBy: ContinuousClock.Instant? {
         switch self {
-        case .scroll(_, _, _, _, let sendBy), .click(_, _, _, let sendBy): return sendBy
+        case .scroll(_, _, _, _, let sendBy), .click(_, _, _, let sendBy), .wheel(_, _, _, _, let sendBy):
+            return sendBy
         default: return nil
         }
     }
@@ -625,7 +634,7 @@ extension CmuxCommand {
     fileprivate var isRelease: Bool {
         switch self {
         case .detach, .clearViewport: true
-        case .attach, .input, .key, .viewport, .settle, .scroll, .click, .createTerminal, .closeSurface,
+        case .attach, .input, .key, .viewport, .settle, .scroll, .click, .wheel, .createTerminal, .closeSurface,
             .closeWorkspace:
             false
         }

@@ -12,6 +12,19 @@ extension ToolbarContent {
     }
 }
 
+extension SearchFieldPlacement {
+    /// Where the Console lists put their search field: at the bottom, by the
+    /// thumb, where the system lays a toolbar search out on an iPhone, and in
+    /// the navigation bar's drawer before that.
+    static var consoleList: SearchFieldPlacement {
+        if #available(iOS 26.0, *) {
+            .toolbar
+        } else {
+            .navigationBarDrawer(displayMode: .automatic)
+        }
+    }
+}
+
 struct ConsoleListSearch: ViewModifier {
     @Binding var text: String
     @Binding var isPresented: Bool
@@ -25,7 +38,7 @@ struct ConsoleListSearch: ViewModifier {
             content
                 .searchable(
                     text: $text, isPresented: $isPresented,
-                    placement: .navigationBarDrawer(displayMode: .automatic), prompt: prompt)
+                    placement: .consoleList, prompt: prompt)
                 .searchFocused(focus, equals: tab)
         } else {
             content
@@ -181,6 +194,8 @@ struct SidebarListChoices: View {
     let lists: [ConsoleTab]
     @Binding var isPresented: Bool
     let select: (ConsoleTab) -> Void
+    /// What waits under a tab, as Host updates do under Settings.
+    let badge: (ConsoleTab) -> Text?
     @ScaledMetric(relativeTo: .body) private var symbolWidth: CGFloat = 24
 
     var body: some View {
@@ -196,11 +211,19 @@ struct SidebarListChoices: View {
                                 .font(.body.weight(.semibold))
                                 .opacity(list == shown ? 1 : 0)
                                 .accessibilityHidden(true)
-                            Image(systemName: Self.symbol(for: list))
+                            Image(systemName: list.symbol)
                                 .frame(width: symbolWidth)
                                 .accessibilityHidden(true)
                             Text(list.title)
                             Spacer(minLength: 0)
+                            if let badge = badge(list) {
+                                badge
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5)
+                                    .frame(minWidth: 16, minHeight: 16)
+                                    .background(.red, in: Capsule())
+                            }
                         }
                         .padding(.horizontal, 16)
                         .frame(minHeight: 44)
@@ -215,15 +238,6 @@ struct SidebarListChoices: View {
         .padding(.vertical, 6)
         .frame(minWidth: 220)
         .presentationCompactAdaptation(.popover)
-    }
-
-    private static func symbol(for list: ConsoleTab) -> String {
-        switch list {
-        case .terminals: "terminal"
-        case .github: ConsoleTab.gitHubSymbol
-        case .usage: "chart.bar.xaxis"
-        default: "sparkles"
-        }
     }
 }
 
@@ -387,13 +401,13 @@ struct ConsoleStatusBarModifier: ViewModifier {
     }
 }
 
-struct SidebarListChrome<Footer: View>: ViewModifier {
+struct SidebarListChrome: ViewModifier {
     let shown: ConsoleTab
     let lists: [ConsoleTab]
     @Binding var isPresented: Bool
     @Binding var titleFrame: CGRect?
     let select: (ConsoleTab) -> Void
-    let footer: Footer
+    let badge: (ConsoleTab) -> Text?
 
     func body(content: Content) -> some View {
         content
@@ -407,7 +421,6 @@ struct SidebarListChrome<Footer: View>: ViewModifier {
             }
             .toolbar(removing: .title)
             .toolbar(removing: .sidebarToggle)
-            .bottomBar { footer }
             .overlay {
                 GeometryReader { proxy in
                     let anchor = SidebarListMenu.anchor(under: titleFrame, in: proxy.frame(in: .global))
@@ -415,7 +428,8 @@ struct SidebarListChrome<Footer: View>: ViewModifier {
                         .frame(width: 1, height: 1)
                         .popover(isPresented: $isPresented, arrowEdge: .top) {
                             SidebarListChoices(
-                                shown: shown, lists: lists, isPresented: $isPresented, select: select)
+                                shown: shown, lists: lists, isPresented: $isPresented, select: select,
+                                badge: badge)
                         }
                         .position(anchor)
                 }
@@ -541,6 +555,33 @@ extension EnvironmentValues {
     @Entry var revealDetailSidebar: (@MainActor @Sendable () -> Void)? = nil
     @Entry var showsDetailBackButton = false
     @Entry var consoleHostFilter: Set<Host.ID> = []
+    /// The Console's tabs, for any screen drawn where its tab bar is out of reach.
+    @Entry var consoleTabs: ConsoleTabsControl? = nil
+}
+
+/// The Console's tabs in the order the tab bar shows them, the one now selected
+/// and what a pick does. `ConsoleTabsMenu` draws it.
+struct ConsoleTabsControl: Sendable {
+    let tabs: [ConsoleTab]
+    let selection: ConsoleTab
+    let select: @MainActor @Sendable (ConsoleTab) -> Void
+}
+
+struct ConsoleTabsMenu: View {
+    let control: ConsoleTabsControl
+
+    var body: some View {
+        Menu {
+            Picker("Tabs", selection: Binding(get: { control.selection }, set: { control.select($0) })) {
+                ForEach(control.tabs) { @Sendable item in
+                    Label(item.title, systemImage: item.symbol).tag(item)
+                }
+            }
+        } label: {
+            Label("Tabs", systemImage: "line.3.horizontal")
+        }
+        .accessibilityIdentifier("console.tab-menu")
+    }
 }
 
 struct NavigationBarBand: Equatable {

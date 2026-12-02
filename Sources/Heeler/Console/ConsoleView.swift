@@ -22,13 +22,11 @@ struct ConsoleView: View {
     @AppStorage(AgentListMessagePreference.key) var showsLastMessage = AgentListMessagePreference.defaultValue
     @AppStorage("console.last-list-tab") var lastListTab: ConsoleTab = .agents
     @State var listTab: ConsoleTab? = nil
-    @State var isHostsTabSelected = false
     @State var isSettingsTabSelected = false
     @State var isUsageTabSelected = false
     @State var isGitHubTabSelected = false
     @State var isShowingGitHubListMenu = false
     @State var gitHubListMenuTitleFrame: CGRect? = nil
-    @State var isSettingsShownUnderHosts = false
     @State var gitHubTerminalHostID: Host.ID? = nil
     @State var gitHubSelection: GitHubItemLink? = nil
     @State var gitHubSendRequest: GitHubSendRequest? = nil
@@ -42,6 +40,9 @@ struct ConsoleView: View {
     @State var isShowingHostsSheet = false
     @State var isShowingSettingsSheet = false
     @State var pendingSettingsHost: (id: Host.ID, opensHostHelper: Bool)? = nil
+    @State var opensHostsAfterSettings = false
+    /// Hosts opened from Settings' row on an iPad, where closing it shows Settings again.
+    @State var returnsToSettingsFromHosts = false
     @State var isShowingListMenu = false
     @State var listMenuTitleFrame: CGRect? = nil
     @State var isStartingTerminal = false
@@ -57,7 +58,6 @@ struct ConsoleView: View {
     @State var detailCores = ConsoleDetailCores()
     @State var detailOpening = 0
     @State var hostsTabRequest: ConsoleHostsTabRequest? = nil
-    @State var hostsTabGeneration = 0
     @State var settingsTabGeneration = 0
     @State var startAgentRequest: StartAgentRequest? = nil
     @State var tabRename: TabRenameRequest? = nil
@@ -226,24 +226,8 @@ struct ConsoleView: View {
             .onChange(of: notificationRouter.repeatLandings) {
                 bringAgentForward(parking: parkedSelection)
             }
-            .onChange(of: isHostsTabSelected) { _, isSelected in
-                if !isSelected, !isShowingHostsSheet { hostsTabRequest = nil }
-            }
             .onChange(of: usesSidebarNavigation) { _, usesSidebar in
                 guard usesSidebar else { return }
-                if isHostsTabSelected, isSettingsShownUnderHosts {
-                    hostsTabRequest = nil
-                    hostsTabGeneration += 1
-                    isSettingsShownUnderHosts = false
-                    isShowingSettingsSheet = true
-                    isHostsTabSelected = false
-                } else if isHostsTabSelected {
-                    hostsTabRequest = hostsTabRequest.map {
-                        ConsoleHostsTabRequest(hostID: $0.hostID, origin: nil)
-                    }
-                    isShowingHostsSheet = true
-                    isHostsTabSelected = false
-                }
                 if isSettingsTabSelected {
                     isShowingSettingsSheet = true
                     isSettingsTabSelected = false
@@ -259,6 +243,7 @@ struct ConsoleView: View {
                 listPresentation.pruneHostFilter(keeping: consoleHosts)
             }
             .environment(\.consoleCommandRegistry, commandRegistry)
+            .environment(\.consoleTabs, tabsControl(selecting: currentTab))
             .focusedSceneValue(\.consoleCommandTarget, commandTarget)
     }
 
@@ -280,32 +265,22 @@ struct ConsoleView: View {
             Tab(ConsoleTab.github.title, systemImage: ConsoleTab.gitHubSymbol, value: ConsoleTab.github) {
                 MainActorContent { gitHubTab() }
             }
-            .hidden(!console.isGitHubEnabled)
+            .hidden(!tabVisibility.isShown(.github))
             Tab(ConsoleTab.usage.title, systemImage: "chart.bar.xaxis", value: ConsoleTab.usage) {
                 MainActorContent { usageTab() }
             }
-            .hidden(!console.isUsageEnabled)
-            Tab(ConsoleTab.hosts.title, systemImage: "server.rack", value: ConsoleTab.hosts) {
-                MainActorContent {
-                    hostList(
-                        origin: hostsTabRequest?.origin.map { origin in
-                            HostListOrigin(title: origin.title) { selectedTab.wrappedValue = origin }
-                        })
-                }
-                .id(hostsTabGeneration)
-            }
-            .badge(hostUpdatesBadge)
+            .hidden(!tabVisibility.isShown(.usage))
             Tab(value: ConsoleTab.settings) {
                 MainActorContent { settingsView() }
                     .id(settingsTabGeneration)
             } label: {
-                Label(ConsoleTab.settings.title, systemImage: "gearshape")
+                Label(ConsoleTab.settings.title, systemImage: ConsoleTab.settings.symbol)
                     .environment(\.symbolVariants, .none)
             }
-            .hidden(settingsUnderHosts)
+            .badge(hostUpdatesBadge)
         }
         .onAppear {
-            if listTab == nil { listTab = shownListTab }
+            restoreListTab()
             keyboardHandoff.isCovered = { [sceneWindow] in Self.isPresenting(over: sceneWindow) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidConnect)) { _ in
@@ -316,26 +291,21 @@ struct ConsoleView: View {
     var selectedTab: Binding<ConsoleTab> {
         Binding(
             get: {
-                if isHostsTabSelected { return .hosts }
-                if isSettingsTabSelected { return settingsUnderHosts ? .hosts : .settings }
-                if isUsageTabSelected, console.isUsageEnabled { return .usage }
-                if isGitHubTabSelected, console.isGitHubEnabled { return .github }
+                if isSettingsTabSelected { return .settings }
+                if isUsageTabSelected, tabVisibility.isShown(.usage) { return .usage }
+                if isGitHubTabSelected, tabVisibility.isShown(.github) { return .github }
                 return shownListTab
             },
             set: { requested in
-                var tab = requested
-                if tab == .usage && !console.isUsageEnabled || tab == .github && !console.isGitHubEnabled {
-                    tab = shownListTab
+                let destination = ConsoleTab.destination(
+                    of: requested, visibility: tabVisibility, fallback: shownListTab)
+                if destination.opensHosts {
+                    isShowingHostsSheet = true
+                    if usesSidebarNavigation { return }
                 }
-                if tab == .settings, settingsUnderHosts, !usesSidebarNavigation {
-                    if !isSettingsShownUnderHosts {
-                        hostsTabRequest = ConsoleHostsTabRequest(showsSettings: true, origin: nil)
-                    }
-                    tab = .hosts
-                }
+                let tab = destination.tab
                 let leavingList = shownListTab
                 if tab != currentTab { focusedSearch = nil }
-                isHostsTabSelected = tab == .hosts
                 isSettingsTabSelected = tab == .settings
                 isUsageTabSelected = tab == .usage
                 isGitHubTabSelected = tab == .github
@@ -365,23 +335,20 @@ struct ConsoleView: View {
         horizontalSizeClass == .regular && UIDevice.current.userInterfaceIdiom == .pad
     }
 
-    var settingsUnderHosts: Bool { console.isUsageEnabled && console.isGitHubEnabled }
+    var tabVisibility: ConsoleTabVisibility {
+        ConsoleTabVisibility(isGitHubEnabled: console.isGitHubEnabled, isUsageEnabled: console.isUsageEnabled)
+    }
 
-    func moveSettings(underHosts: Bool) {
-        guard !usesSidebarNavigation else { return }
-        if underHosts {
-            guard isSettingsTabSelected else { return }
-            hostsTabRequest = ConsoleHostsTabRequest(showsSettings: true, origin: nil)
-            isSettingsTabSelected = false
-            isHostsTabSelected = true
-        } else if isSettingsShownUnderHosts {
-            hostsTabRequest = nil
-            hostsTabGeneration += 1
-            isSettingsShownUnderHosts = false
-            if isHostsTabSelected {
-                isHostsTabSelected = false
-                isSettingsTabSelected = true
-            }
+    /// Every tab the tab bar and the sidebar list, in order.
+    var shownTabs: [ConsoleTab] { ConsoleTab.shown(tabVisibility) }
+
+    /// A pick from the sidebar's menu or the compact list's tab menu. Settings
+    /// is a sheet where the sidebar is the navigation, and a tab elsewhere.
+    func selectTab(_ tab: ConsoleTab) {
+        if tab == .settings, usesSidebarNavigation {
+            showSettings()
+        } else {
+            switchList(to: tab)
         }
     }
 
@@ -393,12 +360,16 @@ struct ConsoleView: View {
             .keepSidebar(from: leaving)
     }
 
+    /// Closes Hosts for good, leaving Settings closed where Hosts came from it.
+    func closeHostsSheet() {
+        returnsToSettingsFromHosts = false
+        isShowingHostsSheet = false
+    }
+
+    /// Hosts opens over Settings, which stays the tab behind it.
     func showHosts() {
-        if usesSidebarNavigation {
-            isShowingHostsSheet = true
-        } else {
-            selectedTab.wrappedValue = .hosts
-        }
+        if !usesSidebarNavigation { selectedTab.wrappedValue = .settings }
+        isShowingHostsSheet = true
     }
 
     func showSettings() {
@@ -410,7 +381,16 @@ struct ConsoleView: View {
     }
 
     var shownListTab: ConsoleTab {
-        listTab ?? ConsoleTab(rawValue: sceneListTab) ?? lastListTab
+        listTab ?? ConsoleTab.restored(from: [sceneListTab, lastListTab.rawValue]).list
+    }
+
+    /// A saved Hosts selection, which no tab holds now, opens Settings with
+    /// Hosts open, and the list it sat on stays the list.
+    func restoreListTab() {
+        guard listTab == nil else { return }
+        let restored = ConsoleTab.restored(from: [sceneListTab, lastListTab.rawValue])
+        pinListTab(restored.list)
+        if restored.opensHosts { selectedTab.wrappedValue = .hosts }
     }
 
     func pinListTab(_ tab: ConsoleTab) {
@@ -431,15 +411,10 @@ struct ConsoleView: View {
             || connectionDetailRequest != nil || isShowingHostIssues
             || isShowingHostsSheet || isShowingSettingsSheet
         if isPresentingOverConsole, !ownsPresentation {
-            if isHostsTabSelected {
-                hostsTabGeneration += 1
-                isSettingsShownUnderHosts = false
-            }
             if isSettingsTabSelected { settingsTabGeneration += 1 }
         }
         showAgentsList(parking: parked)
         selectedTerminal = nil
-        isHostsTabSelected = false
         isSettingsTabSelected = false
         isUsageTabSelected = false
         isGitHubTabSelected = false
@@ -447,7 +422,7 @@ struct ConsoleView: View {
         isStartingTerminal = false
         connectionDetailRequest = nil
         isShowingHostIssues = false
-        isShowingHostsSheet = false
+        closeHostsSheet()
         pendingSettingsHost = nil
         isShowingSettingsSheet = false
     }

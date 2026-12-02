@@ -30,8 +30,76 @@ enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
     static let gitHubSymbol = "arrow.triangle.pull"
 
     /// Agents and Terminals are the lists the Console reopens on; GitHub,
-    /// Usage, Hosts and Settings sit on top of the remembered one.
+    /// Usage and Settings sit on top of the remembered one.
     var isList: Bool { self == .agents || self == .terminals }
+
+    /// The tab's symbol in the sidebar's menu and the compact list's tab menu.
+    var symbol: String {
+        switch self {
+        case .agents: "sparkles"
+        case .terminals: "terminal"
+        case .github: Self.gitHubSymbol
+        case .usage: "chart.bar.xaxis"
+        case .hosts: "server.rack"
+        case .settings: "gearshape"
+        }
+    }
+}
+
+/// Which tabs are on offer. The tab bar and every sidebar list derive from
+/// `ConsoleTab.shown(_:)`, so a tab added here and to `isShown` appears in all
+/// of them. Hosts is no tab: it opens from a row at the top of Settings.
+struct ConsoleTabVisibility: Equatable, Sendable {
+    var isGitHubEnabled: Bool
+    var isUsageEnabled: Bool
+
+    func isShown(_ tab: ConsoleTab) -> Bool {
+        switch tab {
+        case .agents, .terminals, .settings: true
+        case .github: isGitHubEnabled
+        case .usage: isUsageEnabled
+        case .hosts: false
+        }
+    }
+}
+
+/// Where a request for a tab lands: the tab to show, and whether Hosts opens
+/// over it.
+struct ConsoleTabDestination: Equatable, Sendable {
+    let tab: ConsoleTab
+    let opensHosts: Bool
+}
+
+extension ConsoleTab {
+    /// The tabs on offer, in the order every list shows them.
+    static func shown(_ visibility: ConsoleTabVisibility) -> [ConsoleTab] {
+        allCases.filter(visibility.isShown)
+    }
+
+    /// Where a request for `requested` lands. A tab that is off, GitHub or
+    /// Usage, lands on `fallback`. Hosts, which an older build or a saved
+    /// selection may still name, lands on Settings with Hosts open.
+    static func destination(
+        of requested: ConsoleTab, visibility: ConsoleTabVisibility, fallback: ConsoleTab
+    ) -> ConsoleTabDestination {
+        if requested == .hosts { return ConsoleTabDestination(tab: .settings, opensHosts: true) }
+        return ConsoleTabDestination(tab: visibility.isShown(requested) ? requested : fallback, opensHosts: false)
+    }
+
+    /// What saved tab names, newest first, bring back. Only a list is ever the
+    /// list the Console reopens on, so a name that is none (a build that saved
+    /// Hosts, or one this build does not know) is skipped, and Agents stands
+    /// when nothing is left. A newest name of Hosts also opens Settings with
+    /// Hosts open.
+    static func restored(from names: [String]) -> ConsoleRestoredTab {
+        let tabs = names.compactMap(ConsoleTab.init(rawValue:))
+        return ConsoleRestoredTab(list: tabs.first(where: \.isList) ?? .agents, opensHosts: tabs.first == .hosts)
+    }
+}
+
+struct ConsoleRestoredTab: Equatable, Sendable {
+    let list: ConsoleTab
+    let opensHosts: Bool
 }
 
 /// The Terminals tab's two groupings. By Workspace flattens every Host's

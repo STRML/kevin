@@ -2119,6 +2119,11 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         if gestureRecognizer is UIPanGestureRecognizer || gestureRecognizer is UIPinchGestureRecognizer {
             dialogInteraction?.clear()
         }
+        if touchStoppedMomentum, gestureRecognizer !== inlineSelectionTap,
+            gestureRecognizer is UITapGestureRecognizer || gestureRecognizer is UILongPressGestureRecognizer
+        {
+            return false
+        }
         if gestureRecognizer === inlineSelectionPan {
             return hasInlineSelection || inlineSelectionPan?.numberOfTouches == 2
         }
@@ -2127,7 +2132,6 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             return !hasInlineSelection && abs(velocity.y) > abs(velocity.x)
         }
         if gestureRecognizer === inlineSelectionTap {
-            defer { touchStoppedMomentum = false }
             guard !touchStoppedMomentum else { return false }
             if hasInlineSelection {
                 return super.gestureRecognizerShouldBegin(gestureRecognizer)
@@ -2850,6 +2854,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         case .began, .changed, .ended:
             if gesture.state == .began {
                 stopTouchScrollMomentum()
+                onScrollDragBegan?()
                 let location = gesture.location(in: self)
                 let translation = gesture.translation(in: self)
                 pointerScrollLocation = CGPoint(

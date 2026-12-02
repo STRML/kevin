@@ -49,6 +49,64 @@ struct ConsoleListPresentationStoreTests {
             isStatusFiltered: true) == .noSearchResults)
     }
 
+    @Test func theTabListsShowEveryVisibleTabAndHideTheHiddenOnes() {
+        func shown(github: Bool, usage: Bool) -> [ConsoleTab] {
+            ConsoleTab.shown(ConsoleTabVisibility(isGitHubEnabled: github, isUsageEnabled: usage))
+        }
+        #expect(shown(github: false, usage: false) == [.agents, .terminals, .settings])
+        #expect(shown(github: true, usage: false) == [.agents, .terminals, .github, .settings])
+        #expect(shown(github: false, usage: true) == [.agents, .terminals, .usage, .settings])
+        #expect(shown(github: true, usage: true) == [.agents, .terminals, .github, .usage, .settings])
+        for github in [false, true] {
+            for usage in [false, true] {
+                #expect(!shown(github: github, usage: usage).contains(.hosts))
+            }
+        }
+    }
+
+    @Test func everyShownTabIsReachableFromTheTabListWhateverTheKeyboardDoes() {
+        let visibility = ConsoleTabVisibility(isGitHubEnabled: true, isUsageEnabled: true)
+        for tab in ConsoleTab.shown(visibility) {
+            let destination = ConsoleTab.destination(of: tab, visibility: visibility, fallback: .agents)
+            #expect(destination == ConsoleTabDestination(tab: tab, opensHosts: false), "\(tab)")
+        }
+    }
+
+    @Test func aTabThatIsOffLandsOnTheFallback() {
+        let off = ConsoleTabVisibility(isGitHubEnabled: false, isUsageEnabled: false)
+        #expect(ConsoleTab.destination(of: .github, visibility: off, fallback: .terminals).tab == .terminals)
+        #expect(ConsoleTab.destination(of: .usage, visibility: off, fallback: .agents).tab == .agents)
+    }
+
+    @Test func settingsIsTopLevelAndHoldsHosts() {
+        let visibility = ConsoleTabVisibility(isGitHubEnabled: true, isUsageEnabled: true)
+        #expect(ConsoleTab.shown(visibility).contains(.settings))
+        #expect(!ConsoleTab.shown(visibility).contains(.hosts))
+        #expect(
+            ConsoleTab.destination(of: .hosts, visibility: visibility, fallback: .agents)
+                == ConsoleTabDestination(tab: .settings, opensHosts: true))
+    }
+
+    @Test func aRememberedHostsSelectionOpensSettingsWithHostsOpen() {
+        #expect(
+            ConsoleTab.restored(from: ["hosts", "terminals"])
+                == ConsoleRestoredTab(list: .terminals, opensHosts: true))
+        #expect(
+            ConsoleTab.restored(from: ["", "hosts"])
+                == ConsoleRestoredTab(list: .agents, opensHosts: true))
+    }
+
+    @Test func aRememberedListIsNeverATabThatIsNotAList() {
+        #expect(ConsoleTab.restored(from: ["terminals", "agents"]) == ConsoleRestoredTab(list: .terminals, opensHosts: false))
+        for name in ["settings", "github", "usage", "swarms-from-a-later-build", ""] {
+            #expect(
+                ConsoleTab.restored(from: [name, "terminals"])
+                    == ConsoleRestoredTab(list: .terminals, opensHosts: false), "\(name)")
+        }
+        #expect(ConsoleTab.restored(from: []) == ConsoleRestoredTab(list: .agents, opensHosts: false))
+    }
+
+
     @Test func hostFilterPersistsAndPrunesRemovedHosts() throws {
         let (defaults, cleanup) = try makeDefaults()
         defer { cleanup() }
@@ -1219,6 +1277,11 @@ struct ConsoleListPresentationStoreTests {
         let keysAfter = ConsoleWorkspaceRowKey.makeAgentKeysForTesting(in: cardAfter)
         #expect(keysBefore[a1.id] == keysAfter[a1.id])
         #expect(keysBefore[a2.id] != keysAfter[a2.id])
+
+        // The unread dot rides on the workspace agent row's key too.
+        var unreadKey = try #require(keysBefore[a1.id])
+        unreadKey.isUnread = true
+        #expect(unreadKey != keysBefore[a1.id])
     }
 }
 
@@ -1335,5 +1398,149 @@ struct AgentCardPresentationTests {
                 name: "reviewer", terminalTitle: "◑ Task title", terminalTitleStripped: "Task title",
                 tokens: ["note": "**literal** [link](url)"]),
             workspaceLabel: workspace, repositoryCheckout: nil)
+    }
+}
+
+/// Which Agents have finished, blocked or failed since the user last opened them.
+@MainActor
+@Suite("Agent unread ledger")
+struct AgentUnreadLedgerTests {
+    private let agent = ConsoleAgent.ID(hostID: UUID(), paneID: "p1")
+    private let other = ConsoleAgent.ID(hostID: UUID(), paneID: "p2")
+
+    private func store() throws -> (UnreadAgentsStore, UserDefaults, String) {
+        let suite = "hm-unread-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        return (UnreadAgentsStore(defaults: defaults), defaults, suite)
+    }
+
+    @Test func anAgentThatEndsATurnIsUnreadUntilItIsOpened() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .done, other: .working])
+        #expect(unread.isUnread(agent))
+        #expect(!unread.isUnread(other))
+        unread.opened(agent)
+        #expect(!unread.isUnread(agent))
+    }
+
+    @Test func anAgentWorkingOrIdleIsNeverUnread() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .working, other: .idle])
+        #expect(!unread.isUnread(agent) && !unread.isUnread(other))
+    }
+
+    @Test func aNewStatusThatNeedsAttentionIsUnreadAgainAfterItWasOpened() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .blocked])
+        unread.opened(agent)
+        unread.observe([agent: .done])
+        #expect(unread.isUnread(agent), "done is another entry than blocked")
+    }
+
+    @Test func leavingAttentionAndReturningIsUnreadAgain() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .done])
+        unread.opened(agent)
+        unread.observe([agent: .working])
+        unread.observe([agent: .done])
+        #expect(unread.isUnread(agent))
+    }
+
+    @Test func staysReadWhileTheSameStatusIsObservedAgain() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .done])
+        unread.opened(agent)
+        unread.observe([agent: .done])
+        #expect(!unread.isUnread(agent))
+    }
+
+    @Test func anAgentMissingFromAnObservationKeepsItsMark() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .done])
+        unread.opened(agent)
+        unread.observe([:])
+        unread.observe([agent: .done])
+        #expect(!unread.isUnread(agent), "a Host that is away does not make its Agents unread again")
+    }
+
+    @Test func aReturnToTheOpenedStatusThroughAnotherOneIsUnreadAgain() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .done])
+        unread.opened(agent)
+        unread.observe([agent: .blocked])
+        #expect(unread.isUnread(agent))
+        unread.observe([agent: .done])
+        #expect(unread.isUnread(agent), "blocked was an entry of its own, so this done is a new one")
+    }
+
+    @Test func anAgentThatIsNotLiveShowsNoDotAndKeepsItsRecordUntilItIs() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .done])
+        #expect(unread.isUnread(agent))
+        unread.observe([other: .working])
+        #expect(!unread.isUnread(agent), "a saved row for an absent pane shows no dot")
+        unread.observe([agent: .done])
+        unread.opened(agent)
+        unread.observe([other: .working])
+        #expect(!unread.isUnread(agent))
+        unread.observe([agent: .done])
+        #expect(!unread.isUnread(agent), "the record outlived the absence")
+    }
+
+    @Test func aRowKeyThatDiffersOnlyInUnreadIsAnotherKey() {
+        let agent = ConsoleAgent(
+            hostID: UUID(), hostName: "devbox",
+            agent: Agent(
+                terminalID: "term", kind: "claude", title: "", status: .done, workspaceID: "w", tabID: "w:t",
+                paneID: "p", cwd: "/work", revision: 1),
+            workspaceLabel: nil, repositoryCheckout: nil)
+        let read = ConsoleAgentRowKey.makeForTesting(agent)
+        var unread = read
+        unread.isUnread = true
+        #expect(read != unread)
+    }
+
+    @Test func whatWasOpenedSurvivesARelaunch() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .done])
+        unread.opened(agent)
+        let relaunched = UnreadAgentsStore(defaults: defaults)
+        relaunched.observe([agent: .done])
+        #expect(!relaunched.isUnread(agent))
+    }
+}
+
+/// An Agents row has one line under the title unless its layout asks for more.
+@MainActor
+@Suite("Agent row secondary lines")
+struct AgentRowSecondaryLineTests {
+    private func lines(_ layout: AgentRowLayout) -> AgentCardLines {
+        let agent = ConsoleAgent(
+            hostID: UUID(), hostName: "devbox",
+            agent: Agent(
+                terminalID: "term", kind: "claude", title: "", status: .idle, workspaceID: "w", tabID: "w:t",
+                paneID: "p", cwd: "/work", revision: 1),
+            workspaceLabel: "proj", repositoryCheckout: nil)
+        let presentation = AgentCardPresentation(agent: agent, layout: layout, hiding: [], leadsWithMark: true)
+        return AgentCardLines(
+            presentation: presentation, headingTakesTitle: false, showsHost: false, showsTotals: false)
+    }
+
+    @Test func theConsoleDefaultHasOneDetailRow() {
+        #expect(!lines(.consoleDefault).hasSeveralDetailRows)
+    }
+
+    @Test func aLayoutWithTwoFilledDetailRowsKeepsBoth() {
+        let layout = AgentRowLayout(rows: [[.init(.agent)], [.init(.workspace)], [.init(.directory)]])
+        #expect(lines(layout).hasSeveralDetailRows)
     }
 }

@@ -7,6 +7,8 @@ struct AgentUsageTabView: View {
     @Binding var scopeHostID: Host.ID?
     @Binding var metric: AgentUsageMetric
     @Binding var limitsRequested: Bool
+    /// The Console's menu of every tab, for a keyboard that covers the tab bar.
+    var tabMenu: AnyView? = nil
 
     var body: some View {
         NavigationStack {
@@ -14,6 +16,9 @@ struct AgentUsageTabView: View {
                 entries: entries, scopeHostID: $scopeHostID, metric: $metric, limitsRequested: $limitsRequested)
                 .navigationTitle("Usage")
                 .toolbar {
+                    if let tabMenu {
+                        ToolbarItem(placement: .topBarLeading) { tabMenu }
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         AgentUsageScopeMenu(entries: entries, scopeHostID: $scopeHostID)
                     }

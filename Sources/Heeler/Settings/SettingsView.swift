@@ -54,8 +54,8 @@ enum SettingsOverlayNetworksDestination: String, Sendable {
     }
 }
 
-/// The Settings tab's root, on iPad a sheet's, or with both GitHub and Usage
-/// on a page the Hosts tab pushes: a shallow menu into Agent fields,
+/// The Settings tab's root, on iPad a sheet's: a Hosts row, then a shallow
+/// menu into Agent fields,
 /// notifications and appearance (theme, terminal and Chat).
 /// Keeping it a menu means the per-Host notification rows can grow without
 /// pushing the appearance controls out of reach, and vice versa.
@@ -73,11 +73,13 @@ struct SettingsView: View {
     let onHostAdded: (Host.ID) -> Void
     /// Opens a core Host's page in Hosts with its Host Helper sheet up.
     var openHostHelper: (@MainActor (Host.ID) -> Void)? = nil
+    /// Opens Hosts, which sit under Settings; nil leaves the row out.
+    var openHosts: (@MainActor () -> Void)? = nil
+    /// What waits under Hosts, as Host updates do.
+    var hostsBadge: Text? = nil
     /// Closes Settings where it is presented as a sheet, as on iPad; nil
     /// where it is a tab.
     var onDone: (@MainActor () -> Void)? = nil
-    /// Pushed on another page's navigation stack, so it brings none of its own.
-    var isPushed = false
     /// Injected app-wide by `ContentView`; absent in previews, where the
     /// Overlay Networks row is left out.
     @Environment(OverlayNetworkStore.self) private var overlayNetworks: OverlayNetworkStore?
@@ -154,17 +156,39 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        if isPushed {
-            form
-        } else {
-            NavigationStack { form }
-                // Covers every pushed page too.
-                .readableColumn()
-        }
+        NavigationStack { form }
+            // Covers every pushed page too.
+            .readableColumn()
     }
 
     private var form: some View {
         Form {
+            if let openHosts {
+                Section {
+                    Button(action: openHosts) {
+                        HStack {
+                            Label(ConsoleTab.hosts.title, systemImage: ConsoleTab.hosts.symbol)
+                            Spacer(minLength: 0)
+                            if let hostsBadge {
+                                hostsBadge
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5)
+                                    .frame(minWidth: 16, minHeight: 16)
+                                    .background(.red, in: Capsule())
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                        .contentShape(.rect)
+                    }
+                    .foregroundStyle(.primary)
+                    .accessibilityIdentifier("settings.hosts")
+                }
+            }
+
             Section {
                 NavigationLink {
                     Self.agentListDestination.destinationView(console: console, hosts: rowLayoutHosts)
