@@ -144,6 +144,7 @@ private struct SwarmBoardScreen: View {
     let keyboardControl: TerminalKeyboardControl
     let keyboardInset: TerminalKeyboardInset
     let keyboardMode: TerminalKeyboardMode
+    @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keySettings = TerminalKeyConfiguration()
 
     private var presentation: AgentComposerKeyboardPresentation {
         ShellTerminalView.keyboardPresentation(
@@ -151,7 +152,8 @@ private struct SwarmBoardScreen: View {
     }
 
     private var layout: AgentComposerKeyboardLayout {
-        ShellTerminalView.keyboardLayout(inset: keyboardInset, presentation: presentation)
+        ShellTerminalView.keyboardLayout(
+            inset: keyboardInset, presentation: presentation, height: keySettings.keyboardHeight)
     }
 
     var body: some View {
