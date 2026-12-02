@@ -27,7 +27,9 @@ final class CmuxPrediction {
     /// are `guessing: false`: they count for the reply and draw nothing.
     func accept(_ bytes: Data, guessing: Bool) {
         let keys = PredictedKey.read(TmuxKeyReader.read(bytes))
-        accept(guessing && isReadable() ? keys : keys.map { $0 == .submit ? .submit : .other })
+        let guessed = guessing && isReadable()
+        accept(guessed ? keys : keys.map { $0 == .submit ? .submit : .other })
+        PerfTrace.event("predict.key", "keys=\(keys.count) guessing=\(guessed) guesses=\(engine.guesses.count)")
     }
 
     /// A paste goes as one write and one key the engine does not draw.
@@ -44,7 +46,10 @@ final class CmuxPrediction {
     /// The Host answered the write that carried `count` keys, or it failed.
     func fenced(_ count: Int, reply: Result<CmuxReply?, any Error>) {
         guard count > 0 else { return }
-        engine.fenced(count, Self.reply(from: reply), at: now())
+        let answer = Self.reply(from: reply)
+        let before = engine.guesses.count
+        engine.fenced(count, answer, at: now())
+        PerfTrace.event("predict.reply", "keys=\(count) \(answer) guesses=\(before)->\(engine.guesses.count)")
         repaint()
         schedule()
     }
@@ -58,7 +63,9 @@ final class CmuxPrediction {
 
     /// A newer screen from the Host.
     func received(_ grid: CmuxGrid, sequence: Int) {
+        let before = engine.guesses.count
         engine.receive(grid, sequence: sequence, at: now())
+        if before > 0 { PerfTrace.event("predict.screen", "seq=\(sequence) guesses=\(before)->\(engine.guesses.count)") }
         schedule()
     }
 

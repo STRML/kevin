@@ -29,6 +29,7 @@ the newest eight.
 | `stat` | One second: frames, hitches, the time the main run loop spent awake (`busyMs`), and every span and count. |
 | `interval` | Work that waits: a Host read, rows built off the main actor. |
 | `event` | A moment: a Host's connection status. |
+| `event` `predict.*` | Predicted echo on a cmux pane, in time order: `predict.key` (a key the view accepted, before any write), `predict.paint` (the frame that carried or dropped a guess), `predict.reply` (the Host's answer to the write, with its `after_seq`, or `queued`, or `failed`), `predict.screen` (a newer screen, with the guess count before and after). Key to `predict.paint` is the first-pixel time; key to the `predict.screen` that empties the guesses is the time the guess saved. |
 
 Hitches also go to the unified log under category `Perf`, and spans to
 signposts (category `PerfTrace`) for Instruments.
