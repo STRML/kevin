@@ -21,9 +21,9 @@ xcodebuild build-for-testing -project Heeler.xcodeproj -scheme Heeler -destinati
 B=$?; echo "BUILD_EXIT $B in $(( $(date +%s)-S )) s"
 grep -E "\.swift:[0-9]+:[0-9]+: error|BUILD (SUCC|FAIL)" "$LOG/build.log" | sed -E 's#.*/kevin-verify/##' | sort -u | head -30
 if [ "$B" = 0 ]; then
-  ( sleep 1500; echo "KEVIN-WATCHDOG: test run passed 25 min, stopping it"; pkill -f run-app-simulator-tests.py; pkill -f "xcodebuild test-without-building" ) & WD=$!
+  ( exec >/dev/null 2>&1 </dev/null; sleep 1500; pkill -f run-app-simulator-tests.py; pkill -f "xcodebuild test-without-building" ) & WD=$!
   python3 scripts/run-app-simulator-tests.py -project Heeler.xcodeproj -scheme Heeler -destination "platform=iOS Simulator,id=$KEVIN_SIM_ID" -derivedDataPath "$DD" test-without-building ${KEVIN_ONLY:+-only-testing:$KEVIN_ONLY} > "$LOG/test.log" 2>&1
-  echo "APP_EXIT $?"; kill $WD 2>/dev/null
+  echo "APP_EXIT $?"; pkill -P $WD 2>/dev/null; kill $WD 2>/dev/null
   grep -E "started\.$" "$LOG/test.log" | sed 's/^[^A-Za-z]*//' | sort > "$LOG/started.txt"; grep -E "(passed|failed) after" "$LOG/test.log" | sed -E 's/^[^A-Za-z]*Test (.*) (passed|failed) after.*/Test \1 started./' | sort > "$LOG/ended.txt"; echo "UNFINISHED:"; comm -23 "$LOG/started.txt" "$LOG/ended.txt" | head -5
   grep -E "Test run with|TEST (EXECUTE )?(SUCC|FAIL)" "$LOG/test.log" | sort -u | head
   grep -E "SCROLLGATE|SHOT-" "$LOG/test.log" | sed 's/^[^A-Z]*//' | sort -u | head -20

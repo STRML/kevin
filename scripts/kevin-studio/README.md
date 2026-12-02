@@ -26,6 +26,14 @@ bash ~/bench/cluster-job.sh borrow build-host-1 --both-down -- env KEVIN_TREE=<t
 
 Set `KEVIN_SIM_ID` to the simulator's UDID rather than its name: build-host-1 has two iOS 27.2 runtimes, so the name `iPhone 17` is ambiguous.
 
+## Offline layout check before an upload
+
+From the synced tree inside the build-host-1 borrow, run `python3 scripts/kevin-studio/studio-shots.py` with the same `KEVIN_TREE` and `KEVIN_SIM_ID` as the app suite. The simulator ID selects the installed runtime. The command builds the Debug UI-test scheme once and runs three disposable devices concurrently. Each uses an in-memory demo transport.
+
+Copy the folder printed after `KEVIN-SHOTS` to the Mac and open `index.html`. To choose that folder in advance, set `KEVIN_SHOTS_OUT` to an empty or new directory. The sheet expects 54 PNGs (nine scenes, three devices, both orientations). A failed test or missing capture exits nonzero. The folder includes one XCTest result and log per device. `SHOTS_EXIT` reports elapsed seconds, and `KEVIN-DONE` signals the end of the job.
+
+The UI tests read the accessibility frames from the real app. Inside each simulator, the Studio runner relays the center points to the app’s UIKit window hit test and collects its PNGs. Each independent app control is checked against the screen, other controls and the system keyboard. Controls inside Apple’s keyboard belong to a separate process. The native-keyboard case taps a letter and checks the Composer draft, and physical center taps also check the switcher selection and the header’s More menu.
+
 ## One-time setup on build-host-1 (done 2026-12-01)
 
 1. Run `sudo xcodebuild -runFirstLaunch`. CoreSimulator was older than Xcode 27.2 expects.

@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Run Kevin's offline layout matrix inside the build-host-1 build job."""
+import concurrent.futures
+import html
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import uuid
+
+SCENES = ("agents", "terminal-down", "terminal-native", "terminal-keys", "switcher",
+          "chat-heads-up", "chat-question", "swarms", "settings-keys")
+DEVICES = {"iphone-17": "iPhone-17", "iphone-17-pro-max": "iPhone-17-Pro-Max", "ipad": "iPad-A16"}
+ORIENTATIONS = ("portrait", "landscape")
+APP = "com.samuelreed.kevin"
+RUNNER = APP + ".layout-tests.xctrunner"
+
+
+def command(*args, timeout=20):
+    return subprocess.check_output(args, text=True, timeout=timeout, stderr=subprocess.STDOUT).strip()
+
+
+def sim(*args, timeout=20):
+    return command("xcrun", "simctl", *args, timeout=timeout)
+
+
+def atomic_copy(source, destination):
+    temporary = destination.with_suffix(".partial")
+    shutil.copyfile(source, temporary)
+    temporary.replace(destination)
+
+
+class LayoutRelay:
+    """Forward layout requests/replies for one simulator and collect its completed PNGs."""
+
+    def __init__(self, device, label, dest):
+        self.device = device
+        self.label = label
+        self.dest = dest
+        self.copied = set()
+        self.documents = {}
+        self.stamps = {}
+        self.retry_at = 0
+
+    def step(self):
+        if len(self.documents) != 2:
+            if time.monotonic() < self.retry_at:
+                return
+            self.retry_at = time.monotonic() + 0.5
+            for bundle in (RUNNER, APP):
+                if bundle not in self.documents:
+                    try:
+                        container = sim("get_app_container", self.device, bundle, "data", timeout=3)
+                    except subprocess.CalledProcessError:
+                        continue  # XCTest is still installing the runner/app.
+                    documents = Path(container) / "Documents"
+                    if documents.is_dir():
+                        self.documents[bundle] = documents
+            if len(self.documents) != 2:
+                return
+        for image in self.documents[RUNNER].glob("layout--*--*.png"):
+            if image.name in self.copied:
+                continue
+            _, scene, orientation = image.stem.split("--")
+            if scene not in SCENES or orientation not in ORIENTATIONS:
+                raise ValueError(f"unknown layout attachment: {image.name}")
+            validate_png(image, orientation)
+            atomic_copy(image, self.dest / f"{scene}-{self.label}-{orientation}.png")
+            self.copied.add(image.name)
+        for name, source, dest in (("layout-request.json", RUNNER, APP), ("layout-response.json", APP, RUNNER)):
+            path = self.documents[source] / name
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                continue
+            stamp = (stat.st_ino, stat.st_mtime_ns)
+            if self.stamps.get(name) != stamp:
+                atomic_copy(path, self.documents[dest] / name)
+                self.stamps[name] = stamp
+
+
+def run_logged(args, logfile, deadline, relay=None):
+    with logfile.open("w") as stream:
+        process = subprocess.Popen(args, stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            while process.poll() is None:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"deadline reached, see {logfile}")
+                if relay:
+                    relay.step()
+                time.sleep(0.1)
+            if relay:
+                relay.step()
+            return process.returncode
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=3)
+
+
+def validate_png(path, orientation):
+    with path.open("rb") as stream:
+        header = stream.read(24)
+    if len(header) != 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+        raise ValueError(f"invalid screenshot: {path.name}")
+    width = int.from_bytes(header[16:20], "big")
+    height = int.from_bytes(header[20:24], "big")
+    if not (width and height) or (width < height) != (orientation == "portrait"):
+        raise ValueError(f"wrong orientation: {path.name} {width}x{height}")
+
+
+def index(dest, failures):
+    rows = ['<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">',
+            '<title>Kevin layout matrix</title><style>body{font:16px system-ui;margin:2rem;background:#fafafa;color:#191919}',
+            'section{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:.8rem}figure{margin:0}',
+            'img{max-width:100%;height:300px;object-fit:contain}figcaption{margin-top:4px}pre{white-space:pre-wrap}</style>',
+            '<h1>Kevin layout matrix</h1>']
+    for scene in SCENES:
+        rows.append(f"<h2>{scene}</h2><section>")
+        for device in DEVICES:
+            for orientation in ORIENTATIONS:
+                name = f"{scene}-{device}-{orientation}.png"
+                if (dest / name).is_file():
+                    preview = f'<a href="{name}"><img loading="lazy" alt="{name}" src="{name}"></a>'
+                else:
+                    failures.append(f"Missing {name}")
+                    preview = "<strong>Missing capture</strong>"
+                rows.append(f"<figure>{preview}<figcaption>{device} · {orientation}</figcaption></figure>")
+        rows.append("</section>")
+    status = "<pre>" + html.escape("\n".join(failures)) + "</pre>" if failures else "<p>All checks passed.</p>"
+    rows.insert(5, status)
+    (dest / "index.html").write_text("\n".join(rows))
+
+
+def exercise(label, device, testplan, dest, deadline):
+    result = dest / "logs" / f"{label}.xcresult"
+    log = dest / "logs" / f"{label}.log"
+    status = run_logged(["xcodebuild", "test-without-building", "-xctestrun", str(testplan),
+                         "-destination", f"platform=iOS Simulator,id={device}", "-parallel-testing-enabled", "NO",
+                         "-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "120",
+                         "-resultBundlePath", str(result)], log, deadline, LayoutRelay(device, label, dest))
+    if status:
+        issues = [line.strip() for line in log.read_text(errors="replace").splitlines() if "error:" in line]
+        raise RuntimeError(f"{label}: xcodebuild exit {status}\n" + ("\n".join(issues) or str(log)))
+
+
+def main():
+    tree = Path(os.environ["KEVIN_TREE"]).resolve()
+    os.chdir(tree)
+    anchor = os.environ["KEVIN_SIM_ID"]
+    started = time.monotonic()
+    deadline = started + 310
+    root = Path.home() / "build"
+    default = root / "kevin-logs" / ("layout-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6])
+    dest = Path(os.environ.get("KEVIN_SHOTS_OUT", default)).resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    if any(dest.iterdir()):
+        raise ValueError(f"output must be fresh or empty: {dest}")
+    (dest / "logs").mkdir()
+    print(f"KEVIN-SHOTS {dest}", flush=True)
+    owned = {}
+    failures = []
+    try:
+        runtimes = json.loads(sim("list", "devices", "available", "-j"))["devices"]
+        runtime = next((r for r, devices in runtimes.items() if any(d["udid"].lower() == anchor.lower()
+                       for d in devices)), None)
+        if not runtime:
+            raise ValueError("KEVIN_SIM_ID does not identify an available simulator")
+        for label, model in DEVICES.items():
+            device = sim("create", f"Kevin layout {label} {uuid.uuid4().hex[:6]}",
+                         "com.apple.CoreSimulator.SimDeviceType." + model, runtime)
+            owned[label] = str(uuid.UUID(device)).upper()
+        dd = root / "kevin-dd"
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            boots = [pool.submit(sim, "bootstatus", device, "-b", timeout=100) for device in owned.values()]
+            built = run_logged(["xcodebuild", "build-for-testing", "-project", "Heeler.xcodeproj",
+                                "-scheme", "HeelerLayoutUITests", "-destination", f"platform=iOS Simulator,id={anchor}",
+                                "-derivedDataPath", str(dd), "-clonedSourcePackagesDirPath", ".ci/source-packages",
+                                "-disableAutomaticPackageResolution", "-skipPackageUpdates", "ARCHS=arm64",
+                                "COMPILER_INDEX_STORE_ENABLE=NO"], dest / "logs/build.log", deadline)
+            if built:
+                raise RuntimeError(f"build-for-testing exited {built}, see logs/build.log")
+            for job in boots:
+                job.result()
+            sdk = command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version")
+            plans = list((dd / "Build/Products").glob(f"HeelerLayoutUITests_*iphonesimulator{sdk}-arm64.xctestrun"))
+            if len(plans) != 1:
+                raise ValueError(f"expected one UI test plan for simulator SDK {sdk}, found {plans}")
+            plan = plans[0]
+            jobs = [pool.submit(exercise, label, device, plan, dest, deadline) for label, device in owned.items()]
+            for job in jobs:
+                try:
+                    job.result()
+                except Exception as error:
+                    failures.append(str(error))
+    except Exception as error:
+        failures.append(str(error))
+    finally:
+        for device in owned.values():
+            try:
+                sim("delete", device, timeout=15)
+            except (subprocess.SubprocessError, OSError) as error:
+                failures.append(f"could not release {device}: {error}")
+        index(dest, failures)
+    for issue in failures:
+        print(issue, file=sys.stderr)
+    print(f"SHOTS_EXIT {int(bool(failures))} in {time.monotonic()-started:.1f} s")
+    return int(bool(failures))
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    finally:
+        print("KEVIN-DONE", flush=True)
