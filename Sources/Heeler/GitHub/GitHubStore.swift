@@ -154,7 +154,9 @@ final class GitHubStore {
 
     @ObservationIgnored weak var access: (any GitHubHostAccess)?
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
-    @ObservationIgnored private var retryTasks: [RetryKey: Task<Void, Never>] = [:]
+    /// Each pending ask with the filter it was scheduled for, nil for the
+    /// list at the defaults.
+    @ObservationIgnored private var retryTasks: [RetryKey: (filter: GitHubListFilter?, task: Task<Void, Never>)] = [:]
     @ObservationIgnored private var isTabVisible = false
     /// The segment the tab last asked to show.
     @ObservationIgnored private var shownKind: GitHubItem.Kind?
@@ -298,7 +300,7 @@ final class GitHubStore {
     func tab(isVisible: Bool) {
         isTabVisible = isVisible
         guard !isVisible else { return }
-        for task in retryTasks.values { task.cancel() }
+        for pending in retryTasks.values { pending.task.cancel() }
         retryTasks = [:]
         retries = [:]
     }
@@ -324,7 +326,7 @@ final class GitHubStore {
         ask: @escaping @MainActor () async -> Void
     ) {
         let attempt = retries[key]?.attempt ?? 0
-        retryTasks[key]?.cancel()
+        retryTasks[key]?.task.cancel()
         retryTasks[key] = nil
         guard isTabVisible, let failure, let delay = failure.retryDelay(attempt: attempt, now: now()) else {
             retries[key] = nil
@@ -333,7 +335,7 @@ final class GitHubStore {
         let seconds = Double(delay.components.seconds)
         retries[key] = Retry(attempt: attempt + 1, at: now().addingTimeInterval(seconds))
         let generation = generation
-        retryTasks[key] = Task { [weak self, sleep] in
+        let task = Task { [weak self, sleep] in
             guard (try? await sleep(delay)) != nil, !Task.isCancelled, let self, generation == self.generation else { return }
             self.retryTasks[key] = nil
             guard self.isShown(key, filter: filter) else {
@@ -342,6 +344,7 @@ final class GitHubStore {
             }
             await ask()
         }
+        retryTasks[key] = (filter, task)
     }
 
     /// The tab came back to a failure that already waits for a time: the wait
@@ -350,12 +353,15 @@ final class GitHubStore {
         _ key: RetryKey, failure: GitHubReadFailure?, filter: GitHubListFilter? = nil,
         ask: @escaping @MainActor () async -> Void
     ) {
-        guard retryTasks[key] == nil else { return }
+        if let pending = retryTasks[key] {
+            if pending.filter == filter { return }
+            forgetRetry(key)
+        }
         settleRetry(key, failure: failure, filter: filter, ask: ask)
     }
 
     private func forgetRetry(_ key: RetryKey) {
-        retryTasks[key]?.cancel()
+        retryTasks[key]?.task.cancel()
         retryTasks[key] = nil
         retries[key] = nil
     }
@@ -540,7 +546,7 @@ final class GitHubStore {
         for task in reads.values { task.cancel() }
         for read in resultsReads.values { read.task.cancel() }
         for task in detailReads.values { task.cancel() }
-        for task in retryTasks.values { task.cancel() }
+        for pending in retryTasks.values { pending.task.cancel() }
         retryTasks = [:]
         retries = [:]
         reads = [:]

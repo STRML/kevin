@@ -225,6 +225,29 @@ struct GitHubTransientFailureTests {
         #expect(rig.gh.runs == 2)
     }
 
+    @Test func comingBackToAFilterWhoseRateLimitWaitsReplacesTheTimerOfAnotherFilter() async {
+        let limited = Self.frames(
+            1, out: "HTTP/2.0 429 Too Many Requests\nretry-after: 30\n\n{\"message\":\"API rate limit exceeded\"}", err: "")
+        let rig = rig([limited])
+        var first = GitHubListFilter()
+        first.repository = .owner("octo")
+        var second = GitHubListFilter()
+        second.repository = .owner("other")
+        rig.store.setFilter(first, for: .pullRequest)
+        await rig.store.appear(showing: .pullRequest)
+        rig.store.setFilter(second, for: .pullRequest)
+        await rig.store.appear(showing: .pullRequest)
+        await rig.sleeper.waitForSleeps(2)
+        rig.store.setFilter(first, for: .pullRequest)
+        await rig.store.appear(showing: .pullRequest)
+        await rig.sleeper.waitForSleeps(3)
+        #expect(await rig.sleeper.delays.count == 3)
+        let before = rig.gh.runs
+        await rig.sleeper.release()
+        await waitUntil { rig.gh.runs > before }
+        #expect(rig.gh.runs > before)
+    }
+
     @Test func aRateLimitWithNoEndShowsTheTimeTheNextAskIsScheduledFor() throws {
         let now = Date(timeIntervalSince1970: 1_000)
         let status = try #require(
