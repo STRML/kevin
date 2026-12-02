@@ -180,7 +180,7 @@ struct InputShortcutStripPresentationTests {
         #expect(bottomHeight(row: false, top: true) == 0)
     }
 
-    @MainActor @Test func hostedHeaderReceivesTheSameNavigationAndReleasesTheTerminalInset() throws {
+    @MainActor @Test func hostedHeaderReceivesTheSameNavigationAndReleasesTheTerminalInset() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         let owner = UIViewController()
@@ -188,18 +188,20 @@ struct InputShortcutStripPresentationTests {
         window.isHidden = false
         defer { window.isHidden = true }
         let canvasID = 70301
-        let barID = 70302
+        let bottomBarID = 70302
+        let headerBarID = 70303
 
         func content(atTop: Bool) -> some View {
             VStack(spacing: 0) {
                 KeyboardLayoutProbe(tag: canvasID)
-                TypingNavigationSlot(atTop: atTop) { KeyboardLayoutProbe(tag: barID).frame(height: 44) }
+                TypingNavigationSlot(atTop: atTop) {
+                    KeyboardLayoutProbe(tag: bottomBarID, headerTag: headerBarID).frame(height: 44)
+                }
             }
             .typingNavigationHeader {
                 AgentDetailHeader(palette: .system, isExpanded: .constant(false), onBack: nil,
                     controlPlacement: .verticalToolbar)
             }
-            .transaction { $0.animation = nil }
         }
         let host = UIHostingController(rootView: content(atTop: false))
         host.safeAreaRegions = []
@@ -209,14 +211,22 @@ struct InputShortcutStripPresentationTests {
         host.didMove(toParent: owner)
         window.layoutIfNeeded()
         let canvas = try #require(host.view.viewWithTag(canvasID))
-        let bottom = try #require(host.view.viewWithTag(barID))
+        let bottom = try #require(host.view.viewWithTag(bottomBarID))
+        #expect(host.view.viewWithTag(headerBarID) == nil)
         let before = canvas.bounds.height
         #expect(abs(bottom.convert(bottom.bounds, to: host.view).maxY - 320) <= 1)
 
         host.rootView = content(atTop: true)
         host.view.setNeedsLayout()
-        window.layoutIfNeeded()
-        let top = try #require(host.view.viewWithTag(barID))
+        let deadline = ContinuousClock.now + .seconds(5)
+        // The outgoing bar can still be mounted for its opacity transition.
+        repeat {
+            window.layoutIfNeeded()
+            if host.view.viewWithTag(headerBarID) != nil && host.view.viewWithTag(bottomBarID) == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < deadline
+        #expect(host.view.viewWithTag(bottomBarID) == nil)
+        let top = try #require(host.view.viewWithTag(headerBarID))
         #expect(abs(top.convert(top.bounds, to: host.view).minY) <= 1)
         #expect(abs(canvas.bounds.height - before - 44) <= 1)
     }
@@ -320,10 +330,12 @@ struct InputShortcutStripPresentationTests {
 
 private struct KeyboardLayoutProbe: UIViewRepresentable {
     let tag: Int
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.tag = tag
-        return view
+    var headerTag: Int? = nil
+    @Environment(\.inTypingNavigation) private var inHeader
+
+    func makeUIView(context: Context) -> UIView { UIView() }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        view.tag = inHeader ? (headerTag ?? tag) : tag
     }
-    func updateUIView(_ view: UIView, context: Context) {}
 }

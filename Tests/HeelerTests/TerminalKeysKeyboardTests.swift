@@ -35,7 +35,7 @@ struct TerminalKeysKeyboardTests {
         window.layoutIfNeeded()
         let frame = CGRect(x: 0, y: window.bounds.maxY - 250, width: window.bounds.width, height: 250)
         center.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil,
-            userInfo: [UIResponder.keyboardFrameEndUserInfoKey: frame, UIResponder.keyboardAnimationDurationUserInfoKey: 0])
+            userInfo: [UIResponder.keyboardFrameEndUserInfoKey: frame, UIResponder.keyboardAnimationDurationUserInfoKey: TimeInterval.zero])
         try #require(await Self.eventually { inset.height == 250 })
         window.layoutIfNeeded()
 
@@ -75,9 +75,11 @@ struct TerminalKeysKeyboardTests {
         let center = NotificationCenter()
         let inset = TerminalKeyboardInset(notificationCenter: center) { $0.height - oldEdge }
         inset.attach(to: window, contentAnchor: anchor)
+        let frame = CGRect(x: 0, y: 300, width: 390, height: 340)
         center.post(name: UIResponder.keyboardWillShowNotification, object: nil,
-            userInfo: [UIResponder.keyboardFrameEndUserInfoKey: CGRect(x: 0, y: 300, width: 390, height: 340),
-                       UIResponder.keyboardAnimationDurationUserInfoKey: 0])
+            userInfo: [UIResponder.keyboardFrameEndUserInfoKey: frame,
+                       UIResponder.keyboardAnimationDurationUserInfoKey: TimeInterval.zero])
+        try #require(inset.keyboardRideCoverage == frame.height)
         try #require(await Self.eventually { inset.height > 0 })
         let before = inset.height
         owner.additionalSafeAreaInsets.bottom = 0
