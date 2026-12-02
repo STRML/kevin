@@ -168,6 +168,12 @@ struct AgyLongTranscriptTests {
         var releasedMB: Double
     }
 
+    private struct AppendCost {
+        var mean: Double
+        var worst: Double
+        var requestedMB: Double
+    }
+
     private static func loadOlder(
         _ engine: ChatConversationEngine, context: ChatProjectionContext, automatic: Bool
     ) async -> ChatConversationSnapshot {
@@ -184,7 +190,7 @@ struct AgyLongTranscriptTests {
     private static func appends(
         _ builder: inout Builder, files: VirtualHostFiles, engine: ChatConversationEngine,
         rowBuilder: ChatRowBuilder, context: ChatProjectionContext, revision: inout Int
-    ) async -> (mean: Double, worst: Double, requestedMB: Double, last: ChatConversationSnapshot?) {
+    ) async -> (cost: AppendCost, last: ChatConversationSnapshot?) {
         var worst = 0.0
         var total = 0.0
         var last: ChatConversationSnapshot?
@@ -204,7 +210,7 @@ struct AgyLongTranscriptTests {
             last = snapshot
         }
         let read = await files.reads.dropFirst(readsBefore).reduce(0) { $0 + $1.maxBytes }
-        return (total / 50, worst, Double(read) / 1_048_576, last)
+        return (AppendCost(mean: total / 50, worst: worst, requestedMB: Double(read) / 1_048_576), last)
     }
 
     private static func run(steps: Int, label: String) async throws -> Run {
@@ -238,9 +244,13 @@ struct AgyLongTranscriptTests {
         let afterOpen = footprintMB()
 
         var revision = 1
-        let first = await appends(
-            &builder, files: files, engine: engine!, rowBuilder: rowBuilder!, context: context, revision: &revision)
-        if let last = first.last { opened = last }
+        let first: AppendCost
+        do {
+            let result = await appends(
+                &builder, files: files, engine: engine!, rowBuilder: rowBuilder!, context: context, revision: &revision)
+            first = result.cost
+            opened = result.last
+        }
         let afterAppends = footprintMB()
         let entries = opened?.transcript.entries.count ?? 0
 
@@ -260,8 +270,12 @@ struct AgyLongTranscriptTests {
         rowCount = await rowBuilder!.rows(for: ChatTimelineInput(entries: opened!.transcript.entries, entriesRevision: revision)).count
         let entriesAfterOlder = opened?.transcript.entries.count ?? 0
         let afterOlder = footprintMB()
-        let older = await appends(
-            &builder, files: files, engine: engine!, rowBuilder: rowBuilder!, context: context, revision: &revision)
+        let older: AppendCost
+        do {
+            older = await appends(
+                &builder, files: files, engine: engine!, rowBuilder: rowBuilder!, context: context, revision: &revision
+            ).cost
+        }
         engine = nil
         rowBuilder = nil
         opened = nil
