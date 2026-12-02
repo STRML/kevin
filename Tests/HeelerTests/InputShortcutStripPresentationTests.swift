@@ -225,15 +225,28 @@ struct InputShortcutStripPresentationTests {
 
         #if DEBUG && targetEnvironment(simulator) && compiler(>=6.4)
         @available(iOS 27.1, *)
-        @Test func foldedDuoTerminalAndBothInputRowsReachTheWindowSafeEdges() async throws {
+        @Test(.enabled(if: ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4"))
+        func foldedDuoTerminalAndBothInputRowsReachTheWindowSafeEdges() async throws {
+            try await checkTerminalLayout(onDuoCover: true)
+        }
+
+        @available(iOS 27.1, *)
+        @Test(.enabled(if: ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] != "iPhone19,4"))
+        func narrowNonDuoPhoneKeepsItsVerticalToolbarReservation() async throws {
+            try await checkTerminalLayout(onDuoCover: false)
+        }
+
+        @available(iOS 27.1, *)
+        private func checkTerminalLayout(onDuoCover: Bool) async throws {
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             let previous = scene.keyWindow
             let window = UIWindow(windowScene: scene)
-            let actualOuterDisplay = [window.bounds.width, window.bounds.height].sorted() == [466, 678]
-            if ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4" {
-                try #require(actualOuterDisplay, "Fold the Duo to its outer display before running this test. Window \(window.bounds)")
-            }
-            if !actualOuterDisplay {
+            let panel = scene.screen.nativeBounds.size
+            if onDuoCover {
+                try #require([panel.width, panel.height].sorted() == [1398, 2034], "Fold the Duo. Active panel \(panel)")
+                try #require([window.bounds.width, window.bounds.height].sorted() == [466, 678], "Duo window \(window.bounds)")
+            } else {
+                try #require([panel.width, panel.height].sorted() != [1398, 2034])
                 window.traitOverrides.userInterfaceIdiom = .phone
                 window.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
             }
@@ -266,14 +279,14 @@ struct InputShortcutStripPresentationTests {
                 onSwitch: { _ in }, onClosed: {})
                 .environment(\.showsDetailBackButton, true)
             let host = UIHostingController(rootView: NavigationStack {
-                if actualOuterDisplay {
+                if onDuoCover {
                     detail.readsVerticalToolbar()
                 } else {
                     detail.environment(\.usesVerticalToolbar, true)
                 }
             }.defaultAppStorage(defaults).transaction { $0.disablesAnimations = true })
-            if !actualOuterDisplay {
-                // Exercise an extra navigation reservation even on the regular Studio test destination.
+            if !onDuoCover {
+                // Match the cover's window size while keeping this phone's native panel and bar.
                 host.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: 0, bottom: 24, right: 80)
             }
             window.rootViewController = host
@@ -285,7 +298,8 @@ struct InputShortcutStripPresentationTests {
 
             var frames: [String: CGRect] = [:]
             var previousFrames: [String: CGRect] = [:]
-            let labels = ["Back", "Show Chat", "More", "Toggle Keyboard", "Hide quick key row", "Show keyboard"]
+            let headerLabels = onDuoCover ? ["Back", "Show Chat", "More"] : []
+            let labels = headerLabels + ["Toggle Keyboard", "Hide quick key row", "Show keyboard"]
             let deadline = ContinuousClock.now + .seconds(5)
             repeat {
                 window.layoutIfNeeded()
@@ -306,30 +320,35 @@ struct InputShortcutStripPresentationTests {
                 try await Task.sleep(for: .milliseconds(20))
             } while ContinuousClock.now < deadline
             let safe = window.bounds.inset(by: window.safeAreaInsets)
-            let grid = try #require(frames["Ghostty"])
-            let chips = try #require(frames["Chips"])
-            let first = try #require(frames["Toggle Keyboard"])
-            let last = try #require(frames["Hide quick key row"])
-            let keyboard = try #require(frames["Show keyboard"])
-            let evidence = "Duo outer=\(actualOuterDisplay), window=\(window.bounds), safe=\(safe), frames=\(frames)"
-            let back = try #require(frames["Back"], "\(evidence)")
-            let chat = try #require(frames["Show Chat"], "\(evidence)")
-            let more = try #require(frames["More"], "\(evidence)")
-            #expect(abs(back.midY - chat.midY) <= 2 && abs(chat.midY - more.midY) <= 2, "\(evidence)")
-            #expect(back.maxX <= chat.minX + 1 && chat.maxX <= more.minX + 1, "\(evidence)")
-            #expect(grid.minY >= max(back.maxY, chat.maxY, more.maxY) - 1, "\(evidence)")
-            if actualOuterDisplay {
+            let hostSafe = host.view.convert(host.view.safeAreaLayoutGuide.layoutFrame, to: window)
+            let evidence = "cover=\(onDuoCover) panel=\(panel) window=\(window.bounds) windowInsets=\(window.safeAreaInsets) hostSafe=\(hostSafe) frames=\(frames)"
+            print("AGENT_DETAIL_GEOMETRY \(evidence)")
+            let grid = try #require(frames["Ghostty"], "\(evidence)")
+            let chips = try #require(frames["Chips"], "\(evidence)")
+            let first = try #require(frames["Toggle Keyboard"], "\(evidence)")
+            let last = try #require(frames["Hide quick key row"], "\(evidence)")
+            let keyboard = try #require(frames["Show keyboard"], "\(evidence)")
+            if onDuoCover {
+                let back = try #require(frames["Back"], "\(evidence)")
+                let chat = try #require(frames["Show Chat"], "\(evidence)")
+                let more = try #require(frames["More"], "\(evidence)")
+                #expect(abs(back.midY - chat.midY) <= 2 && abs(chat.midY - more.midY) <= 2, "\(evidence)")
+                #expect(back.maxX <= chat.minX + 1 && chat.maxX <= more.minX + 1, "\(evidence)")
+                #expect(grid.minY >= max(back.maxY, chat.maxY, more.maxY) - 1, "\(evidence)")
                 let status = try #require(scene.statusBarManager?.statusBarFrame)
                 #expect(status.width > status.height && grid.minY >= status.maxY - 1, "Status \(status). \(evidence)")
                 if window.bounds.height > window.bounds.width {
                     #expect(safe.width > window.bounds.width * 0.9, "\(evidence)")
                 }
+            } else {
+                try #require(hostSafe.maxX <= safe.maxX - 79 && hostSafe.maxY <= safe.maxY - 23, "\(evidence)")
             }
-            #expect(abs(grid.minX - safe.minX) <= 1 && abs(grid.maxX - safe.maxX) <= 1, "\(evidence)")
+            let expected = onDuoCover ? safe : hostSafe
+            #expect(abs(grid.minX - expected.minX) <= 1 && abs(grid.maxX - expected.maxX) <= 1, "\(evidence)")
             let margin = AgentDisplayDensity.compact.horizontalInset
-            #expect(abs(first.minX - margin - safe.minX) <= 1 && abs(last.maxX + margin - safe.maxX) <= 1, "\(evidence)")
-            #expect(abs(chips.minX - safe.minX) <= 1 && abs(keyboard.maxX + 8 - safe.maxX) <= 1, "\(evidence)")
-            #expect(abs(chips.maxY - safe.maxY) <= 1, "\(evidence)")
+            #expect(abs(first.minX - margin - expected.minX) <= 1 && abs(last.maxX + margin - expected.maxX) <= 1, "\(evidence)")
+            #expect(abs(chips.minX - expected.minX) <= 1 && abs(keyboard.maxX + 8 - expected.maxX) <= 1, "\(evidence)")
+            #expect(abs(chips.maxY - expected.maxY) <= 1, "\(evidence)")
             for label in labels {
                 let frame = try #require(frames[label])
                 let center = CGPoint(x: frame.midX, y: frame.midY)
