@@ -130,6 +130,7 @@ final class TerminalScrollSlideDriver {
         idlePixels = [:]
         idleToken = surface.frameToken()
         idleRefreshes = 1
+        rowReadAllowance = 0
         captureIdlePixels()
     }
 
@@ -269,16 +270,19 @@ final class TerminalScrollSlideDriver {
         return Array(rows[min(bands.top, rows.count)..<min(end, rows.count)])
     }
 
-    /// Reads the idle pixels again while the frame token has just moved: on that
-    /// tick and the next, since the pixels land up to a frame after the token.
+    /// Reads the idle pixels again once the frame token has moved and its rows
+    /// are settled, on that tick and the next, since the pixels land up to a
+    /// frame after the token. While rows may still arrive the pixels of the
+    /// frame before the token stay the baseline: the new picture paired with
+    /// the old text would hide the very change a late frame has to show.
     private func refreshIdlePixels() {
         let token = surface.frameToken()
         if token != idleToken {
+            if idleToken != nil { rowReadAllowance = Self.rowReadsAfterToken }
             idleToken = token
             idleRefreshes = 2
-            rowReadAllowance = Self.rowReadsAfterToken
         }
-        guard idleRefreshes > 0 else { return }
+        guard rowReadAllowance == 0, idleRefreshes > 0 else { return }
         idleRefreshes -= 1
         captureIdlePixels()
     }

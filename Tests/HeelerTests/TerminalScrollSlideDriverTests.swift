@@ -376,6 +376,36 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.shown.last?.offset == 10)
     }
 
+    @Test func pixelsThatMoveBeforeTheirRowsAreReadAreStillComparedWithThePixelsBeforeTheToken() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.outputFresh = false
+        for step in 0..<10 { driver.tick(at: ms(16 + 4 * step)) }
+        fake.present()
+        fake.paint()
+        driver.tick(at: ms(60))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(64))
+        #expect(fake.shown.last?.offset == 10)
+    }
+
+    @Test func aNewTouchClearsTheRowReadAllowanceOfTheLastOne() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.outputFresh = false
+        for step in 0..<10 { driver.tick(at: ms(16 + 4 * step)) }
+        fake.present()
+        driver.tick(at: ms(60))
+        driver.begin(at: ms(70))
+        let reads = fake.textReads
+        driver.tick(at: ms(78))
+        driver.tick(at: ms(86))
+        #expect(fake.textReads == reads)
+    }
+
     @Test func theRowReadAllowanceAfterAMovedTokenRunsOut() {
         let (driver, fake) = make()
         driver.begin(at: ms(0))
