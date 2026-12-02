@@ -156,7 +156,49 @@ struct AgyLongTranscriptTests {
         var appendWorstMs: Double
         var appendReadMB: Double
         var afterAppendsMB: Double
+        var autoReadMB: Double
+        var autoMs: Double
+        var userReadMB: Double
+        var userMs: Double
+        var entriesAfterOlder: Int
+        var afterOlderMB: Double
+        var olderAppendMeanMs: Double
+        var olderAppendWorstMs: Double
+        var olderAppendReadMB: Double
         var releasedMB: Double
+    }
+
+    private static func loadOlder(
+        _ engine: ChatConversationEngine, context: ChatProjectionContext, automatic: Bool
+    ) async -> ChatConversationSnapshot {
+        var snapshot: ChatConversationSnapshot
+        repeat {
+            snapshot = await engine.loadOlder(context: context, automatic: automatic)
+        } while snapshot.older == .loading
+        return snapshot
+    }
+
+    private static func appends(
+        _ builder: inout Builder, files: VirtualHostFiles, engine: ChatConversationEngine,
+        rowBuilder: ChatRowBuilder, context: ChatProjectionContext, revision: inout Int
+    ) async -> (mean: Double, worst: Double, readMB: Double, last: ChatConversationSnapshot?) {
+        var worst = 0.0
+        var total = 0.0
+        var last: ChatConversationSnapshot?
+        let readsBefore = await files.reads.count
+        for chunk in builder.tail(steps: 50) {
+            await files.append(chunk, to: path)
+            let start = ContinuousClock.now
+            let snapshot = await engine.poll(context: context)
+            revision += 1
+            _ = await rowBuilder.rows(for: ChatTimelineInput(entries: snapshot.transcript.entries, entriesRevision: revision))
+            let cost = milliseconds(since: start)
+            worst = max(worst, cost)
+            total += cost
+            last = snapshot
+        }
+        let read = await files.reads.dropFirst(readsBefore).reduce(0) { $0 + $1.maxBytes }
+        return (total / 50, worst, Double(read) / 1_048_576, last)
     }
 
     private static func run(steps: Int, label: String) async throws -> Run {
@@ -187,24 +229,31 @@ struct AgyLongTranscriptTests {
         let rowsMs = milliseconds(since: rowsStart)
         let afterOpen = footprintMB()
 
-        var worst = 0.0
-        var total = 0.0
         var revision = 1
-        let readsBefore = await files.reads.count
-        for chunk in builder.tail(steps: 50) {
-            await files.append(chunk, to: path)
-            let start = ContinuousClock.now
-            let snapshot = await engine!.poll(context: context)
-            revision += 1
-            rowCount = await rowBuilder!.rows(for: ChatTimelineInput(entries: snapshot.transcript.entries, entriesRevision: revision)).count
-            let cost = milliseconds(since: start)
-            worst = max(worst, cost)
-            total += cost
-            opened = snapshot
-        }
-        let appendRead = await files.reads.dropFirst(readsBefore).reduce(0) { $0 + $1.maxBytes }
+        let first = await appends(
+            &builder, files: files, engine: engine!, rowBuilder: rowBuilder!, context: context, revision: &revision)
+        if let last = first.last { opened = last }
         let afterAppends = footprintMB()
         let entries = opened?.transcript.entries.count ?? 0
+
+        var mark = await files.reads.count
+        var phaseStart = ContinuousClock.now
+        opened = await loadOlder(engine!, context: context, automatic: true)
+        let autoMs = milliseconds(since: phaseStart)
+        let autoRead = await files.reads.dropFirst(mark).reduce(0) { $0 + $1.maxBytes }
+        mark = await files.reads.count
+        phaseStart = ContinuousClock.now
+        for _ in 0..<3 {
+            opened = await loadOlder(engine!, context: context, automatic: false)
+        }
+        let userMs = milliseconds(since: phaseStart)
+        let userRead = await files.reads.dropFirst(mark).reduce(0) { $0 + $1.maxBytes }
+        revision += 1
+        rowCount = await rowBuilder!.rows(for: ChatTimelineInput(entries: opened!.transcript.entries, entriesRevision: revision)).count
+        let entriesAfterOlder = opened?.transcript.entries.count ?? 0
+        let afterOlder = footprintMB()
+        let older = await appends(
+            &builder, files: files, engine: engine!, rowBuilder: rowBuilder!, context: context, revision: &revision)
         engine = nil
         rowBuilder = nil
         opened = nil
@@ -212,16 +261,23 @@ struct AgyLongTranscriptTests {
         let released = footprintMB()
         let result = Run(
             steps: steps, rows: rowCount, fileMB: Double(data.count) / 1_048_576, openReadMB: Double(openRead) / 1_048_576,
-            openMs: openMs, rowsMs: rowsMs, entries: entries, openMB: afterOpen - baseline, appendMeanMs: total / 50,
-            appendWorstMs: worst, appendReadMB: Double(appendRead) / 1_048_576, afterAppendsMB: afterAppends - baseline,
-            releasedMB: released - baseline)
+            openMs: openMs, rowsMs: rowsMs, entries: entries, openMB: afterOpen - baseline, appendMeanMs: first.mean,
+            appendWorstMs: first.worst, appendReadMB: first.readMB, afterAppendsMB: afterAppends - baseline,
+            autoReadMB: Double(autoRead) / 1_048_576, autoMs: autoMs, userReadMB: Double(userRead) / 1_048_576, userMs: userMs,
+            entriesAfterOlder: entriesAfterOlder, afterOlderMB: afterOlder - baseline, olderAppendMeanMs: older.mean,
+            olderAppendWorstMs: older.worst, olderAppendReadMB: older.readMB, releasedMB: released - baseline)
         print(
             "TIMING agy.long scale=\(label) steps=\(steps) rows=\(result.rows) fileMB=\(result.fileMB) openReadMB=\(result.openReadMB) "
                 + "openMs=\(result.openMs) rowsMs=\(result.rowsMs) entries=\(result.entries) appendMeanMs=\(result.appendMeanMs) "
                 + "appendWorstMs=\(result.appendWorstMs) appendReadMB=\(result.appendReadMB)")
         print(
             "GROWTH agy.long scale=\(label) afterOpenMB=\(result.openMB) afterAppendsMB=\(result.afterAppendsMB) "
-                + "afterReleaseMB=\(result.releasedMB)")
+                + "afterOlderMB=\(result.afterOlderMB) afterReleaseMB=\(result.releasedMB)")
+        print(
+            "TIMING agy.long.older scale=\(label) autoReadMB=\(result.autoReadMB) autoMs=\(result.autoMs) "
+                + "userReadMB=\(result.userReadMB) userMs=\(result.userMs) entries=\(result.entries)->\(result.entriesAfterOlder) "
+                + "appendMeanMs=\(result.olderAppendMeanMs) appendWorstMs=\(result.olderAppendWorstMs) "
+                + "appendReadMB=\(result.olderAppendReadMB)")
         return result
     }
 
@@ -249,6 +305,13 @@ struct AgyLongTranscriptTests {
         for (label, run) in runs {
             #expect(run.openReadMB <= 12, "opening a \(run.fileMB) MB transcript (x\(label)) read \(run.openReadMB) MB")
             #expect(run.appendReadMB <= 12, "50 appends to x\(label) read \(run.appendReadMB) MB")
+            #expect(run.autoReadMB <= 12, "the automatic older search at x\(label) read \(run.autoReadMB) MB")
+            #expect(run.olderAppendReadMB <= 12, "50 appends over the loaded history at x\(label) read \(run.olderAppendReadMB) MB")
+            let perEntryBefore = run.appendMeanMs / Double(max(run.entries, 1))
+            let perEntryAfter = run.olderAppendMeanMs / Double(max(run.entriesAfterOlder, 1))
+            #expect(
+                perEntryAfter <= perEntryBefore * 2 + 0.05,
+                "an append costs \(perEntryAfter) ms per entry over \(run.entriesAfterOlder) loaded entries at x\(label) against \(perEntryBefore) ms over \(run.entries)")
         }
         #expect(large.openMs <= small.openMs * 2.5 + 250, "open \(large.openMs) ms at x2 against \(small.openMs) ms at x0.25")
         #expect(large.appendMeanMs <= small.appendMeanMs * 2.5 + 40, "append \(large.appendMeanMs) ms at x2 against \(small.appendMeanMs) ms at x0.25")
