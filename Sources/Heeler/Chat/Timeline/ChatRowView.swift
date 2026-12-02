@@ -42,9 +42,7 @@ struct ChatRowView: View {
             .fixedSize(horizontal: false, vertical: true)
             // Under its group's header, as its member.
             .padding(.leading, row.isNested ? 20 : 0)
-            .environment(\.chatToolTopGap, row.toolRowTapGap(in: density, percent: percent))
-            .padding(
-                .top, row.topSpacing(in: density, percent: percent) - row.toolRowTapGap(in: density, percent: percent))
+            .padding(.top, row.topSpacing(in: density, percent: percent))
             .overlay(alignment: .leading) {
                 if row.isNested {
                     Rectangle()
@@ -423,7 +421,6 @@ private struct ChatPendingBubble: View {
 
 private struct ChatReasoningRow: View {
     @Environment(\.agentDisplayDensity) private var density
-    @Environment(\.chatToolTopGap) private var toolTopGap
     @Environment(\.chatFonts) private var chatFonts
     let reasoning: ChatReasoning
     let isExpanded: Bool
@@ -448,7 +445,6 @@ private struct ChatReasoningRow: View {
                 .font(chatFonts.subheadline)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, minHeight: density.toolRowHeight(hasAction: !reasoning.text.isEmpty), alignment: .leading)
-                .padding(.top, toolTopGap)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -478,7 +474,6 @@ private struct ChatReasoningRow: View {
 /// turn's folded steps. A hairline closes it, as the answer follows.
 private struct ChatTurnHeaderRow: View {
     @Environment(\.agentDisplayDensity) private var density
-    @Environment(\.chatToolTopGap) private var toolTopGap
     @Environment(\.chatFonts) private var chatFonts
     let header: ChatTurnHeader
     let toggle: () -> Void
@@ -516,7 +511,6 @@ private struct ChatTurnHeaderRow: View {
                     .font(chatFonts.subheadline)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: density.toolRowHeight(hasAction: true), alignment: .leading)
-                    .padding(.top, toolTopGap)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -571,7 +565,6 @@ private struct ChatTurnHeaderRow: View {
 /// shows each call's own card below it.
 private struct ChatToolGroupRow: View {
     @Environment(\.agentDisplayDensity) private var density
-    @Environment(\.chatToolTopGap) private var toolTopGap
     @Environment(\.chatFonts) private var chatFonts
     let group: ChatToolGroup
     let toggle: () -> Void
@@ -608,7 +601,6 @@ private struct ChatToolGroupRow: View {
             .font(chatFonts.subheadline)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, minHeight: density.toolRowHeight(hasAction: true), alignment: .leading)
-            .padding(.top, toolTopGap)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -712,7 +704,6 @@ struct ChatSubagentPresentation {
 
 private struct ChatSubagentActivityRow: View {
     @Environment(\.agentDisplayDensity) private var density
-    @Environment(\.chatToolTopGap) private var toolTopGap
     @Environment(\.chatFonts) private var chatFonts
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -746,7 +737,6 @@ private struct ChatSubagentActivityRow: View {
                 .font(chatFonts.subheadline)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, minHeight: density.toolRowHeight(hasAction: hasExpandableContent), alignment: .leading)
-                .padding(.top, toolTopGap)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -792,7 +782,6 @@ private struct ChatSubagentActivityRow: View {
 
 private struct ChatToolRow: View {
     @Environment(\.agentDisplayDensity) private var density
-    @Environment(\.chatToolTopGap) private var toolTopGap
     @Environment(\.chatFonts) private var chatFonts
     struct TextActions {
         var copy: () -> Void
@@ -851,7 +840,6 @@ private struct ChatToolRow: View {
                 .font(chatFonts.subheadline)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, minHeight: density.toolRowHeight(hasAction: canExpand), alignment: .leading)
-                .padding(.top, toolTopGap)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)

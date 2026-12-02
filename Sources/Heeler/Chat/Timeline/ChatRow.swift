@@ -132,14 +132,6 @@ struct ChatRow: Identifiable, Sendable {
         }
     }
 
-    /// How much of the gap above the row belongs to its tap area: in compact, a
-    /// row that opens is drawn at its content, so its tap area reaches up through
-    /// the gap above it. Nothing elsewhere.
-    func toolRowTapGap(in density: AgentDisplayDensity, percent: Int = 100) -> CGFloat {
-        guard density == .compact, content.toolRowKind == .actionable else { return 0 }
-        return topSpacing(in: density, percent: percent)
-    }
-
     func topSpacing(in density: AgentDisplayDensity, percent: Int = 100) -> CGFloat {
         let slack =
             density.toolRowSlack(content.toolRowKind, percent: percent)
