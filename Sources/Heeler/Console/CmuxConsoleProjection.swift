@@ -49,6 +49,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     let chatDeadline: Duration
     private let connect: Connect
     private let onChange: @MainActor @Sendable () -> Void
+    private let onActivityChange: @MainActor @Sendable () -> Void
     private var run: Task<Void, Never>?
     private var activation = UUID()
     private var ended = false
@@ -171,11 +172,13 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private var paneInputs: [String: CmuxPaneInput] = [:]
 
     init(host: Host, connect: @escaping Connect, chatDeadline: Duration = .seconds(10),
+         onActivityChange: @escaping @MainActor @Sendable () -> Void = {},
          onChange: @escaping @MainActor @Sendable () -> Void) {
         self.host = host
         self.chatDeadline = chatDeadline
         self.connect = connect
         self.onChange = onChange
+        self.onActivityChange = onActivityChange
     }
 
     func start(isActive: Bool) {
@@ -255,7 +258,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             self.inventory = inventory
             if status == .connected, let previous, inventory.hasSameRows(as: previous),
                inventory.continuousAgentPanes?.isSuperset(of: claudeRuns.keys) != false {
-                updateSummaryCells(inventory)
+                if updateSummaryCells(inventory) { onActivityChange() }
                 return
             }
             let rows = ConsolePaneRowBuilder(host: host, inventory: CmuxOrganization.snapshot(inventory))
@@ -305,7 +308,9 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         onChange()
     }
 
-    private func updateSummaryCells(_ inventory: CmuxInventory) {
+    @discardableResult
+    private func updateSummaryCells(_ inventory: CmuxInventory) -> Bool {
+        var activityChanged = false
         let terminals = inventory.uniqueTerminals
         for (pane, cell) in summaryCells where agentsByPane[pane] == nil {
             cell.value = nil
@@ -313,12 +318,17 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         }
         for pane in agentsByPane.keys {
             let next = terminals[pane]?.summary
+            let previous = summaryCells[pane]?.value
+            if previous?.at != next?.at || (previous?.kind == .ask) != (next?.kind == .ask) {
+                activityChanged = true
+            }
             if let cell = summaryCells[pane] {
                 if cell.value != next { cell.value = next }
             } else {
                 summaryCells[pane] = AgentListMessageCell(next)
             }
         }
+        return activityChanged
     }
 
     private func updateClaudeRuns(_ inventory: CmuxInventory) {

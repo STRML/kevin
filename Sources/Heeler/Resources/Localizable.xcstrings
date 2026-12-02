@@ -9670,6 +9670,9 @@
         }
       }
     },
+    "Agent switcher order" : {
+      "comment" : "Settings picker for the bottom bar of agent chips"
+    },
     "Agent update" : {
       "localizations" : {
         "ja" : {
@@ -52692,6 +52695,9 @@
           }
         }
       }
+    },
+    "Recent Activity" : {
+      "comment" : "Order agent switcher chips by the newest message first"
     },
     "Recent Chat messages stay on this device for up to 30 days, within 300 MB. Removing a Host deletes its messages." : {
       "localizations" : {

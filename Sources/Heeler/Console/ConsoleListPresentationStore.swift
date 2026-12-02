@@ -1,6 +1,19 @@
 import Foundation
 import Observation
 
+enum AgentSwitcherOrder: String, CaseIterable, Identifiable {
+    case recentActivity, workspace, host
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .recentActivity: String(localized: "Recent Activity")
+        case .workspace: String(localized: "Workspace")
+        case .host: String(localized: "Host")
+        }
+    }
+}
+
 /// The Console Agent-list presentations. Flat remains the default so
 /// introducing grouped-list support does not change the existing surface
 /// until the UI explicitly selects it.
@@ -888,10 +901,6 @@ final class ConsoleListPresentationStore {
         let effectiveAgents = orderedAgents(agents, searchQuery: searchQuery)
         let collapsedIDs = collapsedWorkspaceIDs
         let searched = searchedAgents(effectiveAgents, searchQuery: searchQuery)
-        let agentsByHost = Dictionary(grouping: searched, by: \.hostID)
-        let agentPositions = Dictionary(
-            searched.enumerated().map { ($0.element.id, $0.offset) },
-            uniquingKeysWith: { first, _ in first })
         let groups = ConsoleHostSectionGroup.grouping(
             hosts.filter { filteredHostIDs.isEmpty || filteredHostIDs.contains($0.id) })
         let freezeSections = isOrderFrozen && !isSearching
@@ -902,7 +911,28 @@ final class ConsoleListPresentationStore {
             nextFrozenWorkspaceRank = lastDisplayedWorkspaceIDs.count
         }
 
-        let projected = groups.flatMap { group -> [ConsoleWorkspaceSection] in
+        let projected = Self.projectWorkspaceSections(groups: groups, effectiveAgents: effectiveAgents,
+            searched: searched, savedStructures: savedStructures, collapsedIDs: collapsedIDs,
+            isSearching: isSearching, frozen: freezeSections ? self : nil)
+        if freezeSections {
+            lastDisplayedWorkspaceIDs = projected.map(\.id)
+        } else if !isSearching {
+            lastDisplayedWorkspaceIDs = projected.map(\.id)
+            frozenWorkspaceRanks.removeAll(keepingCapacity: true)
+            nextFrozenWorkspaceRank = 0
+        }
+        return projected
+    }
+
+    private static func projectWorkspaceSections(
+        groups: [ConsoleHostSectionGroup], effectiveAgents: [ConsoleAgent], searched: [ConsoleAgent],
+        savedStructures: [Host.ID: [ChatCachedWorkspace]], collapsedIDs: Set<ConsoleWorkspaceSection.ID>,
+        isSearching: Bool, frozen: ConsoleListPresentationStore?
+    ) -> [ConsoleWorkspaceSection] {
+        let agentsByHost = Dictionary(grouping: searched, by: \.hostID)
+        let agentPositions = Dictionary(searched.enumerated().map { ($0.element.id, $0.offset) },
+                                        uniquingKeysWith: { first, _ in first })
+        return groups.flatMap { group -> [ConsoleWorkspaceSection] in
             let serverTrees = group.servers.enumerated().flatMap { serverOffset, host
                 -> [(rank: Int, serverOffset: Int, treeOffset: Int, sections: [ConsoleWorkspaceSection])] in
                 let hostAgents = agentsByHost[host.id] ?? []
@@ -996,17 +1026,17 @@ final class ConsoleListPresentationStore {
                     for child in childrenOf[top] ?? [] where emitted.insert(child).inserted {
                         children.append(section(child))
                     }
-                    if freezeSections {
-                        for item in [tree[0]] + children where frozenWorkspaceRanks[item.id] == nil {
-                            frozenWorkspaceRanks[item.id] = nextFrozenWorkspaceRank
-                            nextFrozenWorkspaceRank += 1
+                    if let frozen {
+                        for item in [tree[0]] + children where frozen.frozenWorkspaceRanks[item.id] == nil {
+                            frozen.frozenWorkspaceRanks[item.id] = frozen.nextFrozenWorkspaceRank
+                            frozen.nextFrozenWorkspaceRank += 1
                         }
                         let canonicalChildren = children.map(\.id)
                         children.sort {
-                            (frozenWorkspaceRanks[$0.id] ?? Int.max) < (frozenWorkspaceRanks[$1.id] ?? Int.max)
+                            (frozen.frozenWorkspaceRanks[$0.id] ?? Int.max) < (frozen.frozenWorkspaceRanks[$1.id] ?? Int.max)
                         }
-                        if !hadDeferredReorder, children.map(\.id) != canonicalChildren {
-                            hadDeferredReorder = true
+                        if !frozen.hadDeferredReorder, children.map(\.id) != canonicalChildren {
+                            frozen.hadDeferredReorder = true
                         }
                     }
                     tree.append(contentsOf: children)
@@ -1014,35 +1044,26 @@ final class ConsoleListPresentationStore {
                 }
                 return trees.enumerated().map { treeOffset, tree in
                     let rank: Int
-                    if freezeSections, let first = tree.first {
-                        rank = frozenWorkspaceRanks[first.id] ?? Int.max
+                    if let frozen, let first = tree.first {
+                        rank = frozen.frozenWorkspaceRanks[first.id] ?? Int.max
                     } else {
                         rank = tree.lazy.flatMap(\.agents).compactMap { agentPositions[$0.id] }.min() ?? Int.max
                     }
                     return (rank, serverOffset, treeOffset, tree)
                 }
             }
-            if group.servers.count <= 1 && !freezeSections {
+            if group.servers.count <= 1 && frozen == nil {
                 return serverTrees.flatMap(\.sections)
             }
             let sortedTrees = serverTrees
                 .sorted { ($0.rank, $0.serverOffset, $0.treeOffset) < ($1.rank, $1.serverOffset, $1.treeOffset) }
-            if freezeSections, !hadDeferredReorder,
+            if let frozen, !frozen.hadDeferredReorder,
                 sortedTrees.map({ $0.sections.first?.id }) != serverTrees.map({ $0.sections.first?.id })
             {
-                hadDeferredReorder = true
+                frozen.hadDeferredReorder = true
             }
             return sortedTrees.flatMap(\.sections)
         }
-
-        if freezeSections {
-            lastDisplayedWorkspaceIDs = projected.map(\.id)
-        } else if !isSearching {
-            lastDisplayedWorkspaceIDs = projected.map(\.id)
-            frozenWorkspaceRanks.removeAll(keepingCapacity: true)
-            nextFrozenWorkspaceRank = 0
-        }
-        return projected
     }
 
     func toggleWorkspace(_ id: ConsoleWorkspaceSection.ID) {
@@ -1053,6 +1074,47 @@ final class ConsoleListPresentationStore {
             ($0.hostID.uuidString, $0.workspaceID) < ($1.hostID.uuidString, $1.workspaceID)
         }
         defaults.set(try? JSONEncoder().encode(sorted), forKey: Self.collapsedWorkspacesDefaultsKey)
+    }
+
+    static func switcherRows(
+        _ order: AgentSwitcherOrder, priority: [ConsoleAgent], desktop: [ConsoleAgent], hosts: [Host],
+        saved: [Host.ID: [ChatCachedWorkspace]], pins: PinnedAgentsStore, activity: [ConsoleAgent.ID: Int]
+    ) -> [ConsoleAgent] {
+        let ordered: [ConsoleAgent]
+        switch order {
+        case .recentActivity:
+            // Swift's stable sort retains desktop order on equal or missing timestamps.
+            ordered = desktop.sorted { (activity[$0.id] ?? -1) > (activity[$1.id] ?? -1) }
+        case .workspace:
+            ordered = projectWorkspaceSections(groups: ConsoleHostSectionGroup.grouping(hosts),
+                effectiveAgents: priority, searched: priority, savedStructures: saved,
+                collapsedIDs: [], isSearching: false, frozen: nil).flatMap(\.agents)
+        case .host:
+            ordered = ConsoleHostSectionGroup.grouping(hosts).flatMap { group in
+                let ids = Set(group.servers.map(\.id))
+                return priority.filter { ids.contains($0.hostID) }
+            }
+        }
+        var pinned: [(rank: Int, row: ConsoleAgent)] = []
+        var unpinned: [ConsoleAgent] = []
+        for row in ordered {
+            if let rank = pins.pinRank(hostID: row.hostID, paneID: row.id.paneID) {
+                pinned.append((rank, row))
+            } else {
+                unpinned.append(row)
+            }
+        }
+        return pinned.sorted { $0.rank < $1.rank }.map { $0.row } + unpinned
+    }
+
+    private static let switcherOrderKey = "console-list.switcher-order"
+
+    static func switcherOrder(in defaults: UserDefaults) -> AgentSwitcherOrder {
+        defaults.string(forKey: switcherOrderKey).flatMap(AgentSwitcherOrder.init(rawValue:)) ?? .recentActivity
+    }
+
+    static func saveSwitcherOrder(_ order: AgentSwitcherOrder, in defaults: UserDefaults) {
+        defaults.set(order.rawValue, forKey: switcherOrderKey)
     }
 
     private static let modeDefaultsKey = "console-list.presentation-mode"

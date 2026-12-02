@@ -173,6 +173,13 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier(Self.agentListDestination.rawValue)
                 Toggle("Show last message", isOn: $showsLastMessage)
+                Picker("Agent switcher order", selection: Binding(
+                    get: { console.switcherOrder }, set: { console.setSwitcherOrder($0) }
+                )) {
+                    ForEach(AgentSwitcherOrder.allCases) { order in
+                        Text(order.title).tag(order)
+                    }
+                }
                 NavigationLink {
                     AgentsAndAccountsSettingsView(console: console, hosts: hosts)
                 } label: {
