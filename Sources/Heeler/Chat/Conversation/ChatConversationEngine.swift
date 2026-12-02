@@ -1951,7 +1951,7 @@ actor ChatConversationEngine {
     private func evictNewestIfNeeded() {
         let limit = windowLimit
         let trigger = (count: Self.quarterOver(limit.count), bytes: Self.quarterOver(limit.bytes))
-        guard !context.followsTail, !tailDetached, var current = source, current.windowStart != nil,
+        guard !context.followsTail, var current = source, current.windowStart != nil,
             reducer?.evictOffset(maxCount: trigger.count, maxBytes: trigger.bytes) != nil,
             let cut = reducer?.evictOffset(maxCount: limit.count, maxBytes: limit.bytes), cut < current.readOffset
         else { return }

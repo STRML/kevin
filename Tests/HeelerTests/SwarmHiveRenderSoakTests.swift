@@ -19,7 +19,6 @@ import UIKit
 struct SwarmHiveRenderSoakTests {
     private final class Host: @unchecked Sendable {
         let members: Int
-        private let roster: String
         private let tail: String
         private let rooms: String
         private let lock = NSLock()
@@ -27,12 +26,6 @@ struct SwarmHiveRenderSoakTests {
 
         init(members: Int, rooms: Int) {
             self.members = members
-            let tracks = ["kernel", "router", "cache", "verify", "docs", "bench"]
-            roster = "[" + (0..<members).map { index in
-                let name = index == 0 ? "coordinator" : "worker-\(index)"
-                let role = index == 0 ? "coordinator" : "worker"
-                return #"{"agent":"\#(name)","present":\#(index % 7 != 3),"state":"\#(index % 3 == 0 ? "working" : "waiting")","role":"\#(role)","track":"\#(tracks[index % tracks.count])","doing":"Working on item \#(index) of the kernel sweep","model":"claude-sonnet-5-5","harness":"claude"}"#
-            }.joined(separator: ",") + "]"
             tail = (1...100).map { seq in
                 let post: [String: Any] = [
                     "id": "\(seq)-0", "from": seq % members == 0 ? "coordinator" : "worker-\(seq % members)",
@@ -49,6 +42,18 @@ struct SwarmHiveRenderSoakTests {
 
         var calls: [String: Int] { lock.withLock { asked } }
 
+        /// The roster as the Host serves it on its `revision`-th answer: every member's state flips between answers, so
+        /// each refresh draws something different.
+        private func roster(revision: Int) -> String {
+            let tracks = ["kernel", "router", "cache", "verify", "docs", "bench"]
+            return "[" + (0..<members).map { index in
+                let name = index == 0 ? "coordinator" : "worker-\(index)"
+                let role = index == 0 ? "coordinator" : "worker"
+                let state = (index + revision) % 2 == 0 ? "working" : "waiting"
+                return #"{"agent":"\#(name)","present":\#(index % 7 != 3),"state":"\#(state)","role":"\#(role)","track":"\#(tracks[index % tracks.count])","doing":"Working on item \#(index) of the kernel sweep","model":"claude-sonnet-5-5","harness":"claude"}"#
+            }.joined(separator: ",") + "]"
+        }
+
         var client: SwarmRoomsClient {
             SwarmRoomsClient(
                 execute: { command, _, _ in
@@ -59,7 +64,7 @@ struct SwarmHiveRenderSoakTests {
                         } else if command.contains("--json rooms") {
                             pick = (self.rooms, "rooms")
                         } else if command.contains("--json roster") {
-                            pick = (self.roster, "roster")
+                            pick = (self.roster(revision: self.asked["roster", default: 0]), "roster")
                         } else if command.contains("--json tail") {
                             pick = (self.tail, "tail")
                         } else {
@@ -112,7 +117,8 @@ struct SwarmHiveRenderSoakTests {
         var worstStall = 0.0
         var footprints: [Double] = [Self.footprintMB()]
 
-        func step(_ name: String, since start: CFTimeInterval) {
+        func step(_ name: String, since start: CFTimeInterval) async {
+            _ = await probe.nextFrame()
             worstStall = max(worstStall, heartbeat.longestStallMs)
             print(
                 "PERF swarm.render step=\(name) scale=\(label) toDoneMs=\(String(format: "%.1f", Self.ms(start))) "
@@ -127,7 +133,7 @@ struct SwarmHiveRenderSoakTests {
         var start = CACurrentMediaTime()
         window.rootViewController = UIHostingController(rootView: SwarmNativeHiveView(store: hive, showTerminalHive: {}))
         await waitFor("the hive") { hive.hive != nil }
-        step("openHive", since: start)
+        await step("openHive", since: start)
 
         start = CACurrentMediaTime()
         var detail = 0.0
@@ -136,35 +142,47 @@ struct SwarmHiveRenderSoakTests {
             _ = try await hive.posts(of: "worker-\(index % max(1, members - 1) + 1)")
             detail = max(detail, Self.ms(begin))
         }
-        step("readMemberPosts50", since: start)
+        await step("readMemberPosts50", since: start)
         print("PERF swarm.render memberPostsWorstMs=\(String(format: "%.1f", detail)) scale=\(label)")
 
         let picker = SwarmRoomPickerStore(client: { client })
         start = CACurrentMediaTime()
         window.rootViewController = UIHostingController(rootView: SwarmRoomPickerView(store: picker, open: { _ in }))
         await waitFor("the room list") { picker.rooms != nil }
-        step("openRoomPicker", since: start)
+        await step("openRoomPicker", since: start)
 
         for round in 1...10 {
             start = CACurrentMediaTime()
             let next = SwarmHiveStore(room: "room-\(round % 12)", client: { client })
             window.rootViewController = UIHostingController(rootView: SwarmNativeHiveView(store: next, showTerminalHive: {}))
             await waitFor("room \(round)'s hive") { next.hive != nil }
-            step("switchRoom\(round)", since: start)
+            await step("switchRoom\(round)", since: start)
             start = CACurrentMediaTime()
             window.rootViewController = UIHostingController(rootView: SwarmRoomPickerView(store: picker, open: { _ in }))
             await picker.refresh()
-            step("backToPicker\(round)", since: start)
+            await step("backToPicker\(round)", since: start)
         }
 
+        let rosterBefore = host.calls["roster"] ?? 0
+        var shown: SwarmHive?
+        var visibleRevisions = 0
+        var drawnFrames = 0
         start = CACurrentMediaTime()
         window.rootViewController = UIHostingController(rootView: SwarmNativeHiveView(store: hive, showTerminalHive: {}))
         for sample in 1...(seconds / 10) {
-            try await Task.sleep(for: .seconds(10))
+            for _ in 0..<20 {
+                try await Task.sleep(for: .milliseconds(500))
+                if await probe.nextFrame() != nil { drawnFrames += 1 }
+                if let now = hive.hive, now != shown {
+                    shown = now
+                    visibleRevisions += 1
+                }
+            }
             footprints.append(Self.footprintMB())
-            step("hiveRefreshLoop\(sample * 10)s", since: start)
+            await step("hiveRefreshLoop\(sample * 10)s", since: start)
             start = CACurrentMediaTime()
         }
+        let refreshes = (host.calls["roster"] ?? 0) - rosterBefore
         window.isHidden = true
         window.rootViewController = nil
         try await Task.sleep(for: .seconds(5))
@@ -175,10 +193,11 @@ struct SwarmHiveRenderSoakTests {
             "PERF swarm.render.summary scale=\(label) footprintStartMB=\(String(format: "%.1f", first)) "
                 + "footprintEndMB=\(String(format: "%.1f", last)) afterCloseMB=\(String(format: "%.1f", after)) "
                 + "worstMainActorStallMs=\(String(format: "%.1f", worstStall)) frameWaitTimeouts=\(probe.timeouts) "
-                + "hostCalls=\(host.calls)")
+                + "refreshes=\(refreshes) visibleRevisions=\(visibleRevisions) drawnFrames=\(drawnFrames) hostCalls=\(host.calls)")
         #expect(worstStall < 250, "the main actor stalled \(worstStall) ms (\(label)); a 250 ms diagnostic bar")
         #expect(last - first < 40, "the footprint grew \(last - first) MB (\(label)); a 40 MB diagnostic bar")
-        #expect((host.calls["roster"] ?? 0) > 10, "the hive's refresh loop never ran (\(label)): \(host.calls)")
+        #expect(refreshes >= 2, "the hive refreshed \(refreshes) times after the loop began (\(label)): \(host.calls)")
+        #expect(visibleRevisions >= 2 && drawnFrames > 0, "the hive showed \(visibleRevisions) revisions over \(drawnFrames) drawn frames (\(label))")
         #expect(!footprints.contains(where: \.isNaN) && !after.isNaN, "a footprint reading was unavailable (\(label))")
     }
 
