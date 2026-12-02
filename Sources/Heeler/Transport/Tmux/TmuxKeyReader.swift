@@ -38,7 +38,7 @@ struct TmuxReport: Equatable, Sendable {
 
         init?(_ bytes: [UInt8]) {
             if bytes.count == 6, bytes.starts(with: [0x1B, 0x5B, 0x4D]) {
-                guard let button = TerminalMouseEncoding.Button(rawValue: Int(bytes[3]) - 32) else { return nil }
+                guard let button = TerminalMouseEncoding.Button(rawValue: Int(bytes[3]) - 32), button != .left else { return nil }
                 encoding = .legacy
                 self.button = button
                 column = Int(bytes[4]) - 32
@@ -48,7 +48,7 @@ struct TmuxReport: Equatable, Sendable {
                     .split(separator: UInt8(ascii: ";"), omittingEmptySubsequences: false)
                     .map { Int(String(decoding: $0, as: UTF8.self)) }
                 guard fields.count == 3, let code = fields[0],
-                    let button = TerminalMouseEncoding.Button(rawValue: code), let column = fields[1],
+                    let button = TerminalMouseEncoding.Button(rawValue: code), button != .left, let column = fields[1],
                     let row = fields[2]
                 else { return nil }
                 encoding = .sgr
