@@ -143,9 +143,9 @@ struct AgyWindowTrimTests {
 
     // MARK: Subagents launched above the cut
 
-    private static let subagentID = "11111111-1111-4000-8000-000000000001"
+    nonisolated private static let subagentID = "11111111-1111-4000-8000-000000000001"
 
-    private static func dated(_ step: JSONValue, at index: Int) -> JSONValue {
+    nonisolated private static func dated(_ step: JSONValue, at index: Int) -> JSONValue {
         guard case .object(var fields) = step else { return step }
         fields["created_at"] = .string(
             "2026-11-07T\(String(format: "%02d:%02d:%02d", 8 + index / 3_600, index / 60 % 60, index % 60))Z")
