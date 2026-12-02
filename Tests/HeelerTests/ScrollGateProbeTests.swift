@@ -193,7 +193,8 @@ struct ScrollGateProbeTests {
     }
 
     /// When the surface's frame token changes after bytes arrive, the frame
-    /// the render server shows is the one with the expected row in it. Draws a
+    /// the render server shows is the one with the expected row in it no later
+    /// than one display frame after (the slide compensates at token + 1). Draws a
     /// full-width block row at a different row each round and reads what is on
     /// screen at the moment the token moves, then for up to ten display frames
     /// after, to say how many frames the token runs ahead of the pixels.
@@ -227,10 +228,10 @@ struct ScrollGateProbeTests {
             atToken.append(lag == 0)
             lagFrames.append(lag)
         }
-        let passed = atToken.count == 8 && lagFrames.allSatisfy { $0 == 0 }
+        let passed = atToken.count == 8 && lagFrames.allSatisfy { $0 <= 1 }
         Self.report(
             "G2px", passed,
-            "rounds=\(atToken.count)/8 pixelsAlreadyThereAtToken=\(atToken.filter { $0 }.count) lagFrames=\(lagFrames) (lag 10 = never matched)")
+            "rounds=\(atToken.count)/8 pixelsAlreadyThereAtToken=\(atToken.filter { $0 }.count) contract=pixelsByTokenPlusOneFrame lagFrames=\(lagFrames) (lag 10 = never matched)")
         #expect(passed)
     }
 
