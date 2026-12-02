@@ -627,12 +627,8 @@ struct AgentTerminalView: View {
     }
 
     var body: some View {
-        GeometryReader { proxy in
+        AgentDetailViewport(window: sceneWindow?.window ?? mountedWindow.window) {
             lifecycleSurface
-                .frame(
-                    width: proxy.size.width,
-                    height: proxy.size.height,
-                    alignment: .top)
         }
         // Keyboard avoidance is owned by `TerminalKeyboardInset`. The fixed
         // geometry reader must ignore UIKit's keyboard safe area itself;
@@ -1170,7 +1166,7 @@ struct AgentTerminalView: View {
                 palette: themePalette)
         }
         .padding(.top, terminalTopInset)
-        .typingNavigationHeader(headerTop: backHeaderTop, contentTop: terminalTopInset) {
+        .typingNavigationHeader(headerTop: backHeaderTop, contentTop: terminalTopInset, background: themePalette.background) {
             ZStack(alignment: .top) {
                 if headerControlPlacement == .floating || isBackHeaderExpanded || connectionRecoveryTitle != nil {
                     AgentDetailHeaderBackdrop(color: themePalette.background, top: backHeaderTop)

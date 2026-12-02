@@ -1214,6 +1214,7 @@ struct TerminalAgentSwitcherRow: View {
     private static let composerGlyphPointSize: CGFloat = 14
     private static let glyphSlotSize: CGFloat = 18
     private static let groupedGlyphOffset: CGFloat = 2
+    @Environment(\.isInTypingHeader) private var isInTypingHeader
     @Environment(\.displayScale) private var displayScale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.agentSwitcherScroll) private var scroll
@@ -1235,11 +1236,13 @@ struct TerminalAgentSwitcherRow: View {
         }
         .frame(height: rowHeight)
         .background(alignment: .top) {
-            Rectangle()
-                .fill(Color(uiColor: .separator))
-                .frame(height: hairline)
+            if !isInTypingHeader {
+                Rectangle()
+                    .fill(Color(uiColor: .separator))
+                    .frame(height: hairline)
+            }
         }
-        .background(ThemeVeil.strip)
+        .background { if !isInTypingHeader { ThemeVeil.strip } }
     }
 
     @ViewBuilder private var keyboardButtons: some View {

@@ -880,6 +880,80 @@ extension EnvironmentValues {
     /// landscape. A detail's Back, surface switch and More controls then move
     /// from its floating header into the bar.
     @Entry var usesVerticalToolbar = false
+    @Entry var fitsAgentDetailToWindow = false
+}
+
+extension View {
+    /// The Duo cover display has a narrow, full-height system reservation while its
+    /// native bar is vertical. Keep the system status and detail actions horizontal
+    /// on this display for the entire lifetime of either Agent surface.
+    @ViewBuilder func usesAgentDetailToolbar() -> some View {
+        #if compiler(>=6.4)
+        if #available(iOS 27.1, *) {
+            modifier(AgentDetailToolbar())
+        } else { self }
+        #else
+        self
+        #endif
+    }
+}
+
+#if compiler(>=6.4)
+@available(iOS 27.1, *)
+private struct AgentDetailToolbar: ViewModifier {
+    @Environment(\.usesVerticalToolbar) private var verticalToolbar
+    @Environment(\.detailBarRow) private var parentBand
+    @Environment(\.detailTopChromeInset) private var parentTop
+    @State private var mounted = WindowReference()
+    @State private var outerDisplay = false
+    @State private var band: NavigationBarBand?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.usesVerticalToolbar, !outerDisplay && verticalToolbar)
+            .environment(\.fitsAgentDetailToWindow, outerDisplay)
+            .environment(\.detailBarRow, outerDisplay ? band ?? parentBand : parentBand)
+            .environment(\.detailTopChromeInset, outerDisplay ? max(parentTop, band?.bottom ?? 0) : parentTop)
+            .toolbarVerticalBehavior(outerDisplay ? .disabled : .automatic)
+            .background {
+                WindowReader(onWindow: mounted.attach, onLayout: {
+                    guard let window = mounted.window, let display = window.windowScene?.screen else { return }
+                    // Native pixels identify the active panel across rotation and Display Zoom.
+                    let size = display.nativeBounds.size
+                    let coverPanel = min(size.width, size.height) == 1398 && max(size.width, size.height) == 2034
+                    let outer = window.traitCollection.userInterfaceIdiom == .phone && coverPanel
+                    if outerDisplay != outer { outerDisplay = outer }
+                })
+                if outerDisplay {
+                    NavigationBarTopReader { band = $0 }
+                }
+            }
+    }
+}
+#endif
+
+/// The native side bar can inset the entire detail. Give the terminal and its input rows
+/// the part of their column inside the window's hardware safe area, down to the home indicator.
+struct AgentDetailViewport<Content: View>: View {
+    let window: UIWindow?
+    @ViewBuilder let content: () -> Content
+    @Environment(\.fitsAgentDetailToWindow) private var fitsWindow
+    @Environment(\.layoutDirection) private var direction
+
+    var body: some View {
+        GeometryReader { proxy in
+            let frame = proxy.frame(in: .global)
+            let safe = fitsWindow ? window.map { $0.bounds.inset(by: $0.safeAreaInsets) } : nil
+            let left = max(0, (safe?.minX ?? frame.minX) - frame.minX)
+            let right = max(0, frame.maxX - (safe?.maxX ?? frame.maxX))
+            let bottom = max(0, frame.maxY - (safe?.maxY ?? frame.maxY))
+            content()
+                .frame(width: max(0, proxy.size.width - left - right),
+                       height: max(0, proxy.size.height - bottom), alignment: .top)
+                .padding(.leading, direction == .leftToRight ? left : right)
+        }
+        .ignoresSafeArea(.container, edges: fitsWindow ? .all : [])
+    }
 }
 
 #if compiler(>=6.4)
@@ -947,6 +1021,7 @@ extension EnvironmentValues {
     @Entry var movesConsoleTabsForTyping = false
     @Entry var consoleKeyboardNavigation: ConsoleKeyboardNavigation? = nil
     @Entry var hostsTypingNavigation = false
+    @Entry var isInTypingHeader = false
 }
 
 struct TypingNavigationSlot<Bar: View>: View {
@@ -968,6 +1043,7 @@ struct TypingNavigationSlot<Bar: View>: View {
 private struct TypingNavigationHeader<Header: View>: ViewModifier {
     let headerTop: CGFloat
     let contentTop: CGFloat
+    let background: Color
     @ViewBuilder let header: () -> Header
     @Environment(\.detailBarRow) private var nativeBar
     @State private var rowHeight: CGFloat = 0
@@ -978,9 +1054,15 @@ private struct TypingNavigationHeader<Header: View>: ViewModifier {
             .padding(.top, rowHeight > 0 ? rowTop - contentTop + rowHeight : 0)
             .overlayPreferenceValue(TypingNavigationPreference.self) { switcher in
                 ZStack(alignment: .top) {
+                    if switcher != nil {
+                        background
+                            .frame(height: rowTop + rowHeight)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                     header()
                     VStack(spacing: 0) {
-                        if let switcher { switcher }
+                        if let switcher { switcher.environment(\.isInTypingHeader, true) }
                     }
                     .frame(maxWidth: .infinity)
                     .fixedSize(horizontal: false, vertical: true)
@@ -995,9 +1077,9 @@ private struct TypingNavigationHeader<Header: View>: ViewModifier {
 
 extension View {
     func typingNavigationHeader<Header: View>(
-        headerTop: CGFloat, contentTop: CGFloat, @ViewBuilder _ header: @escaping () -> Header
+        headerTop: CGFloat, contentTop: CGFloat, background: Color = .clear, @ViewBuilder _ header: @escaping () -> Header
     ) -> some View {
-        modifier(TypingNavigationHeader(headerTop: headerTop, contentTop: contentTop, header: header))
+        modifier(TypingNavigationHeader(headerTop: headerTop, contentTop: contentTop, background: background, header: header))
     }
 }
 
