@@ -131,7 +131,7 @@ struct SidebarConsoleIntegrationTests {
                     return try await RexSSHTransport.connect(
                         over: connection, socket: socket, resuming: previous, options: .testing)
                 }
-            })
+            }, switcherDefaults: defaults)
         defer { store.setHosts([]) }
         store.setHosts(records)
         await store.resume()
@@ -164,14 +164,18 @@ struct SidebarConsoleIntegrationTests {
         let presentation = ConsoleListPresentationStore(defaults: defaults)
         let byHost = presentation.sections(hosts: records, console: store)
         #expect(byHost.map(\.hostName) == ["m3", "lab"])
-        #expect(byHost.map { $0.agents.map(name) } == [m3Ordered, ["lab-done", "lab-working"]])
+        // These backends provide no message times. Equal ages keep each catalog's order.
+        let desktop = [
+            "tui-working", "tui-done", "tui-idle", "rex-idle", "rex-working", "rex-unknown", "rex-done", "rex-blocked",
+        ]
+        #expect(byHost.map { $0.agents.map(name) } == [desktop, ["lab-working", "lab-done"]])
         // A Workspace follows its first Agent in that order, across the Host's Servers.
         let cards = presentation.workspaceSections(hosts: records, console: store)
-        #expect(cards.map(\.title) == ["studio", "web", "api", "bench"])
+        #expect(cards.map(\.title) == ["api", "web", "studio", "bench"])
         #expect(cards.map(\.hostName) == ["m3", "m3", "m3", "lab"])
         #expect(cards.map { $0.agents.map(name) } == [
-            ["rex-blocked", "rex-done", "rex-working", "rex-idle", "rex-unknown"], ["tui-done"],
-            ["tui-working", "tui-idle"], ["lab-done", "lab-working"],
+            ["tui-working", "tui-idle"], ["tui-done"],
+            ["rex-idle", "rex-working", "rex-unknown", "rex-done", "rex-blocked"], ["lab-working", "lab-done"],
         ])
 
         let unknown = try #require(store.agents.first { name($0) == "rex-unknown" })
@@ -179,7 +183,7 @@ struct SidebarConsoleIntegrationTests {
         try await waitForConsole(store) { store.chatDisplayAgents.first?.id == unknown.id }
         #expect(store.agents.map(name) == ["rex-unknown"] + Array(ordered.dropLast()))
         #expect(presentation.sections(hosts: records, console: store).first?.agents.map(name)
-            == ["rex-unknown"] + Array(m3Ordered.dropLast()))
+            == ["rex-unknown"] + desktop.filter { $0 != "rex-unknown" })
     }
 
     @Test func consoleBorrowsConnectionsIgnoresPluginSpacesSortAndKeepsGroupingIndependent() async throws {

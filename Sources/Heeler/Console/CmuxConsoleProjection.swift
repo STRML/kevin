@@ -30,8 +30,7 @@ struct AgentListMessageMember: Equatable, Sendable {
 
     /// The instant used both for the row's age and for Recent Activity.
     @MainActor var activityAt: Int? {
-        guard let output = cell.outputAt else { return message?.at }
-        return max(output, message?.at ?? output)
+        message?.at ?? cell.outputAt
     }
 
     @MainActor static func workspacePreview(in members: [Self], collapsed: Bool) -> (text: String, date: Date)? {

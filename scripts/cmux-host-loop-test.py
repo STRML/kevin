@@ -128,12 +128,12 @@ def program() -> str:
     return text[start:end] + "\n"
 
 
-# pid, process group, the terminal's foreground group, tty, command
+# pid, process group, foreground group, tty, UTC start date, command
 PROCESSES = """
-  100   100   200 ttys001  -zsh
-  200   200   200 ttys001  /opt/homebrew/bin/claude
-  201   200   200 ttys001  /usr/bin/helper with spaces
-  300   300   300 ??       /usr/sbin/daemon
+  100   100   200 ttys001  Wed Jan 01 00:00:00 2020 -zsh
+  200   200   200 ttys001  Wed Jan 01 00:00:00 2020 /opt/homebrew/bin/claude
+  201   200   200 ttys001  Wed Jan 01 00:00:00 2020 /usr/bin/helper with spaces
+  300   300   300 ??       Wed Jan 01 00:00:00 2020 /usr/sbin/daemon
 """
 
 
@@ -431,7 +431,8 @@ class Loop:
     """One running host loop and the fake sockets it may connect to, in order."""
 
     def __init__(
-            self, test, fake=None, plan=("up",), timing=None, mode="loop", client=None, options=None, environment=""):
+            self, test, fake=None, plan=("up",), timing=None, mode="loop", client=None, options=None, environment="",
+            process_table=PROCESSES):
         self.fake = fake or FakeCmux()
         self.client = client or uuid.uuid4().hex
         self.attachments: dict = {}
@@ -451,7 +452,7 @@ class Loop:
         source = Path(self.directory.name) / "program.py"
         source.write_text(program(), encoding="utf-8")
         self.table = Path(self.directory.name) / "program.py.ps"
-        self.table.write_text(PROCESSES, encoding="utf-8")
+        self.table.write_text(process_table, encoding="utf-8")
         self.environment = Path(self.directory.name) / "program.py.env"
         self.environment.write_text(environment, encoding="utf-8")
         merged = dict(TIMING, **(timing or {}))
@@ -684,14 +685,14 @@ class ForegroundTests(unittest.TestCase):
     def test_a_new_foreground_process_is_a_new_inventory(self):
         loop = Loop(self)
         loop.expect("inventory")
-        loop.table.write_text("100 100 100 ttys001 -zsh\n", encoding="utf-8")
+        loop.table.write_text("100 100 100 ttys001 Wed Jan 01 00:00:00 2020 -zsh\n", encoding="utf-8")
         self.assertEqual(self.foreground(loop.expect("inventory")), ("ttys001", 100, "-zsh"))
 
     def test_a_group_without_its_leader_is_named_by_a_member(self):
         fake = FakeCmux()
         loop = Loop(self, fake=fake)
         loop.expect("inventory")
-        loop.table.write_text("205 200 200 ttys001 node\n201 200 200 ttys001 tee\n", encoding="utf-8")
+        loop.table.write_text("205 200 200 ttys001 Wed Jan 01 00:00:00 2020 node\n201 200 200 ttys001 Wed Jan 01 00:00:00 2020 tee\n", encoding="utf-8")
         self.assertEqual(self.foreground(loop.expect("inventory")), ("ttys001", 201, "tee"))
 
     def test_a_host_that_hides_its_processes_still_lists_terminals(self):
@@ -2675,7 +2676,7 @@ class EnvironmentTtyTests(unittest.TestCase):
 
     def test_a_pane_cmux_knows_no_tty_for_is_found_by_its_processes_environment(self):
         loop = Loop(self, environment=self.table((205, 1, "ttys007", "claude", TWO)))
-        loop.table.write_text("205 205 205 ttys007 /opt/homebrew/bin/claude\n", encoding="utf-8")
+        loop.table.write_text("205 205 205 ttys007 Wed Jan 01 00:00:00 2020 /opt/homebrew/bin/claude\n", encoding="utf-8")
         until(lambda: any(
             e["t"] == "inventory" and self.foreground(e) == ("ttys007", 205, "/opt/homebrew/bin/claude")
             for e in loop.seen), what="environment tty")
@@ -2843,7 +2844,8 @@ class SummaryTests(unittest.TestCase):
         os.write(slave, b"first")
         os.read(master, 5)
         initial = os.stat(path).st_mtime_ns // 1_000_000
-        loop = self.start(fake)
+        tty = os.path.basename(path)
+        loop = self.start(fake, process_table=f"20 20 20 {tty} Wed Jan 01 00:00:00 2020 omp")
         first, other = loop.expect("inventory")["workspaces"][0]["terminals"]
         self.assertEqual(first.get("output_at_ms"), initial)
         self.assertNotIn("output_at_ms", other)
@@ -2855,6 +2857,18 @@ class SummaryTests(unittest.TestCase):
         updated = loop.expect("inventory")["workspaces"][0]["terminals"]
         self.assertEqual(updated[0].get("output_at_ms"), latest)
         self.assertNotIn("output_at_ms", updated[1])
+
+        birth = int(time.time())
+        stamp = time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(birth))
+        loop.table.write_text(f"30 30 30 {tty} {stamp} omp")
+        replacement = loop.expect("inventory")["workspaces"][0]["terminals"][0]
+        self.assertEqual(replacement["foreground_pid"], 30)
+        self.assertNotIn("output_at_ms", replacement)
+        time.sleep(max(0, birth + 1.01 - time.time()))
+        os.write(slave, b"new session")
+        os.read(master, 11)
+        resumed = loop.expect("inventory")["workspaces"][0]["terminals"][0]
+        self.assertEqual(resumed.get("output_at_ms"), os.stat(path).st_mtime_ns // 1_000_000)
 
     def test_the_shape_is_the_shared_vector(self):
         expected = next(e["line"] for e in VECTORS["events"] if e["name"] == "inventoryWithSummaries")
@@ -2984,7 +2998,7 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(self.summaries(loop.expect("inventory"))[ONE], SAID)
         # The foreground of ttys001 was 200; now another process leads it.
         loop.table.write_text(
-            "  100   100   300 ttys001  -zsh\n  300   300   300 ttys001  /opt/homebrew/bin/claude\n", encoding="utf-8")
+            "  100   100   300 ttys001  Wed Jan 01 00:00:00 2020 -zsh\n  300   300   300 ttys001  Wed Jan 01 00:00:00 2020 /opt/homebrew/bin/claude\n", encoding="utf-8")
         until(lambda: self.latest(loop)[ONE] is None, timeout=3.0, what="the old line withdrawn")
         # The Helper keeping its file is not news about the new program.
         write_summaries(fake, {ONE: dict(SAID, session="s1")})

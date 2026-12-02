@@ -64,18 +64,26 @@ struct ConsoleListFilterChoices: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let order {
-                LabeledContent("Sort") {
+                Menu {
                     Picker("Sort", selection: order) {
                         ForEach(AgentSwitcherOrder.allCases) { sort in
                             Text(sort.title).tag(sort)
                         }
                     }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
-                    .accessibilityIdentifier("agents.filter.sort")
+                } label: {
+                    HStack {
+                        Text("Sort")
+                        Spacer()
+                        Text(order.wrappedValue.title).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 16)
-                .frame(minHeight: 44)
+                .accessibilityLabel("Sort")
+                .accessibilityValue(order.wrappedValue.title)
+                .accessibilityIdentifier("agents.filter.sort")
                 Divider().padding(.vertical, 6)
             }
             if hosts.count > 1 {

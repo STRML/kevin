@@ -322,11 +322,11 @@ struct CmuxChatProjectionTests {
         let now = 1_800_000_000_000
         pins.togglePin(hostID: f.host.id, paneID: panes[1])
         pins.togglePin(hostID: f.host.id, paneID: panes[0])
-        func inventory(ompAge: Int? = nil) throws {
+        func inventory(ompAge: Int? = nil, messageAge: Int? = nil) throws {
             let terminals: [[String: Any]] = panes.indices.map { i in
                 var row: [String: Any] = ["id": panes[i], "title": titles[i], "agent_source": kinds[i],
                     "agent_state": i.isMultiple(of: 2) ? "idle" : "working", "foreground_pid": 50 + i]
-                if let age = ages[i] {
+                if let age = i == 8 ? messageAge : ages[i] {
                     row["summary"] = ["k": "said", "at": now - age * 60_000, "text": titles[i]]
                 }
                 if i == 8, let ompAge { row["output_at_ms"] = now - ompAge * 60_000 }
@@ -367,6 +367,13 @@ struct CmuxChatProjectionTests {
         #expect(store.chatDisplayPublicationCount == publications)
         #expect(member.message == nil)
         #expect(member.activityAt == now - 60_000)
+
+        try inventory(ompAge: 1, messageAge: 90)
+        let withMessage = [0, 1, 2, 10, 8, 4, 5, 3, 7, 6, 9].map { panes[$0] }
+        try await waitForProjection("a message-only refresh moves both surfaces") { chips() == withMessage }
+        #expect(member.activityAt == now - 90 * 60_000)
+        #expect(flat() == withMessage)
+        #expect(hostSection() == withMessage)
 
         let name = try #require(AgentSwitcherOrder(rawValue: "name"))
         store.setSwitcherOrder(name)
