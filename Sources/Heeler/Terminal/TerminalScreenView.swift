@@ -932,7 +932,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
     private var fittedFontSize: Float?
     private var isApplyingFont = false
-    private var receivedMetricsDuringFontChange = false
+    private var widthBeforeFontChange: Int?
     private var fitQueued = false
     private var recentFits: [ContinuousClock.Instant] = []
     private var rateLimitRetry: Task<Void, Never>?
@@ -1418,14 +1418,16 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private func setFont(size: Float, family: String?) -> Bool {
         guard !isApplyingFont else { return false }
         isApplyingFont = true
-        receivedMetricsDuringFontChange = false
+        let oldWidth = cellPixels?.width
         let accepted = writeTerminalFont(size, family)
         isApplyingFont = false
         guard accepted else { return false }
-        if receivedMetricsDuringFontChange {
-            finishFitMetrics()
-        } else {
+        widthBeforeFontChange = oldWidth
+        if cellPixels?.width == oldWidth {
+            // A resize action during update_config can still describe the old cell.
             awaitFitMetrics()
+        } else {
+            finishFitMetrics()
         }
         return true
     }
@@ -1488,10 +1490,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
 
     private func finishFitMetrics() {
-        if isApplyingFont {
-            receivedMetricsDuringFontChange = true
-            return
-        }
+        guard !isApplyingFont else { return }
+        if isAwaitingFitMetrics, cellPixels?.width == widthBeforeFontChange { return }
         fitRecheck?.cancel()
         fitRecheck = nil
         isAwaitingFitMetrics = false
