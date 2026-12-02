@@ -36,21 +36,24 @@ struct CmuxPanePredictionTests {
             self.heard = heard
             let attach = CmuxPaneAttach(
                 surfaceID: surfaceID,
-                write: { [unowned self] input in typed.append(input) },
-                typedWrite: { [unowned self] input in
+                write: { [weak self] input in self?.typed.append(input) },
+                typedWrite: { [weak self] input in
+                    guard let self else { return nil }
                     typed.append(input)
                     await gate.waitUntilOpen()
                     if let failure { throw failure }
                     return reply
                 },
-                predictionLocator: locator, isPredictable: { isPredictable }, lastHeard: { [unowned self] in self.heard },
+                predictionLocator: locator, isPredictable: { isPredictable },
+                lastHeard: { [weak self] in self?.heard ?? ContinuousClock.now },
                 linkStaleAfter: staleAfter, predictionExpiryFloor: expiryFloor, release: {})
             self.attach = attach
             let session = attach.open(columns: CmuxPanePredictionTests.columns, rows: CmuxPanePredictionTests.rows)
             self.session = session
-            pump = Task { [unowned self] in
+            pump = Task { [weak self] in
                 do {
                     for try await bytes in session.output {
+                        guard let self else { return }
                         model.feed(bytes)
                         painted += 1
                     }
@@ -268,9 +271,10 @@ struct CmuxPanePredictionTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func aLinkTheHostHasNotSpokenOnForSevenSecondsGetsNoGuess() async throws {
-        let fixture = Fixture(heard: ContinuousClock.now.advanced(by: .seconds(-8)))
+    func aLinkTheHostHasNotSpokenOnForLongerThanTheFreshnessTimeGetsNoGuess() async throws {
+        let fixture = Fixture(staleAfter: .milliseconds(50))
         try await ready(fixture)
+        try await quiet()
         fixture.type("hi")
         try await settles { fixture.typed == [.text("hi")] }
         try await quiet()
