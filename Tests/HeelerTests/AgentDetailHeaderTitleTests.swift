@@ -80,7 +80,10 @@ struct AgentDetailHeaderLayoutTests {
         #expect(contents(at: 255) == .title)
         #expect(contents(at: 210) == .controls)
         #expect(contents(at: 185) == .moreInTabs)
-        #expect(AgentDetailHeader.coverContents(width: 140, backWidth: 68, hasTabs: false, hasSwitch: true) == .controls)
+        #expect(contents(at: 130) == .navigationMenu)
+        #expect(contents(at: 44) == .navigationMenu)
+        #expect(AgentDetailHeader.coverContents(width: 140, backWidth: 68, hasTabs: false, hasSwitch: true) == .navigationMenu)
+        #expect(AgentDetailHeader.coverContents(width: 160, backWidth: 68, hasTabs: false, hasSwitch: true) == .controls)
     }
 
     @Test func theTitleFitsBetweenTheBarsLeadingAndTrailingControls() {

@@ -569,11 +569,11 @@ struct ConsoleTabsControl: Sendable {
 }
 
 struct ConsoleTabsMenu<ExtraItems: View>: View {
-    let control: ConsoleTabsControl
+    let control: ConsoleTabsControl?
     let buttonSize: CGFloat?
     @ViewBuilder var extraItems: () -> ExtraItems
 
-    init(control: ConsoleTabsControl, buttonSize: CGFloat? = nil, @ViewBuilder extraItems: @escaping () -> ExtraItems) {
+    init(control: ConsoleTabsControl?, buttonSize: CGFloat? = nil, @ViewBuilder extraItems: @escaping () -> ExtraItems) {
         self.control = control
         self.buttonSize = buttonSize
         self.extraItems = extraItems
@@ -586,9 +586,11 @@ struct ConsoleTabsMenu<ExtraItems: View>: View {
     var body: some View {
         Menu {
             extraItems()
-            Picker("Tabs", selection: Binding(get: { control.selection }, set: { control.select($0) })) {
-                ForEach(control.tabs) { @Sendable item in
-                    Label(item.title, systemImage: item.symbol).tag(item)
+            if let control {
+                Picker("Tabs", selection: Binding(get: { control.selection }, set: { control.select($0) })) {
+                    ForEach(control.tabs) { @Sendable item in
+                        Label(item.title, systemImage: item.symbol).tag(item)
+                    }
                 }
             }
         } label: {

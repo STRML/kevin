@@ -210,7 +210,7 @@ struct AgentDetailHeader: View {
     }
 
     enum CoverContents {
-        case title, controls, moreInTabs
+        case title, controls, moreInTabs, navigationMenu
     }
 
     static func coverContents(width: CGFloat, backWidth: CGFloat, hasTabs: Bool, hasSwitch: Bool) -> CoverContents {
@@ -219,8 +219,10 @@ struct AgentDetailHeader: View {
         let gapCount = (backWidth > 0 ? 1 : 0) + (hasTabs ? 1 : 0)
         let controlsWidth = backWidth + tabsWidth + groupWidth + CGFloat(gapCount) * 4
         if width >= controlsWidth + 4 + 32 { return .title }
-        if width >= controlsWidth || !hasTabs { return .controls }
-        return .moreInTabs
+        if width >= controlsWidth { return .controls }
+        let remaining = [backWidth, tabsWidth, hasSwitch ? controlSize : 0].filter { $0 > 0 }
+        let remainingWidth = remaining.reduce(0, +) + CGFloat(max(0, remaining.count - 1)) * 4
+        return hasTabs && width >= remainingWidth ? .moreInTabs : .navigationMenu
     }
 
     private func coverRow(width: CGFloat) -> some View {
@@ -228,39 +230,58 @@ struct AgentDetailHeader: View {
         let contents = Self.coverContents(width: width, backWidth: backWidth, hasTabs: consoleTabs != nil,
                                           hasSwitch: surfaceSwitch != nil)
         return HStack(spacing: 4) {
-            if let onBack {
-                AgentDetailHeaderBackButton(attentionCount: attentionCount, action: onBack)
-            }
-            if let consoleTabs {
+            if contents == .navigationMenu {
                 ConsoleTabsMenu(control: consoleTabs, buttonSize: Self.controlSize) {
-                    if contents == .moreInTabs {
-                        Menu("More", systemImage: "ellipsis") {
-                            AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details, modelMenu: hiddenTitleMenu)
-                        }
-                    }
+                    if let onBack { Button("Back", systemImage: "chevron.left", action: onBack) }
+                    if let surfaceSwitch { AgentDetailSurfaceButton(control: surfaceSwitch) }
+                    Menu("More", systemImage: "ellipsis") { coverMoreItems }
                 }
-                .menuOrder(.fixed)
                 .labelStyle(.iconOnly)
-                .frame(width: Self.controlSize, height: Self.controlSize)
+                .menuOrder(.fixed)
                 .background(ThemeVeil.strip, in: Capsule())
-            }
-            if contents == .title, showsTitle, let title {
-                titlePill(title)
-            }
-            if contents == .moreInTabs {
-                if let surfaceSwitch {
-                    AgentDetailSurfaceButton(control: surfaceSwitch)
-                        .buttonStyle(.plain)
-                        .frame(width: Self.controlSize, height: Self.controlSize)
-                        .headerGlass(in: .circle)
-                }
+                .accessibilityLabel("Navigation")
+                .accessibilityIdentifier("agent.header.navigation")
             } else {
-                AgentDetailHeaderTrailingControls(palette: palette, isExpanded: $isExpanded, actions: actions,
-                                                  surfaceSwitch: surfaceSwitch, details: details,
-                                                  modelMenu: contents == .title && showsTitle ? nil : hiddenTitleMenu)
+                coverControls(contents)
             }
         }
         .frame(width: width, height: Self.controlSize, alignment: .leading)
+    }
+
+    private var coverMoreItems: some View {
+        AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details, modelMenu: hiddenTitleMenu)
+    }
+
+    @ViewBuilder private func coverControls(_ contents: CoverContents) -> some View {
+        if let onBack {
+            AgentDetailHeaderBackButton(attentionCount: attentionCount, action: onBack)
+        }
+        if let consoleTabs {
+            ConsoleTabsMenu(control: consoleTabs, buttonSize: Self.controlSize) {
+                if contents == .moreInTabs {
+                    Menu("More", systemImage: "ellipsis") { coverMoreItems }
+                }
+            }
+            .menuOrder(.fixed)
+            .labelStyle(.iconOnly)
+            .frame(width: Self.controlSize, height: Self.controlSize)
+            .background(ThemeVeil.strip, in: Capsule())
+        }
+        if contents == .title, showsTitle, let title {
+            titlePill(title)
+        }
+        if contents == .moreInTabs {
+            if let surfaceSwitch {
+                AgentDetailSurfaceButton(control: surfaceSwitch)
+                    .buttonStyle(.plain)
+                    .frame(width: Self.controlSize, height: Self.controlSize)
+                    .headerGlass(in: .circle)
+            }
+        } else {
+            AgentDetailHeaderTrailingControls(palette: palette, isExpanded: $isExpanded, actions: actions,
+                                              surfaceSwitch: surfaceSwitch, details: details,
+                                              modelMenu: contents == .title && showsTitle ? nil : hiddenTitleMenu)
+        }
     }
 
     @ViewBuilder
@@ -1045,9 +1066,10 @@ private struct AgentDetailToolbar: ViewModifier {
         guard band.height >= AgentDetailHeader.controlSize else { return nil }
         let region = UIView.LayoutRegion.bar(onEdge: UIRectEdge.top, extent: AgentDetailHeader.controlSize)
         let bar = windowFrame.inset(by: window.edgeInsets(for: region))
-        guard bar.height >= AgentDetailHeader.controlSize - 0.01, bar.width > 8,
+        guard bar.height >= AgentDetailHeader.controlSize - 0.01, bar.width >= AgentDetailHeader.controlSize,
               band.insetBy(dx: -0.01, dy: -0.01).contains(bar) else { return nil }
-        return bar.insetBy(dx: 4, dy: 0)
+        let margin = min(4, (bar.width - AgentDetailHeader.controlSize) / 2)
+        return bar.insetBy(dx: margin, dy: 0)
     }
 }
 #endif
