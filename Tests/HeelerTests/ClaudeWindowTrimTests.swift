@@ -21,12 +21,27 @@ struct ClaudeWindowTrimTests {
         private func parent() -> String { leaf.map { "\"\($0)\"" } ?? "null" }
 
         mutating func turn(resultBytes: Int = 1_500) -> String {
+            let opening = begin()
+            return opening + finish(resultBytes: resultBytes)
+        }
+
+        /// The prompt and the call of the next turn, with no result yet.
+        mutating func begin() -> String {
             count += 1
             let n = count
-            let output = String(repeating: "output ", count: resultBytes / 7)
             let lines = [
                 #"{"type":"user","uuid":"p\#(n)","parentUuid":\#(parent()),"message":{"role":"user","content":"Run step \#(n)"},"promptSource":"typed","origin":{"kind":"human"}}"#,
                 #"{"type":"assistant","uuid":"a\#(n)","parentUuid":"p\#(n)","message":{"id":"m\#(n)a","role":"assistant","content":[{"type":"tool_use","id":"toolu_\#(n)","name":"Bash","input":{"command":"make step\#(n)","description":"Run step \#(n)"}}]},"apiBlockIndex":0}"#,
+            ]
+            leaf = "a\(n)"
+            return lines.joined(separator: "\n") + "\n"
+        }
+
+        /// The result, the reply and the end of the turn `begin` opened.
+        mutating func finish(resultBytes: Int = 1_500) -> String {
+            let n = count
+            let output = String(repeating: "output ", count: resultBytes / 7)
+            let lines = [
                 #"{"type":"user","uuid":"r\#(n)","parentUuid":"a\#(n)","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_\#(n)","content":"\#(output)"}]},"toolUseResult":{"stdout":"\#(output)","stderr":"","interrupted":false}}"#,
                 #"{"type":"assistant","uuid":"b\#(n)","parentUuid":"r\#(n)","message":{"id":"m\#(n)b","role":"assistant","content":[{"type":"text","text":"Step \#(n) is done."}]},"apiBlockIndex":0}"#,
                 #"{"type":"system","subtype":"turn_duration","uuid":"t\#(n)","parentUuid":"b\#(n)","durationMs":900}"#,
@@ -384,22 +399,150 @@ struct ClaudeWindowTrimTests {
         #expect(snapshot.older == .reachedStart, "the reader did not reach the start in \(pages) pages")
         oldest = try #require(snapshot.windowStart)
         #expect(oldest == 0, "the window starts at \(oldest)")
-        #expect(peak <= 1_100, "a page left \(peak) entries held")
+        #expect(peak <= 2_700, "a page left \(peak) entries held, the window and the live tail together")
         #expect(snapshot.transcript.entries.first?.id.rawValue == "user:p1", "the oldest entries were not reached")
-        #expect(Self.newest(snapshot) != tail, "the newest end was not let go of")
+        #expect(await paging.holdsLiveTail, "the newest end was not let go of")
+        #expect(Self.newest(snapshot) == tail, "the live tail does not show the newest entries the window opened with")
 
         let mark = await files.reads.count
         let still = await paging.poll(context: reading)
-        #expect(await files.reads.count == mark, "a poll read the Host while the reader was scrolled away")
+        let stray = await files.reads.dropFirst(mark).filter { $0.offset + 64 < still.readOffset }
+        #expect(stray.isEmpty, "a poll read \(stray.count) ranges below the live tail while the reader was scrolled away")
         #expect(still.transcript.entries.count == snapshot.transcript.entries.count)
 
         await files.append(conversation.turn(), to: Self.path)
         let back = await paging.poll(context: following)
         let expected = await keeping.open(directories: ["/home/dev/proj"], context: following)
         #expect(Self.newest(back).last?.id.rawValue == "text:b3001", "the newest reply is not the last entry")
-        #expect(back.transcript.entries.count <= 1_100, "\(back.transcript.entries.count) entries held at the tail")
+        #expect(back.transcript.entries.count <= 1_300, "\(back.transcript.entries.count) entries held at the tail")
         #expect(Self.newest(back).suffix(20) == Self.newest(await keeping.poll(context: following)).suffix(20))
         _ = expected
+    }
+
+    // MARK: Live tail while browsing
+
+    private static func browse(_ engine: ChatConversationEngine, context: ChatProjectionContext) async throws
+        -> ChatConversationSnapshot
+    {
+        var snapshot = await engine.open(directories: ["/home/dev/proj"], context: context)
+        var pages = 0
+        while !(await engine.holdsLiveTail), snapshot.older != .reachedStart, pages < 400 {
+            snapshot = await engine.loadOlder(context: context, automatic: false)
+            pages += 1
+        }
+        #expect(await engine.holdsLiveTail, "no live tail after \(pages) pages")
+        return snapshot
+    }
+
+    private static func browsingEngine(_ files: VirtualHostFiles) async throws -> ChatConversationEngine {
+        let engine = try Self.engine(files)
+        await engine.setWindowLimit(count: 1_000, bytes: 1 << 20)
+        await engine.setBrowseEviction(true)
+        return engine
+    }
+
+    private static func tool(_ snapshot: ChatConversationSnapshot, _ call: String) -> ChatToolActivity.Status? {
+        for entry in snapshot.transcript.entries.reversed() where entry.id.rawValue == "tool:\(call)" {
+            if case .tool(let tool) = entry.content { return tool.status }
+        }
+        return nil
+    }
+
+    private static func promptNumbers(_ snapshot: ChatConversationSnapshot) -> [Int] {
+        snapshot.transcript.entries.compactMap { entry in
+            entry.id.rawValue.hasPrefix("user:p") ? Int(entry.id.rawValue.dropFirst("user:p".count)) : nil
+        }
+    }
+
+    @Test func aReaderAtTheTopOfAPagedWindowSeesWhatTheAgentWritesMeanwhileWithTheRowsAboveUnmoved() async throws {
+        var conversation = Conversation()
+        let files = VirtualHostFiles()
+        await files.write(conversation.data(turns: 3_000), at: Self.path)
+        let engine = try await Self.browsingEngine(files)
+        let reading = ChatProjectionContext(activity: .working, followsTail: false)
+        var snapshot = try await Self.browse(engine, context: reading)
+        let top = snapshot.transcript.entries.prefix(40).map(\.id)
+        let start = snapshot.windowStart
+
+        await files.append(conversation.begin(), to: Self.path)
+        snapshot = await engine.poll(context: reading)
+        #expect(Self.tool(snapshot, "toolu_3001") == .running, "the call the Agent began is not shown running")
+        #expect(snapshot.transcript.entries.last?.id.rawValue == "tool:toolu_3001")
+
+        await files.append(conversation.finish(), to: Self.path)
+        snapshot = await engine.poll(context: reading)
+        #expect(Self.tool(snapshot, "toolu_3001") == .succeeded, "the call that finished still shows \(String(describing: Self.tool(snapshot, "toolu_3001")))")
+        #expect(snapshot.transcript.entries.last?.id.rawValue == "text:b3001")
+        #expect(snapshot.transcript.entries.prefix(40).map(\.id) == top, "the rows at the top moved")
+        #expect(snapshot.windowStart == start)
+        let size = try #require(try await files.fileStatus(atPath: Self.path)?.size)
+        #expect(snapshot.readOffset == size, "the snapshot reads to \(snapshot.readOffset) of \(size) bytes")
+    }
+
+    @Test func aGapSitsBetweenTheWindowAndTheLiveTailUntilPagingForwardJoinsThem() async throws {
+        var conversation = Conversation()
+        let files = VirtualHostFiles()
+        await files.write(conversation.data(turns: 3_000), at: Self.path)
+        let engine = try await Self.browsingEngine(files)
+        let reading = ChatProjectionContext(activity: .idle, followsTail: false)
+        var snapshot = try await Self.browse(engine, context: reading)
+        #expect(snapshot.newer == .available, "the gap is reported as \(snapshot.newer)")
+        let gap = snapshot.transcript.entries.firstIndex { $0.id.rawValue == "history-gap" }
+        #expect(gap != nil, "no entry marks the gap")
+
+        var peak = 0
+        var pages = 0
+        while snapshot.newer == .available, pages < 400 {
+            snapshot = await engine.loadNewer(context: reading)
+            peak = max(peak, snapshot.transcript.entries.count)
+            pages += 1
+        }
+        #expect(snapshot.newer == .none, "the window did not reach the live tail in \(pages) pages")
+        #expect(!(await engine.holdsLiveTail), "the live tail outlived the join")
+        #expect(!snapshot.transcript.entries.contains { $0.id.rawValue == "history-gap" })
+        let ids = snapshot.transcript.entries.map(\.id)
+        #expect(Set(ids).count == ids.count, "an entry is shown twice")
+        let numbers = Self.promptNumbers(snapshot)
+        #expect(zip(numbers, numbers.dropFirst()).allSatisfy { $1 == $0 + 1 }, "a turn is missing between \(numbers.first ?? 0) and \(numbers.last ?? 0)")
+        #expect(numbers.last == 3_000)
+        #expect(peak <= 2_700, "\(peak) entries held while paging forward")
+    }
+
+    @Test func aFileRewrittenWhileTheReaderBrowsesStartsTheWindowOver() async throws {
+        var conversation = Conversation()
+        let files = VirtualHostFiles()
+        await files.write(conversation.data(turns: 3_000), at: Self.path)
+        let engine = try await Self.browsingEngine(files)
+        let reading = ChatProjectionContext(activity: .idle, followsTail: false)
+        let before = try await Self.browse(engine, context: reading)
+
+        var fresh = Conversation()
+        await files.write(fresh.data(turns: 50), at: Self.path)
+        let after = await engine.poll(context: reading)
+        #expect(!(await engine.holdsLiveTail), "the live tail outlived the file it read")
+        #expect(after.layoutGeneration > before.layoutGeneration)
+        #expect(Self.promptNumbers(after).last == 50)
+        #expect(!after.transcript.entries.contains { $0.id.rawValue == "history-gap" })
+    }
+
+    @Test func theLiveTailBecomesTheWindowWhenTheTimelineFollowsTheTailAgain() async throws {
+        var conversation = Conversation()
+        let files = VirtualHostFiles()
+        await files.write(conversation.data(turns: 3_000), at: Self.path)
+        let engine = try await Self.browsingEngine(files)
+        let keeping = try Self.engine(files)
+        let reading = ChatProjectionContext(activity: .idle, followsTail: false)
+        let following = ChatProjectionContext(activity: .idle, followsTail: true)
+        _ = try await Self.browse(engine, context: reading)
+        await files.append(conversation.turn(), to: Self.path)
+        _ = await engine.poll(context: reading)
+
+        let back = await engine.poll(context: following)
+        #expect(!(await engine.holdsLiveTail))
+        #expect(back.newer == .none)
+        #expect(back.transcript.entries.count <= 1_300, "\(back.transcript.entries.count) entries held at the tail")
+        let expected = await keeping.open(directories: ["/home/dev/proj"], context: following)
+        #expect(Self.newest(back).suffix(40) == Self.newest(expected).suffix(40))
     }
 }
 #endif

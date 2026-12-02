@@ -985,6 +985,9 @@ struct ChatDivider: Equatable, Codable, Sendable {
         case compaction
         /// History before this point could not be read.
         case historyUnavailable
+        /// Records between the rows above and the ones below were not read: the
+        /// reader is browsing history away from the tail.
+        case skippedHistory
     }
 
     var kind: Kind

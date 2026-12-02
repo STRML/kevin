@@ -46,6 +46,14 @@ protocol ChatTranscriptSource: Sendable {
     /// opens at the file's tail again, as for a file that grew more than a
     /// poll reads.
     mutating func detachTail(at offset: UInt64)
+    /// Reads the records after the window's newest end, which `detachTail`
+    /// moved back, no further than `end`, a record start. Nil when they are
+    /// gone.
+    mutating func loadNewer(_ files: ChatHostFiles, length: Int, until end: UInt64) async throws -> [ChatLine]?
+    /// Follows the file's end from `readOffset` again once `loadNewer` read up
+    /// to the records a poll would read next, as if `detachTail` never moved
+    /// the position back.
+    mutating func resumeTail()
     /// Starts one request for older history, which `olderSearchExhausted`
     /// then measures.
     mutating func beginOlderSearch()
@@ -63,6 +71,10 @@ extension ChatTranscriptSource {
     mutating func dropWindow(before offset: UInt64) {}
 
     mutating func detachTail(at offset: UInt64) {}
+
+    mutating func loadNewer(_ files: ChatHostFiles, length: Int, until end: UInt64) async throws -> [ChatLine]? { nil }
+
+    mutating func resumeTail() {}
 }
 
 /// Thrown by a source whose conversation cannot be read, for a reason Chat

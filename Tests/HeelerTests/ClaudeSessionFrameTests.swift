@@ -166,6 +166,7 @@ struct ClaudeSessionFrameTests {
         // Scroll back the way a reader does: ask for older history page after page, until 40 MB of the file is
         // loaded or it reaches the start, showing each page and timing it to the next frame.
         var page = 0
+        var peak = 0.0
         var worstPage = (ms: 0.0, gap: 0.0, entries: 0)
         while snapshot.older != .reachedStart, page < 120 {
             frames.reset()
@@ -183,6 +184,7 @@ struct ClaudeSessionFrameTests {
             let toFrame = Self.ms(start, await frames.next())
             page += 1
             if frames.longestGapMs > worstPage.gap { worstPage = (toFrame, frames.longestGapMs, snapshot.transcript.entries.count) }
+            if page % 5 == 0 { peak = max(peak, Self.footprintMB() - baseline) }
             if page % 10 == 0 {
                 print(
                     "GROWTH claude.session.older page=\(page) entries=\(snapshot.transcript.entries.count) "
@@ -207,9 +209,36 @@ struct ClaudeSessionFrameTests {
         print(
             "PERF claude.session.olderScroll contentPt=\(Int(timeline.contentSize.height)) worstStepMs=\(String(format: "%.1f", olderStepWorst)) "
                 + "longestGapMs=\(String(format: "%.1f", frames.longestGapMs)) footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
-        #expect(snapshot.older == .reachedStart && snapshot.windowStart == 0, "the reader stopped at \(snapshot.older) after \(page) pages")
+        let reachedStart = snapshot.older == .reachedStart && snapshot.windowStart == 0
+        let olderReport = "the reader stopped at \(snapshot.older) after \(page) pages"
+        let heldLiveTail = await engine.holdsLiveTail
+        peak = max(peak, Self.footprintMB() - baseline)
+
+        // Scroll back down the way a reader does: the gap below the history shown reads page after page toward the
+        // live tail, which joins it.
+        var forward = 0
+        var worstForward = (ms: 0.0, gap: 0.0)
+        while snapshot.newer == .available, forward < 400 {
+            frames.reset()
+            let start = CACurrentMediaTime()
+            snapshot = await engine.loadNewer(context: context)
+            _ = await show(snapshot)
+            let toFrame = Self.ms(start, await frames.next())
+            forward += 1
+            if frames.longestGapMs > worstForward.gap { worstForward = (toFrame, frames.longestGapMs) }
+            if forward % 5 == 0 { peak = max(peak, Self.footprintMB() - baseline) }
+        }
         let grown = Self.footprintMB() - baseline
-        #expect(grown < 40, "paging back to the start grew the footprint \(grown) MB; the bar is 40 MB")
+        peak = max(peak, grown)
+        print(
+            "PERF claude.session.newer pages=\(forward) newer=\(snapshot.newer) entries=\(snapshot.transcript.entries.count) "
+                + "worstPageToFrameMs=\(String(format: "%.1f", worstForward.ms)) worstPageGapMs=\(String(format: "%.1f", worstForward.gap)) "
+                + "peakMB=\(String(format: "%.1f", peak)) endMB=\(String(format: "%.1f", grown)) heldLiveTail=\(heldLiveTail)")
+        #expect(reachedStart, "\(olderReport)")
+        #expect(heldLiveTail, "paging back never let go of the newest end, so the live tail was never read on its own")
+        #expect(snapshot.newer == .none && !(await engine.holdsLiveTail), "paging forward stopped at \(snapshot.newer) after \(forward) pages")
+        #expect(peak < 40, "browsing the file back and forth peaked \(peak) MB above the baseline; the bar is 40 MB")
+        #expect(worstForward.gap < 250, "a page toward the tail blocked the main thread for \(worstForward.gap) ms")
         #expect((gaps.last ?? 0) < 250, "an append blocked the main thread for \(gaps.last ?? 0) ms")
         #expect(worstPage.gap < 250, "an older page blocked the main thread for \(worstPage.gap) ms")
     }
