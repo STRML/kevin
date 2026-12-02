@@ -31,6 +31,8 @@ final class TerminalScrollSlideDriver {
         var pin: (_ bands: TerminalPinnedBands) -> Bool
     }
 
+    /// Off, every scroll goes in whole rows as before the slide existed.
+    static let isEnabled = true
     /// How many display ticks a frame may take to show after its rows are read.
     static let framesBeforeApply = 2
     /// How long after the last movement the picture goes back to the grid.
