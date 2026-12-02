@@ -798,7 +798,12 @@ struct AgyMountedFrameTests {
             second.isHidden = false
             sheetWindow = second
         }
-        await settle(chat, files: files, seconds: 120)
+        // The member followers read 256 KiB a call about once a second, so a backlog this size takes minutes by design.
+        var memberBacklog: UInt64 = 0
+        for index in 0..<Soak.memberCount {
+            memberBacklog += (try await files.fileStatus(atPath: Soak.member(index)))?.size ?? 0
+        }
+        await settle(chat, files: files, seconds: max(120, Int(memberBacklog / (256 << 10)) + 90))
 
         let startOffset = chat.conversation.readOffset
         let baselineEnd = (try await files.fileStatus(atPath: Soak.transcript))?.size ?? 0
