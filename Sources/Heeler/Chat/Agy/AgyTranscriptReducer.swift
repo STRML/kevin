@@ -336,7 +336,11 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         let isCron: Bool
         let maxIterations: Int?
         let timerCondition: String?
-        var firedCount = 0
+        /// Fires counted before the loaded steps, and the offsets of the ones
+        /// among them, so a cut keeps the count of the ones it lets go of.
+        var seededFires = 0
+        var fireOffsets: [UInt64] = []
+        var firedCount: Int { seededFires + fireOffsets.count }
     }
 
     /// The rows of the calls already built, so a projection over a long
@@ -479,10 +483,11 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
 
         func schedulesLaunched(before offset: UInt64) -> [String: ActiveSchedule] {
             schedules.filter { $0.value.callIndex.map { calls[$0].callOffset < offset } ?? true }
-                .mapValues {
+                .mapValues { schedule in
                     ActiveSchedule(
-                        callIndex: nil, isCron: $0.isCron, maxIterations: $0.maxIterations,
-                        timerCondition: $0.timerCondition, firedCount: $0.firedCount)
+                        callIndex: nil, isCron: schedule.isCron, maxIterations: schedule.maxIterations,
+                        timerCondition: schedule.timerCondition,
+                        seededFires: schedule.seededFires + schedule.fireOffsets.filter { $0 < offset }.count)
                 }
         }
 
@@ -925,7 +930,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                     cancelTimers(triggeredBy: [sender], excluding: sender, offset: step.offset, step: step)
                     let workID = Self.taskWorkID(sender)
                     if active.isCron {
-                        active.firedCount += 1
+                        active.fireOffsets.append(step.offset)
                         if let workIndex = backgroundIndexByID[workID] {
                             let seenAt = Self.endDate(of: step, launchedAt: transcript.backgroundWork[workIndex].launchedAt)
                             transcript.backgroundWork[workIndex].lastActivityAt =
