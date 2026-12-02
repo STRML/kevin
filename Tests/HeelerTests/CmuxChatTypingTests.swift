@@ -33,6 +33,8 @@ struct CmuxChatTypingTests {
         var foregroundPID = 42
         /// What the pane shows once a paste is typed into it, when a test needs it to.
         var echo: ((String) -> String)?
+        var claudeRun: UUID?
+        var holdsNotice = true
         var foregroundKind: String?
         var foreground: CmuxChatForeground {
             CmuxChatForeground(pid: foregroundPID, kind: foregroundKind ?? program.rawValue)
@@ -61,17 +63,24 @@ struct CmuxChatTypingTests {
                 read: {
                     guard self.connected else { throw TransportError.cancelled }
                     self.readDelay?()
+                    let holder = CmuxChatHolder(surfaceID: "surface", connectionID: self.connectionID,
+                                                pid: self.pid, program: self.program, start: self.start)
+                    var screen = ANSIScreenDecoder.decode(self.paint)
+                    if let run = self.claudeRun {
+                        screen.claudeRun = run
+                        screen.cmuxDialogRead = CmuxDialogRead(holder: holder, showsLiveRows: self.live, localWrites: self.localWrites)
+                    }
                     return CmuxChatSnapshot(
-                        holder: CmuxChatHolder(surfaceID: "surface", connectionID: self.connectionID,
-                                               pid: self.pid, program: self.program, start: self.start),
-                        screen: ANSIScreenDecoder.decode(self.paint), bracketedPaste: self.bracketed, blocked: self.blocked,
+                        holder: holder, screen: screen, bracketedPaste: self.bracketed, blocked: self.blocked,
                         localWrites: self.localWrites, showsLiveRows: self.live, foreground: self.foreground)
                 },
                 write: { input in try await self.type(input) },
                 writeUnlessTyped: { input, mark, stillShows in
                     self.beforeCheckedWrite?()
                     guard mark == self.localWrites else { throw CmuxChatTyping.TypedElsewhere() }
-                    try stillShows(CmuxChatSight(screen: ANSIScreenDecoder.decode(self.paint),
+                    var latest = ANSIScreenDecoder.decode(self.paint)
+                    latest.claudeRun = self.claudeRun
+                    try stillShows(CmuxChatSight(screen: latest,
                                                  bracketedPaste: self.bracketed, foreground: self.foreground))
                     return try await self.type(input)
                 },
@@ -83,15 +92,22 @@ struct CmuxChatTypingTests {
         }
     }
 
-    @Test(arguments: ["spinner", "notice", "draft", "disappeared"])
+    @Test(arguments: ["spinner", "notice", "draft", "disappeared", "same PID, new run", "view closed"])
     func headsUpRechecksTheOfferAndEmptyPromptInsideTheWriteTurn(change: String) async throws {
         let pane = Pane()
         let original = try ScreenFixture.text("claude-heads-up-52")
         pane.paint = original
+        pane.claudeRun = UUID()
         let typing = CmuxChatTyping(open: { try pane.open() })
-        _ = try await typing.readScreen()
+        let io = typing.blockedScreen
+        let sample = try await io.readScreen()
+        let shown = try #require(ClaudeHeadsUp.Shown.read(sample))
+        var enteredWriteTurn = false
         pane.beforeCheckedWrite = {
+            enteredWriteTurn = true
             switch change {
+            case "same PID, new run": pane.claudeRun = UUID()
+            case "view closed": pane.holdsNotice = false
             case "spinner": pane.paint = original.replacingOccurrences(of: "Working on a task", with: "Reading a file")
             case "notice": pane.paint = original.replacingOccurrences(of: "28 pt", with: "22 pt")
             case "draft": pane.paint = original.replacingOccurrences(of: "❯\u{A0}", with: "❯ draft")
@@ -99,14 +115,15 @@ struct CmuxChatTypingTests {
             }
         }
         if change == "spinner" {
-            try await typing.blockedScreen.type(.keys(["1"]), whileShowing: { _ in true })
+            try await shown.send("1", io: io) { pane.holdsNotice }
             #expect(pane.writes == ["1"])
         } else {
             await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
-                try await typing.blockedScreen.type(.keys(["1"]), whileShowing: { _ in true })
+                try await shown.send("1", io: io) { pane.holdsNotice }
             }
             #expect(pane.writes.isEmpty)
         }
+        #expect(enteredWriteTurn)
     }
 
     @Test(arguments: [true, false])
