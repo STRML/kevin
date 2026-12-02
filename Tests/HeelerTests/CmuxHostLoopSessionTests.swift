@@ -229,17 +229,17 @@ final class SteppedClock: Sendable {
         #expect(try await started.next() == .connected(generation: 1, socket: "/s"))
     }
 
-    private func written(_ count: Int, to channel: ScriptedCmuxChannel) async throws -> [[String: String]] {
-        while await channel.commands().count < count {
-            try await Task.sleep(for: .milliseconds(5))
+    private func written(
+        _ count: Int, to channel: ScriptedCmuxChannel, sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws -> [[String: String]] {
+        try await eventually("\(count) commands written", sourceLocation: sourceLocation) {
+            await channel.commands().count >= count
         }
         return await channel.commands()
     }
 
-    private func drained(_ channel: ScriptedCmuxChannel) async throws {
-        while !(await channel.isDrained) {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+    private func drained(_ channel: ScriptedCmuxChannel, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        try await eventually("the channel drained", sourceLocation: sourceLocation) { await channel.isDrained }
     }
 
     private func ok(_ id: Int, _ attachment: CmuxAttachment, extra: String = "") -> String {
@@ -363,6 +363,15 @@ final class SteppedClock: Sendable {
         // Neither goes out late: the one being written was given up with its exec.
         #expect(await started.channel.commands().count == 1)
         #expect(await started.channel.isClosed)
+    }
+
+    /// Waits a bounded time for a condition; on the deadline it records what was not met at the
+    /// caller's line and ends the test, so a missing condition fails instead of holding a run.
+    private func eventually(
+        _ what: String, sourceLocation: SourceLocation = #_sourceLocation, _ condition: () async -> Bool
+    ) async throws {
+        let met = try await soon(condition)
+        try #require(met, "Timed out waiting for \(what).", sourceLocation: sourceLocation)
     }
 
     /// Waits a bounded time for what should happen at once.
@@ -628,9 +637,7 @@ final class SteppedClock: Sendable {
         let sends = (0..<CmuxHostLoopSession.pendingLimit).map { _ in
             Task { _ = try? await session.send(command) }
         }
-        while await session.pendingCount < CmuxHostLoopSession.pendingLimit {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await eventually("the pending limit") { await session.pendingCount >= CmuxHostLoopSession.pendingLimit }
         #expect(await failure { try await session.send(command) }?.code == .busy)
         await started.channel.end()
         await started.channel.releaseWrites()
@@ -763,9 +770,7 @@ final class SteppedClock: Sendable {
         for index in 0..<20 {
             let command = CmuxCommand.input(Self.first, text: "\(index)", paste: false)
             sends.append(Task { _ = try? await session.send(command) })
-            while await session.pendingCount < index + 1 {
-                try await Task.sleep(for: .milliseconds(2))
-            }
+            try await eventually("send \(index) pending") { await session.pendingCount >= index + 1 }
         }
         await started.channel.releaseWrites()
         let texts = try await written(21, to: started.channel).dropFirst().compactMap { $0["text"] }
@@ -903,9 +908,7 @@ final class SteppedClock: Sendable {
         try await Task.sleep(for: .milliseconds(80))
         #expect(await started.channel.written.count == 1)
         try await connect(started)
-        while await started.channel.pings() < 3 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await eventually("three pings") { await started.channel.pings() >= 3 }
     }
 
     @Test func aSilentLoopIsLost() async throws {
@@ -920,9 +923,7 @@ final class SteppedClock: Sendable {
         do {
             _ = try await session.events()
         }
-        while !(await channel.isClosed) {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await eventually("the exec closed") { await channel.isClosed }
         #expect(await failure { try await session.send(input) } == .notConnected)
     }
 
@@ -935,9 +936,7 @@ final class SteppedClock: Sendable {
         }
         try await Task.sleep(for: .milliseconds(20))
         reading.cancel()
-        while !(await channel.isClosed) {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await eventually("the exec closed") { await channel.isClosed }
         _ = await reading.result
     }
 
@@ -1212,9 +1211,7 @@ final class SteppedClock: Sendable {
         let session = CmuxHostLoopSession(exec: ScriptedCmuxExec([first, second]))
         let earlier = try await session.events()
         let later = try await session.events()
-        while !(await first.isClosed) {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await eventually("the earlier exec closed") { await first.isClosed }
         #expect(!(await second.isClosed))
         _ = (earlier, later)
     }
@@ -1240,9 +1237,7 @@ final class SteppedClock: Sendable {
         #expect(commands[0]["surface_id"] == Self.surface)
         #expect(commands[0]["attachment"] == Self.first.id)
         await again.channel.emit(ok(1, Self.first))
-        while !ledger.attachments.isEmpty {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await eventually("the size forgotten") { ledger.attachments.isEmpty }
     }
 
     @Test(arguments: ["unknown_delivery", "disconnected", "expired"])
@@ -1258,9 +1253,7 @@ final class SteppedClock: Sendable {
         _ = try await written(2, to: started.channel)
         #expect(ledger.attachments == [Self.first])
         await started.channel.emit(refused(2, "not_found"))
-        while !ledger.attachments.isEmpty {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await eventually("the size forgotten") { ledger.attachments.isEmpty }
     }
 
     @Test(arguments: [true, false])
