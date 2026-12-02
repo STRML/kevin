@@ -44,6 +44,11 @@ SOCKET_PREFIX = "cmux-debug"
 PREFIX = "heeler-spike-scrollback-"
 FORMAT = "cmux.render-grid.v1"
 REVISION_KEYS = ("history_rows", "row_space_revision", "render_revision", "terminal_theme_revision")
+# An idle pane changes only these two between replays, so they are recorded and never make a frame.
+VOLATILE_KEYS = ("render_revision", "terminal_theme_revision")
+WIRE_KEYS = (
+    "surface_id", "anchor", "render_epoch", "full", "styles", "modes", "terminal_theme", "terminal_foreground",
+    "terminal_background", "terminal_cursor_color")
 
 
 class Cmux:
@@ -199,7 +204,8 @@ def history(cmux, home):
 
 
 def signature(grid):
-    fields = {key: grid.get(key) for key in REVISION_KEYS}
+    fields = {key: grid.get(key) for key in REVISION_KEYS if key not in VOLATILE_KEYS}
+    fields.update({key: grid.get(key) for key in WIRE_KEYS})
     fields.update(columns=grid.get("columns"), rows=grid.get("rows"), active_screen=grid.get("active_screen"),
                   cursor=grid.get("cursor"), row_spans=grid.get("row_spans"))
     return json.dumps(fields, sort_keys=True)
@@ -239,14 +245,22 @@ def frames(cmux, args):
                 "replay_ms": round(ms, 1), "wheels_sent": wheel, "columns": grid.get("columns"),
                 "rows": grid.get("rows"), "active_screen": grid.get("active_screen"),
                 "revisions": {key: grid.get(key) for key in REVISION_KEYS}, "cursor": grid.get("cursor"),
+                "wire": {key: grid.get(key) for key in WIRE_KEYS},
                 "text": rows_of(grid.get("row_spans"), grid.get("rows", 0)),
                 "row_spans": grid.get("row_spans")}) + "\n")
             if not baseline:
                 baseline = True
                 next_wheel = time.perf_counter() + 0.3
-    print("%d frames, %d wheel events, written to %s" % (count, wheel, args.out))
-    if args.wheel and not baseline:
-        print("no baseline frame was seen, so no wheel was sent", file=sys.stderr)
+        partial = not baseline or wheel < args.wheel
+        file.write(json.dumps({
+            "kind": "summary", "frames": count, "wheels_sent": wheel, "wheels_requested": args.wheel,
+            "baseline": baseline, "partial": partial}) + "\n")
+    print("%d frames, %d of %d wheel events, written to %s%s" % (
+        count, wheel, args.wheel, args.out, " (PARTIAL)" if partial else ""))
+    if partial:
+        print("partial run: %s" % (
+            "no baseline frame was seen" if not baseline else "fewer wheel events than requested"), file=sys.stderr)
+    return 1 if partial else 0
 
 
 def dev_socket(path):
@@ -285,7 +299,7 @@ def main(argv):
             with tempfile.TemporaryDirectory(prefix=PREFIX) as home:
                 history(cmux, home)
         else:
-            frames(cmux, args)
+            return frames(cmux, args)
     finally:
         cmux.close()
     return 0
