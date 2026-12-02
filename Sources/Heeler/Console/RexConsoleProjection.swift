@@ -182,7 +182,7 @@ final class RexConsoleProjection: ConsoleHostProjection {
             beginNewActivation()
             await session.retry()
         } else {
-            await session.revalidate()
+            await session.revalidate(timeout: ForegroundProbePolicy.timeout(latency: latency))
         }
     }
 

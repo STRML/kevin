@@ -5,7 +5,7 @@ import Foundation
 /// hang watchdog left, read from the JSON file it is stored and copied as.
 struct DiagnosticReport: Identifiable, Equatable, Sendable {
     enum Kind: String, Sendable, CaseIterable {
-        case crash, hang, cpu, diskWrite, watchdog
+        case crash, hang, cpu, diskWrite, watchdog, memory
     }
 
     /// The start of the hash of the diagnostic's own JSON, so the same diagnostic
@@ -40,13 +40,50 @@ struct DiagnosticReport: Identifiable, Equatable, Sendable {
 
     /// A stall of the main thread the watchdog saw, and where the app was.
     static func watchdog(date: Date, stalledSeconds: Double, context: String) -> DiagnosticReport {
-        let diagnostic: [String: Any] = [
-            "stalledSeconds": stalledSeconds, "context": context, "at": date.timeIntervalSince1970,
-        ]
+        stall(began: date, stalledSeconds: stalledSeconds, context: context, profile: StallProfile(), details: [:])
+    }
+
+    /// A stall of the main thread: the same stall keeps one identity as it grows, so each write
+    /// of it replaces the one before. `date` is when it began.
+    static func stall(
+        began: Date, stalledSeconds: Double, context: String, profile: StallProfile,
+        details: [String: any Sendable]
+    ) -> DiagnosticReport {
+        var diagnostic = details
+        diagnostic["stalledSeconds"] = stalledSeconds
+        diagnostic["context"] = context
+        diagnostic["at"] = began.timeIntervalSince1970
+        diagnostic["samples"] = profile.total
+        diagnostic["missedSamples"] = profile.missed
+        diagnostic["stallID"] = hash(of: ["stall": Int(began.timeIntervalSince1970 * 1000)])
+        if let first = profile.first {
+            let stack: [String: any Sendable] = ["frames": frameJSON(first)]
+            diagnostic["firstStack"] = stack
+        }
+        if let top = profile.top {
+            let stack: [String: any Sendable] = ["count": top.count, "frames": frameJSON(top.stack)]
+            diagnostic["topStack"] = stack
+        }
+        return made(.watchdog, date: began, diagnostic: diagnostic)
+    }
+
+    /// The footprint crossed a share of the limit the system gives the app.
+    static func memory(date: Date, level: Double, details: [String: any Sendable]) -> DiagnosticReport {
+        var diagnostic = details
+        diagnostic["level"] = level
+        diagnostic["at"] = date.timeIntervalSince1970
+        diagnostic["context"] = HangContext.get()
+        return made(.memory, date: date, diagnostic: diagnostic)
+    }
+
+    private static func frameJSON(_ stack: [UInt]) -> [[String: any Sendable]] {
+        StallFrame.describe(stack).map(\.json)
+    }
+
+    private static func made(_ kind: Kind, date: Date, diagnostic: [String: any Sendable]) -> DiagnosticReport {
         // The diagnostic is made here from known keys, so it always serializes.
-        return make(.watchdog, date: date, diagnostic: diagnostic)
-            ?? DiagnosticReport(
-                id: "", kind: .watchdog, date: date, headline: "", frames: [], file: Data())
+        make(kind, date: date, diagnostic: diagnostic as [String: Any])
+            ?? DiagnosticReport(id: "", kind: kind, date: date, headline: "", frames: [], file: Data())
     }
 
     /// Reads a stored or copied file back; nil for anything that is not one.
@@ -55,7 +92,7 @@ struct DiagnosticReport: Identifiable, Equatable, Sendable {
             let kind = (envelope["kind"] as? String).flatMap(Kind.init(rawValue:)),
             let seconds = envelope["date"] as? Double,
             let diagnostic = envelope["diagnostic"] as? [String: Any],
-            let id = Self.hash(of: diagnostic)
+            let id = (diagnostic["stallID"] as? String) ?? Self.hash(of: diagnostic)
         else { return nil }
         self.init(
             id: id, kind: kind, date: Date(timeIntervalSince1970: seconds),
@@ -117,6 +154,10 @@ struct DiagnosticReport: Identifiable, Equatable, Sendable {
             let context = diagnostic["context"] as? String ?? ""
             let stall = "Main thread stalled \(String(format: "%.1f", seconds)) s"
             return context.isEmpty ? stall : "\(stall) · \(context)"
+        case .memory:
+            let share = (diagnostic["level"] as? Double).map { "\(Int(($0 * 100).rounded()))% of the limit" } ?? "high"
+            let held = (diagnostic["footprintMB"] as? Double).map { " · \(Int($0.rounded())) MB" } ?? ""
+            return "Memory \(share)\(held)"
         }
     }
 
@@ -127,6 +168,7 @@ struct DiagnosticReport: Identifiable, Equatable, Sendable {
     /// The call stack of the thread MetricKit attributes the diagnostic to, followed from
     /// its busiest root down its busiest branch, innermost call first.
     private static func frames(_ diagnostic: [String: Any]) -> [String] {
+        if let stack = diagnostic["topStack"] as? [String: Any] { return stackLines(stack) }
         let tree = diagnostic["callStackTree"] as? [String: Any]
         let stacks = (tree?["callStacks"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
         let stack = stacks.first { $0["threadAttributed"] as? Bool == true } ?? stacks.first
@@ -137,6 +179,16 @@ struct DiagnosticReport: Identifiable, Equatable, Sendable {
             level = (busiest["subFrames"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
         }
         return Array(path.reversed().prefix(frameLimit))
+    }
+
+    private static func stackLines(_ stack: [String: Any]) -> [String] {
+        let frames = (stack["frames"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
+        return frames.prefix(frameLimit).map { frame in
+            let image = frame["image"] as? String ?? "?"
+            if let symbol = frame["symbol"] as? String { return "\(image) \(symbol)" }
+            guard let offset = frame["offset"] as? Int else { return "\(image) \(frame["pc"] as? String ?? "?")" }
+            return "\(image) +\(offset)"
+        }
     }
 
     private static func samples(_ frame: [String: Any]) -> Int { frame["sampleCount"] as? Int ?? 0 }

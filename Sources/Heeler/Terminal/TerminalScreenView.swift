@@ -2204,7 +2204,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        let owner = "\(ObjectIdentifier(self))"
         if window == nil {
+            DiagnosticsBreadcrumbs.clearTerminal(owner: owner)
             touchedCell = nil
             touchedPane = nil
             dialogInteraction?.detach()
@@ -2219,6 +2221,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             viewportSnapshotTask = nil
             viewportSnapshotDeadline = nil
         } else {
+            DiagnosticsBreadcrumbs.setTerminal(owner)
             inheritKeyboard()
             if hasPendingViewportSnapshot {
                 scheduleViewportSnapshot(after: .zero)

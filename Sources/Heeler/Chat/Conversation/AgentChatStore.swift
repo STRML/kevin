@@ -263,6 +263,9 @@ final class AgentChatStore {
     /// Whether a Chat view is showing this conversation.
     private(set) var isVisible = false
     private(set) var isReadingSavedCopy = true
+    private(set) var catchUpPresentation = ChatCatchUp.Presentation.none
+    @ObservationIgnored private var catchUp = ChatCatchUp()
+    @ObservationIgnored private var catchUpTimer: Task<Void, Never>?
     /// Changes whenever Chat starts following another conversation, which
     /// the timeline opens at its end instead of diffing into.
     private(set) var conversationGeneration = 0
@@ -923,6 +926,9 @@ final class AgentChatStore {
         viewers.insert(viewer)
         isVisible = true
         hasBeenShown = true
+        ChatOpenTrace.mark(.shown, agentID)
+        noteDiagnosticsBreadcrumb()
+        if viewers.count == 1 { beginCatchUp() }
         needsAgentRefresh = true
         needsLaunchCheck = true
         needsAgyScreenCheck = true
@@ -943,9 +949,49 @@ final class AgentChatStore {
         viewers.remove(viewer)
         guard viewers.isEmpty else { return }
         isVisible = false
+        DiagnosticsBreadcrumbs.clearChat(owner: "\(agentID)")
+        updateCatchUp { $0.hidden() }
         stopLoop()
         startLoop(afterPause: true)
         blocked.hide()
+    }
+
+    /// Tells a stall report what this Chat holds while it is on screen.
+    private func noteDiagnosticsBreadcrumb() {
+        guard isVisible else { return }
+        DiagnosticsBreadcrumbs.setChat(
+            .init(
+                owner: "\(agentID)", program: program.rawValue, entries: conversation.transcript.entries.count,
+                bytesRead: conversation.readOffset))
+    }
+
+    private func beginCatchUp() {
+        updateCatchUp {
+            $0.shown(hasSavedCopy: !conversation.transcript.entries.isEmpty, at: now())
+            if !isHostConnected { $0.linkDown(at: now()) }
+        }
+    }
+
+    /// Applies a change to the catch-up signal and keeps one timer running
+    /// for as long as the signal has to change by itself: the seconds of a
+    /// reconnect, and the end of "Up to date".
+    private func updateCatchUp(_ change: (inout ChatCatchUp) -> Void) {
+        change(&catchUp)
+        let presentation = catchUp.presentation(at: now())
+        if catchUpPresentation != presentation { catchUpPresentation = presentation }
+        catchUpTimer?.cancel()
+        catchUpTimer = nil
+        let delay: Duration
+        switch presentation {
+        case .reconnecting: delay = .seconds(1)
+        case .upToDate: delay = .seconds(ChatCatchUp.upToDateDuration)
+        case .none, .updating: return
+        }
+        catchUpTimer = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.updateCatchUp { _ in }
+        }
     }
 
     /// The Chat views on screen, for a store that takes this one's place.
@@ -960,6 +1006,7 @@ final class AgentChatStore {
 
     func resume() {
         isSuspended = false
+        if isVisible { beginCatchUp() }
         consecutiveAgentRefreshLinkFailures = 0
         needsAgentRefresh = true
         needsLaunchCheck = true
@@ -974,6 +1021,7 @@ final class AgentChatStore {
         hasEnded = true
         viewers.removeAll()
         isVisible = false
+        DiagnosticsBreadcrumbs.clearChat(owner: "\(agentID)")
         warmedPrefetchKey = nil
         stopLoop()
         timeline.reset()
@@ -1214,9 +1262,11 @@ final class AgentChatStore {
         isHostConnected = isConnected
         refreshBackgroundWork()
         guard isConnected else {
+            if isVisible { updateCatchUp { $0.linkDown(at: now()) } }
             if isWatchingWhileHidden { stopLoop() }
             return
         }
+        if isVisible { updateCatchUp { $0.linkUp() } }
         // Whatever happened meanwhile sent no event this Chat saw, and opens
         // that failed while offline backed off against no Host rather than a
         // missing transcript.
@@ -1661,7 +1711,10 @@ final class AgentChatStore {
             "kind=\(readOlder ? "older" : polled ? "poll" : opened ? "open" : "reproject") entries=\(snapshot.transcript.entries.count)"
         )
         guard !Task.isCancelled, engine === self.engine, !isAwaitingSession else { return }
-        if didRead { stepReadTheHost = true }
+        if didRead {
+            stepReadTheHost = true
+            ChatOpenTrace.mark(.read, agentID)
+        }
         // The request is done, even with nothing new to read: the row shows
         // what the engine says now rather than the request.
         if readOlder, snapshot.older != .loading {
@@ -1679,6 +1732,8 @@ final class AgentChatStore {
             lastReadStartedAt = readStart
             lastAppliedRead = read
             if !snapshot.hasUnreadRecords { readToEndStartedAt = readStart }
+            ChatOpenTrace.mark(.current, agentID)
+            updateCatchUp { $0.readSucceeded(at: now()) }
         }
         matchSends()
         if startSendReadBack() { matchSends() }
@@ -1777,6 +1832,7 @@ final class AgentChatStore {
             refreshBackgroundWork()
         }
         if isReadingSavedCopy { isReadingSavedCopy = false }
+        if restored { ChatOpenTrace.mark(.restored, agentID) }
     }
 
     /// Antigravity CLI and Claude Code report `Idle` or `Done` once a
@@ -1941,6 +1997,7 @@ final class AgentChatStore {
     /// Returns the record, unless reading it failed or a newer Console
     /// record overtook it.
     private func refreshAgent() async -> Agent? {
+        defer { ChatOpenTrace.mark(.agentRefreshed, agentID) }
         needsAgentRefresh = false
         lastAgentRefresh = now()
         let recordRevision = sessionRecordRevision
@@ -2976,6 +3033,7 @@ final class AgentChatStore {
         if newerPagesLeft > 0, next.newer == .available { next.newer = .loading }
         if next.entriesVersion != conversation.entriesVersion { lastActivity = now() }
         conversation = next
+        noteDiagnosticsBreadcrumb()
         // A prompt the transcript recorded since: the terminal is back in
         // this conversation.
         if let concern = sessionConcern, let latest = next.transcript.latestPromptOffset,

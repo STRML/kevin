@@ -113,6 +113,7 @@ final class AgentNotificationRouter {
                 path = [target.agentID]
             }
             if target.checksForCard { cardLanding = CardLanding(agentID: target.agentID) }
+            ChatOpenTrace.mark(.routed, target.agentID)
         } else {
             path = []
             pendingTarget = target

@@ -69,6 +69,7 @@ extension DiagnosticReport.Kind {
         case .cpu: String(localized: "CPU exception")
         case .diskWrite: String(localized: "Disk writes")
         case .watchdog: String(localized: "Stall")
+        case .memory: String(localized: "Memory")
         }
     }
 }

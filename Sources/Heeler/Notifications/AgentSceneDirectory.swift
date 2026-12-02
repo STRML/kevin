@@ -374,6 +374,7 @@ final class AgentSceneDirectory {
             pendingOpen = nil
             reconcileTerminalOwnership()
             entry.activate()
+            if let target { ChatOpenTrace.mark(.sceneActive, target.agentID) }
         }
     }
 

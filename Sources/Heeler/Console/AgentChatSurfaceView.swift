@@ -427,8 +427,24 @@ struct AgentChatSurfaceView: View {
     }
 
     private var headerStatusTitle: String? {
+        if case .reconnecting(let seconds) = catchUpPresentation {
+            return String(localized: "Reconnecting to \(agent.hostName)… \(seconds) s")
+        }
         if let recovery = console.connectionRecoveryTitle(for: agent.hostID) { return recovery }
-        return isCheckingAntigravityConversation ? String(localized: "Checking conversation…") : nil
+        if isCheckingAntigravityConversation { return String(localized: "Checking conversation…") }
+        switch catchUpPresentation {
+        case .updating: return String(localized: "Updating…")
+        case .upToDate: return String(localized: "Up to date")
+        case .reconnecting, .none: return nil
+        }
+    }
+
+    private var catchUpPresentation: ChatCatchUp.Presentation {
+        chat?.catchUpPresentation ?? ChatCatchUp.Presentation.none
+    }
+
+    private var isHeaderStatusSettled: Bool {
+        catchUpPresentation == .upToDate
     }
 
     private var showsChatInput: Bool {
@@ -531,6 +547,7 @@ struct AgentChatSurfaceView: View {
                     surfaceSwitch: terminalSurfaceSwitch,
                     title: AgentDetailHeaderTitle(agent),
                     statusTitle: headerStatusTitle,
+                    statusIsSettled: isHeaderStatusSettled,
                     sessionSettings: sessionSettings,
                     sessionControls: sessionControls,
                     attentionCount: console.attentionCount(excluding: agent.id),
@@ -1040,7 +1057,10 @@ struct AgentChatSurfaceView: View {
                 floatingControls.isFollowing = $0
                 chat?.followsTail = $0
             },
-            firstPositionedLayout: { detailCrossfade?.contentDidAppear() },
+            firstPositionedLayout: {
+                if let chat { ChatOpenTrace.mark(.firstLayout, chat.agentID) }
+                detailCrossfade?.contentDidAppear()
+            },
             loadOutput: { chat?.loadOutput($0) },
             missingOutputText: missingOutputText,
             loadImage: { [weak chat] path in

@@ -1,73 +1,183 @@
 import Foundation
 import os
 
-/// Notes when the main thread stops answering for a couple of seconds, and where the app was,
-/// so a hang that ends in a kill can be lined up with MetricKit's hang diagnostic. It keeps no
-/// stack: the hang diagnostic has that, and a signal-safe stack from here is not possible.
+/// Notes when the main thread stops answering and, from half a second on, takes its stack every
+/// 100 ms until it answers again or ten seconds have gone, so a hang that ends in a kill leaves
+/// the code that held it. A stall writes its report as soon as the first stack is taken and again
+/// every second, in place: the app may be killed before the main thread recovers.
 final class HangWatchdog: Sendable {
-    static let threshold: TimeInterval = 2
-    static let interval: TimeInterval = 0.5
+    /// How long the main thread is silent before its stack is taken.
+    static let sampleThreshold: TimeInterval = 0.5
+    /// A stall that no stack could be taken of is still noted once it is this long.
+    static let markerThreshold: TimeInterval = 2
+    static let interval: TimeInterval = 0.1
+    /// Ten seconds of attempts at a stack, successful or not.
+    static let mostSamples = 100
+    /// A stall is sampled only this long, whatever the attempts say.
+    static let sampleWindow: TimeInterval = 11
+    /// Stacks taken between writes of the report.
+    static let samplesPerWrite = 10
+
+    private struct Stall {
+        var began: Date
+        /// Set by the main thread when it answers, so that the watchdog's thread writes the end.
+        var endedAt: Date?
+        var profile = StallProfile()
+        /// Stacks tried for, whether or not the thread could be read.
+        var attempts = 0
+        var unsaved = 0
+        var wrote = false
+    }
 
     private struct State {
         var lastTick: Date
-        var reported = false
         var active = true
+        var stall: Stall?
+    }
+
+    private enum Step {
+        case idle
+        case sample
+        case finish(Stall)
     }
 
     private let state: OSAllocatedUnfairLock<State>
     private let now: @Sendable () -> Date
     private let context: @Sendable () -> String
-    private let record: @Sendable (DiagnosticReport) -> Void
+    private let details: @Sendable () -> [String: any Sendable]
+    private let sampler: @Sendable () -> [UInt]?
+    /// The report, and whether it is the last of its stall.
+    private let record: @Sendable (DiagnosticReport, _ isSettled: Bool) -> Void
     private let timerQueue = DispatchQueue(label: "heeler.hang-watchdog", qos: .utility)
     private let runningTimer = OSAllocatedUnfairLock<(any DispatchSourceTimer)?>(initialState: nil)
+    private let tickPending = OSAllocatedUnfairLock(initialState: false)
+
+    /// Elapsed time must not jump with the wall clock, so this runs on the uptime clock from a
+    /// wall-clock origin; the dates it gives are for names and reports.
+    static let monotonicNow: @Sendable () -> Date = {
+        origin.wall.addingTimeInterval(ProcessInfo.processInfo.systemUptime - origin.uptime)
+    }
+
+    private static let origin = (wall: Date(), uptime: ProcessInfo.processInfo.systemUptime)
 
     init(
-        now: @escaping @Sendable () -> Date = { Date() },
+        now: @escaping @Sendable () -> Date = HangWatchdog.monotonicNow,
         context: @escaping @Sendable () -> String,
-        record: @escaping @Sendable (DiagnosticReport) -> Void
+        details: @escaping @Sendable () -> [String: any Sendable] = { [:] },
+        sampler: @escaping @Sendable () -> [UInt]? = { nil },
+        record: @escaping @Sendable (DiagnosticReport, _ isSettled: Bool) -> Void
     ) {
         state = OSAllocatedUnfairLock(initialState: State(lastTick: now()))
         self.now = now
         self.context = context
+        self.details = details
+        self.sampler = sampler
         self.record = record
     }
 
     /// The main thread answered.
     func mainTicked() {
-        state.withLock { $0.lastTick = now() }
+        state.withLock {
+            let time = now()
+            $0.lastTick = time
+            if $0.stall?.endedAt == nil { $0.stall?.endedAt = time }
+        }
     }
 
     /// Pauses while the app is not running, then counts from the moment it runs again.
     func setActive(_ active: Bool) {
         state.withLock {
+            let time = now()
             $0.active = active
-            $0.lastTick = now()
-            $0.reported = false
+            $0.lastTick = time
+            if $0.stall?.endedAt == nil { $0.stall?.endedAt = time }
         }
     }
 
-    /// Records one marker per stall, when it reaches the threshold.
+    /// Takes a stack of a main thread that has been silent for half a second, and writes what a
+    /// stall has so far. Runs on the watchdog's thread.
     func check() {
-        let stalled: TimeInterval? = state.withLock { state in
-            let elapsed = now().timeIntervalSince(state.lastTick)
-            guard state.active, elapsed >= Self.threshold else {
-                if elapsed < Self.threshold { state.reported = false }
+        let step = state.withLock { state -> Step in
+            if let stall = state.stall, stall.endedAt != nil {
+                state.stall = nil
+                return .finish(stall)
+            }
+            guard state.active, now().timeIntervalSince(state.lastTick) >= Self.sampleThreshold else { return .idle }
+            let began = state.lastTick
+            if state.stall == nil { state.stall = Stall(began: began) }
+            let attempts = state.stall?.attempts ?? 0
+            let elapsed = now().timeIntervalSince(began)
+            return attempts < Self.mostSamples && elapsed < Self.sampleWindow ? .sample : .idle
+        }
+        switch step {
+        case .idle: break
+        case .sample: sampleStall()
+        case .finish(let stall): finish(stall)
+        }
+    }
+
+    private func sampleStall() {
+        let stack = sampler()
+        let time = now()
+        let toWrite = state.withLock { state -> Stall? in
+            guard var stall = state.stall, stall.endedAt == nil else { return nil }
+            stall.attempts += 1
+            if let stack {
+                stall.profile.add(stack)
+                stall.unsaved += 1
+            } else {
+                stall.profile.miss()
+            }
+            let seconds = time.timeIntervalSince(stall.began)
+            // The first stack is written at once, even after a marker that had none.
+            let firstStack = stack != nil && stall.profile.total == 1
+            let due = firstStack
+                || (stall.wrote ? stall.unsaved >= Self.samplesPerWrite
+                    : stall.profile.total > 0 || seconds >= Self.markerThreshold)
+            let full = stall.attempts >= Self.mostSamples && stall.unsaved > 0
+            guard due || full else {
+                state.stall = stall
                 return nil
             }
-            guard !state.reported else { return nil }
-            state.reported = true
-            return elapsed
+            stall.wrote = true
+            stall.unsaved = 0
+            state.stall = stall
+            return stall
         }
-        guard let stalled else { return }
-        record(.watchdog(date: now(), stalledSeconds: stalled, context: context()))
+        guard let toWrite else { return }
+        write(toWrite, seconds: time.timeIntervalSince(toWrite.began), isSettled: false)
     }
 
-    /// Asks the main thread to tick every half second, and checks that it has.
+    /// The main thread answered: the stall's last report, which replaces the ones written while it
+    /// went on. A stall too short to have been written, and too short to be noted, leaves nothing.
+    private func finish(_ stall: Stall) {
+        let seconds = (stall.endedAt ?? now()).timeIntervalSince(stall.began)
+        guard stall.wrote || seconds >= Self.markerThreshold else { return }
+        write(stall, seconds: seconds, isSettled: true)
+    }
+
+    private func write(_ stall: Stall, seconds: TimeInterval, isSettled: Bool) {
+        let report = DiagnosticReport.stall(
+            began: stall.began, stalledSeconds: seconds, context: context(), profile: stall.profile,
+            details: details())
+        record(report, isSettled)
+    }
+
+    /// Asks the main thread to answer, if it is not still being asked, and checks on it.
     func start() {
         let timer = DispatchSource.makeTimerSource(queue: timerQueue)
         timer.schedule(deadline: .now() + Self.interval, repeating: Self.interval)
         timer.setEventHandler { [self] in
-            DispatchQueue.main.async { [self] in mainTicked() }
+            let ask = tickPending.withLock { pending in
+                defer { pending = true }
+                return !pending
+            }
+            if ask {
+                DispatchQueue.main.async { [self] in
+                    tickPending.withLock { $0 = false }
+                    mainTicked()
+                }
+            }
             check()
         }
         timer.resume()
