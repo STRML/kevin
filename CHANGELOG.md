@@ -62,6 +62,7 @@ Entries reference the pull request that made the change.
 
 - The Agent switcher and terminal keyboard controls get a full-width row below the header while typing, so the Chat and More buttons leave the keyboard toggle accessible. (Kevin build 48)
 - Paste uses the same rounded square and fill as the other Agent quick keys in light and dark appearance. (Kevin build 48)
+- The Agent composer grows to five lines and scrolls longer drafts as you type. Drag inside the draft to read earlier lines, including on the iPhone Duo cover screen. (Kevin build 48)
 - Reach every tab from the sidebar with the keyboard up. The iPad sidebar's menu and a new menu in the iPhone list's navigation bar list Agents, Terminals, GitHub, Usage and Settings, and picking one switches to it. (Kevin build 47)
 - Every Agent on a cmux Host now shows a status. One that cmux says needs input, has failed or is waiting shows as Blocked, Error or Working, and one cmux reports nothing for shows as Idle, so the **Agent Status** filter counts add up to the Agents listed. (Kevin build 47)
 - Load a conversation left open in **Chat** when Heeler comes back after a long time away. Chat could keep loading until you switched to the terminal and back. (PR #935)

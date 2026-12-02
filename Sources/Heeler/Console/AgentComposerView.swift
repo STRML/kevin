@@ -1587,9 +1587,8 @@ final class AgentComposerUITextView: UITextView {
     private var endOfDraftHeight: CGFloat = 0
     private var nativeContentSize: CGSize?
 
-    // After a wrap-width change UIKit can report a scroll extent one line
-    // shorter than its own end caret. Keep the last line reachable even if
-    // UIKit publishes that shorter size again after laying out the editor.
+    // UIKit can publish the previous viewport's extent after text is added
+    // or rewrapped. Keep the measured draft and its end caret reachable.
     override var contentSize: CGSize {
         get { super.contentSize }
         set {
@@ -1814,7 +1813,18 @@ final class AgentComposerUITextView: UITextView {
             return
         }
         let caret = caretRect(for: selection.end)
-        if !caret.isEmpty && !bounds.inset(by: adjustedContentInset).contains(caret) {
+        if caret.isEmpty {
+            // After a burst of edits UIKit may only have laid out the old
+            // viewport. Bring the insertion range on screen, then use its
+            // actual caret on the layout pass that paints that line.
+            deferredCaretLayout = true
+            if selectedRange.location == textStorage.length {
+                let bottom = max(0, contentSize.height - textContainerInset.bottom - 1)
+                scrollRectToVisible(CGRect(x: bounds.minX, y: bottom, width: 1, height: 1), animated: false)
+            } else {
+                scrollRangeToVisible(selectedRange)
+            }
+        } else if !bounds.inset(by: adjustedContentInset).contains(caret) {
             scrollRectToVisible(caret, animated: false)
         }
     }
@@ -1826,8 +1836,9 @@ final class AgentComposerUITextView: UITextView {
         let fittedHeight = expanded ? draftSize(fitting: size.width).height : 0
         let lastCaret = expanded ? caretRect(for: endOfDocument) : .zero
         let lastLineBottom = lastCaret.isEmpty ? 0 : ceil(lastCaret.maxY + textContainerInset.bottom)
-        let scrolls = expanded && max(fittedHeight, lastLineBottom) > size.height + 0.5
-        let minimumHeight = scrolls ? lastLineBottom : 0
+        let draftHeight = max(fittedHeight, lastLineBottom)
+        let scrolls = expanded && draftHeight > size.height + 0.5
+        let minimumHeight = scrolls ? draftHeight : 0
         if endOfDraftHeight != minimumHeight {
             let measured = nativeContentSize ?? super.contentSize
             endOfDraftHeight = minimumHeight
