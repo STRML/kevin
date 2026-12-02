@@ -6,6 +6,50 @@ import Testing
 @MainActor
 @Suite("Console list presentation store")
 struct ConsoleListPresentationStoreTests {
+    @Test func switcherPreferenceDefaultsToRecentActivityAndSurvivesRelaunch() throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+        let console = ConsoleStore(switcherDefaults: defaults)
+        #expect(console.switcherOrder == .recentActivity)
+        for order in AgentSwitcherOrder.allCases {
+            console.setSwitcherOrder(order)
+            #expect(ConsoleStore(switcherDefaults: defaults).switcherOrder == order)
+        }
+    }
+
+    @Test func switcherGroupsMatchTheListAndGlobalPinsAlwaysLead() throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+        let list = ConsoleListPresentationStore(defaults: defaults)
+        let pins = PinnedAgentsStore(defaults: defaults)
+        let one = Host.fixture(name: "One", address: "one.example")
+        let two = Host.fixture(name: "Two", address: "two.example")
+        let a = consoleAgent(host: one, paneID: "a", status: .idle, workspaceID: "w1")
+        let b = consoleAgent(host: one, paneID: "b", status: .working, workspaceID: "w2")
+        let c = consoleAgent(host: one, paneID: "c", status: .blocked, workspaceID: "w1")
+        let d = consoleAgent(host: two, paneID: "d", status: .error, workspaceID: "w1")
+        let desktop = [a, b, c, d]
+        let priority = [d, c, b, a]
+        let hosts = [one, two]
+        var activity = [a.id: 100, b.id: 200]
+        func strip(_ order: AgentSwitcherOrder) -> [ConsoleAgent.ID] {
+            ConsoleListPresentationStore.switcherRows(order, priority: priority, desktop: desktop,
+                hosts: hosts, saved: [:], pins: pins, activity: activity).map(\.id)
+        }
+        #expect(strip(.host) == list.sections(hosts: hosts, agents: priority).flatMap(\.agents).map(\.id))
+        #expect(strip(.workspace) == list.workspaceSections(hosts: hosts, agents: priority).flatMap(\.agents).map(\.id))
+        #expect(strip(.recentActivity) == [b.id, a.id, c.id, d.id])
+        pins.togglePin(hostID: two.id, paneID: d.id.paneID)
+        pins.togglePin(hostID: one.id, paneID: c.id.paneID)
+        #expect(strip(.recentActivity) == [c.id, d.id, b.id, a.id])
+        activity[a.id] = 300
+        #expect(strip(.recentActivity) == [c.id, d.id, a.id, b.id])
+        for order in AgentSwitcherOrder.allCases {
+            #expect(Array(strip(order).prefix(2)) == [c.id, d.id])
+        }
+        #expect(list.orderedAgents(priority).map(\.id) == priority.map(\.id))
+    }
+
     @Test func workspacePresentationIsAvailableAndPersists() throws {
         let (defaults, cleanup) = try makeDefaults()
         defer { cleanup() }

@@ -105,8 +105,10 @@ final class ConsoleStore {
     /// Live rows plus saved Chat entry points while a Host is unproven. The
     /// separate `agents` property remains the only realtime inventory.
     private(set) var chatDisplayAgents: [ConsoleAgent] = []
-    /// The same display rows in the Host's pane order. Selecting or updating an Agent keeps its place.
+    /// The bottom bar's independent ordering of the display rows, with global pins first.
     private(set) var switcherAgents: [ConsoleAgent] = []
+    private(set) var switcherOrder: AgentSwitcherOrder
+    @ObservationIgnored private let switcherDefaults: UserDefaults
     private(set) var attentionAgentIDs: Set<ConsoleAgent.ID> = []
     #if DEBUG
         @ObservationIgnored private(set) var chatDisplayPublicationCount = 0
@@ -389,6 +391,7 @@ final class ConsoleStore {
         coreMacOSChatPrograms: Set<ChatProgram> = HostCapabilities.confirmedMacOSCoreChatPrograms,
         coreWindowsChatPrograms: Set<ChatProgram> = HostCapabilities.confirmedWindowsCoreChatPrograms,
         chatDisplayClock: BlockedCardClock = .live,
+        switcherDefaults: UserDefaults = .standard,
         chatTiming: AgentChatStore.Timing = AgentChatStore.Timing(),
         chatNow: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -396,6 +399,8 @@ final class ConsoleStore {
         self.coreMacOSChatPrograms = coreMacOSChatPrograms
         self.coreWindowsChatPrograms = coreWindowsChatPrograms
         self.chatDisplayClock = chatDisplayClock
+        self.switcherDefaults = switcherDefaults
+        self.switcherOrder = ConsoleListPresentationStore.switcherOrder(in: switcherDefaults)
         self.chatTiming = chatTiming
         self.chatNow = chatNow
         self.coreSendClock = coreSendClock
@@ -3034,6 +3039,9 @@ final class ConsoleStore {
                     CmuxConsoleProjection(
                         host: host, connect: { [connectCmux, viewports = CmuxViewportLedger.persisted(for: host.id)] in
                             try await connectCmux(host, viewports)
+                        }, onActivityChange: { [weak self] in
+                            guard let self, self.switcherOrder == .recentActivity else { return }
+                            self.rebuildChatDisplayAgents()
                         }, onChange: onChange)
                 case .rex:
                     RexConsoleProjection(
@@ -3981,6 +3989,15 @@ final class ConsoleStore {
                 first, _ in first
             }
         }
+        if savedChatEntries != nextSavedEntries { savedChatEntries = nextSavedEntries }
+        var nextStructures: [Host.ID: [ChatCachedWorkspace]] = [:]
+        for projection in projections.values where showsSavedChats(for: projection) {
+            let structure = cachedChats.structure(on: projection.host)
+            if !structure.isEmpty { nextStructures[projection.host.id] = structure }
+        }
+        if savedWorkspaceStructures != nextStructures {
+            savedWorkspaceStructures = nextStructures
+        }
         let line = orderedSwitcherAgents(nextDisplay)
         let attention = Set(displayedLive.compactMap { row -> ConsoleAgent.ID? in
             switch row.agent.status.rawValue {
@@ -4003,15 +4020,13 @@ final class ConsoleStore {
             if switcherChanged { switcherAgents = line }
             if attentionAgentIDs != attention { attentionAgentIDs = attention }
         }
-        if savedChatEntries != nextSavedEntries { savedChatEntries = nextSavedEntries }
-        var nextStructures: [Host.ID: [ChatCachedWorkspace]] = [:]
-        for projection in projections.values where showsSavedChats(for: projection) {
-            let structure = cachedChats.structure(on: projection.host)
-            if !structure.isEmpty { nextStructures[projection.host.id] = structure }
-        }
-        if savedWorkspaceStructures != nextStructures {
-            savedWorkspaceStructures = nextStructures
-        }
+    }
+
+    func setSwitcherOrder(_ order: AgentSwitcherOrder) {
+        guard switcherOrder != order else { return }
+        switcherOrder = order
+        ConsoleListPresentationStore.saveSwitcherOrder(order, in: switcherDefaults)
+        rebuildChatDisplayAgents()
     }
 
     private func orderedSwitcherAgents(_ rows: [ConsoleAgent]) -> [ConsoleAgent] {
@@ -4030,7 +4045,7 @@ final class ConsoleStore {
             }
             if let position = row.snapshotOrder { lastSwitcherPosition[row.id] = position }
         }
-        return rows.sorted { a, b in
+        let desktop = rows.sorted { a, b in
             if a.hostID != b.hostID {
                 return (hostRanks[a.hostID] ?? .max, a.hostID.uuidString)
                     < (hostRanks[b.hostID] ?? .max, b.hostID.uuidString)
@@ -4038,6 +4053,14 @@ final class ConsoleStore {
             return (lastSwitcherPosition[a.id] ?? .max, switcherInsertionRank[a.id] ?? .max)
                 < (lastSwitcherPosition[b.id] ?? .max, switcherInsertionRank[b.id] ?? .max)
         }
+        var activity = [ConsoleAgent.ID: Int]()
+        if switcherOrder == .recentActivity {
+            for row in rows {
+                activity[row.id] = listMessageMember(for: row)?.message?.at
+            }
+        }
+        return ConsoleListPresentationStore.switcherRows(switcherOrder, priority: rows, desktop: desktop,
+            hosts: catalog, saved: savedWorkspaceStructures, pins: pins, activity: activity)
     }
 
     /// What a detail column shows for this selection: an Agent on the list, the
