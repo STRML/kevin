@@ -1034,7 +1034,10 @@ struct AgentChatSurfaceView: View {
             loadOlder: { chat?.loadOlder() },
             canLoadOlder: { chat?.canLoadOlder ?? false },
             loadOlderAutomatically: { chat?.loadOlder(automatic: true) },
-            followingChanged: { floatingControls.isFollowing = $0 },
+            followingChanged: {
+                floatingControls.isFollowing = $0
+                chat?.followsTail = $0
+            },
             firstPositionedLayout: { detailCrossfade?.contentDidAppear() },
             loadOutput: { chat?.loadOutput($0) },
             missingOutputText: missingOutputText,

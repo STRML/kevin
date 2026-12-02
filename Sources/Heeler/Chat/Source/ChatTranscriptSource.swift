@@ -37,6 +37,10 @@ protocol ChatTranscriptSource: Sendable {
     /// `length` bytes when given, and never more than `limit` bytes.
     mutating func loadOlder(_ files: ChatHostFiles, length: Int?, limit: Int?) async throws
         -> TranscriptFollower.OlderPage
+    /// Moves the window's start up to `offset`, a record start inside the
+    /// window, so the records before it count as unread and a request for
+    /// older history reads them again.
+    mutating func dropWindow(before offset: UInt64)
     /// Starts one request for older history, which `olderSearchExhausted`
     /// then measures.
     mutating func beginOlderSearch()
@@ -50,6 +54,8 @@ protocol ChatTranscriptSource: Sendable {
 
 extension ChatTranscriptSource {
     var savedTailAnchor: Data? { nil }
+
+    mutating func dropWindow(before offset: UInt64) {}
 }
 
 /// Thrown by a source whose conversation cannot be read, for a reason Chat

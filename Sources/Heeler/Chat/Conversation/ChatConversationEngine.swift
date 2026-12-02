@@ -1859,10 +1859,34 @@ actor ChatConversationEngine {
     // MARK: Projecting
 
     private func setContext(_ context: ChatProjectionContext) {
-        guard context.activity != self.context.activity || context.skillNames != self.context.skillNames
-        else { return }
+        let changed =
+            context.activity != self.context.activity || context.skillNames != self.context.skillNames
+            || (context.followsTail && !self.context.followsTail)
+        self.context.followsTail = context.followsTail
+        guard changed else { return }
         self.context = context
         needsProjection = true
+    }
+
+    /// The most steps and bytes a window holds while the timeline follows the
+    /// tail; it is let go of down to this once a quarter over.
+    static let windowLimit = (count: 2_000, bytes: 4 << 20)
+
+    /// Lets go of the top of a window nobody is looking at: the timeline
+    /// follows the tail, so what it shows is the newest entries. The records
+    /// stay in the file, and a request for older history reads them again.
+    private func trimWindowIfNeeded() {
+        guard context.followsTail, olderSearch == nil, var current = source, let reducer,
+            let start = current.windowStart
+        else { return }
+        let limit = Self.windowLimit
+        guard reducer.trimOffset(maxCount: limit.count + limit.count / 4, maxBytes: limit.bytes + limit.bytes / 4) != nil,
+            let cut = reducer.trimOffset(maxCount: limit.count, maxBytes: limit.bytes), cut > start
+        else { return }
+        self.reducer?.drop(before: cut)
+        current.dropWindow(before: cut)
+        source = current
+        update { $0.readsFromStart = false }
     }
 
     /// The saved document when its entries continue the live window without
@@ -1877,7 +1901,9 @@ actor ChatConversationEngine {
     /// Rebuilds the transcript from the reducer, after the saved entries the
     /// live window has not reached yet.
     private func projectIfNeeded() {
-        guard needsProjection, let reducer, let source else { return }
+        guard needsProjection else { return }
+        trimWindowIfNeeded()
+        guard let reducer, let source else { return }
         needsProjection = false
         let windowStart = source.windowStart ?? source.readOffset
         var context = context

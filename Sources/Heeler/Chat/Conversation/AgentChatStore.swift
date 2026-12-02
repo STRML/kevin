@@ -736,6 +736,9 @@ final class AgentChatStore {
     @ObservationIgnored private var claimedGeneration = 0
     @ObservationIgnored private var claimedLayout = 0
     @ObservationIgnored private var skillNames: Set<String> = []
+    /// Whether the timeline shows the newest entries, as a new one does; the
+    /// engine may let go of the top of a long window while it does.
+    @ObservationIgnored var followsTail = true
     /// Rows expanded before the transcript was open, or while the Host was
     /// not connected, read once both are.
     @ObservationIgnored private var waitingOutputs: Set<ChatEntryID> = []
@@ -3321,7 +3324,7 @@ final class AgentChatStore {
     private var projectionContext: ChatProjectionContext {
         ChatProjectionContext(
             activity: ChatAgentActivity(agent.status), skillNames: skillNames,
-            requiresIndependentInputSession: source.requiresIndependentInputSession)
+            requiresIndependentInputSession: source.requiresIndependentInputSession, followsTail: followsTail)
     }
 
     // MARK: Sent prompts
