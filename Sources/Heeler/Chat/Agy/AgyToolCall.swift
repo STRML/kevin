@@ -791,6 +791,39 @@ struct AgyToolCall: Sendable {
     /// to the background has its result.
     var isOpen: Bool { result == nil && taskEnd == nil && !stoppedByRestart && turnEnd == nil }
 
+    /// What the call's row is built from, short of the bytes of its steps:
+    /// each step is one line of the file, so its offset and length name its
+    /// content. Equal fingerprints build equal rows, and the agent's
+    /// activity matters only to a call nothing has answered yet.
+    struct Fingerprint: Hashable, Sendable {
+        let resultOffset: UInt64?
+        let resultLength: Int?
+        let taskID: String?
+        let taskEnd: UInt64?
+        let taskCanceled: Bool
+        let killedByManageTask: Bool
+        let scheduleEnded: Bool
+        let subagentID: String?
+        let subagentOutcome: SubagentEnd.Outcome?
+        let subagentEnd: UInt64?
+        let subagentTextLength: Int?
+        let stoppedByRestart: Bool
+        let turnEnd: TurnEnd?
+        let isFollowed: Bool
+        let agent: ChatAgentActivity?
+    }
+
+    func fingerprint(agent: ChatAgentActivity) -> Fingerprint {
+        let waitsForAgent = isOpen && !killedByManageTask && subagentEnd == nil && subagentID == nil
+        return Fingerprint(
+            resultOffset: result?.offset, resultLength: result?.length, taskID: taskID, taskEnd: taskEnd?.line.offset,
+            taskCanceled: taskEnd?.wasCanceled ?? false, killedByManageTask: killedByManageTask,
+            scheduleEnded: scheduleEnded, subagentID: subagentID, subagentOutcome: subagentEnd?.outcome,
+            subagentEnd: subagentEnd?.line?.offset, subagentTextLength: subagentEnd?.text?.utf8.count,
+            stoppedByRestart: stoppedByRestart, turnEnd: turnEnd, isFollowed: isFollowed,
+            agent: waitsForAgent ? agent : nil)
+    }
+
     /// What a Blocked card matches the call on: its command, its file or
     /// its row's title, with the questions it asks and the change a file
     /// call would make.
