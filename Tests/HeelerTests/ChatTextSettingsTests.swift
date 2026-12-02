@@ -310,6 +310,51 @@ struct ChatTextSettingsTests {
         #expect(controller.gapTapTarget(at: CGPoint(x: x, y: secondFrame.minY + 1)) == nil)
     }
 
+    @MainActor @Test func aTapInAGapOpensTheRowItPressedOrNothing() async throws {
+        let controller = ChatTimelineController(actions: ChatTimelineActions())
+        let window = try makeWindow(hosting: controller)
+        defer { window.isHidden = true }
+        controller.setTypography(size: .large, font: .system, percent: 100, density: .compact)
+        window.updateTraitsIfNeeded()
+        window.layoutIfNeeded()
+
+        let group = ChatToolGroup(
+            summary: "Ran 3 commands", kind: .command, added: nil, removed: nil, failed: 0, isRunning: false,
+            calls: 3, isOpen: false)
+        let assistant = ChatRow(
+            id: .entry(ChatEntryID("a")), content: .assistant(source: "Done.", blocks: []), revision: 1, topSpacing: 0)
+        let first = ChatRow(id: .group(ChatEntryID("g1")), content: .toolGroup(group), revision: 2, topSpacing: 0)
+        let second = ChatRow(id: .group(ChatEntryID("g2")), content: .toolGroup(group), revision: 3, topSpacing: 0)
+        controller.apply(
+            ChatTimelineState(generation: 1, revision: 1, rows: [assistant, first, second], isReady: true))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline, controller.cellFrame(of: second.id) == nil {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let firstFrame = try #require(controller.cellFrame(of: first.id))
+        let point = CGPoint(x: firstFrame.midX, y: firstFrame.minY + 1)
+
+        // Nothing changed between the touch going down and lifting: it opens the row it pressed.
+        #expect(controller.beginGapTap(at: point))
+        #expect(controller.endGapTap(at: point) == first.id)
+
+        // The row it pressed left while the finger was down, and the gap under the finger is now another row's.
+        #expect(controller.beginGapTap(at: point))
+        controller.apply(
+            ChatTimelineState(generation: 1, revision: 2, rows: [assistant, second], isReady: true))
+        let moved = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < moved, controller.cellFrame(of: first.id) != nil {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(controller.gapTapTarget(at: point) == second.id)
+        #expect(controller.endGapTap(at: point) == nil)
+
+        // A lift with no press that began in a gap opens nothing.
+        #expect(controller.endGapTap(at: point) == nil)
+    }
+
     private static var ranTool: ChatToolActivity {
         ChatToolActivity(kind: .command, name: "Bash", title: "ls", status: .succeeded)
     }
