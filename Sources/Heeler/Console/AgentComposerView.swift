@@ -1812,19 +1812,30 @@ final class AgentComposerUITextView: UITextView {
             deferredCaretLayout = true
             return
         }
-        let caret = caretRect(for: selection.end)
+        var caret = caretRect(for: selection.end)
         if caret.isEmpty {
-            // After a burst of edits UIKit may only have laid out the old
-            // viewport. Bring the insertion range on screen, then use its
-            // actual caret on the layout pass that paints that line.
-            deferredCaretLayout = true
+            // Rapid edits can move the insertion line outside TextKit's laid
+            // out viewport. Scrolling alone can leave its native caret empty.
             if selectedRange.location == textStorage.length {
                 let bottom = max(0, contentSize.height - textContainerInset.bottom - 1)
                 scrollRectToVisible(CGRect(x: bounds.minX, y: bottom, width: 1, height: 1), animated: false)
             } else {
                 scrollRangeToVisible(selectedRange)
             }
-        } else if !bounds.inset(by: adjustedContentInset).contains(caret) {
+            let viewport = bounds.offsetBy(dx: -textContainerInset.left, dy: -textContainerInset.top)
+            if let manager = textLayoutManager {
+                manager.ensureLayout(for: viewport)
+                manager.textViewportLayoutController.layoutViewport()
+            } else {
+                layoutManager.ensureLayout(forBoundingRect: viewport, in: textContainer)
+            }
+            guard let current = selectedTextRange, current.isEmpty else { return }
+            caret = caretRect(for: current.end)
+            if !caret.isEmpty && caret.maxY + textContainerInset.bottom > contentSize.height {
+                updateDraftScrolling(in: size)
+            }
+        }
+        if !caret.isEmpty && !bounds.inset(by: adjustedContentInset).contains(caret) {
             scrollRectToVisible(caret, animated: false)
         }
     }

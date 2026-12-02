@@ -157,7 +157,8 @@ final class LayoutMatrixTests: XCTestCase {
         try tap(editor, "Chat draft")
         let keyboard = app.keyboards.firstMatch
         try ready(keyboard, "Chat keyboard")
-        let newline = keyboard.keys.matching(NSPredicate(format: "label ==[c] 'return'")).firstMatch
+        let newline = keyboard.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'Return' OR label ==[c] 'return'")).firstMatch
         for line in 1...12 {
             if line > 1 { try tap(newline, "Software Return for line \(line)") }
             editor.typeText("line \(line)")
