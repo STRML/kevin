@@ -27,6 +27,7 @@ struct SwarmSheetSoakTests {
         var parsed: Int
         var heights: Int
         var posts: Int
+        var stepWallMilliseconds = 0.0
     }
 
     @MainActor @Observable final class Presentation {
@@ -102,10 +103,15 @@ struct SwarmSheetSoakTests {
         for index in stride(from: 0, to: samples.count, by: 50) {
             let sample = samples[index]
             print(
-                "TIMING \(label) n=\(index) publishMs=\(sample.milliseconds) deferredLayoutMs=\(sample.deferredLayoutMilliseconds) posts=\(sample.posts) rows=\(sample.rows) "
+                "TIMING \(label) n=\(index) layoutMs=\(sample.milliseconds) stepWallMs=\(sample.stepWallMilliseconds) deferredLayoutMs=\(sample.deferredLayoutMilliseconds) posts=\(sample.posts) rows=\(sample.rows) "
                     + "parsed=\(sample.parsed) heights=\(sample.heights) footprintMB=\(sample.footprint / 1_048_576)")
         }
-        print("GROWTH \(label) cycles=\(samples.count) earlyMs=\(earlyMs) lateMs=\(lateMs) footprintGrowthMB=\(growthMB)")
+        let earlyWall = Self.mean(early.map(\.stepWallMilliseconds)[...])
+        let lateWall = Self.mean(late.map(\.stepWallMilliseconds)[...])
+        print(
+            "GROWTH \(label) cycles=\(samples.count) earlyMs=\(earlyMs) lateMs=\(lateMs) earlyStepWallMs=\(earlyWall) "
+                + "lateStepWallMs=\(lateWall) footprintGrowthMB=\(growthMB)")
+        #expect(lateWall <= earlyWall * 1.5 + 25, "a poll step takes \(lateWall) ms late against \(earlyWall) ms early")
 
         let last = try #require(samples.last)
         #expect(last.posts == held, "the list shows \(last.posts) rows for \(held) posts")
@@ -306,8 +312,10 @@ struct SwarmSheetSoakTests {
                     at: "\(root)/brain/\(workerIDs[worker])/.system_generated/logs/transcript.jsonl")
             }
             clock.date += 1
-            let start = ContinuousClock.now
+            let stepStart = ContinuousClock.now
             await chat.step()
+            let stepWallMilliseconds = Self.milliseconds(since: stepStart)
+            let start = ContinuousClock.now
             window.layoutIfNeeded()
             let milliseconds = Self.milliseconds(since: start)
             try await Task.sleep(for: .milliseconds(16))
@@ -319,9 +327,12 @@ struct SwarmSheetSoakTests {
                 Sample(
                     milliseconds: milliseconds, deferredLayoutMilliseconds: deferredLayoutMilliseconds,
                     footprint: Self.footprint(), rows: counts.rows, parsed: counts.parsed,
-                    heights: counts.heights, posts: mounted.numberOfItems(inSection: 0)))
+                    heights: counts.heights, posts: mounted.numberOfItems(inSection: 0),
+                    stepWallMilliseconds: stepWallMilliseconds))
         }
         try Self.report(samples, held: held, label: "swarm.soak.poll")
+        let steps = chat.agySwarm?.members.map(\.steps).max() ?? 0
+        #expect(steps >= 10, "the worker transcripts advanced to \(steps) steps")
     }
 }
 #endif

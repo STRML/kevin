@@ -3,17 +3,15 @@ import UIKit
 
 // MARK: - Off-Main-Actor Markdown Parser
 
-/// Parses and memoizes Swarm Markdown blocks off the main actor so scrolling
-/// and 1-second live Swarm polls never run `ChatMarkdown.blocks(from:)` on the
-/// UI thread.
+/// Parses Swarm Markdown blocks off the main actor so scrolling and 1-second live
+/// Swarm polls never run `ChatMarkdown.blocks(from:)` on the UI thread. The models
+/// that ask keep the results, so the parser holds none.
 actor ChatSwarmMarkdownParser {
     struct Entry: Sendable {
         let key: String
         let source: String
         let blocks: [ChatMarkdownBlock]
     }
-
-    private var cache: [String: (source: String, blocks: [ChatMarkdownBlock])] = [:]
 
     func parseBatch(
         _ items: [(key: String, source: String)],
@@ -26,15 +24,7 @@ actor ChatSwarmMarkdownParser {
 
         for (key, source) in items {
             if Task.isCancelled { return }
-            let blocks: [ChatMarkdownBlock]
-            if let existing = cache[key], existing.source == source {
-                blocks = existing.blocks
-            } else {
-                let built = ChatMarkdown.blocks(from: source)
-                cache[key] = (source, built)
-                blocks = built
-            }
-            chunk.append(Entry(key: key, source: source, blocks: blocks))
+            chunk.append(Entry(key: key, source: source, blocks: ChatMarkdown.blocks(from: source)))
             if chunk.count >= firstChunkSize {
                 let ready = chunk
                 chunk.removeAll(keepingCapacity: true)
@@ -45,10 +35,6 @@ actor ChatSwarmMarkdownParser {
         if !chunk.isEmpty, !Task.isCancelled {
             await onChunk(chunk)
         }
-    }
-
-    func reset() {
-        cache.removeAll()
     }
 }
 
@@ -245,7 +231,7 @@ final class ChatSwarmBoardModel {
 
     private(set) var blocksRevision = 0
 
-    @ObservationIgnored private var parser = ChatSwarmMarkdownParser()
+    @ObservationIgnored private let parser = ChatSwarmMarkdownParser()
     @ObservationIgnored private var trackedSwarmID: String?
     @ObservationIgnored private var warmedBoardRevision: Int?
     @ObservationIgnored private var blocksBySeq: [Int: (text: String, blocks: [ChatMarkdownBlock])] = [:]
@@ -256,6 +242,7 @@ final class ChatSwarmBoardModel {
     @ObservationIgnored private(set) var measuredHeights: [Int: ChatMeasuredHeight] = [:]
     @ObservationIgnored private var scopeGeneration = 0
     @ObservationIgnored private var lastScopeKey: String?
+    @ObservationIgnored private var liveSeqs: Set<Int>?
 
     /// Pre-parses Markdown off the main actor for the newest few board posts
     /// so opening recent posts in the Post Detail reader is instantaneous
@@ -269,6 +256,7 @@ final class ChatSwarmBoardModel {
             reset()
             trackedSwarmID = swarm.id
         }
+        forgetPosts(notIn: swarm.knownPostSeqs)
         guard warmedBoardRevision != swarm.boardRevision else { return }
         warmedBoardRevision = swarm.boardRevision
         enqueueMissingBlocks(posts: Array(swarm.boardPosts.suffix(4)))
@@ -367,11 +355,18 @@ final class ChatSwarmBoardModel {
 
     /// Rows and parsed text of posts the board no longer holds; a filter keeps its siblings' entries.
     private func forgetPosts(notIn live: Set<Int>) {
-        if rowMemos.count > live.count { rowMemos = rowMemos.filter { live.contains($0.key) } }
-        if blocksBySeq.count > live.count { blocksBySeq = blocksBySeq.filter { live.contains($0.key) } }
+        liveSeqs = live
+        if rowMemos.keys.contains(where: { !live.contains($0) }) { rowMemos = rowMemos.filter { live.contains($0.key) } }
+        if blocksBySeq.keys.contains(where: { !live.contains($0) }) {
+            blocksBySeq = blocksBySeq.filter { live.contains($0.key) }
+        }
+        if measuredHeights.keys.contains(where: { !live.contains($0) }) {
+            measuredHeights = measuredHeights.filter { live.contains($0.key) }
+        }
     }
 
     func recordMeasuredHeight(_ height: ChatMeasuredHeight, for seq: Int) {
+        if let live = liveSeqs, !live.contains(seq) { return }
         measuredHeights[seq] = height
     }
 
@@ -409,6 +404,11 @@ final class ChatSwarmBoardModel {
         (blocksBySeq.count, rowMemos.count, measuredHeights.count)
     }
 
+    /// Which posts each per-post cache holds.
+    var cachedPostSeqs: (parsed: Set<Int>, rows: Set<Int>, heights: Set<Int>) {
+        (Set(blocksBySeq.keys), Set(rowMemos.keys), Set(measuredHeights.keys))
+    }
+
     func reset() {
         parseTask?.cancel()
         parseTask = nil
@@ -419,7 +419,7 @@ final class ChatSwarmBoardModel {
         rowMemos.removeAll()
         measuredHeights.removeAll()
         lastScopeKey = nil
-        parser = ChatSwarmMarkdownParser()
+        liveSeqs = nil
     }
 
     private func enqueueMissingBlocks(posts: [AgySwarmSnapshot.BoardMessage]) {
@@ -461,6 +461,7 @@ final class ChatSwarmBoardModel {
                     if self.inFlightSeqs[seq] == entry.source {
                         self.inFlightSeqs.removeValue(forKey: seq)
                     }
+                    if let live = self.liveSeqs, !live.contains(seq) { continue }
                     if self.blocksBySeq[seq]?.text != entry.source {
                         self.blocksBySeq[seq] = (entry.source, entry.blocks)
                         changed = true
@@ -503,7 +504,7 @@ final class ChatSwarmWorkerModel {
 
     private(set) var blocksRevision = 0
 
-    @ObservationIgnored private var parser = ChatSwarmMarkdownParser()
+    @ObservationIgnored private let parser = ChatSwarmMarkdownParser()
     @ObservationIgnored private var trackedMember: String?
     @ObservationIgnored private var blocksByKey: [String: (text: String, blocks: [ChatMarkdownBlock])] = [:]
     @ObservationIgnored private var inFlightKeys: [String: String] = [:]
@@ -808,9 +809,6 @@ final class ChatSwarmWorkerModel {
         rowMemos.removeAll()
         measuredHeights.removeAll()
         generation &+= 1
-        let oldParser = parser
-        Task { await oldParser.reset() }
-        parser = ChatSwarmMarkdownParser()
     }
 
     private static func rendersEntry(_ entry: ChatEntry) -> Bool {
