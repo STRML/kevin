@@ -81,11 +81,13 @@ struct ScrollSlideViewTests {
     @MainActor
     private final class Sampler: NSObject {
         private let view: HeelerTerminalView
+        private let sample: () -> Int?
         private(set) var samples: [(token: String?, offset: CGFloat, picture: Int?)] = []
         private var link: CADisplayLink?
 
-        init(_ view: HeelerTerminalView) {
+        init(_ view: HeelerTerminalView, sample: @escaping () -> Int?) {
             self.view = view
+            self.sample = sample
             super.init()
             let link = CADisplayLink(target: self, selector: #selector(tick))
             link.add(to: .main, forMode: .common)
@@ -93,13 +95,27 @@ struct ScrollSlideViewTests {
         }
 
         @objc private func tick() {
-            samples.append((view.presentedFrameToken, view.transform.ty, view.snapshotImage()?.pngData()?.hashValue))
+            samples.append((view.presentedFrameToken, view.transform.ty, sample()))
         }
 
         func stop() {
             link?.invalidate()
             link = nil
         }
+    }
+
+    /// A hash of the pixels of one terminal row, drawn on its own so the
+    /// sample stays cheap enough not to disturb the display tick it runs in.
+    private static func rowHash(_ view: HeelerTerminalView, row: Int) -> Int? {
+        let mapper = view.gridPointMapper
+        let rect = CGRect(
+            x: 0, y: mapper.gridOrigin.y + CGFloat(row) * mapper.cellSize.height,
+            width: view.bounds.width, height: mapper.cellSize.height)
+        let image = UIGraphicsImageRenderer(bounds: rect).image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
+        }
+        guard let data = image.cgImage?.dataProvider?.data else { return nil }
+        return (data as Data).hashValue
     }
 
     private func strips(_ view: UIView) -> [UIImageView] {
@@ -221,7 +237,8 @@ struct ScrollSlideViewTests {
         rig.view.beginSlide()
         rig.view.scrollTouch(translationY: rig.rowHeight)
         try await Task.sleep(for: .milliseconds(200))
-        let sampler = Sampler(rig.view)
+        let bodyRow = 5
+        let sampler = Sampler(rig.view) { Self.rowHash(rig.view, row: bodyRow) }
         defer { sampler.stop() }
         try await Task.sleep(for: .milliseconds(50))
         let sentAt = sampler.samples.count
@@ -230,17 +247,85 @@ struct ScrollSlideViewTests {
         try await Task.sleep(for: .milliseconds(100))
         sampler.stop()
         let samples = sampler.samples
+        guard sentAt >= 1, samples.count > sentAt, let last = samples.last else {
+            Issue.record("G2swap: the display link gave \(samples.count) samples, \(sentAt) before the send, so nothing was measured")
+            await rig.session?.end()
+            return
+        }
         let after = samples.enumerated().filter { $0.offset >= sentAt }
-        let token = samples[max(sentAt - 1, 0)].token
-        let picture = samples[max(sentAt - 1, 0)].picture
-        let frameAt = after.first { $0.element.token != token }.map { $0.offset - sentAt }
-        let pixelsAt = after.first { $0.element.picture != picture }.map { $0.offset - sentAt }
+        let before = samples[sentAt - 1]
+        let settled = last.picture
+        let validPixels = before.picture != nil && settled != nil && before.picture != settled
+        let frameAt = after.first { $0.element.token != before.token }.map { $0.offset - sentAt }
+        let pixelsAt = validPixels ? after.first { $0.element.picture == settled }.map { $0.offset - sentAt } : nil
         let offsetAt = after.first { abs($0.element.offset - rig.rowHeight) > 0.5 }.map { $0.offset - sentAt }
         let gap = frameAt.flatMap { frame in offsetAt.map { $0 - frame } }
-        let same = swapped && (gap.map { (1...2).contains($0) } ?? false)
-        let detail = "swapped=\(swapped) samples=\(samples.count) frameChangedAtTick=\(frameAt.map(String.init) ?? "never") pixelsChangedAtTick=\(pixelsAt.map(String.init) ?? "never") offsetChangedAtTick=\(offsetAt.map(String.init) ?? "never") gapTicks=\(gap.map(String.init) ?? "none") (the pixels land one display frame after the token, so 1 is exact and 2 is link phase)"
+        let agreement = pixelsAt.flatMap { pixel in offsetAt.map { $0 - pixel } }
+        let scrolled = rig.view.terminalSession.readViewportText()?.contains("line \(99 + bodyRow) ") == true
+        let same = swapped && scrolled && validPixels && (agreement == 0)
+            && (gap.map { (0...2).contains($0) } ?? false)
+        let detail = "swapped=\(swapped) scrolled=\(scrolled) validPixels=\(validPixels) samples=\(samples.count) frameChangedAtTick=\(frameAt.map(String.init) ?? "never") pixelsChangedAtTick=\(pixelsAt.map(String.init) ?? "never") offsetChangedAtTick=\(offsetAt.map(String.init) ?? "never") gapTicks=\(gap.map(String.init) ?? "none") offsetMinusPixelsTicks=\(agreement.map(String.init) ?? "none") (body row \(bodyRow) hashed alone each tick; pixelsChangedAtTick is the first tick the row equals its settled picture, which must differ from the picture before the send; the offset must change on that same tick: +1 is the late compensation, -1 is early, and either fails)"
         print("SCROLLGATE G2swap \(same ? "PASS" : "FAIL") \(detail)")
         #expect(same, "\(detail)")
+        await rig.session?.end()
+    }
+
+    /// The slide hashes one row of pixels on each display tick while a frame is
+    /// pending, on the main thread. Prints `SCROLLGATE rowHash` with the cost.
+    @Test func samplingOneRowOfPixelsIsCheapEnoughForADisplayTick() async throws {
+        let rig = try await Self.rig()
+        defer { rig.window.isHidden = true }
+        var hashes = 0
+        var costs: [Double] = []
+        let runs = 60
+        for _ in 0..<runs {
+            let start = ContinuousClock.now
+            if rig.view.rowPixelHash(5) != nil { hashes += 1 }
+            let elapsed = ContinuousClock.now - start
+            costs.append(Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15)
+        }
+        let sorted = costs.sorted()
+        let each = costs.reduce(0, +) / Double(runs)
+        let p95 = sorted[Int(Double(runs) * 0.95)]
+        let worst = sorted[runs - 1]
+        let passed = hashes == runs && each < 4 && p95 < 8
+        print("SCROLLGATE rowHash \(passed ? "PASS" : "FAIL") valid=\(hashes)/\(runs) msMean=\(each) msP95=\(p95) msMax=\(worst) (budget mean 4 ms and p95 8 ms of a 16.7 ms tick)")
+        #expect(passed, "valid \(hashes)/\(runs), mean \(each) ms, p95 \(p95) ms, max \(worst) ms")
+        await rig.session?.end()
+    }
+
+    /// A pinned drag with frames landing, as the finger moves: what each display
+    /// tick of the slide costs on the main thread, all the work a tick does (two
+    /// idle row hashes, the commit's rehash and repin included). Prints
+    /// `SCROLLGATE tickCost`.
+    @Test func aPinnedDragKeepsEveryDisplayTickWithinTheFrameBudget() async throws {
+        let rig = try await Self.rig(pinned: true)
+        defer { rig.window.isHidden = true }
+        let rows = min(rig.view.measuredGrid?.rows ?? 20, 30)
+        rig.view.beginSlide()
+        var top = 100
+        for step in 0..<90 {
+            rig.view.scrollTouch(translationY: 3)
+            if step % 15 == 14 {
+                top -= 1
+                rig.view.receive(Self.screen(top: top, rows: rows, pinned: true))
+            }
+            try await Task.sleep(for: .milliseconds(17))
+        }
+        let costs = rig.view.slideTickMilliseconds
+        rig.view.liftSlide(gliding: false)
+        guard costs.count >= 30 else {
+            Issue.record("only \(costs.count) slide ticks were measured")
+            await rig.session?.end()
+            return
+        }
+        let sorted = costs.sorted()
+        let mean = costs.reduce(0, +) / Double(costs.count)
+        let p95 = sorted[Int(Double(costs.count) * 0.95)]
+        let worst = sorted[costs.count - 1]
+        let passed = mean < 4 && p95 < 8 && worst < 16
+        print("SCROLLGATE tickCost \(passed ? "PASS" : "FAIL") ticks=\(costs.count) msMean=\(mean) msP95=\(p95) msMax=\(worst) (budget mean 4, p95 8, max 16 of a 16.7 ms tick, pinned drag, 6 frames landing)")
+        #expect(passed, "ticks \(costs.count), mean \(mean) ms, p95 \(p95) ms, max \(worst) ms")
         await rig.session?.end()
     }
 
