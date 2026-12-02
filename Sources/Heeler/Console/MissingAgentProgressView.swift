@@ -70,11 +70,12 @@ struct MissingAgentProgressView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar(.visible, for: .navigationBar)
         .detailHeaderBarControls(
-            usesVerticalToolbar ? .verticalToolbar : .floating,
+            controlPlacement,
             palette: palette,
             isExpanded: $isBackHeaderExpanded,
             actions: [],
-            onBack: showsBackButton && usesVerticalToolbar ? { dismiss() } : nil)
+            onBack: showsBackButton ? { dismiss() } : nil,
+            showsHorizontalTrailingControls: false)
     }
 
     private var link: HostLink {

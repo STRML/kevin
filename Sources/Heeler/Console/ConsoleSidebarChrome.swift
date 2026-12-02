@@ -610,6 +610,7 @@ struct NavigationBarTopReader: UIViewRepresentable {
     final class ReaderView: UIView {
         var onChange: @MainActor (NavigationBarBand) -> Void
         private var reported: NavigationBarBand?
+        private weak var measuredBar: UINavigationBar?
 
         init(onChange: @escaping @MainActor (NavigationBarBand) -> Void) {
             self.onChange = onChange
@@ -625,7 +626,16 @@ struct NavigationBarTopReader: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            report()
+            reported = nil
+            measuredBar = nil
+            if window != nil {
+                DispatchQueue.main.async { [weak self] in self?.report() }
+            }
+        }
+
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            setNeedsLayout()
         }
 
         override func layoutSubviews() {
@@ -634,18 +644,18 @@ struct NavigationBarTopReader: UIViewRepresentable {
         }
 
         func report() {
-            guard window != nil, let navigation = enclosingNavigationController() else {
-                return
-            }
-            let bar = navigation.navigationBar
-            let frame = bar.convert(bar.bounds, to: navigation.view)
+            guard let window, let bar = enclosingBar(in: window) else { return }
+            measuredBar = bar
+            let frame = bar.convert(bar.bounds, to: window)
             let edges = Self.controlEdges(in: bar)
             let band = NavigationBarBand(
                 top: frame.minY, bottom: frame.maxY, leadingMaxX: edges.leadingMaxX, trailingMinX: edges.trailingMinX)
             guard band != reported else { return }
             reported = band
-            let onChange = onChange
-            Task { @MainActor in onChange(band) }
+            Task { @MainActor [weak self] in
+                guard let self, self.window != nil, self.reported == band else { return }
+                self.onChange(band)
+            }
         }
 
         /// The inner edges of the bar's buttons on each side of its middle. A
@@ -675,15 +685,43 @@ struct NavigationBarTopReader: UIViewRepresentable {
             return (leading, trailing)
         }
 
-        private func enclosingNavigationController() -> UINavigationController? {
+        private func enclosingBar(in window: UIWindow) -> UINavigationBar? {
+            let centerX = convert(CGPoint(x: bounds.midX, y: bounds.minY), to: window).x
+            func coversColumn(_ bar: UINavigationBar) -> Bool {
+                let frame = bar.convert(bar.bounds, to: window)
+                return bar.window === window && !bar.isHidden && bar.alpha > 0 && frame.intersects(window.bounds)
+                    && frame.minX <= centerX && centerX <= frame.maxX
+            }
             var responder: UIResponder? = self
             while let current = responder {
-                if let controller = current as? UIViewController,
-                    let navigation = controller.navigationController
-                {
-                    return navigation
+                if let controller = current as? UIViewController {
+                    let navigation = (controller as? UINavigationController) ?? controller.navigationController
+                    if let navigation, !navigation.isNavigationBarHidden, coversColumn(navigation.navigationBar) {
+                        return navigation.navigationBar
+                    }
                 }
                 responder = current.next
+            }
+            if let measuredBar, coversColumn(measuredBar) { return measuredBar }
+
+            // A SwiftUI stack can host the UIKit bar beside the detail, outside
+            // the reader's controller chain. Search the nearest shared ancestor first.
+            func bar(in view: UIView) -> UINavigationBar? {
+                guard !view.isHidden, view.alpha > 0 else { return nil }
+                if let candidate = view as? UINavigationBar {
+                    return coversColumn(candidate) ? candidate : nil
+                }
+                for child in view.subviews.reversed() {
+                    if let match = bar(in: child) { return match }
+                }
+                return nil
+            }
+            var branch: UIView = self
+            while let parent = branch.superview, parent !== window {
+                for sibling in parent.subviews.reversed() where sibling !== branch {
+                    if let match = bar(in: sibling) { return match }
+                }
+                branch = parent
             }
             return nil
         }

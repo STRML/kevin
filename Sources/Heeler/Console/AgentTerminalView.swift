@@ -1242,7 +1242,7 @@ struct AgentTerminalView: View {
             isExpanded: $isBackHeaderExpanded,
             actions: backHeaderActions,
             surfaceSwitch: chatSurfaceSwitch,
-            onBack: showsBackButton && usesVerticalToolbar ? { dismiss() } : nil,
+            onBack: showsBackButton ? { dismiss() } : nil,
             details: AgentDetailHeaderDetails.lines(title: AgentDetailHeaderTitle(agent), settings: nil),
             attentionCount: console.attentionCount(excluding: agent.id))
         .prioritizesVerticalDetailToolbar()
