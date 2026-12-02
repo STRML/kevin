@@ -258,37 +258,56 @@ struct ChatTextSettingsTests {
         #expect(rows.map { $0.topSpacing(in: .compact, percent: 100) } == [3, 7, 6, 10])
     }
 
-    @Test func aRowThatOpensExtendsItsTapAreaUpThroughTheGapAboveIt() {
-        var rows = Self.sequence()
-        // The summary after the assistant's text: its 6 pt gap is part of its target.
-        #expect(rows[1].toolRowTapGap(in: .compact, percent: 100) == 6)
-        #expect(rows[3].toolRowTapGap(in: .compact, percent: 100) == 6)
-        // Text, a bubble and a plain row have none, and comfortable draws its own 44 pt.
-        #expect(rows[0].toolRowTapGap(in: .compact, percent: 100) == 0)
-        #expect(rows[2].toolRowTapGap(in: .compact, percent: 100) == 0)
-        rows = Self.rows([.tool(Self.declinedTool)])
-        #expect(rows[0].toolRowTapGap(in: .compact, percent: 100) == 0)
-        #expect(Self.sequence()[1].toolRowTapGap(in: .comfortable, percent: 100) == 0)
-        // Larger text, larger gap, larger target.
-        #expect(Self.sequence()[1].toolRowTapGap(in: .compact, percent: 160) == 9.6)
-    }
+    @MainActor @Test func aTouchInTheGapBetweenRowsGoesToTheNearerRowThatOpens() async throws {
+        let controller = ChatTimelineController(actions: ChatTimelineActions())
+        let window = try makeWindow(hosting: controller)
+        defer { window.isHidden = true }
+        controller.setTypography(size: .large, font: .system, percent: 100, density: .compact)
+        window.updateTraitsIfNeeded()
+        window.layoutIfNeeded()
 
-    @Test func theAdjacencyBitFollowsTheRowsThatAreShownAndMovesTheRowsPlacement() {
         let group = ChatToolGroup(
             summary: "Ran 3 commands", kind: .command, added: nil, removed: nil, failed: 0, isRunning: false,
             calls: 3, isOpen: false)
-        var rows = Self.rows([.toolGroup(group), .user(ChatUserMessage(text: "ok"))])
-        ChatTimelineProjection.applyAdjacency(to: &rows)
-        #expect(rows[1].followsToolRow == .actionable)
-        let before = rows[1].placement
+        func row(_ name: String, _ content: ChatRow.Content, _ revision: Int) -> ChatRow {
+            ChatRow(id: .entry(ChatEntryID(name)), content: content, revision: revision, topSpacing: 0)
+        }
+        let assistant = row("a", .assistant(source: "Done.", blocks: []), 1)
+        let first = ChatRow(id: .group(ChatEntryID("g1")), content: .toolGroup(group), revision: 2, topSpacing: 0)
+        let second = ChatRow(id: .group(ChatEntryID("g2")), content: .toolGroup(group), revision: 3, topSpacing: 0)
+        let user = row("u", .user(ChatUserMessage(text: "ok")), 4)
+        controller.apply(
+            ChatTimelineState(generation: 1, revision: 1, rows: [assistant, first, second, user], isReady: true))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline, controller.cellFrame(of: user.id) == nil {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let firstFrame = try #require(controller.cellFrame(of: first.id))
+        let secondFrame = try #require(controller.cellFrame(of: second.id))
+        let userFrame = try #require(controller.cellFrame(of: user.id))
+        let x = firstFrame.midX
 
-        // The tool row folds away: the stale bit goes and the placement differs, so the cell is configured again.
-        var shown = [rows[1]]
-        ChatTimelineProjection.applyAdjacency(to: &shown)
-        #expect(shown[0].followsToolRow == nil)
-        #expect(shown[0].placement != before)
-        // The first row follows nothing, whatever it carried.
-        #expect(shown[0].topSpacing == ChatRowBuilder.spacing(before: shown[0].content, after: nil))
+        // Text above a row that opens: its whole gap is the row's.
+        #expect(controller.gapTapTarget(at: CGPoint(x: x, y: firstFrame.minY + 1)) == first.id)
+        #expect(controller.gapTapTarget(at: CGPoint(x: x, y: firstFrame.minY + 5)) == first.id)
+        // Between two rows that open, the gap splits at its midpoint (6 pt gap, 3 pt each).
+        #expect(controller.gapTapTarget(at: CGPoint(x: x, y: secondFrame.minY + 1)) == first.id)
+        #expect(controller.gapTapTarget(at: CGPoint(x: x, y: secondFrame.minY + 2.9)) == first.id)
+        #expect(controller.gapTapTarget(at: CGPoint(x: x, y: secondFrame.minY + 3.1)) == second.id)
+        #expect(controller.gapTapTarget(at: CGPoint(x: x, y: secondFrame.minY + 5)) == second.id)
+        // Under a row that opens, before a bubble: the whole gap below it is the row's.
+        #expect(controller.gapTapTarget(at: CGPoint(x: x, y: userFrame.minY + 1)) == second.id)
+        #expect(controller.gapTapTarget(at: CGPoint(x: x, y: userFrame.minY + 9)) == second.id)
+        // The rows' own content, and the bubble's, take their own touches.
+        #expect(controller.gapTapTarget(at: CGPoint(x: x, y: secondFrame.midY + 4)) == nil)
+        #expect(controller.gapTapTarget(at: CGPoint(x: x, y: userFrame.maxY - 4)) == nil)
+
+        // Comfortable draws its own 44 pt targets and has no gap routing.
+        controller.setTypography(size: .large, font: .system, percent: 100, density: .comfortable)
+        window.updateTraitsIfNeeded()
+        window.layoutIfNeeded()
+        #expect(controller.gapTapTarget(at: CGPoint(x: x, y: secondFrame.minY + 1)) == nil)
     }
 
     private static var ranTool: ChatToolActivity {
