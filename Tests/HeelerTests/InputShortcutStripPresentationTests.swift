@@ -182,6 +182,133 @@ struct InputShortcutStripPresentationTests {
 
     @MainActor @Suite(.serialized)
     struct HostedTypingNavigation {
+        @Test func movedSwitcherShowsTheHeaderColorBehindItsChips() throws {
+            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            let root = VStack(spacing: 0) {
+                Spacer()
+                TypingNavigationSlot(atTop: true) {
+                    TerminalAgentSwitcherRow(switcher: .init(items: [], selectedID: nil, onSelect: { _ in },
+                        onTogglePin: { _ in }), isKeyboardUp: true, toggleKeyboard: {})
+                }
+            }
+            .typingNavigationHeader(headerTop: 0, contentTop: 0) { Color.clear.frame(height: 44) }
+            .background(Color(red: 1, green: 0, blue: 0))
+            let host = UIHostingController(rootView: root)
+            host.safeAreaRegions = []
+            window.rootViewController = host
+            window.isHidden = false
+            defer { window.isHidden = true }
+            window.layoutIfNeeded()
+            let bar = try #require(Self.descendant(TerminalAgentSwitcherBar.self, in: host.view))
+            let row = bar.convert(bar.bounds, to: host.view)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(bounds: host.view.bounds, format: format).image { _ in
+                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            }
+            let bitmap = try #require(image.cgImage)
+            let sample = try #require(bitmap.cropping(to: CGRect(x: row.midX, y: row.midY, width: 1, height: 1)))
+            let pixel = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            pixel.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let rgb = try #require(pixel.data).assumingMemoryBound(to: UInt8.self)
+            #expect(rgb[0] > 235 && rgb[1] < 25 && rgb[2] < 25, "Header fill at switcher \(row): \(rgb[0]), \(rgb[1]), \(rgb[2])")
+        }
+
+        #if DEBUG && targetEnvironment(simulator)
+        @Test func foldedDuoTerminalAndBothInputRowsReachTheWindowSafeEdges() async throws {
+            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let previous = scene.keyWindow
+            let window = UIWindow(windowScene: scene)
+            let actualOuterDisplay = [window.bounds.width, window.bounds.height].sorted() == [466, 678]
+            if !actualOuterDisplay { window.frame = CGRect(x: 0, y: 0, width: 466, height: 678) }
+
+            let sample = DemoScreenshotComposition.make()
+            let console = sample.console
+            console.setHosts(sample.hosts.hosts)
+            defer { console.setHosts([]) }
+            await console.resume()
+            let inventoryDeadline = ContinuousClock.now + .seconds(5)
+            while console.agents.isEmpty && ContinuousClock.now < inventoryDeadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let agent = try #require(console.agents.first)
+            let suite = "duo-layout-" + UUID().uuidString
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set(AgentDisplayDensity.compact.rawValue, forKey: AgentDisplayDensity.key)
+            var keys = TerminalKeyConfiguration()
+            keys.showsNativeRow = true
+            defaults.set(keys.rawValue, forKey: TerminalKeyConfiguration.defaultsKey)
+            sample.inputMode.select(.direct)
+            let detail = AgentTerminalView(
+                agent: agent, console: console, terminal: .init(themes: sample.terminalThemes, zoom: sample.terminalZoom,
+                    fonts: sample.terminalFonts, snippets: sample.snippets), inputMode: sample.inputMode,
+                hosts: sample.hosts.hosts, activity: sample.activity,
+                keyboardHandoff: TerminalKeyboardHandoff(hardwareKeyboard: HardwareKeyboard { false }),
+                keyboardInset: TerminalKeyboardInset(), isOnStage: { true }, onSwitch: { _ in }, onClosed: {},
+                session: console.composerSession(for: agent))
+            let host = UIHostingController(rootView: NavigationStack {
+                if actualOuterDisplay {
+                    detail.readsVerticalToolbar()
+                } else {
+                    detail.environment(\.usesVerticalToolbar, true)
+                }
+            }.defaultAppStorage(defaults).transaction { $0.disablesAnimations = true })
+            if !actualOuterDisplay {
+                // Exercise an extra navigation reservation even on the regular Studio test destination.
+                host.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: 0, bottom: 24, right: 80)
+            }
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                previous?.makeKeyAndVisible()
+            }
+
+            var frames: [String: CGRect] = [:]
+            let labels = ["Toggle Keyboard", "Hide quick key row", "Show keyboard"]
+            let deadline = ContinuousClock.now + .seconds(5)
+            repeat {
+                window.layoutIfNeeded()
+                let controls = Self.controls(in: window)
+                for label in labels {
+                    if let control = controls[label] {
+                        frames[label] = window.convert(control.accessibilityFrame, from: window.screen.coordinateSpace)
+                    }
+                }
+                if let grid = Self.descendant(HeelerTerminalView.self, in: host.view),
+                   let chips = Self.descendant(TerminalAgentSwitcherBar.self, in: host.view) {
+                    frames["Ghostty"] = grid.convert(grid.bounds, to: window)
+                    frames["Chips"] = chips.convert(chips.bounds, to: window)
+                }
+                if frames.count == 5 { break }
+                try await Task.sleep(for: .milliseconds(20))
+            } while ContinuousClock.now < deadline
+            let safe = window.bounds.inset(by: window.safeAreaInsets)
+            let grid = try #require(frames["Ghostty"])
+            let chips = try #require(frames["Chips"])
+            let first = try #require(frames["Toggle Keyboard"])
+            let last = try #require(frames["Hide quick key row"])
+            let keyboard = try #require(frames["Show keyboard"])
+            let evidence = "Duo outer=\(actualOuterDisplay), window=\(window.bounds), safe=\(safe), frames=\(frames)"
+            #expect(abs(grid.minX - safe.minX) <= 1 && abs(grid.maxX - safe.maxX) <= 1, "\(evidence)")
+            let margin = AgentDisplayDensity.compact.horizontalInset
+            #expect(abs(first.minX - margin - safe.minX) <= 1 && abs(last.maxX + margin - safe.maxX) <= 1, "\(evidence)")
+            #expect(abs(chips.minX - safe.minX) <= 1 && abs(keyboard.maxX + 8 - safe.maxX) <= 1, "\(evidence)")
+            #expect(abs(chips.maxY - safe.maxY) <= 1, "\(evidence)")
+            for label in labels {
+                let frame = try #require(frames[label])
+                let center = CGPoint(x: frame.midX, y: frame.midY)
+                let receiver = try #require(window.hitTest(center, with: nil))
+                let point = window.convert(center, to: window.screen.coordinateSpace)
+                let hit = receiver.isAccessibilityElement ? receiver : receiver.accessibilityHitTest(point, event: nil) as? NSObject
+                #expect(hit?.accessibilityLabel == label, "\(label) received by \(hit?.accessibilityLabel ?? "nothing"). \(evidence)")
+            }
+        }
+        #endif
+
         @Test(arguments: [390, 430, 744])
         func switcherControlsKeepTheirBottomLayoutAndReceiveHitsUnderTheHeader(width: Int) async throws {
             let suite = "typing-navigation-" + UUID().uuidString
