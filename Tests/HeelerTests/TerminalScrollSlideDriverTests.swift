@@ -17,6 +17,7 @@ struct TerminalScrollSlideDriverTests {
         var presented: CGFloat = 0
         var unreadable = false
         var eligible = true
+        var canPin = true
         var pinned: [TerminalPinnedBands] = []
         /// Rows kept still at the top and bottom, as a chat TUI keeps a header and its input box.
         var header = 0
@@ -53,7 +54,10 @@ struct TerminalScrollSlideDriverTests {
                 presented = offset
             },
             isEligible: { [unowned self] in eligible },
-            pin: { [unowned self] bands in pinned.append(bands) })
+            pin: { [unowned self] bands in
+                pinned.append(bands)
+                return canPin || bands.isEmpty
+            })
     }
 
     private func make() -> (TerminalScrollSlideDriver, Fake) {
@@ -307,5 +311,20 @@ struct TerminalScrollSlideDriverTests {
         #expect(before == 20)
         #expect(after == -40)
         #expect(landedRows * rowHeight + after == before)
+    }
+
+    @Test func noSnapshotToPinWithEndsTheSlideSoNoPinnedRowTravels() {
+        let (driver, fake) = make()
+        fake.footer = 3
+        fake.canPin = false
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        fake.present()
+        driver.tick(at: ms(24))
+        #expect(!driver.needsTicks)
+        #expect(fake.shown.last?.offset == 0)
+        #expect(fake.shown.last?.easing == false)
     }
 }

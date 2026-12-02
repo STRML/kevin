@@ -25,8 +25,10 @@ final class TerminalScrollSlideDriver {
         /// screen that takes the wheel, and in a window.
         var isEligible: () -> Bool
         /// The rows a scroll leaves in place, which the view keeps still while
-        /// the rest of the picture slides; empty puts them back.
-        var pin: (_ bands: TerminalPinnedBands) -> Void
+        /// the rest of the picture slides; empty puts them back. False when it
+        /// cannot be done (no snapshot to cut them from): the slide then ends
+        /// and the scroll goes on in whole rows, so no pinned row travels.
+        var pin: (_ bands: TerminalPinnedBands) -> Bool
     }
 
     /// How many display ticks a frame may take to show after its rows are read.
@@ -79,7 +81,7 @@ final class TerminalScrollSlideDriver {
         slide?.takeOver(offset: held)
         pending = nil
         baseline = surface.rowTexts()
-        if !bands.isEmpty { surface.pin(bands) }
+        if !bands.isEmpty, !surface.pin(bands) { cancel() }
     }
 
     func drag(by points: CGFloat, at now: Duration) {
@@ -111,7 +113,7 @@ final class TerminalScrollSlideDriver {
         slide = nil
         bands = TerminalPinnedBands()
         surface.show(0, false)
-        surface.pin(bands)
+        _ = surface.pin(bands)
     }
 
     /// One display tick. Returns whether another is needed.
@@ -173,7 +175,7 @@ final class TerminalScrollSlideDriver {
         baseline = held.rows
         slide?.gridShifted(rows: held.shift)
         bands = held.bands
-        surface.pin(bands)
+        guard surface.pin(bands) else { return cancel() }
         showOffset(easing: false)
     }
 

@@ -3079,7 +3079,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             presentedOffset: { [weak self] in self?.layer.presentation()?.affineTransform().ty ?? 0 },
             show: { [weak self] offset, easing in self?.showSlide(offset: offset, easing: easing) },
             isEligible: { [weak self] in self.map { $0.slidesWithFinger && $0.window != nil } ?? false },
-            pin: { [weak self] bands in self?.pinRows(bands) })
+            pin: { [weak self] bands in self?.pinRows(bands) ?? false })
     }
 
     func beginSlide() {
@@ -3137,8 +3137,12 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// Keeps the rows a scroll leaves in place where they are: pictures of
     /// them, cut from the frame on screen, sit over the sliding view at the
     /// places they belong, and the rows between slide beneath them.
-    private func pinRows(_ bands: TerminalPinnedBands) {
-        guard !bands.isEmpty, let superview, bounds.width > 0 else { return removePinnedStrips() }
+    private func pinRows(_ bands: TerminalPinnedBands) -> Bool {
+        guard !bands.isEmpty else {
+            removePinnedStrips()
+            return true
+        }
+        guard let superview, bounds.width > 0 else { return false }
         let rows = terminalGridSize.rows
         let texts = terminalSession.readViewportText()?
             .split(separator: "\n", omittingEmptySubsequences: false).map(String.init) ?? []
@@ -3151,11 +3155,14 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         let bottomHeight = bands.bottom > 0 ? bounds.height - bottomTop : 0
         if key != pinnedKey || pinnedStrips.isEmpty {
             removePinnedStrips()
-            guard let image = snapshotImage() else { return }
+            guard let image = snapshotImage() else { return false }
             for (y, height) in [(CGFloat(0), topHeight), (bottomTop, bottomHeight)] where height > 0 {
                 let scale = image.scale
                 let crop = CGRect(x: 0, y: y * scale, width: image.size.width * scale, height: height * scale)
-                guard let piece = image.cgImage?.cropping(to: crop) else { continue }
+                guard let piece = image.cgImage?.cropping(to: crop) else {
+                    removePinnedStrips()
+                    return false
+                }
                 let strip = UIImageView(image: UIImage(cgImage: piece, scale: scale, orientation: .up))
                 strip.isUserInteractionEnabled = false
                 strip.layer.zPosition = layer.zPosition + 1
@@ -3169,6 +3176,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         for (y, height) in [(CGFloat(0), topHeight), (bottomTop, bottomHeight)] where height > 0 {
             next.next()?.frame = CGRect(x: origin.x, y: origin.y + y, width: bounds.width, height: height)
         }
+        return true
     }
 
     private func removePinnedStrips() {
