@@ -752,7 +752,13 @@ final class AttachTerminalStore {
     /// A short grid that holds for the notice's settle is the Host's limit, not
     /// the answer still on its way to the size just asked for.
     private func updateColumnCap() {
-        guard let candidate = sizeReport.flatMap(TerminalWidthFit.cap(in:)) else {
+        guard let report = sizeReport, !report.isSetElsewhere else {
+            columnCapTask?.cancel()
+            columnCapTask = nil
+            hostColumnCap = nil
+            return
+        }
+        guard let candidate = TerminalWidthFit.cap(in: report) else {
             columnCapTask?.cancel()
             columnCapTask = nil
             return

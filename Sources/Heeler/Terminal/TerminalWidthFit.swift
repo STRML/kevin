@@ -6,7 +6,6 @@ import Foundation
 /// floor the cell never goes under.
 enum TerminalWidthFit {
     static let largestSize: Float = 72
-    private static let overshoot = 1.03
     private static let smallestStep: Float = 0.1
 
     /// The columns the Host keeps when it answers with fewer than the view
@@ -22,14 +21,16 @@ enum TerminalWidthFit {
     /// The font size that makes `cap` columns fill `viewPixels`, given the size
     /// the surface has now and the cell it measured there. It is `base` while
     /// there is no cap or the cap is as wide as the base cell would need, and
-    /// `current` once the grid fits the cap, so measuring again never grows it.
+    /// `current` once the cell is as wide as the cap needs, so measuring again
+    /// never grows it. Short of that it aims at the narrowest such cell, whole
+    /// pixels wide, so the Host keeps every column it can supply.
     static func fontSize(base: Float, current: Float, cellPixels: Int, viewPixels: Int, cap: Int?) -> Float {
         guard let cap, cap > 0, cellPixels > 0, current > 0, viewPixels > 0 else { return base }
         let baseCell = Double(cellPixels) * Double(base) / Double(current)
         guard Int(Double(viewPixels) / baseCell) > cap else { return base }
-        guard viewPixels / cellPixels > cap else { return current }
-        let wanted = Double((viewPixels + cap - 1) / cap)
-        let grown = Float(Double(current) * wanted / Double(cellPixels) * overshoot)
+        let wanted = (viewPixels + cap - 1) / cap
+        guard cellPixels < wanted else { return current }
+        let grown = Float(Double(current) * Double(wanted) / Double(cellPixels))
         return min(max(grown, current + smallestStep), largestSize)
     }
 }
