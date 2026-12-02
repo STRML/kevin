@@ -28,7 +28,7 @@ struct SwarmSheetSoakTests {
         var posts: Int
     }
 
-    @MainActor @Observable private final class Presentation {
+    @MainActor @Observable final class Presentation {
         var open = false
     }
 
