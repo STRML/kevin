@@ -51,6 +51,9 @@ struct PredictionEngine: Sendable {
     private(set) var isPaused = false
 
     private(set) var guesses: [Guess] = []
+    /// Guesses a screen has confirmed and guesses taken away, for the trace.
+    private(set) var confirmedCount = 0
+    private(set) var killedCount = 0
     private var truth: CmuxGrid?
     private var truthSequence = 0
     /// The screen the guesses were made on, with its number.
@@ -71,6 +74,13 @@ struct PredictionEngine: Sendable {
 
     /// Whether a guess is part of what `render(on:)` draws.
     var hasDrawnGuess: Bool { isEnabled && guesses.first.map { isDrawable($0) } == true }
+
+    /// The newest guess `render(on:)` draws, and how many it draws.
+    var drawn: (lastID: Int, count: Int)? {
+        guard isEnabled else { return nil }
+        let shown = guesses.prefix { isDrawable($0) }
+        return shown.last.map { ($0.id, shown.count) }
+    }
 
     /// When the oldest guess runs out of time to be confirmed.
     var nextDeadline: ContinuousClock.Instant? { guesses.first.map { $0.keyed + expiry } }
@@ -240,6 +250,7 @@ struct PredictionEngine: Sendable {
             longestEcho = min(max(longestEcho, now - guess.keyed), .seconds(5))
         }
         guesses.removeFirst(count)
+        confirmedCount += count
         base = guesses.isEmpty ? nil : (grid, sequence)
     }
 
@@ -268,6 +279,7 @@ struct PredictionEngine: Sendable {
     private mutating func kill(from index: Int, counting: Bool, at now: ContinuousClock.Instant) {
         guard index < guesses.count else { return }
         let outdated = guesses[index...].allSatisfy(\.sealed)
+        killedCount += guesses.count - index
         guesses.removeSubrange(index...)
         if guesses.isEmpty { base = nil }
         beginEpoch()

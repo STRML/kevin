@@ -89,6 +89,9 @@ final class CmuxPaneAttach {
     private var prediction: CmuxPrediction?
     /// Whether the last paint carried a guess, so what is on screen is not what `lastGrid` says.
     private var paintedGuess = false
+    private var paintNumber = 0
+    /// What the last paint that carried or dropped a guess says, until the store has fed its bytes.
+    private var paintMark: String?
     private var reader: CheckedContinuation<Data?, any Error>?
     private var readID: UUID?
     private let reports = AsyncStream<TerminalSizeReport>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -599,6 +602,12 @@ final class CmuxPaneAttach {
         deliverPending()
     }
 
+    /// The trace mark of the paint whose bytes the view has just taken, once.
+    func takePaintMark() -> String? {
+        defer { paintMark = nil }
+        return paintMark
+    }
+
     /// Paints `lastGrid` again, for a guess the engine drew or took away.
     private func repaint() {
         guard !closed, let lastGrid else { return }
@@ -625,7 +634,11 @@ final class CmuxPaneAttach {
                 gridRows: drawn.rows, localRows: size?.rows ?? drawn.rows, cursorRow: drawn.cursor?.row)
             shown = (grid, top)
             let drewGuess = prediction?.hasDrawnGuess == true
-            if drewGuess != paintedGuess { PerfTrace.event("predict.paint", "guess=\(drewGuess)") }
+            if let prediction, drewGuess || paintedGuess, !painted.bytes.isEmpty {
+                paintNumber += 1
+                paintMark = "paint=\(paintNumber) \(prediction.drawnMark)"
+                PerfTrace.event("predict.encoded", paintMark ?? "")
+            }
             paintedGuess = drewGuess
         }
         return painted.bytes.isEmpty ? nil : painted.bytes

@@ -89,7 +89,7 @@ class ProbeTypeaheadTests(unittest.TestCase):
         self.assertEqual(status, 0, output)
         for character in PROBE.TYPED:
             self.assertIn("| `%s` |" % character, output)
-        self.assertIn("Median to the first screen showing it:", output)
+        self.assertIn("Median to the first replay showing it:", output)
         self.assertIn("over 10 of 10 characters", output)
 
     def test_a_character_that_never_shows_fails_the_run_and_still_closes_the_workspace(self):

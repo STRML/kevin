@@ -10,6 +10,7 @@ final class CmuxPrediction {
     private let isReadable: @MainActor () -> Bool
     private let repaint: @MainActor () -> Void
     private var timer: Task<Void, Never>?
+    private var operations = 0
 
     init(locate: @escaping PredictionEngine.Locator, now: @escaping @MainActor () -> ContinuousClock.Instant,
          isReadable: @escaping @MainActor () -> Bool, repaint: @escaping @MainActor () -> Void) {
@@ -28,18 +29,24 @@ final class CmuxPrediction {
     func accept(_ bytes: Data, guessing: Bool) {
         let keys = PredictedKey.read(TmuxKeyReader.read(bytes))
         let guessed = guessing && isReadable()
-        accept(guessed ? keys : keys.map { $0 == .submit ? .submit : .other })
-        PerfTrace.event("predict.key", "keys=\(keys.count) guessing=\(guessed) guesses=\(engine.guesses.count)")
+        accept(guessed ? keys : keys.map { $0 == .submit ? .submit : .other }, guessed: guessed)
     }
 
     /// A paste goes as one write and one key the engine does not draw.
     func acceptPaste() {
-        accept([.other])
+        accept([.other], guessed: false)
     }
 
-    private func accept(_ keys: [PredictedKey]) {
+    /// `op` numbers the operations the view accepted, and every mark of one carries it.
+    private func accept(_ keys: [PredictedKey], guessed: Bool) {
         guard !keys.isEmpty else { return }
-        if engine.accept(keys, at: now()) { repaint() }
+        operations += 1
+        let changed = engine.accept(keys, at: now())
+        // Before the repaint, so the key's mark always precedes the paint that carries it.
+        PerfTrace.event(
+            "predict.key",
+            "op=\(operations) keys=\(keys.count) guessing=\(guessed) guess=\(engine.guesses.last?.id ?? 0)")
+        if changed { repaint() }
         schedule()
     }
 
@@ -47,9 +54,9 @@ final class CmuxPrediction {
     func fenced(_ count: Int, reply: Result<CmuxReply?, any Error>) {
         guard count > 0 else { return }
         let answer = Self.reply(from: reply)
-        let before = engine.guesses.count
+        let since = (engine.confirmedCount, engine.killedCount)
         engine.fenced(count, answer, at: now())
-        PerfTrace.event("predict.reply", "keys=\(count) \(answer) guesses=\(before)->\(engine.guesses.count)")
+        PerfTrace.event("predict.reply", "keys=\(count) \(answer) \(outcome(since: since))")
         repaint()
         schedule()
     }
@@ -64,8 +71,12 @@ final class CmuxPrediction {
     /// A newer screen from the Host.
     func received(_ grid: CmuxGrid, sequence: Int) {
         let before = engine.guesses.count
+        let confirmedBefore = engine.confirmedCount
+        let killedBefore = engine.killedCount
         engine.receive(grid, sequence: sequence, at: now())
-        if before > 0 { PerfTrace.event("predict.screen", "seq=\(sequence) guesses=\(before)->\(engine.guesses.count)") }
+        if before > 0 {
+            PerfTrace.event("predict.screen", "seq=\(sequence) \(outcome(since: (confirmedBefore, killedBefore)))")
+        }
         schedule()
     }
 
@@ -85,6 +96,16 @@ final class CmuxPrediction {
 
     func render(on grid: CmuxGrid) -> CmuxGrid {
         engine.render(on: grid)
+    }
+
+    /// Confirmed and killed are different: a screen that empties the guesses may be a rollback.
+    private func outcome(since: (confirmed: Int, killed: Int)) -> String {
+        "confirmed=\(engine.confirmedCount - since.confirmed) killed=\(engine.killedCount - since.killed) left=\(engine.guesses.count)"
+    }
+
+    /// What the last paint carried, for the trace: the newest guess it drew and how many.
+    var drawnMark: String {
+        engine.drawn.map { "guess=\($0.lastID) drawn=\($0.count)" } ?? "guess=none"
     }
 
     private func schedule() {

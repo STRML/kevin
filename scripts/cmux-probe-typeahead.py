@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Measure what predicted typing saves on the Mac, from a process cmux admits.
+"""Sample, on the Mac, how soon cmux's own replay shows a typed character.
 
     /usr/bin/python3 scripts/cmux-probe-typeahead.py echo
 
+This is a development sample and not the accepted baseline. It calls cmux directly, not through the
+Host loop, so it does not read `after_seq` or check a screen's `seq` against it, and its replay
+polling begins only after the `input` call has returned. The accepted key-to-first-screen number
+needs the real Host loop and its fence; this script says nothing about that.
+
 `echo` creates one unfocused workspace named heeler-spike-typeahead-*, runs a raw-mode reader that
 echoes every byte it gets, types ten characters into that pane only, closes the workspace, and
-prints Markdown: for each character, the time from sending it to the `input` reply and to the
-first replay screen that shows it. The second number is what a guess removes from the wait,
-measured at the Mac with no phone link in it. `after_seq` is the Host loop's, so it is checked by
-scripts/cmux-host-loop-test.py and not here.
+prints Markdown: for each character, the time from sending it to the `input` reply, and to the
+first replay (polled after the reply) that shows it.
 
 Uses only Python's standard library, and only a DEV cmux socket.
 """
@@ -85,14 +88,14 @@ def measure_echo(cmux, surface, timing) -> list:
 
 
 def report(results) -> bool:
-    print("\n### Echo, as the Mac sees it\n")
-    print("| char | input reply (ms) | first screen showing it (ms) |")
+    print("\n### Echo, cmux replay sample (not through the Host loop, no after_seq)\n")
+    print("| char | input reply (ms) | first replay showing it, polled after the reply (ms) |")
     print("|---|---|---|")
     for index, (replied, shown) in enumerate(results):
         print("| `%s` | %.1f | %s |" % (TYPED[index], replied, "never" if shown is None else "%.1f" % shown))
     seen = [shown for _, shown in results if shown is not None]
     if seen:
-        print("\nMedian to the first screen showing it: %.1f ms over %d of %d characters." % (
+        print("\nMedian to the first replay showing it: %.1f ms over %d of %d characters." % (
             statistics.median(seen), len(seen), len(results)))
     return len(seen) == len(results)
 

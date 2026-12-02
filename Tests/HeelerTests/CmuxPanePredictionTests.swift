@@ -128,6 +128,23 @@ struct CmuxPanePredictionTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func everyPaintThatCarriesAGuessHasItsOwnMarkNamingTheNewestGuessItDrew() async throws {
+        let fixture = Fixture()
+        try await ready(fixture)
+        fixture.type("h")
+        try await settles { fixture.underlined() == "h" }
+        let first = try #require(fixture.attach?.takePaintMark())
+        #expect(first.contains("guess=1 drawn=1"))
+        #expect(fixture.attach?.takePaintMark() == nil)
+        fixture.type("i")
+        try await settles { fixture.underlined() == "hi" }
+        let second = try #require(fixture.attach?.takePaintMark())
+        #expect(second.contains("guess=2 drawn=2"))
+        #expect(first != second)
+        await fixture.finish()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func aScreenThatContradictsTheGuessTakesItAwayAtOnce() async throws {
         let fixture = Fixture()
         try await ready(fixture)

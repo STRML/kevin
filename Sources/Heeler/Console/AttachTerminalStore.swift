@@ -1092,7 +1092,13 @@ final class AttachTerminalStore {
                 if !hasTakenOutput {
                     hasTakenOutput = true
                 }
-                feed.write(bytes, consumed: { session.outputConsumed($0) })
+                let predicted = PerfTrace.isEnabled ? session.cmuxPane?.takePaintMark() : nil
+                feed.write(bytes, consumed: {
+                    session.outputConsumed($0)
+                    guard let predicted else { return }
+                    PerfTrace.event("predict.fed", predicted)
+                    PerfTrace.eventAtNextFrame("predict.tick", predicted)
+                })
                 if let inputGeneration, modes.hasNamedWin32InputMode {
                     input.sessionDidPaint(inputGeneration)
                 }
