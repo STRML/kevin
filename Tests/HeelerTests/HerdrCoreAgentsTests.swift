@@ -75,6 +75,10 @@ struct HerdrCoreAgentsTests {
             data: .object(["status": status, "records": .object([:]), "reported": .bool(status != .null)]))
     }
 
+    /// The borrows of a connected core Host with nothing else going on: the Workspace's checkout
+    /// and the Swarms tab's CLI check, one each.
+    private static let settledBorrows = 2
+
     private func started(
         _ terminals: [JSONValue], document: JSONValue? = nil
     ) async throws -> (ConsoleStore, ScriptedCoreTransport) {
@@ -516,15 +520,19 @@ struct HerdrCoreAgentsTests {
         #expect(store.chatDisplayAgents.map(\.id) == [row.id])
         #expect(store.savedChatEntries.isEmpty)
 
-        // The Workspace asks which checkout it is once; nothing else borrows them.
-        try await waitUntil("the Workspace's checkout") { transport.hostServicesBorrows == 1 }
+        // The Workspace asks which checkout it is once and the Swarms tab asks once whether the
+        // Host has the swarm CLI; nothing else borrows them.
+        await store.swarmTab.waitForProbes()
+        try await waitUntil("the Workspace's checkout and the swarm CLI check") {
+            transport.hostServicesBorrows == Self.settledBorrows
+        }
 
         // A change republishes every gate's input while the Host is connected.
         await transport.deliver(
             Self.statusEvent(sequence: 2, terminal: "t1", Self.report("idle", app: "claude-code")))
         try await waitUntil("the change") { agent(store, "t1")?.agent.status == .idle }
         await Task.yield()
-        #expect(transport.hostServicesBorrows == 1)
+        #expect(transport.hostServicesBorrows == Self.settledBorrows)
     }
 
     // MARK: Agent detail
@@ -543,10 +551,13 @@ struct HerdrCoreAgentsTests {
                 == ConsoleAgentRowOffers(
                     opensInNewWindow: true, closes: true, copiesPaneID: true, moves: true))
 
-        try await waitUntil("the Workspace's checkout") { transport.hostServicesBorrows == 1 }
+        await store.swarmTab.waitForProbes()
+        try await waitUntil("the Workspace's checkout and the swarm CLI check") {
+            transport.hostServicesBorrows == Self.settledBorrows
+        }
         store.rowChanges.rowAppeared(row)
         #expect(store.rowChanges.store(for: row) != nil)
-        try await waitUntil("a Changes read") { transport.hostServicesBorrows > 1 }
+        try await waitUntil("a Changes read") { transport.hostServicesBorrows > Self.settledBorrows }
     }
 
     @Test func aCoreHostHoldsItsTerminalsInEveryWindowAndNeverOffersTakeOver() {

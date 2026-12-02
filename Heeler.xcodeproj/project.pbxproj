@@ -898,6 +898,7 @@
 		A011F3C94294C282D95D3A09 /* ConsoleDetailCores.swift in Sources */ = {isa = PBXBuildFile; fileRef = 979BAAEF9E00C3C5D9D0655F /* ConsoleDetailCores.swift */; };
 		A03EF2773BB652706D734E85 /* ChatBackgroundWorkPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9D54B91902FE5898DCB9CF9 /* ChatBackgroundWorkPresentationTests.swift */; };
 		A04812B36F6E9AF3F683AB50 /* ImageStagingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64B0C3E8DD054078EF85AB5A /* ImageStagingTests.swift */; };
+		A05A668E7E64B95E8DC5C1B1 /* TerminalWidthFit.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8B9C8E047B88527BF6F9C1F /* TerminalWidthFit.swift */; };
 		A06B9A3967332AA58B5360D8 /* HostServerSwitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6646F403621D3FCFB1D9CC5 /* HostServerSwitch.swift */; };
 		A0C46C80A5F21BBA5734553E /* HostFilesBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 538EF1BF9A911DD58B830911 /* HostFilesBrowser.swift */; };
 		A18C9003C43D27A58C8F47B9 /* HerdrCoreComposerStop.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8605CA8535D417168E314D87 /* HerdrCoreComposerStop.swift */; };
@@ -1315,6 +1316,7 @@
 		E6F8545440DADAAE3BA7C84F /* GitProbeLineCountsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8068A3FE72651D04E13E48A /* GitProbeLineCountsTests.swift */; };
 		E70364D1965B611EB71E6A06 /* TransportErrorPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C74CE585C09A319294FB635B /* TransportErrorPresentationTests.swift */; };
 		E7302EA46A866180EFBF1938 /* droid in Resources */ = {isa = PBXBuildFile; fileRef = 098C31232D2C36F910033723 /* droid */; };
+		E75262F979AA6266EBF6F904 /* TerminalWidthFitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C386609BE56A8271F74F6C2A /* TerminalWidthFitTests.swift */; };
 		E79525882B74F9F84D7478E1 /* GrokBuildProgramStatusEdit.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4BDDE3E35D5F52232EB9E23 /* GrokBuildProgramStatusEdit.swift */; };
 		E7A17EE89EFD53E43D8772EF /* HostHelperInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E259928779DCA9972AFB6CC /* HostHelperInstaller.swift */; };
 		E7C47AA513657470FF07044A /* HostUpdatesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 704821F75453C84A6A943354 /* HostUpdatesStore.swift */; };
@@ -2458,6 +2460,7 @@
 		A7EB0416F80D5318346AFACB /* RexInventoryFollower.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexInventoryFollower.swift; sourceTree = "<group>"; };
 		A8068A3FE72651D04E13E48A /* GitProbeLineCountsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitProbeLineCountsTests.swift; sourceTree = "<group>"; };
 		A8B7354000F76B3C9ECB89E6 /* GrokStopGuardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrokStopGuardTests.swift; sourceTree = "<group>"; };
+		A8B9C8E047B88527BF6F9C1F /* TerminalWidthFit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalWidthFit.swift; sourceTree = "<group>"; };
 		A8CFADE255E1F943BC2DCED5 /* AgentActivityContentBuilderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentActivityContentBuilderTests.swift; sourceTree = "<group>"; };
 		A95A257C8A96A523D0AA2C61 /* TranscriptFollower.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptFollower.swift; sourceTree = "<group>"; };
 		A96773BDF5177E9327BB22C2 /* GrokPromptHistoryWitness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrokPromptHistoryWitness.swift; sourceTree = "<group>"; };
@@ -2616,6 +2619,7 @@
 		C31A5E23328C2889BA59B39C /* HarnessConfigEdit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarnessConfigEdit.swift; sourceTree = "<group>"; };
 		C34D3B8FB6A7196FC48562D4 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		C377A95698B50F0851757C6C /* GrokDialogPlannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrokDialogPlannerTests.swift; sourceTree = "<group>"; };
+		C386609BE56A8271F74F6C2A /* TerminalWidthFitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalWidthFitTests.swift; sourceTree = "<group>"; };
 		C3C566D947C5E39608EEC199 /* ChatStopPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStopPlan.swift; sourceTree = "<group>"; };
 		C3F7EF0C27AC50CA3A4C746F /* ChatTimelineProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTimelineProjection.swift; sourceTree = "<group>"; };
 		C447422D37D5C0B08F38F0BB /* GitHubCheckoutRead.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubCheckoutRead.swift; sourceTree = "<group>"; };
@@ -3472,6 +3476,7 @@
 				AE0CD27692E075E352C7E962 /* TerminalSizeNoticeTests.swift */,
 				921CA559141776BD0F02FDA7 /* TerminalThemeSettingsTests.swift */,
 				3A84F06EC2D4448E5DF72D76 /* TerminalTitleGlyphsTests.swift */,
+				C386609BE56A8271F74F6C2A /* TerminalWidthFitTests.swift */,
 				9F11B5986980B4EE7E9760F9 /* TerminalWindowResizeCoalescingTests.swift */,
 				1187933BD5FAA5064BBF856F /* TerminalZoomSettingsTests.swift */,
 				B6B412C7B1A53DF6E6ABA501 /* ThemeColorsTests.swift */,
@@ -3632,6 +3637,7 @@
 				D1359A2D60189FA45F8DFB0D /* TerminalTextSafety.swift */,
 				19FF62E7BD9DC71E1172A472 /* TerminalTextSelectionPresenter.swift */,
 				578B695DF80C644E2D62060C /* TerminalTouchScroll.swift */,
+				A8B9C8E047B88527BF6F9C1F /* TerminalWidthFit.swift */,
 				5369CA7EA3124D9C5734F700 /* TerminalWindowResizeTracker.swift */,
 			);
 			path = Terminal;
@@ -5984,6 +5990,7 @@
 				7254A265BB89A8DAB8176EC9 /* TerminalThemeSettings.swift in Sources */,
 				5C68C3082AD5958A28843055 /* TerminalTitleGlyphs.swift in Sources */,
 				8021380654A6B6A28447C108 /* TerminalTouchScroll.swift in Sources */,
+				A05A668E7E64B95E8DC5C1B1 /* TerminalWidthFit.swift in Sources */,
 				B308A85B836999D93492364C /* TerminalWindowResizeTracker.swift in Sources */,
 				A32FEE6CB03586CB5117A3C5 /* TerminalZoomSettings.swift in Sources */,
 				7436C64F9C18244C09925E44 /* ThemeAppearance.swift in Sources */,
@@ -6580,6 +6587,7 @@
 				13D3FF0A9333459385AEC16F /* TerminalSizeNoticeTests.swift in Sources */,
 				20D4C5FBFAE65D07558E684B /* TerminalThemeSettingsTests.swift in Sources */,
 				4F4BCA5875421092046F04D5 /* TerminalTitleGlyphsTests.swift in Sources */,
+				E75262F979AA6266EBF6F904 /* TerminalWidthFitTests.swift in Sources */,
 				42823C6F79C423559DF7DC07 /* TerminalWindowResizeCoalescingTests.swift in Sources */,
 				C1B5D5204EE37B50D3D42984 /* TerminalZoomSettingsTests.swift in Sources */,
 				53776CEE67F40A5CAAD9D1D6 /* ThemeColorsTests.swift in Sources */,

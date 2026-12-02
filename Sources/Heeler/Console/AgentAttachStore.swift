@@ -639,6 +639,10 @@ final class AgentAttachStore {
     /// to say, and always on a Server Kind that sizes to the view.
     var sizeNotice: TerminalSizeNotice? { terminal.sizeNotice }
 
+    /// The columns the Host keeps for this terminal when it keeps fewer than
+    /// the view asked for; the view fills its width with them.
+    var hostColumnCap: Int? { terminal.hostColumnCap }
+
     /// Takes the terminal's size for this view, at the user's tap.
     func takeTerminalSize() { terminal.takeSize() }
 

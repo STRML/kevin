@@ -199,7 +199,7 @@ struct InputShortcutStripPresentationTests {
                 AgentDetailHeader(palette: .system, isExpanded: .constant(false), onBack: nil,
                     controlPlacement: .verticalToolbar)
             }
-            .environment(\.accessibilityReduceMotion, true)
+            .transaction { $0.animation = nil }
         }
         let host = UIHostingController(rootView: content(atTop: false))
         host.safeAreaRegions = []

@@ -231,6 +231,52 @@ struct TerminalSizeNoticeTests {
         await store.stop()
     }
 
+    // MARK: Host column cap
+
+    /// A short grid that holds is the Host's limit; the cap stays while the
+    /// fit makes the sizes agree, and goes once another client holds the size.
+    @Test func aShortGridThatHoldsIsTheHostsColumnCapUntilAnotherClientTakesTheSize() async throws {
+        let remote = Remote()
+        let settle = Gate()
+        let store = store(remote, settle: settle)
+        try await goLive(store, remote)
+        let capped = Grid(columns: 60, rows: 24)
+
+        remote.report(server: capped, local: Grid(columns: 80, rows: 24), owner: Self.thisClient)
+        try await waitUntil("the report") { store.sizeReport?.server == capped }
+        try await settleDown()
+        #expect(store.hostColumnCap == nil)
+        settle.open()
+        try await waitUntil("the cap") { store.hostColumnCap == 60 }
+
+        remote.report(server: capped, local: capped, owner: Self.thisClient)
+        try await waitUntil("the fitted report") { store.sizeReport?.local == capped }
+        try await settleDown()
+        #expect(store.hostColumnCap == 60)
+
+        remote.report(server: Self.elsewhere, local: capped, owner: Self.otherDevice)
+        try await waitUntil("the other client's size") { store.sizeReport?.owner == Self.otherDevice }
+        try await waitUntil("the cap going") { store.hostColumnCap == nil }
+        await store.stop()
+    }
+
+    /// An answer that is still on its way is not a limit.
+    @Test func aShortGridThatDoesNotHoldIsNoCap() async throws {
+        let remote = Remote()
+        let settle = Gate()
+        let store = store(remote, settle: settle)
+        try await goLive(store, remote)
+
+        remote.report(server: Grid(columns: 60, rows: 24), local: Grid(columns: 80, rows: 24), owner: nil)
+        try await waitUntil("the report") { store.sizeReport?.server?.columns == 60 }
+        remote.report(server: Grid(columns: 80, rows: 24), local: Grid(columns: 80, rows: 24), owner: nil)
+        try await waitUntil("the answer") { store.sizeReport?.server?.columns == 80 }
+        settle.open()
+        try await settleDown()
+        #expect(store.hostColumnCap == nil)
+        await store.stop()
+    }
+
     /// Nothing to say while nobody owns the block, this client does, or the
     /// sizes agree.
     @Test func itSaysNothingWhileTheSizeIsTheViews() async throws {
