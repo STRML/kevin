@@ -180,7 +180,8 @@ private struct SwarmBoardScreen: View {
         .background {
             WindowReader(
                 onWindow: { window in keyboardInset.attach(to: window) },
-                onView: { window, view in keyboardInset.attach(to: window, contentAnchor: view) })
+                onView: { window, view in keyboardInset.attach(to: window, contentAnchor: view) },
+                onLayout: keyboardInset.contentEdgeDidChange)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
