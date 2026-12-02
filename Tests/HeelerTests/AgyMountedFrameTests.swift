@@ -197,46 +197,67 @@ struct AgyMountedFrameTests {
         }
     }
 
-    private static func rowKind(_ row: ChatRow) -> String {
-        String(String(describing: row.content).prefix { $0 != "(" })
+    /// A row's kind and the bytes of text it holds, from its typed content.
+    private static func describe(_ row: ChatRow) -> (kind: String, bytes: Int) {
+        switch row.content {
+        case .user(let message): ("user", message.text.utf8.count)
+        case .assistant(let source, _): ("assistant", source.utf8.count)
+        case .reasoning(let reasoning): ("reasoning", reasoning.text.utf8.count)
+        case .tool(let tool):
+            (
+                "tool",
+                tool.title.utf8.count + (tool.subtitle?.utf8.count ?? 0) + (tool.note?.utf8.count ?? 0)
+                    + (tool.preview?.text.utf8.count ?? 0)
+            )
+        case .toolGroup(let group): ("toolGroup", group.summary.utf8.count)
+        case .plan: ("plan", 0)
+        case .questions: ("questions", 0)
+        case .notice: ("notice", 0)
+        case .divider: ("divider", 0)
+        case .pending: ("pending", 0)
+        case .olderHistory: ("olderHistory", 0)
+        case .turnHeader: ("turnHeader", 0)
+        }
     }
 
-    /// Prints what measuring cost by kind of row, and the rows that took over 2 ms. Only kinds, sizes and row ids,
-    /// never a row's text, so a real transcript's content stays out of the log. `describedKB` is the size of the
-    /// row's description, a stand-in for how much it holds.
-    private static func report(_ phase: String, _ costs: RowCosts, rows: [ChatRow], label: String) {
-        let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var kinds: [String: (rows: Int, measures: Int, total: Double, worst: Double)] = [:]
-        var slow: [(kind: String, kb: Int, worst: Double, count: Int, id: ChatRowID)] = []
+    /// Prints what sizing or configuring cost by kind of row, and the rows that took over 2 ms, for one phase and the
+    /// rows that phase ended with. Only kinds, byte counts and the row's place in the list, never a row's text or id,
+    /// so a real transcript's content stays out of the log.
+    private static func report(
+        _ stage: String, _ phase: String, _ costs: RowCosts, rows: [ChatRow], label: String
+    ) {
+        var places: [ChatRowID: Int] = [:]
+        for (index, row) in rows.enumerated() where places[row.id] == nil { places[row.id] = index }
+        var kinds: [String: (rows: Int, calls: Int, total: Double, worst: Double)] = [:]
+        var slow: [(kind: String, bytes: Int, worst: Double, calls: Int, place: Int)] = []
         var unmapped = 0
         for (id, cost) in costs.byRow {
-            guard let row = byID[id] else {
+            guard let place = places[id] else {
                 unmapped += 1
                 continue
             }
-            let kind = rowKind(row)
+            let (kind, bytes) = describe(rows[place])
             let old = kinds[kind] ?? (0, 0, 0, 0)
-            kinds[kind] = (old.rows + 1, old.measures + cost.count, old.total + cost.total, max(old.worst, cost.worst))
-            if cost.worst > 2 {
-                slow.append((kind, String(describing: row.content).utf8.count / 1_024, cost.worst, cost.count, id))
-            }
+            kinds[kind] = (old.rows + 1, old.calls + cost.count, old.total + cost.total, max(old.worst, cost.worst))
+            if cost.worst > 2 { slow.append((kind, bytes, cost.worst, cost.count, place)) }
         }
         for (kind, cost) in kinds.sorted(by: { $0.value.total > $1.value.total }) {
             print(
-                "PERF agy.mounted.rowkind scale=\(label) phase=\(phase) kind=\(kind) rows=\(cost.rows) "
-                    + "measures=\(cost.measures) totalMs=\(String(format: "%.1f", cost.total)) "
-                    + "meanMs=\(String(format: "%.2f", cost.total / Double(max(cost.measures, 1)))) "
+                "PERF agy.mounted.rowkind scale=\(label) phase=\(phase) stage=\(stage) kind=\(kind) rows=\(cost.rows) "
+                    + "calls=\(cost.calls) totalMs=\(String(format: "%.1f", cost.total)) "
+                    + "meanMs=\(String(format: "%.2f", cost.total / Double(max(cost.calls, 1)))) "
                     + "worstMs=\(String(format: "%.1f", cost.worst))")
         }
         for row in slow.sorted(by: { $0.worst > $1.worst }).prefix(15) {
             print(
-                "PERF agy.mounted.slowrow scale=\(label) phase=\(phase) kind=\(row.kind) describedKB=\(row.kb) "
-                    + "worstMs=\(String(format: "%.1f", row.worst)) measures=\(row.count) id=\(row.id)")
+                "PERF agy.mounted.slowrow scale=\(label) phase=\(phase) stage=\(stage) kind=\(row.kind) "
+                    + "textBytes=\(row.bytes) worstMs=\(String(format: "%.1f", row.worst)) calls=\(row.calls) "
+                    + "place=\(row.place)of\(rows.count)")
         }
         let total = kinds.values.reduce(0) { $0 + $1.total }
         print(
-            "PERF agy.mounted.rowcost scale=\(label) phase=\(phase) rowsMeasured=\(costs.byRow.count) "
-                + "unmapped=\(unmapped) over2ms=\(slow.count) totalMeasureMs=\(String(format: "%.1f", total))")
+            "PERF agy.mounted.rowcost scale=\(label) phase=\(phase) stage=\(stage) rowsTimed=\(costs.byRow.count) "
+                + "unmapped=\(unmapped) over2ms=\(slow.count) totalMs=\(String(format: "%.1f", total))")
     }
 
     private static func run(data: Data, builder: AgySyntheticTranscript, label: String) async throws {
@@ -263,15 +284,23 @@ struct AgyMountedFrameTests {
         defer { heartbeat.stop() }
 
         let openCosts = RowCosts(), olderCosts = RowCosts(), scrollCosts = RowCosts()
-        defer { ChatHostingCell.measureObserver = nil }
+        let openConfigures = RowCosts(), olderConfigures = RowCosts(), scrollConfigures = RowCosts()
+        defer {
+            ChatHostingCell.measureObserver = nil
+            ChatHostingCell.configureObserver = nil
+        }
 
         // Open: tap to first drawn frame.
         ChatHostingCell.measureObserver = { openCosts.note($0, $1) }
+        ChatHostingCell.configureObserver = { openConfigures.note($0, $1) }
         let openStart = CACurrentMediaTime()
         var snapshot = await engine.open(directories: ["/home/dev/proj"], context: following)
         let openApply = await show(snapshot, on: &mounted)
         let openFrame = ms(openStart, await probe.nextFrame())
         let openStall = probe.longestGapMs, openMainStall = heartbeat.longestStallMs
+        ChatHostingCell.measureObserver = nil
+        ChatHostingCell.configureObserver = nil
+        let openRows = mounted.model.state.rows
         #expect(!mounted.controller.timeline.visibleCells.isEmpty, "the opened Chat shows no cells (\(label))")
 
         // Following the tail: each append is timed to the first frame that shows the newest row at its new revision.
@@ -302,6 +331,7 @@ struct AgyMountedFrameTests {
 
         // Scroll back: load older history, then go to the top.
         ChatHostingCell.measureObserver = { olderCosts.note($0, $1) }
+        ChatHostingCell.configureObserver = { olderConfigures.note($0, $1) }
         let olderStart = CACurrentMediaTime()
         var pages = 0
         repeat {
@@ -318,9 +348,13 @@ struct AgyMountedFrameTests {
         let olderApply = await show(snapshot, on: &mounted)
         let olderFrame = ms(olderStart, await probe.nextFrame())
         let entriesLoaded = snapshot.transcript.entries.count
+        ChatHostingCell.measureObserver = nil
+        ChatHostingCell.configureObserver = nil
+        let olderRows = mounted.model.state.rows
 
         let timeline = mounted.controller.timeline
         ChatHostingCell.measureObserver = { scrollCosts.note($0, $1) }
+        ChatHostingCell.configureObserver = { scrollConfigures.note($0, $1) }
         probe.resetGaps()
         heartbeat.reset()
         var scrollStep = Stats()
@@ -338,6 +372,8 @@ struct AgyMountedFrameTests {
         let scrollStall = probe.longestGapMs, scrollHitches = probe.hitches
         let scrollMainStall = heartbeat.longestStallMs
         ChatHostingCell.measureObserver = nil
+        ChatHostingCell.configureObserver = nil
+        let scrollRows = mounted.model.state.rows
         #expect(!mounted.controller.isFollowing, "the list still follows the tail after the scroll back (\(label))")
 
         // Appends while scrolled up: the visible rows must hold still.
@@ -360,10 +396,13 @@ struct AgyMountedFrameTests {
         }
         let upStall = probe.longestGapMs, upHitches = probe.hitches, upMainStall = heartbeat.longestStallMs
 
-        let rows = mounted.model.state.rows
-        report("open", openCosts, rows: rows, label: label)
-        report("older", olderCosts, rows: rows, label: label)
-        report("scroll", scrollCosts, rows: rows, label: label)
+        for (phase, measures, configures, rows) in [
+            ("open", openCosts, openConfigures, openRows), ("older", olderCosts, olderConfigures, olderRows),
+            ("scroll", scrollCosts, scrollConfigures, scrollRows),
+        ] {
+            report("measure", phase, measures, rows: rows, label: label)
+            report("configure", phase, configures, rows: rows, label: label)
+        }
         print(
             "PERF agy.mounted scale=\(label) fileMB=\(String(format: "%.1f", Double(data.count) / 1_048_576)) "
                 + "openToFrameMs=\(String(format: "%.1f", openFrame)) openApplyMs=\(String(format: "%.1f", openApply)) "
