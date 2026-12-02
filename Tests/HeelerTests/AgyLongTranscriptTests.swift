@@ -147,49 +147,55 @@ struct AgyLongTranscriptTests {
         var steps: Int
         var rows: Int
         var fileMB: Double
-        var openReadMB: Double
+        var openRequestedMB: Double
         var openMs: Double
         var rowsMs: Double
         var entries: Int
         var openMB: Double
         var appendMeanMs: Double
         var appendWorstMs: Double
-        var appendReadMB: Double
+        var appendRequestedMB: Double
         var afterAppendsMB: Double
-        var autoReadMB: Double
+        var autoRequestedMB: Double
         var autoMs: Double
-        var userReadMB: Double
+        var userRequestedMB: Double
         var userMs: Double
         var entriesAfterOlder: Int
         var afterOlderMB: Double
         var olderAppendMeanMs: Double
         var olderAppendWorstMs: Double
-        var olderAppendReadMB: Double
+        var olderAppendRequestedMB: Double
         var releasedMB: Double
     }
 
     private static func loadOlder(
         _ engine: ChatConversationEngine, context: ChatProjectionContext, automatic: Bool
     ) async -> ChatConversationSnapshot {
-        var snapshot: ChatConversationSnapshot
-        repeat {
+        var snapshot = await engine.loadOlder(context: context, automatic: automatic)
+        var pages = 1
+        while snapshot.older == .loading, pages < 400 {
             snapshot = await engine.loadOlder(context: context, automatic: automatic)
-        } while snapshot.older == .loading
+            pages += 1
+        }
+        #expect(snapshot.older != .loading, "an older-history request was still loading after \(pages) pages")
         return snapshot
     }
 
     private static func appends(
         _ builder: inout Builder, files: VirtualHostFiles, engine: ChatConversationEngine,
         rowBuilder: ChatRowBuilder, context: ChatProjectionContext, revision: inout Int
-    ) async -> (mean: Double, worst: Double, readMB: Double, last: ChatConversationSnapshot?) {
+    ) async -> (mean: Double, worst: Double, requestedMB: Double, last: ChatConversationSnapshot?) {
         var worst = 0.0
         var total = 0.0
         var last: ChatConversationSnapshot?
         let readsBefore = await files.reads.count
         for chunk in builder.tail(steps: 50) {
             await files.append(chunk, to: path)
+            let expectedEnd = await UInt64(files.contents(of: path)?.count ?? 0)
             let start = ContinuousClock.now
             let snapshot = await engine.poll(context: context)
+            #expect(snapshot.readOffset == expectedEnd, "a poll read to \(snapshot.readOffset) of \(expectedEnd) bytes")
+            #expect(snapshot.phase == .following(path: path))
             revision += 1
             _ = await rowBuilder.rows(for: ChatTimelineInput(entries: snapshot.transcript.entries, entriesRevision: revision))
             let cost = milliseconds(since: start)
@@ -222,6 +228,8 @@ struct AgyLongTranscriptTests {
         let openStart = ContinuousClock.now
         opened = await engine!.open(directories: ["/home/dev/proj"], context: context)
         let openMs = milliseconds(since: openStart)
+        #expect(opened?.phase == .following(path: path), "the engine did not follow the transcript: \(String(describing: opened?.phase))")
+        #expect(!(opened?.transcript.entries.isEmpty ?? true), "opening the transcript showed no entries")
         let openRead = await files.reads.reduce(0) { $0 + $1.maxBytes }
         var rowBuilder: ChatRowBuilder? = ChatRowBuilder()
         let rowsStart = ContinuousClock.now
@@ -260,24 +268,24 @@ struct AgyLongTranscriptTests {
         try await Task.sleep(for: .milliseconds(200))
         let released = footprintMB()
         let result = Run(
-            steps: steps, rows: rowCount, fileMB: Double(data.count) / 1_048_576, openReadMB: Double(openRead) / 1_048_576,
+            steps: steps, rows: rowCount, fileMB: Double(data.count) / 1_048_576, openRequestedMB: Double(openRead) / 1_048_576,
             openMs: openMs, rowsMs: rowsMs, entries: entries, openMB: afterOpen - baseline, appendMeanMs: first.mean,
-            appendWorstMs: first.worst, appendReadMB: first.readMB, afterAppendsMB: afterAppends - baseline,
-            autoReadMB: Double(autoRead) / 1_048_576, autoMs: autoMs, userReadMB: Double(userRead) / 1_048_576, userMs: userMs,
+            appendWorstMs: first.worst, appendRequestedMB: first.requestedMB, afterAppendsMB: afterAppends - baseline,
+            autoRequestedMB: Double(autoRead) / 1_048_576, autoMs: autoMs, userRequestedMB: Double(userRead) / 1_048_576, userMs: userMs,
             entriesAfterOlder: entriesAfterOlder, afterOlderMB: afterOlder - baseline, olderAppendMeanMs: older.mean,
-            olderAppendWorstMs: older.worst, olderAppendReadMB: older.readMB, releasedMB: released - baseline)
+            olderAppendWorstMs: older.worst, olderAppendRequestedMB: older.requestedMB, releasedMB: released - baseline)
         print(
-            "TIMING agy.long scale=\(label) steps=\(steps) rows=\(result.rows) fileMB=\(result.fileMB) openReadMB=\(result.openReadMB) "
+            "TIMING agy.long scale=\(label) steps=\(steps) rows=\(result.rows) fileMB=\(result.fileMB) openRequestedMB=\(result.openRequestedMB) "
                 + "openMs=\(result.openMs) rowsMs=\(result.rowsMs) entries=\(result.entries) appendMeanMs=\(result.appendMeanMs) "
-                + "appendWorstMs=\(result.appendWorstMs) appendReadMB=\(result.appendReadMB)")
+                + "appendWorstMs=\(result.appendWorstMs) appendRequestedMB=\(result.appendRequestedMB)")
         print(
             "GROWTH agy.long scale=\(label) afterOpenMB=\(result.openMB) afterAppendsMB=\(result.afterAppendsMB) "
                 + "afterOlderMB=\(result.afterOlderMB) afterReleaseMB=\(result.releasedMB)")
         print(
-            "TIMING agy.long.older scale=\(label) autoReadMB=\(result.autoReadMB) autoMs=\(result.autoMs) "
-                + "userReadMB=\(result.userReadMB) userMs=\(result.userMs) entries=\(result.entries)->\(result.entriesAfterOlder) "
+            "TIMING agy.long.older scale=\(label) autoRequestedMB=\(result.autoRequestedMB) autoMs=\(result.autoMs) "
+                + "userRequestedMB=\(result.userRequestedMB) userMs=\(result.userMs) entries=\(result.entries)->\(result.entriesAfterOlder) "
                 + "appendMeanMs=\(result.olderAppendMeanMs) appendWorstMs=\(result.olderAppendWorstMs) "
-                + "appendReadMB=\(result.olderAppendReadMB)")
+                + "appendRequestedMB=\(result.olderAppendRequestedMB)")
         return result
     }
 
@@ -290,8 +298,8 @@ struct AgyLongTranscriptTests {
         var builder = Builder()
         builder.index = steps
         let result = try await Self.run(data: data, steps: steps, builder: builder, label: "real")
-        #expect(result.openReadMB <= 12, "opening a \(result.fileMB) MB transcript read \(result.openReadMB) MB")
-        #expect(result.appendReadMB <= 12, "50 appends read \(result.appendReadMB) MB")
+        #expect(result.openRequestedMB <= 12, "opening a \(result.fileMB) MB transcript read \(result.openRequestedMB) MB")
+        #expect(result.appendRequestedMB <= 12, "50 appends read \(result.appendRequestedMB) MB")
     }
 
     @Test func openingAndFollowingALongTranscriptCostsWhatItsWindowCostsAtEveryLength() async throws {
@@ -301,12 +309,13 @@ struct AgyLongTranscriptTests {
         }
         let small = try #require(runs.first).run
         let large = try #require(runs.last).run
+        #expect(large.entriesAfterOlder > large.entries, "paging older history added no entries at x2")
         #expect(large.fileMB >= small.fileMB * 6, "the file grew \(small.fileMB) to \(large.fileMB) MB")
         for (label, run) in runs {
-            #expect(run.openReadMB <= 12, "opening a \(run.fileMB) MB transcript (x\(label)) read \(run.openReadMB) MB")
-            #expect(run.appendReadMB <= 12, "50 appends to x\(label) read \(run.appendReadMB) MB")
-            #expect(run.autoReadMB <= 12, "the automatic older search at x\(label) read \(run.autoReadMB) MB")
-            #expect(run.olderAppendReadMB <= 12, "50 appends over the loaded history at x\(label) read \(run.olderAppendReadMB) MB")
+            #expect(run.openRequestedMB <= 12, "opening a \(run.fileMB) MB transcript (x\(label)) read \(run.openRequestedMB) MB")
+            #expect(run.appendRequestedMB <= 12, "50 appends to x\(label) read \(run.appendRequestedMB) MB")
+            #expect(run.autoRequestedMB <= 12, "the automatic older search at x\(label) read \(run.autoRequestedMB) MB")
+            #expect(run.olderAppendRequestedMB <= 12, "50 appends over the loaded history at x\(label) read \(run.olderAppendRequestedMB) MB")
             let perEntryBefore = run.appendMeanMs / Double(max(run.entries, 1))
             let perEntryAfter = run.olderAppendMeanMs / Double(max(run.entriesAfterOlder, 1))
             #expect(
