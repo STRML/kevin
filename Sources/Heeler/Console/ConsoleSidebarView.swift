@@ -2,9 +2,7 @@ import SwiftUI
 import UIKit
 
 extension ConsoleView {
-    func hostList(
-        origin: HostListOrigin? = nil, onDone: (@MainActor () -> Void)? = nil
-    ) -> some View {
+    func hostList(onDone: (@MainActor () -> Void)? = nil) -> some View {
         HostListView(
             store: hosts,
             initialHostID: hostsTabRequest?.hostID,
@@ -22,18 +20,11 @@ extension ConsoleView {
             retryConnection: { await reconnectHost($0) },
             reconnectHost: { await reconnectMachine($0) },
             stopConnecting: { await console.cancelHostConnection($0) },
-            origin: origin,
-            settings: onDone == nil && settingsUnderHosts && !usesSidebarNavigation
-                ? HostListSettingsLink(
-                    page: { AnyView(settingsView(isPushed: true)) },
-                    isShownInitially: hostsTabRequest?.showsSettings ?? false,
-                    onShownChange: { isSettingsShownUnderHosts = $0 })
-                : nil,
             onDone: onDone)
         .id(hostsTabRequest?.id)
     }
 
-    func settingsView(onDone: (@MainActor () -> Void)? = nil, isPushed: Bool = false) -> some View {
+    func settingsView(onDone: (@MainActor () -> Void)? = nil) -> some View {
         SettingsView(
             terminal: terminal,
             appearance: appearance,
@@ -45,8 +36,9 @@ extension ConsoleView {
             rowLayoutHosts: hosts.rowLayoutHosts,
             onHostAdded: { openHostFromSettings($0) },
             openHostHelper: { openHostFromSettings($0, opensHostHelper: true) },
-            onDone: onDone,
-            isPushed: isPushed)
+            openHosts: { openHostsFromSettings() },
+            hostsBadge: hostUpdatesBadge,
+            onDone: onDone)
     }
 
     func openHostFromSettings(_ id: Host.ID, opensHostHelper: Bool = false) {
@@ -58,11 +50,9 @@ extension ConsoleView {
         }
     }
 
-    var shownSidebarLists: [ConsoleTab] {
-        var lists: [ConsoleTab] = [.agents, .terminals]
-        if console.isGitHubEnabled { lists.append(.github) }
-        if console.isUsageEnabled { lists.append(.usage) }
-        return lists
+    /// The sidebar menu's badge: Host updates wait under Settings.
+    func tabBadge(_ tab: ConsoleTab) -> Text? {
+        tab == .settings ? hostUpdatesBadge : nil
     }
 
     @ViewBuilder
@@ -73,9 +63,9 @@ extension ConsoleView {
                 GitHubListScreen(store: console.gitHub, terminals: gitHubTerminals, selection: gitHubSelectionID)
                     .environment(\.isSidebarColumn, true)
                     .modifier(SidebarListChrome(
-                        shown: .github, lists: shownSidebarLists,
+                        shown: .github, lists: shownTabs,
                         isPresented: $isShowingGitHubListMenu, titleFrame: $gitHubListMenuTitleFrame,
-                        select: { selectedTab.wrappedValue = $0 }, footer: tabSidebarFooter))
+                        select: selectTab, badge: tabBadge))
             } detail: {
                 NavigationStack {
                     if let shown {
@@ -188,9 +178,9 @@ extension ConsoleView {
             NavigationSplitView {
                 AgentUsageSidebar(entries: usageEntries, scopeHostID: usageScope, metric: usageMetric)
                     .modifier(SidebarListChrome(
-                        shown: .usage, lists: shownSidebarLists,
+                        shown: .usage, lists: shownTabs,
                         isPresented: $isShowingUsageListMenu, titleFrame: $usageListMenuTitleFrame,
-                        select: { selectedTab.wrappedValue = $0 }, footer: tabSidebarFooter))
+                        select: selectTab, badge: tabBadge))
             } detail: {
                 NavigationStack {
                     AgentUsageDashboard(
@@ -212,19 +202,6 @@ extension ConsoleView {
                 entries: usageEntries, scopeHostID: usageScope, metric: $usageMetric,
                 limitsRequested: $usageLimitsRequested)
         }
-    }
-
-    var tabSidebarFooter: some View {
-        HStack(spacing: 4) {
-            Button(ConsoleTab.hosts.title, systemImage: "server.rack") { showHosts() }
-                .overlay(alignment: .topTrailing) { SidebarIconBadge(label: hostUpdatesBadge) }
-            Button(ConsoleTab.settings.title, systemImage: "gearshape") { showSettings() }
-            Spacer(minLength: 0)
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(SidebarIconButtonStyle())
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
     }
 
     func openUsage(for hostID: Host.ID) {
@@ -386,8 +363,8 @@ extension ConsoleView {
                         .frame(width: 1, height: 1)
                         .popover(isPresented: $isShowingListMenu, arrowEdge: .top) {
                             SidebarListChoices(
-                                shown: tab, lists: shownSidebarLists,
-                                isPresented: $isShowingListMenu, select: switchList(to:))
+                                shown: tab, lists: shownTabs,
+                                isPresented: $isShowingListMenu, select: selectTab, badge: tabBadge)
                         }
                         .position(anchor)
                 }
@@ -547,10 +524,16 @@ extension ConsoleView {
         if usesSidebarNavigation {
             ToolbarItem(placement: .topBarLeading) {
                 SidebarListMenu(
-                    shown: tab, lists: shownSidebarLists,
+                    shown: tab, lists: shownTabs,
                     isPresented: $isShowingListMenu, frame: $listMenuTitleFrame)
             }
             .toolbarItemBackground(.hidden)
+        } else if horizontalSizeClass != .regular {
+            // In the bar, above the keyboard: the tab bar below is not reachable
+            // while one is up.
+            ToolbarItem(placement: .topBarLeading) {
+                tabMenu(for: tab)
+            }
         }
         if !usesSidebarNavigation, horizontalSizeClass != .regular,
            offersFilters(for: tab), !foldsListFilters {
@@ -582,6 +565,20 @@ extension ConsoleView {
                 newItemButton(for: tab).hoverEffect(.highlight)
             }
         }
+    }
+
+    /// Every tab, for a compact list whose tab bar the keyboard covers.
+    func tabMenu(for tab: ConsoleTab) -> some View {
+        Menu {
+            Picker("Tabs", selection: Binding(get: { tab }, set: { selectTab($0) })) {
+                ForEach(shownTabs) { @Sendable item in
+                    Label(item.title, systemImage: item.symbol).tag(item)
+                }
+            }
+        } label: {
+            Label("Tabs", systemImage: "line.3.horizontal")
+        }
+        .accessibilityIdentifier("console.tab-menu")
     }
 
     func wideSidebarListMenus(for tab: ConsoleTab) -> some View {
@@ -623,9 +620,6 @@ extension ConsoleView {
 
     func sidebarFooter(for tab: ConsoleTab) -> some View {
         HStack(spacing: 4) {
-            Button(ConsoleTab.hosts.title, systemImage: "server.rack") { showHosts() }
-                .overlay(alignment: .topTrailing) { SidebarIconBadge(label: hostUpdatesBadge) }
-            Button(ConsoleTab.settings.title, systemImage: "gearshape") { showSettings() }
             Spacer(minLength: 0)
             if offersFilters(for: tab), !foldsListFilters {
                 filterButton(for: tab).roundPointerHighlight()

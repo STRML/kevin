@@ -297,14 +297,8 @@ struct HostListView: View {
     private let reconnectHost: (@MainActor @Sendable (HostMachine) async -> Void)?
     /// Stops a Server's connection attempt instead of waiting for its timeout.
     private let stopConnecting: (@MainActor @Sendable (Host.ID) async -> Void)?
-    /// Where `initialHostID` was opened from. Its detail's back button goes
-    /// back there instead of to this list.
-    private let origin: HostListOrigin?
-    /// Closes the list where it is presented as a sheet, as on iPad; nil
-    /// where it is a tab.
+    /// Closes the list, which is presented as a sheet over Settings.
     private let onDone: (@MainActor () -> Void)?
-    /// Settings, pushed from a gear, where it has no tab of its own.
-    private let settings: HostListSettingsLink?
     @State private var removal: HostRemovalStore
     /// What each Host was last found to run.
     private let discoveries: HostServerDiscoveryStore
@@ -346,9 +340,7 @@ struct HostListView: View {
         retryConnection: (@MainActor @Sendable (Host.ID) async -> Void)? = nil,
         reconnectHost: (@MainActor @Sendable (HostMachine) async -> Void)? = nil,
         stopConnecting: (@MainActor @Sendable (Host.ID) async -> Void)? = nil,
-        origin: HostListOrigin? = nil,
         discoveries: HostServerDiscoveryStore = .shared,
-        settings: HostListSettingsLink? = nil,
         onDone: (@MainActor () -> Void)? = nil
     ) {
         self.store = store
@@ -368,15 +360,11 @@ struct HostListView: View {
         self.retryConnection = retryConnection
         self.reconnectHost = reconnectHost
         self.stopConnecting = stopConnecting
-        self.origin = origin
         self.onDone = onDone
-        self.settings = settings
         // On the stack from the first frame, so the requested detail never
         // renders with the list's back button first.
         _path = State(
-            initialValue: settings?.isShownInitially == true
-                ? [.settings]
-                : Self.requestedPath(initialHostID, opensHostHelper: opensHostHelper, in: store))
+            initialValue: Self.requestedPath(initialHostID, opensHostHelper: opensHostHelper, in: store))
         _removal = State(initialValue: HostRemovalStore(store: store))
         _collapsedGroups = State(initialValue: HostHealthGroup.collapsed(in: .standard))
     }
@@ -461,18 +449,6 @@ struct HostListView: View {
                     Button("Add Host", systemImage: "plus") { isAddingHost = true }
                         .disabled(store.isCatalogUnavailable)
                 }
-                if settings != nil {
-                    // An app option, so it does not share the Hosts actions' glass.
-                    if #available(iOS 26.0, *) {
-                        ToolbarSpacer(.fixed, placement: .primaryAction)
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button(ConsoleTab.settings.title, systemImage: "gearshape") {
-                            path = [.settings]
-                        }
-                        .accessibilityIdentifier("hosts.settings")
-                    }
-                }
             }
             .navigationDestination(for: HostDetailDestination.self) { route in
                 destination(for: route)
@@ -523,9 +499,6 @@ struct HostListView: View {
                 let requested = Self.requestedPath(id, opensHostHelper: opensHostHelper, in: store)
                 if !requested.isEmpty { path = requested }
             }
-            .onChange(of: path.contains(.settings), initial: true) { _, isShown in
-                settings?.onShownChange(isShown)
-            }
             .onChange(of: store.hosts.map(\.id)) { _, records in
                 // A Server turned off from its own page has no page left.
                 path.removeAll { route in
@@ -545,11 +518,10 @@ struct HostListView: View {
     @ViewBuilder
     private func destination(for route: HostDetailDestination) -> some View {
         switch route {
-        case .host(let member, let isRequested):
+        case .host(let member):
             HostMachineDetailView(
                 catalog: store, member: member, discoveries: discoveries, removal: removal,
                 dependencies: onboardingDependencies, console: consoleLink)
-                .modifier(ReturnToOrigin(origin: isRequested ? origin : nil))
         case .server(let id, let opensHostHelper):
             if let host = store.hosts.first(where: { $0.id == id }) {
                 // Keyed by the record's id: onboarding restarts itself for a
@@ -571,8 +543,6 @@ struct HostListView: View {
             } else {
                 ContentUnavailableView("Host removed", systemImage: "server.rack")
             }
-        case .settings:
-            settings?.page()
         }
     }
 
@@ -580,13 +550,11 @@ struct HostListView: View {
     /// over its Host's detail, or Host detail alone for the record of a Host
     /// with no Server on. A Server's page says nothing of the connection and
     /// has no switch, so its Host is always the page behind it (ADR 0058).
-    /// `isRequested` marks a page opened from elsewhere, whose Host detail
-    /// goes back there.
     private static func requestedPath(
-        _ id: Host.ID?, opensHostHelper: Bool, in store: HostStore, isRequested: Bool = true
+        _ id: Host.ID?, opensHostHelper: Bool, in store: HostStore
     ) -> [HostDetailDestination] {
         guard let id, let record = store.hosts.first(where: { $0.id == id }) else { return [] }
-        let host = HostDetailDestination.host(id, isRequested: isRequested)
+        let host = HostDetailDestination.host(id)
         guard record.serverKind.isConfirmed else { return [host] }
         return [host, .server(id, opensHostHelper: opensHostHelper)]
     }
@@ -770,7 +738,7 @@ struct HostListView: View {
     private func navigateToPendingOnboardingHostIfNeeded() {
         guard let id = pendingOnboardingHostID else { return }
         pendingOnboardingHostID = nil
-        path += Self.requestedPath(id, opensHostHelper: false, in: store, isRequested: false)
+        path += Self.requestedPath(id, opensHostHelper: false, in: store)
     }
 
     private var unreadableKindCatalogMessages: [String] {
@@ -804,27 +772,11 @@ struct HostListView: View {
 
 /// One page pushed from the Hosts list (ADR 0047).
 enum HostDetailDestination: Hashable {
-    /// Host detail, by one of the Host's catalog records. The page opened on
-    /// request is marked in the route itself, not inferred from where it sits
-    /// on the stack, so it knows where Back goes from its first render.
-    case host(Host.ID, isRequested: Bool = false)
+    /// Host detail, by one of the Host's catalog records.
+    case host(Host.ID)
     /// One Server's page, by its record, over its Host's detail.
     /// `opensHostHelper` opens the Host Helper sheet over it on arrival.
     case server(Host.ID, opensHostHelper: Bool = false)
-    /// Settings, where it has no tab of its own (ADR 0065).
-    case settings
-}
-
-/// Settings as the Hosts list pushes it, when both GitHub and Usage take a
-/// tab and Settings leaves the tab bar (ADR 0065).
-struct HostListSettingsLink {
-    /// The Settings page, without a navigation stack of its own.
-    let page: @MainActor () -> AnyView
-    /// Opens the list with Settings already pushed, as when Settings was the
-    /// screen on show when it moved here.
-    let isShownInitially: Bool
-    /// Hears whether Settings is on the list's stack.
-    let onShownChange: @MainActor (Bool) -> Void
 }
 
 /// The confirmation before a Host goes or a Server is turned off, and the
@@ -875,46 +827,6 @@ private struct HostRowBackground: View {
     var body: some View {
         ListCard.fill
             .overlay(Color.accentColor.opacity(isLit ? 0.22 : 0))
-    }
-}
-
-/// The screen that opened a Host's detail from outside the Hosts list.
-struct HostListOrigin {
-    /// Names the destination, e.g. "Agents".
-    let title: String
-    let goBack: () -> Void
-}
-
-/// Swaps the back button for one that returns to `origin`, so opening a Host
-/// from somewhere else and backing out lands where the user started.
-private struct ReturnToOrigin: ViewModifier {
-    let origin: HostListOrigin?
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-
-    func body(content: Content) -> some View {
-        if let origin {
-            content
-                .navigationBarBackButtonHidden(true)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button(action: origin.goBack) {
-                            // It leaves the tab, so on the iPad it names
-                            // where to, as "< Agents"; iPhone back buttons
-                            // are a bare chevron. Not a Label: the bar
-                            // shows a Label's icon alone.
-                            HStack(spacing: 4) {
-                                Image(systemName: "chevron.backward")
-                                if horizontalSizeClass == .regular {
-                                    Text(origin.title)
-                                }
-                            }
-                        }
-                        .accessibilityLabel("Back to \(origin.title)")
-                    }
-                }
-        } else {
-            content
-        }
     }
 }
 
