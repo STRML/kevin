@@ -326,12 +326,6 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
         return collectionView.cellForItem(at: IndexPath(item: index, section: 0))?.frame
     }
 
-    /// The revision of the row a cell on screen was last configured with, for tests; nil off screen.
-    func shownRevision(of id: ChatRowID) -> Int? {
-        guard let index = layout.index(of: id) else { return nil }
-        return (collectionView.cellForItem(at: IndexPath(item: index, section: 0)) as? ChatHostingCell)?.rowRevision
-    }
-
     /// The rows with cells on screen, top first, for tests.
     var visibleRowIDs: [ChatRowID] {
         collectionView.indexPathsForVisibleItems
@@ -432,7 +426,6 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
             PerfTrace.count("chat.cell.configure")
             cellBuilds += 1
             cell.rowID = id
-            cell.rowRevision = row.revision
             let isExpanded = expanded.contains(id)
             let files = expandedFiles[id] ?? []
             let actions = rowActions
@@ -2206,7 +2199,9 @@ final class ChatCollectionView: UICollectionView {
 final class ChatHostingCell: UICollectionViewCell {
     /// The row the cell was last configured with.
     var rowID: ChatRowID?
-    var rowRevision: Int?
+
+    /// Told how long the self-sizing of each row took, in milliseconds, for tests.
+    @MainActor static var measureObserver: ((ChatRowID, Double) -> Void)?
 
     /// A hosted row pads itself by the safe area it overlaps, which for a
     /// row scrolling under the status bar or home indicator changes with
@@ -2224,7 +2219,14 @@ final class ChatHostingCell: UICollectionViewCell {
             return layoutAttributes
         }
         let span = PerfTrace.begin("chat.cell.measure")
-        defer { PerfTrace.end(span) }
+        let began = ContinuousClock.now
+        defer {
+            PerfTrace.end(span)
+            if let observer = Self.measureObserver, let rowID {
+                let elapsed = ContinuousClock.now - began
+                observer(rowID, Double(elapsed.components.attoseconds) / 1e15 + Double(elapsed.components.seconds) * 1000)
+            }
+        }
         let size = contentView.systemLayoutSizeFitting(
             CGSize(width: layoutAttributes.size.width, height: UIView.layoutFittingCompressedSize.height),
             withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
