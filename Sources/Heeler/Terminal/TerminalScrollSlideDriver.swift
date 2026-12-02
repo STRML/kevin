@@ -33,8 +33,11 @@ final class TerminalScrollSlideDriver {
 
     /// Off, every scroll goes in whole rows as before the slide existed.
     static let isEnabled = true
-    /// How many display ticks a frame may take to show after its rows are read.
-    static let framesBeforeApply = 2
+    /// How many display ticks a frame may take to show after its rows are read:
+    /// two for the new frame's token to change, and one more, because the pixels
+    /// reach the screen one display frame after the token changes (measured by
+    /// the G2px gate).
+    static let framesBeforeApply = 3
     /// How long after the last movement the picture goes back to the grid.
     static let settleAfter: Duration = .milliseconds(250)
     /// The most rows one frame may move: more is a redraw, not a scroll.
@@ -49,6 +52,7 @@ final class TerminalScrollSlideDriver {
         let bands: TerminalPinnedBands
         let token: String?
         var ticks = 0
+        var shownAtTick: Int?
     }
 
     private let surface: Surface
@@ -210,8 +214,9 @@ final class TerminalScrollSlideDriver {
     private func applyPendingIfShown() {
         guard var held = pending else { return }
         held.ticks += 1
-        let shown = surface.frameToken() != held.token
-        guard shown || held.ticks >= Self.framesBeforeApply else {
+        if held.shownAtTick == nil, surface.frameToken() != held.token { held.shownAtTick = held.ticks }
+        let onScreen = held.shownAtTick.map { held.ticks > $0 } ?? false
+        guard onScreen || held.ticks >= Self.framesBeforeApply else {
             pending = held
             return
         }

@@ -207,10 +207,11 @@ struct ScrollSlideViewTests {
         await rig.session?.end()
     }
 
-    /// The swap the slide makes when a frame lands: new frame and smaller offset
-    /// in the same display tick, or the picture shows the content twice moved.
-    /// Prints `SCROLLGATE G2swap`.
-    @Test func theSwapChangesTheFrameAndTheOffsetInTheSameTick() async throws {
+    /// The swap the slide makes when a frame lands: the new pixels reach the
+    /// screen one display frame after the frame token changes (gate G2px), so
+    /// the smaller offset is shown that frame, not the one the token changed in,
+    /// or the picture shows the content twice moved. Prints `SCROLLGATE G2swap`.
+    @Test func theOffsetChangesOneDisplayFrameAfterTheFrameToken() async throws {
         let rig = try await Self.rig()
         defer { rig.window.isHidden = true }
         let rows = min(rig.view.measuredGrid?.rows ?? 20, 30)
@@ -227,8 +228,9 @@ struct ScrollSlideViewTests {
         let first = samples.first?.token
         let frameAt = samples.firstIndex { $0.token != first }
         let offsetAt = samples.firstIndex { abs($0.offset - rig.rowHeight) > 0.5 }
-        let same = frameAt != nil && frameAt == offsetAt
-        let detail = "swapped=\(swapped) samples=\(samples.count) frameChangedAtTick=\(frameAt.map(String.init) ?? "never") offsetChangedAtTick=\(offsetAt.map(String.init) ?? "never")"
+        let gap = frameAt.flatMap { frame in offsetAt.map { $0 - frame } }
+        let same = gap.map { (1...2).contains($0) } ?? false
+        let detail = "swapped=\(swapped) samples=\(samples.count) frameChangedAtTick=\(frameAt.map(String.init) ?? "never") offsetChangedAtTick=\(offsetAt.map(String.init) ?? "never") gapTicks=\(gap.map(String.init) ?? "none") (the pixels land one display frame after the token, so 1 is exact and 2 is link phase)"
         print("SCROLLGATE G2swap \(same ? "PASS" : "FAIL") \(detail)")
         #expect(same, "\(detail)")
         await rig.session?.end()

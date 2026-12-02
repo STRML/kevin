@@ -87,6 +87,7 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.shown.last?.offset == 70)
         fake.present()
         driver.tick(at: ms(24))
+        driver.tick(at: ms(28))
         #expect(fake.shown.last?.offset == 10)
     }
 
@@ -96,6 +97,20 @@ struct TerminalScrollSlideDriverTests {
         driver.drag(by: 70, at: ms(8))
         fake.hostScrolls(3)
         driver.tick(at: ms(16))
+        driver.tick(at: ms(24))
+        driver.tick(at: ms(32))
+        #expect(fake.shown.last?.offset == 70)
+        driver.tick(at: ms(40))
+        #expect(fake.shown.last?.offset == 10)
+    }
+
+    @Test func aFrameIsTakenOffTheOffsetOneDisplayFrameAfterItsTokenChanges() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        fake.present()
         driver.tick(at: ms(24))
         #expect(fake.shown.last?.offset == 70)
         driver.tick(at: ms(32))
@@ -117,6 +132,8 @@ struct TerminalScrollSlideDriverTests {
                 clock += 8
                 driver.tick(at: ms(clock))
                 fake.present()
+                clock += 8
+                driver.tick(at: ms(clock))
                 clock += 8
                 driver.tick(at: ms(clock))
                 landed += 2
@@ -177,6 +194,7 @@ struct TerminalScrollSlideDriverTests {
         driver.tick(at: ms(24))
         fake.present()
         driver.tick(at: ms(32))
+        driver.tick(at: ms(36))
         landed += 3
         record(landed: landed)
         driver.drag(by: -9, at: ms(40))
@@ -192,6 +210,7 @@ struct TerminalScrollSlideDriverTests {
         driver.tick(at: ms(16))
         fake.present()
         driver.tick(at: ms(24))
+        driver.tick(at: ms(28))
         let screen: CGFloat = 240
         #expect(abs(driver.offset) <= screen)
         for index in 0..<400 { driver.drag(by: 33, at: ms(30 + index)) }
@@ -240,6 +259,7 @@ struct TerminalScrollSlideDriverTests {
         driver.tick(at: ms(16))
         fake.present()
         driver.tick(at: ms(24))
+        driver.tick(at: ms(28))
         #expect(fake.pinned.last == TerminalPinnedBands(top: 2, bottom: 3))
     }
 
@@ -252,6 +272,7 @@ struct TerminalScrollSlideDriverTests {
         driver.tick(at: ms(16))
         fake.present()
         driver.tick(at: ms(24))
+        driver.tick(at: ms(28))
         driver.lift(gliding: false, at: ms(30))
         fake.pinned = []
         driver.begin(at: ms(100))
@@ -269,6 +290,7 @@ struct TerminalScrollSlideDriverTests {
         driver.tick(at: ms(16))
         fake.present()
         driver.tick(at: ms(24))
+        driver.tick(at: ms(28))
         let after = fake.shown.last?.offset
         #expect(before == 50)
         #expect(after == 10)
@@ -308,6 +330,7 @@ struct TerminalScrollSlideDriverTests {
         driver.tick(at: ms(24))
         fake.present()
         driver.tick(at: ms(32))
+        driver.tick(at: ms(36))
         let after = fake.shown.last?.offset ?? .nan
         let landedRows: CGFloat = 3
         #expect(before == 20)
@@ -325,6 +348,7 @@ struct TerminalScrollSlideDriverTests {
         driver.tick(at: ms(16))
         fake.present()
         driver.tick(at: ms(24))
+        driver.tick(at: ms(28))
         #expect(!driver.needsTicks)
         #expect(fake.shown.last?.offset == 0)
         #expect(fake.shown.last?.easing == false)
@@ -371,6 +395,7 @@ struct TerminalScrollSlideDriverTests {
         driver.tick(at: ms(32))
         fake.present()
         driver.tick(at: ms(40))
+        driver.tick(at: ms(44))
         driver.drag(by: 25, at: ms(48))
         #expect(fake.shown.count == shownAfterRedraw)
         #expect(driver.offset == 0)
@@ -416,6 +441,7 @@ struct TerminalScrollSlideDriverTests {
         driver.tick(at: ms(16))
         fake.present()
         driver.tick(at: ms(24))
+        driver.tick(at: ms(28))
         #expect(fake.shown.isEmpty)
         #expect(fake.pinned.isEmpty)
         driver.lift(gliding: false, at: ms(30))
