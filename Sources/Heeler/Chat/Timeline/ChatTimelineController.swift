@@ -168,6 +168,7 @@ struct ChatTopObstructionTransition: Equatable, Sendable {
 final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
     /// A tap in a gap beside a tool row, which compact draws without a tap target of its own.
     private lazy var gapTap = UITapGestureRecognizer(target: self, action: #selector(tapGap(_:)))
+    private var pressedGapTarget: ChatRowID?
     var actions: ChatTimelineActions
     weak var timelineModel: ChatTimelineModel?
 
@@ -2262,8 +2263,28 @@ extension ChatTimelineController: UIGestureRecognizerDelegate {
         }
     }
 
+    /// The row a touch pressed in a gap, kept until it lifts: the timeline may
+    /// insert, reconfigure or fold under the finger, and the tap opens only the
+    /// row it began on. True when the press began in a gap.
+    @discardableResult
+    func beginGapTap(at point: CGPoint) -> Bool {
+        pressedGapTarget = gapTapTarget(at: point)
+        return pressedGapTarget != nil
+    }
+
+    /// Opens the pressed row when the gap under the lift still belongs to it,
+    /// and returns it; nothing opens otherwise.
+    @discardableResult
+    func endGapTap(at point: CGPoint) -> ChatRowID? {
+        defer { pressedGapTarget = nil }
+        guard let pressed = pressedGapTarget, gapTapTarget(at: point) == pressed else { return nil }
+        toggle(pressed)
+        return pressed
+    }
+
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        recognizer === gapTap && gapTapTarget(at: touch.location(in: collectionView)) != nil
+        guard recognizer === gapTap else { return false }
+        return beginGapTap(at: touch.location(in: collectionView))
     }
 
     func gestureRecognizer(
@@ -2273,9 +2294,7 @@ extension ChatTimelineController: UIGestureRecognizerDelegate {
     }
 
     @objc func tapGap(_ recognizer: UITapGestureRecognizer) {
-        guard recognizer.state == .ended,
-            let id = gapTapTarget(at: recognizer.location(in: collectionView))
-        else { return }
-        toggle(id)
+        guard recognizer.state == .ended else { return }
+        endGapTap(at: recognizer.location(in: collectionView))
     }
 }
