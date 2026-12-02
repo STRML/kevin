@@ -279,12 +279,16 @@ struct GitHubTransientFailureTests {
     @Test func aColdLaunchShowsTheListTheFileCacheKeptBeforeItsFirstReadReturns() async throws {
         let root = URL.temporaryDirectory.appending(path: "github-cache-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }
-        let rig = rig([Self.failing("gh: HTTP 502")], cache: FileGitHubListCache(root: root))
-        await FileGitHubListCache(root: root).save(lastGood(readAt: Date()), for: rig.host.id)
+        let clock: @Sendable () -> Date = { Date(timeIntervalSince1970: 1_000) }
+        let rig = rig([Self.failing("gh: HTTP 502")], cache: FileGitHubListCache(root: root, now: clock))
+        await FileGitHubListCache(root: root, now: clock).save(lastGood(), for: rig.host.id)
         rig.gh.gate = true
         let reading = Task { await rig.store.appear(showing: .pullRequest) }
         await waitUntil { rig.gh.entered }
-        #expect(rig.store.shown(.pullRequest, on: rig.host)?.login == Self.octo)
+        #expect(rig.gh.entered)
+        let shown = try #require(rig.store.shown(.pullRequest, on: rig.host))
+        #expect(shown.login == Self.octo)
+        #expect(shown.isReading)
         rig.gh.open()
         await reading.value
         #expect(rig.store.shown(.pullRequest, on: rig.host)?.login == Self.octo)
