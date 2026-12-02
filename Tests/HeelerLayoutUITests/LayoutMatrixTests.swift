@@ -132,6 +132,46 @@ final class LayoutMatrixTests: XCTestCase {
         try capture("switcher", name)
     }
 
+    func testFoldedDuoDragScrollsTheDraftToItsFirstLine() throws {
+        let model = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"]
+        try XCTSkipUnless(model == "iPhone19,4", "Exercises the folded iPhone Duo")
+        XCUIDevice.shared.orientation = .portrait
+        try launch("chat-draft", pane: "mobile:p1")
+        XCTAssertEqual(app.frame.width, 466, accuracy: 1)
+        XCTAssertEqual(app.frame.height, 678, accuracy: 1)
+        try ready(element("chat.timeline"), "Chat timeline")
+        let editor = element("Message the Agent")
+        try tap(editor, "Chat draft")
+        let keyboard = app.keyboards.firstMatch
+        try ready(keyboard, "Chat keyboard")
+        let newline = keyboard.keys.matching(NSPredicate(format: "label ==[c] 'return'")).firstMatch
+        for line in 1...12 {
+            if line > 1 { try tap(newline, "Software Return for line \(line)") }
+            editor.typeText("line \(line)")
+        }
+        XCTAssertEqual(editor.value as? String, (1...12).map { "line \($0)" }.joined(separator: "\n"))
+        func viewport() throws -> DraftViewport {
+            let response = try probe([], scene: "Folded Duo draft", inspectDraft: true)
+            return try XCTUnwrap(response.draft, "Missing the focused editor or Chat timeline")
+        }
+        let before = try viewport()
+        XCTAssertTrue(before.caretVisible && before.editorCanScroll && !before.firstLineVisible)
+        XCTAssertGreaterThan(before.editorOffset, 0)
+        XCTAssertGreaterThan(before.timelineOffset, before.timelineMinimumOffset + 1,
+                             "The timeline must be able to scroll toward its start for this downward drag")
+
+        let start = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.18))
+        let end = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.85))
+        var after = before
+        for _ in 0..<6 where !after.firstLineVisible {
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
+            after = try viewport()
+            XCTAssertEqual(after.timelineOffset, before.timelineOffset, accuracy: 1, "Dragging the draft scrolled Chat")
+        }
+        XCTAssertTrue(after.firstLineVisible, "Dragging inside the draft must reveal its first line")
+        XCTAssertLessThan(after.editorOffset, before.editorOffset)
+    }
+
     func testHeaderCentersWithNativeKeyboardInTerminalAndChat() throws {
         for (orientation, name) in orientations {
             XCUIDevice.shared.orientation = orientation
@@ -282,8 +322,9 @@ final class LayoutMatrixTests: XCTestCase {
             .contains { $0 > 0 }
     }
 
-    private func probe(_ controls: [LayoutTarget], scene: String, wait: LayoutWait? = nil) throws -> LayoutResponse {
-        let request = LayoutRequest(wait: wait, run: run, id: UUID(), targets: controls)
+    private func probe(_ controls: [LayoutTarget], scene: String, wait: LayoutWait? = nil,
+                       inspectDraft: Bool = false) throws -> LayoutResponse {
+        let request = LayoutRequest(wait: wait, inspectDraft: inspectDraft, run: run, id: UUID(), targets: controls)
         let documents = URL.documentsDirectory
         try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
         try JSONEncoder().encode(request).write(to: documents.appendingPathComponent("layout-request.json"), options: .atomic)

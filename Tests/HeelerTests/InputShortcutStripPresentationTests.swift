@@ -184,43 +184,70 @@ struct InputShortcutStripPresentationTests {
     struct HostedTypingNavigation {
         @Test func movedSwitcherShowsTheHeaderColorBehindItsChips() async throws {
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let previous = scene.keyWindow
             let window = UIWindow(windowScene: scene)
+            let item = TerminalAgentSwitcherItem(id: .init(hostID: UUID(), paneID: "kevin"),
+                title: "Kevin", status: .idle, isPinned: false)
+            let headerColor = Color(.sRGB, red: 1, green: 0, blue: 0)
             let root = VStack(spacing: 0) {
-                Spacer()
+                Color(.sRGB, red: 0, green: 0, blue: 1)
                 TypingNavigationSlot(atTop: true) {
-                    TerminalAgentSwitcherRow(switcher: .init(items: [], selectedID: nil, onSelect: { _ in },
+                    TerminalAgentSwitcherRow(switcher: .init(items: [item], selectedID: item.id, onSelect: { _ in },
                         onTogglePin: { _ in }), isKeyboardUp: true, toggleKeyboard: {})
                 }
             }
-            .typingNavigationHeader(headerTop: 0, contentTop: 0) { Color.clear.frame(height: 44) }
-            .background(Color(red: 1, green: 0, blue: 0))
+            .typingNavigationHeader(headerTop: 0, contentTop: 0, background: headerColor) {
+                headerColor.frame(height: AgentDetailHeader.controlSize)
+            }
             let host = UIHostingController(rootView: root)
             host.safeAreaRegions = []
             window.rootViewController = host
-            window.isHidden = false
-            defer { window.isHidden = true }
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                previous?.makeKey()
+            }
             let deadline = ContinuousClock.now + .seconds(3)
+            var row = CGRect.zero
+            var chip = CGRect.zero
             while ContinuousClock.now < deadline {
                 window.layoutIfNeeded()
                 if let bar = Self.descendant(TerminalAgentSwitcherBar.self, in: host.view),
-                   !bar.bounds.isEmpty, bar.convert(bar.bounds, to: host.view).minY >= 44 { break }
+                   let first = bar.chips.first {
+                    row = bar.convert(bar.bounds, to: host.view)
+                    chip = first.convert(first.bounds, to: host.view)
+                    if !chip.isEmpty && row.contains(chip) && chip.maxX + 2 < row.maxX
+                        && abs(row.minY - AgentDetailHeader.controlSize) <= 1 { break }
+                }
                 try await Task.sleep(for: .milliseconds(15))
             }
-            let bar = try #require(Self.descendant(TerminalAgentSwitcherBar.self, in: host.view))
-            let row = bar.convert(bar.bounds, to: host.view)
-            try #require(!row.isEmpty && row.maxY <= host.view.bounds.midY)
+            let geometry = "host \(host.view.bounds), row \(row), chip \(chip)"
+            try #require(!chip.isEmpty && row.contains(chip) && chip.maxX + 2 < row.maxX, "\(geometry)")
+            try #require(abs(row.minY - AgentDetailHeader.controlSize) <= 1 && row.maxY + 4 < host.view.bounds.maxY,
+                         "\(geometry)")
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
             let image = UIGraphicsImageRenderer(bounds: host.view.bounds, format: format).image { _ in
                 host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
             }
             let bitmap = try #require(image.cgImage)
-            let sample = try #require(bitmap.cropping(to: CGRect(x: row.midX, y: row.midY, width: 1, height: 1)))
-            let pixel = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
-                bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-            pixel.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-            let rgb = try #require(pixel.data).assumingMemoryBound(to: UInt8.self)
-            #expect(rgb[0] >= 253 && rgb[1] <= 2 && rgb[2] <= 2, "Header fill at switcher \(row): \(rgb[0]), \(rgb[1]), \(rgb[2])")
+            func rgb(_ y: CGFloat) throws -> [UInt8] {
+                let x = floor((chip.maxX + row.maxX) / 2)
+                let sample = try #require(bitmap.cropping(to: CGRect(x: x, y: floor(y), width: 1, height: 1)))
+                let pixel = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                    bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+                pixel.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                let data = try #require(pixel.data).assumingMemoryBound(to: UInt8.self)
+                return [data[0], data[1], data[2]]
+            }
+            let header = try rgb(row.minY / 2)
+            let strip = try rgb(row.midY)
+            let canvas = try rgb(row.maxY + 4)
+            let evidence = "\(geometry), header \(header), strip \(strip), canvas \(canvas)"
+            print("HEADER_SWITCHER_COLOR \(evidence)")
+            #expect(header[0] >= 253 && header[1] <= 2 && header[2] <= 2, "\(evidence)")
+            #expect(strip == header, "\(evidence)")
+            #expect(canvas[0] <= 2 && canvas[1] <= 2 && canvas[2] >= 253, "\(evidence)")
         }
 
         #if DEBUG && targetEnvironment(simulator) && compiler(>=6.4)
@@ -354,8 +381,7 @@ struct InputShortcutStripPresentationTests {
                 let center = CGPoint(x: frame.midX, y: frame.midY)
                 let receiver = try #require(window.hitTest(center, with: nil))
                 let point = window.convert(center, to: window.screen.coordinateSpace)
-                let hit = receiver.isAccessibilityElement ? receiver : receiver.accessibilityHitTest(point, event: nil) as? NSObject
-                #expect(hit?.accessibilityLabel == label, "\(label) received by \(hit?.accessibilityLabel ?? "nothing"). \(evidence)")
+                Self.expectReceiver(receiver, at: point, label: label, frame: frame, in: window)
             }
         }
         #endif
@@ -490,14 +516,27 @@ struct InputShortcutStripPresentationTests {
                 let center = CGPoint(x: frame.midX, y: frame.midY)
                 let receiver = try #require(window.hitTest(center, with: nil), "\(label) received no touch")
                 let screenPoint = window.convert(center, to: window.screen.coordinateSpace)
-                let hit = receiver.isAccessibilityElement ? receiver : receiver.accessibilityHitTest(screenPoint, event: nil) as? NSObject
-                #expect(hit?.accessibilityLabel == label, "\(label) center hit \(hit?.accessibilityLabel ?? "nothing")")
+                Self.expectReceiver(receiver, at: screenPoint, label: label, frame: frame, in: window)
                 for (other, otherFrame) in frames.dropFirst(index + 1) {
                     #expect(frame.intersection(otherFrame).isEmpty, "\(label) overlaps \(other)")
                 }
             }
             host.rootView = content(keyboardUp: false)
             _ = try await switcher(atTop: false, restingTop: restingCanvasTop)
+        }
+
+        private static func expectReceiver(_ receiver: UIView, at point: CGPoint, label: String, frame: CGRect, in window: UIWindow) {
+            let hit = receiver.isAccessibilityElement ? receiver : receiver.accessibilityHitTest(point, event: nil) as? NSObject
+            guard hit?.accessibilityLabel != label else { return }
+            var path: [String] = []
+            var ancestor: UIView? = receiver
+            while let view = ancestor {
+                path.append("\(type(of: view))[\(view.accessibilityLabel ?? "")] \(view.convert(view.bounds, to: window))")
+                ancestor = view.superview
+            }
+            let evidence = "\(label) \(frame) center \(point), AX \(String(describing: hit)), touch path \(path.joined(separator: " <- "))"
+            print("HEADER_CENTER_HIT \(evidence)")
+            Issue.record("Wrong receiver: \(evidence)")
         }
 
         @MainActor @Observable fileprivate final class BarMeasurement {

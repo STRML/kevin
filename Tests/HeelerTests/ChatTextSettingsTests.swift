@@ -74,19 +74,7 @@ struct ChatTextSettingsTests {
         let name = "chat-composer-layout-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let store = AgentComposerStore(target: "layout-test") { _ in throw CancellationError() }
-        let actions = AgentComposerActions(
-            canBegin: true, attachLinkCount: 0, addImage: {}, addFile: nil, showAttachLinks: {},
-            openTerminal: nil, isOpeningTerminal: false, showChanges: nil, startAgent: nil,
-            manageSnippets: {}, showSkills: nil, showWorktreeDetails: nil,
-            renameAgent: nil, renameWorkspace: nil, closeAgent: nil, backToConsole: {})
-        let composer = AgentComposerView(
-            store: store, status: .idle, hostTelemetry: nil, chromeColorScheme: .light,
-            switcher: TerminalAgentSwitcher(items: [], selectedID: nil, onSelect: { _ in }, onTogglePin: { _ in }),
-            keyboardHandoff: TerminalKeyboardHandoff(), keyboardHeight: 300, actions: actions,
-            attachLinksPopover: AttachLinksPopover(origin: .composerChip, presentedOrigin: .constant(nil),
-                links: [], open: { _ in }, copy: { _ in }), skills: nil, keyboardPresentation: .constant(.tools),
-            prepareKeyboardPresentation: { _ in }, collapsesWithoutKeyboard: true)
+        let composer = layoutComposer(keyboard: .tools)
         for density in AgentDisplayDensity.allCases {
             defaults.set(density.rawValue, forKey: AgentDisplayDensity.key)
             let view = composer.defaultAppStorage(defaults).dynamicTypeSize(.large)
@@ -95,6 +83,90 @@ struct ChatTextSettingsTests {
             let size = host.sizeThatFits(in: CGSize(width: 390, height: 460))
             let expected = density.composerHeight(editor: 36, switcher: 44)
             #expect(abs(size.height - expected) <= 1)
+        }
+    }
+
+    @MainActor private func layoutComposer(keyboard: AgentComposerKeyboardPresentation) -> AgentComposerView {
+        let store = AgentComposerStore(target: "layout-test") { _ in throw CancellationError() }
+        let actions = AgentComposerActions(
+            canBegin: true, attachLinkCount: 0, addImage: {}, addFile: nil, showAttachLinks: {},
+            openTerminal: nil, isOpeningTerminal: false, showChanges: nil, startAgent: nil,
+            manageSnippets: {}, showSkills: nil, showWorktreeDetails: nil,
+            renameAgent: nil, renameWorkspace: nil, closeAgent: nil, backToConsole: {})
+        return AgentComposerView(
+            store: store, status: .idle, hostTelemetry: nil, chromeColorScheme: .light,
+            switcher: TerminalAgentSwitcher(items: [], selectedID: nil, onSelect: { _ in }, onTogglePin: { _ in }),
+            keyboardHandoff: TerminalKeyboardHandoff(), keyboardHeight: 300, actions: actions,
+            attachLinksPopover: AttachLinksPopover(origin: .composerChip, presentedOrigin: .constant(nil),
+                links: [], open: { _ in }, copy: { _ in }), skills: nil, keyboardPresentation: .constant(keyboard),
+            prepareKeyboardPresentation: { _ in }, collapsesWithoutKeyboard: true)
+    }
+
+    @MainActor @Test(arguments: [390, 466, 678])
+    func typingPastFiveLinesKeepsTheCaretInTheHostedComposer(width: Int) async throws {
+        let name = "composer-caret-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let composer = layoutComposer(keyboard: .system)
+            .dynamicTypeSize(.large).defaultAppStorage(defaults)
+            .fixedSize(horizontal: false, vertical: true)
+        let host = UIHostingController(rootView: composer.frame(maxHeight: .infinity, alignment: .top))
+        host.safeAreaRegions = []
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        window.frame = CGRect(x: 0, y: 0, width: CGFloat(width), height: width == 678 ? 466 : 678)
+        defer {
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+        window.layoutIfNeeded()
+        func findEditor(in view: UIView) -> AgentComposerUITextView? {
+            if let editor = view as? AgentComposerUITextView { return editor }
+            for child in view.subviews {
+                if let editor = findEditor(in: child) { return editor }
+            }
+            return nil
+        }
+        let editor = try #require(findEditor(in: host.view))
+        try #require(editor.becomeFirstResponder())
+        let initialHeight = editor.bounds.height
+        func settle(_ ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            repeat {
+                window.layoutIfNeeded()
+                if ready() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            } while ContinuousClock.now < deadline
+        }
+        editor.insertText("one\ntwo\nthree")
+        try await settle { editor.bounds.height > initialHeight + 1 }
+        let middleHeight = editor.bounds.height
+        #expect(middleHeight > initialHeight + 1)
+        let cap = 5 * editor.draftLineHeight + editor.textContainerInset.top + editor.textContainerInset.bottom
+        for line in 4...10 {
+            editor.insertText("\nline \(line)")
+        }
+        try await settle { abs(editor.bounds.height - cap) <= 1 && editor.isScrollEnabled }
+        #expect(middleHeight < cap && abs(editor.bounds.height - cap) <= 1)
+        try #require(editor.isFirstResponder && editor.isScrollEnabled)
+        for text in ["\nnext line", String(repeating: " wrap", count: 35), "\nlast line"] {
+            editor.insertText(text)
+            if text.hasSuffix("wrap") {
+                window.frame.size.width -= 64
+            }
+            try #require(NSMaxRange(editor.selectedRange) == (editor.text as NSString).length)
+            let selection = try #require(editor.selectedTextRange)
+            func caretIsVisible() -> Bool {
+                let caret = editor.caretRect(for: selection.end)
+                let visible = editor.bounds.inset(by: editor.adjustedContentInset).insetBy(dx: -1, dy: -1)
+                return !caret.isEmpty && visible.contains(caret)
+            }
+            try await settle { caretIsVisible() }
+            #expect(caretIsVisible(), "width \(width), caret \(editor.caretRect(for: selection.end)), bounds \(editor.bounds), content \(editor.contentSize)")
+            #expect(abs(editor.bounds.height - cap) <= 1 && editor.contentOffset.y > 0)
         }
     }
 

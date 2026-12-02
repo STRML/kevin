@@ -1393,6 +1393,7 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
         if textView.font != font || textView.textContainerInset != inset {
             textView.font = font
             textView.textContainerInset = inset
+            textView.requestCaretLayout()
             textView.invalidateIntrinsicContentSize()
         }
         context.coordinator.onEdit = onEdit
@@ -1458,12 +1459,6 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
             + uiView.textContainerInset.top
             + uiView.textContainerInset.bottom
         let height = min(max(36, measured.height), maximumHeight)
-        // Written only when it changes: SwiftUI asks for this size many
-        // times a layout, and the write alone has the text view lay out.
-        let scrolls = lineLimit > 1 && measured.height > maximumHeight
-        if uiView.isScrollEnabled != scrolls {
-            uiView.isScrollEnabled = scrolls
-        }
         return CGSize(width: width, height: height)
     }
 
@@ -1494,6 +1489,7 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
+            (textView as? AgentComposerUITextView)?.requestCaretLayout()
             onEdit(textView.text, textView.selectedRange)
             onComposingChange(textView.markedTextRange != nil)
         }
@@ -1576,7 +1572,8 @@ final class AgentComposerUITextView: UITextView {
     /// and presenting it again a turn later. `HeelerTerminalView` claims an
     /// inherited keyboard the same way from `didMoveToWindow`.
     var claimsKeyboardWhenReady = false
-    private var laidOutHeight: CGFloat = 0
+    private var laidOutSize: CGSize = .zero
+    private var needsCaretLayout = true
     /// Sends the draft for a hardware Return, the way the Send button does.
     var onHardwareReturn: (() -> Void)?
     /// Stages the clipboard's image or video. A text view takes only text, so
@@ -1764,16 +1761,33 @@ final class AgentComposerUITextView: UITextView {
         return accepted
     }
 
-    /// Folding scrolls the draft to its top, so a caret further down comes
-    /// back into view as the open Composer grows the view.
+    /// A finger scroll changes the bounds origin. Only an edit, selection change
+    /// or resize should bring the insertion point back into view.
+    func requestCaretLayout() {
+        needsCaretLayout = true
+        setNeedsLayout()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        updateEdgeFade()
-        defer { laidOutHeight = bounds.height }
-        guard laidOutHeight > 0, bounds.height > laidOutHeight, isFirstResponder,
-              textContainer.maximumNumberOfLines == 0
+        defer { updateEdgeFade() }
+        let size = bounds.size
+        guard size.width > 0, size.height > 0, needsCaretLayout || size != laidOutSize else { return }
+        needsCaretLayout = false
+        laidOutSize = size
+
+        // SwiftUI can measure other widths before choosing this one. The actual
+        // viewport determines whether UIKit's vertical pan recognizer is enabled.
+        let scrolls = textContainer.maximumNumberOfLines == 0
+            && draftSize(fitting: size.width).height > size.height + 0.5
+        if isScrollEnabled != scrolls { isScrollEnabled = scrolls }
+        guard scrolls, isFirstResponder, !isTracking, !isDragging, !isDecelerating,
+              let selection = selectedTextRange, selection.isEmpty
         else { return }
-        scrollRangeToVisible(selectedRange)
+        let caret = caretRect(for: selection.end)
+        if !caret.isEmpty && !bounds.inset(by: adjustedContentInset).contains(caret) {
+            scrollRectToVisible(caret, animated: false)
+        }
     }
 
     /// The height one line of the draft takes as laid out, in whichever
@@ -1839,6 +1853,7 @@ final class AgentComposerUITextView: UITextView {
 
     @objc private func draftDidChange() {
         draftRevision &+= 1
+        requestCaretLayout()
     }
 
     /// The caret keeps the inset's padding around it, so the line it is on
@@ -1888,6 +1903,7 @@ final class AgentComposerUITextView: UITextView {
         guard textContainer.maximumNumberOfLines != maximumLines else { return }
         textContainer.maximumNumberOfLines = maximumLines
         textContainer.lineBreakMode = maximumLines == 1 ? .byTruncatingTail : .byWordWrapping
+        requestCaretLayout()
         if maximumLines == 1 {
             setContentOffset(.zero, animated: false)
         }
