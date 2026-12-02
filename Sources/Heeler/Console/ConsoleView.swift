@@ -221,7 +221,7 @@ struct ConsoleView: View {
                 if listPick == pick { listPick = nil }
             }
             .onChange(of: currentTab, initial: true) { _, tab in
-                HangContext.set(tab.title)
+                HangContext.set(.tab, tab.title)
             }
             .onChange(of: notificationRouter.path) { old, path in
                 if agentShellRoute?.agentID != path.last { agentShellRoute = nil }

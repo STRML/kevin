@@ -78,6 +78,18 @@ struct HangWatchdogTests {
         #expect(Set(rig.reports.map(\.id)).count == 2)
     }
 
+    @Test(.serialized) func theContextNamesTheTabAndTheSheetOrRoomOverIt() {
+        HangContext.set(.tab, "Agents")
+        HangContext.set(.sheet, nil)
+        #expect(HangContext.get() == "Agents")
+        HangContext.set(.sheet, "Chat swarm sheet: ios-polish")
+        #expect(HangContext.get() == "Agents › Chat swarm sheet: ios-polish")
+        HangContext.set(.sheet, nil)
+        #expect(HangContext.get() == "Agents")
+        HangContext.set(.tab, nil)
+        #expect(HangContext.get() == "")
+    }
+
     @Test func timeSpentOutOfTheForegroundIsNotAStall() {
         let rig = Rig()
         rig.watchdog.mainTicked()

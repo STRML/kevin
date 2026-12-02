@@ -68,17 +68,22 @@ final class DiagnosticsStore {
     private(set) var reports: [DiagnosticReport] = []
     @ObservationIgnored let folder: DiagnosticsFolder
     @ObservationIgnored private var copied: [String: Set<String>]
+    /// Runs when a report this store did not hold arrives, from MetricKit or the watchdog.
+    @ObservationIgnored var didGainReports: (@MainActor () -> Void)?
 
     init(folder: DiagnosticsFolder) {
         self.folder = folder
         copied = folder.loadCopied()
-        reload()
+        reports = folder.load()
+        prune()
     }
 
     /// Picks up what is on disk, such as a marker the watchdog wrote while the main thread was stuck.
     func reload() {
+        let known = Set(reports.map(\.id))
         reports = folder.load()
         prune()
+        if reports.contains(where: { !known.contains($0.id) }) { didGainReports?() }
     }
 
     /// Stores each report of one MetricKit payload that is not already held, and returns those.
@@ -95,7 +100,9 @@ final class DiagnosticsStore {
         reports = (reports + fresh).sorted { ($0.date, $0.id) > ($1.date, $1.id) }
         prune()
         let kept = Set(reports.map(\.id))
-        return fresh.filter { kept.contains($0.id) }
+        let gained = fresh.filter { kept.contains($0.id) }
+        if !gained.isEmpty { didGainReports?() }
+        return gained
     }
 
     func url(for report: DiagnosticReport) -> URL { folder.url(for: report) }
