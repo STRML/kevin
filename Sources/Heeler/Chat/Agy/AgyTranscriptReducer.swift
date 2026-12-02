@@ -723,7 +723,11 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                         calls[subCall].subagentEnd = .init(outcome: .killed, text: nil, line: nil)
                     }
                     let workID = Self.subagentWorkID(subagentID)
-                    if let workIndex = backgroundIndexByID[workID],
+                    if backgroundIndexByID[workID] == nil, windowStart > 0 {
+                        endBackgroundWork(
+                            id: workID, state: .stopped, offset: result.offset, step: result,
+                            fallbackDate: result.createdAt ?? calls[callIndex].callCreatedAt)
+                    } else if let workIndex = backgroundIndexByID[workID],
                         transcript.backgroundWork[workIndex].state == .running
                     {
                         endBackgroundWork(
@@ -732,6 +736,10 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                     }
                 }
             case "kill_all":
+                if transcript.backgroundWorkKindStops[.subagent] == nil {
+                    transcript.backgroundWorkKindStops[.subagent] = ChatBackgroundWorkEnd(
+                        state: .stopped, offset: result.offset, endedAt: result.createdAt ?? calls[callIndex].callCreatedAt)
+                }
                 for subCall in subagents.values
                 where calls[subCall].subagentEnd == nil && !calls[subCall].stoppedByRestart {
                     calls[subCall].subagentEnd = .init(outcome: .killed, text: nil, line: nil)
@@ -922,6 +930,10 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                     endBackgroundWork(id: workID, state: .completed, offset: step.offset, step: step)
                     return
                 }
+                if windowStart > 0 {
+                    // A reply from a subagent launched above the window.
+                    endBackgroundWork(id: workID, state: .completed, offset: step.offset, step: step)
+                }
             }
             guard let text = step.systemMessageText, text.hasPrefix(AgyTranscriptReducer.restartNotice) else {
                 if let sender = step.systemMessage?.sender {
@@ -944,9 +956,10 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             }
             // agy adds the notice to every resumed conversation; it says
             // something only when a task or subagent was still running.
-            if transcript.backgroundWorkStop == nil {
-                transcript.backgroundWorkStop = ChatBackgroundWorkEnd(
-                    state: .stopped, offset: step.offset, endedAt: step.createdAt, stopsCommands: true)
+            for kind in [ChatBackgroundWorkItem.Kind.subagent, .command, .timer, .workflow]
+            where transcript.backgroundWorkKindStops[kind] == nil {
+                transcript.backgroundWorkKindStops[kind] = ChatBackgroundWorkEnd(
+                    state: .stopped, offset: step.offset, endedAt: step.createdAt)
             }
             let stoppedTasks = tasks.values.filter {
                 calls[$0].taskEnd == nil && !calls[$0].killedByManageTask && !calls[$0].stoppedByRestart

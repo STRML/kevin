@@ -1879,6 +1879,21 @@ actor ChatConversationEngine {
         windowLimit = (count, bytes)
     }
 
+    private static func quarterOver(_ limit: Int) -> Int {
+        limit > Int.max - limit / 4 ? Int.max : limit + limit / 4
+    }
+
+    /// Work the window let go of the launch of, kept until it ends: running
+    /// work stays, and only the newest few that finished stay to be shown.
+    private static let keptFinishedWork = 16
+
+    private func pruneDroppedWork(windowStart: UInt64) {
+        droppedWork = droppedWork.filter { $0.value.launchOffset < windowStart }
+        let finished = droppedWork.values.filter { $0.state != .running }
+            .sorted { ($0.endOffset ?? 0) > ($1.endOffset ?? 0) }
+        for item in finished.dropFirst(Self.keptFinishedWork) { droppedWork[item.id] = nil }
+    }
+
     /// Lets go of the top of a window nobody is looking at: the timeline
     /// follows the tail, so what it shows is the newest entries. The records
     /// stay in the file, and a request for older history reads them again.
@@ -1887,8 +1902,9 @@ actor ChatConversationEngine {
     /// here until it ends.
     private func trimWindowIfNeeded() {
         let limit = windowLimit
+        let trigger = (count: Self.quarterOver(limit.count), bytes: Self.quarterOver(limit.bytes))
         guard context.followsTail, olderSearch == nil, var current = source, let start = current.windowStart,
-            reducer?.trimOffset(maxCount: limit.count + limit.count / 4, maxBytes: limit.bytes + limit.bytes / 4) != nil
+            reducer?.trimOffset(maxCount: trigger.count, maxBytes: trigger.bytes) != nil
         else { return }
         var projecting = context
         projecting.windowStart = start
@@ -1972,6 +1988,7 @@ actor ChatConversationEngine {
             transcript.carryBackgroundWork(
                 droppedWork.values.sorted { $0.id < $1.id }, launchedBefore: windowStart, latestPromptOffset: nil)
             for item in transcript.backgroundWork where droppedWork[item.id] != nil { droppedWork[item.id] = item }
+            pruneDroppedWork(windowStart: windowStart)
         }
         if let directory = transcript.links.relocatedCwd { relocatedDirectory = directory }
         let older: ChatOlderHistory =
