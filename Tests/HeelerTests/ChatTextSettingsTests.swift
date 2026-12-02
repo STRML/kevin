@@ -200,16 +200,31 @@ struct ChatTextSettingsTests {
         }
     }
 
-    @Test func aGapNextToATapTargetTakesOffTheBlankSpaceTheTargetAlreadyHas() {
+    @Test func aGapNextToAToolRowTakesOffTheBlankRoomItsHeightLeavesAroundTheLine() {
         let compact = AgentDisplayDensity.compact
-        // A 44 pt row around a 22 pt line has 11 pt of room above and below it.
-        #expect(compact.actionRowSlack(percent: 100) == 11)
-        #expect(compact.timelineGap(10, percent: 100, slack: compact.actionRowSlack(percent: 100)) == 0)
-        #expect(compact.timelineGap(24, startsTurn: true, percent: 100, slack: 11) == 0)
+        // A 44 pt row around a 22 pt line has 11 pt above and below it; a plain
+        // 28 pt row has 3.
+        #expect(compact.toolRowSlack(.actionable, percent: 100) == 11)
+        #expect(compact.toolRowSlack(.passive, percent: 100) == 3)
+        #expect(compact.toolRowSlack(nil, percent: 100) == 0)
+        #expect(compact.timelineGap(10, percent: 100, slack: 11) == 0)
+        #expect(compact.timelineGap(24, startsTurn: true, percent: 100, slack: 3) == 7)
         // A larger text leaves less room in the same 44 pt, so less is taken off.
-        #expect(abs(compact.actionRowSlack(percent: 160) - 4.4) < 0.001)
+        #expect(abs(compact.toolRowSlack(.actionable, percent: 160) - 4.4) < 0.001)
+        #expect(compact.toolRowSlack(.passive, percent: 160) == 0)
         #expect(abs(compact.timelineGap(24, startsTurn: true, percent: 160, slack: 4.4) - 11.6) < 0.001)
-        #expect(AgentDisplayDensity.comfortable.actionRowSlack(percent: 100) == 0)
+        #expect(AgentDisplayDensity.comfortable.toolRowSlack(.actionable, percent: 100) == 0)
+    }
+
+    @Test func onlyTheRowsThatDrawAFortyFourPointTargetCountAsActionable() {
+        let group = ChatToolGroup(
+            summary: "Ran 3 commands", kind: .command, added: nil, removed: nil, failed: 0, isRunning: false,
+            calls: 3, isOpen: false)
+        #expect(ChatRow.Content.toolGroup(group).toolRowKind == .actionable)
+        #expect(ChatRow.Content.tool(Self.ranTool).toolRowKind == .actionable)
+        #expect(ChatRow.Content.tool(Self.declinedTool).toolRowKind == .passive)
+        #expect(ChatRow.Content.assistant(source: "Hi", blocks: []).toolRowKind == nil)
+        #expect(ChatRow.Content.user(ChatUserMessage(text: "ok")).toolRowKind == nil)
     }
 
     @Test(arguments: [70, 100, 160])
@@ -230,43 +245,68 @@ struct ChatTextSettingsTests {
         }
     }
 
-    @Test func aRowBesideAToolRowTakesNoGapInCompactAndOthersKeepTheirs() {
-        let rows = Self.sequence()
+    @Test func aRowBesideAnActionableToolRowTakesNoGapAndBesideAPlainOneTakesLess() {
         // assistant, tool summary, user, tool, image tool, assistant
-        let gaps = rows.map { $0.topSpacing(in: .compact, percent: 100) }
-        #expect(gaps == [6, 0, 0, 0, 0, 0])
+        #expect(Self.sequence().map { $0.topSpacing(in: .compact, percent: 100) } == [6, 0, 0, 0, 0, 0])
+
+        var rows = Self.rows([
+            .tool(Self.declinedTool), .user(ChatUserMessage(text: "ok")), .tool(Self.ranTool),
+            .user(ChatUserMessage(text: "again")),
+        ])
+        ChatTimelineProjection.applyAdjacency(to: &rows)
+        // After a plain row the user's 10 pt gap loses its 3 pt; after an actionable one it is gone.
+        #expect(rows.map { $0.topSpacing(in: .compact, percent: 100) } == [6, 7, 0, 0])
     }
 
-    /// What the builder gives a conversation of text, a tool summary, a user's
-    /// message, a tool, a tool that reads an image, and text again.
+    @Test func theAdjacencyBitFollowsTheRowsThatAreShownAndMovesTheRowsPlacement() {
+        let group = ChatToolGroup(
+            summary: "Ran 3 commands", kind: .command, added: nil, removed: nil, failed: 0, isRunning: false,
+            calls: 3, isOpen: false)
+        var rows = Self.rows([.toolGroup(group), .user(ChatUserMessage(text: "ok"))])
+        ChatTimelineProjection.applyAdjacency(to: &rows)
+        #expect(rows[1].followsToolRow == .actionable)
+        let before = rows[1].placement
+
+        // The tool row folds away: the stale bit goes and the placement differs, so the cell is configured again.
+        var shown = [rows[1]]
+        ChatTimelineProjection.applyAdjacency(to: &shown)
+        #expect(shown[0].followsToolRow == nil)
+        #expect(shown[0].placement != before)
+        // The first row follows nothing, whatever it carried.
+        #expect(shown[0].topSpacing == ChatRowBuilder.spacing(before: shown[0].content, after: nil))
+    }
+
+    private static var ranTool: ChatToolActivity {
+        ChatToolActivity(kind: .command, name: "Bash", title: "ls", status: .succeeded)
+    }
+
+    private static var declinedTool: ChatToolActivity {
+        ChatToolActivity(kind: .command, name: "Bash", title: "ls", status: .declined)
+    }
+
+    private static func rows(_ contents: [ChatRow.Content]) -> [ChatRow] {
+        contents.enumerated().map { index, content in
+            ChatRow(id: .entry(ChatEntryID("r\(index)")), content: content, revision: index, topSpacing: 0)
+        }
+    }
+
+    /// A conversation of text, a tool summary, a user's message, a tool, a tool
+    /// that reads an image, and text again, spaced as the timeline spaces it.
     private static func sequence() -> [ChatRow] {
         let group = ChatToolGroup(
             summary: "Ran 3 commands", kind: .command, added: nil, removed: nil, failed: 2, isRunning: false,
             calls: 3, isOpen: false)
         var image = ChatToolActivity(kind: .fileRead, name: "Read", title: "a.png", status: .succeeded)
         image.imagePath = "/tmp/a.png"
-        let contents: [ChatRow.Content] = [
-            .assistant(source: "Done.", blocks: []),
-            .toolGroup(group),
-            .user(ChatUserMessage(text: "ok")),
-            .tool(ChatToolActivity(kind: .command, name: "Bash", title: "ls", status: .succeeded)),
-            .tool(image),
-            .assistant(source: "Here.", blocks: []),
-        ]
-        var rows: [ChatRow] = []
-        var previous: ChatRow.Content?
-        for (index, content) in contents.enumerated() {
-            var row = ChatRow(
-                id: .entry(ChatEntryID("r\(index)")), content: content, revision: index,
-                topSpacing: ChatRowBuilder.spacing(before: content, after: previous))
-            row.followsToolRow = previous?.isToolRow ?? false
-            rows.append(row)
-            previous = content
-        }
+        var rows = Self.rows([
+            .assistant(source: "Done.", blocks: []), .toolGroup(group), .user(ChatUserMessage(text: "ok")),
+            .tool(Self.ranTool), .tool(image), .assistant(source: "Here.", blocks: []),
+        ])
+        ChatTimelineProjection.applyAdjacency(to: &rows)
         return rows
     }
 
-    @MainActor @Test func aHostedTimelineTakesTheGapOffARowThatFollowsAToolRowInCompactOnly() async throws {
+    @MainActor @Test func aHostedTimelineSpacesARowByWhatIsReallyAboveItAndFollowsAFold() async throws {
         let controller = ChatTimelineController(actions: ChatTimelineActions())
         let window = try makeWindow(hosting: controller)
         defer { window.isHidden = true }
@@ -292,34 +332,41 @@ struct ChatTextSettingsTests {
             return try #require(controller.cellFrame(of: id)).height
         }
 
-        func pair(usual: CGFloat, afterTool: Bool) -> (rows: [ChatRow], user: ChatRowID) {
-            let group = ChatToolGroup(
-                summary: "Ran 3 commands", kind: .command, added: nil, removed: nil, failed: 0, isRunning: false,
-                calls: 3, isOpen: false)
-            let tool = ChatRow(id: .group(ChatEntryID("g")), content: .toolGroup(group), revision: 1, topSpacing: 10)
-            var user = ChatRow(
-                id: .entry(ChatEntryID("u")), content: .user(ChatUserMessage(text: "ok")), revision: 2, topSpacing: usual)
-            user.followsToolRow = afterTool
-            return ([tool, user], user.id)
+        let group = ChatToolGroup(
+            summary: "Ran 3 commands", kind: .command, added: nil, removed: nil, failed: 0, isRunning: false,
+            calls: 3, isOpen: false)
+        func row(_ name: String, _ content: ChatRow.Content, _ revision: Int) -> ChatRow {
+            ChatRow(id: .entry(ChatEntryID(name)), content: content, revision: revision, topSpacing: 0)
         }
+        let assistant = row("a", .assistant(source: "Done.", blocks: []), 1)
+        let tool = ChatRow(id: .group(ChatEntryID("g")), content: .toolGroup(group), revision: 2, topSpacing: 0)
+        let plain = row("p", .tool(Self.declinedTool), 3)
+        let user = row("u", .user(ChatUserMessage(text: "ok")), 4)
 
-        let none = pair(usual: 0, afterTool: true)
-        let after = pair(usual: 24, afterTool: true)
-        let apart = pair(usual: 24, afterTool: false)
-        let flush = try await height(of: none.user, in: .compact, percent: 100, rows: none.rows)
-        // After a tool row the 44 pt row's own room stands for the gap.
-        let compactAfter = try await height(of: after.user, in: .compact, percent: 100, rows: after.rows)
-        #expect(abs(compactAfter - flush) <= 0.5)
-        // Away from one, the compact gap is 10 pt at 100 %.
-        let compactApart = try await height(of: apart.user, in: .compact, percent: 100, rows: apart.rows)
-        #expect(abs(compactApart - flush - 10) <= 0.5)
-        // Comfortable keeps the builder's 24 whatever it follows.
-        let comfortableAfter = try await height(of: after.user, in: .comfortable, percent: 100, rows: after.rows)
-        let comfortableFlush = try await height(of: none.user, in: .comfortable, percent: 100, rows: none.rows)
-        #expect(abs(comfortableAfter - comfortableFlush - 24) <= 0.5)
-        // And the compact gap grows with the Chat text size.
-        let large = try await height(of: apart.user, in: .compact, percent: 160, rows: apart.rows)
-        let largeFlush = try await height(of: none.user, in: .compact, percent: 160, rows: none.rows)
-        #expect(abs(large - largeFlush - 16) <= 0.5)
+        // The same user row, first in the timeline and after each kind of row. The
+        // projection spaces it: 24 after anything, 8 as the first row.
+        let first = try await height(of: user.id, in: .compact, percent: 100, rows: [user])
+        let afterTool = try await height(of: user.id, in: .compact, percent: 100, rows: [tool, user])
+        let afterText = try await height(of: user.id, in: .compact, percent: 100, rows: [assistant, user])
+        let afterPlain = try await height(of: user.id, in: .compact, percent: 100, rows: [plain, user])
+        // After a tool row the 44 pt row's own room stands for the gap; after text it is 10 pt.
+        #expect(abs(afterText - afterTool - 10) <= 0.5)
+        // After a plain 28 pt row, 3 pt of its room is counted.
+        #expect(abs(afterPlain - afterTool - 7) <= 0.5)
+        // First, the builder's 8 pt is 6 in compact.
+        #expect(abs(first - afterTool - 6) <= 0.5)
+        // A fold takes the tool row away: the user row is configured again, with the gap of the row it now follows.
+        _ = try await height(of: user.id, in: .compact, percent: 100, rows: [assistant, tool, user])
+        let folded = try await height(of: user.id, in: .compact, percent: 100, rows: [assistant, user])
+        #expect(abs(folded - afterText) <= 0.5)
+        // The gap grows with the Chat text size.
+        let afterTextLarge = try await height(of: user.id, in: .compact, percent: 160, rows: [assistant, user])
+        let afterToolLarge = try await height(of: user.id, in: .compact, percent: 160, rows: [tool, user])
+        // 16 pt after text, and 4.4 pt of a tool row's room off it after one.
+        #expect(abs(afterTextLarge - afterToolLarge - 4.4) <= 0.5)
+        // Comfortable keeps the builder's 24 whatever the row follows.
+        let comfortableText = try await height(of: user.id, in: .comfortable, percent: 100, rows: [assistant, user])
+        let comfortableTool = try await height(of: user.id, in: .comfortable, percent: 100, rows: [tool, user])
+        #expect(abs(comfortableText - comfortableTool) <= 0.5)
     }
 }
