@@ -28,6 +28,7 @@ struct SwarmSheetSoakTests {
         var heights: Int
         var posts: Int
         var stepWallMilliseconds = 0.0
+        var mainStallMilliseconds = 0.0
     }
 
     @MainActor @Observable final class Presentation {
@@ -44,6 +45,34 @@ struct SwarmSheetSoakTests {
                     ChatSwarmSheet(chat: chat, isHostConnected: true, sheetPresentation: .inheritedSheet)
                 }
                 .transaction { $0.disablesAnimations = true }
+        }
+    }
+
+    /// A 1 ms ticker on the main actor: the longest gap between its ticks while a step runs is the longest the
+    /// main actor was held without a suspension point.
+    @MainActor private final class StallProbe {
+        private(set) var worst = 0.0
+        private var task: Task<Void, Never>?
+
+        func start() {
+            worst = 0
+            let began = ContinuousClock.now
+            task = Task { @MainActor [weak self] in
+                var last = began
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(1))
+                    let now = ContinuousClock.now
+                    let gap = Double((now - last).components.attoseconds) / 1e15 + Double((now - last).components.seconds) * 1000
+                    self?.worst = max(self?.worst ?? 0, gap)
+                    last = now
+                }
+            }
+        }
+
+        func stop() -> Double {
+            task?.cancel()
+            task = nil
+            return worst
         }
     }
 
@@ -103,7 +132,7 @@ struct SwarmSheetSoakTests {
         for index in stride(from: 0, to: samples.count, by: 50) {
             let sample = samples[index]
             print(
-                "TIMING \(label) n=\(index) layoutMs=\(sample.milliseconds) stepWallMs=\(sample.stepWallMilliseconds) deferredLayoutMs=\(sample.deferredLayoutMilliseconds) posts=\(sample.posts) rows=\(sample.rows) "
+                "TIMING \(label) n=\(index) layoutMs=\(sample.milliseconds) stepWallMs=\(sample.stepWallMilliseconds) mainStallMs=\(sample.mainStallMilliseconds) deferredLayoutMs=\(sample.deferredLayoutMilliseconds) posts=\(sample.posts) rows=\(sample.rows) "
                     + "parsed=\(sample.parsed) heights=\(sample.heights) footprintMB=\(sample.footprint / 1_048_576)")
         }
         let earlyWall = Self.mean(early.map(\.stepWallMilliseconds)[...])
@@ -121,6 +150,11 @@ struct SwarmSheetSoakTests {
         #expect(last.parsed <= held && last.parsed >= 0, "parsed posts held: \(last.parsed) for \(held) posts")
         #expect(last.heights <= held && last.heights >= 0, "heights held: \(last.heights) for \(held) posts")
         let worstStep = samples.map { max($0.milliseconds, $0.deferredLayoutMilliseconds) }.max() ?? 0
+        let worstStall = samples.map(\.mainStallMilliseconds).max() ?? 0
+        let lateStall = Self.mean(late.map(\.mainStallMilliseconds)[...])
+        let earlyStall = Self.mean(early.map(\.mainStallMilliseconds)[...])
+        print("GROWTH \(label).stall earlyMeanStallMs=\(earlyStall) lateMeanStallMs=\(lateStall) worstStallMs=\(worstStall)")
+        #expect(worstStall < 250, "the main actor was held \(worstStall) ms without a suspension")
         #expect(worstStep < 250, "a main-thread step took \(worstStep) ms")
         #if targetEnvironment(simulator)
             #expect(samples.allSatisfy { $0.footprint > 0 }, "the footprint was not read on every publish")
@@ -312,6 +346,7 @@ struct SwarmSheetSoakTests {
         let mounted = try #require(list, "the real sheet never showed \(held) rows")
 
         var samples: [Sample] = []
+        let probe = StallProbe()
         for poll in 1...polls {
             if poll % postEvery == 0, held < all.count {
                 board += Self.boardLine(all[held])
@@ -327,7 +362,9 @@ struct SwarmSheetSoakTests {
             }
             clock.date += 1
             let stepStart = ContinuousClock.now
+            probe.start()
             await chat.step()
+            let mainStallMilliseconds = probe.stop()
             let stepWallMilliseconds = Self.milliseconds(since: stepStart)
             let start = ContinuousClock.now
             window.layoutIfNeeded()
@@ -342,7 +379,7 @@ struct SwarmSheetSoakTests {
                     milliseconds: milliseconds, deferredLayoutMilliseconds: deferredLayoutMilliseconds,
                     footprint: Self.footprint(), rows: counts.rows, parsed: counts.parsed,
                     heights: counts.heights, posts: mounted.numberOfItems(inSection: 0),
-                    stepWallMilliseconds: stepWallMilliseconds))
+                    stepWallMilliseconds: stepWallMilliseconds, mainStallMilliseconds: mainStallMilliseconds))
         }
         try Self.report(samples, held: held, label: label)
         let steps = chat.agySwarm?.members.map(\.steps).max() ?? 0
