@@ -41,6 +41,11 @@ protocol ChatTranscriptSource: Sendable {
     /// window, so the records before it count as unread and a request for
     /// older history reads them again.
     mutating func dropWindow(before offset: UInt64)
+    /// Moves the read position back to `offset`, a record start inside the
+    /// window, once the records from it on were let go of, so the next look
+    /// opens at the file's tail again, as for a file that grew more than a
+    /// poll reads.
+    mutating func detachTail(at offset: UInt64)
     /// Starts one request for older history, which `olderSearchExhausted`
     /// then measures.
     mutating func beginOlderSearch()
@@ -56,6 +61,8 @@ extension ChatTranscriptSource {
     var savedTailAnchor: Data? { nil }
 
     mutating func dropWindow(before offset: UInt64) {}
+
+    mutating func detachTail(at offset: UInt64) {}
 }
 
 /// Thrown by a source whose conversation cannot be read, for a reason Chat

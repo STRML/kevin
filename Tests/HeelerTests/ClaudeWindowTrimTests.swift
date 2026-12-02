@@ -90,6 +90,35 @@ struct ClaudeWindowTrimTests {
         #expect(transcript.entries.last.map { $0.id.rawValue } == "text:b21", "the newest reply is not the last entry")
     }
 
+    @Test func aReducerThatDroppedTheRecordsFromAnOffsetProjectsWhatOneThatNeverReadThemDoes() {
+        var conversation = Conversation()
+        let all = Self.lines(conversation.data(turns: 30))
+        for cut in stride(from: 1, to: all.count, by: 2) {
+            var evicted = ClaudeSample.reducer(all)
+            evicted.drop(from: all[cut].offset)
+            let never = ClaudeSample.reducer(Array(all[..<cut]))
+            for activity in [ChatAgentActivity.working, .idle] {
+                let context = ChatProjectionContext(windowStart: 0, activity: activity)
+                let kept = evicted.transcript(context)
+                let fresh = never.transcript(context)
+                #expect(kept.entries == fresh.entries, "dropped from record \(cut), \(activity)")
+                #expect(kept.turns == fresh.turns, "dropped from record \(cut), \(activity): turns")
+            }
+        }
+    }
+
+    @Test func aReducerOverItsCapNamesTheOffsetThatKeepsTheOldestRecordsUnderIt() throws {
+        var conversation = Conversation()
+        let all = Self.lines(conversation.data(turns: 60))
+        let reducer = ClaudeSample.reducer(all)
+        #expect(reducer.evictOffset(maxCount: all.count, maxBytes: .max) == nil, "a window at its cap named an offset")
+        let cut = try #require(reducer.evictOffset(maxCount: 100, maxBytes: .max))
+        #expect(all.filter { $0.offset < cut }.count == 100)
+        let byBytes = try #require(reducer.evictOffset(maxCount: .max, maxBytes: 50 << 10))
+        let kept = all.filter { $0.offset < byBytes }.dropFirst().reduce(0) { $0 + $1.length }
+        #expect(kept <= 50 << 10, "keeping before \(byBytes) holds \(kept) bytes")
+    }
+
     // MARK: Engine
 
     private static func engine(_ files: VirtualHostFiles, cache: VolatileChatTranscriptCache = VolatileChatTranscriptCache())
@@ -173,6 +202,46 @@ struct ClaudeWindowTrimTests {
         #expect(
             snapshot.transcript.entries.count <= 1_100,
             "\(snapshot.transcript.entries.count) entries are shown after the window was trimmed over a saved document")
+    }
+
+    @Test func aWindowPagedBackThroughAClaudeSessionStaysUnderItsCapAndReadsTheTailAgainWhenTheTimelineFollowsIt() async throws {
+        var conversation = Conversation()
+        let files = VirtualHostFiles()
+        await files.write(conversation.data(turns: 3_000), at: Self.path)
+        let paging = try Self.engine(files)
+        let keeping = try Self.engine(files)
+        await paging.setWindowLimit(count: 1_000, bytes: 1 << 20)
+        let reading = ChatProjectionContext(activity: .idle, followsTail: false)
+        let following = ChatProjectionContext(activity: .idle, followsTail: true)
+        var snapshot = await paging.open(directories: ["/home/dev/proj"], context: reading)
+        let tail = Self.newest(snapshot)
+        var peak = 0
+        var pages = 0
+        var oldest = try #require(snapshot.windowStart)
+        while snapshot.older != .reachedStart, pages < 400 {
+            snapshot = await paging.loadOlder(context: reading, automatic: false)
+            peak = max(peak, snapshot.transcript.entries.count)
+            pages += 1
+        }
+        #expect(snapshot.older == .reachedStart, "the reader did not reach the start in \(pages) pages")
+        oldest = try #require(snapshot.windowStart)
+        #expect(oldest == 0, "the window starts at \(oldest)")
+        #expect(peak <= 1_100, "a page left \(peak) entries held")
+        #expect(snapshot.transcript.entries.first?.id.rawValue == "user:p1", "the oldest entries were not reached")
+        #expect(Self.newest(snapshot) != tail, "the newest end was not let go of")
+
+        let mark = await files.reads.count
+        let still = await paging.poll(context: reading)
+        #expect(await files.reads.count == mark, "a poll read the Host while the reader was scrolled away")
+        #expect(still.transcript.entries.count == snapshot.transcript.entries.count)
+
+        await files.append(conversation.turn(), to: Self.path)
+        let back = await paging.poll(context: following)
+        let expected = await keeping.open(directories: ["/home/dev/proj"], context: following)
+        #expect(Self.newest(back).last?.id.rawValue == "text:b3001", "the newest reply is not the last entry")
+        #expect(back.transcript.entries.count <= 1_100, "\(back.transcript.entries.count) entries held at the tail")
+        #expect(Self.newest(back).suffix(20) == Self.newest(await keeping.poll(context: following)).suffix(20))
+        _ = expected
     }
 }
 #endif

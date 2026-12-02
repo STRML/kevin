@@ -460,6 +460,15 @@ extension TranscriptFollower: ChatTranscriptSource {
         windowStart = offset
     }
 
+    mutating func detachTail(at offset: UInt64) {
+        guard let start = windowStart, offset > start, offset < readOffset else { return }
+        framer = JSONLLineFramer(
+            startOffset: offset, dropsLeadingFragment: false, lineCap: limits.lineCap, prefixCap: limits.prefixCap)
+        readOffset = offset
+        tailAnchor = Data()
+        isOpen = false
+    }
+
     /// Spent once the window has moved back `olderSearch` bytes since the
     /// request began.
     var olderSearchExhausted: Bool {
