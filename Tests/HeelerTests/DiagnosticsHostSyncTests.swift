@@ -11,6 +11,7 @@ struct DiagnosticsHostSyncTests {
     private let directory = "/Users/dev/Library/Logs/Kevin/diagnostics"
     private let darwin = HerdrCoreLocator.macOSKernel
 
+    @MainActor
     private struct Rig {
         let folder: DiagnosticsFolder
         let store: DiagnosticsStore
