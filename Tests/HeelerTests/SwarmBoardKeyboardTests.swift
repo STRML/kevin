@@ -34,6 +34,14 @@ struct SwarmBoardKeyboardTests {
         #expect(KittyKey(parsing: "m") == nil)
     }
 
+    @Test func hidingTheKeyboardLeavesNoKeysDockForTheNextBoard() {
+        let keyboard = SwarmBoardKeyboard()
+        keyboard.toggleExpansion()
+        #expect(keyboard.isExpanded)
+        keyboard.hide()
+        #expect(keyboard.mode == .text)
+    }
+
     @Test func theKeyboardToggleLeavesTheFullKeyboardForTheSystemOne() {
         let keyboard = SwarmBoardKeyboard()
         keyboard.toggleExpansion()

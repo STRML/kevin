@@ -96,7 +96,9 @@ struct SwarmsTabView: View {
             .disabled(store.hosts.count < 2)
             .accessibilityIdentifier("swarms.host")
             Spacer(minLength: 0)
-            keyboardMenu
+            // Only a room that runs in a terminal has a keyboard to control: the picker and the
+            // app's own hive have none.
+            if let hostID = store.selectedHostID, store.session(for: hostID) != nil { keyboardMenu }
             if let hostID = store.selectedHostID, let session = store.session(for: hostID), session.hasEnded {
                 Button("Restart", systemImage: "arrow.clockwise") { session.restart() }
                     .buttonStyle(.bordered)
@@ -171,6 +173,8 @@ struct SwarmBoardScreen: View {
         }
         // `TerminalKeyboardInset` owns keyboard avoidance; UIKit's would resize the terminal twice.
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        // The next terminal starts on the system keyboard, not on a Keys dock left open here.
+        .onDisappear { keyboard.hide() }
         .background {
             WindowReader(
                 onWindow: { window in keyboard.inset.attach(to: window) },
