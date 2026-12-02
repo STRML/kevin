@@ -1,6 +1,18 @@
 import Foundation
 import Observation
 
+extension ClaudeHeadsUp {
+    func targets(screen: ANSIScreen, viewport: [String], columns: Int, firstRow: Int) -> [Option] {
+        guard TerminalDialogLayout.matches(screen: screen, viewport: viewport, columns: columns, firstRow: firstRow)
+        else { return [] }
+        return options.compactMap { option in
+            let local = option.row - firstRow
+            guard viewport.indices.contains(local), option.columns.upperBound <= columns else { return nil }
+            return Option(digit: option.digit, label: option.label, row: local, columns: option.columns)
+        }
+    }
+}
+
 enum TerminalDialogChoice: Hashable, Sendable {
     case option(Int)
     case tab(String)
@@ -82,15 +94,7 @@ struct TerminalDialogLayout: Equatable {
         guard live, columns > 0, firstRow >= 0, !dialog.terminalChoices.isEmpty else { return }
         // The host-loop grid and Ghostty paint arrive independently. A matching option alone
         // cannot distinguish two questions with the same Yes/No rows.
-        for (local, visible) in viewport.enumerated() {
-            let source = firstRow + local
-            let expected: String
-            if screen.rows.indices.contains(source) {
-                guard let text = Self.visible(screen.rows[source], columns: columns) else { return }
-                expected = text
-            } else { expected = "" }
-            guard Self.unpad(visible) == expected else { return }
-        }
+        guard Self.matches(screen: screen, viewport: viewport, columns: columns, firstRow: firstRow) else { return }
         var hiddenChoices: Set<TerminalDialogChoice> = []
         var encountered: Set<TerminalDialogChoice> = []
         for span in dialog.terminalChoices where screen.rows.indices.contains(span.row) {
@@ -112,6 +116,20 @@ struct TerminalDialogLayout: Equatable {
 
     func choice(row: Int, column: Int) -> TerminalDialogChoice? {
         targets.first { $0.row == row && $0.columns.contains(column) }?.choice
+    }
+
+    static func matches(screen: ANSIScreen, viewport: [String], columns: Int, firstRow: Int) -> Bool {
+        guard columns > 0, firstRow >= 0 else { return false }
+        for (local, visible) in viewport.enumerated() {
+            let source = firstRow + local
+            let expected: String
+            if screen.rows.indices.contains(source) {
+                guard let text = Self.visible(screen.rows[source], columns: columns) else { return false }
+                expected = text
+            } else { expected = "" }
+            guard Self.unpad(visible) == expected else { return false }
+        }
+        return true
     }
 
     private static func unpad(_ line: String) -> String {

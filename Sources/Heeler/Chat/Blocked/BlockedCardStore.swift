@@ -179,6 +179,37 @@ final class BlockedCardStore {
 
     let program: ChatProgram
     private(set) var content: Content = .none
+    private(set) var headsUp: ClaudeHeadsUp.Shown?
+    private(set) var headsUpAnswered = false
+    @ObservationIgnored private var headsUpAttempt: UUID?
+
+    private func showHeadsUp(_ next: ClaudeHeadsUp.Shown?) {
+        guard next != headsUp else { return }
+        if next?.offer != headsUp?.offer || next?.run != headsUp?.run {
+            headsUpAttempt = nil
+            headsUpAnswered = false
+        }
+        headsUp = next
+    }
+
+    func answerHeadsUp(_ digit: String, shown: ClaudeHeadsUp.Shown) async throws {
+        guard headsUp == shown, !headsUpAnswered, headsUpAttempt == nil else { throw TransportError.cancelled }
+        let attempt = UUID()
+        headsUpAttempt = attempt
+        defer { if headsUpAttempt == attempt { headsUpAttempt = nil } }
+        do {
+            try await shown.send(digit, io: io) { [weak self] in
+                self?.headsUpAttempt == attempt && self?.headsUp == shown
+            }
+        } catch let error as ClaudeHeadsUp.DeliveryUnknown {
+            if headsUpAttempt == attempt { headsUpAnswered = true }
+            throw error
+        }
+        if headsUpAttempt == attempt {
+            headsUpAnswered = true
+            requestClaudeRead()
+        }
+    }
     /// What the `.unreadable` card says in place of its sentence and key
     /// pad, for a program whose prompt would act on the pad's keys (see
     /// `ChatProgram.offersKeysWhenBlockedWithoutDialog`). nil keeps both.
@@ -620,6 +651,7 @@ final class BlockedCardStore {
 
     private func resetClaudeDialogWatch() {
         guard claudeDialogWatch != nil else { return }
+        showHeadsUp(nil)
         visibleClaudeRun = nil
         claudeDialogWatch = nil
         if progress != .acting { clear() }
@@ -994,6 +1026,7 @@ final class BlockedCardStore {
                 if progress != .acting { clear() }
             }
         } else if claudeDialogWatch != nil {
+            showHeadsUp(nil)
             visibleClaudeRun = nil
             claudeDialogWatch = nil
             if progress != .acting { clear() }
@@ -1043,7 +1076,11 @@ final class BlockedCardStore {
         defer { endFirstUnknownRead() }
         guard !Task.isCancelled, progress != .acting, readsScreen, claudeDialogWatch?.id == watchID else { return }
         if claudeDialogWatch != nil {
+            if let screen = observation?.screen, screen.cmuxDialogRead?.showsLiveRows == true {
+                showHeadsUp(ClaudeHeadsUp.Shown.read(screen))
+            }
             sampleClaudeDialog(observation)
+            if headsUp != nil { claudeDialogWatch?.nextRead = clock.now() + timing.watchInterval }
             guard let observation, claudeDialogWatch?.displayed == claudeDialogSample(observation) else { return }
         }
         guard let observation else {

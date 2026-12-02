@@ -23,6 +23,15 @@ struct TerminalDialogTapTests {
         #expect(ClaudeHeadsUp.read(copy) == nil)
     }
 
+    @Test func headsUpKeepsTheHotkeysWhenThePluginWrapsItsButtons() throws {
+        let text = try ScreenFixture.text("claude-heads-up-52-short")
+        let wrap = text.replacingOccurrences(of: "   \u{1B}[34m0:",
+            with: "\n  \u{1B}[34m3:\u{1B}[0m What is this   \u{1B}[34m0:")
+        let offer = try #require(ClaudeHeadsUp.read(ANSIScreenDecoder.decode(wrap)))
+        #expect(offer.options.map(\.digit) == ["1", "2", "3", "0"])
+        #expect(offer.options[2].row == offer.options[1].row + 1)
+    }
+
     private func question() throws -> ANSIScreen {
         try ScreenFixture.screen("claude-39-c8-phone-question-titled-rule")
     }

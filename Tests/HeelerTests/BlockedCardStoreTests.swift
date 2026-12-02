@@ -158,6 +158,18 @@ struct BlockedCardStoreTests {
         #expect(store.headsUp == nil)
     }
 
+    @Test func aNoticeDigitIsRefusedIfTerminalInputArrivesInsideTheWriteLane() async throws {
+        let chat = try ScriptChat("claude-heads-up-52", terminalTypesBeforeWrite: true)
+        defer { chat.store.end() }
+        chat.store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        let shown = try #require(chat.store.headsUp)
+        await #expect(throws: (any Error).self) { try await chat.store.answerHeadsUp("2", shown: shown) }
+        #expect(await chat.pane.keys.isEmpty)
+        chat.store.hide()
+        #expect(chat.store.headsUp == nil)
+    }
+
     @Test func headsUpRefusesAReplacementAndAnUnanchoredRead() async throws {
         let chat = try ScriptChat("claude-heads-up-52")
         defer { chat.store.end() }

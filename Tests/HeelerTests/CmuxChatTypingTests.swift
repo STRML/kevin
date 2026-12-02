@@ -83,6 +83,32 @@ struct CmuxChatTypingTests {
         }
     }
 
+    @Test(arguments: ["spinner", "notice", "draft", "disappeared"])
+    func headsUpRechecksTheOfferAndEmptyPromptInsideTheWriteTurn(change: String) async throws {
+        let pane = Pane()
+        let original = try ScreenFixture.text("claude-heads-up-52")
+        pane.paint = original
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        _ = try await typing.readScreen()
+        pane.beforeCheckedWrite = {
+            switch change {
+            case "spinner": pane.paint = original.replacingOccurrences(of: "Working on a task", with: "Reading a file")
+            case "notice": pane.paint = original.replacingOccurrences(of: "28 pt", with: "22 pt")
+            case "draft": pane.paint = original.replacingOccurrences(of: "❯\u{A0}", with: "❯ draft")
+            default: pane.paint = "Ready"
+            }
+        }
+        if change == "spinner" {
+            try await typing.blockedScreen.type(.keys(["1"]), whileShowing: { _ in true })
+            #expect(pane.writes == ["1"])
+        } else {
+            await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
+                try await typing.blockedScreen.type(.keys(["1"]), whileShowing: { _ in true })
+            }
+            #expect(pane.writes.isEmpty)
+        }
+    }
+
     @Test(arguments: [true, false])
     func aSendIntoAPaneTypedIntoSinceItWasReadPressesNoEnter(beforeThePaste: Bool) async throws {
         let pane = Pane()
