@@ -620,6 +620,7 @@ struct AgentTerminalView: View {
         screen.theme = terminal.themes.terminalTheme(for: themeAppearance)
         screen.displayColors = terminal.themes.colors(for: themeAppearance)
         screen.fontSize = terminal.zoom.fontSize
+        screen.hostColumnCap = attach.hostColumnCap
         screen.fontFamily = terminal.fonts.familyName
         screen.onFontSizeChanged = { fontSize in terminal.zoom.setFontSize(fontSize) }
         return screen

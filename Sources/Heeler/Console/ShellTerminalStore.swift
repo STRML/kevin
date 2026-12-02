@@ -366,6 +366,10 @@ final class ShellTerminalStore {
     /// as a Rex Host's: what it shows, what this view asked for, and who owns it.
     var sizeReport: TerminalSizeReport? { terminal.sizeReport }
 
+    /// The columns the Host keeps for this terminal when it keeps fewer than
+    /// the view asked for; the view fills its width with them.
+    var hostColumnCap: Int? { terminal.hostColumnCap }
+
     /// What the view says while the terminal shows at a size another device
     /// set (ADR 0053); nil when there is nothing to say.
     var sizeNotice: TerminalSizeNotice? { terminal.sizeNotice }

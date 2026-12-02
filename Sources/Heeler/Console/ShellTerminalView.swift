@@ -167,6 +167,7 @@ struct ShellTerminalView: View {
         screen.theme = terminal.themes.terminalTheme(for: themeAppearance)
         screen.displayColors = terminal.themes.colors(for: themeAppearance)
         screen.fontSize = terminal.zoom.fontSize
+        screen.hostColumnCap = store.hostColumnCap
         screen.fontFamily = terminal.fonts.familyName
         screen.onFontSizeChanged = { terminal.zoom.setFontSize($0) }
         return screen
