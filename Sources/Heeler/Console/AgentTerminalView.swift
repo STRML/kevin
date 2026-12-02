@@ -249,6 +249,7 @@ struct AgentTerminalView: View {
     /// Nil for agent kinds without a skills source catalog.
     @State private var skillsStore: SkillsPaneStore?
     @State private var keyboardControl = TerminalKeyboardControl()
+    @State private var clickConfirmation = TerminalClickConfirmation()
     @State private var messageJump: AgentMessageJumpWiring
     @State private var composerKeyboardPresentation: AgentComposerKeyboardPresentation = .hidden
     /// Keeps Composer mounted while its visible system keyboard moves to the
@@ -529,6 +530,7 @@ struct AgentTerminalView: View {
             attach.requestPaste(text, bracketedPaste: bracketed)
         }
         screen.keyboardControl = keyboardControl
+        screen.clickConfirmation = clickConfirmation
         screen.scrollControl = messageJump.scrollControl
         // Agent input is natural-language authored text in both Composer and
         // Direct Input. Matching the Composer's sentence case lets UIKit
@@ -1121,6 +1123,10 @@ struct AgentTerminalView: View {
         // switching to whether or not the user is typing.
         .safeAreaInset(edge: .bottom, spacing: 0) {
             inputChrome
+                .overlay(alignment: .top) {
+                    TerminalClickConfirmationBar(confirmation: clickConfirmation)
+                        .alignmentGuide(.top) { $0[.bottom] }
+                }
                 .ridesKeyboard(
                     keyboardInset, layoutInset: composerKeyboardLayout.contentInset,
                     isEnabled: composerRidesKeyboard)

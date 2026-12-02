@@ -97,6 +97,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
 
     func detach() {
         clear()
+        view?.clickConfirmation?.cancel()
         frame = nil
         screen = nil
         dialog = nil
@@ -130,6 +131,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
             dialog = BlockedDialogParser.parse(read, program: next.program).dialog
         }
         frame = next
+        view.clickConfirmation?.keep(whileGridIs: grid)
         let top = CmuxGridEncoder.firstRow(gridRows: grid.rows, localRows: mapper.rows, cursorRow: grid.cursor?.row)
         let viewport = text.components(separatedBy: "\n")
         let newLayout = screen.flatMap { read in dialog.map {
@@ -137,6 +139,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
                                  firstRow: top, live: viewport.count == mapper.rows, tracksMouse: grid.tracksMouse)
         } }
         if previous != dialog || newLayout != layout {
+            view.clickConfirmation?.cancel()
             let armed = arm.choice != nil
             if grid.tracksMouse && layout?.tracksMouse == false { clear() } else { disarm() }
             if down != nil { staleTouch = true }
@@ -145,6 +148,20 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
             rebuildAccessibility()
             if armed { notice(BlockedCardStore.changedMessage) }
         }
+    }
+
+    /// What the cell at a viewport row and column is, as the parser names it.
+    func reading(row: Int, column: Int) -> TerminalClickConfirmation.Reading? {
+        refreshNow()
+        guard let dialog, let choice = layout?.choice(row: row, column: column) else { return nil }
+        return TerminalClickConfirmation.reading(of: choice, in: dialog)
+    }
+
+    /// The cells a choice covers, in the terminal view's coordinates.
+    func region(of choice: TerminalDialogChoice) -> CGRect? {
+        let region = layout?.targets.filter { $0.choice == choice }.reduce(CGRect.null) { $0.union(rect($1)) }
+        guard let region, !region.isNull else { return nil }
+        return region
     }
 
     private func refreshNow() {

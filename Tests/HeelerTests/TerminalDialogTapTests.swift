@@ -128,6 +128,42 @@ struct TerminalDialogTapTests {
         #expect(try TerminalDialogAnswer.plan(.option(1), on: review).steps == [.keys(["1"])])
     }
 
+    @Test func aSingleSelectAnswerAndAReviewSubmitAskForConfirmation() throws {
+        let dialog = try #require(BlockedDialogParser.parse(question(), program: .claude).dialog)
+        let answer = try #require(TerminalClickConfirmation.reading(of: .option(2), in: dialog))
+        #expect(answer.confirms)
+        #expect(answer.label == dialog.option(2)?.label)
+        #expect(answer.choice == .option(2))
+
+        let review = try #require(ClaudeDialogParser.parse(ScreenFixture.screen("claude-14-c4-review")).dialog)
+        let submit = try #require(TerminalClickConfirmation.reading(of: .option(1), in: review))
+        #expect(submit.confirms)
+    }
+
+    @Test func aMultiSelectToggleAndTheNavigationRowsClickAtOnce() throws {
+        let screen = try ScreenFixture.screen("claude-08-c4-auq-q1")
+        let dialog = try #require(BlockedDialogParser.parse(screen, program: .claude).dialog)
+        #expect(dialog.option(2)?.isChecked != nil)
+        let toggle = try #require(TerminalClickConfirmation.reading(of: .option(2), in: dialog))
+        #expect(!toggle.confirms)
+        let tab = try #require(TerminalClickConfirmation.reading(of: .tab("Size"), in: dialog))
+        #expect(!tab.confirms)
+        let notes = try #require(TerminalClickConfirmation.reading(of: .notes, in: dialog))
+        #expect(!notes.confirms)
+        #expect(TerminalClickConfirmation.reading(of: .option(99), in: dialog) == nil)
+    }
+
+    @Test func theSettingDefaultsToOnAndReadsWhatIsStored() throws {
+        let name = "confirm47-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        #expect(TerminalClickConfirmation.isEnabled(in: defaults))
+        defaults.set(false, forKey: TerminalClickConfirmation.defaultsKey)
+        #expect(!TerminalClickConfirmation.isEnabled(in: defaults))
+        defaults.set(true, forKey: TerminalClickConfirmation.defaultsKey)
+        #expect(TerminalClickConfirmation.isEnabled(in: defaults))
+    }
+
     @Test func armExpiresAndConfirmationConsumesIt() {
         var arm = TerminalDialogArm()
         let now = ContinuousClock.now

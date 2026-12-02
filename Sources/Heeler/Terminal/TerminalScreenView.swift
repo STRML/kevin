@@ -257,6 +257,7 @@ struct TerminalScreenView: UIViewRepresentable {
     /// drive remote scroll without holding the UIKit view itself.
     var inputController: TerminalInputController?
     var dialogSource: TerminalDialogSource?
+    var clickConfirmation: TerminalClickConfirmation?
     var scrollControl: TerminalScrollControl?
     var isLocalInputEnabled = true
     /// Independent of keyboard mode: Composer still permits remote scrolling.
@@ -316,6 +317,7 @@ struct TerminalScreenView: UIViewRepresentable {
         view.setRemoteScrollEnabled(isRemoteScrollEnabled)
         view.inputController = inputController
         view.setDialogSource(dialogSource)
+        view.clickConfirmation = clickConfirmation
         reportDisplayColors()
         view.onCellPixelsChange = { [weak feed] width, height in
             feed?.updateDisplayFacts { $0.cell = .init(width: width, height: height) }
@@ -401,6 +403,7 @@ struct TerminalScreenView: UIViewRepresentable {
         view.setRemoteScrollEnabled(isRemoteScrollEnabled)
         view.inputController = inputController
         view.setDialogSource(dialogSource)
+        view.clickConfirmation = clickConfirmation
         if claimsKeyboardOnEnable, let keyboardHandoffID {
             DispatchQueue.main.async { [weak view, weak keyboardControl] in
                 guard let view,
@@ -793,6 +796,17 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private let clipboard: TerminalClipboard
     private var dialogInteraction: TerminalDialogInteraction?
     private var dialogScrollbar: TerminalScrollbar?
+    private let confirmBand = UIView()
+    var clickConfirmation: TerminalClickConfirmation? {
+        didSet {
+            guard oldValue !== clickConfirmation else { return }
+            oldValue?.cancel()
+            oldValue?.onChange = {}
+            clickConfirmation?.deliver = { [weak self] target in self?.sendConfirmedClick(target) }
+            clickConfirmation?.onChange = { [weak self] in self?.layoutConfirmBand() }
+            layoutConfirmBand()
+        }
+    }
     weak var inputController: TerminalInputController? {
         didSet { synchronizeTextSession() }
     }
@@ -804,6 +818,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         let pane = inputController?.liveCmuxPane
         let current = pane.map(ObjectIdentifier.init)
         guard current != documentPane || pane?.inputEpoch != paneInputEpoch else { return }
+        clickConfirmation?.cancel()
         documentPane = current
         paneInputEpoch = pane?.inputEpoch
         forgetTypedLine()
@@ -830,6 +845,36 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                                 size: .init(columns: mapper.columns, rows: mapper.rows),
                                 viewport: text.components(separatedBy: "\n"))
     }
+    private func clickOrHold(_ target: CmuxPaneAttach.MouseTarget, at point: CGPoint) -> Bool {
+        guard let confirmation = clickConfirmation else { sendConfirmedClick(target); return false }
+        let reading = gridPointMapper.cell(at: point).flatMap {
+            dialogInteraction?.reading(row: $0.row - 1, column: $0.column - 1)
+        }
+        return confirmation.tap(target, reading: reading, enabled: TerminalClickConfirmation.isEnabled())
+    }
+
+    private func sendConfirmedClick(_ target: CmuxPaneAttach.MouseTarget) {
+        inputController?.liveCmuxPane?.click(target)
+        forgetTypedLine()
+    }
+
+    private func layoutConfirmBand() {
+        guard let held = clickConfirmation?.held, let region = dialogInteraction?.region(of: held.choice) else {
+            confirmBand.isHidden = true
+            return
+        }
+        if confirmBand.superview == nil {
+            confirmBand.isUserInteractionEnabled = false
+            confirmBand.isAccessibilityElement = false
+            confirmBand.layer.cornerRadius = 3
+            addSubview(confirmBand)
+        }
+        confirmBand.backgroundColor = UIColor.tintColor.withAlphaComponent(0.28)
+        confirmBand.frame = region
+        confirmBand.isHidden = false
+        bringSubviewToFront(confirmBand)
+    }
+
     func clickAccessibleOption(at point: CGPoint, grid: CmuxGrid) -> Bool {
         guard let pane = inputController?.liveCmuxPane, let cell = mouseCell(at: point, in: pane),
               cell.grid == grid else { return false }
@@ -2781,8 +2826,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                 return
             }
             if let touchedCell, let current = mouseCell(at: point, in: pane), current.sameCell(as: touchedCell) {
-                pane.click(current)
-                forgetTypedLine()
+                if clickOrHold(current, at: point) { return }
             }
             if tapAction(at: point) == .report(raisesKeyboard: true), !isLocalInputEnabled {
                 dialogInteraction?.source?.focusInput()

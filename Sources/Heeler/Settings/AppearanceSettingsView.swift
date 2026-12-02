@@ -76,6 +76,7 @@ private struct ThemeSection: View {
 /// The terminal's font and text size.
 private struct TerminalAppearanceSection: View {
     let terminal: TerminalSettings
+    @AppStorage(TerminalClickConfirmation.defaultsKey) private var confirmsTaps = true
 
     var body: some View {
         Section {
@@ -90,6 +91,8 @@ private struct TerminalAppearanceSection: View {
                 }
             }
             TerminalTextSizeControl(zoom: terminal.zoom)
+            Toggle("Confirm taps in terminal", isOn: $confirmsTaps)
+                .accessibilityIdentifier("settings.terminal.confirmTaps")
         } header: {
             Text("Terminal")
         } footer: {
