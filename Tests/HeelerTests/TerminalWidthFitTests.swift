@@ -157,6 +157,7 @@ struct TerminalWidthFitTests {
         var maxDepth = 0
         var depth = 0
         var accepts = true
+        var sendsNewCellImmediately = true
         var measuredCell: (Float) -> Int = { Int((Double($0) * 1.8 - 0.0001).rounded(.up)) }
 
         init() {
@@ -171,7 +172,7 @@ struct TerminalWidthFitTests {
                 guard depth == 1 else { return false }
                 // The first action can still carry the old cell. The second carries the new one.
                 deliver(cell: 13)
-                deliver(cell: accepts ? measuredCell(size) : 13)
+                if sendsNewCellImmediately { deliver(cell: accepts ? measuredCell(size) : 13) }
                 return accepts
             }
         }
@@ -211,7 +212,27 @@ struct TerminalWidthFitTests {
         #expect(controller.maxDepth == 1)
     }
 
-    @Test func fontSettingsCannotReenterTheWriterAndARefusalCanBeRetried() async {
+    @Test func oldMetricsInsideTheSetterDoNotSpendTheWholeFitBudget() async {
+        let controller = SynchronousController()
+        controller.sendsNewCellImmediately = false
+        controller.deliver(cell: 13)
+        controller.view.applyHostColumnCap(60)
+        await controller.drain()
+        for _ in 0..<10 {
+            controller.deliver(cell: 13)
+            await controller.drain()
+        }
+        #expect(controller.writes.count == 1, "Only the old cell has been reported")
+        controller.deliver(cell: 20)
+        await controller.drain()
+        #expect(controller.writes.count == 1, "The delayed real cell is already the target")
+        controller.sendsNewCellImmediately = true
+        controller.view.applyHostColumnCap(45)
+        await controller.drain()
+        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 26)
+    }
+
+    @Test func fontSettingsCannotReenterTheWriterAndARefusalCanBeRetried() async throws {
         let controller = SynchronousController()
         let view = controller.view
         view.applyHostColumnCap(60)
@@ -226,7 +247,10 @@ struct TerminalWidthFitTests {
         controller.accepts = true
         #expect(view.applyFontSize(10))
         #expect(view.applyFontFamily("Menlo"))
-        await controller.drain()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while controller.writes.last.map({ controller.measuredCell($0.size) }) != 20, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(view.appliedFontSize == 10)
         #expect(view.appliedFontFamily == "Menlo")
         #expect(controller.maxDepth == 1)
