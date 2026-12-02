@@ -459,6 +459,8 @@ struct ConsoleWorkspaceRowKey: Equatable, Sendable {
     var offers: ConsoleAgentRowOffers?
     var newAgentOrigin: StartAgentStore.LaunchOrigin?
     var messageMembers: [AgentListMessageMember] = []
+    /// Whether the Agent in an agent row ended a turn since the user last opened it.
+    var isUnread = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.pass == rhs.pass
@@ -466,6 +468,7 @@ struct ConsoleWorkspaceRowKey: Equatable, Sendable {
             && lhs.foldState == rhs.foldState
             && lhs.slice == rhs.slice
             && lhs.messageMembers == rhs.messageMembers
+            && lhs.isUnread == rhs.isUnread
     }
 
     static func makeAgentKeysForTesting(

@@ -397,7 +397,8 @@ extension ConsoleView {
                     renamesTitle: renamesTitle,
                     offers: offers,
                     newAgentOrigin: origin,
-                    messageMembers: listMessage(for: agent).map { [$0] } ?? [])
+                    messageMembers: listMessage(for: agent).map { [$0] } ?? [],
+                    isUnread: console.unread.isUnread(agent.id))
             }
         }
     }
@@ -466,6 +467,7 @@ extension ConsoleView {
                     headingTitle: key.resolvedCheckoutTitle,
                     precomputedPresentation: key.agentPresentation,
                     messageMember: key.messageMembers.first,
+                    isUnread: key.isUnread,
                     readsChanges: true)
                 .modifier(reveal)
             } preview: {
@@ -476,6 +478,7 @@ extension ConsoleView {
                     headingTitle: key.resolvedCheckoutTitle,
                     precomputedPresentation: key.agentPresentation,
                     messageMember: key.messageMembers.first,
+                    isUnread: key.isUnread,
                     readsChanges: false)
             }
         }
@@ -488,6 +491,7 @@ extension ConsoleView {
         headingTitle: ConsoleCheckoutTitle? = nil,
         precomputedPresentation: AgentCardPresentation? = nil,
         messageMember: AgentListMessageMember? = nil,
+        isUnread: Bool = false,
         readsChanges: Bool
     ) -> some View {
         let showsHost = standsAlone && !card.isRepository
@@ -512,7 +516,8 @@ extension ConsoleView {
             showsHost: showsHost,
             lead: .card,
             precomputedPresentation: precomputedPresentation,
-            messageMember: messageMember)
+            messageMember: messageMember,
+            isUnread: isUnread)
     }
 
     func checkoutTitle(_ section: ConsoleWorkspaceSection) -> ConsoleCheckoutTitle {

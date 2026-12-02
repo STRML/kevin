@@ -1219,6 +1219,11 @@ struct ConsoleListPresentationStoreTests {
         let keysAfter = ConsoleWorkspaceRowKey.makeAgentKeysForTesting(in: cardAfter)
         #expect(keysBefore[a1.id] == keysAfter[a1.id])
         #expect(keysBefore[a2.id] != keysAfter[a2.id])
+
+        // The unread dot rides on the workspace agent row's key too.
+        var unreadKey = try #require(keysBefore[a1.id])
+        unreadKey.isUnread = true
+        #expect(unreadKey != keysBefore[a1.id])
     }
 }
 
