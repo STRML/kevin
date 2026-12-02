@@ -6,6 +6,38 @@ import Testing
 @MainActor
 @Suite("cmux Chat input")
 struct CmuxChatTypingTests {
+    @Test func anAnswerUsesTheCheckedWritesReceiptAndAnExplicitRetryCanSettleALostReply() async throws {
+        let pane = Pane()
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        let io = typing.blockedScreen
+        _ = try await io.readScreen()
+        let write = try #require(io.writeAnswer)
+        pane.loseAnswer = true
+        await #expect(throws: (any Error).self) { _ = try await write(.keys(["2"]), { _ in true }, nil) }
+        pane.loseAnswer = false
+        let host = CmuxAnswerFence(connection: pane.connectionID, pane: "surface", attachment: 4, sequence: 181)
+        pane.answerFence = host
+        try await io.prepareAnswerRetry?()
+        #expect(try await write(.keys(["2"]), { _ in true }, nil) == host)
+        #expect(pane.settles == 1)
+        #expect(pane.writes == ["2", "2"])
+
+        pane.answerFence = nil
+        await #expect(throws: CmuxFailure.deliveryUnknown) { _ = try await write(.keys(["0"]), { _ in true }, nil) }
+        pane.queued = ["1"]
+        await #expect(throws: CmuxFailure.deliveryUnknown) { _ = try await write(.keys(["1"]), { _ in true }, nil) }
+    }
+
+    @Test func answerSequenceNumbersAreLocalToAnAttachmentAndConnection() {
+        let connection = UUID()
+        let write = CmuxAnswerFence(connection: connection, pane: "a", attachment: 4, sequence: 181)
+        #expect(!write.follows(write))
+        #expect(CmuxAnswerFence(connection: connection, pane: "a", attachment: 5, sequence: 1).follows(write))
+        #expect(!CmuxAnswerFence(connection: connection, pane: "a", attachment: 3, sequence: 400).follows(write))
+        #expect(!CmuxAnswerFence(connection: connection, pane: "b", attachment: 5, sequence: 400).follows(write))
+        #expect(!CmuxAnswerFence(connection: UUID(), pane: "a", attachment: 5, sequence: 400).follows(write))
+    }
+
     @MainActor private final class Pane {
         var connectionID = UUID()
         var pid = 42
@@ -22,6 +54,7 @@ struct CmuxChatTypingTests {
         var writeGate: ScriptedTransportCallGate?
         var writes: [String] = []
         var queued: Set<String> = []
+        var answerFence: CmuxAnswerFence?
         var readDelay: (() -> Void)?
         var closes = 0
         /// What a Terminal view has typed into the pane.
@@ -54,7 +87,8 @@ struct CmuxChatTypingTests {
             if case .paste(let pasted) = input, let echo { paint = echo(pasted) }
             afterWrite?()
             if loseAnswer { throw TransportError.coreMutationOutcomeUnknown }
-            return queued.isDisjoint(with: sent) ? .sent : .queued
+            if !queued.isDisjoint(with: sent) { return .queued }
+            return answerFence.map(CmuxChatDelivery.acknowledged) ?? .sent
         }
 
         func open() throws -> CmuxChatAttach {

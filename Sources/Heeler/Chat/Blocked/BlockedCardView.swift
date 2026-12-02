@@ -15,7 +15,15 @@ struct BlockedCardView: View {
 
     var body: some View {
         Group {
-            if store.isCollapsed {
+            if let delivery = store.delivery, let card = delivery.request.card {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: card.dialog.subject.question ?? card.dialog.title)
+                        .font(.headline).lineLimit(3)
+                    AnswerDeliveryRow(delivery: delivery, store: store)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(delivery.phase == .sent ? 0.68 : 1)
+            } else if store.isCollapsed {
                 BlockedCollapsedBar(store: store)
             } else {
                 switch store.content {
@@ -52,6 +60,37 @@ private struct BlockedReadingCard: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Reading the Agent's screen")
             .accessibilityIdentifier("chat.blocked-reading")
+    }
+}
+
+struct AnswerDeliveryRow: View {
+    let delivery: AnswerDelivery
+    let store: BlockedCardStore
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            switch delivery.phase {
+            case .answering: ProgressView().controlSize(.small)
+            case .sent: Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary)
+            case .notDelivered: Image(systemName: "exclamationmark.circle")
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: delivery.request.selection).lineLimit(3)
+                switch delivery.phase {
+                case .answering: Text("Answering")
+                case .sent: Text("Sent")
+                case .notDelivered: Text("Not delivered")
+                }
+            }
+            .accessibilityElement(children: .combine)
+            if delivery.phase == .notDelivered {
+                Button("Retry") { Task { await store.retryDelivery(delivery) } }
+                    .buttonStyle(.bordered)
+                    .disabled(delivery.awaitingReconnect)
+                    .accessibilityIdentifier("chat.answer.retry")
+            }
+        }
+        .accessibilityIdentifier("chat.answer.delivery")
     }
 }
 

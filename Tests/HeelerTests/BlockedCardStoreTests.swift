@@ -21,7 +21,9 @@ struct BlockedCardStoreTests {
                                                 program: .claude, start: "birth"), showsLiveRows: true, localWrites: 0)
 
         init(_ fixture: String, live: Bool = true, terminalTypesBeforeWrite: Bool = false,
-             readGate: ScriptedTransportCallGate? = nil, manuallyTimed: Bool = false) throws {
+             readGate: ScriptedTransportCallGate? = nil, manuallyTimed: Bool = false,
+             afterSequence: Int? = nil, loseReply: Bool = false, replyGate: ScriptedTransportCallGate? = nil,
+             prepareRetry: ScriptedTransportCallGate? = nil) throws {
             let pane = FakePane(try Self.screen(fixture, stamp: stamp, live: live))
             self.pane = pane
             let clock = self.clock
@@ -46,7 +48,22 @@ struct BlockedCardStoreTests {
                 case .paste(let text): await pane.paste(text)
                 }
             }
+            if let prepareRetry { io.prepareAnswerRetry = { await prepareRetry.waitUntilOpen() } }
             let readAndType = io.typeWhileShowing
+            if let afterSequence {
+                let fence = CmuxAnswerFence(connection: stamp.holder.connectionID, pane: "pane", attachment: 1, sequence: afterSequence)
+                io.writeAnswer = { input, check, atWrite in
+                    guard let readAndType else { throw TransportError.cancelled }
+                    try await readAndType(input) { screen in
+                        guard await check(screen) else { return false }
+                        if let atWrite { return await atWrite(screen) }
+                        return true
+                    }
+                    if atWrite == nil, let replyGate { await replyGate.waitUntilOpen() }
+                    if loseReply { throw CmuxFailure.deliveryUnknown }
+                    return fence
+                }
+            }
             io.sendHeadsUpDigit = { digit, stamp, authorized in
                 guard let readAndType else { throw TransportError.cancelled }
                 try await readAndType(.keys([digit])) { screen in
@@ -66,11 +83,21 @@ struct BlockedCardStoreTests {
             store.update(activity: .working)
         }
 
-        static func screen(_ fixture: String, stamp: CmuxDialogRead, live: Bool = true, writes: Int = 0) throws -> ANSIScreen {
+        static func screen(_ fixture: String, stamp: CmuxDialogRead, live: Bool = true, writes: Int = 0, sequence: Int = 10) throws -> ANSIScreen {
             var screen = try ScreenFixture.screen(fixture)
             screen.cmuxDialogRead = CmuxDialogRead(holder: stamp.holder, showsLiveRows: live, localWrites: writes)
+            screen.cmuxFrame = .init(connection: stamp.holder.connectionID, pane: "pane", attachment: 1, sequence: sequence)
             screen.claudeRun = stamp.holder.connectionID
             return screen
+        }
+
+        static func entered(_ gate: ScriptedTransportCallGate) async -> Bool {
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(5)
+            while await gate.entryCount == 0 && clock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return await gate.entryCount > 0
         }
 
         func tick() async throws {
@@ -130,7 +157,7 @@ struct BlockedCardStoreTests {
             #expect(store.content == .card(question))
         }
         #expect(reports == [chat.stamp.holder.connectionID])
-        await chat.pane.react(to: ["1"], with: try ScriptChat.screen("claude-01-ready", stamp: chat.stamp))
+        await chat.pane.react(to: ["1"], with: try ScriptChat.screen("claude-01-ready", stamp: chat.stamp, sequence: 11))
         await store.perform(.choose(ordinal: 1), shownCard: question)
         #expect(await chat.pane.keys == [["1"]])
         try await chat.tick()
@@ -156,7 +183,7 @@ struct BlockedCardStoreTests {
         #expect(shown.offer.options.map(\.label) == ["Learn more", "Knew this already", "Dismiss"])
         #expect(!store.replacesComposer)
         #expect(reports.isEmpty)
-        let clear = try ScriptChat.screen("claude-01-ready", stamp: chat.stamp)
+        let clear = try ScriptChat.screen("claude-01-ready", stamp: chat.stamp, sequence: 11)
         await chat.pane.react(to: ["0"], with: clear)
         try await store.answerHeadsUp("0", shown: shown)
         #expect(await chat.pane.keys == [["0"]])
@@ -164,6 +191,294 @@ struct BlockedCardStoreTests {
         store.update(transcript: Self.transcript(), recordEnd: 42)
         try await chat.tick()
         #expect(store.headsUp == nil)
+    }
+
+    @Test func anotherReadOfTheSameHeadsUpCannotOfferASecondAnswer() async throws {
+        let chat = try ScriptChat("claude-heads-up-52", afterSequence: 10)
+        defer { chat.store.end() }
+        chat.store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        let shown = try #require(chat.store.headsUp)
+        try await chat.store.answerHeadsUp("2", shown: shown)
+        await chat.pane.show(try ScriptChat.screen("claude-01-ready", stamp: chat.stamp))
+        try await chat.tick()
+        await chat.pane.show(try ScriptChat.screen("claude-heads-up-52", stamp: chat.stamp))
+        try await chat.tick()
+        #expect(chat.store.headsUpAnswered)
+        await #expect(throws: (any Error).self) { try await chat.store.answerHeadsUp("2", shown: shown) }
+        #expect(await chat.pane.keys == [["2"]])
+    }
+
+    @Test(arguments: ["claude-01-ready", "claude-41-c8-phone-question2-padded-rule"])
+    func onlyANewerScreenCanCloseASentQuestion(replacement: String) async throws {
+        let original = "claude-39-c8-phone-question-titled-rule"
+        let chat = try ScriptChat(original, afterSequence: 10)
+        let store = chat.store
+        defer { store.end() }
+        store.show()
+        try await chat.tick()
+        guard case .card(let card) = store.content else { Issue.record("missing original question"); return }
+        await store.perform(.choose(ordinal: 1), shownCard: card)
+        let receipt = try #require(store.delivery)
+        #expect(receipt.phase == .sent)
+        #expect(receipt.request.selection == card.dialog.option(1)?.label)
+        // Even a clean screen at the write fence cannot confirm the answer.
+        await chat.pane.show(try ScriptChat.screen(replacement, stamp: chat.stamp, sequence: 10))
+        try await chat.tick()
+        #expect(store.delivery === receipt)
+        await chat.pane.show(try ScriptChat.screen(original, stamp: chat.stamp, sequence: 11))
+        try await chat.tick()
+        #expect(store.delivery === receipt)
+        await store.perform(.choose(ordinal: 1), shownCard: card)
+        #expect(await chat.pane.keys == [["1"]])
+        await chat.pane.show(try ScriptChat.screen(replacement, stamp: chat.stamp, sequence: 12))
+        try await chat.tick()
+        #expect(store.delivery == nil)
+        if replacement != "claude-01-ready" {
+            try await chat.tick()
+            guard case .card(let next) = store.content else { Issue.record("missing next question"); return }
+            #expect(next.dialog.fingerprint != card.dialog.fingerprint)
+        }
+        // A late replay of the old question cannot bring it back.
+        await chat.pane.show(try ScriptChat.screen(original, stamp: chat.stamp, sequence: 10))
+        try await chat.tick()
+        #expect(store.content != .card(card))
+    }
+
+    @Test func multiSelectKeepsTheSubmittedChoicesUntilANewerPageArrives() async throws {
+        let fixture = "claude-10-c4-focus-next"
+        let chat = try ScriptChat(fixture, afterSequence: 10)
+        let store = chat.store
+        defer { store.end() }
+        store.show()
+        try await chat.tick()
+        guard case .card(let card) = store.content else { Issue.record("missing captured multi-select"); return }
+        #expect(card.dialog.focus.checked == [1, 3])
+        await store.perform(.submitSelection([1, 3]), shownCard: card)
+        let receipt = try #require(store.delivery)
+        #expect(receipt.phase == .sent)
+        #expect(receipt.request.selection == "Red, Blue")
+        await chat.pane.show(try ScriptChat.screen("claude-11-c4-q2", stamp: chat.stamp, sequence: 10))
+        try await chat.tick()
+        #expect(store.delivery === receipt)
+        await chat.pane.show(try ScriptChat.screen(fixture, stamp: chat.stamp, sequence: 11))
+        try await chat.tick()
+        #expect(store.delivery === receipt)
+        await store.perform(.submitSelection([1, 3]), shownCard: card)
+        #expect(await chat.pane.keys == [["enter"]])
+        await chat.pane.show(try ScriptChat.screen("claude-11-c4-q2", stamp: chat.stamp, sequence: 12))
+        try await chat.tick()
+        #expect(store.delivery == nil)
+        try await chat.tick()
+        guard case .card(let next) = store.content else { Issue.record("missing captured second question"); return }
+        #expect(next.dialog.subject.question == "Which size?")
+    }
+
+    @Test func onlyANewerTranscriptResolvingTheAnsweredCallClosesItsReceipt() async throws {
+        let fixture = "claude-10-c4-focus-next"
+        let gate = ScriptedTransportCallGate()
+        let chat = try ScriptChat(fixture, afterSequence: 10, replyGate: gate)
+        let store = chat.store
+        let call = QuestionFormTests.claudeRequest
+        store.readRexRequests = { [call] }
+        store.update(transcript: Self.transcript(pending: [call]), recordEnd: 41)
+        defer { store.end() }
+        store.show()
+        try await chat.tick()
+        guard case .card(let card) = store.content else { Issue.record("missing recorded question"); return }
+        let submit = Task { await store.perform(.submitSelection([1, 3]), shownCard: card) }
+        guard await ScriptChat.entered(gate) else {
+            await gate.open(); await submit.value; Issue.record("write did not reach its receipt"); return
+        }
+        #expect(store.delivery?.phase == .answering)
+        #expect(store.delivery?.request.selection == "Red, Blue")
+        store.update(transcript: Self.transcript(resolved: [call]), recordEnd: 42)
+        await gate.open()
+        await submit.value
+        let receipt = try #require(store.delivery)
+        #expect(receipt.phase == .sent)
+        store.update(transcript: Self.transcript(resolved: [call]), recordEnd: 42)
+        #expect(store.delivery === receipt)
+        store.update(transcript: Self.transcript(pending: [call], resolved: [chat.poll]), recordEnd: 43)
+        #expect(store.delivery === receipt)
+        store.update(transcript: Self.transcript(resolved: [call]), recordEnd: 44)
+        #expect(store.delivery == nil)
+        await chat.pane.show(try ScriptChat.screen(fixture, stamp: chat.stamp, sequence: 11))
+        try await chat.tick()
+        #expect(store.content == .none)
+    }
+
+    @Test(arguments: ["different process", "different call", "old question"])
+    func aResolvedQuestionOnlySuppressesTheOriginalProcessAndCallAfterReconnect(_ scenario: String) async throws {
+        let fixture = "claude-10-c4-focus-next"
+        let chat = try ScriptChat(fixture, afterSequence: 10)
+        let store = chat.store
+        let oldCall = QuestionFormTests.claudeRequest
+        defer { store.end() }
+        store.readRexRequests = { [oldCall] }
+        store.update(transcript: Self.transcript(pending: [oldCall]), recordEnd: 41)
+        store.show()
+        try await chat.tick()
+        guard case .card(let shown) = store.content else { Issue.record("missing original question"); return }
+        await store.perform(.submitSelection([1, 3]), shownCard: shown)
+        try #require(store.delivery?.phase == .sent)
+        store.update(transcript: Self.transcript(resolved: [oldCall]), recordEnd: 42)
+        try #require(store.delivery == nil)
+        store.cmuxConnectionChanged(false)
+
+        let prior = chat.stamp.holder
+        let stamp = CmuxDialogRead(holder: .init(surfaceID: prior.surfaceID, connectionID: UUID(), pid: prior.pid,
+                                                 program: prior.program, start: scenario == "different process" ? "new birth" : prior.start),
+                                   showsLiveRows: true, localWrites: 0)
+        let nextCall = scenario == "different call"
+            ? ChatPendingRequest(entryID: ChatEntryID("new-ask"), callID: "new-ask", kind: .question,
+                                 toolName: oldCall.toolName, summary: oldCall.summary, questions: oldCall.questions)
+            : oldCall
+        store.readRexRequests = { [nextCall] }
+        store.update(transcript: Self.transcript(pending: [nextCall]), recordEnd: 43)
+        await chat.pane.show(try ScriptChat.screen(fixture, stamp: stamp, sequence: 1))
+        store.cmuxConnectionChanged(true)
+        for _ in 0..<3 { try await chat.tick() }
+        if scenario == "old question" {
+            #expect(store.content == .none)
+        } else {
+            guard case .card(let current) = store.content else { Issue.record("new ask was suppressed: \(scenario)"); return }
+            #expect(current.request?.callID == nextCall.callID)
+            #expect(current.cmuxRead?.holder == stamp.holder)
+        }
+        #expect(await chat.pane.keys == [["enter"]])
+    }
+
+    @Test func unconfirmedNoticeRetriesTheSelectedDigitOnce() async throws {
+        let fixture = "claude-heads-up-52"
+        let chat = try ScriptChat(fixture, afterSequence: 10)
+        let store = chat.store
+        defer { store.end() }
+        store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        let shown = try #require(store.headsUp)
+        try await store.answerHeadsUp("2", shown: shown)
+        let receipt = try #require(store.headsUpDelivery)
+        try #require(await chat.clock.pass(.seconds(5)))
+        await receipt.deadline?.value
+        #expect(receipt.phase == .notDelivered)
+        #expect(await chat.pane.keys == [["2"]])
+        await chat.pane.show(try ScriptChat.screen(fixture, stamp: chat.stamp, sequence: 11))
+        async let first: Void = store.retryDelivery(receipt)
+        async let duplicate: Void = store.retryDelivery(receipt)
+        _ = await (first, duplicate)
+        #expect(await chat.pane.keys == [["2"], ["2"]])
+        #expect(store.headsUpDelivery?.phase == .sent)
+    }
+
+    @Test func aQuestionStartingWhileNoticeRetryWaitsKeepsTheFailedNoticePinned() async throws {
+        let notice = "claude-heads-up-52"
+        let prepare = ScriptedTransportCallGate()
+        let questionWrite = ScriptedTransportCallGate()
+        let chat = try ScriptChat(notice, afterSequence: 10, loseReply: true,
+                                  replyGate: questionWrite, prepareRetry: prepare)
+        let store = chat.store
+        defer {
+            store.end()
+            Task { await prepare.open(); await questionWrite.open() }
+        }
+        store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        let shown = try #require(store.headsUp)
+        await #expect(throws: ClaudeHeadsUp.DeliveryUnknown.self) { try await store.answerHeadsUp("2", shown: shown) }
+        let receipt = try #require(store.headsUpDelivery)
+        let retry = Task { await store.retryDelivery(receipt) }
+        try #require(await ScriptChat.entered(prepare))
+
+        let question = try ScriptChat.screen("claude-39-c8-phone-question-titled-rule", stamp: chat.stamp, sequence: 11)
+        await chat.pane.show(question)
+        try await chat.tick()
+        try await chat.tick()
+        guard case .card(let card) = store.content else { Issue.record("missing concurrent question"); return }
+        await chat.pane.react(to: ["1"], with: try ScriptChat.screen(notice, stamp: chat.stamp, sequence: 12))
+        let answer = Task { await store.perform(.choose(ordinal: 1), shownCard: card) }
+        try #require(await ScriptChat.entered(questionWrite))
+        await prepare.open()
+        await retry.value
+
+        #expect(store.progress == .acting)
+        #expect(store.headsUpDelivery === receipt)
+        #expect(receipt.phase == .notDelivered)
+        await #expect(throws: (any Error).self) { try await store.answerHeadsUp("2", shown: shown) }
+        #expect(await chat.pane.keys == [["2"], ["1"]])
+        await questionWrite.open()
+        await answer.value
+    }
+
+    @Test func aLostWriteReplyKeepsItsChoiceAndOffersAnExplicitRetry() async throws {
+        let chat = try ScriptChat("claude-heads-up-52", afterSequence: 10, loseReply: true)
+        defer { chat.store.end() }
+        chat.store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        let shown = try #require(chat.store.headsUp)
+        await #expect(throws: ClaudeHeadsUp.DeliveryUnknown.self) { try await chat.store.answerHeadsUp("0", shown: shown) }
+        #expect(chat.store.headsUpDelivery?.phase == .notDelivered)
+        #expect(chat.store.headsUpDelivery?.request.selection == shown.offer.options.first { $0.digit == "0" }?.label)
+        #expect(await chat.pane.keys == [["0"]])
+    }
+
+    @Test(arguments: ["same question", "new question", "same notice", "new notice", "closed"])
+    func aRetainedStoreNeverReplaysALostAnswerIntoANewConnection(_ scenario: String) async throws {
+        let notice = scenario.hasSuffix("notice")
+        let original = notice ? "claude-heads-up-52" : "claude-39-c8-phone-question-titled-rule"
+        let chat = try ScriptChat(original, afterSequence: 10, loseReply: true)
+        let store = chat.store
+        defer { store.end() }
+        store.show()
+        try await chat.tick()
+        if notice {
+            let shown = try #require(store.headsUp)
+            await #expect(throws: ClaudeHeadsUp.DeliveryUnknown.self) { try await store.answerHeadsUp("2", shown: shown) }
+        } else {
+            guard case .card(let card) = store.content else { Issue.record("missing original question"); return }
+            await store.perform(.choose(ordinal: 1), shownCard: card)
+        }
+        let old = try #require(notice ? store.headsUpDelivery : store.delivery)
+        try #require(old.phase == .notDelivered)
+        let firstWrites = await chat.pane.keys
+        try #require(firstWrites.count == 1)
+        store.cmuxConnectionChanged(false)
+        #expect(old.awaitingReconnect)
+        await store.retryDelivery(old)
+        let prior = chat.stamp.holder
+        let stamp = CmuxDialogRead(holder: .init(surfaceID: prior.surfaceID, connectionID: UUID(), pid: prior.pid,
+                                                 program: prior.program, start: prior.start), showsLiveRows: true, localWrites: 0)
+        let next: String = switch scenario {
+        case "new question": "claude-41-c8-phone-question2-padded-rule"
+        case "new notice": "claude-heads-up-100-short"
+        case "closed": "claude-01-ready"
+        default: original
+        }
+        await chat.pane.show(try ScriptChat.screen(next, stamp: stamp, sequence: 1))
+        store.cmuxConnectionChanged(true)
+        for _ in 0..<4 { try await chat.tick() }
+        await store.retryDelivery(old)
+        #expect(await chat.pane.keys == firstWrites)
+        if scenario.hasPrefix("same") {
+            let replacement = try #require(notice ? store.headsUpDelivery : store.delivery)
+            #expect(replacement !== old)
+            #expect(replacement.phase == .notDelivered)
+            #expect(replacement.holder == stamp.holder)
+            #expect(replacement.request.selection == old.request.selection)
+            await chat.pane.show(try ScriptChat.screen(next, stamp: stamp, sequence: 2))
+            await store.retryDelivery(replacement)
+            #expect(await chat.pane.keys == firstWrites + firstWrites)
+        } else {
+            #expect(store.delivery == nil)
+            #expect(store.headsUpDelivery == nil)
+            switch scenario {
+            case "new question":
+                guard case .card(let current) = store.content else { Issue.record("missing new question"); return }
+                #expect(current.cmuxRead?.holder == stamp.holder)
+            case "new notice": #expect(store.headsUp?.run == stamp.holder.connectionID)
+            default: #expect(store.content == .none)
+            }
+        }
     }
 
     @Test func aNoticeDigitIsRefusedIfTerminalInputArrivesInsideTheWriteLane() async throws {
