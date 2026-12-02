@@ -258,6 +258,21 @@ struct InputShortcutStripPresentationTests {
         }
     }
 
+    @MainActor @Test func globalTabNavigationFollowsTheNativeKeyboardAndMountedCustomDocks() {
+        let visibility = ConsoleKeyboardNavigation()
+        let shell = UUID()
+        let agent = UUID()
+        #expect(!visibility.movesTabs(enabled: true, nativeHeight: 0))
+        #expect(visibility.movesTabs(enabled: true, nativeHeight: 314))
+        visibility.setDock(shell, visible: true)
+        visibility.setDock(agent, visible: true)
+        visibility.setDock(shell, visible: false)
+        #expect(visibility.movesTabs(enabled: true, nativeHeight: 0))
+        #expect(!visibility.movesTabs(enabled: false, nativeHeight: 314))
+        visibility.setDock(agent, visible: false)
+        #expect(!visibility.movesTabs(enabled: true, nativeHeight: 0))
+    }
+
     @Test func keyRowGesturesAndButtonsChangeOnlyTheCurrentKeyboard() {
         var keys = TerminalKeyConfiguration()
         keys.setKeyRow(false, custom: false)
