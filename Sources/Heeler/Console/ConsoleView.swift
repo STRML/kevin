@@ -274,7 +274,7 @@ struct ConsoleView: View {
             Tab(ConsoleTab.swarms.title, systemImage: ConsoleTab.swarms.symbol, value: ConsoleTab.swarms) {
                 SwarmsTabView(
                     console: console, terminal: terminal, isSelected: currentTab == .swarms,
-                    tabMenu: AnyView(tabMenu(for: .swarms)))
+                    tabMenu: AnyView(tabMenu(for: .swarms)), hidesTabBar: usesSidebarNavigation)
             }
             .badge(console.swarmTab.unseenBells)
             .hidden(!tabVisibility.isShown(.swarms))

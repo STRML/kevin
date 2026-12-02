@@ -9,7 +9,10 @@ struct SwarmsTabView: View {
     let isSelected: Bool
     /// The Console's menu of every tab: the board has no tab bar of its own to return by.
     var tabMenu: AnyView? = nil
+    /// An iPad's sidebar navigation has no tab bar to show.
+    var hidesTabBar = false
     @Environment(\.themeAppearance) private var themeAppearance
+    @Environment(\.movesConsoleTabsForTyping) private var movesConsoleTabsForTyping
     @State private var keyboardControl = TerminalKeyboardControl()
     @State private var keyboardInset = TerminalKeyboardInset()
     @State private var keyboardMode: TerminalKeyboardMode = .text
@@ -28,6 +31,7 @@ struct SwarmsTabView: View {
                 Color.clear.overlay { ProgressView() }
             }
         }
+        .toolbarVisibility(movesConsoleTabsForTyping || hidesTabBar ? .hidden : .automatic, for: .tabBar)
         // The board starts the first time the tab is shown and runs from then on.
         .task(id: store.selectedHostID) {
             if let hostID = store.selectedHostID { store.startSession(for: hostID) }
@@ -166,6 +170,7 @@ private struct SwarmBoardScreen: View {
                     .disabled(keyboardMode != .controls)
                     .allowsHitTesting(keyboardMode == .controls)
                     .accessibilityHidden(keyboardMode != .controls)
+                    .customKeyboardForTabNavigation(keyboardMode == .controls)
             }
         }
         // `TerminalKeyboardInset` owns keyboard avoidance; UIKit's would resize the terminal twice.
