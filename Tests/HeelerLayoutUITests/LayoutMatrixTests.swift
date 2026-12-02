@@ -132,15 +132,38 @@ final class LayoutMatrixTests: XCTestCase {
         try capture("switcher", name)
     }
 
-    func testHeaderMenuWithNativeKeyboard() throws {
+    func testHeaderCentersWithNativeKeyboardInTerminalAndChat() throws {
         for (orientation, name) in orientations {
             XCUIDevice.shared.orientation = orientation
             try launch("terminal", pane: "mobile:p1")
             try keyboardAction("Show keyboard")
-            try ready(app.keyboards.firstMatch, "Native keyboard in \(name)")
-            try tap(element("agent.header.more"), "Agent header More in \(name)")
-            let menu = app.buttons.matching(NSPredicate(format: "label IN %@", ["Expand", "Collapse"])).firstMatch
-            try ready(menu, "Center of Agent header More in \(name) must open its own menu")
+            let keyboard = app.keyboards.firstMatch
+            try ready(keyboard, "Terminal keyboard in \(name)")
+
+            let surface = element("agent.header.surface")
+            let more = element("agent.header.more")
+            let timeline = element("chat.timeline")
+            let menuAction = app.buttons.matching(NSPredicate(format: "label IN %@", ["Expand", "Collapse"])).firstMatch
+
+            try tap(surface, "Terminal/\(name) Show Chat center")
+            try ready(timeline, "Terminal/\(name) surface switch must open Chat")
+            let editor = element("Message the Agent")
+            try tap(editor, "Chat/\(name) composer")
+            try ready(keyboard, "Chat keyboard in \(name)")
+            try tap(more, "Chat/\(name) More center")
+            try tap(menuAction, "Chat/\(name) More must open its own menu")
+            try tap(editor, "Chat/\(name) composer")
+            try ready(keyboard, "Chat keyboard before return to Terminal in \(name)")
+
+            try tap(surface, "Chat/\(name) Show Agent Terminal center")
+            XCTAssertTrue(timeline.waitForNonExistence(timeout: 5), "Chat/\(name) surface switch left Chat visible")
+            let showChat = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                                                           "agent.header.surface", "Show Chat")).firstMatch
+            try ready(showChat, "Chat/\(name) surface switch must open Terminal")
+            if !keyboard.exists { try keyboardAction("Show keyboard") }
+            try ready(keyboard, "Terminal keyboard before More in \(name)")
+            try tap(more, "Terminal/\(name) More center")
+            try ready(menuAction, "Terminal/\(name) More must open its own menu")
         }
     }
 
