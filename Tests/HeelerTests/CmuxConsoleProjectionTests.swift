@@ -151,6 +151,24 @@ struct CmuxConsoleProjectionTests {
             (["agent_source": "claude_code", "agent_state": NSNull()], .idle),
             (["agent_source": "claude_code", "agent_state": "  "], .idle),
             (["agent_source": "claude_code", "agent_state": "Inactif"], .idle),
+            // Claude's verbose status while a tool runs (cmux `describeToolUse`): work, whatever the tool's argument says.
+            (["agent_source": "claude_code", "agent_state": "Reading main.swift"], .working),
+            (["agent_source": "claude_code", "agent_state": "Editing CmuxOrganization.swift"], .working),
+            (["agent_source": "claude_code", "agent_state": "Writing notes.md"], .working),
+            (["agent_source": "claude_code", "agent_state": "Running error"], .working),
+            (["agent_source": "claude_code", "agent_state": "Running error.log"], .working),
+            (["agent_source": "claude_code", "agent_state": "Searching *.swift"], .working),
+            (["agent_source": "claude_code", "agent_state": "Grep needs input"], .working),
+            (["agent_source": "claude_code", "agent_state": "Fetching URL"], .working),
+            (["agent_source": "claude_code", "agent_state": "Search: error"], .working),
+            (["agent_source": "claude_code", "agent_state": "Web search"], .working),
+            // Codex's failures, as cmux words them.
+            (["agent_source": "codex", "agent_state": "Codex rate limit"], .error),
+            (["agent_source": "codex", "agent_state": "Codex auth error"], .error),
+            (["agent_source": "codex", "agent_state": "Codex network error"], .error),
+            // Text no hook is known to write says nothing readable, and a tool's own argument is no attention signal.
+            (["agent_source": "claude_code", "agent_state": "Fix the login error"], .idle),
+            (["agent_source": "claude_code", "agent_state": "TodoWrite"], .idle),
             (["foreground_executable": "/Users/dev/bin/omp"], .idle),
             (["foreground_executable": "/opt/bin/agy"], .idle),
         ]
@@ -179,7 +197,7 @@ struct CmuxConsoleProjectionTests {
         let counts = Dictionary(grouping: agents.values.map { ConsoleAgentStatusFilter($0.agent.status) }) { $0 }
             .mapValues(\.count)
         #expect(ConsoleAgentStatusFilter.allCases.map { counts[$0] ?? 0 }.reduce(0, +) == agents.count)
-        #expect(counts == [.working: 3, .blocked: 4, .idle: 6])
+        #expect(counts == [.working: 13, .blocked: 7, .idle: 8])
         // Choosing any one filter, an agent shows under exactly one of them.
         for agent in agents.values {
             let shown = ConsoleAgentStatusFilter.allCases.filter { Set([$0]).admits(agent) }

@@ -59,24 +59,57 @@ enum CmuxOrganization {
         }
     }
 
+    /// What cmux's hooks write before a tool's own text: Claude's verbose
+    /// status is "Reading <file>", "Editing <file>", "Writing <file>",
+    /// "Running <command>", "Searching <pattern>", "Grep <pattern>",
+    /// "Fetching URL", "Search: <query>" or "Web search", and its stock ones
+    /// are "Running", "Running subagents" and "Waiting" (cmux CLI
+    /// `describeToolUse` and the claude-hook `pre-tool-use` case).
+    private static let workPrefixes = [
+        "running", "waiting", "reading", "editing", "writing", "searching", "search", "grep", "fetching", "web search",
+    ]
+    /// The agent names cmux puts before "needs input" and "error" (its agent
+    /// catalog's display names), lowercased.
+    private static let producerNames: Set<String> = [
+        "claude code", "claude teams", "codex", "opencode", "grok", "pi", "omp", "campfire", "amp", "cursor",
+        "gemini", "kiro", "antigravity", "rovo dev", "hermes agent", "copilot", "codebuddy", "factory",
+        "cmux omo", "cmux omx", "cmux omc",
+    ]
+    private static let attention: [String: AgentStatus] = [
+        "needs input": .blocked, "error": .error, "rate limit": .error, "auth error": .error, "network error": .error,
+    ]
+
     /// `state` is the text of the pane's sidebar status entry in cmux's own
-    /// wording, such as "Running", "Idle", "Claude Code needs input", "Codex
-    /// error" or "Running subagents", and null once the agent's session ended
-    /// or cmux restarted. A pane that holds an Agent and says nothing
-    /// readable is Idle; one that holds none stays unknown.
+    /// wording, and null once the agent's session ended or cmux restarted.
+    /// Only wording cmux's hooks are known to write is read: the stock
+    /// statuses, a tool's "Reading <file>" and its kind, and "<Agent> needs
+    /// input" or "<Agent> error" for a named Agent. What follows a tool's
+    /// verb is never read for attention, so "Running error.log" is work.
+    /// Text no hook is known to write (a subagent's description, a bare tool
+    /// name, another language's wording) says nothing readable, and a pane
+    /// that holds an Agent and says nothing readable is Idle; one that holds
+    /// none stays unknown. Telling those apart needs structured evidence,
+    /// not this text.
     private static func agentStatus(_ state: String?, holdsAgent: Bool) -> AgentStatus {
         let words = (state ?? "").lowercased().split(whereSeparator: { !$0.isLetter }).joined(separator: " ")
         switch words {
         case "blocked", "awaiting approval", "waiting for input": return .blocked
         case "done", "completed": return .done
         case "idle": return .idle
-        case "working", "waiting": return .working
+        case "working": return .working
         case "failed": return .error
         default: break
         }
-        if words.hasSuffix("needs input") { return .blocked }
-        if words.hasSuffix("error") || words.hasSuffix("rate limit") { return .error }
-        if words.hasPrefix("running") { return .working }
+        if workPrefixes.contains(where: { words == $0 || words.hasPrefix($0 + " ") }) { return .working }
+        if let named = attentionNamed(words) { return named }
         return holdsAgent ? .idle : .unknown
+    }
+
+    private static func attentionNamed(_ words: String) -> AgentStatus? {
+        if let bare = attention[words] { return bare }
+        for name in producerNames where words.hasPrefix(name + " ") {
+            if let status = attention[String(words.dropFirst(name.count + 1))] { return status }
+        }
+        return nil
     }
 }
