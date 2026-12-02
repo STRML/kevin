@@ -8,7 +8,7 @@ Studio queue: borrow build-host-1 (this drains group A for the run)
   studio-test.sh        build for testing, then the app suite (25-minute watchdog)
   studio-live-build.sh  HeelerLiveTests bundle; the Mac runs it with test-without-building -xctestrun
   studio-archive.sh     unsigned Release archive; copy it to the Mac
-Mac: mac-sign-archive.sh <previous archive> <new archive>, then xcodebuild -exportArchive
+Mac: mac-sign-archive.sh <tree> <new archive>, then xcodebuild -exportArchive
 Mac: compare each bundle's entitlements with the previous IPA before you upload
 ```
 
@@ -33,5 +33,6 @@ Set `KEVIN_SIM_ID` to the simulator's UDID rather than its name: build-host-1 ha
 
 ## Traps
 
-- iOS 27.2 refuses ad hoc signing for device builds. An unsigned archive exported as is loses `aps-environment` and the shared app group, so always run `mac-sign-archive.sh` before export and compare the entitlements with the last shipped IPA.
+- iOS 27.2 refuses ad hoc signing for device builds. An unsigned archive exported as is loses `aps-environment` and the shared app group, so always run `mac-sign-archive.sh` before export.
+- `mac-sign-archive.sh` signs each bundle from its source file, `Sources/<executable>/<executable>.entitlements`, so a capability a change adds reaches the build. A bundle without that file stops the script. A new key in the entitlements comparison is then expected; a missing key is a failure.
 - A test wait without a deadline hangs the suite and keeps group A borrowed. The watchdog in `studio-test.sh` stops the run after 25 minutes.
