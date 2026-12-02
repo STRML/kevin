@@ -9484,6 +9484,7 @@
         }
       }
     },
+    "Agent keyboard rows" : {},
     "Agent list presentation" : {
       "localizations" : {
         "ja" : {
@@ -11173,7 +11174,6 @@
         }
       }
     },
-    "Applies to the next terminal key" : {},
     "Apply This Change" : {
       "localizations" : {
         "ja" : {
@@ -12393,6 +12393,7 @@
         }
       }
     },
+    "Available keys" : {},
     "Available on This Rex Server" : {},
     "Available once the Agent is idle" : {
       "localizations" : {
@@ -12434,28 +12435,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "返回"
-          }
-        }
-      }
-    },
-    "Back to %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ に戻る"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "返回 %@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "返回 %@"
           }
         }
       }
@@ -12929,6 +12908,7 @@
         }
       }
     },
+    "Behind toggle" : {},
     "Binary" : {
       "localizations" : {
         "ja" : {
@@ -18103,6 +18083,7 @@
         }
       }
     },
+    "Confirm taps in terminal" : {},
     "Conflicted" : {
       "comment" : "File change kind",
       "localizations" : {
@@ -21650,6 +21631,7 @@
         }
       }
     },
+    "Custom keyboard" : {},
     "Custom names start with $ and contain 1–32 letters, digits, underscores or hyphens. Values come from Herdr plugins and display as plain text." : {
       "localizations" : {
         "ja" : {
@@ -23862,6 +23844,7 @@
         }
       }
     },
+    "Edit Keys" : {},
     "Edit Network" : {
       "localizations" : {
         "ja" : {
@@ -25005,6 +24988,7 @@
         }
       }
     },
+    "Esc, Tab, Backspace" : {},
     "Escape" : {
       "comment" : "VoiceOver label of the Escape key",
       "localizations" : {
@@ -25964,6 +25948,7 @@
         }
       }
     },
+    "Fewer rows" : {},
     "Field %lld of %lld: %@" : {
       "comment" : "VoiceOver label of a field chip on a row. %1$lld is its position, %2$lld the field count, %3$@ the field token as written.",
       "localizations" : {
@@ -29750,6 +29735,7 @@
         }
       }
     },
+    "Height" : {},
     "Herdr %@ · protocol %lld" : {
       "localizations" : {
         "en" : {
@@ -31614,6 +31600,7 @@
         }
       }
     },
+    "Hidden" : {},
     "Hidden Files Only" : {
       "localizations" : {
         "ja" : {
@@ -31703,6 +31690,7 @@
         }
       }
     },
+    "Hide Keyboard" : {},
     "Hide Keys" : {
       "comment" : "Hides the keyboard keys panel",
       "localizations" : {
@@ -31792,28 +31780,7 @@
         }
       }
     },
-    "Hide shortcut row" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ショートカット行を隠す"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "隐藏快捷栏"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "隱藏快速鍵列"
-          }
-        }
-      }
-    },
+    "Hide quick key row" : {},
     "Hides %lld calls" : {
       "comment" : "Accessibility hint of an open tool group",
       "localizations" : {
@@ -32112,6 +32079,7 @@
         }
       }
     },
+    "Home letters" : {},
     "Hook" : {
       "localizations" : {
         "ja" : {
@@ -37373,6 +37341,7 @@
         }
       }
     },
+    "Keyboard controls" : {},
     "Keyboard. Typing into the Agent." : {
       "localizations" : {
         "ja" : {
@@ -38170,6 +38139,7 @@
         }
       }
     },
+    "Left, Up, Right" : {},
     "Less" : {
       "localizations" : {
         "ja" : {
@@ -39231,6 +39201,8 @@
         }
       }
     },
+    "Lock modifier" : {},
+    "Locked" : {},
     "Looking for machines…" : {
       "localizations" : {
         "ja" : {
@@ -40151,6 +40123,7 @@
         }
       }
     },
+    "Modifiers, Space, arrows, Enter" : {},
     "Monokai Pro" : {
       "shouldTranslate" : false
     },
@@ -40266,6 +40239,7 @@
         }
       }
     },
+    "More rows" : {},
     "Move Left" : {
       "localizations" : {
         "ja" : {
@@ -40690,6 +40664,8 @@
         }
       }
     },
+    "Navigation and F1–F6" : {},
+    "Navigation at top while typing" : {},
     "Needs %@'s Review" : {
       "comment" : "A GitHub person filter. The argument is a GitHub login.",
       "localizations" : {
@@ -44574,6 +44550,7 @@
         }
       }
     },
+    "Not the swarm board." : {},
     "Not updating" : {
       "localizations" : {
         "ja" : {
@@ -45135,6 +45112,7 @@
         }
       }
     },
+    "Numbers and F7–F12" : {},
     "OK" : {
       "localizations" : {
         "ja" : {
@@ -45609,6 +45587,7 @@
       }
     },
     "On the Mac, turn on Remote Login" : {},
+    "On the quick row" : {},
     "On this branch" : {
       "localizations" : {
         "ja" : {
@@ -51377,28 +51356,6 @@
         }
       }
     },
-    "Puts Esc, Tab and arrow keys above the input row" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Esc・Tab・矢印キーを入力欄の上に表示します"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在输入栏上方显示 Esc、Tab 和方向键"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "將 Esc、Tab 與方向鍵放在輸入列上方"
-          }
-        }
-      }
-    },
     "Puts the text in the draft" : {
       "localizations" : {
         "ja" : {
@@ -51465,6 +51422,7 @@
         }
       }
     },
+    "QWERTY row" : {},
     "Question" : {
       "localizations" : {
         "ja" : {
@@ -51622,6 +51580,7 @@
         }
       }
     },
+    "Quick row" : {},
     "Quit Codex" : {
       "localizations" : {
         "ja" : {
@@ -54778,6 +54737,7 @@
         }
       }
     },
+    "Reset to Default" : {},
     "Reset · usage unknown" : {
       "comment" : "A Usage Limits window past its reset",
       "localizations" : {
@@ -54870,6 +54830,7 @@
         }
       }
     },
+    "Restart" : {},
     "Restart %@ with extensions enabled so it loads Kevin's extension." : {
       "comment" : "In Chat's place when Kevin's extension is installed but not loaded: program name",
       "localizations" : {
@@ -57708,6 +57669,7 @@
         }
       }
     },
+    "Send “%@”" : {},
     "Sending once the last words settle" : {
       "localizations" : {
         "ja" : {
@@ -58532,6 +58494,8 @@
         }
       }
     },
+    "Shift, letters, Backspace" : {},
+    "Shift-Tab, Down, Enter" : {},
     "Show" : {
       "localizations" : {
         "ja" : {
@@ -59064,6 +59028,8 @@
         }
       }
     },
+    "Show key row with custom keyboard" : {},
+    "Show key row with native keyboard" : {},
     "Show keyboard" : {
       "localizations" : {
         "ja" : {
@@ -59108,28 +59074,7 @@
         }
       }
     },
-    "Show shortcut row" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ショートカット行を表示"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "显示快捷栏"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "顯示快速鍵列"
-          }
-        }
-      }
-    },
+    "Show quick key row" : {},
     "Show tools keyboard" : {
       "localizations" : {
         "ja" : {
@@ -59507,6 +59452,7 @@
         }
       }
     },
+    "Shown" : {},
     "Shown at %lld columns by %lld rows" : {
       "localizations" : {
         "en" : {
@@ -61037,6 +60983,7 @@
         }
       }
     },
+    "Standard" : {},
     "Star on GitHub" : {
       "localizations" : {
         "ja" : {
@@ -62823,6 +62770,7 @@
         }
       }
     },
+    "Swarms" : {},
     "Swipe horizontally to switch keyboard pages" : {
       "localizations" : {
         "ja" : {
@@ -63415,6 +63363,7 @@
         }
       }
     },
+    "Tabs" : {},
     "Tailscale" : {
       "localizations" : {
         "ja" : {
@@ -63506,6 +63455,7 @@
         }
       }
     },
+    "Tall" : {},
     "Tap a field to change its style, move it, or remove it. Tap + to add one. Changes save right away." : {
       "localizations" : {
         "ja" : {
@@ -64024,6 +63974,7 @@
         }
       }
     },
+    "Terminal keyboard rows" : {},
     "Terminal label" : {
       "localizations" : {
         "ja" : {
@@ -73840,6 +73791,7 @@
         }
       }
     },
+    "This Host cannot run the swarm board." : {},
     "This Host command is unavailable on native Windows" : {
       "comment" : "Name of a feature that is unavailable, shown under \"This feature is unavailable on the Host\".",
       "localizations" : {
@@ -78103,6 +78055,7 @@
         }
       }
     },
+    "Unlock modifier" : {},
     "Unlock this device to load your saved Hosts." : {},
     "Unnamed subagent" : {
       "localizations" : {
@@ -78214,6 +78167,7 @@
         }
       }
     },
+    "Unread" : {},
     "Unreadable" : {
       "localizations" : {
         "ja" : {
