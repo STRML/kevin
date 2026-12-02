@@ -308,6 +308,47 @@ struct BlockedCardStoreTests {
         #expect(store.content == .none)
     }
 
+    @Test(arguments: ["different process", "different call", "old question"])
+    func aResolvedQuestionOnlySuppressesTheOriginalProcessAndCallAfterReconnect(_ scenario: String) async throws {
+        let fixture = "claude-10-c4-focus-next"
+        let chat = try ScriptChat(fixture, afterSequence: 10)
+        let store = chat.store
+        let oldCall = QuestionFormTests.claudeRequest
+        defer { store.end() }
+        store.readRexRequests = { [oldCall] }
+        store.update(transcript: Self.transcript(pending: [oldCall]), recordEnd: 41)
+        store.show()
+        try await chat.tick()
+        guard case .card(let shown) = store.content else { Issue.record("missing original question"); return }
+        await store.perform(.submitSelection([1, 3]), shownCard: shown)
+        try #require(store.delivery?.phase == .sent)
+        store.update(transcript: Self.transcript(resolved: [oldCall]), recordEnd: 42)
+        try #require(store.delivery == nil)
+        store.cmuxConnectionChanged(false)
+
+        let prior = chat.stamp.holder
+        let stamp = CmuxDialogRead(holder: .init(surfaceID: prior.surfaceID, connectionID: UUID(), pid: prior.pid,
+                                                 program: prior.program, start: scenario == "different process" ? "new birth" : prior.start),
+                                   showsLiveRows: true, localWrites: 0)
+        let nextCall = scenario == "different call"
+            ? ChatPendingRequest(entryID: ChatEntryID("new-ask"), callID: "new-ask", kind: .question,
+                                 toolName: oldCall.toolName, summary: oldCall.summary, questions: oldCall.questions)
+            : oldCall
+        store.readRexRequests = { [nextCall] }
+        store.update(transcript: Self.transcript(pending: [nextCall]), recordEnd: 43)
+        await chat.pane.show(try ScriptChat.screen(fixture, stamp: stamp, sequence: 1))
+        store.cmuxConnectionChanged(true)
+        for _ in 0..<3 { try await chat.tick() }
+        if scenario == "old question" {
+            #expect(store.content == .none)
+        } else {
+            guard case .card(let current) = store.content else { Issue.record("new ask was suppressed: \(scenario)"); return }
+            #expect(current.request?.callID == nextCall.callID)
+            #expect(current.cmuxRead?.holder == stamp.holder)
+        }
+        #expect(await chat.pane.keys == [["enter"]])
+    }
+
     @Test func unconfirmedNoticeRetriesTheSelectedDigitOnce() async throws {
         let fixture = "claude-heads-up-52"
         let chat = try ScriptChat(fixture, afterSequence: 10)

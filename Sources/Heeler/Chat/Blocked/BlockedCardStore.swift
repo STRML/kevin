@@ -832,9 +832,14 @@ final class BlockedCardStore {
     /// The watcher and the final write's immediate read share the same confirmation rule.
     private func holdsDelivery(on read: DialogObservation) -> Bool {
         if let closed = transcriptClosed {
-            if !(closed.accepts(read.screen) || closed.canInspectReplacement(read.screen))
-                || read.result.fingerprint.map({ closed.fingerprint?.matches($0) == true }) == true {
-                return true
+            guard closed.accepts(read.screen) || closed.canInspectReplacement(read.screen) else { return true }
+            if closed.holder != nil && read.screen.cmuxDialogRead?.showsLiveRows != true { return true }
+            if case .unrecognized = read.result { return true }
+            if let dialog = read.result.dialog, closed.fingerprint?.matches(dialog.fingerprint) == true,
+               closed.holder == nil || closed.sameProcess(on: read.screen) {
+                let original = closed.request.card?.request?.callID
+                let current = matchingRequest(for: dialog)?.callID
+                if original == nil || current == nil || current == original { return true }
             }
             transcriptClosed = nil
         }
