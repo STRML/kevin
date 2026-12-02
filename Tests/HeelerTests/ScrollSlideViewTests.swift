@@ -81,11 +81,13 @@ struct ScrollSlideViewTests {
     @MainActor
     private final class Sampler: NSObject {
         private let view: HeelerTerminalView
+        private let sample: () -> Int?
         private(set) var samples: [(token: String?, offset: CGFloat, picture: Int?)] = []
         private var link: CADisplayLink?
 
-        init(_ view: HeelerTerminalView) {
+        init(_ view: HeelerTerminalView, sample: @escaping () -> Int?) {
             self.view = view
+            self.sample = sample
             super.init()
             let link = CADisplayLink(target: self, selector: #selector(tick))
             link.add(to: .main, forMode: .common)
@@ -93,13 +95,27 @@ struct ScrollSlideViewTests {
         }
 
         @objc private func tick() {
-            samples.append((view.presentedFrameToken, view.transform.ty, view.snapshotImage()?.pngData()?.hashValue))
+            samples.append((view.presentedFrameToken, view.transform.ty, sample()))
         }
 
         func stop() {
             link?.invalidate()
             link = nil
         }
+    }
+
+    /// A hash of the pixels of one terminal row, drawn on its own so the
+    /// sample stays cheap enough not to disturb the display tick it runs in.
+    private static func rowHash(_ view: HeelerTerminalView, row: Int) -> Int? {
+        let mapper = view.gridPointMapper
+        let rect = CGRect(
+            x: 0, y: mapper.gridOrigin.y + CGFloat(row) * mapper.cellSize.height,
+            width: view.bounds.width, height: mapper.cellSize.height)
+        let image = UIGraphicsImageRenderer(bounds: rect).image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
+        }
+        guard let data = image.cgImage?.dataProvider?.data else { return nil }
+        return (data as Data).hashValue
     }
 
     private func strips(_ view: UIView) -> [UIImageView] {
@@ -221,7 +237,8 @@ struct ScrollSlideViewTests {
         rig.view.beginSlide()
         rig.view.scrollTouch(translationY: rig.rowHeight)
         try await Task.sleep(for: .milliseconds(200))
-        let sampler = Sampler(rig.view)
+        let bodyRow = 5
+        let sampler = Sampler(rig.view) { Self.rowHash(rig.view, row: bodyRow) }
         defer { sampler.stop() }
         try await Task.sleep(for: .milliseconds(50))
         let sentAt = sampler.samples.count
@@ -237,8 +254,9 @@ struct ScrollSlideViewTests {
         let pixelsAt = after.first { $0.element.picture != picture }.map { $0.offset - sentAt }
         let offsetAt = after.first { abs($0.element.offset - rig.rowHeight) > 0.5 }.map { $0.offset - sentAt }
         let gap = frameAt.flatMap { frame in offsetAt.map { $0 - frame } }
-        let same = swapped && (gap.map { (1...2).contains($0) } ?? false)
-        let detail = "swapped=\(swapped) samples=\(samples.count) frameChangedAtTick=\(frameAt.map(String.init) ?? "never") pixelsChangedAtTick=\(pixelsAt.map(String.init) ?? "never") offsetChangedAtTick=\(offsetAt.map(String.init) ?? "never") gapTicks=\(gap.map(String.init) ?? "none") (the pixels land one display frame after the token, so 1 is exact and 2 is link phase)"
+        let agreement = pixelsAt.flatMap { pixel in offsetAt.map { $0 - pixel } }
+        let same = swapped && (agreement.map { abs($0) <= 1 } ?? false) && (gap.map { (0...2).contains($0) } ?? false)
+        let detail = "swapped=\(swapped) samples=\(samples.count) frameChangedAtTick=\(frameAt.map(String.init) ?? "never") pixelsChangedAtTick=\(pixelsAt.map(String.init) ?? "never") offsetChangedAtTick=\(offsetAt.map(String.init) ?? "never") gapTicks=\(gap.map(String.init) ?? "none") offsetMinusPixelsTicks=\(agreement.map(String.init) ?? "none") (body row \(bodyRow) hashed alone each tick; the offset must change with that row's pixels, within one tick)"
         print("SCROLLGATE G2swap \(same ? "PASS" : "FAIL") \(detail)")
         #expect(same, "\(detail)")
         await rig.session?.end()
