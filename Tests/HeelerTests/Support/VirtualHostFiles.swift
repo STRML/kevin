@@ -34,6 +34,8 @@ actor VirtualHostFiles {
     private(set) var reads: [RemoteFileRange] = []
     private(set) var listings: [RemoteFileListingRequest] = []
     private(set) var statuses: [String] = []
+    /// Bytes reads actually returned, by path, until `drainReturnedBytes()`.
+    private var returned: [String: Int] = [:]
     /// Each harness's added Accounts' directories, as the Host's Account
     /// file lists them.
     private var accountDirectories: [SupportedAgentKind: [String]] = [:]
@@ -193,7 +195,14 @@ actor VirtualHostFiles {
         }
         let start = Int(range.offset)
         let count = min(range.maxBytes, readLimit ?? .max, data.count - start)
+        returned[range.path, default: 0] += count
         return RemoteFileSlice(data: data.subdata(in: start..<(start + count)), length: length)
+    }
+
+    /// The bytes reads returned per path since the last call.
+    func drainReturnedBytes() -> [String: Int] {
+        defer { returned = [:] }
+        return returned
     }
 
     func clearRecords() {

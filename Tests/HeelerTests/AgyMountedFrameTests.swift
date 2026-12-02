@@ -1,6 +1,8 @@
 #if DEBUG
+import Darwin
 import Foundation
 import QuartzCore
+import SwiftUI
 import Testing
 import UIKit
 
@@ -484,6 +486,282 @@ struct AgyMountedFrameTests {
         var builder = AgySyntheticTranscript()
         builder.index = data.reduce(0) { $0 + ($1 == 0x0A ? 1 : 0) }
         try await Self.run(data: data, builder: builder, label: "real")
+    }
+
+    // MARK: Whole surface with a swarm
+
+    private enum Soak {
+        static let root = "/home/dev/.gemini/antigravity-cli"
+        static let coordinator = "48193a76-cd29-4463-9c08-1cf07508f016"
+        static let memberCount = 7
+
+        static func brain(_ id: String) -> String { "\(root)/brain/\(id)" }
+        static var transcript: String { "\(brain(coordinator))/.system_generated/logs/transcript_full.jsonl" }
+        static var swarm: String { "\(brain(coordinator))/.system_generated/swarm" }
+        static func memberID(_ index: Int) -> String { String(format: "7000000%d-1111-4000-8000-000000000001", index) }
+        static func member(_ index: Int) -> String { "\(brain(memberID(index)))/.system_generated/logs/transcript.jsonl" }
+
+        static func category(_ path: String) -> String {
+            if path.hasSuffix("/swarm/board.jsonl") { return "board" }
+            if path.hasSuffix("/swarm/members.json") { return "roster" }
+            if path.hasSuffix("/swarm/view.json") { return "view" }
+            if path.hasSuffix("/logs/transcript_full.jsonl") { return path.contains(coordinator) ? "transcript" : "memberFull" }
+            if path.hasSuffix("/logs/transcript.jsonl") { return "member" }
+            if path.contains("/tasks/") { return "task" }
+            return "other"
+        }
+
+        static var roster: String {
+            let members = (0..<memberCount).map { index in
+                #""worker-\#(index)": {"conversation_id": "\#(memberID(index))", "role": "worker", "phase": "WORKING", "wake_mode": "mentions", "last_read_seq": 1, "killed": false}"#
+            }.joined(separator: ",\n")
+            return """
+                {"title": "Soak Swarm", "members": {
+                "coordinator": {"conversation_id": "\(coordinator)", "role": "coordinator", "phase": "WAITING", "wake_mode": "anything", "killed": false},
+                \(members)}}
+                """
+        }
+
+        static func post(_ seq: Int, bytes: Int) -> String {
+            let fields: [String: Any] = [
+                "seq": seq, "agent": "worker-\(seq % memberCount)", "time": "2026-11-18 11:57:\(String(format: "%02d", seq % 60))",
+                "text": "@coordinator " + SwarmPerfFixture.body(bytes: bytes, seed: seq, citing: seq > 1 ? seq - 1 : nil),
+            ]
+            let data = (try? JSONSerialization.data(withJSONObject: fields)) ?? Data()
+            return String(decoding: data, as: UTF8.self) + "\n"
+        }
+    }
+
+    /// What the agent and its swarm write while the Chat is open: a coordinator step every half second, and on each
+    /// fourth tick a board post and a step for one member.
+    @MainActor
+    private final class SwarmProducer {
+        private let files: VirtualHostFiles
+        private var coordinator: AgySyntheticTranscript
+        private var members: [AgySyntheticTranscript]
+        private var seq: Int
+        private let postBytes: Int
+        private var ticks = 0
+        private(set) var coordinatorSteps = 0
+        private(set) var posts = 0
+
+        init(
+            files: VirtualHostFiles, coordinator: AgySyntheticTranscript, members: [AgySyntheticTranscript], seq: Int,
+            postBytes: Int
+        ) {
+            self.files = files
+            self.coordinator = coordinator
+            self.members = members
+            self.seq = seq
+            self.postBytes = postBytes
+        }
+
+        func step() async {
+            ticks += 1
+            for chunk in coordinator.tail(steps: 1) {
+                await files.append(chunk, to: Soak.transcript)
+                coordinatorSteps += 1
+            }
+            guard ticks.isMultiple(of: 4) else { return }
+            seq += 1
+            posts += 1
+            await files.append(Soak.post(seq, bytes: postBytes), to: Soak.swarm + "/board.jsonl")
+            let index = (ticks / 4) % Soak.memberCount
+            for chunk in members[index].tail(steps: 1) {
+                await files.append(chunk, to: Soak.member(index))
+            }
+        }
+    }
+
+    private struct AgyChatMount: View {
+        let store: ConsoleStore
+        let selected: ConsoleAgent.ID
+        let host: Host
+        let settings: TerminalSettings
+        let handoff = TerminalKeyboardHandoff()
+        let inset = TerminalKeyboardInset()
+
+        var body: some View {
+            if let row = store.detailAgent(for: selected) {
+                AgentChatSurfaceView(
+                    agent: row, program: .agy, console: store, terminal: settings, hosts: [host],
+                    session: store.composerSession(for: row), keyboardHandoff: handoff, keyboardInset: inset,
+                    isOnStage: { true }, onSwitch: { _ in }, onClosed: {}, canOpenTerminal: false,
+                    isOpeningTerminal: false, openTerminal: {}, showChanges: nil, workspaceDrawer: nil,
+                    selectSurface: { _ in })
+                    .id(ConsoleDetailIdentity(shown: .agent(row.id), opening: 1))
+            }
+        }
+    }
+
+    private static func footprintMB() -> Double {
+        #if targetEnvironment(simulator)
+            malloc_zone_pressure_relief(nil, 0)
+            guard let sample = try? ProcessMemorySample.current() else { return 0 }
+            return Double(sample.footprintBytes) / 1_048_576
+        #else
+            return 0
+        #endif
+    }
+
+    private func waitFor(_ what: String, seconds: Int = 30, _ condition: @MainActor () -> Bool) async {
+        for _ in 0..<(seconds * 100) {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("Timed out waiting for \(what)")
+    }
+
+    /// The real Chat surface for an Antigravity agent, through a `ConsoleStore` over virtual Host files, with a swarm
+    /// (roster, board, member transcripts) on the Host and a producer writing to it for `seconds`. Prints a sample
+    /// every ten seconds: footprint, the longest main-actor stall and display-link gap, and the bytes each kind of
+    /// file returned. `scale` multiplies the swarm; the transcript is the 13.5k-step shape. With `sheetOpen`, the
+    /// swarm sheet's content is mounted beside the surface in a second window.
+    private func soak(scale: Int, sheetOpen: Bool, seconds: Int) async throws {
+        let label = "x\(scale)\(sheetOpen ? "-sheet" : "")"
+        let files = VirtualHostFiles(home: "/home/dev")
+        var coordinator = AgySyntheticTranscript()
+        await files.write(coordinator.conversation(steps: 13_565), at: Soak.transcript)
+        await files.write(Soak.roster, at: Soak.swarm + "/members.json")
+        let postBytes = scale > 1 ? 2_500 : 8_000
+        let initialPosts = 285 * scale
+        let board = (1...initialPosts).map { Soak.post($0, bytes: postBytes) }.joined()
+        await files.write(board, at: Soak.swarm + "/board.jsonl")
+        var members: [AgySyntheticTranscript] = []
+        for index in 0..<Soak.memberCount {
+            var transcript = AgySyntheticTranscript()
+            await files.write(transcript.conversation(steps: 600 * scale), at: Soak.member(index))
+            members.append(transcript)
+        }
+
+        let host = Host(address: "tui.example", username: "dev", serverKind: .herdrTUI)
+        let info = AgentInfo(
+            agentStatus: .working, focused: false, paneID: "w1:p1", revision: 1, tabID: "w1:t1", terminalID: "term-1",
+            workspaceID: "w1", agent: ChatProgram.agy.rawValue,
+            agentSession: AgentSessionInfo(
+                agent: ChatProgram.agy.rawValue, kind: .id, source: "herdr:antigravity_cli", value: Soak.coordinator),
+            cwd: "/home/dev/proj", terminalTitleStripped: "~/h/d/proj", title: "~/h/d/proj")
+        let transport = ScriptedTransport(snapshot: .fixture(agents: [info]))
+        await transport.scriptChat(files: files.hostFiles(), agent: Agent(info))
+        let store = ConsoleStore(
+            snapshotRetryDelay: .milliseconds(10), chatPrefetchRetryDelay: .milliseconds(20),
+            chatCache: VolatileChatTranscriptCache(),
+            makeSession: { _, subscriptions in
+                EventsSession(
+                    subscriptions: subscriptions, connect: { transport },
+                    reconnectPolicy: ReconnectPolicy(initialDelay: .milliseconds(10), multiplier: 2, maxDelay: .milliseconds(50)),
+                    keepalive: nil)
+            })
+        store.setHosts([host])
+        defer { store.setHosts([]) }
+        await store.resume()
+        await waitFor("the agy row") { !store.agents.isEmpty }
+        await store.resolveHostPlatform(host.id)
+        await waitFor("the platform") { store.hostPlatforms[host.id] != nil }
+        let row = try #require(store.agents.first)
+        let chat = try #require(store.chatStore(for: row, program: .agy))
+        chat.show()
+
+        let suite = "agy-soak-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = TerminalSettings(
+            themes: .init(defaults: defaults), zoom: .init(defaults: defaults), fonts: .init(defaults: defaults),
+            snippets: .init(defaults: defaults))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(
+            rootView: AgyChatMount(store: store, selected: row.id, host: host, settings: settings))
+        window.isHidden = false
+        var sheetWindow: UIWindow?
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            sheetWindow?.isHidden = true
+            sheetWindow?.rootViewController = nil
+        }
+        await waitFor("the transcript to load") { !chat.conversation.transcript.entries.isEmpty }
+        await waitFor("the swarm") { chat.agySwarm != nil }
+        if sheetOpen {
+            let second = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            second.rootViewController = UIHostingController(
+                rootView: ConsoleSheetContent(ConsoleSheetPresentation(horizontalSizeClass: .compact)) {
+                    ChatSwarmSheet(chat: chat, isHostConnected: true, sheetPresentation: $0)
+                })
+            second.isHidden = false
+            sheetWindow = second
+        }
+
+        let probe = FrameProbe()
+        probe.start()
+        defer { probe.stop() }
+        let heartbeat = Heartbeat()
+        heartbeat.start()
+        defer { heartbeat.stop() }
+        let producer = SwarmProducer(
+            files: files, coordinator: coordinator, members: members, seq: initialPosts, postBytes: postBytes)
+        let producing = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                await producer.step()
+            }
+        }
+        defer { producing.cancel() }
+
+        let startEntries = chat.conversation.transcript.entries.count
+        let startRevision = chat.agySwarm?.boardRevision ?? 0
+        let startPosts = chat.agySwarm?.postCount ?? 0
+        _ = await files.drainReturnedBytes()
+        var footprints: [Double] = []
+        var worstStall = 0.0
+        for sample in 1...(seconds / 10) {
+            try await Task.sleep(for: .seconds(10))
+            let footprint = Self.footprintMB()
+            footprints.append(footprint)
+            worstStall = max(worstStall, heartbeat.longestStallMs)
+            var kinds: [String: Int] = [:]
+            for (path, bytes) in await files.drainReturnedBytes() { kinds[Soak.category(path), default: 0] += bytes }
+            let returned = kinds.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value / 1_024)KB" }.joined(separator: ",")
+            await files.clearRecords()
+            print(
+                "PERF agy.soak scale=\(label) t=\(sample * 10)s footprintMB=\(String(format: "%.1f", footprint)) "
+                    + "mainActorStallMs=\(String(format: "%.1f", heartbeat.longestStallMs)) "
+                    + "frameGapMs=\(String(format: "%.1f", probe.longestGapMs)) hitches=\(probe.hitches) "
+                    + "entries=\(chat.conversation.transcript.entries.count) boardPosts=\(chat.agySwarm?.postCount ?? 0) "
+                    + "boardRevision=\(chat.agySwarm?.boardRevision ?? 0) produced=\(producer.coordinatorSteps)steps/\(producer.posts)posts "
+                    + "returned[\(returned)]")
+            heartbeat.reset()
+            probe.resetGaps()
+        }
+        producing.cancel()
+        await waitFor("the last steps to show", seconds: 15) {
+            chat.conversation.transcript.entries.count > startEntries
+        }
+
+        let first = footprints.dropFirst(2).first ?? footprints.first ?? 0
+        let last = footprints.last ?? 0
+        print(
+            "PERF agy.soak.summary scale=\(label) seconds=\(seconds) footprintFirstMB=\(String(format: "%.1f", first)) "
+                + "footprintLastMB=\(String(format: "%.1f", last)) peakMB=\(String(format: "%.1f", footprints.max() ?? 0)) "
+                + "worstMainActorStallMs=\(String(format: "%.1f", worstStall)) frameWaitTimeouts=\(probe.timeouts)")
+        #expect(chat.conversation.transcript.entries.count > startEntries, "the Chat never showed the \(producer.coordinatorSteps) appended steps (\(label))")
+        #expect((chat.agySwarm?.boardRevision ?? 0) > startRevision, "the swarm board never advanced (\(label))")
+        #expect((chat.agySwarm?.postCount ?? 0) > startPosts, "the swarm showed none of the \(producer.posts) new posts (\(label))")
+        #expect(worstStall < 250, "the main actor stalled \(worstStall) ms (\(label)); a 250 ms diagnostic bar")
+        #expect(last - first < 40, "the footprint grew \(last - first) MB between \(first) and \(last) MB (\(label)); a 40 MB diagnostic bar")
+    }
+
+    @Test(.timeLimit(.minutes(8))) func aMountedAgyChatWithATenTimesSwarmHoldsItsFootprintAndFrameGapsForThreeMinutes() async throws {
+        let seconds = ProcessInfo.processInfo.environment["HEELER_SOAK_SECONDS"].flatMap(Int.init) ?? 180
+        try await soak(scale: 10, sheetOpen: false, seconds: seconds)
+    }
+
+    @Test(.timeLimit(.minutes(8))) func aMountedAgyChatWithATenTimesSwarmAndItsSheetOpenHoldsItsFootprintAndFrameGaps() async throws {
+        let seconds = ProcessInfo.processInfo.environment["HEELER_SOAK_SECONDS"].flatMap(Int.init) ?? 180
+        try await soak(scale: 10, sheetOpen: true, seconds: seconds)
+    }
+
+    @Test(.timeLimit(.minutes(4))) func aMountedAgyChatWithAOneTimesSwarmHoldsItsFootprintAndFrameGaps() async throws {
+        try await soak(scale: 1, sheetOpen: false, seconds: 60)
     }
 }
 #endif
