@@ -171,6 +171,29 @@ struct CmuxChatProjectionTests {
         #expect(await f.typed() == [.input(f.held, text: "one\ntwo", paste: true)])
     }
 
+    @Test(.timeLimit(.minutes(1))) func aRetainedCardsRetrySettlesUncertainInputOnTheCurrentConnection() async throws {
+        let f = Fixture()
+        let p = try await f.connect()
+        defer { p.end() }
+        await f.seed(start: "one")
+        await f.answerAttaches()
+        let io = p.chatScreenIO(f.pane)
+        _ = try await io.readScreen()
+        await f.link.script { command in
+            if case .input = command { throw CmuxFailure.deliveryUnknown }
+        }
+        let write = try #require(io.writeAnswer)
+        await #expect(throws: CmuxFailure.deliveryUnknown) { _ = try await write(.paste("answer"), { _ in true }, nil) }
+        await f.link.script(nil)
+        await f.answerAttaches(generation: 2)
+        try f.inventory(2)
+        try await waitForProjection("the second connection") { p.generation == 2 && !p.isAwaitingSnapshot }
+        let prepare = try #require(io.prepareAnswerRetry)
+        try await prepare()
+        #expect(await f.link.commands.contains { $0.0 == 2 && $0.1 == .settle(f.held) })
+        #expect(await f.typed() == [.input(f.held, text: "answer", paste: true)])
+    }
+
     @Test(.timeLimit(.minutes(1))) func aStalledReadOrWriteEndsAndOnlyDefiniteRefusalsAreSafeToRetry() async throws {
         let f = Fixture()
         let p = try await f.connect(deadline: .milliseconds(120))

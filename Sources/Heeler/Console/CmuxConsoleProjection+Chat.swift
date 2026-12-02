@@ -94,6 +94,10 @@ extension CmuxConsoleProjection {
             guard let self, let write = self.typing(paneID).blockedScreen.writeAnswer else { throw CmuxFailure.notConnected }
             return try await write(input, check, atWrite)
         }
+        io.prepareAnswerRetry = { [weak self] in
+            guard let self else { throw CmuxFailure.notConnected }
+            try await self.typing(paneID).prepareAnswerRetry()
+        }
         io.sendHeadsUpDigit = { [weak self] digit, stamp, authorized in
             guard let self else { throw CmuxFailure.notConnected }
             try await self.typing(paneID).sendHeadsUpDigit(digit, from: stamp, whileShowing: authorized)

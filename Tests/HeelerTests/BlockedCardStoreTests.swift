@@ -22,7 +22,8 @@ struct BlockedCardStoreTests {
 
         init(_ fixture: String, live: Bool = true, terminalTypesBeforeWrite: Bool = false,
              readGate: ScriptedTransportCallGate? = nil, manuallyTimed: Bool = false,
-             afterSequence: Int? = nil, loseReply: Bool = false, replyGate: ScriptedTransportCallGate? = nil) throws {
+             afterSequence: Int? = nil, loseReply: Bool = false, replyGate: ScriptedTransportCallGate? = nil,
+             prepareRetry: ScriptedTransportCallGate? = nil) throws {
             let pane = FakePane(try Self.screen(fixture, stamp: stamp, live: live))
             self.pane = pane
             let clock = self.clock
@@ -47,6 +48,7 @@ struct BlockedCardStoreTests {
                 case .paste(let text): await pane.paste(text)
                 }
             }
+            if let prepareRetry { io.prepareAnswerRetry = { await prepareRetry.waitUntilOpen() } }
             let readAndType = io.typeWhileShowing
             if let afterSequence {
                 let fence = CmuxAnswerFence(connection: stamp.holder.connectionID, pane: "pane", attachment: 1, sequence: afterSequence)
@@ -57,7 +59,7 @@ struct BlockedCardStoreTests {
                         if let atWrite { return await atWrite(screen) }
                         return true
                     }
-                    if let replyGate { await replyGate.waitUntilOpen() }
+                    if atWrite == nil, let replyGate { await replyGate.waitUntilOpen() }
                     if loseReply { throw CmuxFailure.deliveryUnknown }
                     return fence
                 }
@@ -87,6 +89,15 @@ struct BlockedCardStoreTests {
             screen.cmuxFrame = .init(connection: stamp.holder.connectionID, pane: "pane", attachment: 1, sequence: sequence)
             screen.claudeRun = stamp.holder.connectionID
             return screen
+        }
+
+        static func entered(_ gate: ScriptedTransportCallGate) async -> Bool {
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(5)
+            while await gate.entryCount == 0 && clock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return await gate.entryCount > 0
         }
 
         func tick() async throws {
@@ -276,13 +287,9 @@ struct BlockedCardStoreTests {
         try await chat.tick()
         guard case .card(let card) = store.content else { Issue.record("missing recorded question"); return }
         let submit = Task { await store.perform(.submitSelection([1, 3]), shownCard: card) }
-        var budget = PollBudget(.seconds(3))
-        while await gate.entryCount == 0 && budget.hasTimeLeft {
-            try? await Task.sleep(for: .milliseconds(5))
-            budget.charge()
+        guard await ScriptChat.entered(gate) else {
+            await gate.open(); await submit.value; Issue.record("write did not reach its receipt"); return
         }
-        let entered = await gate.entryCount
-        if entered == 0 { await gate.open(); await submit.value; Issue.record("write did not reach its receipt"); return }
         #expect(store.delivery?.phase == .answering)
         #expect(store.delivery?.request.selection == "Red, Blue")
         store.update(transcript: Self.transcript(resolved: [call]), recordEnd: 42)
@@ -321,6 +328,45 @@ struct BlockedCardStoreTests {
         _ = await (first, duplicate)
         #expect(await chat.pane.keys == [["2"], ["2"]])
         #expect(store.headsUpDelivery?.phase == .sent)
+    }
+
+    @Test func aQuestionStartingWhileNoticeRetryWaitsKeepsTheFailedNoticePinned() async throws {
+        let notice = "claude-heads-up-52"
+        let prepare = ScriptedTransportCallGate()
+        let questionWrite = ScriptedTransportCallGate()
+        let chat = try ScriptChat(notice, afterSequence: 10, loseReply: true,
+                                  replyGate: questionWrite, prepareRetry: prepare)
+        let store = chat.store
+        defer {
+            store.end()
+            Task { await prepare.open(); await questionWrite.open() }
+        }
+        store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        let shown = try #require(store.headsUp)
+        await #expect(throws: ClaudeHeadsUp.DeliveryUnknown.self) { try await store.answerHeadsUp("2", shown: shown) }
+        let receipt = try #require(store.headsUpDelivery)
+        let retry = Task { await store.retryDelivery(receipt) }
+        try #require(await ScriptChat.entered(prepare))
+
+        let question = try ScriptChat.screen("claude-39-c8-phone-question-titled-rule", stamp: chat.stamp, sequence: 11)
+        await chat.pane.show(question)
+        try await chat.tick()
+        try await chat.tick()
+        guard case .card(let card) = store.content else { Issue.record("missing concurrent question"); return }
+        await chat.pane.react(to: ["1"], with: try ScriptChat.screen(notice, stamp: chat.stamp, sequence: 12))
+        let answer = Task { await store.perform(.choose(ordinal: 1), shownCard: card) }
+        try #require(await ScriptChat.entered(questionWrite))
+        await prepare.open()
+        await retry.value
+
+        #expect(store.progress == .acting)
+        #expect(store.headsUpDelivery === receipt)
+        #expect(receipt.phase == .notDelivered)
+        await #expect(throws: (any Error).self) { try await store.answerHeadsUp("2", shown: shown) }
+        #expect(await chat.pane.keys == [["2"], ["1"]])
+        await questionWrite.open()
+        await answer.value
     }
 
     @Test func aLostWriteReplyKeepsItsChoiceAndOffersAnExplicitRetry() async throws {

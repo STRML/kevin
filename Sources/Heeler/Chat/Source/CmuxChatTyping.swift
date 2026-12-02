@@ -122,13 +122,15 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
             guard case .acknowledged(let fence) = delivery else { throw CmuxFailure.deliveryUnknown }
             return fence
         }
-        io.prepareAnswerRetry = {
-            if self.state.needsSettlement { try await self.withInput(acceptSettlement: true) { _ in } }
-        }
+        io.prepareAnswerRetry = { try await self.prepareAnswerRetry() }
         io.sendHeadsUpDigit = { digit, stamp, authorized in
             try await self.sendHeadsUpDigit(digit, from: stamp, whileShowing: authorized)
         }
         return io
+    }
+
+    func prepareAnswerRetry() async throws {
+        if state.needsSettlement { try await withInput(acceptSettlement: true) { _ in } }
     }
 
     private func withAttach<T>(_ body: @MainActor (CmuxChatAttach) async throws -> T) async throws -> T {

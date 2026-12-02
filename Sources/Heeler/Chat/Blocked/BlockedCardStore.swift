@@ -196,32 +196,33 @@ final class BlockedCardStore {
     @ObservationIgnored private var newestFrame: CmuxAnswerFence?
     @ObservationIgnored private var transcriptClosed: AnswerDelivery?
     private(set) var headsUpAnswered = false
-    @ObservationIgnored private var headsUpAttempt: UUID?
 
     private func showHeadsUp(_ next: ClaudeHeadsUp.Shown?) {
         guard next != headsUp else { return }
         if next?.offer != headsUp?.offer || next?.run != headsUp?.run {
-            headsUpAttempt = nil
             headsUpAnswered = false
         }
         headsUp = next
     }
 
     func answerHeadsUp(_ digit: String, shown: ClaudeHeadsUp.Shown) async throws {
-        guard headsUp == shown, !headsUpAnswered, headsUpAttempt == nil, headsUpDelivery == nil, progress != .acting else { throw TransportError.cancelled }
-        let receipt = beginDelivery(.headsUp(shown, digit))
-        let attempt = UUID()
-        headsUpAttempt = attempt
-        defer { if headsUpAttempt == attempt { headsUpAttempt = nil } }
+        guard headsUp == shown, !headsUpAnswered, headsUpDelivery == nil, progress != .acting else {
+            throw TransportError.cancelled
+        }
+        try await sendHeadsUp(digit, shown: shown, receipt: beginDelivery(.headsUp(shown, digit)))
+    }
+
+    private func sendHeadsUp(_ digit: String, shown: ClaudeHeadsUp.Shown, receipt: AnswerDelivery) async throws {
         do {
+            guard headsUpDelivery === receipt, progress != .acting else { throw TransportError.cancelled }
             receipt.lastWrite = try await shown.send(digit, io: io, fenced: true) { [weak self] in
-                self?.headsUpAttempt == attempt && self?.headsUp == shown
+                self?.headsUpDelivery === receipt && self?.headsUp == shown && self?.progress != .acting
             }
         } catch {
             finishWrite(receipt, succeeded: false)
             throw error
         }
-        if headsUpAttempt == attempt {
+        if headsUpDelivery === receipt {
             headsUpAnswered = true
             finishWrite(receipt, succeeded: true)
         }
@@ -849,12 +850,11 @@ final class BlockedCardStore {
         }
         let retry = receipt.request
         if case .headsUp(let original, let digit) = retry {
+            guard progress != .acting else { receipt.phase = .notDelivered; return }
             guard let shown = ClaudeHeadsUp.Shown.read(read.screen), shown.run == original.run,
                   shown.offer == original.offer else { closeHeadsUp(); requestClaudeRead(); return }
-            closeHeadsUp()
             headsUp = shown
-            headsUpAnswered = false
-            do { try await answerHeadsUp(digit, shown: shown) } catch {}
+            try? await sendHeadsUp(digit, shown: shown, receipt: receipt)
             return
         }
         guard let expected = retry.card, let current = read.result.dialog,
