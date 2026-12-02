@@ -104,6 +104,8 @@ enum GitHubGraphQL {
             errors.contains { $0.type == "RATE_LIMITED" }
             || (response.headers["x-ratelimit-remaining"] == "0" && (!errors.isEmpty || run.exitStatus != 0))
             || ([403, 429].contains(response.status) && (message ?? run.errorOutput).localizedCaseInsensitiveContains("rate limit"))
+            || response.status == 429
+            || (message ?? run.errorOutput).contains("HTTP 429")
         if rateLimited {
             return .rateLimited(retryAt: retryTime(response.headers, now: now))
         }

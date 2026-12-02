@@ -181,6 +181,32 @@ struct GitHubTransientFailureTests {
         #expect(rig.store.retry(showing: .pullRequest, on: rig.host) == nil)
     }
 
+    @Test func aPlainTooManyRequestsWithNoHintIsARateLimitAskedAgainWithBackoff() {
+        let search = [GitHubListRead.Search(kind: .pullRequest, query: "is:open")]
+        let outcome = Self.frames(1, out: "", err: "gh: HTTP 429")
+        guard case .failure(let failure) = GitHubListRead.result(of: outcome, searches: search, at: .now) else {
+            Issue.record("a 429 must fail")
+            return
+        }
+        #expect(failure == .rateLimited(retryAt: nil))
+        #expect(failure.retryDelay(attempt: 0, now: .now) == .seconds(1))
+    }
+
+    @Test func aRetryForAFilterThatChangedOrASegmentThatWentReadsNothing() async throws {
+        let rig = rig([Self.failing("gh: HTTP 502")])
+        var search = GitHubListFilter()
+        search.repository = .owner("octo")
+        rig.store.setFilter(search, for: .pullRequest)
+        await rig.store.appear(showing: .pullRequest)
+        let before = rig.gh.runs
+        await rig.sleeper.waitForSleeps(1)
+        rig.store.setFilter(GitHubListFilter(), for: .pullRequest)
+        await rig.sleeper.release()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(rig.gh.runs == before)
+        #expect(rig.store.retry(showing: .pullRequest, on: rig.host) == nil)
+    }
+
     @Test func aRateLimitWithAnEndIsAskedAgainOnlyAfterIt() async {
         let now = Date(timeIntervalSince1970: 1_000)
         #expect(GitHubReadFailure.rateLimited(retryAt: now.addingTimeInterval(30)).retryDelay(attempt: 4, now: now)
@@ -247,7 +273,7 @@ struct GitHubTransientFailureTests {
         #expect(GitHubReadFailure.timedOut.retryDelay(attempt: 3, now: now) == .seconds(8))
         #expect(GitHubReadFailure.rateLimited(retryAt: now.addingTimeInterval(90)).retryDelay(attempt: 0, now: now)
             == .seconds(91))
-        #expect(GitHubReadFailure.rateLimited(retryAt: nil).retryDelay(attempt: 0, now: now) == nil)
+        #expect(GitHubReadFailure.rateLimited(retryAt: nil).retryDelay(attempt: 2, now: now) == .seconds(4))
         #expect(GitHubReadFailure.notSignedIn.retryDelay(attempt: 0, now: now) == nil)
         #expect(GitHubReadFailure.failed("gh: HTTP 404").retryDelay(attempt: 0, now: now) == nil)
         #expect(GitHubReadFailure.offline.retryDelay(attempt: 0, now: now) == nil)

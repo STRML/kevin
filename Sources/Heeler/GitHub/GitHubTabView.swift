@@ -128,8 +128,15 @@ struct GitHubListScreen: View {
     /// shows rather than the list.
     private var status: GitHubHostStatus? {
         guard let host = store.selectedHost else { return nil }
+        let state = store.state(of: host)
+        if state.list != nil, let failure = state.failure, !failure.isOutage, store.isConnected(host) {
+            switch failure {
+            case .notInstalled, .notSignedIn: return GitHubHostStatus(kind: .failed(failure))
+            default: break
+            }
+        }
         return GitHubHostStatus(
-            failure: store.state(of: host).failure, isConnected: store.isConnected(host),
+            failure: state.failure, isConnected: store.isConnected(host),
             retryAt: store.retry(showing: kind, on: host)?.at)
     }
 
@@ -191,9 +198,11 @@ struct GitHubListScreen: View {
     private func screen(for host: GitHubHost) -> Screen {
         let state = store.state(of: host)
         let isConnected = store.isConnected(host)
+        // With a list read earlier, gh missing or signed out leaves the rows
+        // and says so in the title bar, with Check Again in the Host menu.
         switch state.failure {
-        case .notInstalled(let isMac): return .setup(.install(isMac: isMac))
-        case .notSignedIn: return .setup(.signIn)
+        case .notInstalled(let isMac) where state.list == nil: return .setup(.install(isMac: isMac))
+        case .notSignedIn where state.list == nil: return .setup(.signIn)
         default:
             // A changed filter keeps its row, whatever its read found.
             if !store.filter(for: kind).isDefault || state.list != nil || state.isReading

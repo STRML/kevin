@@ -404,15 +404,15 @@ enum GitHubRetry {
 extension GitHubReadFailure {
     /// How long to wait before asking again by itself, or nil when asking
     /// again cannot help: gh missing, no token, an answer that will stay a
-    /// refusal, a rate limit with no end given, or a Host that is offline,
-    /// whose connecting is what asks again.
+    /// refusal, or a Host that is offline, whose connecting is what asks
+    /// again. A rate limit waits for the end GitHub gave, else the backoff.
     func retryDelay(attempt: Int, now: Date) -> Duration? {
         switch self {
-        case .serviceTrouble, .timedOut:
+        case .serviceTrouble, .timedOut, .rateLimited(nil):
             GitHubRetry.backoff(attempt: attempt)
         case .rateLimited(let retryAt?):
             .seconds(Int(max(0, retryAt.timeIntervalSince(now)).rounded(.up)) + 1)
-        case .rateLimited(nil), .notInstalled, .notSignedIn, .offline, .unsupported, .failed:
+        case .notInstalled, .notSignedIn, .offline, .unsupported, .failed:
             nil
         }
     }

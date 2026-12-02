@@ -156,6 +156,8 @@ final class GitHubStore {
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var retryTasks: [RetryKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var isTabVisible = false
+    /// The segment the tab last asked to show.
+    @ObservationIgnored private var shownKind: GitHubItem.Kind?
     @ObservationIgnored private let cache: any GitHubListCache
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private var machines: [GitHubHost] = []
@@ -307,7 +309,20 @@ final class GitHubStore {
         retries[filter(for: kind).isDefault ? .list(host.id) : .results(host.id, kind)]
     }
 
-    private func settleRetry(_ key: RetryKey, failure: GitHubReadFailure?, ask: @escaping @MainActor () async -> Void) {
+    /// Whether what the key reads is what the tab shows now: its Host, its
+    /// segment, and for a filter's results the filter it read.
+    private func isShown(_ key: RetryKey, filter: GitHubListFilter?) -> Bool {
+        guard isTabVisible, selectedHost?.id == key.host, let kind = shownKind else { return false }
+        switch key {
+        case .list: return self.filter(for: kind).isDefault
+        case .results(_, let resultsKind): return resultsKind == kind && self.filter(for: kind) == filter
+        }
+    }
+
+    private func settleRetry(
+        _ key: RetryKey, failure: GitHubReadFailure?, filter: GitHubListFilter? = nil,
+        ask: @escaping @MainActor () async -> Void
+    ) {
         let attempt = retries[key]?.attempt ?? 0
         retryTasks[key]?.cancel()
         retryTasks[key] = nil
@@ -321,7 +336,7 @@ final class GitHubStore {
         retryTasks[key] = Task { [weak self, sleep] in
             guard (try? await sleep(delay)) != nil, !Task.isCancelled, let self, generation == self.generation else { return }
             self.retryTasks[key] = nil
-            guard self.isTabVisible, self.selectedHost?.id == key.host else {
+            guard self.isShown(key, filter: filter) else {
                 self.retries[key] = nil
                 return
             }
@@ -389,6 +404,7 @@ final class GitHubStore {
     /// filter changed.
     func appear(showing kind: GitHubItem.Kind) async {
         guard isEnabled else { return }
+        shownKind = kind
         await loadSavedLists()
         guard let host = selectedHost else { return }
         let state = state(of: host)
@@ -420,6 +436,7 @@ final class GitHubStore {
     /// Pull-to-refresh: reads what the segment shows and returns when done.
     func refresh(showing kind: GitHubItem.Kind) async {
         guard isEnabled, let host = selectedHost else { return }
+        shownKind = kind
         let filter = filter(for: kind)
         if filter.isDefault {
             forgetRetry(.list(host.id))
@@ -629,7 +646,7 @@ final class GitHubStore {
         }
         states[host.id]?.results[kind] = landed
         noteUnsupported(landed.failure, on: host)
-        settleRetry(.results(host.id, kind), failure: landed.failure) { [weak self] in
+        settleRetry(.results(host.id, kind), failure: landed.failure, filter: filter) { [weak self] in
             await self?.readResults(kind, filter: filter, on: host)
         }
     }
