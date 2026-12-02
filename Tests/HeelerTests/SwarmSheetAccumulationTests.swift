@@ -96,11 +96,11 @@ struct SwarmSheetAccumulationTests {
             await files.write(transcript, at: transcriptPath)
 
             let start = ContinuousClock.now
-            let next = try #require(
-                await follower.poll(
-                    root: Self.root, coordinatorID: Self.coordinatorID, hasSwarmHint: true,
-                    files: files.hostFiles(), at: Self.baseDate.addingTimeInterval(Double(cycle)),
-                    isCancellation: { _ in false }))
+            let polled = await follower.poll(
+                root: Self.root, coordinatorID: Self.coordinatorID, hasSwarmHint: true,
+                files: files.hostFiles(), at: Self.baseDate.addingTimeInterval(Double(cycle)),
+                isCancellation: { @Sendable _ in false })
+            let next = try #require(polled)
             if next != held { held = next }
             model.warm(swarm: next)
             let tail = Array(next.boardPosts.suffix(30))
