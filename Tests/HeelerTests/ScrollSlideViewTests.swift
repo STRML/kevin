@@ -247,16 +247,24 @@ struct ScrollSlideViewTests {
         try await Task.sleep(for: .milliseconds(100))
         sampler.stop()
         let samples = sampler.samples
+        guard sentAt >= 1, samples.count > sentAt, let last = samples.last else {
+            Issue.record("G2swap: the display link gave \(samples.count) samples, \(sentAt) before the send, so nothing was measured")
+            await rig.session?.end()
+            return
+        }
         let after = samples.enumerated().filter { $0.offset >= sentAt }
-        let token = samples[max(sentAt - 1, 0)].token
-        let picture = samples[max(sentAt - 1, 0)].picture
-        let frameAt = after.first { $0.element.token != token }.map { $0.offset - sentAt }
-        let pixelsAt = after.first { $0.element.picture != picture }.map { $0.offset - sentAt }
+        let before = samples[sentAt - 1]
+        let settled = last.picture
+        let validPixels = before.picture != nil && settled != nil && before.picture != settled
+        let frameAt = after.first { $0.element.token != before.token }.map { $0.offset - sentAt }
+        let pixelsAt = validPixels ? after.first { $0.element.picture == settled }.map { $0.offset - sentAt } : nil
         let offsetAt = after.first { abs($0.element.offset - rig.rowHeight) > 0.5 }.map { $0.offset - sentAt }
         let gap = frameAt.flatMap { frame in offsetAt.map { $0 - frame } }
         let agreement = pixelsAt.flatMap { pixel in offsetAt.map { $0 - pixel } }
-        let same = swapped && (agreement.map { abs($0) <= 1 } ?? false) && (gap.map { (0...2).contains($0) } ?? false)
-        let detail = "swapped=\(swapped) samples=\(samples.count) frameChangedAtTick=\(frameAt.map(String.init) ?? "never") pixelsChangedAtTick=\(pixelsAt.map(String.init) ?? "never") offsetChangedAtTick=\(offsetAt.map(String.init) ?? "never") gapTicks=\(gap.map(String.init) ?? "none") offsetMinusPixelsTicks=\(agreement.map(String.init) ?? "none") (body row \(bodyRow) hashed alone each tick; the offset must change with that row's pixels, within one tick)"
+        let scrolled = rig.view.terminalSession.readViewportText()?.contains("line \(99 + bodyRow) ") == true
+        let same = swapped && scrolled && validPixels && (agreement.map { abs($0) <= 1 } ?? false)
+            && (gap.map { (0...2).contains($0) } ?? false)
+        let detail = "swapped=\(swapped) scrolled=\(scrolled) validPixels=\(validPixels) samples=\(samples.count) frameChangedAtTick=\(frameAt.map(String.init) ?? "never") pixelsChangedAtTick=\(pixelsAt.map(String.init) ?? "never") offsetChangedAtTick=\(offsetAt.map(String.init) ?? "never") gapTicks=\(gap.map(String.init) ?? "none") offsetMinusPixelsTicks=\(agreement.map(String.init) ?? "none") (body row \(bodyRow) hashed alone each tick; pixelsChangedAtTick is the first tick the row equals its settled picture, which must differ from the picture before the send; the offset must change with it, within one tick)"
         print("SCROLLGATE G2swap \(same ? "PASS" : "FAIL") \(detail)")
         #expect(same, "\(detail)")
         await rig.session?.end()
