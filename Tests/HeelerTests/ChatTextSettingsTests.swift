@@ -141,32 +141,46 @@ struct ChatTextSettingsTests {
                 try await Task.sleep(for: .milliseconds(10))
             } while ContinuousClock.now < deadline
         }
-        editor.insertText("one\ntwo\nthree")
+        var expected = "one\ntwo\nthree"
+        editor.insertText(expected)
         try await settle { editor.bounds.height > initialHeight + 1 }
         let middleHeight = editor.bounds.height
         #expect(middleHeight > initialHeight + 1)
         let cap = 5 * editor.draftLineHeight + editor.textContainerInset.top + editor.textContainerInset.bottom
         for line in 4...10 {
-            editor.insertText("\nline \(line)")
+            let addition = "\nline \(line)"
+            expected += addition
+            editor.insertText(addition)
         }
         try await settle { abs(editor.bounds.height - cap) <= 1 && editor.isScrollEnabled }
         #expect(middleHeight < cap && abs(editor.bounds.height - cap) <= 1)
         try #require(editor.isFirstResponder && editor.isScrollEnabled)
-        for text in ["\nnext line", String(repeating: " wrap", count: 35), "\nlast line"] {
-            editor.insertText(text)
-            if text.hasSuffix("wrap") {
+        for (step, addition) in [("line-11", "\nnext line"), ("rewrap", String(repeating: " wrap", count: 35)),
+                                 ("line-12", "\nlast line")] {
+            expected += addition
+            editor.insertText(addition)
+            if step == "rewrap" {
                 window.frame.size.width -= 64
             }
-            try #require(NSMaxRange(editor.selectedRange) == (editor.text as NSString).length)
-            let selection = try #require(editor.selectedTextRange)
+            let end = NSRange(location: (expected as NSString).length, length: 0)
             func caretIsVisible() -> Bool {
+                guard let selection = editor.selectedTextRange else { return false }
                 let caret = editor.caretRect(for: selection.end)
                 let visible = editor.bounds.inset(by: editor.adjustedContentInset).insetBy(dx: -1, dy: -1)
                 return !caret.isEmpty && visible.contains(caret)
             }
-            try await settle { caretIsVisible() }
-            #expect(caretIsVisible(), "width \(width), caret \(editor.caretRect(for: selection.end)), bounds \(editor.bounds), content \(editor.contentSize)")
-            #expect(abs(editor.bounds.height - cap) <= 1 && editor.contentOffset.y > 0)
+            try await settle {
+                editor.text == expected && editor.selectedRange == end && caretIsVisible()
+                    && editor.isScrollEnabled && editor.contentOffset.y > 0 && abs(editor.bounds.height - cap) <= 1
+            }
+            let caret = editor.selectedTextRange.map { editor.caretRect(for: $0.end) }
+            let evidence = "step \(step), width \(width), UTF16 \((editor.text as NSString).length)/\(end.location), "
+                + "selection \(editor.selectedRange), caret \(String(describing: caret)), bounds \(editor.bounds), "
+                + "content \(editor.contentSize), cap \(cap), scroll \(editor.isScrollEnabled), focus \(editor.isFirstResponder)"
+            print("COMPOSER_CARET \(evidence)")
+            #expect(editor.text == expected && editor.selectedRange == end, "\(evidence)")
+            #expect(caretIsVisible(), "\(evidence)")
+            #expect(editor.isScrollEnabled && abs(editor.bounds.height - cap) <= 1 && editor.contentOffset.y > 0, "\(evidence)")
         }
         let lastCaret = editor.caretRect(for: editor.endOfDocument)
         let evidence = "width \(width), end caret \(lastCaret), editor \(editor.bounds), content \(editor.contentSize)"

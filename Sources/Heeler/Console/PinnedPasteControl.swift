@@ -1,11 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// UIKit's paste control, pinned edge to edge inside a plain view that
+/// UIKit's paste control, centered inside a plain view that
 /// takes SwiftUI's frame. SwiftUI's `PasteButton` sizes its control from the
 /// control's own measurement, which can come back 0×0 when it is first laid
 /// out, leaving a blank slot where the glyph belongs. Pinned, the control is
-/// always exactly the frame SwiftUI gives it, and follows that frame if it
+/// sized to the supplied key face or the full slot, and follows that frame if it
 /// changes. Its colors are set here too: `PasteButton`'s glyph is always
 /// white, and in light mode iOS darkens a light tint behind it.
 ///
@@ -17,9 +17,7 @@ import UIKit
 struct PinnedPasteControl: UIViewRepresentable {
     /// Painted opaque by the control behind its glyph.
     let backgroundColor: UIColor
-    /// A fixed corner radius, or nil for a capsule.
-    var cornerRadius: CGFloat? = nil
-    var symbolScale: CGFloat = 1
+    var keyMetrics: TerminalKeyMetrics?
     let paste: (String) -> Void
 
     /// The Direct Input key caps' translucent `secondarySystemFill`
@@ -50,38 +48,39 @@ struct PinnedPasteControl: UIViewRepresentable {
         return PinnedPasteView(
             backgroundColor: backgroundColor.resolvedColor(with: traits),
             foregroundColor: UIColor.label.resolvedColor(with: traits),
-            cornerRadius: cornerRadius, symbolScale: symbolScale, paste: paste)
+            keyMetrics: keyMetrics, paste: paste)
     }
 
     func updateUIView(_ view: PinnedPasteView, context: Context) {
         view.onPaste = paste
-        view.symbolScale = symbolScale
+        view.keyMetrics = keyMetrics
     }
 }
 
 final class PinnedPasteView: UIView {
     var onPaste: (String) -> Void
     private let control: UIPasteControl
-    var symbolScale: CGFloat { didSet { if symbolScale != oldValue { setNeedsLayout() } } }
+    var keyMetrics: TerminalKeyMetrics? { didSet { if keyMetrics != oldValue { setNeedsLayout() } } }
 
     init(
-        backgroundColor: UIColor, foregroundColor: UIColor, cornerRadius: CGFloat?, symbolScale: CGFloat = 1,
+        backgroundColor: UIColor, foregroundColor: UIColor, keyMetrics: TerminalKeyMetrics?,
         paste: @escaping (String) -> Void
     ) {
         onPaste = paste
-        self.symbolScale = symbolScale
+        self.keyMetrics = keyMetrics
 
         let configuration = UIPasteControl.Configuration()
         configuration.displayMode = .iconOnly
-        if let cornerRadius {
-            configuration.cornerStyle = .fixed
-            configuration.cornerRadius = cornerRadius
-        } else {
-            configuration.cornerStyle = .capsule
-        }
         configuration.baseForegroundColor = foregroundColor
         configuration.baseBackgroundColor = backgroundColor
-        control = UIPasteControl(configuration: configuration)
+        if let keyMetrics {
+            configuration.cornerStyle = .fixed
+            configuration.cornerRadius = keyMetrics.radius / keyMetrics.pasteSymbolScale
+            control = RowPasteControl(configuration: configuration)
+        } else {
+            configuration.cornerStyle = .capsule
+            control = UIPasteControl(configuration: configuration)
+        }
         super.init(frame: .zero)
         pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
         control.target = self
@@ -90,9 +89,11 @@ final class PinnedPasteView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        // The system owns the Paste glyph. Scale it while keeping the final
-        // visible control and its tap area pinned to the full supplied bounds.
-        control.bounds = CGRect(x: 0, y: 0, width: bounds.width / symbolScale, height: bounds.height / symbolScale)
+        // Scale the system glyph with the other legends. UIKit draws the key
+        // face at this same scale, including its configured corner radius.
+        let symbolScale = keyMetrics?.pasteSymbolScale ?? 1
+        let size = keyMetrics.map { CGSize(width: $0.face, height: $0.face) } ?? bounds.size
+        control.bounds = CGRect(x: 0, y: 0, width: size.width / symbolScale, height: size.height / symbolScale)
         control.center = CGPoint(x: bounds.midX, y: bounds.midY)
         control.transform = CGAffineTransform(scaleX: symbolScale, y: symbolScale)
     }
@@ -109,5 +110,19 @@ final class PinnedPasteView: UIView {
             guard let text, !text.isEmpty else { return }
             Task { @MainActor in self?.onPaste(text) }
         }
+    }
+}
+
+private extension TerminalKeyMetrics {
+    var pasteSymbolScale: CGFloat { symbol / 17 }
+}
+
+/// The face can be smaller than the row's touch target. Keep the system
+/// control as the touch receiver throughout the surrounding slot.
+private final class RowPasteControl: UIPasteControl {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        if super.point(inside: point, with: event) { return true }
+        guard let slot = superview else { return false }
+        return slot.bounds.contains(convert(point, to: slot))
     }
 }
