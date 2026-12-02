@@ -196,4 +196,49 @@ struct HistoryRowStoreTests {
         #expect(store.newest == 50)
         #expect(store.row(at: 40) == "row 40")
     }
+
+    @Test("a bulk reload older than a gap a poll already saw cannot replace the store")
+    func reloadFencedByObservedPoll() {
+        var store = Store(capacity: 2_000)
+        _ = store.apply(key: key(), historyRows: 900, rows: lines(0..<900), bulk: true)
+        #expect(store.isCurrent)
+        #expect(store.apply(key: key(), historyRows: 1_500, rows: lines(1_260..<1_500), bulk: false) == .needsReload(.gap))
+        #expect(store.observed == 1_500)
+        #expect(!store.isCurrent)
+        #expect(store.apply(key: key(), historyRows: 1_200, rows: lines(1_000..<1_200), bulk: true) == .needsReload(.gap))
+        #expect(store.newest == 900)
+        #expect(store.apply(key: key(), historyRows: 1_500, rows: lines(1_100..<1_500), bulk: true) == .merged(added: 400))
+        #expect(store.oldest == 1_100)
+        #expect(store.newest == 1_500)
+        #expect(store.isCurrent)
+    }
+
+    @Test("an overlapping bulk that ends below the observed history merges but leaves the store not current")
+    func overlappingBulkBelowObserved() {
+        var store = Store(capacity: 2_000)
+        _ = store.apply(key: key(), historyRows: 900, rows: lines(0..<900), bulk: true)
+        _ = store.apply(key: key(), historyRows: 1_500, rows: lines(1_260..<1_500), bulk: false)
+        #expect(store.apply(key: key(), historyRows: 1_200, rows: lines(600..<1_200), bulk: true) == .merged(added: 300))
+        #expect(store.newest == 1_200)
+        #expect(!store.isCurrent)
+    }
+
+    @Test("a poll seen before any load fences an older first load")
+    func pollBeforeLoadFencesOlderLoad() {
+        var store = Store(capacity: 2_000)
+        #expect(store.apply(key: key(), historyRows: 1_500, rows: lines(1_260..<1_500), bulk: false) == .needsReload(.noBaseline))
+        #expect(store.apply(key: key(), historyRows: 1_200, rows: lines(1_000..<1_200), bulk: true) == .needsReload(.gap))
+        #expect(!store.hasBaseline)
+        #expect(store.apply(key: key(), historyRows: 1_500, rows: lines(1_000..<1_500), bulk: true) == .merged(added: 500))
+        #expect(store.isCurrent)
+    }
+
+    @Test("a new key forgets what the old key observed")
+    func newKeyResetsObserved() {
+        var store = Store(capacity: 100)
+        _ = store.apply(key: key(1, 1), historyRows: 1_500, rows: lines(1_400..<1_500), bulk: true)
+        _ = store.apply(key: key(2, 1), historyRows: 20, rows: lines(0..<20), bulk: true)
+        #expect(store.observed == 20)
+        #expect(store.isCurrent)
+    }
 }

@@ -35,6 +35,9 @@ struct HistoryRowStore<Row: Sendable & Equatable>: Sendable {
     private(set) var oldest: UInt64 = 0
     /// A load has landed, even one that held no rows, so `oldest` is a real position in the Mac's numbering.
     private(set) var hasBaseline = false
+    /// The highest `historyRows` any admitted reply of this key has reported, polls included. A bulk reply
+    /// that ends below it was read before a gap the polls already saw, so it cannot replace the store.
+    private(set) var observed: UInt64 = 0
     private var rows: [Row] = []
 
     init(capacity: Int) {
@@ -43,6 +46,10 @@ struct HistoryRowStore<Row: Sendable & Equatable>: Sendable {
 
     var count: Int { rows.count }
     var newest: UInt64 { oldest + UInt64(rows.count) }
+
+    /// The store reaches the newest history any reply has reported, so the last stored row meets the live
+    /// screen. A view shows history only while this holds, and falls back to the live surface otherwise.
+    var isCurrent: Bool { hasBaseline && newest >= observed }
 
     func row(at index: UInt64) -> Row? {
         guard index >= oldest, index < newest else { return nil }
@@ -54,6 +61,7 @@ struct HistoryRowStore<Row: Sendable & Equatable>: Sendable {
     mutating func apply(key replyKey: HistoryKey, historyRows: UInt64, rows incoming: [Row], bulk: Bool) -> Outcome {
         guard UInt64(incoming.count) <= historyRows else { return .ignoredStale }
         guard let admitted = admit(replyKey) else { return .ignoredOtherKey }
+        observed = max(observed, historyRows)
         guard hasBaseline else {
             guard bulk else { return .needsReload(admitted == .cleared ? .otherKey : .noBaseline) }
             return replace(incoming, historyRows: historyRows)
@@ -83,12 +91,14 @@ struct HistoryRowStore<Row: Sendable & Equatable>: Sendable {
         rows = []
         oldest = 0
         hasBaseline = false
+        observed = 0
         return .cleared
     }
 
     /// Starts the store over from a bulk reply. Only a reply newer than what the store holds gets here (an
     /// empty store takes any), so a late reply from before a gap cannot replace newer rows.
     private mutating func replace(_ incoming: [Row], historyRows: UInt64) -> Outcome {
+        guard historyRows >= observed else { return .needsReload(.gap) }
         guard !hasBaseline || historyRows > newest else { return .ignoredStale }
         rows = incoming
         oldest = historyRows - UInt64(incoming.count)
