@@ -77,7 +77,14 @@ enum AgentDisplayDensity: String, CaseIterable, Sendable {
     static let key = "agent.display-density"
     static let defaultValue: Self = .compact
     var toolHeight: CGFloat { self == .compact ? 28 : 36 }
-    func toolRowHeight(hasAction: Bool) -> CGFloat { hasAction ? Self.controlHeight : toolHeight }
+    /// The least height of a tool row. Comfortable draws one that opens as a 44 pt
+    /// touch target. Compact draws it at its content, one line, and routes the
+    /// touches in the gaps beside it to it (`ChatTimelineController.gapTapTarget`);
+    /// a row that does not open is 28 pt.
+    func toolRowHeight(hasAction: Bool) -> CGFloat {
+        guard hasAction else { return toolHeight }
+        return self == .compact ? 0 : Self.controlHeight
+    }
     func showsStatus(typing: Bool, revealed: Bool) -> Bool {
         self == .compact ? revealed : !typing
     }
@@ -86,9 +93,24 @@ enum AgentDisplayDensity: String, CaseIterable, Sendable {
     var bubbleVertical: CGFloat { self == .compact ? 8 : 10 }
     var codeInset: CGFloat { self == .compact ? 8 : 10 }
 
-    func timelineGap(_ usual: CGFloat, startsTurn: Bool = false) -> CGFloat {
+    /// The gap above a row. Compact keeps 6 pt within a turn and 10 pt between
+    /// turns at 100 %, and follows the Chat text size from there, less `slack`:
+    /// the blank room a neighbouring tap-target row already has above and below
+    /// its line. Comfortable keeps the builder's own.
+    func timelineGap(_ usual: CGFloat, startsTurn: Bool = false, percent: Int = 100, slack: CGFloat = 0) -> CGFloat {
         guard self == .compact, usual > 0 else { return usual }
-        return startsTurn || usual >= 20 ? 10 : 6
+        let base: CGFloat = startsTurn || usual >= 20 ? 10 : 6
+        return max(0, base * CGFloat(percent) / 100 - slack)
+    }
+
+    /// How much blank room a tool row has above and below its line of Chat text:
+    /// its height, 44 pt for a tap target and 28 pt for a plain row, around a line
+    /// that grows with the text size. The gap beside such a row is counted from
+    /// the line, so this comes off it.
+    func toolRowSlack(_ kind: ChatToolRowKind?, percent: Int) -> CGFloat {
+        guard self == .compact, let kind else { return 0 }
+        let height = toolRowHeight(hasAction: kind == .actionable)
+        return max(0, (height - ChatTextMetrics.standard.lineHeight * CGFloat(percent) / 100) / 2)
     }
 
     var title: String { self == .compact ? String(localized: "Compact") : String(localized: "Comfortable") }

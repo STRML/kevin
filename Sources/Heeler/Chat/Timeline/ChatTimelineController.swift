@@ -166,6 +166,9 @@ struct ChatTopObstructionTransition: Equatable, Sendable {
 /// is put back where it was, which also covers older history arriving above.
 @MainActor
 final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
+    /// A tap in a gap beside a tool row, which compact draws without a tap target of its own.
+    private lazy var gapTap = UITapGestureRecognizer(target: self, action: #selector(tapGap(_:)))
+    private var pressedGapTarget: ChatRowID?
     var actions: ChatTimelineActions
     weak var timelineModel: ChatTimelineModel?
 
@@ -395,8 +398,14 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
             key.combine(row.revision)
             key.combine(disclosures[id] ?? 0)
             key.combine(row.topSpacing)
+            key.combine(row.followsToolRow)
             key.combine(row.isNested)
-            return (row.seed, row.extent(in: self.traitCollection[ChatDensityTrait.self]), key.finalize())
+            return (
+                row.seed,
+                row.extent(
+                    in: self.traitCollection[ChatDensityTrait.self],
+                    percent: self.traitCollection[ChatPercentTrait.self]),
+                key.finalize())
         }
         layout.isFollowing = { [weak self] in self?.latch.isFollowing ?? true }
         layout.disclosureAnchor = { [weak self] in self?.disclosureAnchor }
@@ -432,6 +441,9 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
             collectionView, indexPath, id in
             collectionView.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: id)
         }
+        gapTap.delegate = self
+        gapTap.cancelsTouchesInView = false
+        collectionView.addGestureRecognizer(gapTap)
         view = collectionView
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self, ChatFontTrait.self, ChatPercentTrait.self, ChatDensityTrait.self]) {
             (self: Self, _: UITraitCollection) in
@@ -2211,5 +2223,78 @@ final class ChatHostingCell: UICollectionViewCell {
         let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
         fitted.size.height = (size.height * scale).rounded(.up) / scale
         return fitted
+    }
+}
+
+// MARK: - Gaps beside tool rows
+
+extension ChatTimelineController: UIGestureRecognizerDelegate {
+    /// In compact a row that opens is drawn at its content, so its tap area is
+    /// the blank gap beside it: a touch in the gap above a row goes to it, and
+    /// where the row above opens too, the gap splits at its midpoint, the upper
+    /// half to the row above. The gap below a row that opens before a row that
+    /// does not is that row's. Nil away from every gap, and in comfortable, whose
+    /// rows draw their own 44 pt targets. Only blank space is routed: a touch
+    /// on a row's content goes to its own controls.
+    func gapTapTarget(at point: CGPoint) -> ChatRowID? {
+        let traits = collectionView.traitCollection
+        let density = traits[ChatDensityTrait.self]
+        guard density == .compact else { return nil }
+        let percent = traits[ChatPercentTrait.self]
+        let probe = CGRect(x: point.x, y: point.y, width: 1, height: 1)
+        guard let attributes = layout.layoutAttributesForElements(in: probe),
+            let cell = attributes.first(where: { $0.frame.contains(point) }),
+            let id = layout.id(at: cell.indexPath.item), let row = rowsByID[id]
+        else { return nil }
+        let gap = row.topSpacing(in: density, percent: percent)
+        guard gap > 0, point.y < cell.frame.minY + gap else { return nil }
+        let opensBelow = row.content.toolRowKind == .actionable
+        var above: ChatRowID?
+        if cell.indexPath.item > 0, let previousID = layout.id(at: cell.indexPath.item - 1),
+            rowsByID[previousID]?.content.toolRowKind == .actionable
+        {
+            above = previousID
+        }
+        switch (above, opensBelow) {
+        case (let above?, true): return point.y < cell.frame.minY + gap / 2 ? above : id
+        case (let above?, false): return above
+        case (nil, true): return id
+        case (nil, false): return nil
+        }
+    }
+
+    /// The row a touch pressed in a gap, kept until it lifts: the timeline may
+    /// insert, reconfigure or fold under the finger, and the tap opens only the
+    /// row it began on. True when the press began in a gap.
+    @discardableResult
+    func beginGapTap(at point: CGPoint) -> Bool {
+        pressedGapTarget = gapTapTarget(at: point)
+        return pressedGapTarget != nil
+    }
+
+    /// Opens the pressed row when the gap under the lift still belongs to it,
+    /// and returns it; nothing opens otherwise.
+    @discardableResult
+    func endGapTap(at point: CGPoint) -> ChatRowID? {
+        defer { pressedGapTarget = nil }
+        guard let pressed = pressedGapTarget, gapTapTarget(at: point) == pressed else { return nil }
+        toggle(pressed)
+        return pressed
+    }
+
+    func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard recognizer === gapTap else { return false }
+        return beginGapTap(at: touch.location(in: collectionView))
+    }
+
+    func gestureRecognizer(
+        _ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+
+    @objc func tapGap(_ recognizer: UITapGestureRecognizer) {
+        guard recognizer.state == .ended else { return }
+        endGapTap(at: recognizer.location(in: collectionView))
     }
 }
