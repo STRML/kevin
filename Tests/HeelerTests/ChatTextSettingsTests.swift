@@ -181,4 +181,145 @@ struct ChatTextSettingsTests {
         #expect(ChatTextSettings.bodyPointSize(at: .large) == 17)
         #expect(ChatTextSettings.bodyPointSize(at: .small) == 15)
     }
+
+    // MARK: Compact row spacing
+
+    /// One line of the Chat font at 100 %, as the timeline measures it.
+    private static let line = ChatTextMetrics.standard.lineHeight
+
+    @Test func compactGapsFollowTheChatTextPercentAndComfortableOnesDoNot() {
+        let compact = AgentDisplayDensity.compact
+        #expect(compact.timelineGap(4, percent: 100) == 6)
+        #expect(compact.timelineGap(24, startsTurn: true, percent: 100) == 10)
+        #expect(compact.timelineGap(4, percent: 160) == 9.6)
+        #expect(compact.timelineGap(24, startsTurn: true, percent: 70) == 7)
+        #expect(compact.timelineGap(0, percent: 160) == 0)
+        for percent in [70, 100, 160] {
+            #expect(AgentDisplayDensity.comfortable.timelineGap(24, startsTurn: true, percent: percent) == 24)
+            #expect(AgentDisplayDensity.comfortable.timelineGap(4, percent: percent, slack: 11) == 4)
+        }
+    }
+
+    @Test func aGapNextToATapTargetTakesOffTheBlankSpaceTheTargetAlreadyHas() {
+        let compact = AgentDisplayDensity.compact
+        // A 44 pt row around a 22 pt line has 11 pt of room above and below it.
+        #expect(compact.actionRowSlack(percent: 100) == 11)
+        #expect(compact.timelineGap(10, percent: 100, slack: compact.actionRowSlack(percent: 100)) == 0)
+        #expect(compact.timelineGap(24, startsTurn: true, percent: 100, slack: 11) == 0)
+        // A larger text leaves less room in the same 44 pt, so less is taken off.
+        #expect(abs(compact.actionRowSlack(percent: 160) - 4.4) < 0.001)
+        #expect(abs(compact.timelineGap(24, startsTurn: true, percent: 160, slack: 4.4) - 11.6) < 0.001)
+        #expect(AgentDisplayDensity.comfortable.actionRowSlack(percent: 100) == 0)
+    }
+
+    @Test(arguments: [70, 100, 160])
+    func inCompactNoGapBetweenRowsIsOverHalfALineAtAnyChatTextSize(percent: Int) {
+        let rows = Self.sequence()
+        let half = Self.line * CGFloat(percent) / 100 / 2
+        for (previous, next) in zip(rows, rows.dropFirst()) {
+            let gap = next.topSpacing(in: .compact, percent: percent)
+            #expect(gap <= half + 0.001, "\(previous.id) to \(next.id) at \(percent) %: \(gap) > \(half)")
+        }
+    }
+
+    @Test func comfortableRowGapsAreTheBuildersOwnAtAnyChatTextSize() {
+        for percent in [70, 100, 160] {
+            for row in Self.sequence() {
+                #expect(row.topSpacing(in: .comfortable, percent: percent) == row.topSpacing)
+            }
+        }
+    }
+
+    @Test func aRowBesideAToolRowTakesNoGapInCompactAndOthersKeepTheirs() {
+        let rows = Self.sequence()
+        // assistant, tool summary, user, tool, image tool, assistant
+        let gaps = rows.map { $0.topSpacing(in: .compact, percent: 100) }
+        #expect(gaps == [6, 0, 0, 0, 0, 0])
+    }
+
+    /// What the builder gives a conversation of text, a tool summary, a user's
+    /// message, a tool, a tool that reads an image, and text again.
+    private static func sequence() -> [ChatRow] {
+        let group = ChatToolGroup(
+            summary: "Ran 3 commands", kind: .command, added: nil, removed: nil, failed: 2, isRunning: false,
+            calls: 3, isOpen: false)
+        var image = ChatToolActivity(kind: .fileRead, name: "Read", title: "a.png", status: .succeeded)
+        image.imagePath = "/tmp/a.png"
+        let contents: [ChatRow.Content] = [
+            .assistant(source: "Done.", blocks: []),
+            .toolGroup(group),
+            .user(ChatUserMessage(text: "ok")),
+            .tool(ChatToolActivity(kind: .command, name: "Bash", title: "ls", status: .succeeded)),
+            .tool(image),
+            .assistant(source: "Here.", blocks: []),
+        ]
+        var rows: [ChatRow] = []
+        var previous: ChatRow.Content?
+        for (index, content) in contents.enumerated() {
+            var row = ChatRow(
+                id: .entry(ChatEntryID("r\(index)")), content: content, revision: index,
+                topSpacing: ChatRowBuilder.spacing(before: content, after: previous))
+            row.followsToolRow = previous?.isToolRow ?? false
+            rows.append(row)
+            previous = content
+        }
+        return rows
+    }
+
+    @MainActor @Test func aHostedTimelineTakesTheGapOffARowThatFollowsAToolRowInCompactOnly() async throws {
+        let controller = ChatTimelineController(actions: ChatTimelineActions())
+        let window = try makeWindow(hosting: controller)
+        defer { window.isHidden = true }
+        var generation = 0
+
+        func height(
+            of id: ChatRowID, in density: AgentDisplayDensity, percent: Int, rows: [ChatRow]
+        ) async throws -> CGFloat {
+            controller.setTypography(size: .large, font: .system, percent: percent, density: density)
+            window.updateTraitsIfNeeded()
+            window.layoutIfNeeded()
+            generation += 1
+            controller.apply(ChatTimelineState(generation: generation, revision: generation, rows: rows, isReady: true))
+            var last: CGFloat = 0
+            let deadline = ContinuousClock.now + .seconds(2)
+            while ContinuousClock.now < deadline {
+                window.layoutIfNeeded()
+                let now = controller.cellFrame(of: id)?.height ?? 0
+                if now > 0, now == last { break }
+                last = now
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return try #require(controller.cellFrame(of: id)).height
+        }
+
+        func pair(usual: CGFloat, afterTool: Bool) -> (rows: [ChatRow], user: ChatRowID) {
+            let group = ChatToolGroup(
+                summary: "Ran 3 commands", kind: .command, added: nil, removed: nil, failed: 0, isRunning: false,
+                calls: 3, isOpen: false)
+            let tool = ChatRow(id: .group(ChatEntryID("g")), content: .toolGroup(group), revision: 1, topSpacing: 10)
+            var user = ChatRow(
+                id: .entry(ChatEntryID("u")), content: .user(ChatUserMessage(text: "ok")), revision: 2, topSpacing: usual)
+            user.followsToolRow = afterTool
+            return ([tool, user], user.id)
+        }
+
+        let none = pair(usual: 0, afterTool: true)
+        let after = pair(usual: 24, afterTool: true)
+        let apart = pair(usual: 24, afterTool: false)
+        let flush = try await height(of: none.user, in: .compact, percent: 100, rows: none.rows)
+        // After a tool row the 44 pt row's own room stands for the gap.
+        let compactAfter = try await height(of: after.user, in: .compact, percent: 100, rows: after.rows)
+        #expect(abs(compactAfter - flush) <= 0.5)
+        // Away from one, the compact gap is 10 pt at 100 %.
+        let compactApart = try await height(of: apart.user, in: .compact, percent: 100, rows: apart.rows)
+        #expect(abs(compactApart - flush - 10) <= 0.5)
+        // Comfortable keeps the builder's 24 whatever it follows.
+        let comfortableAfter = try await height(of: after.user, in: .comfortable, percent: 100, rows: after.rows)
+        let comfortableFlush = try await height(of: none.user, in: .comfortable, percent: 100, rows: none.rows)
+        #expect(abs(comfortableAfter - comfortableFlush - 24) <= 0.5)
+        // And the compact gap grows with the Chat text size.
+        let large = try await height(of: apart.user, in: .compact, percent: 160, rows: apart.rows)
+        let largeFlush = try await height(of: none.user, in: .compact, percent: 160, rows: none.rows)
+        #expect(abs(large - largeFlush - 16) <= 0.5)
+    }
 }
