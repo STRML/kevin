@@ -1,0 +1,164 @@
+import CoreGraphics
+import Foundation
+
+/// Runs a ``TerminalScrollSlide`` against a live terminal: the finger moves the
+/// picture at once, and each frame the Host sends that moved its rows takes
+/// those rows off the offset once the frame is on screen. A frame it cannot
+/// read a shift from eases the picture to the grid instead of guessing, and
+/// a slide nothing moves for a moment eases away. Every wait ends on a deadline.
+///
+/// Times are offsets on any monotonic clock; the view feeds it display-link time.
+@MainActor
+final class TerminalScrollSlideDriver {
+    struct Surface {
+        /// The rows the terminal has parsed, top to bottom, or nil when unreadable.
+        var rowTexts: () -> [String]?
+        /// Changes when a new frame reaches the screen; nil when unknown.
+        var frameToken: () -> String?
+        var rowHeight: () -> CGFloat
+        var rows: () -> Int
+        /// Where the picture sits now, including an ease still running.
+        var presentedOffset: () -> CGFloat
+        /// Moves the picture; `easing` runs it to the offset over a short time.
+        var show: (_ offset: CGFloat, _ easing: Bool) -> Void
+    }
+
+    /// How many display ticks a frame may take to show after its rows are read.
+    static let framesBeforeApply = 2
+    /// How long after the last movement the picture goes back to the grid.
+    static let settleAfter: Duration = .milliseconds(250)
+    /// The most rows one frame may move: more is a redraw, not a scroll.
+    static let maximumShift = 12
+
+    private struct Pending {
+        let rows: [String]
+        let shift: Int
+        let token: String?
+        var ticks = 0
+    }
+
+    private let surface: Surface
+    private let matcher = RowShiftMatcher(maximumShift: maximumShift)
+    private var slide: TerminalScrollSlide?
+    private var baseline: [String]?
+    private var pending: Pending?
+    private var fingerDown = false
+    private var gliding = false
+    private var lastMovement: Duration = .zero
+
+    init(surface: Surface) {
+        self.surface = surface
+    }
+
+    /// Whether the display link has anything left to do.
+    var needsTicks: Bool { slide != nil }
+
+    /// The picture's offset now, for tests and the view.
+    var offset: CGFloat { slide?.offset ?? 0 }
+
+    func begin(at now: Duration) {
+        fingerDown = true
+        lastMovement = now
+        let held = surface.presentedOffset()
+        if slide == nil {
+            let height = surface.rowHeight()
+            guard height > 0, surface.rows() > 0 else { return }
+            slide = TerminalScrollSlide(rowHeight: height, screenRows: surface.rows())
+        }
+        slide?.takeOver(offset: held)
+        pending = nil
+        baseline = surface.rowTexts()
+    }
+
+    func drag(by points: CGFloat, at now: Duration) {
+        guard slide != nil else { return }
+        lastMovement = now
+        slide?.drag(by: points)
+        showOffset(easing: false)
+    }
+
+    /// The finger lifted; a glide may follow.
+    func lift(gliding: Bool, at now: Duration) {
+        fingerDown = false
+        self.gliding = gliding
+        lastMovement = now
+    }
+
+    func glideEnded(at now: Duration) {
+        gliding = false
+        lastMovement = now
+    }
+
+    /// Drops the slide where it stands, as a cancelled gesture or a new
+    /// screen does, and puts the picture back on the grid.
+    func cancel() {
+        fingerDown = false
+        gliding = false
+        pending = nil
+        guard slide != nil else { return }
+        slide = nil
+        surface.show(0, false)
+    }
+
+    /// One display tick. Returns whether another is needed.
+    @discardableResult
+    func tick(at now: Duration) -> Bool {
+        guard slide != nil else { return false }
+        if pending != nil {
+            applyPendingIfShown()
+        } else {
+            readNewFrame(at: now)
+        }
+        settleIfIdle(at: now)
+        return slide != nil
+    }
+
+    private func readNewFrame(at now: Duration) {
+        guard let rows = surface.rowTexts() else { return }
+        guard let baseline else {
+            self.baseline = rows
+            return
+        }
+        guard rows != baseline else { return }
+        switch matcher.match(old: baseline, new: rows) {
+        case .shift(let shift) where shift != 0:
+            pending = Pending(rows: rows, shift: shift, token: surface.frameToken())
+            lastMovement = now
+        case .shift:
+            self.baseline = rows
+        case .ambiguous, .unmatched:
+            self.baseline = rows
+            easeBack()
+            lastMovement = now
+        }
+    }
+
+    private func applyPendingIfShown() {
+        guard var held = pending else { return }
+        held.ticks += 1
+        let shown = surface.frameToken() != held.token
+        guard shown || held.ticks >= Self.framesBeforeApply else {
+            pending = held
+            return
+        }
+        pending = nil
+        baseline = held.rows
+        slide?.gridShifted(rows: held.shift)
+        showOffset(easing: false)
+    }
+
+    private func settleIfIdle(at now: Duration) {
+        guard !fingerDown, !gliding, pending == nil, now - lastMovement >= Self.settleAfter else { return }
+        easeBack()
+        slide = nil
+    }
+
+    private func easeBack() {
+        slide?.abandon()
+        surface.show(0, true)
+    }
+
+    private func showOffset(easing: Bool) {
+        surface.show(slide?.offset ?? 0, easing)
+    }
+}

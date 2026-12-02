@@ -45,6 +45,11 @@ struct TerminalScrollSlide: Equatable {
         return offset
     }
 
+    /// A new touch caught the picture where it was, mid-ease or not.
+    mutating func takeOver(offset points: CGFloat) {
+        offset = clamped(points)
+    }
+
     private func clamped(_ value: CGFloat) -> CGFloat {
         min(max(value, -limit), limit)
     }
