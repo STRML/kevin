@@ -336,11 +336,15 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         let isCron: Bool
         let maxIterations: Int?
         let timerCondition: String?
-        /// Fires counted before the loaded steps, and the offsets of the ones
-        /// among them, so a cut keeps the count of the ones it lets go of.
-        var seededFires = 0
+        /// Offsets of the fires seen, kept only when `maxIterations` counts them.
+        /// A seed carries the ones before the cut, and a fire read again from an
+        /// older page is counted once.
         var fireOffsets: [UInt64] = []
-        var firedCount: Int { seededFires + fireOffsets.count }
+        var firedCount: Int { fireOffsets.count }
+        mutating func recordFire(at offset: UInt64) {
+            guard maxIterations != nil, !fireOffsets.contains(offset) else { return }
+            fireOffsets.append(offset)
+        }
     }
 
     /// The rows of the calls already built, so a projection over a long
@@ -487,7 +491,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                     ActiveSchedule(
                         callIndex: nil, isCron: schedule.isCron, maxIterations: schedule.maxIterations,
                         timerCondition: schedule.timerCondition,
-                        seededFires: schedule.seededFires + schedule.fireOffsets.filter { $0 < offset }.count)
+                        fireOffsets: schedule.fireOffsets.filter { $0 < offset })
                 }
         }
 
@@ -930,7 +934,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                     cancelTimers(triggeredBy: [sender], excluding: sender, offset: step.offset, step: step)
                     let workID = Self.taskWorkID(sender)
                     if active.isCron {
-                        active.fireOffsets.append(step.offset)
+                        active.recordFire(at: step.offset)
                         if let workIndex = backgroundIndexByID[workID] {
                             let seenAt = Self.endDate(of: step, launchedAt: transcript.backgroundWork[workIndex].launchedAt)
                             transcript.backgroundWork[workIndex].lastActivityAt =
