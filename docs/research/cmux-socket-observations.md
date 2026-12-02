@@ -372,6 +372,24 @@ Use `--team` for the teammate and `--direct` for the main thread. This exercise 
 calling the tool itself. A lead asking on a teammate's behalf and a pane showing another
 interactive session are separate cases. No phone or APNs delivery was exercised.
 
+### Claude’s Heads up offer
+
+Sam’s build 46 screenshot shows a dim ✦ and “Heads up”, advice, and numbered
+hotkeys above the input box. In Claude Code 2.1.334 the built-in
+`cc-plugin-you-should-know` handles a main-agent `turn.step`. At an eligible
+step it asks a model fork for advice, stores an offer for the current
+session and invalidates `ui.render`. Its `AbovePrompt` component draws the
+text and digit buttons while the turn can continue. The offer is available
+in the live terminal grid independently of a transcript tool call or a
+Blocked hook. The phone checks the live offer and the empty prompt again
+before sending a single digit.
+
+The probe’s `--heads-up` mode enables the plugin in a temporary Claude home
+on the tagged DEV app. The interactive 2.1.334 run submitted a prompt,
+completed 15 synthetic Read steps, and showed no offer. The mock saw no
+proposal fork. The 52- and 100-column fixtures reconstruct the reported
+layout. Appearance, native hotkeys, and VoiceOver remain device checks.
+
 ## Python on the Host
 
 macOS ships `/usr/bin/python3` as a stub until the Command Line Tools or Xcode are installed, and running the stub

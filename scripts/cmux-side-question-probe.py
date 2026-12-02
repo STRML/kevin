@@ -1,6 +1,6 @@
 """Capture a synthetic Claude child question in a fresh heeler-spike workspace on the tagged DEV app.
 
-Use --team for an in-process teammate, --direct for the main-thread control, or neither for a subagent.
+Use --team for a teammate, --direct for the main-thread control, --heads-up for an AbovePrompt offer, or neither for a subagent.
 The printed private temp directory holds the grid, the synthetic Claude home and the mock call trace.
 """
 import argparse
@@ -52,7 +52,21 @@ class Messages(BaseHTTPRequestHandler):
         result = any(b.get("type") == "tool_result" for b in contents)
         names = [tool.get("name") for tool in request.get("tools", [])]
         tool = None
-        if not result and (CHILD in text or self.server.direct and PARENT in text):
+        reply = "Fixture complete."
+        if self.server.heads_up:
+            if "learn: none" in text.lower() or "tag: heads up" in text.lower():
+                who = "side offer"
+                reply = ("learn: In compact chat, the tap area on tool rows is now about 28 pt, smaller than "
+                         "the 44 pt you were told earlier.\ntag: Heads up\nexplain:\n**Compact rows**\nFixture explanation.")
+            elif "Read" in names and self.server.steps < 15:
+                self.server.steps += 1
+                who = "main step"
+                tool = ("Read", {"file_path": str(self.server.directory / "fixture.txt"),
+                                 "offset": self.server.steps, "limit": 1})
+                time.sleep(0.5)
+            else:
+                who = "other"
+        elif not result and (CHILD in text or self.server.direct and PARENT in text):
             who = "child" if CHILD in text else "parent"
             # Emit the same call even if filtered, to record what Claude actually does with it.
             tool = ("AskUserQuestion", {"questions": [{
@@ -77,7 +91,7 @@ class Messages(BaseHTTPRequestHandler):
             delta = {"type": "input_json_delta", "partial_json": json.dumps(tool[1])}
             stop = "tool_use"
         else:
-            block = {"type": "text", "text": "Fixture complete."}
+            block = {"type": "text", "text": reply}
             start = dict(block, text="")
             delta = {"type": "text_delta", "text": block["text"]}
             stop = "end_turn"
@@ -94,24 +108,31 @@ class Messages(BaseHTTPRequestHandler):
                            for name, payload in events), "text/event-stream")
 
 
-def launch_command(directory, binary, port, team):
+def launch_command(directory, binary, port, team, heads_up):
     home = directory / "home"
     home.mkdir(mode=0o700)
     (home / ".claude.json").write_text(json.dumps({
         "hasCompletedOnboarding": True, "theme": "dark",
         "projects": {str(directory): {"hasTrustDialogAccepted": True}},
     }))
+    settings = {}
+    if heads_up:
+        settings["enabledPlugins"] = {"cc-plugin-you-should-know@builtin": True}
+        (home / ".claude").mkdir(exist_ok=True)
+        (home / ".claude/settings.json").write_text(json.dumps(settings))
+        (directory / "fixture.txt").write_text("Synthetic fixture line.\n" * 20)
     return shlex.join(["/usr/bin/env", "-i", "HOME=" + str(home), "PATH=/usr/bin:/bin", "TERM=xterm-256color",
                        "LANG=en_US.UTF-8", "CLAUDE_CODE_NO_FLICKER=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
                        "DISABLE_AUTOUPDATER=1", "ANTHROPIC_AUTH_TOKEN=mock", "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1",
                        "ANTHROPIC_BASE_URL=http://127.0.0.1:%d" % port, str(binary),
-                       "--model", "sonnet", "--permission-mode", "default", "--teammate-mode", "in-process",
-                       "--allowedTools", "Agent(side47-reviewer)",
-                       "--setting-sources", "project", "--strict-mcp-config",
+                       "--settings", json.dumps(settings), "--model", "sonnet", "--permission-mode", "default", "--teammate-mode", "in-process",
+                       "--allowedTools", "Read" if heads_up else "Agent(side47-reviewer)",
+                       "--setting-sources", "user,project" if heads_up else "project", "--strict-mcp-config",
                        "--mcp-config", '{"mcpServers":{}}', "--tools",
                        "Agent,AskUserQuestion,Read,SendMessage" if team else "Agent,AskUserQuestion,Read",
                        "--agents", json.dumps({AGENT: {"description": "Fixture reviewer", "prompt": CHILD,
-                                                       "tools": ["AskUserQuestion", "Read"]}}), PARENT])
+                                                       "tools": ["AskUserQuestion", "Read"]}}),
+                       *([] if heads_up else [PARENT])])
 
 
 def child_refusal(directory, teammate):
@@ -159,15 +180,32 @@ def capture(call, directory, command, args):
     try:
         call("mobile.terminal.viewport", {"surface_id": surface, "client_id": title, "columns": 52, "rows": 44,
                                           "viewport_columns": 52, "viewport_rows": 44})
+        prompted = False
         for _ in range(60):
             grid = call("mobile.terminal.replay", {"surface_id": surface, "anchor": "screen",
                                                     "max_scrollback_rows": 0}).get("render_grid", {})
             text = "".join(s.get("text", "") for s in grid.get("row_spans", []))
-            if grid.get("anchor") == "screen" and "Amber" in text and "Blue" in text and "cancel" in text:
+            if args.heads_up and not prompted and grid.get("anchor") == "screen" and "❯" in text:
+                if pane() is None:
+                    raise RuntimeError("DEV fixture pane changed before the synthetic prompt")
+                call("surface.send_text", {"surface_id": surface, "text": "Summarize the synthetic fixture, one line at a time."})
+                call("surface.send_key", {"surface_id": surface, "key": "enter"})
+                prompted = True
+            if args.heads_up and grid.get("anchor") == "screen" and "Knewthisalready" in text.replace(" ", ""):
+                (directory / "offer.json").write_text(json.dumps(grid))
+                if pane() is None:
+                    raise RuntimeError("DEV fixture pane changed before dismissal")
+                call("surface.send_text", {"surface_id": surface, "text": "0"})
+                time.sleep(1)
+                after = call("mobile.terminal.replay", {"surface_id": surface, "anchor": "screen",
+                                                       "max_scrollback_rows": 0}).get("render_grid", {})
+                (directory / "after-digit.json").write_text(json.dumps(after))
+                return True
+            if not args.heads_up and grid.get("anchor") == "screen" and "Amber" in text and "Blue" in text and "cancel" in text:
                 (directory / "question.json").write_text(json.dumps(grid))
                 print("Claude displayed the question on its live screen.", flush=True)
                 return True
-            if not args.direct and grid.get("anchor") == "screen":
+            if not args.direct and not args.heads_up and grid.get("anchor") == "screen":
                 refusal = child_refusal(directory, args.team)
                 if refusal:
                     (directory / "refusal.json").write_text(json.dumps({"version": args.version, "error": refusal}))
@@ -187,6 +225,7 @@ def main():
     parser.add_argument("--socket", required=True, type=Path)
     routes = parser.add_mutually_exclusive_group()
     routes.add_argument("--team", action="store_true", help="spawn a named in-process teammate")
+    routes.add_argument("--heads-up", action="store_true", help="enable the bundled AbovePrompt plugin")
     routes.add_argument("--direct", action="store_true", help="positive control: ask on the main thread")
     parser.add_argument("--version", choices=["2.1.333", "2.1.334"], default="2.1.334")
     parser.add_argument("--kind", choices=["single", "multi"], required=True)
@@ -199,8 +238,9 @@ def main():
     with ThreadingHTTPServer(("127.0.0.1", 0), Messages) as server:
         server.kind, server.directory = args.kind, directory
         server.team, server.direct = args.team, args.direct
+        server.heads_up, server.steps = args.heads_up, 0
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        command = launch_command(directory, binary, server.server_port, args.team)
+        command = launch_command(directory, binary, server.server_port, args.team, args.heads_up)
         with contextlib.closing(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) as connection:
             connection.settimeout(15)
             connection.connect(str(DEV))
