@@ -276,15 +276,21 @@ struct ScrollSlideViewTests {
         let rig = try await Self.rig()
         defer { rig.window.isHidden = true }
         var hashes = 0
+        var costs: [Double] = []
         let runs = 60
-        let start = ContinuousClock.now
-        for _ in 0..<runs where rig.view.rowPixelHash(5) != nil { hashes += 1 }
-        let elapsed = ContinuousClock.now - start
-        let milliseconds = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
-        let each = milliseconds / Double(runs)
-        let passed = hashes == runs && each < 4
-        print("SCROLLGATE rowHash \(passed ? "PASS" : "FAIL") valid=\(hashes)/\(runs) msEach=\(each) (budget 4 ms of a 16.7 ms tick)")
-        #expect(passed, "valid \(hashes)/\(runs), \(each) ms each")
+        for _ in 0..<runs {
+            let start = ContinuousClock.now
+            if rig.view.rowPixelHash(5) != nil { hashes += 1 }
+            let elapsed = ContinuousClock.now - start
+            costs.append(Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15)
+        }
+        let sorted = costs.sorted()
+        let each = costs.reduce(0, +) / Double(runs)
+        let p95 = sorted[Int(Double(runs) * 0.95)]
+        let worst = sorted[runs - 1]
+        let passed = hashes == runs && each < 4 && p95 < 8
+        print("SCROLLGATE rowHash \(passed ? "PASS" : "FAIL") valid=\(hashes)/\(runs) msMean=\(each) msP95=\(p95) msMax=\(worst) (budget mean 4 ms and p95 8 ms of a 16.7 ms tick)")
+        #expect(passed, "valid \(hashes)/\(runs), mean \(each) ms, p95 \(p95) ms, max \(worst) ms")
         await rig.session?.end()
     }
 

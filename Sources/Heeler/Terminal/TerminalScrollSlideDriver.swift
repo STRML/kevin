@@ -56,11 +56,11 @@ final class TerminalScrollSlideDriver {
         let shift: Int
         let bands: TerminalPinnedBands
         let token: String?
-        /// The row whose pixels a frame changes, and what they were before.
+        /// The row whose pixels a frame changes, and what they were on the last
+        /// tick before the rows changed.
         let probe: (row: Int, before: Int)?
         var ticks = 0
-        /// The tick the token was seen changed; 0 when it had already changed
-        /// by the time the rows were read, so the frame is on screen or about to be.
+        /// The tick the token was seen changed, for a frame with no probe row.
         var shownAtTick: Int?
     }
 
@@ -73,9 +73,10 @@ final class TerminalScrollSlideDriver {
     private var gliding = false
     private var lastMovement: Duration = .zero
     private var bands = TerminalPinnedBands()
-    /// The frame token at the last tick that saw no change, to tell a frame
-    /// already on screen when its rows are read.
-    private var lastToken: String?
+    /// The pixels of the first and last scrolling rows as of the last tick that
+    /// saw no new rows: what a frame's row looked like before the frame, kept
+    /// so a frame already on screen when its rows are read still shows as changed.
+    private var idlePixels: [Int: Int] = [:]
     private var learnedRows: [String]?
     /// Whether this screen's pinned rows are known, even if there are none. A
     /// touch on a screen where they are not only watches: the picture stays on
@@ -108,8 +109,8 @@ final class TerminalScrollSlideDriver {
         slide?.takeOver(offset: observing ? 0 : held)
         pending = nil
         baseline = surface.rowTexts()
-        lastToken = surface.frameToken()
-        if !observing, !bands.isEmpty, !surface.pin(bands) { cancel() }
+        if !observing, !bands.isEmpty, !surface.pin(bands) { return cancel() }
+        captureIdlePixels()
     }
 
     func drag(by points: CGFloat, at now: Duration) {
@@ -189,15 +190,12 @@ final class TerminalScrollSlideDriver {
     }
 
     private func readNewFrame(at now: Duration) {
-        let token = surface.frameToken()
-        let tokenBefore = lastToken
-        lastToken = token
         guard let rows = surface.rowTexts() else { return }
         guard let baseline else {
             self.baseline = rows
             return
         }
-        guard rows != baseline else { return }
+        guard rows != baseline else { return captureIdlePixels() }
         var edges = TerminalPinnedBands.between(old: baseline, new: rows)
         if rows.count != surface.rows() { edges.bottom = 0 }
         switch matcher.match(old: scrolling(baseline, edges), new: scrolling(rows, edges)) {
@@ -207,12 +205,12 @@ final class TerminalScrollSlideDriver {
             bandsKnown = true
             lastMovement = now
         case .shift(let shift) where shift != 0:
-            let presented = tokenBefore != nil && token != tokenBefore
-            pending = Pending(
-                rows: rows, shift: shift, bands: edges, token: token,
-                probe: presented ? nil : probe(old: baseline, new: rows, bands: edges),
-                shownAtTick: presented ? 0 : nil)
+            let held = Pending(
+                rows: rows, shift: shift, bands: edges, token: surface.frameToken(),
+                probe: probe(old: baseline, new: rows, bands: edges))
             lastMovement = now
+            if pixelsShown(held) == true { return commit(held) }
+            pending = held
         case .shift:
             self.baseline = rows
         case .ambiguous, .unmatched:
@@ -231,13 +229,28 @@ final class TerminalScrollSlideDriver {
         return Array(rows[min(bands.top, rows.count)..<min(end, rows.count)])
     }
 
+    /// Remembers the pixels of the first and last scrolling rows, the two the
+    /// offset can keep in view, while no frame is pending.
+    private func captureIdlePixels() {
+        idlePixels = [:]
+        let total = surface.rows()
+        guard !observing, slide != nil, total > 0 else { return }
+        let top = min(bands.top, total - 1)
+        let bottom = max(top, total - 1 - bands.bottom)
+        for row in Set([top, bottom]) {
+            if let pixels = surface.rowPixels(row) { idlePixels[row] = pixels }
+        }
+    }
+
     /// A row the frame changed, on the side of the picture the offset keeps in
-    /// view: the top rows when it slides down, the bottom rows when it slides up.
+    /// view: the top rows when it slides down, the bottom rows when it slides
+    /// up. Its pixels from before the rows changed are the baseline, so a frame
+    /// already on screen when its rows are read still counts as changed.
     private func probe(old: [String], new: [String], bands: TerminalPinnedBands) -> (row: Int, before: Int)? {
         let end = min(max(bands.top, new.count - bands.bottom), new.count, old.count)
         var changed = (min(bands.top, end)..<end).filter { old[$0] != new[$0] && !new[$0].allSatisfy(\.isWhitespace) }
         if (slide?.offset ?? 0) < 0 { changed.reverse() }
-        guard let row = changed.first, let before = surface.rowPixels(row) else { return nil }
+        guard let row = changed.first(where: { idlePixels[$0] != nil }), let before = idlePixels[row] else { return nil }
         return (row, before)
     }
 
@@ -251,12 +264,16 @@ final class TerminalScrollSlideDriver {
             return
         }
         pending = nil
+        commit(held)
+    }
+
+    private func commit(_ held: Pending) {
         baseline = held.rows
-        lastToken = surface.frameToken()
         slide?.gridShifted(rows: held.shift)
         bands = held.bands
         guard surface.pin(bands) else { return cancel() }
         showOffset(easing: false)
+        captureIdlePixels()
     }
 
     /// Whether the probe row's pixels changed; nil when there is no probe.
