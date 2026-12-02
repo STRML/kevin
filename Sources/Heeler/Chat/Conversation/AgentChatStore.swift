@@ -247,9 +247,17 @@ final class AgentChatStore {
     /// Built timeline rows, Markdown memos, and measured row heights kept
     /// across surface mounts while this Agent's Chat store lives.
     let timeline = ChatTimelineModel()
-    /// Pre-parsed Swarm Board Markdown memos and measured card heights kept
-    /// across Swarm tab switches and sheet presentations.
-    let swarmBoard = ChatSwarmBoardModel()
+    /// The open sheet owns its board. A Chat refresh can warm the visible board
+    /// without keeping its Markdown and measured rows after dismissal.
+    @ObservationIgnored private(set) weak var swarmBoard: ChatSwarmBoardModel?
+
+    func swarmBoardForPresentation() -> ChatSwarmBoardModel {
+        if let swarmBoard { return swarmBoard }
+        let board = ChatSwarmBoardModel()
+        swarmBoard = board
+        board.warm(swarm: agySwarm)
+        return board
+    }
     /// The conversation as last read, or why there is none.
     private(set) var conversation: ChatConversationSnapshot
     /// Whether a Chat view is showing this conversation.
@@ -961,7 +969,7 @@ final class AgentChatStore {
         warmedPrefetchKey = nil
         stopLoop()
         timeline.reset()
-        swarmBoard.reset()
+        swarmBoard?.reset()
         blocked.end()
         backgroundWork = ChatBackgroundWork()
         backgroundWorkDismissals = ChatBackgroundWorkDismissals()
@@ -975,7 +983,7 @@ final class AgentChatStore {
         guard !isVisible else { return }
         warmedPrefetchKey = nil
         timeline.reset()
-        swarmBoard.reset()
+        swarmBoard?.reset()
         if !outputs.isEmpty {
             outputs = ChatToolOutputs()
         }
@@ -2426,7 +2434,7 @@ final class AgentChatStore {
         agyScreenEvidence = [:]
         rawAgySwarm = nil
         agySwarm = nil
-        swarmBoard.reset()
+        swarmBoard?.reset()
         needsAgyScreenCheck = true
         lastAgyScreenCheck = nil
         backgroundWork = ChatBackgroundWork()
@@ -2987,6 +2995,16 @@ final class AgentChatStore {
         backgroundWorkDismissals.dismiss(id)
     }
 
+    func publishSwarm(_ snapshot: AgySwarmSnapshot?) {
+        guard snapshot != agySwarm else { return }
+        agySwarm = snapshot
+        swarmBoard?.warm(swarm: snapshot)
+    }
+
+    #if DEBUG
+    var hasActiveChatPoll: Bool { loop != nil }
+    #endif
+
     private func refreshBackgroundWork() {
         var isLive = conversation.readFailure == nil && !conversation.isFromCache
         if case .following = conversation.phase {} else { isLive = false }
@@ -3019,10 +3037,7 @@ final class AgentChatStore {
         } else {
             nextSwarm = nil
         }
-        if nextSwarm != agySwarm {
-            agySwarm = nextSwarm
-            swarmBoard.warm(swarm: nextSwarm)
-        }
+        publishSwarm(nextSwarm)
         let nextRunningForTurns =
             next.rows.contains { $0.isRunning && !$0.isStale } || nextSwarm?.holdsActivePace == true
         if nextRunningForTurns != isBackgroundWorkRunningForTurns {
