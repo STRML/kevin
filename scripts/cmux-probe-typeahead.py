@@ -13,17 +13,24 @@ echoes every byte it gets, types ten characters into that pane only, closes the 
 prints Markdown: for each character, the time from sending it to the `input` reply, and to the
 first replay (polled after the reply) that shows it.
 
+`echo-host` is the accepted baseline: it runs the real Host loop as the app does, attaches, types
+the same ten characters as `input` commands, reads each reply's `after_seq`, and times the first
+`grid` event whose `seq` is above it and shows the text.
+
 Uses only Python's standard library, and only a DEV cmux socket.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import json
+import queue
 import shlex
 import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -31,7 +38,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TIMING = {"ready": 15.0, "shown": 5.0, "poll": 0.01}
 TYPED = "predictive"
-SCENARIOS = ("echo",)
+SCENARIOS = ("echo", "echo-host")
+CLIENT = "heeler-spike-typeahead"
 
 READER = r'''
 import os, termios, tty
@@ -87,21 +95,109 @@ def measure_echo(cmux, surface, timing) -> list:
     return results
 
 
-def report(results) -> bool:
-    print("\n### Echo, cmux replay sample (not through the Host loop, no after_seq)\n")
-    print("| char | input reply (ms) | first replay showing it, polled after the reply (ms) |")
+class HostLoop:
+    """The Host loop's program, run as the app runs it: JSON lines in, JSON lines out."""
+
+    def __init__(self, program: str):
+        self.process = subprocess.Popen(
+            ["/usr/bin/python3", "-I", "-u", "-c", program, "loop", CLIENT],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.events: queue.Queue = queue.Queue()
+        self.attachments: dict = {}
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in self.process.stdout:
+            try:
+                self.events.put(json.loads(line))
+            except ValueError:
+                continue
+
+    def send(self, **command):
+        command.setdefault("deadline", time.clock_gettime(time.CLOCK_MONOTONIC) + 30)
+        surface = command.get("surface_id")
+        if command.get("cmd") in ("input", "key", "detach"):
+            command.setdefault("attachment", self.attachments.get(surface, "0" * 32))
+        self.process.stdin.write(json.dumps(command, ensure_ascii=False).encode() + b"\n")
+        self.process.stdin.flush()
+
+    def expect(self, kind, timeout=5.0, **fields):
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("no %s %s" % (kind, fields))
+            try:
+                event = self.events.get(timeout=remaining)
+            except queue.Empty:
+                continue
+            if event.get("t") == kind and all(event.get(key) == value for key, value in fields.items()):
+                return event
+
+    def result(self, identifier, timeout=5.0):
+        return self.expect("result", timeout=timeout, id=identifier)
+
+    def attach(self, surface, identifier=1):
+        self.send(id=identifier, gen=1, cmd="attach", surface_id=surface)
+        reply = self.result(identifier)
+        if not reply.get("ok"):
+            raise TimeoutError("attach refused: %s" % reply)
+        self.attachments[surface] = reply["attachment"]
+        return reply
+
+    def stop(self):
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+
+
+def measure_host_echo(loop, surface, timing) -> list:
+    """One (input reply ms, first newer screen showing it ms) pair per character. Only a grid event
+    numbered above the reply's `after_seq` can show the character, so an older screen never counts."""
+    loop.expect("inventory", timeout=timing["ready"])
+    loop.attach(surface)
+    loop.expect("grid", timeout=timing["ready"], surface_id=surface)
+    results = []
+    for count in range(1, len(TYPED) + 1):
+        sent = time.monotonic()
+        loop.send(id=count + 1, gen=1, cmd="input", surface_id=surface, text=TYPED[count - 1])
+        reply = loop.result(count + 1)
+        replied = time.monotonic()
+        fence = reply.get("after_seq")
+        shown = None
+        deadline = replied + timing["shown"]
+        while fence is not None and time.monotonic() < deadline:
+            try:
+                event = loop.expect("grid", timeout=max(deadline - time.monotonic(), 0.001), surface_id=surface)
+            except (TimeoutError, AssertionError):
+                break
+            if event.get("seq", 0) > fence and shows({"render_grid": event["grid"]}, TYPED[:count]):
+                shown = time.monotonic()
+                break
+        results.append(((replied - sent) * 1000, None if shown is None else (shown - sent) * 1000))
+    return results
+
+
+def report(results, title, column) -> bool:
+    print("\n### %s\n" % title)
+    print("| char | input reply (ms) | %s (ms) |" % column)
     print("|---|---|---|")
     for index, (replied, shown) in enumerate(results):
         print("| `%s` | %.1f | %s |" % (TYPED[index], replied, "never" if shown is None else "%.1f" % shown))
     seen = [shown for _, shown in results if shown is not None]
     if seen:
-        print("\nMedian to the first replay showing it: %.1f ms over %d of %d characters." % (
-            statistics.median(seen), len(seen), len(results)))
+        print("\nMedian: %.1f ms over %d of %d characters." % (statistics.median(seen), len(seen), len(results)))
     return len(seen) == len(results)
 
 
-def main(argv, connect=None, timing=None) -> int:
-    if argv not in (["echo"],):
+SAMPLE = ("Echo, cmux replay sample (not through the Host loop, no after_seq)",
+          "first replay showing it, polled after the reply")
+BASELINE = ("Echo through the Host loop (a screen numbered above the reply's after_seq)",
+            "first newer screen showing it")
+
+
+def main(argv, connect=None, timing=None, loop_factory=None) -> int:
+    if len(argv) != 1 or argv[0] not in SCENARIOS:
         print(__doc__, file=sys.stderr)
         return 2
     keys = keys_probe()
@@ -134,9 +230,15 @@ def main(argv, connect=None, timing=None) -> int:
             print("Measured through %s." % path)
             failures = (host["Failure"], host["Lost"], host["Unavailable"], OSError, subprocess.SubprocessError)
             try:
-                return 0 if report(measure_echo(cmux, surface, timing)) else 1
-            except failures as error:
-                print("\nThe echo measurement failed: %s" % error)
+                if argv[0] == "echo":
+                    return 0 if report(measure_echo(cmux, surface, timing), *SAMPLE) else 1
+                loop = (loop_factory or (lambda: HostLoop(keys.program())))()
+                try:
+                    return 0 if report(measure_host_echo(loop, surface, timing), *BASELINE) else 1
+                finally:
+                    loop.stop()
+            except failures + (TimeoutError,) as error:
+                print("\nThe %s measurement failed: %s" % (argv[0], error))
                 return 1
         finally:
             cmux.call("workspace.close", {"workspace_id": workspace, "force": True})

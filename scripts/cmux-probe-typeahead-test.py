@@ -26,6 +26,7 @@ def load(name, file):
 
 
 KEYS_TEST = load("probe_keys_test", "cmux-probe-keys-test.py")
+HOST_TEST = load("host_loop_test", "cmux-host-loop-test.py")
 PROBE = load("probe_typeahead", "cmux-probe-typeahead.py")
 MINE = KEYS_TEST.MINE
 MINE_WORKSPACE = KEYS_TEST.MINE_WORKSPACE
@@ -89,7 +90,7 @@ class ProbeTypeaheadTests(unittest.TestCase):
         self.assertEqual(status, 0, output)
         for character in PROBE.TYPED:
             self.assertIn("| `%s` |" % character, output)
-        self.assertIn("Median to the first replay showing it:", output)
+        self.assertIn("Median:", output)
         self.assertIn("over 10 of 10 characters", output)
 
     def test_a_character_that_never_shows_fails_the_run_and_still_closes_the_workspace(self):
@@ -117,6 +118,43 @@ class ProbeTypeaheadTests(unittest.TestCase):
         self.assertEqual(status, 1, output)
         self.assertEqual([m for m, _ in pane.calls if m.endswith("input")], [])
         self.assertEqual(pane.calls[-1][0], "workspace.close")
+
+
+class EchoFake(HOST_TEST.FakeCmux):
+    """A cmux whose pane echoes what is typed into it, unless `mute`."""
+
+    def __init__(self, mute=False):
+        super().__init__()
+        self.mute = mute
+        self.screens[HOST_TEST.ONE] = "> "
+
+    def _mobile_terminal_input(self, params):
+        with self.lock:
+            if not self.mute and params["surface_id"] in self.screens:
+                self.screens[params["surface_id"]] += params["text"]
+        return super()._mobile_terminal_input(params)
+
+
+class ProbeHostLoopTests(unittest.TestCase):
+    def measure(self, fake):
+        loop = HOST_TEST.Loop(self, fake=fake)
+        return PROBE.measure_host_echo(loop, HOST_TEST.ONE, {"ready": 3.0, "shown": 0.6, "poll": 0.001})
+
+    def test_times_each_character_to_the_first_screen_numbered_above_its_reply(self):
+        results = self.measure(EchoFake())
+        self.assertEqual(len(results), len(PROBE.TYPED))
+        self.assertTrue(all(shown is not None and shown >= replied for replied, shown in results), results)
+
+    def test_a_pane_that_never_shows_the_character_is_never(self):
+        results = self.measure(EchoFake(mute=True))
+        self.assertTrue(all(shown is None for _, shown in results), results)
+
+    def test_the_run_prints_the_baseline_table_and_fails_when_a_character_never_shows(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            PROBE.report([(1.0, 2.0), (1.0, None)], *PROBE.BASELINE)
+        self.assertIn("a screen numbered above the reply's after_seq", output.getvalue())
+        self.assertIn("| never |", output.getvalue())
 
 
 if __name__ == "__main__":
