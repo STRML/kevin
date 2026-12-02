@@ -24,6 +24,7 @@ struct ConsoleView: View {
     @State var listTab: ConsoleTab? = nil
     @State var isSettingsTabSelected = false
     @State var isUsageTabSelected = false
+    @State var isSwarmsTabSelected = false
     @State var isGitHubTabSelected = false
     @State var isShowingGitHubListMenu = false
     @State var gitHubListMenuTitleFrame: CGRect? = nil
@@ -269,6 +270,13 @@ struct ConsoleView: View {
                 MainActorContent { usageTab() }
             }
             .hidden(!tabVisibility.isShown(.usage))
+            Tab(ConsoleTab.swarms.title, systemImage: ConsoleTab.swarms.symbol, value: ConsoleTab.swarms) {
+                SwarmsTabView(
+                    console: console, terminal: terminal, isSelected: currentTab == .swarms,
+                    tabMenu: AnyView(tabMenu(for: .swarms)))
+            }
+            .badge(console.swarmTab.unseenBells)
+            .hidden(!tabVisibility.isShown(.swarms))
             Tab(value: ConsoleTab.settings) {
                 MainActorContent { settingsView() }
                     .id(settingsTabGeneration)
@@ -285,6 +293,9 @@ struct ConsoleView: View {
         .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidConnect)) { _ in
             keyboardHandoff.keyboardCameUp()
         }
+        .onChange(of: tabVisibility.isShown(.swarms)) { _, isShown in
+            if !isShown { isSwarmsTabSelected = false }
+        }
     }
 
     var selectedTab: Binding<ConsoleTab> {
@@ -292,6 +303,7 @@ struct ConsoleView: View {
             get: {
                 if isSettingsTabSelected { return .settings }
                 if isUsageTabSelected, tabVisibility.isShown(.usage) { return .usage }
+                if isSwarmsTabSelected, tabVisibility.isShown(.swarms) { return .swarms }
                 if isGitHubTabSelected, tabVisibility.isShown(.github) { return .github }
                 return shownListTab
             },
@@ -307,6 +319,7 @@ struct ConsoleView: View {
                 if tab != currentTab { focusedSearch = nil }
                 isSettingsTabSelected = tab == .settings
                 isUsageTabSelected = tab == .usage
+                isSwarmsTabSelected = tab == .swarms
                 isGitHubTabSelected = tab == .github
                 guard tab.isList else { return }
                 if tab != leavingList, horizontalSizeClass == .regular {
@@ -335,7 +348,9 @@ struct ConsoleView: View {
     }
 
     var tabVisibility: ConsoleTabVisibility {
-        ConsoleTabVisibility(isGitHubEnabled: console.isGitHubEnabled, isUsageEnabled: console.isUsageEnabled)
+        ConsoleTabVisibility(
+            isGitHubEnabled: console.isGitHubEnabled, isUsageEnabled: console.isUsageEnabled,
+            isSwarmsShown: console.swarmTab.isTabShown)
     }
 
     /// Every tab the tab bar and the sidebar list, in order.
@@ -416,6 +431,7 @@ struct ConsoleView: View {
         selectedTerminal = nil
         isSettingsTabSelected = false
         isUsageTabSelected = false
+        isSwarmsTabSelected = false
         isGitHubTabSelected = false
         startAgentRequest = nil
         isStartingTerminal = false

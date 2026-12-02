@@ -7,6 +7,8 @@ struct SwarmsTabView: View {
     let console: ConsoleStore
     let terminal: TerminalSettings
     let isSelected: Bool
+    /// The Console's menu of every tab: the board has no tab bar of its own to return by.
+    var tabMenu: AnyView? = nil
     @Environment(\.themeAppearance) private var themeAppearance
     @State private var keyboardControl = TerminalKeyboardControl()
     @State private var keyboardInset = TerminalKeyboardInset()
@@ -44,6 +46,7 @@ struct SwarmsTabView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
+            if let tabMenu { tabMenu }
             Menu {
                 ForEach(store.hosts, id: \.hostID) { host in
                     Button {

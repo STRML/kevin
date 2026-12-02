@@ -10,6 +10,7 @@ enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
     case terminals
     case github
     case usage
+    case swarms
     case hosts
     case settings
 
@@ -21,6 +22,7 @@ enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
         case .terminals: String(localized: "Terminals")
         case .github: String(localized: "GitHub")
         case .usage: String(localized: "Usage")
+        case .swarms: String(localized: "Swarms")
         case .hosts: String(localized: "Hosts")
         case .settings: String(localized: "Settings")
         }
@@ -40,6 +42,7 @@ enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
         case .terminals: "terminal"
         case .github: Self.gitHubSymbol
         case .usage: "chart.bar.xaxis"
+        case .swarms: "person.3"
         case .hosts: "server.rack"
         case .settings: "gearshape"
         }
@@ -52,12 +55,15 @@ enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
 struct ConsoleTabVisibility: Equatable, Sendable {
     var isGitHubEnabled: Bool
     var isUsageEnabled: Bool
+    /// Some connected Host has the swarm CLI (`SwarmTabStore.isTabShown`).
+    var isSwarmsShown = false
 
     func isShown(_ tab: ConsoleTab) -> Bool {
         switch tab {
         case .agents, .terminals, .settings: true
         case .github: isGitHubEnabled
         case .usage: isUsageEnabled
+        case .swarms: isSwarmsShown
         case .hosts: false
         }
     }

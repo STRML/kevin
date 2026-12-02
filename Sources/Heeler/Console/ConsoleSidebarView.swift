@@ -50,9 +50,13 @@ extension ConsoleView {
         }
     }
 
-    /// The sidebar menu's badge: Host updates wait under Settings.
+    /// The sidebar menu's badge: Host updates wait under Settings, bells under Swarms.
     func tabBadge(_ tab: ConsoleTab) -> Text? {
-        tab == .settings ? hostUpdatesBadge : nil
+        switch tab {
+        case .settings: hostUpdatesBadge
+        case .swarms: console.swarmTab.unseenBells > 0 ? Text(console.swarmTab.unseenBells, format: .number) : nil
+        default: nil
+        }
     }
 
     @ViewBuilder
@@ -418,7 +422,7 @@ extension ConsoleView {
                     focus: $focusedSearch, tab: .terminals,
                     prompt: "Search Terminals", showsField: !usesSidebarNavigation))
             }
-        case .github, .usage, .hosts, .settings:
+        case .github, .usage, .swarms, .hosts, .settings:
             EmptyView()
         }
     }

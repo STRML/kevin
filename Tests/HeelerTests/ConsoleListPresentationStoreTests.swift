@@ -64,6 +64,15 @@ struct ConsoleListPresentationStoreTests {
         }
     }
 
+    @Test func swarmsIsListedBeforeSettingsOnlyWhileAHostHasTheCLI() {
+        let off = ConsoleTabVisibility(isGitHubEnabled: true, isUsageEnabled: true)
+        #expect(!ConsoleTab.shown(off).contains(.swarms))
+        let on = ConsoleTabVisibility(isGitHubEnabled: true, isUsageEnabled: true, isSwarmsShown: true)
+        #expect(ConsoleTab.shown(on) == [.agents, .terminals, .github, .usage, .swarms, .settings])
+        #expect(ConsoleTab.destination(of: .swarms, visibility: off, fallback: .terminals).tab == .terminals)
+        #expect(ConsoleTab.destination(of: .swarms, visibility: on, fallback: .terminals).tab == .swarms)
+    }
+
     @Test func everyShownTabIsReachableFromTheTabListWhateverTheKeyboardDoes() {
         let visibility = ConsoleTabVisibility(isGitHubEnabled: true, isUsageEnabled: true)
         for tab in ConsoleTab.shown(visibility) {
