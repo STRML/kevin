@@ -96,10 +96,17 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         let generation: Int
         let connectionID: UUID
         let transport: any CmuxTransport
-        let opening: Task<CmuxAttachment, any Error>
+        struct Opened: Sendable {
+            let attachment: CmuxAttachment
+            let features: Set<String>
+        }
+
+        let opening: Task<Opened, any Error>
         /// Nil until the loop's answer to `opening` is taken up. Screens and
         /// ends that arrive first wait under the attachment they name.
         var attachment: CmuxAttachment?
+        /// What the script behind the attachment named in its answer; empty for an older one.
+        var features: Set<String> = []
         var earlyGrids: [CmuxAttachment: (grid: CmuxGrid, sequence: Int)] = [:]
         var earlyEnds: [CmuxAttachment: CmuxDetachReason] = [:]
         var users: Set<UUID> = []
@@ -132,7 +139,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
                 await prior?.value
                 let reply = try await transport.send(.attach(surfaceID: id, reopen: reopen), generation: generation)
                 guard let attachment = reply.attachment else { throw CmuxFailure.malformedResponse }
-                return attachment
+                return Opened(attachment: attachment, features: reply.features)
             }
         }
     }
@@ -396,9 +403,11 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     }
 
     /// Takes up the loop's answer, with whatever arrived ahead of it.
-    private func claim(_ attachment: CmuxAttachment, for surface: Surface) throws {
+    private func claim(_ opened: Surface.Opened, for surface: Surface) throws {
         guard surface.attachment == nil else { return }
+        let attachment = opened.attachment
         surface.attachment = attachment
+        surface.features = opened.features
         if let reason = surface.earlyEnds[attachment] { throw end(surface, reason) }
         revoked.remove(surface.id)
         if let early = surface.earlyGrids[attachment] { show(early.grid, early.sequence, on: surface) }
@@ -487,10 +496,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         surfaces[id] = surface
         surface.users.insert(user)
         do {
-            let attachment = try await surface.opening.value
+            let opened = try await surface.opening.value
             try Task.checkCancellation()
             try require(surface, user: user)
-            try claim(attachment, for: surface)
+            try claim(opened, for: surface)
             return surface
         } catch {
             await release(surface, user: user)
@@ -532,7 +541,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         guard surface.users.isEmpty else { return }
         surfaces[surface.id] = nil
         let task = Task {
-            guard let attachment = try? await surface.opening.value else { return }
+            guard let attachment = try? await surface.opening.value.attachment else { return }
             let reply = try? await Self.insisting {
                 try await surface.transport.send(.detach(attachment), generation: surface.generation)
             }
@@ -602,7 +611,14 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             guard let self else { throw CmuxFailure.notConnected }
             try self.require(surface, user: user)
             return try await self.write(input, from: user, on: surface, withdrawal: withdrawal)
-        }, release: { [weak self] in await self?.release(surface, user: user) })
+        }, typedWrite: { [weak self] input in
+            guard let self else { throw CmuxFailure.notConnected }
+            try self.require(surface, user: user)
+            return try await self.write(input, from: user, on: surface)
+        }, predictionLocator: surface.features.contains(CmuxReply.Feature.typedFence.rawValue)
+            ? CmuxEditorLocator.claude : nil,
+        isPredictable: { [weak self] in self?.agentsByPane[pane]?.agent.kind == ChatProgram.claude.rawValue },
+        release: { [weak self] in await self?.release(surface, user: user) })
         surface.viewers[user] = viewer
         viewer.receive(surface.grid, sequence: surface.gridSequence)
         // Asked after the last wait, so the answer is the view's as it opens.
@@ -625,7 +641,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         }
     }
 
-    /// What the Host answered, for a scroll: its fence says which screens could show it.
+    /// What the Host answered, for a scroll or typed input: its fence says which screens could show it.
     @discardableResult
     private func write(
         _ input: CmuxPaneAttach.Input, from user: UUID, on surface: Surface, withdrawal: CmuxCancellation? = nil
@@ -655,10 +671,10 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             switch input {
             case .viewport, .clearViewport: try await deliver(command, to: surface)
             case .text, .paste, .key:
-                try await surface.writes.inTurn {
+                answer = try await surface.writes.inTurn {
                     try self.require(surface, user: user)
                     surface.willType(from: user)
-                    try await self.deliver(command, to: surface)
+                    return try await self.deliver(command, to: surface)
                 }
             case .click(let target, let sendBy):
                 try await surface.writes.inTurn(holdingUntil: sendBy) {
