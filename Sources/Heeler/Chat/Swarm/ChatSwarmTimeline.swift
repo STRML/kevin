@@ -256,6 +256,7 @@ final class ChatSwarmBoardModel {
     @ObservationIgnored private(set) var measuredHeights: [Int: ChatMeasuredHeight] = [:]
     @ObservationIgnored private var scopeGeneration = 0
     @ObservationIgnored private var lastScopeKey: String?
+    @ObservationIgnored private var liveSeqs: Set<Int>?
 
     /// Pre-parses Markdown off the main actor for the newest few board posts
     /// so opening recent posts in the Post Detail reader is instantaneous
@@ -367,8 +368,11 @@ final class ChatSwarmBoardModel {
 
     /// Rows and parsed text of posts the board no longer holds; a filter keeps its siblings' entries.
     private func forgetPosts(notIn live: Set<Int>) {
-        if rowMemos.count > live.count { rowMemos = rowMemos.filter { live.contains($0.key) } }
-        if blocksBySeq.count > live.count { blocksBySeq = blocksBySeq.filter { live.contains($0.key) } }
+        liveSeqs = live
+        if rowMemos.keys.contains(where: { !live.contains($0) }) { rowMemos = rowMemos.filter { live.contains($0.key) } }
+        if blocksBySeq.keys.contains(where: { !live.contains($0) }) {
+            blocksBySeq = blocksBySeq.filter { live.contains($0.key) }
+        }
     }
 
     func recordMeasuredHeight(_ height: ChatMeasuredHeight, for seq: Int) {
@@ -419,6 +423,7 @@ final class ChatSwarmBoardModel {
         rowMemos.removeAll()
         measuredHeights.removeAll()
         lastScopeKey = nil
+        liveSeqs = nil
         parser = ChatSwarmMarkdownParser()
     }
 
@@ -461,6 +466,7 @@ final class ChatSwarmBoardModel {
                     if self.inFlightSeqs[seq] == entry.source {
                         self.inFlightSeqs.removeValue(forKey: seq)
                     }
+                    if let live = self.liveSeqs, !live.contains(seq) { continue }
                     if self.blocksBySeq[seq]?.text != entry.source {
                         self.blocksBySeq[seq] = (entry.source, entry.blocks)
                         changed = true
