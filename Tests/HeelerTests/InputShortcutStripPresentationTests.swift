@@ -221,6 +221,43 @@ struct InputShortcutStripPresentationTests {
         #expect(abs(canvas.bounds.height - before - 44) <= 1)
     }
 
+    @MainActor @Test(arguments: [CGFloat.zero, 34])
+    func nativeKeyboardAccessoryMeetsTheSimulatedFrameWithAndWithoutABottomBar(home: CGFloat) throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let owner = UIViewController()
+        window.rootViewController = owner
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let keyboardTop: CGFloat = 510
+        for guideBottom in [bounds.maxY, bounds.maxY - home] {
+            let frame = CGRect(x: 0, y: keyboardTop, width: 390, height: guideBottom - keyboardTop)
+            for contentBottom in [home + 49, home] {
+                let inset = TerminalKeyboardInset.frameCoverage(frame, bounds: bounds, homeIndicator: home,
+                    contentBottom: contentBottom, isGuide: true)
+                let native = AgentComposerKeyboardLayout(currentHeight: inset, lastPresentedHeight: inset, presentation: .system)
+                let view = Color.clear
+                    .safeAreaInset(edge: .bottom, spacing: 0) { KeyboardLayoutProbe(tag: 82301).frame(height: 44) }
+                    .modifier(AgentTerminalKeyboardInsetModifier(height: native.contentInset))
+                    .padding(.bottom, contentBottom)
+                let host = UIHostingController(rootView: view)
+                host.safeAreaRegions = []
+                owner.addChild(host)
+                host.view.frame = bounds
+                owner.view.addSubview(host.view)
+                host.didMove(toParent: owner)
+                window.layoutIfNeeded()
+                let accessory = try #require(host.view.viewWithTag(82301))
+                let edge = accessory.convert(accessory.bounds, to: host.view).maxY
+                #expect(abs(edge - keyboardTop) <= 1)
+                host.willMove(toParent: nil)
+                host.view.removeFromSuperview()
+                host.removeFromParent()
+            }
+        }
+    }
+
     @Test func keyRowGesturesAndButtonsChangeOnlyTheCurrentKeyboard() {
         var keys = TerminalKeyConfiguration()
         keys.setKeyRow(false, custom: false)
