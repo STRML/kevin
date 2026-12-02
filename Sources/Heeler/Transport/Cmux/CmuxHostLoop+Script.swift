@@ -2,6 +2,7 @@ extension CmuxHostLoop {
     /// Runs under macOS's own Python 3.9 with the standard library alone.
     static let program = #"""
 import errno
+import fcntl
 import json
 import math
 import os
@@ -42,6 +43,15 @@ TIMING = {
     "boot_call": 1.0,
     # How old the summaries file may be: the Helper keeps writing it while it runs.
     "summary_age": 90.0,
+    # Raw wheel events, one SGR event a command, stay off until cmux is known not to queue them.
+    "raw_wheel": False,
+    # The least time between two wheel reservations on one surface, on any loop of this Mac.
+    "wheel_gap": 0.016,
+    # After a scroll or wheel the pane is replayed this often, for this long, and a boosted
+    # attachment sends a changed screen at most this often.
+    "boost_gap": 1.0 / 30,
+    "boost_for": 0.5,
+    "boost_emit": 0.05,
 }
 # What cmux answers when there is no longer a size to give back.
 GONE = ("not_found", "detached")
@@ -56,6 +66,8 @@ OUTPUT_LIMIT = 64 * 1024
 # The most one command scrolls. A unit moves a pane's own view three rows, the Mac's view with
 # it, or sends a program that reads the mouse three wheel events.
 SCROLL_LIMIT = 10
+# How many commands one turn of the loop takes before it polls.
+DISPATCH_TURN = 4
 # The modes in which a program reads the mouse. Without one, cmux turns a wheel into arrow keys on
 # an alternate screen, and moves the Mac's view on a normal one.
 MOUSE_MODES = (1000, 1002, 1003)
@@ -190,6 +202,41 @@ class State:
                     self.remove(path)
         except OSError:
             pass
+
+    def reserve_wheel(self, surface, gap):
+        """Takes the next wheel on `surface` for this loop, or refuses it. Under a lock that is never
+        waited for, the time of the last reservation is read and, if `gap` seconds have passed, this
+        one is written: so two loops of this Mac cannot both reserve inside the gap. The time is
+        written before the call that uses it, so an attempt whose answer is lost still counts. It
+        bounds when wheels are dispatched, not the order they reach cmux in. The file is one of a
+        few bytes a terminal and is never removed: removing it while another loop holds it open
+        would let a third loop lock a new file and bypass the stamp."""
+        path = os.path.join(self.directory, "wheel-" + surface)
+        try:
+            descriptor = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except OSError as error:
+            raise Failure("host_state", str(error))
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise Failure("paced", "Another wheel is being reserved for this terminal")
+            now = host_now()
+            try:
+                last = float(os.read(descriptor, 64).decode("ascii", "replace") or "-1e9")
+            except (OSError, ValueError):
+                last = -1e9
+            # A time ahead of now is from before a restart of this Mac.
+            if 0 <= now - last < gap:
+                raise Failure("paced", "A wheel was sent to this terminal a moment ago")
+            try:
+                os.lseek(descriptor, 0, os.SEEK_SET)
+                os.ftruncate(descriptor, 0)
+                os.write(descriptor, repr(now).encode("ascii"))
+            except OSError as error:
+                raise Failure("host_state", str(error))
+        finally:
+            os.close(descriptor)
 
     def create(self, text, prefix, suffix=""):
         """A new 0600 file holding `text`."""
@@ -677,6 +724,11 @@ class Attachment:
         self.size = None
         self.asserting = False
         self.renew_at = 0.0
+        # Polled faster until then, and a changed screen held back until `emit_at` is sent then.
+        self.boost_until = 0.0
+        self.emitted_at = -math.inf
+        # A settle's screen is sent whatever else says.
+        self.forced = False
 
 
 def participant_of(client, identifier):
@@ -816,6 +868,7 @@ class Loop:
             "settle": self.settle,
             "scroll": self.scroll,
             "click": self.click,
+            "wheel": self.wheel,
             "viewport": self.viewport,
             "clear_viewport": self.clear_viewport,
             "create_terminal": self.create_terminal,
@@ -1052,7 +1105,7 @@ class Loop:
                 if only_summaries:
                     self.summary_sent_at = time.monotonic()
                 self.inventory = inventory
-                self.event("inventory", **inventory)
+                self.event("inventory", wheel=bool(self.timing["raw_wheel"]), **inventory)
         for surface in [s for s in self.attached if s not in self.listed]:
             self.drop(surface, "closed")
 
@@ -1107,7 +1160,8 @@ class Loop:
             return
         attachment = self.attached[surface]
         now = time.monotonic()
-        attachment.poll_at = now + self.timing["poll"]
+        boosted = now < attachment.boost_until
+        attachment.poll_at = now + (self.timing["boost_gap"] if boosted else self.timing["poll"])
         self.yield_if_claimed(attachment)
         if self.attached.get(surface) is not attachment:
             return
@@ -1152,6 +1206,14 @@ class Loop:
         content = {key: value for key, value in grid.items() if key not in CAPTURE_COUNTERS}
         content = json.dumps(content, sort_keys=True)
         if content != attachment.painted:
+            now = time.monotonic()
+            if (not attachment.forced and now < attachment.boost_until
+                    and now < attachment.emitted_at + self.timing["boost_emit"]):
+                # Not marked as painted: the next poll sends it, and the last change is never lost.
+                attachment.poll_at = min(attachment.poll_at, attachment.emitted_at + self.timing["boost_emit"])
+                return
+            attachment.forced = False
+            attachment.emitted_at = now
             attachment.painted = content
             attachment.screens += 1
             self.event(
@@ -1304,23 +1366,45 @@ class Loop:
         released = (attachment.surface, attachment.participant) not in self.held
         return {"surface_id": attachment.surface, "released": released}
 
-    def send(self, attachment, method, params, check=None):
+    def send(self, attachment, method, params, check=None, reserve=None, fence=False, boost=False):
         self.authorize(attachment)
         if check:
             check()
         self.still_wanted()
+        if reserve:
+            reserve()
+            self.still_wanted()
+        screens = attachment.screens
         try:
             result = self.call(method, params)
         except Failure as error:
             if error.code == "not_found":
                 self.drop(attachment.surface, "closed")
             raise
-        attachment.poll_at = 0.0
         reply = {"surface_id": attachment.surface}
         # Input answers `queued`; a paste says so in `delivery`.
-        if result.get("queued") or result.get("delivery") == "queued":
+        queued = bool(result.get("queued") or result.get("delivery") == "queued")
+        if queued:
             reply["queued"] = True
+        if fence:
+            # Only a screen sent after this many can show the command.
+            reply.update(delivery="queued" if queued else "sent", after_seq=screens)
+        if boost:
+            self.boost(attachment)
+        else:
+            attachment.poll_at = 0.0
         return reply
+
+    def boost(self, attachment):
+        """Asks for the screen at once, once, and then often for a while, on this attachment only."""
+        now = time.monotonic()
+        boosted = now < attachment.boost_until
+        for other in self.attached.values():
+            if other is not attachment:
+                other.boost_until = 0.0
+        attachment.boost_until = now + self.timing["boost_for"]
+        if not boosted:
+            attachment.poll_at = 0.0
 
     def input(self, command):
         attachment = self.attachment(command)
@@ -1353,8 +1437,9 @@ class Loop:
         # Positive is toward older.
         lines = max(-SCROLL_LIMIT, min(SCROLL_LIMIT, lines))
         params = {"surface_id": attachment.surface, "delta_lines": lines, "col": column, "row": row}
-        self.send(attachment, "mobile.terminal.scroll", params, lambda: self.require_mouse(attachment.surface))
-        return {"surface_id": attachment.surface}
+        return self.send(
+            attachment, "mobile.terminal.scroll", params, lambda: self.require_mouse(attachment.surface),
+            fence=True, boost=True)
 
     def click(self, command):
         attachment = self.attachment(command)
@@ -1362,8 +1447,9 @@ class Loop:
         if any(type(cell) is not int or cell < 0 for cell in (column, row)):
             raise Failure("invalid", "column and row must be a cell of the pane, counted from 0")
         params = {"surface_id": attachment.surface, "col": column, "row": row}
-        self.send(attachment, "mobile.terminal.mouse", params, lambda: self.require_mouse(attachment.surface, False))
-        return {"surface_id": attachment.surface}
+        return self.send(
+            attachment, "mobile.terminal.mouse", params, lambda: self.require_mouse(attachment.surface, False),
+            fence=True)
 
     def require_mouse(self, surface, alternate_only=True):
         """Asks the pane as it is now: the app's last screen may be older than the program's modes."""
@@ -1373,6 +1459,38 @@ class Loop:
                 for mode in grid.get("modes") or []):
             raise Failure("no_mouse", "No program is reading the mouse")
 
+    def wheel(self, command):
+        """One SGR wheel event at one cell. The pane is asked in this command's own turn, after the
+        viewer is checked, and the event goes only to a program that reads the mouse in SGR."""
+        attachment = self.attachment(command)
+        direction, column, row = (command.get(key) for key in ("direction", "column", "row"))
+        if direction not in ("up", "down") or any(type(cell) is not int or cell < 0 for cell in (column, row)):
+            raise Failure("invalid", "direction is up or down, and column and row are a cell of the pane")
+        if not self.timing["raw_wheel"]:
+            raise Failure("unavailable", "Wheel events are not enabled on this Mac")
+        surface = attachment.surface
+        text = "\x1b[<%d;%d;%dM" % (64 if direction == "up" else 65, column + 1, row + 1)
+        params = {"surface_id": surface, "client_id": attachment.participant, "text": text}
+        return self.send(
+            attachment, "mobile.terminal.input", params, lambda: self.require_sgr_mouse(surface, column, row),
+            lambda: self.state.reserve_wheel(surface, self.timing["wheel_gap"]), fence=True, boost=True)
+
+    def require_sgr_mouse(self, surface, column, row):
+        """What the pane is now: an alternate screen, named by the anchor cmux echoed, whose program
+        reads the mouse and in SGR, with the cell inside it. `no_sgr` is the refusal a legacy scroll
+        may stand in for; anything else the gesture stops on."""
+        grid = self.inquire("mobile.terminal.replay", replay_of(surface)).get("render_grid") or {}
+        modes = {
+            mode.get("code") for mode in grid.get("modes") or [] if mode.get("on") and not mode.get("ansi")}
+        if grid.get("anchor") != "screen" or grid.get("active_screen") != "alternate" or not (
+                modes & set(MOUSE_MODES)):
+            raise Failure("no_mouse", "No program is reading the mouse")
+        columns, rows = grid.get("columns"), grid.get("rows")
+        if type(columns) is not int or type(rows) is not int or not (0 <= column < columns and 0 <= row < rows):
+            raise Failure("invalid", "The cell is outside the pane as it is now")
+        if 1006 not in modes:
+            raise Failure("no_sgr", "The program does not read the mouse in SGR")
+
     def settle(self, command):
         """A receipt: every command before it has been answered, and the attachment stands.
         The screen follows, changed or not, and the reply names its number."""
@@ -1380,6 +1498,7 @@ class Loop:
         self.authorize(attachment)
         self.still_wanted()
         attachment.painted = None
+        attachment.forced = True
         attachment.poll_at = 0.0
         return {"surface_id": attachment.surface, "seq": attachment.screens + 1}
 
@@ -1536,7 +1655,19 @@ class Loop:
         else:
             self.emit("result", id=identifier, ok=True, now=host_now(), **reply)
 
-    def read(self, descriptor):
+    def take_input(self, descriptor):
+        """Reads what has arrived meanwhile, if anything, without waiting: a command that came in
+        during another's call is served before the next poll."""
+        if self.backlogged() or b"\n" in self.pending:
+            return
+        try:
+            readable, _, _ = select.select([descriptor], [], [], 0)
+        except (OSError, ValueError):
+            return
+        if readable:
+            self.read(descriptor, again=False)
+
+    def read(self, descriptor, again=True):
         try:
             data = os.read(descriptor, 65536)
         except BlockingIOError:
@@ -1551,12 +1682,17 @@ class Loop:
         self.dispatch()
         if b"\n" not in self.pending and len(self.pending) > COMMAND_LIMIT:
             self.stopping = True
+        if again:
+            self.take_input(descriptor)
 
     def backlogged(self):
         return len(self.output.buffer) >= OUTPUT_LIMIT
 
     def dispatch(self):
-        while b"\n" in self.pending and not self.leaving() and not self.backlogged():
+        """Up to a few commands, in the order they came, so that polls get their turn."""
+        for _ in range(DISPATCH_TURN):
+            if b"\n" not in self.pending or self.leaving() or self.backlogged():
+                return
             line, self.pending = self.pending.split(b"\n", 1)
             self.handle(line)
 
@@ -1574,10 +1710,12 @@ class Loop:
             return None
         if self.cmux is not None and time.monotonic() >= self.list_at:
             self.refresh()
-        for surface in list(self.attached):
-            attachment = self.attached.get(surface)
-            if attachment and time.monotonic() >= attachment.poll_at:
-                self.poll(surface)
+        # One poll a turn, the most overdue first: what was said to this loop waits for no more
+        # than one.
+        now = time.monotonic()
+        overdue = [item for item in self.attached.values() if now >= item.poll_at]
+        if overdue:
+            self.poll(min(overdue, key=lambda item: item.poll_at).surface)
         if time.monotonic() >= self.alive_at:
             # Whatever else was written: screens carry no time, and the app times commands by ours.
             self.alive_at = time.monotonic() + self.timing["heartbeat"]
@@ -1593,6 +1731,7 @@ class Loop:
             while not self.stopping and not self.output.broken:
                 due = self.work()
                 self.dispatch()
+                self.take_input(descriptor)
                 now = time.monotonic()
                 if now >= self.heard_at + self.timing["silence"]:
                     return

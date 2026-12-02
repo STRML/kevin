@@ -455,3 +455,193 @@ struct TerminalTouchScrollAccumulator {
         return rows
     }
 }
+
+/// What a pair of grids proves about how the Host moved the rows.
+enum RowShiftMatch: Equatable {
+    /// Rows moved down by this many (older content arrived at the top) when
+    /// positive, up when negative; zero when nothing moved.
+    case shift(Int)
+    /// Two shifts vote alike, so neither is a fact.
+    case ambiguous
+    /// Too little in common to say: a redraw, a new screen, or rows that
+    /// repeat.
+    case unmatched
+}
+
+/// Reads a whole-row shift from two successive grids of the scrolling rows
+/// (fixed footer rows left out by the caller).
+///
+/// Only rows whose text is non-blank and appears once in each grid vote, so
+/// separators and blank lines cannot invent motion. A shift stands only when
+/// at least `minimumVotes` rows back it and it beats every other shift by as
+/// many. Anything less declines: the picture then eases to the grid rather
+/// than moving by a guess.
+struct RowShiftMatcher {
+    var maximumShift: Int
+    var minimumVotes = 2
+
+    func match(old: [String], new: [String]) -> RowShiftMatch {
+        let oldUnique = Self.uniqueRows(old)
+        let newUnique = Self.uniqueRows(new)
+        guard !oldUnique.isEmpty, !newUnique.isEmpty else { return .unmatched }
+        var votes: [Int: Int] = [:]
+        for (text, oldIndex) in oldUnique {
+            guard let newIndex = newUnique[text] else { continue }
+            votes[newIndex - oldIndex, default: 0] += 1
+        }
+        let ranked = votes.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+        guard let best = ranked.first, best.value >= minimumVotes else { return .unmatched }
+        let runnerUp = ranked.dropFirst().first?.value ?? 0
+        guard best.value - runnerUp >= minimumVotes else { return .ambiguous }
+        return abs(best.key) <= maximumShift ? .shift(best.key) : .unmatched
+    }
+
+    private static func uniqueRows(_ rows: [String]) -> [String: Int] {
+        var seen: [String: Int] = [:]
+        var repeated: Set<String> = []
+        for (index, text) in rows.enumerated() where !text.allSatisfy(\.isWhitespace) {
+            if seen[text] != nil {
+                repeated.insert(text)
+            } else {
+                seen[text] = index
+            }
+        }
+        return seen.filter { !repeated.contains($0.key) }
+    }
+}
+
+/// What the phone may still ask of the Host while earlier scroll commands are
+/// unanswered or unseen. A reply says what was dispatched; only a grid shows
+/// movement, so a command stays unresolved until a matched shift credits it
+/// or its write-off time passes. Times are offsets on any monotonic clock.
+struct ScrollIntentLedger {
+    enum Direction: Equatable {
+        case older, newer
+    }
+
+    enum Delivery: Equatable {
+        case sent, queued, unknown
+    }
+
+    static let maximumUnresolved = 2
+    static let attemptsPerTarget = 2
+    static let minimumGap: Duration = .milliseconds(16)
+    static let firstWriteOff: Duration = .milliseconds(800)
+    static let laterWriteOff: Duration = .milliseconds(300)
+    static let ackGrace: Duration = .milliseconds(300)
+    static let pause: Duration = .seconds(1)
+
+    private enum State {
+        case awaitingReply, sent
+    }
+
+    private struct Token {
+        let id: Int
+        let direction: Direction
+        let target: Int
+        var state: State
+        var afterSeq: Int?
+        var writeOffAt: Duration
+    }
+
+    /// The most rows one command is credited with.
+    var maximumCredit = 3
+    private var tokens: [Token] = []
+    private var nextID = 0
+    private var attempts: [Int: Int] = [:]
+    private var pausedUntil: Duration?
+    private var lastReplyAt: Duration?
+    private var hasSeenGrid = false
+    private var isStopped = false
+
+    var unresolved: Int { tokens.count }
+
+    func canDispatch(target: Int, at now: Duration) -> Bool {
+        guard !isStopped, tokens.count < Self.maximumUnresolved else { return false }
+        guard !tokens.contains(where: { $0.state == .awaitingReply }) else { return false }
+        if let lastReplyAt, now - lastReplyAt < Self.minimumGap { return false }
+        if let pausedUntil, now < pausedUntil { return false }
+        return attempts[target, default: 0] < Self.attemptsPerTarget
+    }
+
+    mutating func dispatch(direction: Direction, target: Int, at now: Duration) -> Int {
+        nextID += 1
+        let window = hasSeenGrid ? Self.laterWriteOff : Self.firstWriteOff
+        tokens.append(
+            Token(
+                id: nextID, direction: direction, target: target, state: .awaitingReply,
+                afterSeq: nil, writeOffAt: now + window))
+        return nextID
+    }
+
+    mutating func reply(_ id: Int, _ delivery: Delivery, afterSeq: Int?, at now: Duration) {
+        lastReplyAt = now
+        guard let index = tokens.firstIndex(where: { $0.id == id }) else { return }
+        guard delivery == .sent else {
+            tokens.remove(at: index)
+            isStopped = true
+            return
+        }
+        tokens[index].state = .sent
+        tokens[index].afterSeq = afterSeq
+        tokens[index].writeOffAt = max(tokens[index].writeOffAt, now + Self.ackGrace)
+    }
+
+    /// The Host refused the command (paced, expired, not found): nothing
+    /// moved, and the refusal is not an attempt at its target.
+    mutating func refused(_ id: Int, at now: Duration) {
+        lastReplyAt = now
+        tokens.removeAll { $0.id == id }
+    }
+
+    /// A matched shift credits the oldest command only: it must be sent, its
+    /// fence must be older than the grid, and the shift must point its way
+    /// and be one it could have made.
+    mutating func observe(shift: Int, seq: Int, at now: Duration) -> Bool {
+        guard let oldest = tokens.first, oldest.state == .sent,
+            let afterSeq = oldest.afterSeq, seq > afterSeq,
+            shift != 0, abs(shift) <= maximumCredit,
+            (shift > 0) == (oldest.direction == .older)
+        else { return false }
+        tokens.removeFirst()
+        return true
+    }
+
+    mutating func gridArrived() {
+        hasSeenGrid = true
+    }
+
+    /// Only a grid newer than some sent command's fence can have shown it, so
+    /// only that one moves later write-off times to the shorter window.
+    mutating func gridArrived(seq: Int) {
+        if tokens.contains(where: { ($0.afterSeq ?? Int.max) < seq }) { hasSeenGrid = true }
+    }
+
+    /// Writes off sent commands no grid credited in time. A command whose
+    /// reply has not come keeps its place, and the RPC slot with it: its
+    /// answer, even a late queued or unknown one, still ends the gesture.
+    @discardableResult
+    mutating func expire(at now: Duration) -> [Int] {
+        let expired = tokens.filter { $0.state == .sent && $0.writeOffAt <= now }
+        for token in expired {
+            attempts[token.target, default: 0] += 1
+            if attempts[token.target, default: 0] >= Self.attemptsPerTarget {
+                pausedUntil = now + Self.pause
+            }
+        }
+        tokens.removeAll { token in expired.contains { $0.id == token.id } }
+        return expired.map(\.id)
+    }
+
+    /// The command a matched shift would credit next.
+    var oldestID: Int? { tokens.first?.id }
+
+    /// A new touch: the stop, the attempt counts and the pause start over.
+    /// Commands still unanswered or unseen keep their place in the ledger.
+    mutating func beginGesture() {
+        isStopped = false
+        attempts = [:]
+        pausedUntil = nil
+        hasSeenGrid = false
+    }
+}

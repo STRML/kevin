@@ -56,6 +56,8 @@ enum CmuxWireVectors {
         ("viewportTake", 16, .viewport(attachment, columns: 50, rows: 30, take: true)),
         ("scroll", 17, .scroll(attachment, lines: -3, column: 7, row: 4)),
         ("click", 18, .click(attachment, column: 12, row: 8)),
+        ("wheel", 19, .wheel(attachment, up: true, column: 7, row: 4)),
+        ("wheelDown", 20, .wheel(attachment, up: false, column: 0, row: 0)),
         ("clearViewport", 7, .clearViewport(attachment)),
         ("settle", 12, .settle(attachment)),
         ("reopen", 13, .attach(surfaceID: surface, reopen: true)),
@@ -180,6 +182,50 @@ enum CmuxWireVectors {
         #expect(workspace.terminals[1].agentSource == nil)
         #expect(workspace.terminals[1].currentDirectory == nil)
         #expect(!workspace.terminals[1].isReady)
+    }
+
+    @Test func theInventoryTellsWhetherRawWheelIsOnAndAbsentMeansOff() throws {
+        guard case .inventory(_, let off) = try CmuxWireVectors.event("inventory") else {
+            Issue.record("not an inventory")
+            return
+        }
+        #expect(!off.wheel)
+        let on = Data(#"{"t":"inventory","gen":1,"wheel":true,"groups":[],"workspaces":[]}"#.utf8)
+        guard case .inventory(_, let enabled) = CmuxEvent(line: on) else {
+            Issue.record("not an inventory")
+            return
+        }
+        #expect(enabled.wheel)
+        let bare = Data(#"{"t":"inventory","gen":1,"groups":[],"workspaces":[]}"#.utf8)
+        guard case .inventory(_, let absent) = CmuxEvent(line: bare) else {
+            Issue.record("not an inventory")
+            return
+        }
+        #expect(!absent.wheel)
+    }
+
+    @Test func aScrollOrWheelReplyCarriesHowItWentAndTheFence() throws {
+        let line = Data(
+            (#"{"t":"result","id":2,"ok":true,"surface_id":"\#(Self.surface)","delivery":"queued","queued":true,"#
+                + #""after_seq":4}"#).utf8)
+        guard case .result(_, .success(let reply)) = CmuxEvent(line: line) else {
+            Issue.record("not a reply")
+            return
+        }
+        #expect(reply.queued)
+        #expect(reply.afterSeq == 4)
+        let plain = Data(#"{"t":"result","id":3,"ok":true}"#.utf8)
+        guard case .result(_, .success(let bare)) = CmuxEvent(line: plain) else {
+            Issue.record("not a reply")
+            return
+        }
+        #expect(bare.afterSeq == nil)
+    }
+
+    @Test func theWheelCodesAreTheLoopsOwn() {
+        #expect(CmuxCommandError.Code.noSgr.rawValue == "no_sgr")
+        #expect(CmuxCommandError.Code.paced.rawValue == "paced")
+        #expect(CmuxCommandError.Code.unavailable.rawValue == "unavailable")
     }
 
     @Test func missingInventoryFieldsDoNotDropTheList() throws {

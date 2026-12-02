@@ -282,7 +282,7 @@ final class SteppedClock: Sendable {
             .input(attachment, text: "a", paste: false), .key(attachment, .enter),
             .viewport(attachment, columns: 50, rows: 30), .settle(attachment),
             .scroll(attachment, lines: 1, column: 0, row: 0), .click(attachment, column: 0, row: 0),
-            .closeSurface(attachment, force: true), .detach(attachment),
+            .wheel(attachment, up: true, column: 0, row: 0), .closeSurface(attachment, force: true), .detach(attachment),
         ]
     }
 
@@ -384,11 +384,13 @@ final class SteppedClock: Sendable {
         }
     }
 
-    private func sending(_ command: CmuxCommand, on session: CmuxHostLoopSession) -> (Task<Void, Never>, Outcome) {
+    private func sending(
+        _ command: CmuxCommand, on session: CmuxHostLoopSession, withdrawal: CmuxCancellation? = nil
+    ) -> (Task<Void, Never>, Outcome) {
         let outcome = Outcome()
         let task = Task {
             do {
-                _ = try await session.send(command)
+                _ = try await session.send(command, withdrawal: withdrawal)
                 outcome.record("sent")
             } catch is CancellationError {
                 outcome.record("cancelled")
@@ -1037,6 +1039,58 @@ final class SteppedClock: Sendable {
         #expect(second.1.value == "notConnected")
         #expect(await started.channel.commands().map { $0["cmd"] } == ["attach", "input"])
         #expect(!(await started.channel.isClosed))
+        first.0.cancel()
+    }
+
+    @Test func aWithdrawnScrollStillWaitingToBeWrittenIsNeverWritten() async throws {
+        let started = try await start(replyLimit: .seconds(30))
+        try await connect(started)
+        try await attach(started)
+        let first = try await stalledSend(started)
+        let withdrawal = CmuxCancellation()
+        let second = sending(.scroll(Self.first, lines: 1, column: 0, row: 0), on: started.session, withdrawal: withdrawal)
+        #expect(try await soon { await started.session.pendingCount == 2 })
+        withdrawal.cancel()
+        await started.channel.releaseWrites()
+        #expect(try await soon { second.1.value != nil })
+        #expect(second.1.value == "cancelled")
+        #expect(await started.channel.commands().map { $0["cmd"] } == ["attach", "input"])
+        #expect(!(await started.channel.isClosed))
+        first.0.cancel()
+    }
+
+    @Test func aScrollWithdrawnWhileItsLineIsBeingWrittenFinishesWholeAndKeepsTheConnection() async throws {
+        let started = try await start(replyLimit: .seconds(30))
+        try await connect(started)
+        try await attach(started)
+        await started.channel.holdWrites()
+        let withdrawal = CmuxCancellation()
+        let sent = sending(.scroll(Self.first, lines: 1, column: 0, row: 0), on: started.session, withdrawal: withdrawal)
+        #expect(try await soon { await started.channel.stalled == 1 })
+        withdrawal.cancel()
+        await started.channel.releaseWrites()
+        let lines = try await written(2, to: started.channel)
+        #expect(lines.map { $0["cmd"] } == ["attach", "scroll"])
+        #expect(!(await started.channel.isClosed))
+        await started.channel.emit(ok(2, Self.first))
+        #expect(try await soon { sent.1.value == "sent" })
+    }
+
+    @Test func aWheelThatHasNotStartedOutByItsTimeIsDroppedAndOneThatHasCarriesTheHostsDeadline() async throws {
+        let clock = SteppedClock()
+        let started = try await start(replyLimit: .seconds(30), clock: clock)
+        try await connect(started)
+        try await attach(started)
+        let first = try await stalledSend(started)
+        let wheel = CmuxCommand.wheel(
+            Self.first, up: true, column: 0, row: 0, sendBy: clock.now.advanced(by: .milliseconds(200)))
+        let second = sending(wheel, on: started.session)
+        #expect(try await soon { await started.session.pendingCount == 2 })
+        clock.advance(.milliseconds(300))
+        await started.channel.releaseWrites()
+        #expect(try await soon { second.1.value != nil })
+        #expect(second.1.value == "notConnected")
+        #expect(await started.channel.commands().map { $0["cmd"] } == ["attach", "input"])
         first.0.cancel()
     }
 
