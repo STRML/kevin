@@ -89,6 +89,7 @@ actor ChatRowBuilder {
             entryRows.reserveCapacity(input.entries.count)
             var seenEntryIDs = Set<ChatRowID>(minimumCapacity: input.entries.count)
             var previousContent = rows.last?.content
+            let parsed = parseMissingMarkdown(in: input.entries)
 
             for entry in input.entries {
                 let id = ChatRowID.entry(entry.id)
@@ -103,7 +104,8 @@ actor ChatRowBuilder {
                 if let existing, existing.topSpacing == spacing, existing.source == source {
                     memo = existing
                 } else {
-                    memo = buildMemo(id: id, source: source, spacing: spacing, existing: existing)
+                    memo = buildMemo(
+                        id: id, source: source, spacing: spacing, existing: existing, parsed: parsed[entry.id])
                     entryMemos[id] = memo
                 }
                 entryRows.append(memo.row)
@@ -160,12 +162,45 @@ actor ChatRowBuilder {
         cachedEntryRows = []
     }
 
-    private func buildMemo(id: ChatRowID, source: Source, spacing: CGFloat, existing: Memo?) -> Memo {
+    private struct ParseSlots: @unchecked Sendable {
+        let base: UnsafeMutablePointer<[ChatMarkdownBlock]>
+    }
+
+    /// Entries whose text has no memo yet, parsed on every core at once: parsing is pure, and a conversation
+    /// opened cold is all of them.
+    private func parseMissingMarkdown(in entries: [ChatEntry]) -> [ChatEntryID: [ChatMarkdownBlock]] {
+        var missing: [(id: ChatEntryID, text: String)] = []
+        for entry in entries {
+            guard let text = Self.markdownSource(of: .entry(entry.content)) else { continue }
+            if let old = entryMemos[.entry(entry.id)], Self.markdownSource(of: old.source) == text { continue }
+            missing.append((id: entry.id, text: text))
+        }
+        guard missing.count >= Self.parallelParseThreshold else { return [:] }
+        var results = [[ChatMarkdownBlock]](repeating: [], count: missing.count)
+        let texts = missing.map(\.text)
+        results.withUnsafeMutableBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            let slots = ParseSlots(base: base)
+            DispatchQueue.concurrentPerform(iterations: texts.count) { index in
+                slots.base[index] = ChatMarkdown.blocks(from: texts[index])
+            }
+        }
+        var parsed: [ChatEntryID: [ChatMarkdownBlock]] = [:]
+        parsed.reserveCapacity(missing.count)
+        for (entry, blocks) in zip(missing, results) { parsed[entry.id] = blocks }
+        return parsed
+    }
+
+    private static let parallelParseThreshold = 8
+
+    private func buildMemo(
+        id: ChatRowID, source: Source, spacing: CGFloat, existing: Memo?, parsed: [ChatMarkdownBlock]? = nil
+    ) -> Memo {
         if let existing, existing.topSpacing == spacing, existing.source == source {
             return existing
         }
         lastRevision += 1
-        let blocks = Self.blocks(for: source, reusing: existing)
+        let blocks = Self.blocks(for: source, reusing: existing, parsed: parsed)
         let builtContent = Self.content(for: source, blocks: blocks)
         let markedText: AttributedString?
         let messageImages: [ChatImageLink.Reference]
@@ -221,10 +256,12 @@ actor ChatRowBuilder {
         }
     }
 
-    private static func blocks(for source: Source, reusing old: Memo?) -> [ChatMarkdownBlock] {
+    private static func blocks(
+        for source: Source, reusing old: Memo?, parsed: [ChatMarkdownBlock]?
+    ) -> [ChatMarkdownBlock] {
         guard let text = markdownSource(of: source) else { return [] }
         if let old, markdownSource(of: old.source) == text { return old.blocks }
-        return ChatMarkdown.blocks(from: text)
+        return parsed ?? ChatMarkdown.blocks(from: text)
     }
 
     private static func content(for source: Source, blocks: [ChatMarkdownBlock]) -> ChatRow.Content {
