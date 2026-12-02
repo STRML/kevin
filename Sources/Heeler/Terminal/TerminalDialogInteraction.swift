@@ -349,8 +349,8 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
             var mayHaveTyped = false
             do {
                 let plan = try TerminalDialogAnswer.plan(choice, on: dialog)
-                try await TerminalDialogAnswer.send(choice, on: dialog, io: frame.io,
-                                                    deliveryMayHaveStarted: { mayHaveTyped = $0 }) { [weak self] in
+                let fence = try await TerminalDialogAnswer.send(choice, on: dialog, io: frame.io, fenced: mouseAllowed,
+                                                                deliveryMayHaveStarted: { mayHaveTyped = $0 }) { [weak self] in
                     guard let self, self.view?.window?.windowScene?.activationState == .foregroundActive,
                           let current = source?.frame(), mouseAllowed || !current.grid.tracksMouse,
                           current.sameTerminal(as: frame),
@@ -358,7 +358,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
                     return !Task.isCancelled
                 }
                 if !Task.isCancelled, plan.focusesInput { source?.focusInput() }
-                finished(.sent)
+                finished(.sent(after: fence?.sequence))
             } catch {
                 finished(mayHaveTyped ? .unknown : .notSent)
                 if !mayHaveTyped { lastSent = nil }

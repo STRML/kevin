@@ -188,10 +188,11 @@ struct TerminalDialogArm {
 /// the one that was tapped.
 ///
 /// After Send the answer is watched, not assumed. It is sending while the write is under way, which no
-/// screen ends, and then until a screen newer than the write's landing shows the dialog closed or
-/// changed. It is not delivered when the write did not leave, or when the same dialog is still there at
-/// the deadline, which runs from the landing; it is unconfirmed when the write may have left, or ran
-/// past its limit and was stopped.
+/// screen ends, and then until a screen newer than the Host's acknowledgment of the write shows the
+/// dialog closed or changed; a close that reached the phone before the acknowledgment did counts when
+/// it is newer than the acknowledged position. It is not delivered when the write did not leave, or
+/// when the same dialog is still there at the deadline, which runs from the acknowledgment; it is
+/// unconfirmed when the write may have left, or ran past its limit and was stopped.
 @MainActor
 @Observable
 final class TerminalClickConfirmation {
@@ -204,9 +205,10 @@ final class TerminalClickConfirmation {
         static func of(_ program: ChatProgram) -> Self { program == .agy ? .keys : .click }
     }
 
-    /// How a typed answer ended: it left, it never left, or it may have left.
-    enum Writing: Sendable {
-        case sent
+    /// How a typed answer ended: the Host took it (with the position of its screen then, when it says),
+    /// it never left, or it may have left.
+    enum Writing: Equatable, Sendable {
+        case sent(after: Int?)
         case notSent
         case unknown
     }
@@ -239,6 +241,7 @@ final class TerminalClickConfirmation {
         let held: Held
         fileprivate let clicks: Int
         fileprivate(set) var since: Int?
+        fileprivate(set) var closedAt: Int?
         fileprivate(set) var writing: Bool
         fileprivate(set) var failure: Failure?
 
@@ -342,8 +345,13 @@ final class TerminalClickConfirmation {
     /// `sequence` numbers the Host's screen; without it the read counts as newer.
     func keep(dialog: BlockedDialog?, layout: TerminalDialogLayout?, sequence: Int? = nil) {
         if let sequence { seen = sequence }
-        if let attempt, !attempt.writing, !attempt.isOlder(than: sequence),
-           attempt.held.dialog == nil || dialog?.fingerprint != attempt.held.dialog { endAttempt() }
+        if let attempt, attempt.held.dialog == nil || dialog?.fingerprint != attempt.held.dialog {
+            if attempt.writing {
+                self.attempt?.closedAt = max(attempt.closedAt ?? .min, sequence ?? .max)
+            } else if !attempt.isOlder(than: sequence) {
+                endAttempt()
+            }
+        }
         guard let current = held else { return }
         if !Self.holds(current, dialog: dialog, layout: layout) { release() }
     }
@@ -425,9 +433,10 @@ final class TerminalClickConfirmation {
     private func wrote(_ id: UUID, _ outcome: Writing) {
         guard attempt?.id == id, attempt?.writing == true else { return }
         switch outcome {
-        case .sent:
+        case .sent(let fence):
             attempt?.writing = false
-            attempt?.since = seen
+            if let closed = attempt?.closedAt, fence.map({ closed > $0 }) ?? true { return endAttempt() }
+            attempt?.since = fence ?? seen
             arm(id, after: deliveryDeadline)
             onChange()
         case .notSent: fail(id, .notDelivered)
@@ -447,6 +456,7 @@ final class TerminalClickConfirmation {
         timer?.cancel()
         timer = nil
         guard attempt != nil else { return }
+        if attempt?.writing == true { stopTyping() }
         attempt = nil
         onChange()
     }

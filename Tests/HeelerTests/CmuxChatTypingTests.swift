@@ -28,6 +28,40 @@ struct CmuxChatTypingTests {
         await #expect(throws: CmuxFailure.deliveryUnknown) { _ = try await write(.keys(["1"]), { _ in true }, nil) }
     }
 
+    @Test func anAgyChoiceTypedFencedCarriesTheHostsAcknowledgmentAndAnUnacknowledgedWriteIsUnknown() async throws {
+        let stem = "agy-108-perm-run-command-62x41"
+        let pane = Pane()
+        pane.program = .agy
+        pane.paint = try ScreenFixture.text(stem)
+        let typing = CmuxChatTyping(open: { try pane.open() })
+        let io = typing.blockedScreen
+        let dialog = try #require(BlockedDialogParser.parse(try ScreenFixture.screen(stem), program: .agy).dialog)
+        var mayHaveStarted = false
+        func answer() async throws -> CmuxAnswerFence? {
+            try await TerminalDialogAnswer.send(.option(2), on: dialog, io: io, fenced: true,
+                                                deliveryMayHaveStarted: { mayHaveStarted = $0 }, current: { true })
+        }
+        let host = CmuxAnswerFence(connection: pane.connectionID, pane: "surface", attachment: 4, sequence: 181)
+
+        pane.answerFence = host
+        #expect(try await answer() == host)
+        #expect(pane.writes == ["2"])
+
+        pane.answerFence = nil
+        mayHaveStarted = false
+        await #expect(throws: CmuxFailure.deliveryUnknown) { _ = try await answer() }
+        #expect(mayHaveStarted)
+        #expect(pane.writes == ["2", "2"])
+
+        pane.loseAnswer = true
+        await #expect(throws: (any Error).self) { _ = try await answer() }
+        pane.loseAnswer = false
+        pane.answerFence = host
+        #expect(try await answer() == host)
+        #expect(pane.settles == 1)
+        #expect(pane.writes == ["2", "2", "2", "2"])
+    }
+
     @Test func answerSequenceNumbersAreLocalToAnAttachmentAndConnection() {
         let connection = UUID()
         let write = CmuxAnswerFence(connection: connection, pane: "a", attachment: 4, sequence: 181)

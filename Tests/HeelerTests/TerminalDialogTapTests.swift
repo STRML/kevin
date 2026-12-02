@@ -466,7 +466,7 @@ extension TerminalDialogTapTests {
         try await Task.sleep(for: .milliseconds(150))
         #expect(confirmation.attempt?.failed == false)
         #expect(confirmation.attempt?.writing == true)
-        writes.finish?(.sent)
+        writes.finish?(.sent(after: nil))
         #expect(confirmation.attempt?.writing == false)
         #expect(confirmation.attempt?.failed == false)
         try await Task.sleep(for: .milliseconds(150))
@@ -488,7 +488,7 @@ extension TerminalDialogTapTests {
         #expect(confirmation.attempt?.failed == false)
         try await Task.sleep(for: .milliseconds(150))
         #expect(confirmation.attempt?.failed == true)
-        writes.finish?(.sent)
+        writes.finish?(.sent(after: nil))
         #expect(confirmation.attempt?.failed == true)
     }
 
@@ -498,7 +498,7 @@ extension TerminalDialogTapTests {
         let dialog = try ansibleDialog()
         try holdOption2(on: confirmation, in: dialog)
         confirmation.send()
-        writes.finish?(.sent)
+        writes.finish?(.sent(after: nil))
         confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog))
         #expect(confirmation.attempt?.failed == false)
         try await Task.sleep(for: .milliseconds(150))
@@ -508,7 +508,7 @@ extension TerminalDialogTapTests {
         confirmation.retry()
         #expect(writes.typed == [.option(2), .option(2)])
         #expect(confirmation.attempt?.failed == false)
-        writes.finish?(.sent)
+        writes.finish?(.sent(after: nil))
         try await Task.sleep(for: .milliseconds(150))
         #expect(confirmation.attempt?.failed == true)
     }
@@ -519,7 +519,7 @@ extension TerminalDialogTapTests {
         let dialog = try ansibleDialog()
         try holdOption2(on: confirmation, in: dialog)
         confirmation.send()
-        writes.finish?(.sent)
+        writes.finish?(.sent(after: nil))
         confirmation.keep(dialog: nil, layout: nil)
         #expect(confirmation.attempt == nil)
         try await Task.sleep(for: .milliseconds(150))
@@ -563,7 +563,7 @@ extension TerminalDialogTapTests {
         let dialog = try ansibleDialog()
         try holdOption2(on: confirmation, in: dialog)
         confirmation.send()
-        writes.finish?(.sent)
+        writes.finish?(.sent(after: nil))
         confirmation.cancel()
         #expect(confirmation.attempt == nil)
         try await Task.sleep(for: .milliseconds(150))
@@ -622,7 +622,7 @@ extension TerminalDialogTapTests {
             let confirmation = makeConfirmation(writing: writes)
             try holdOption2(on: confirmation, in: dialog)
             confirmation.send()
-            writes.finish?(.sent)
+            writes.finish?(.sent(after: nil))
             try await Task.sleep(for: .milliseconds(150))
             #expect(confirmation.attempt?.failed == true)
             confirmation.resolve = { _, _ in later }
@@ -646,7 +646,7 @@ extension TerminalDialogTapTests {
         let aimed = target()
         confirmation.resolve = { _, _ in aimed }
         confirmation.send()
-        writes.finish?(.sent)
+        writes.finish?(.sent(after: nil))
         try await Task.sleep(for: .milliseconds(150))
         #expect(confirmation.attempt?.failed == true)
         confirmation.resolve = { _, _ in nil }
@@ -666,7 +666,7 @@ extension TerminalDialogTapTests {
         try await Task.sleep(for: .milliseconds(150))
         #expect(stopped == 1)
         #expect(confirmation.attempt?.failure == .unconfirmed)
-        writes.finish?(.sent)
+        writes.finish?(.sent(after: nil))
         #expect(confirmation.attempt?.failure == .unconfirmed)
     }
 
@@ -691,28 +691,65 @@ extension TerminalDialogTapTests {
         confirmation.stopTyping = { stopped += 1 }
         try holdOption2(on: confirmation, in: ansibleDialog())
         confirmation.send()
-        writes.finish?(.sent)
+        writes.finish?(.sent(after: nil))
         try await Task.sleep(for: .milliseconds(150))
         #expect(confirmation.attempt?.failure == .notDelivered)
         #expect(stopped == 0)
     }
 
-    @Test func aNewerScreenWithNoDialogDuringTheWriteSettlesNothingUntilAfterTheLanding() throws {
+    @Test func aCloseBeforeTheAcknowledgmentSettlesOnlyWhenItIsNewerThanTheAcknowledgedPosition() throws {
+        let dialog = try ansibleDialog()
+        for (closedAt, acknowledgedAt, settled) in [(8, 7, true), (7, 7, false), (6, 7, false)] {
+            let writes = Writes()
+            let confirmation = makeConfirmation(writing: writes)
+            confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 5)
+            try holdOption2(on: confirmation, in: dialog)
+            confirmation.send()
+            confirmation.keep(dialog: nil, layout: nil, sequence: closedAt)
+            #expect(confirmation.attempt?.writing == true)
+            writes.finish?(.sent(after: acknowledgedAt))
+            #expect((confirmation.attempt == nil) == settled, "closed at \(closedAt), acknowledged at \(acknowledgedAt)")
+        }
+    }
+
+    @Test func afterTheAcknowledgmentOnlyAScreenNewerThanItSettlesTheAttempt() throws {
         let writes = Writes()
         let confirmation = makeConfirmation(writing: writes)
         let dialog = try ansibleDialog()
         confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 5)
         try holdOption2(on: confirmation, in: dialog)
         confirmation.send()
-
-        confirmation.keep(dialog: nil, layout: nil, sequence: 6)
-        #expect(confirmation.attempt?.writing == true)
-
-        writes.finish?(.sent)
-        confirmation.keep(dialog: nil, layout: nil, sequence: 6)
-        #expect(confirmation.attempt != nil)
+        writes.finish?(.sent(after: 7))
         confirmation.keep(dialog: nil, layout: nil, sequence: 7)
+        #expect(confirmation.attempt != nil)
+        confirmation.keep(dialog: nil, layout: nil, sequence: 8)
         #expect(confirmation.attempt == nil)
+    }
+
+    @Test func cancelAndANewTapDuringAParkedWriteStopTheWriter() throws {
+        let dialog = try ansibleDialog()
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        var stopped = 0
+        confirmation.stopTyping = { stopped += 1 }
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        confirmation.cancel()
+        #expect(stopped == 1)
+        #expect(confirmation.attempt == nil)
+
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        let other = try #require(TerminalClickConfirmation.reading(of: .option(1), in: dialog))
+        #expect(confirmation.tap(target(), reading: other, enabled: true))
+        #expect(stopped == 2)
+
+        confirmation.cancel()
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        writes.finish?(.sent(after: nil))
+        confirmation.cancel()
+        #expect(stopped == 2)
     }
 
     @Test func aParkedWriterStopsWhenTheInputStampMovesWhileItReadsTheScreen() async throws {
