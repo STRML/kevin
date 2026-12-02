@@ -974,6 +974,9 @@ extension View {
 /// Each app-drawn keyboard registers for its own visible lifetime in this window.
 @MainActor @Observable
 final class ConsoleKeyboardNavigation {
+    // Detail's keyboard inset pauses capture when its custom dock replaces UIKit.
+    // This window-only reader also sees a search or settings text field.
+    let native = TerminalKeyboardInset()
     private var docks: Set<UUID> = []
 
     func setDock(_ id: UUID, visible: Bool) {

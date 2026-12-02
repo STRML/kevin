@@ -528,7 +528,7 @@ extension ConsoleView {
                     isPresented: $isShowingListMenu, frame: $listMenuTitleFrame)
             }
             .toolbarItemBackground(.hidden)
-        } else if horizontalSizeClass != .regular {
+        } else if horizontalSizeClass != .regular || movesTabsForTyping {
             // In the bar, above the keyboard: the tab bar below is not reachable
             // while one is up.
             ToolbarItem(placement: .topBarLeading) {

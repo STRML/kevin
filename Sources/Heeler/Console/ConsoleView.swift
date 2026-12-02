@@ -79,6 +79,8 @@ struct ConsoleView: View {
     @State var pendingSavedChatRemoval: ConsoleAgent? = nil
     @State var listPresentation = ConsoleListPresentationStore()
     @State var keyboardHandoff = TerminalKeyboardHandoff(hardwareKeyboard: .system)
+    @State private var tabKeyboards = ConsoleKeyboardNavigation()
+    @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keySettings = TerminalKeyConfiguration()
     @State var keyboardInset = TerminalKeyboardInset()
     @State var splitVisibilities: [ConsoleTab: ConsoleSplitVisibilityState] = [:]
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
@@ -243,6 +245,12 @@ struct ConsoleView: View {
                 listPresentation.pruneHostFilter(keeping: consoleHosts)
             }
             .environment(\.consoleCommandRegistry, commandRegistry)
+            .background {
+                WindowReader(onWindow: { tabKeyboards.native.attach(to: $0) })
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .environment(\.consoleKeyboardNavigation, tabKeyboards)
+            .environment(\.movesConsoleTabsForTyping, movesTabsForTyping)
             .environment(\.consoleTabs, tabsControl(selecting: currentTab))
             .focusedSceneValue(\.consoleCommandTarget, commandTarget)
     }
@@ -268,11 +276,13 @@ struct ConsoleView: View {
             .hidden(!tabVisibility.isShown(.github))
             Tab(ConsoleTab.usage.title, systemImage: "chart.bar.xaxis", value: ConsoleTab.usage) {
                 MainActorContent { usageTab() }
+                    .toolbarVisibility(movesTabsForTyping || usesSidebarNavigation ? .hidden : .automatic, for: .tabBar)
             }
             .hidden(!tabVisibility.isShown(.usage))
             Tab(value: ConsoleTab.settings) {
                 MainActorContent { settingsView() }
                     .id(settingsTabGeneration)
+                    .toolbarVisibility(movesTabsForTyping || usesSidebarNavigation ? .hidden : .automatic, for: .tabBar)
             } label: {
                 Label(ConsoleTab.settings.title, systemImage: ConsoleTab.settings.symbol)
                     .environment(\.symbolVariants, .none)
@@ -495,7 +505,12 @@ struct ConsoleView: View {
         horizontalSizeClass == .regular ? terminalStatusBarColorScheme : nil
     }
 
+    var movesTabsForTyping: Bool {
+        tabKeyboards.movesTabs(enabled: keySettings.navigationAtTopWhileTyping, nativeHeight: tabKeyboards.native.height)
+    }
+
     var hidesTabBar: Bool {
+        if movesTabsForTyping { return true }
         if usesSidebarNavigation { return true }
         if currentTab == .github { return gitHubShownSelection != nil }
         return horizontalSizeClass == .compact && selectedItem.wrappedValue != nil
