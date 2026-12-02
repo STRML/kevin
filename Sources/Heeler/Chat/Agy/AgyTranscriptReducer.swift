@@ -23,6 +23,12 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
     private var orderedSteps: [AgyStep] = []
     private var invalid: Set<UInt64> = []
     private var oversized: Set<UInt64> = []
+    private let toolCache = ToolActivityCache()
+    private let checkpoint = ProjectionCheckpoint()
+    /// Names the steps held, up to the ones appended after the last
+    /// projection: any step that lands elsewhere than the end of the file
+    /// starts a new one, and a saved projection of another one is no use.
+    private var lineage = UUID()
 
     mutating func append(_ lines: [ChatLine]) {
         for line in lines {
@@ -43,6 +49,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             orderedSteps.append(step)
             return
         }
+        lineage = UUID()
         var low = 0
         var high = orderedSteps.count
         while low < high {
@@ -64,15 +71,26 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
 
     func transcript(_ context: ChatProjectionContext) -> ChatTranscript {
         let ordered = orderedSteps
-        var projection = Projection(activity: context.activity, windowStart: context.windowStart)
-        // A fork's file starts where its parent stopped numbering, without
-        // the parent's steps.
-        if context.windowStart == 0, let first = ordered.first, let index = first.stepIndex, index > 0 {
-            projection.placeForkDivider(first)
+        var projection: Projection
+        var read = 0
+        if let saved = checkpoint.take(
+            lineage: lineage, activity: context.activity, windowStart: context.windowStart, steps: ordered)
+        {
+            projection = saved.projection
+            read = saved.count
+        } else {
+            projection = Projection(activity: context.activity, windowStart: context.windowStart, toolCache: toolCache)
+            // A fork's file starts where its parent stopped numbering,
+            // without the parent's steps.
+            if context.windowStart == 0, let first = ordered.first, let index = first.stepIndex, index > 0 {
+                projection.placeForkDivider(first)
+            }
         }
-        for step in ordered {
+        for step in ordered[read...] {
             projection.read(step)
         }
+        checkpoint.save(
+            projection, lineage: lineage, activity: context.activity, windowStart: context.windowStart, steps: ordered)
         var transcript = projection.finish()
         transcript.needsOlderHistory = context.windowStart > 0
         transcript.diagnostics.invalidLines = invalid.count
@@ -268,6 +286,84 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         var firedCount = 0
     }
 
+    /// The rows of the calls already built, so a projection over a long
+    /// conversation builds only the calls an appended step changed.
+    private final class ToolActivityCache: @unchecked Sendable {
+        private struct Entry {
+            let fingerprint: AgyToolCall.Fingerprint
+            let activity: ChatToolActivity
+        }
+
+        private let lock = NSLock()
+        private var entries: [ChatEntryID: Entry] = [:]
+
+        func activity(for call: AgyToolCall, agent: ChatAgentActivity) -> ChatToolActivity {
+            let fingerprint = call.fingerprint(agent: agent)
+            lock.lock()
+            let cached = entries[call.entryID]
+            lock.unlock()
+            if let cached, cached.fingerprint == fingerprint { return cached.activity }
+            let activity = call.activity(agent: agent)
+            lock.lock()
+            entries[call.entryID] = Entry(fingerprint: fingerprint, activity: activity)
+            lock.unlock()
+            return activity
+        }
+
+        /// Drops the calls a window no longer holds, once they outnumber
+        /// the ones it does by a margin.
+        func prune(keeping calls: [AgyToolCall]) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard entries.count > calls.count + 256 else { return }
+            let kept = Set(calls.map(\.entryID))
+            entries = entries.filter { kept.contains($0.key) }
+        }
+    }
+
+    /// The projection of the steps read so far, before `finish`, so the next
+    /// one reads only the steps appended since.
+    private final class ProjectionCheckpoint: @unchecked Sendable {
+        private struct Saved {
+            let lineage: UUID
+            let activity: ChatAgentActivity
+            let windowStart: UInt64
+            let count: Int
+            let lastOffset: UInt64
+            let projection: Projection
+        }
+
+        private let lock = NSLock()
+        private var saved: Saved?
+
+        /// Hands over the saved projection when it read a prefix of `steps`.
+        /// It is taken out, so the next one appends to it without copying.
+        func take(
+            lineage: UUID, activity: ChatAgentActivity, windowStart: UInt64, steps: [AgyStep]
+        ) -> (projection: Projection, count: Int)? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let held = saved, held.lineage == lineage, held.activity == activity,
+                held.windowStart == windowStart, held.count <= steps.count,
+                steps[held.count - 1].offset == held.lastOffset
+            else { return nil }
+            saved = nil
+            return (held.projection, held.count)
+        }
+
+        func save(
+            _ projection: Projection, lineage: UUID, activity: ChatAgentActivity, windowStart: UInt64,
+            steps: [AgyStep]
+        ) {
+            guard let last = steps.last else { return }
+            lock.lock()
+            saved = Saved(
+                lineage: lineage, activity: activity, windowStart: windowStart, count: steps.count,
+                lastOffset: last.offset, projection: projection)
+            lock.unlock()
+        }
+    }
+
     private struct Projection {
         let activity: ChatAgentActivity
         let windowStart: UInt64
@@ -287,9 +383,12 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         /// The steps read so far, for a step agy wrote twice.
         var seenSteps: Set<Int> = []
 
-        init(activity: ChatAgentActivity, windowStart: UInt64 = 0) {
+        let toolCache: ToolActivityCache
+
+        init(activity: ChatAgentActivity, windowStart: UInt64 = 0, toolCache: ToolActivityCache) {
             self.activity = activity
             self.windowStart = windowStart
+            self.toolCache = toolCache
             open = OpenTurn(turn: nil, isAboveWindow: true, startedAt: nil, isCompact: false)
         }
 
@@ -924,12 +1023,13 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             }
             for call in calls {
                 guard let index = positions[call.entryID] else { continue }
-                let tool = call.activity(agent: activity)
+                let tool = toolCache.activity(for: call, agent: activity)
                 transcript.entries[index].content = .tool(tool)
                 if call.isOpen {
                     transcript.pendingRequests.append(call.pendingRequest(for: tool))
                 }
             }
+            toolCache.prune(keeping: calls)
         }
 
         static func backgroundTaskID(in body: String) -> String? {
