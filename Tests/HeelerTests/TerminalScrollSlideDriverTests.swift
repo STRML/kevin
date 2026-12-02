@@ -357,6 +357,39 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.shown.last?.offset == 10)
     }
 
+    @Test func rowsThatBecomeReadableAfterTheTokenMovedAreReadOnTheNextTicks() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.outputFresh = false
+        for step in 0..<10 { driver.tick(at: ms(16 + 4 * step)) }
+        fake.present()
+        driver.tick(at: ms(60))
+        fake.hostScrolls(3)
+        let reads = fake.textReads
+        driver.tick(at: ms(64))
+        #expect(fake.textReads == reads + 1)
+        fake.present()
+        driver.tick(at: ms(72))
+        driver.tick(at: ms(80))
+        driver.tick(at: ms(88))
+        #expect(fake.shown.last?.offset == 10)
+    }
+
+    @Test func theRowReadAllowanceAfterAMovedTokenRunsOut() {
+        let (driver, fake) = make()
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.outputFresh = false
+        for step in 0..<10 { driver.tick(at: ms(16 + 4 * step)) }
+        fake.present()
+        driver.tick(at: ms(60))
+        for step in 0..<2 { driver.tick(at: ms(64 + 4 * step)) }
+        let reads = fake.textReads
+        for step in 0..<10 { driver.tick(at: ms(80 + 4 * step)) }
+        #expect(fake.textReads == reads)
+    }
+
     @Test func aPaneThatKeepsUpdatingKeepsTheContentWhereTheFingerPutIt() {
         let (driver, fake) = make()
         fake.pixelsEnabled = true

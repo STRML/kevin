@@ -88,6 +88,10 @@ final class TerminalScrollSlideDriver {
     /// costs the tick nothing.
     private var idleToken: String?
     private var idleRefreshes = 0
+    /// Row reads still allowed without fresh output after the token moved: the
+    /// rows can become readable a tick or two after the frame that holds them.
+    private var rowReadAllowance = 0
+    private static let rowReadsAfterToken = 2
     private var learnedRows: [String]?
     /// Whether this screen's pinned rows are known, even if there are none. A
     /// touch on a screen where they are not only watches: the picture stays on
@@ -148,6 +152,7 @@ final class TerminalScrollSlideDriver {
         idlePixels = [:]
         idleToken = nil
         idleRefreshes = 0
+        rowReadAllowance = 0
         pending?.probe = nil
     }
 
@@ -220,7 +225,9 @@ final class TerminalScrollSlideDriver {
     }
 
     private func readNewFrame(at now: Duration) {
-        if baseline != nil, !surface.outputIsFresh(), surface.frameToken() == idleToken {
+        if rowReadAllowance > 0 {
+            rowReadAllowance -= 1
+        } else if baseline != nil, !surface.outputIsFresh(), surface.frameToken() == idleToken {
             return refreshIdlePixels()
         }
         guard let rows = surface.rowTexts() else { return }
@@ -269,6 +276,7 @@ final class TerminalScrollSlideDriver {
         if token != idleToken {
             idleToken = token
             idleRefreshes = 2
+            rowReadAllowance = Self.rowReadsAfterToken
         }
         guard idleRefreshes > 0 else { return }
         idleRefreshes -= 1
@@ -328,10 +336,11 @@ final class TerminalScrollSlideDriver {
         showOffset(easing: false)
         idleToken = surface.frameToken()
         idleRefreshes = 1
+        rowReadAllowance = 0
         captureIdlePixels()
     }
 
-    /// Whether the probe row's pixels changed; nil when there is no probe.
+    ///Whether the probe row's pixels changed; nil when there is no probe.
     private func pixelsShown(_ held: Pending) -> Bool? {
         guard let probe = held.probe else { return nil }
         return surface.rowPixels(probe.row).map { $0 != probe.before } ?? false
