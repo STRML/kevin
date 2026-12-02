@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
+import QuartzCore
 import UIKit
 
 @testable import Heeler
@@ -66,6 +67,31 @@ struct ScrollSlideViewTests {
             text += "\u{1B}[\(row + 1);1H\u{1B}[2K" + line
         }
         return Data(text.utf8)
+    }
+
+    /// Reads the surface's frame token and the picture's offset on every display
+    /// tick, in the order the main thread sees them.
+    private final class Sampler: NSObject {
+        private let view: HeelerTerminalView
+        private(set) var samples: [(token: String?, offset: CGFloat)] = []
+        private var link: CADisplayLink?
+
+        init(_ view: HeelerTerminalView) {
+            self.view = view
+            super.init()
+            let link = CADisplayLink(target: self, selector: #selector(tick))
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+
+        @objc private func tick() {
+            samples.append((view.presentedFrameToken, view.transform.ty))
+        }
+
+        func stop() {
+            link?.invalidate()
+            link = nil
+        }
     }
 
     private func strips(_ view: UIView) -> [UIImageView] {
@@ -169,6 +195,62 @@ struct ScrollSlideViewTests {
         rig.view.receive(Data("\u{1B}[?1000l".utf8))
         let ended = await Self.eventually(timeout: .seconds(3)) { abs(offset(rig.view)) < 0.01 }
         #expect(ended, "offset left at \(offset(rig.view))")
+        await rig.session?.end()
+    }
+
+    /// The swap the slide makes when a frame lands: new frame and smaller offset
+    /// in the same display tick, or the picture shows the content twice moved.
+    /// Prints `SCROLLGATE G2swap`.
+    @Test func theSwapChangesTheFrameAndTheOffsetInTheSameTick() async throws {
+        let rig = try await Self.rig()
+        defer { rig.window.isHidden = true }
+        let rows = min(rig.view.measuredGrid?.rows ?? 20, 30)
+        rig.view.beginSlide()
+        rig.view.scrollTouch(translationY: rig.rowHeight)
+        let sampler = Sampler(rig.view)
+        defer { sampler.stop() }
+        try await Task.sleep(for: .milliseconds(100))
+        rig.view.receive(Self.screen(top: 99, rows: rows))
+        let swapped = await Self.eventually(timeout: .seconds(3)) { abs(offset(rig.view)) < 0.5 }
+        try await Task.sleep(for: .milliseconds(100))
+        sampler.stop()
+        let samples = sampler.samples
+        let first = samples.first?.token
+        let frameAt = samples.firstIndex { $0.token != first }
+        let offsetAt = samples.firstIndex { abs($0.offset - rig.rowHeight) > 0.5 }
+        let same = frameAt != nil && frameAt == offsetAt
+        let detail = "swapped=\(swapped) samples=\(samples.count) frameChangedAtTick=\(frameAt.map(String.init) ?? "never") offsetChangedAtTick=\(offsetAt.map(String.init) ?? "never")"
+        print("SCROLLGATE G2swap \(same ? "PASS" : "FAIL") \(detail)")
+        #expect(same, "\(detail)")
+        await rig.session?.end()
+    }
+
+    /// With the header and the input box pinned, the picture's own copies of
+    /// them do not show in the body: the picture is masked to the rows between
+    /// the strips, wherever the offset puts it.
+    @Test func theSlidingPictureIsMaskedToTheBandBetweenThePinnedStrips() async throws {
+        let rig = try await Self.rig(pinned: true)
+        defer { rig.window.isHidden = true }
+        let rows = min(rig.view.measuredGrid?.rows ?? 20, 30)
+        rig.view.beginSlide()
+        rig.view.scrollTouch(translationY: 3 * rig.rowHeight)
+        rig.view.receive(Self.screen(top: 97, rows: rows, pinned: true))
+        let learned = await Self.eventually(timeout: .seconds(3)) { strips(rig.view).count == 2 }
+        #expect(learned)
+        rig.view.liftSlide(gliding: false)
+        _ = await Self.eventually(timeout: .seconds(3)) { strips(rig.view).isEmpty }
+        rig.view.beginSlide()
+        let slide = rig.rowHeight * 0.9
+        rig.view.scrollTouch(translationY: slide)
+        let pinned = await Self.eventually(timeout: .seconds(3)) { strips(rig.view).count == 2 }
+        #expect(pinned)
+        #expect(rig.view.layer.mask != nil)
+        let mask = try #require(rig.view.layer.mask)
+        let band = rig.view.convert(mask.frame, to: rig.view.superview)
+        let top = try #require(strips(rig.view).min { $0.frame.minY < $1.frame.minY })
+        let bottom = try #require(strips(rig.view).max { $0.frame.minY < $1.frame.minY })
+        #expect(abs(band.minY - top.frame.maxY) < 0.5, "mask top \(band.minY) vs strip bottom \(top.frame.maxY)")
+        #expect(abs(band.maxY - bottom.frame.minY) < 0.5, "mask bottom \(band.maxY) vs strip top \(bottom.frame.minY)")
         await rig.session?.end()
     }
 }

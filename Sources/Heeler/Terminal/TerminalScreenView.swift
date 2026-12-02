@@ -1038,6 +1038,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private nonisolated(unsafe) var slideDisplayLink: CADisplayLink?
     private var pinnedStrips: [UIImageView] = []
     private var pinnedKey: String?
+    /// Where the rows that scroll sit on screen, top and bottom edge; nil when nothing is pinned.
+    private var pinnedBand: (top: CGFloat, bottom: CGFloat)?
+    private let bandMask = CALayer()
     /// Where the pointer sat when its scroll began.
     private var pointerScrollLocation: CGPoint?
     /// Presses whose began event was rewritten through armed modifiers, so
@@ -3120,9 +3123,10 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         guard easing else {
             layer.removeAllAnimations()
             transform = target
-            if offset == 0 { removePinnedStrips() }
+            if offset == 0 { removePinnedStrips() } else { moveBandMask(to: offset, easing: false) }
             return
         }
+        moveBandMask(to: offset, easing: true)
         UIView.animate(
             withDuration: 0.12, delay: 0,
             options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
@@ -3171,6 +3175,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             }
             pinnedKey = key
         }
+        pinnedBand = (topHeight, bands.bottom > 0 ? bottomTop : bounds.height)
+        moveBandMask(to: transform.ty, easing: false)
         let origin = CGPoint(x: center.x - bounds.width / 2, y: center.y - bounds.height / 2)
         var next = pinnedStrips.makeIterator()
         for (y, height) in [(CGFloat(0), topHeight), (bottomTop, bottomHeight)] where height > 0 {
@@ -3179,10 +3185,37 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         return true
     }
 
+    /// The sliding picture shows only between the pinned bands: its own copies
+    /// of the header and the input box would otherwise travel through the body
+    /// beside the still ones. The mask is in the picture's own space, so it
+    /// sits `offset` earlier than the band does on screen.
+    private func moveBandMask(to offset: CGFloat, easing: Bool) {
+        guard let band = pinnedBand else { return }
+        let frame = CGRect(x: 0, y: band.top - offset, width: bounds.width, height: band.bottom - band.top)
+        let from = bandMask.presentation()?.position.y ?? bandMask.position.y
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bandMask.backgroundColor = UIColor.black.cgColor
+        bandMask.removeAllAnimations()
+        bandMask.frame = frame
+        if layer.mask !== bandMask { layer.mask = bandMask }
+        CATransaction.commit()
+        guard easing else { return }
+        let ease = CABasicAnimation(keyPath: "position.y")
+        ease.fromValue = from
+        ease.toValue = bandMask.position.y
+        ease.duration = 0.12
+        ease.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        bandMask.add(ease, forKey: "ease")
+    }
+
     private func removePinnedStrips() {
         pinnedStrips.forEach { $0.removeFromSuperview() }
         pinnedStrips = []
         pinnedKey = nil
+        pinnedBand = nil
+        bandMask.removeAllAnimations()
+        layer.mask = nil
     }
 
     private func reliableInputDidBegin() {

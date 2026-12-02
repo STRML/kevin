@@ -227,7 +227,7 @@ struct ScrollGateProbeTests {
             atToken.append(lag == 0)
             lagFrames.append(lag)
         }
-        let passed = atToken.count == 8 && lagFrames.allSatisfy { $0 <= 3 }
+        let passed = atToken.count == 8 && lagFrames.allSatisfy { $0 == 0 }
         Self.report(
             "G2px", passed,
             "rounds=\(atToken.count)/8 pixelsAlreadyThereAtToken=\(atToken.filter { $0 }.count) lagFrames=\(lagFrames) (lag 10 = never matched)")
