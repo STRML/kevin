@@ -3,19 +3,28 @@
 
     /usr/bin/python3 scripts/cmux-scrollback-probe.py history --socket /tmp/cmux-debug-<tag>.sock
     /usr/bin/python3 scripts/cmux-scrollback-probe.py frames --socket ... --surface <uuid> --out frames.jsonl
+    /usr/bin/python3 scripts/cmux-scrollback-probe.py frames --socket ... --surface <uuid> --wheel 60 --confirm-fixture
 
 Run it on the Mac from a process the DEV app admits. Only Python's standard library.
 
-history  Creates one unfocused workspace named heeler-spike-scrollback-*, prints 30,000 numbered lines in
-         its shell, asks for replays with max_scrollback_rows of 0, 240, 1000, 5000 and 20000, and prints for
-         each: round trip ms, JSON bytes, scrollback_rows, history_rows, row_space_revision, and whether the
-         scrollback rows are the numbers expected. It prints 50 more lines and checks that history_rows grew by
-         exactly those and that the newest rows continue the old ones. Closes the workspace.
-frames   Samples replays (anchor "screen") of a surface you name while you scroll it by hand on the phone or the
-         Mac, or while --wheel N sends N SGR wheel events (direction --direction up|down, one every --gap-ms).
-         Writes one JSON line per changed frame: time, columns, rows, active_screen, the text of each row,
-         history_rows and row_space_revision. Run it against a pane of Claude Code or Antigravity that you own.
-         It reads and sends wheel events only. --out receives the pane's screen text, so keep that file private.
+history  Creates one unfocused workspace named heeler-spike-scrollback-*, prints 30,000 numbered lines in its
+         shell, and asks for replays with max_scrollback_rows of 0, 240, 1000, 5000 and 20000. Per ask it prints
+         the requested and the returned scrollback_rows, round trip ms, JSON bytes, history_rows,
+         row_space_revision, whether the scrollback numbers are contiguous, and the seam: the last scrollback
+         number plus one against the first numbered row of the live viewport. Then it prints 50 lines and checks
+         history_rows grew by those, and prints 600 lines between two replays to record the index, the revision
+         and the gap between what the first replay held and what the next 240-row replay holds. Closes the
+         workspace.
+frames   Samples replays (anchor "screen") of the surface you name and writes one JSON line per frame that
+         differs in any way: geometry, screen, history_rows, row_space_revision, any revision field, or the
+         raw row_spans, not only the text. A baseline frame is written before the first wheel. --wheel N sends N
+         SGR wheel events and needs --confirm-fixture: use it only on a dedicated DEV pane you created for this
+         (the program redraws, and a real session scrolls). The file holds that pane's screen text, so keep it
+         private.
+
+Timings in `frames` are a serial loop: one replay, then at most one wheel input per turn. `replay_ms` and
+`input_ms` are the calls' own round trips; `wheel_at_ms` is when each wheel was actually sent, so the real wheel
+cadence is read from the `wheel` lines, not from --gap-ms.
 """
 
 from __future__ import annotations
@@ -25,13 +34,16 @@ import json
 import os
 import socket
 import sys
+import tempfile
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 
 SOCKET_PREFIX = "cmux-debug"
 PREFIX = "heeler-spike-scrollback-"
 FORMAT = "cmux.render-grid.v1"
+REVISION_KEYS = ("history_rows", "row_space_revision", "render_revision", "terminal_theme_revision")
 
 
 class Cmux:
@@ -77,11 +89,26 @@ def find_grid(node):
     return None
 
 
+def char_width(char):
+    if unicodedata.combining(char) or unicodedata.category(char) in ("Mn", "Me", "Cf"):
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+
+
+def span_width(span):
+    return span.get("cell_width") or sum(char_width(char) for char in span["text"])
+
+
 def rows_of(spans, count):
+    """One string per row. Each span starts at its cell column, so a wide or combining glyph before it does
+    not shift it: padding is counted in cells, never in Python characters."""
     lines = [""] * count
+    edge = [0] * count
     for span in sorted(spans or [], key=lambda item: (item["row"], item["column"])):
-        if 0 <= span["row"] < count:
-            lines[span["row"]] += " " * max(0, span["column"] - len(lines[span["row"]])) + span["text"]
+        row = span["row"]
+        if 0 <= row < count:
+            lines[row] += " " * max(0, span["column"] - edge[row]) + span["text"]
+            edge[row] = max(edge[row], span["column"]) + span_width(span)
     return lines
 
 
@@ -105,6 +132,33 @@ def contiguous(values):
     return bool(known) and len(known) == len(values) and all(b == a + 1 for a, b in zip(known, known[1:]))
 
 
+def first_known(values):
+    return next((value for value in values if value is not None), None)
+
+
+def last_known(values):
+    return next((value for value in reversed(values) if value is not None), None)
+
+
+def describe(grid):
+    history = numbers(rows_of(grid.get("scrollback_spans"), grid.get("scrollback_rows", 0)))
+    live = numbers(rows_of(grid.get("row_spans"), grid.get("rows", 0)))
+    return {
+        "returned": grid.get("scrollback_rows", 0), "history_rows": grid.get("history_rows"),
+        "row_space_revision": grid.get("row_space_revision"), "contiguous": contiguous(history),
+        "first": first_known(history), "last": last_known(history), "live_first": first_known(live)}
+
+
+def seam(info):
+    if info["last"] is None or info["live_first"] is None:
+        return "n/a"
+    return "ok" if info["last"] + 1 == info["live_first"] else "BROKEN %s->%s" % (info["last"], info["live_first"])
+
+
+def send(cmux, surface, text):
+    cmux.call("mobile.terminal.input", {"surface_id": surface, "text": text})
+
+
 def history(cmux, home):
     created, _ = cmux.call("workspace.create", {
         "title": PREFIX + uuid.uuid4().hex[:6], "cwd": home, "focus": False, "eager_load_terminal": True})
@@ -113,63 +167,86 @@ def history(cmux, home):
         time.sleep(1.5)
         send(cmux, surface, "clear; seq -f 'row %g' 1 30000\r")
         time.sleep(4)
-        print("scrollback_rows  ms     json_bytes  history_rows  row_space  contiguous  first..last")
+        print("asked  returned  ms      json_bytes  history_rows  row_space  contiguous  first..last  seam")
         for ask in (0, 240, 1000, 5000, 20000):
             grid, ms, size = replay(cmux, surface, ask)
             if grid is None:
-                print("%-15d no grid in the reply" % ask)
+                print("%-6d no grid in the reply" % ask)
                 continue
-            rows = rows_of(grid.get("scrollback_spans"), grid.get("scrollback_rows", 0))
-            nums = numbers(rows)
-            print("%-15d %-6.1f %-11d %-13s %-10s %-11s %s..%s" % (
-                grid.get("scrollback_rows", 0), ms, size, grid.get("history_rows"),
-                grid.get("row_space_revision"), contiguous(nums), nums[0] if nums else None,
-                nums[-1] if nums else None))
-        before, _, _ = replay(cmux, surface, 5000)
+            info = describe(grid)
+            print("%-6d %-9d %-7.1f %-11d %-13s %-10s %-11s %s..%s  %s" % (
+                ask, info["returned"], ms, size, info["history_rows"], info["row_space_revision"],
+                info["contiguous"], info["first"], info["last"], seam(info)))
+        before = describe(replay(cmux, surface, 5000)[0])
         send(cmux, surface, "seq -f 'row %g' 30001 30050\r")
         time.sleep(1.5)
-        after, _, _ = replay(cmux, surface, 5000)
-        grew = (after.get("history_rows") or 0) - (before.get("history_rows") or 0)
-        tail = numbers(rows_of(after.get("scrollback_spans"), after.get("scrollback_rows", 0)))
-        print("after 50 more lines: history_rows grew by %s (expect 50 or 51), row_space %s -> %s, newest rows %s" % (
-            grew, before.get("row_space_revision"), after.get("row_space_revision"), tail[-3:]))
+        after = describe(replay(cmux, surface, 5000)[0])
+        print("50 more lines: history_rows %s -> %s (grew %s, expect 50 or 51), row_space %s -> %s, newest %s, seam %s" % (
+            before["history_rows"], after["history_rows"], (after["history_rows"] or 0) - (before["history_rows"] or 0),
+            before["row_space_revision"], after["row_space_revision"], after["last"], seam(after)))
+        send(cmux, surface, "seq -f 'row %g' 30051 30650\r")
+        time.sleep(2)
+        later = describe(replay(cmux, surface, 240)[0])
+        missed = (later["first"] or 0) - (after["last"] or 0) - 1
+        print("600 lines between replays: history_rows %s -> %s (grew %s), row_space %s -> %s; a 240-row replay then "
+              "starts at %s, %s rows past the older replay's newest (a gap the store must reload on, since it is over "
+              "240)" % (
+                  after["history_rows"], later["history_rows"], (later["history_rows"] or 0) - (after["history_rows"] or 0),
+                  after["row_space_revision"], later["row_space_revision"], later["first"], missed))
     finally:
         cmux.call("workspace.close", {"workspace_id": workspace, "force": True})
         print("closed workspace %s" % workspace)
 
 
-def send(cmux, surface, text):
-    cmux.call("mobile.terminal.input", {"surface_id": surface, "text": text})
+def signature(grid):
+    fields = {key: grid.get(key) for key in REVISION_KEYS}
+    fields.update(columns=grid.get("columns"), rows=grid.get("rows"), active_screen=grid.get("active_screen"),
+                  cursor=grid.get("cursor"), row_spans=grid.get("row_spans"))
+    return json.dumps(fields, sort_keys=True)
 
 
 def frames(cmux, args):
     last = None
-    out = Path(args.out)
     wheel = 0
-    next_wheel = time.perf_counter()
-    started = time.perf_counter()
     count = 0
-    with out.open("w", encoding="utf-8") as file:
+    baseline = False
+    next_wheel = None
+    started = time.perf_counter()
+    with Path(args.out).open("w", encoding="utf-8") as file:
         while time.perf_counter() - started < args.seconds:
             now = time.perf_counter()
-            if wheel < args.wheel and now >= next_wheel:
+            input_ms = None
+            if baseline and wheel < args.wheel and now >= next_wheel:
                 code = 64 if args.direction == "up" else 65
+                sent = time.perf_counter()
                 send(cmux, args.surface, "\x1b[<%d;%d;%dM" % (code, args.column, args.row))
+                input_ms = (time.perf_counter() - sent) * 1000
                 wheel += 1
-                next_wheel = now + args.gap_ms / 1000
+                next_wheel = time.perf_counter() + args.gap_ms / 1000
+                file.write(json.dumps({
+                    "kind": "wheel", "n": wheel, "wheel_at_ms": round((sent - started) * 1000, 1),
+                    "input_ms": round(input_ms, 1)}) + "\n")
             grid, ms, _ = replay(cmux, args.surface, 0)
             if grid is None:
                 continue
-            rows = rows_of(grid.get("row_spans"), grid.get("rows", 0))
-            if rows != last:
-                last = rows
-                count += 1
-                file.write(json.dumps({
-                    "t_ms": round((time.perf_counter() - started) * 1000, 1), "replay_ms": round(ms, 1),
-                    "wheels_sent": wheel, "columns": grid.get("columns"), "rows": grid.get("rows"),
-                    "active_screen": grid.get("active_screen"), "history_rows": grid.get("history_rows"),
-                    "row_space_revision": grid.get("row_space_revision"), "text": rows}) + "\n")
-    print("%d changed frames, %d wheel events, written to %s" % (count, wheel, out))
+            seen = signature(grid)
+            if seen == last:
+                continue
+            last = seen
+            count += 1
+            file.write(json.dumps({
+                "kind": "frame", "baseline": not baseline, "at_ms": round((time.perf_counter() - started) * 1000, 1),
+                "replay_ms": round(ms, 1), "wheels_sent": wheel, "columns": grid.get("columns"),
+                "rows": grid.get("rows"), "active_screen": grid.get("active_screen"),
+                "revisions": {key: grid.get(key) for key in REVISION_KEYS}, "cursor": grid.get("cursor"),
+                "text": rows_of(grid.get("row_spans"), grid.get("rows", 0)),
+                "row_spans": grid.get("row_spans")}) + "\n")
+            if not baseline:
+                baseline = True
+                next_wheel = time.perf_counter() + 0.3
+    print("%d frames, %d wheel events, written to %s" % (count, wheel, args.out))
+    if args.wheel and not baseline:
+        print("no baseline frame was seen, so no wheel was sent", file=sys.stderr)
 
 
 def dev_socket(path):
@@ -186,6 +263,7 @@ def main(argv):
     parser.add_argument("--out", default="cmux-frames.jsonl")
     parser.add_argument("--seconds", type=float, default=20)
     parser.add_argument("--wheel", type=int, default=0)
+    parser.add_argument("--confirm-fixture", action="store_true")
     parser.add_argument("--direction", choices=("up", "down"), default="up")
     parser.add_argument("--gap-ms", type=float, default=16)
     parser.add_argument("--column", type=int, default=10)
@@ -198,10 +276,12 @@ def main(argv):
     if args.mode == "frames" and not args.surface:
         print("frames needs --surface <uuid>", file=sys.stderr)
         return 2
+    if args.wheel and not args.confirm_fixture:
+        print("--wheel scrolls a pane: pass --confirm-fixture to say it is a DEV pane made for this.", file=sys.stderr)
+        return 2
     cmux = Cmux(path)
     try:
         if args.mode == "history":
-            import tempfile
             with tempfile.TemporaryDirectory(prefix=PREFIX) as home:
                 history(cmux, home)
         else:

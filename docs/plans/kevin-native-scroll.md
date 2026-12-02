@@ -51,24 +51,38 @@ Check the cmux version before you rely on a measured row.
 
 ## Still to measure
 
-`scripts/cmux-scrollback-probe.py`, commit `22a134e7a`. Its row, grid and socket-name helpers are checked offline,
-and it has not run against cmux. Both modes refuse any socket not named `cmux-debug*`.
+`scripts/cmux-scrollback-probe.py`. Its row, grid, seam and socket-name helpers are checked offline (wide and
+combining glyphs, a style-only change, a revision-only change), and it has not run against cmux. Both modes
+refuse any socket not named `cmux-debug*`.
 
 ```
 /usr/bin/python3 scripts/cmux-scrollback-probe.py history --socket /tmp/cmux-debug-<tag>.sock
-/usr/bin/python3 scripts/cmux-scrollback-probe.py frames  --socket ... --surface <uuid> --wheel 60 --out claude-up.jsonl
+/usr/bin/python3 scripts/cmux-scrollback-probe.py frames  --socket ... --surface <uuid> --out idle.jsonl
+/usr/bin/python3 scripts/cmux-scrollback-probe.py frames  --socket ... --surface <uuid> --wheel 60 --confirm-fixture --out claude-up.jsonl
 ```
 
-`history` creates one unfocused workspace named `heeler-spike-scrollback-*`, prints 30,000 numbered lines and
-closes it. `frames` only reads and sends wheel events to the surface you name. Its output holds that pane's
-screen text, so keep the file private.
+`history` creates one unfocused workspace named `heeler-spike-scrollback-*`, prints numbered lines and closes it.
+`frames` reads, and with `--wheel` also sends wheel events. The probe refuses `--wheel` without
+`--confirm-fixture`: run it only on a dedicated DEV pane made for the test, because the program redraws and a
+real session scrolls. The output holds that pane's screen text, so keep the file private.
+
+What the probe records, so a stitcher can be built from it:
+
+- `history`: requested and returned depth, round trip, size, `history_rows`, `row_space_revision`, contiguity,
+  the seam (the last scrollback number plus one against the first numbered live row), the growth after 50
+  lines, and the gap after 600 lines printed between two replays.
+- `frames`: a baseline frame before the first wheel, then every frame that differs in geometry, screen, cursor,
+  any revision field or the raw `row_spans` (so a style-only redraw counts), each with its spans and its
+  cell-column text. Wheel lines carry the time each was really sent and the input call's round trip. The poll is
+  serial (one replay, then at most one wheel per turn), so `replay_ms` and the wheel cadence describe this
+  loop, not cmux or the phone.
 
 | # | Question | Mode | A pass looks like |
 |---|---|---|---|
-| M1 | Does a replay return 1,000, 5,000 and 20,000 scrollback rows or clamp, and at what round trip and size | `history` | `scrollback_rows` equals the ask up to the app's cap, with cost roughly linear |
-| M2 | Are the scrollback rows contiguous, newest last | `history` | `contiguous True` |
-| M3 | Does `history_rows` grow by exactly the lines printed, with `row_space_revision` steady | `history` | grew by 50 or 51, revision unchanged |
-| M4 | What does Claude Code (full-screen) show frame to frame under 60 wheel events | `frames` on a Claude pane the coordinator owns | `history_rows` flat on the alternate screen, shifts of 1 to 3 rows per frame |
+| M1 | Does a replay return 1,000, 5,000 and 20,000 scrollback rows or clamp, and at what round trip and size | `history` | returned equals asked up to the app's cap, with cost roughly linear |
+| M2 | Are the scrollback rows contiguous, newest last, and does the live viewport continue them | `history` | `contiguous True`, `seam ok` |
+| M3 | Does `history_rows` grow by exactly the lines printed, with `row_space_revision` steady, and what does a 600-line gap look like | `history` | grew by 50 or 51, revision unchanged, the gap equals the rows missed |
+| M4 | What does Claude Code (full-screen) show frame to frame under 60 wheel events | `frames` on a dedicated DEV Claude pane | `history_rows` flat on the alternate screen, shifts of 1 to 3 rows per frame |
 | M5 | The same for Antigravity in `always` mode, and for both after a resize | `frames` | the same |
 | M6 | Does a shell pane's scrollback survive `clear`, a resize and `less` | by hand, after `history` | recorded, not assumed |
 
@@ -119,12 +133,19 @@ Applies on the primary screen: shells, Antigravity in its default inline mode, a
    difference over 240 means reload.
 3. **Invalidate** on a changed `row_space_revision` or column count (rows rewrap), on a switch to or from the
    alternate screen, and on attach to another surface. Drop the store and reload.
-4. **Render.** `HistoryScrollView`: `contentSize` is (stored rows + live rows) x row height. Tiles of 16 rows are
+4. **Merge rule.** Every `history` reply and every poll grid is tagged with the attach generation, the
+   `row_space_revision` and the `history_rows` it was read at. The store holds one (generation, revision) pair,
+   and a reply for any other pair is dropped. Inside the pair, rows are keyed by absolute index, and a stored
+   row is never overwritten by a reply whose `history_rows` is lower than the one that stored it, so a slow
+   bulk reply cannot undo newer rows from a poll. A poll that leaves a gap (its first scrollback index is more
+   than one past the store's newest) starts a reload instead of a merge. The seam between the last scrollback
+   row and the first live row must be contiguous in the same pair. M2 checks that it is.
+5. **Render.** `HistoryScrollView`: `contentSize` is (stored rows + live rows) x row height. Tiles of 16 rows are
    drawn with CoreText from the styled runs, one layer each, one screen ahead of the viewport on a background
    queue, and kept one screen behind. At the bottom edge the view hides and the live surface shows. The first
    pixel of scrolling up shows the view at the offset that matches the live screen, so nothing jumps (failure
    matrix row 13, phone check 3).
-5. **Not in v1:** text selection and link taps inside history, and search.
+6. **Not in v1:** text selection and link taps inside history, and search.
 
 Spike, behind a setting "Native scrollback (experimental)", off by default:
 
@@ -231,8 +252,9 @@ Side by side with a native list, on the phone, at 120 Hz, with the same finger.
 1. A debug "Scroll lab" screen with two panes: the history view over 5,000 rows, and a plain `UITableView` of the
    same rows at the same height. The same moves on each: slow drag, fast flick, rubber band at the top, a touch
    to stop.
-2. Record the screen. Read presented-frame intervals from a `CADisplayLink` log, and hitch time per second from
-   Instruments (Animation Hitches). Pass: the history view's hitch time is within 2 ms/s of the table's, no frame
+2. Record the screen for what was presented, and read hitch time per second from Instruments (Animation
+   Hitches). A `CADisplayLink` interval log shows only when the main thread was scheduled, so use it as a proxy
+   for main-thread load and never as proof that a frame was presented. Pass: the history view's hitch time is within 2 ms/s of the table's, no frame
    takes over 25 ms, and no blank tile shows in a 100-flick run.
 3. Handoff test: scroll up one row and back. Screenshot the first and last frames. At the bottom edge the live
    surface and the history view compare equal, within 1 level on text rows.
