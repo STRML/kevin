@@ -1812,30 +1812,18 @@ final class AgentComposerUITextView: UITextView {
             deferredCaretLayout = true
             return
         }
-        var caret = caretRect(for: selection.end)
+        let caret = caretRect(for: selection.end)
         if caret.isEmpty {
-            // Rapid edits can move the insertion line outside TextKit's laid
-            // out viewport. Scrolling alone can leave its native caret empty.
+            // TextKit can publish the insertion fragment on the next layout
+            // after the text container grows. Keep the reveal pending.
+            deferredCaretLayout = true
             if selectedRange.location == textStorage.length {
                 let bottom = max(0, contentSize.height - textContainerInset.bottom - 1)
                 scrollRectToVisible(CGRect(x: bounds.minX, y: bottom, width: 1, height: 1), animated: false)
             } else {
                 scrollRangeToVisible(selectedRange)
             }
-            let viewport = bounds.offsetBy(dx: -textContainerInset.left, dy: -textContainerInset.top)
-            if let manager = textLayoutManager {
-                manager.ensureLayout(for: viewport)
-                manager.textViewportLayoutController.layoutViewport()
-            } else {
-                layoutManager.ensureLayout(forBoundingRect: viewport, in: textContainer)
-            }
-            guard let current = selectedTextRange, current.isEmpty else { return }
-            caret = caretRect(for: current.end)
-            if !caret.isEmpty && caret.maxY + textContainerInset.bottom > contentSize.height {
-                updateDraftScrolling(in: size)
-            }
-        }
-        if !caret.isEmpty && !bounds.inset(by: adjustedContentInset).contains(caret) {
+        } else if !bounds.inset(by: adjustedContentInset).contains(caret) {
             scrollRectToVisible(caret, animated: false)
         }
     }
@@ -1860,6 +1848,15 @@ final class AgentComposerUITextView: UITextView {
         if isScrollEnabled != scrolls {
             isScrollEnabled = scrolls
             if !scrolls { setContentOffset(CGPoint(x: 0, y: -adjustedContentInset.top), animated: false) }
+        }
+        let containerHeight = textContainer.size.height
+        let textHeight = draftHeight - textContainerInset.top - textContainerInset.bottom
+        if scrolls, containerHeight > 0, containerHeight < textHeight {
+            // Enabling scrolling can leave TextKit bounded to the editor's
+            // previous height. Zero removes the vertical limit and preserves
+            // the wrapping width. The text view still has its five-line cap.
+            textContainer.size.height = 0
+            requestCaretLayout()
         }
     }
 
