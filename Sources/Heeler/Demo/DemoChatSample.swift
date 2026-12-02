@@ -111,6 +111,9 @@
         /// Chat's Blocked card; nil where the terminal sample serves.
         static func screen(forPane paneID: String) -> String? {
             if DemoScreenshotMode.showsPiChat, let screen = DemoPiChatSample.screen(forPane: paneID) { return screen }
+            if paneID == "checkout:p3", DemoScreenshotMode.layoutScene == "chat-question" {
+                return DemoScreenshotMode.layoutScreen
+            }
             return paneID == "checkout:p3" ? checkoutApproval : nil
         }
 
@@ -451,6 +454,10 @@
 
                 Before you commit, I'd like to run the UI test that covers a declined card.
                 """)
+            if DemoScreenshotMode.layoutScene == "chat-question" {
+                session.askSize()
+                return session.data
+            }
             session.tool(
                 "Bash",
                 [
@@ -623,6 +630,12 @@
         mutating func reply(_ markdown: String) {
             assistant(#"{"type":"text","text":\#(sampleJSON(markdown))}"#)
             advance(2)
+        }
+
+        mutating func askSize() {
+            let options = #"[{"label":"Small","description":"Choose the small size"},{"label":"Large","description":"Choose the large size"}]"#
+            let question = #"{"question":"Which size?","header":"Size","multiSelect":false,"options":\#(options)}"#
+            assistant(#"{"type":"tool_use","id":"toolu_demo_size","name":"AskUserQuestion","input":{"questions":[\#(question)]}}"#)
         }
 
         /// A tool call, and its result unless the call is still waiting.

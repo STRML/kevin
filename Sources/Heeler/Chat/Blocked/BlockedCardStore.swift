@@ -187,6 +187,13 @@ final class BlockedCardStore {
     private(set) var headsUpAnswered = false
     @ObservationIgnored private var headsUpAttempt: UUID?
 
+    #if DEBUG && targetEnvironment(simulator)
+    /// The screenshot demo has no live cmux run. Its offline transport cannot send a digit.
+    func showDemoNotice(_ offer: ClaudeHeadsUp) {
+        showHeadsUp(.init(offer: offer, run: UUID(), localWrites: 0))
+    }
+    #endif
+
     private func showHeadsUp(_ next: ClaudeHeadsUp.Shown?) {
         guard next != headsUp else { return }
         if next?.offer != headsUp?.offer || next?.run != headsUp?.run {

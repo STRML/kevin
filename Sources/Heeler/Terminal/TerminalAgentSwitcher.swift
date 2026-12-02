@@ -1035,6 +1035,7 @@ final class TerminalAgentChip: UIControl {
         else { return }
         appliedItem = item
         appliedSelected = selected
+        accessibilityIdentifier = "terminal.agent.\(item.id.hostID.uuidString).\(item.id.paneID)"
 
         isSelected = selected
         if patch.updatesTitle {
@@ -1262,6 +1263,7 @@ struct TerminalAgentSwitcherRow: View {
             horizontalOffset: -Self.groupedGlyphOffset,
             accessibilityLabel: isKeyboardUp ? String(localized: "Dismiss keyboard") : String(localized: "Show keyboard"),
             action: toggleKeyboard)
+        .accessibilityIdentifier("switcher.keyboard")
         .modifier(KeyboardPull(action: pullKeyboard))
         .padding(.trailing, 8)
     }

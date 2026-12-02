@@ -1424,6 +1424,7 @@ struct BlockedCardHeader: View {
             // Plain, so the chevron stays gray rather than take the tint.
             .buttonStyle(.plain)
             .accessibilityLabel("Minimize")
+            .accessibilityIdentifier("chat.blocked.minimize")
             // A full touch target in a header one line tall, its chevron
             // near the card's edge.
             .padding(.vertical, -8)

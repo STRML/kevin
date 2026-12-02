@@ -15,6 +15,14 @@
         /// Uses Pi and Oh My Pi JSONL samples through the production adapters.
         static let piChatArgument = "--demo-pi-chat"
 
+        static let layoutRun = ProcessInfo.processInfo.environment["KEVIN_LAYOUT_RUN"].flatMap(UUID.init(uuidString:))
+        static let layoutScene = layoutRun == nil ? nil : ProcessInfo.processInfo.environment["KEVIN_LAYOUT_SCENE"]
+        static let layoutScreen: String? = {
+            guard layoutRun != nil, let encoded = ProcessInfo.processInfo.environment["KEVIN_LAYOUT_ANSI"],
+                  let data = Data(base64Encoded: encoded) else { return nil }
+            return String(data: data, encoding: .utf8)
+        }()
+
         static var showsPiChat: Bool {
             ProcessInfo.processInfo.arguments.contains(piChatArgument)
         }
@@ -49,6 +57,8 @@
     /// Hosts, secrets, settings, notifications, and SSH fully process-local.
     @MainActor
     struct DemoScreenshotRootView: View {
+        @State private var layoutDefaults = DemoScreenshotFixture.makeDefaults()
+        @State private var routedLayoutPane = false
         @State private var hosts: HostStore
         @State private var console: ConsoleStore
         @State private var terminalThemes: TerminalThemeSettings
@@ -119,6 +129,40 @@
                 liveActivities: liveActivities,
                 activity: activity
             )
+            .defaultAppStorage(DemoScreenshotMode.layoutRun == nil ? .standard : layoutDefaults)
+            .task {
+                if let run = DemoScreenshotMode.layoutRun {
+                    await DemoLayoutProbe.serve(run) { wait in
+                        let boards = console.swarmTab
+                        switch wait {
+                        case .swarmListed: return boards.isTabShown
+                        case .boardLive:
+                            guard let host = boards.selectedHostID else { return false }
+                            return boards.session(for: host)?.status == .live
+                        }
+                    }
+                }
+            }
+            .task(id: console.listedAgentIDs) {
+                guard DemoScreenshotMode.layoutRun != nil, !routedLayoutPane,
+                      let pane = ProcessInfo.processInfo.environment["KEVIN_LAYOUT_PANE"],
+                      let agent = console.agents.first(where: { $0.id.paneID == pane }) else { return }
+                notificationRouter.open(.init(hostID: agent.hostID, paneID: pane))
+                routedLayoutPane = true
+            }
+            .task(id: notificationRouter.path.last) {
+                guard DemoScreenshotMode.layoutScene == "chat-heads-up",
+                      let id = notificationRouter.path.last,
+                      let agent = console.agents.first(where: { $0.id == id }),
+                      let chat = console.chatStore(for: agent, program: .claude),
+                      let screen = DemoScreenshotMode.layoutScreen,
+                      let offer = ClaudeHeadsUp.read(ANSIScreenDecoder.decode(screen)) else { return }
+                let deadline = ContinuousClock.now + .seconds(8)
+                while !chat.isVisible && ContinuousClock.now < deadline {
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                }
+                if chat.isVisible { chat.blocked.showDemoNotice(offer) }
+            }
             .appAppearance(appearance, themes: terminalThemes)
             .environment(\.diffLayoutSettings, diffLayout)
             .environment(\.hostOnboardingDependencies, DemoScreenshotFixture.onboardingDependencies)
@@ -1643,6 +1687,18 @@
             self.routeID = routeID
         }
 
+        nonisolated func swarmRoomsClient() -> SwarmRoomsClient? {
+            guard DemoScreenshotMode.layoutRun != nil, hostID == DemoScreenshotFixture.studioHostID else { return nil }
+            return SwarmRoomsClient(execute: { command, _, _ in
+                guard command == SwarmRoomsCommand.installed() else { throw SwarmRoomsError.commandFailed }
+                return .init(stdout: Data(), stderr: Data(), exitStatus: 0, reachedEOF: true)
+            }, openWatch: { _ in throw SwarmRoomsError.commandFailed })
+        }
+
+        func attachSwarmBoard(_ request: TerminalAttachRequest) async throws -> TerminalAttachSession {
+            try await attachTerminal(request)
+        }
+
         func ping() async throws -> ServerInfo {
             ServerInfo(version: profile.snapshot.version, protocolVersion: 17)
         }
@@ -1858,12 +1914,10 @@
             let (output, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
             let input = TerminalAttachInputQueue()
             terminalContinuations[target] = continuation
-            continuation.yield(
-                Data(
-                    (profile.terminalOutputs[target.identifier]
-                        ?? DemoScreenshotFixture.terminalOutput)
-                        .utf8)
-            )
+            let text = target == .swarmBoard
+                ? "\u{1b}[2J\u{1b}[H\u{1b}[1mSWARM BOARD\u{1b}[0m\r\n\r\nRoom       Member       Status\r\nheeler     coordinator  working\r\nheeler     verifier     ready\r\n"
+                : profile.terminalOutputs[target.identifier] ?? DemoScreenshotFixture.terminalOutput
+            continuation.yield(Data(text.utf8))
             return TerminalAttachSession(output: { output }, input: input) {
                 await self.endTerminal(target)
             }

@@ -182,6 +182,7 @@ struct SidebarListMenu: View {
                 .contentShape(.hoverEffect, Capsule().inset(by: 4))
                 .hoverEffect(.highlight)
                 .accessibilityHint("Switches to another list")
+                .accessibilityIdentifier("console.sidebar-lists")
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
                     frame = $0
                 }
