@@ -433,8 +433,16 @@ struct InputShortcutStripPresentationTests {
                 let status = window.convert(statusFrame, from: scene.coordinateSpace)
                 #expect(status.width > status.height && grid.minY >= status.maxY - 1, "Status \(status). \(evidence)")
                 if window.bounds.height > window.bounds.width {
-                    let firstControlY = min(back.minY, chat.minY, more.minY)
-                    #expect(firstControlY >= max(safe.minY, status.maxY), "Status \(status). \(evidence)")
+                    #if compiler(>=6.4)
+                    if #available(iOS 27.1, *) {
+                        let region = UIView.LayoutRegion.bar(onEdge: UIRectEdge.top, extent: 44)
+                        let allowed = window.bounds.inset(by: window.edgeInsets(for: region))
+                        for control in [back, chat, more] {
+                            #expect(allowed.insetBy(dx: -0.5, dy: -0.5).contains(control), "Free status band \(allowed). \(evidence)")
+                        }
+                        #expect(allowed.maxY <= safe.minY + 1, "Header must share the status band. \(evidence)")
+                    }
+                    #endif
                     #expect(safe.width > window.bounds.width * 0.9, "\(evidence)")
                 }
             } else {

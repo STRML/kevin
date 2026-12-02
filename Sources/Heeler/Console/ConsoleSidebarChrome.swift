@@ -568,8 +568,20 @@ struct ConsoleTabsControl: Sendable {
     let select: @MainActor @Sendable (ConsoleTab) -> Void
 }
 
-struct ConsoleTabsMenu: View {
+struct ConsoleTabsMenu<ExtraItems: View>: View {
     let control: ConsoleTabsControl
+    let buttonSize: CGFloat?
+    @ViewBuilder var extraItems: () -> ExtraItems
+
+    init(control: ConsoleTabsControl, buttonSize: CGFloat? = nil, @ViewBuilder extraItems: @escaping () -> ExtraItems) {
+        self.control = control
+        self.buttonSize = buttonSize
+        self.extraItems = extraItems
+    }
+
+    init(control: ConsoleTabsControl) where ExtraItems == EmptyView {
+        self.init(control: control) { EmptyView() }
+    }
 
     var body: some View {
         Menu {
@@ -578,8 +590,11 @@ struct ConsoleTabsMenu: View {
                     Label(item.title, systemImage: item.symbol).tag(item)
                 }
             }
+            extraItems()
         } label: {
             Label("Tabs", systemImage: "line.3.horizontal")
+                .frame(width: buttonSize, height: buttonSize)
+                .contentShape(.rect)
         }
         .accessibilityIdentifier("console.tab-menu")
     }
