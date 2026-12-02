@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// The Swarms tab: the swarm CLI's board in a terminal on the chosen Host. The board keeps
-/// running while another tab is shown (`SwarmTabStore` owns it), a header names the Host and
-/// offers the others, and a board that ended offers Restart, once.
+/// The Swarms tab: the chosen Host's rooms to pick from, and the room that was opened in the swarm
+/// CLI's hive, cards or board in a terminal. The room keeps running while another tab is shown
+/// (`SwarmTabStore` owns it), a header names the Host and offers the others, and a board that
+/// ended offers Restart, once.
 struct SwarmsTabView: View {
     let console: ConsoleStore
     let terminal: TerminalSettings
@@ -22,25 +23,50 @@ struct SwarmsTabView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if let hostID = store.selectedHostID, let session = store.session(for: hostID) {
-                SwarmBoardScreen(
-                    session: session, terminal: terminal, themeAppearance: themeAppearance,
-                    keyboardControl: keyboardControl, keyboardInset: keyboardInset, keyboardMode: keyboardMode)
-                    .id(session.surfaceID)
+            if let hostID = store.selectedHostID, let source = store.openRoom(for: hostID) {
+                SwarmRoomBar(
+                    source: source, mode: store.mode, nativeHive: nativeHive(for: hostID),
+                    back: { store.closeRoom(on: hostID) },
+                    setMode: { store.setMode($0, on: hostID) },
+                    setNativeHive: { store.setPrefersNativeHive($0, on: hostID) })
+                if store.showsNativeHive(for: hostID), case .live(let room) = source,
+                    let client = store.roomsClient(for: hostID)
+                {
+                    SwarmNativeHiveView(
+                        room: room, client: client,
+                        showTerminalHive: { store.setPrefersNativeHive(false, on: hostID) })
+                        .id(room)
+                } else if let session = store.session(for: hostID) {
+                    SwarmBoardScreen(
+                        session: session, terminal: terminal, themeAppearance: themeAppearance,
+                        keyboardControl: keyboardControl, keyboardInset: keyboardInset, keyboardMode: keyboardMode)
+                        .id(session.surfaceID)
+                } else {
+                    Color.clear.overlay { ProgressView() }
+                }
+            } else if let hostID = store.selectedHostID, let picker = store.picker(for: hostID) {
+                SwarmRoomPickerView(store: picker) { store.open($0, on: hostID) }
+                    .id(hostID)
             } else {
                 Color.clear.overlay { ProgressView() }
             }
         }
         .toolbarVisibility(movesConsoleTabsForTyping || hidesTabBar ? .hidden : .automatic, for: .tabBar)
-        // The board starts the first time the tab is shown and runs from then on.
+        // An open room's board runs from then on, and starts again on a Host's new connection.
         .task(id: store.selectedHostID) {
-            if let hostID = store.selectedHostID { store.startSession(for: hostID) }
+            if let hostID = store.selectedHostID { store.resumeSession(for: hostID) }
         }
         .onChange(of: store.hosts) {
-            if let hostID = store.selectedHostID { store.startSession(for: hostID) }
+            if let hostID = store.selectedHostID { store.resumeSession(for: hostID) }
         }
         .onChange(of: isSelected, initial: true) { clearBellsWhileShown() }
         .onChange(of: store.unseenBells) { clearBellsWhileShown() }
+    }
+
+    /// Whether the room is shown as the app's own hive (true), the CLI's (false), or neither.
+    private func nativeHive(for hostID: UUID) -> Bool? {
+        guard store.mode == .hive, case .live? = store.openRoom(for: hostID) else { return nil }
+        return store.prefersNativeHive
     }
 
     private func clearBellsWhileShown() {

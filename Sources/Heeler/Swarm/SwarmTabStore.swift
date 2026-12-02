@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// Which Hosts have the swarm CLI, and which of them the Swarms tab shows.
+/// Which Hosts have the swarm CLI, which of them the Swarms tab shows, and the room each has open.
 ///
 /// Each Host is asked once for each connection it makes, not on every update, and
 /// keeps its last answer while it is away or being asked again, so the tab does
@@ -20,13 +20,23 @@ final class SwarmTabStore {
     private static let retryDelays: [Duration] = [.seconds(3), .seconds(10)]
     static let retries = retryDelays.count
     private static let chosenKey = "swarmTabHost"
+    private static let modeKey = "swarmRoomMode"
+    private static let nativeHiveKey = "swarmNativeHive"
 
     private(set) var connections: [Connection] = []
     private var answers: [UUID: Bool] = [:]
     private var chosen: UUID?
     /// The boards that have been started, which stay running while another tab is shown.
     private var sessions: [UUID: SwarmTerminalStore] = [:]
-    @ObservationIgnored private let makeSession: (@MainActor (UUID, UInt64?) -> SwarmTerminalStore)?
+    @ObservationIgnored private var pickers: [UUID: SwarmRoomPickerStore] = [:]
+    /// How the next room opens, and the one shown now switches to: the last choice, kept.
+    private(set) var mode: SwarmViewMode
+    /// The app's own hive for Hive mode, kept until the terminal one is asked for.
+    private(set) var prefersNativeHive: Bool
+    /// The room each Host has open, whether a terminal runs it or the app's hive draws it.
+    private var opened: [UUID: SwarmRoomSource] = [:]
+    @ObservationIgnored private let roomsClient: (@Sendable (UUID) async throws -> SwarmRoomsClient?)?
+    @ObservationIgnored private let makeSession: (@MainActor (UUID, UInt64?, SwarmBoardLaunch) -> SwarmTerminalStore)?
     @ObservationIgnored private var asked: [UUID: UInt64] = [:]
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private let probe: @Sendable (UUID) async throws -> Bool
@@ -37,9 +47,13 @@ final class SwarmTabStore {
         probe: @escaping @Sendable (UUID) async throws -> Bool,
         defaults: UserDefaults = .standard,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-        makeSession: (@MainActor (UUID, UInt64?) -> SwarmTerminalStore)? = nil
+        roomsClient: (@Sendable (UUID) async throws -> SwarmRoomsClient?)? = nil,
+        makeSession: (@MainActor (UUID, UInt64?, SwarmBoardLaunch) -> SwarmTerminalStore)? = nil
     ) {
+        self.roomsClient = roomsClient
         self.makeSession = makeSession
+        mode = defaults.string(forKey: Self.modeKey).flatMap(SwarmViewMode.init(rawValue:)) ?? .hive
+        prefersNativeHive = defaults.object(forKey: Self.nativeHiveKey) as? Bool ?? true
         self.probe = probe
         self.defaults = defaults
         self.sleep = sleep
@@ -64,19 +78,95 @@ final class SwarmTabStore {
     /// The board running for this Host, if one was started.
     func session(for hostID: UUID) -> SwarmTerminalStore? { sessions[hostID] }
 
-    /// Starts the Host's board, or returns the one running: it stays through tab switches and
-    /// through the Host being away, and is made again for a new connection. Nil for a Host
-    /// that does not have the CLI.
+    /// The room the Host has open, if any.
+    func openRoom(for hostID: UUID) -> SwarmRoomSource? { opened[hostID] }
+
+    /// Whether the open room is drawn by the app's own hive rather than the CLI's, so no
+    /// terminal runs for it: a live room in Hive mode, unless the terminal hive was asked for.
+    func showsNativeHive(for hostID: UUID) -> Bool {
+        guard mode == .hive, prefersNativeHive, case .live? = opened[hostID] else { return false }
+        return true
+    }
+
+    /// Starts the Host's board for this launch, or returns the one running: it stays through
+    /// tab switches and through the Host being away, and is made again for a new connection or
+    /// another launch. Nil for a Host that does not have the CLI.
     @discardableResult
-    func startSession(for hostID: UUID) -> SwarmTerminalStore? {
+    func startSession(for hostID: UUID, launch: SwarmBoardLaunch) -> SwarmTerminalStore? {
         guard let makeSession, hosts.contains(where: { $0.hostID == hostID }),
             let connection = connections.first(where: { $0.hostID == hostID })
         else { return nil }
-        if let existing = sessions[hostID], existing.generation == connection.generation { return existing }
+        opened[hostID] = launch.source
+        if let existing = sessions[hostID], existing.generation == connection.generation,
+            existing.launch == launch
+        { return existing }
         sessions[hostID]?.stop()
-        let made = makeSession(hostID, connection.generation)
+        let made = makeSession(hostID, connection.generation, launch)
         sessions[hostID] = made
         return made
+    }
+
+    /// The Host's open room again on its new connection. Nil when no room is open or the app's
+    /// own hive shows it.
+    @discardableResult
+    func resumeSession(for hostID: UUID) -> SwarmTerminalStore? {
+        guard let source = opened[hostID] else { return nil }
+        return show(source, on: hostID)
+    }
+
+    /// Opens a room on the Host in the chosen mode.
+    @discardableResult
+    func open(_ source: SwarmRoomSource, on hostID: UUID) -> SwarmTerminalStore? {
+        guard SwarmBoardLaunch(source: source, mode: mode) != nil, hosts.contains(where: { $0.hostID == hostID })
+        else { return nil }
+        return show(source, on: hostID)
+    }
+
+    /// Back to the picker: the room's board ends.
+    func closeRoom(on hostID: UUID) {
+        opened[hostID] = nil
+        sessions.removeValue(forKey: hostID)?.stop()
+    }
+
+    /// Switches how the open room is shown, and what the next one opens in.
+    func setMode(_ next: SwarmViewMode, on hostID: UUID) {
+        mode = next
+        defaults.set(next.rawValue, forKey: Self.modeKey)
+        if let source = opened[hostID] { show(source, on: hostID) }
+    }
+
+    /// The CLI's terminal hive in place of the app's own, or back.
+    func setPrefersNativeHive(_ prefers: Bool, on hostID: UUID) {
+        prefersNativeHive = prefers
+        defaults.set(prefers, forKey: Self.nativeHiveKey)
+        if let source = opened[hostID] { show(source, on: hostID) }
+    }
+
+    /// Puts the room on screen the way the mode asks: the app's hive runs no terminal.
+    @discardableResult
+    private func show(_ source: SwarmRoomSource, on hostID: UUID) -> SwarmTerminalStore? {
+        opened[hostID] = source
+        guard !showsNativeHive(for: hostID) else {
+            sessions.removeValue(forKey: hostID)?.stop()
+            return nil
+        }
+        guard let launch = SwarmBoardLaunch(source: source, mode: mode) else { return nil }
+        return startSession(for: hostID, launch: launch)
+    }
+
+    /// The Host's room list, made on first use.
+    func picker(for hostID: UUID) -> SwarmRoomPickerStore? {
+        if let existing = pickers[hostID] { return existing }
+        guard let roomsClient else { return nil }
+        let made = SwarmRoomPickerStore(client: { try await roomsClient(hostID) })
+        pickers[hostID] = made
+        return made
+    }
+
+    /// The Host's swarm exec client, for the views that read a room.
+    func roomsClient(for hostID: UUID) -> (@Sendable () async throws -> SwarmRoomsClient?)? {
+        guard let roomsClient else { return nil }
+        return { try await roomsClient(hostID) }
     }
 
     /// Bells rung by the boards of the Hosts the tab shows, which nobody has looked at since.
@@ -102,6 +192,8 @@ final class SwarmTabStore {
         let known = Set(next.map(\.hostID))
         for id in Array(answers.keys) where !known.contains(id) { answers[id] = nil }
         for id in Array(sessions.keys) where !known.contains(id) { sessions.removeValue(forKey: id)?.stop() }
+        for id in Array(pickers.keys) where !known.contains(id) { pickers[id] = nil }
+        for id in Array(opened.keys) where !known.contains(id) { opened[id] = nil }
 
         for id in Array(tasks.keys) where !known.contains(id) { tasks.removeValue(forKey: id)?.cancel() }
         for id in Array(asked.keys) where !known.contains(id) { asked[id] = nil }
@@ -128,7 +220,10 @@ final class SwarmTabStore {
                     connections.first(where: { $0.hostID == id })?.generation == generation
                 else { return }
                 answers[id] = present
-                if !present { sessions.removeValue(forKey: id)?.stop() }
+                if !present {
+                    sessions.removeValue(forKey: id)?.stop()
+                    opened[id] = nil
+                }
                 return
             } catch {
                 guard !Task.isCancelled, asked[id] == generation, attempt < Self.retries else { return }

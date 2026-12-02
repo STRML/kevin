@@ -217,6 +217,89 @@ struct SwarmRoomsClientTests {
         #expect(await ssh.calls.count == 2)
     }
 
+    @Test func theListingCarriesActivityCountsAndTheStalledFlagAndOlderCLIsStillParse() async throws {
+        let ssh = ScriptedSSH(stdout: """
+            [{"room":"busy","title":"Busy","messages":9,"last_activity_ms":1796182106345,
+              "present":9,"working":6,"blocked":1,"stalled":true},
+             {"room":"bare","present":2}]
+            """)
+
+        let rooms = try #require(await ssh.client.rooms())
+
+        #expect(rooms[0] == SwarmRoom(
+            id: "busy", title: "Busy", present: 9, messages: 9, working: 6, blocked: 1, stalled: true,
+            lastActivityMs: 1796182106345))
+        #expect(rooms[0].lastActivity == Date(timeIntervalSince1970: 1796182106.345))
+        #expect(rooms[1] == SwarmRoom(id: "bare", present: 2))
+        #expect(rooms[1].lastActivity == nil)
+    }
+
+    @Test func anEmptyListingIsNoRoomsAndNotAnError() async throws {
+        let rooms = try #require(await ScriptedSSH(stdout: "[]").client.rooms())
+        #expect(rooms.isEmpty)
+    }
+
+    @Test func roomsAreSortedNewestActivityFirstWithQuietOnesLastAndTiesByName() {
+        let sorted = SwarmRoom.byRecentActivity([
+            SwarmRoom(id: "never"),
+            SwarmRoom(id: "b", lastActivityMs: 20),
+            SwarmRoom(id: "old", lastActivityMs: 5),
+            SwarmRoom(id: "a", lastActivityMs: 20),
+            SwarmRoom(id: "new", lastActivityMs: 90),
+        ])
+        #expect(sorted.map(\.id) == ["new", "a", "b", "old", "never"])
+    }
+
+    @Test func archivedRoomsAreListedByTheirArchiveIdAndSortedNewestFirst() async throws {
+        let ssh = ScriptedSSH(stdout: """
+            [{"archive_id":"widget-api:100","room":"widget-api","archived_ms":100,"title":"","messages":1},
+             {"archive_id":"stq:300","room":"stq","archived_ms":300,"title":"STQ run","messages":979}]
+            """)
+
+        let archived = SwarmArchivedRoom.byRecentArchive(try await ssh.client.archivedRooms())
+
+        #expect(archived.map(\.id) == ["stq:300", "widget-api:100"])
+        #expect(archived.map(\.displayName) == ["STQ run", "widget-api"])
+        #expect(archived[0].room == "stq" && archived[0].messages == 979)
+        #expect(await ssh.calls.first?.command.hasSuffix("swarm --json rooms --archived") == true)
+    }
+
+    @Test func noArchivedRoomsIsAnEmptyListNotAnError() async throws {
+        #expect(try await ScriptedSSH(stdout: "[]").client.archivedRooms().isEmpty)
+    }
+
+    @Test func rosterMembersCarryRoleTrackAndModelForTheHiveAndStayValidWithoutThem() async throws {
+        let ssh = ScriptedSSH(stdout: """
+            [{"agent":"coordinator","present":true,"state":"working","role":"coordinator","model":"claude-opus-5-5"},
+             {"agent":"wiring","present":true,"track":"predict","role":"worker","harness":"codex","verified":true},
+             {"agent":"bare","present":false}]
+            """)
+
+        let members = try await ssh.client.roster(room: "r")
+
+        #expect(members[0].role == "coordinator" && members[0].model == "claude-opus-5-5")
+        #expect(members[1].track == "predict" && members[1].harness == "codex" && members[1].verified)
+        #expect(members[2] == SwarmRoomMember(id: "bare", present: false))
+    }
+
+    @Test func recentPostsAreReadFromOneTailExecAndSkipAnyLineThatIsNotAPost() async throws {
+        let ssh = ScriptedSSH(stdout: """
+            {"id":"1-0","from":"a","to":"all","body":"first"}
+            not json
+            {"id":"2-0","from":"b","to":"@a","body":"second"}
+
+            """)
+
+        let posts = try await ssh.client.recent(room: "heeler-cmux", count: 50)
+
+        #expect(posts.map(\.id) == ["1-0", "2-0"])
+        let command = try #require(await ssh.calls.first?.command)
+        #expect(command.hasSuffix("swarm --room='heeler-cmux' --json tail -n 50"))
+        await #expect(throws: SwarmRoomsError.invalidResponse) {
+            try await ssh.client.recent(room: "bad room'")
+        }
+    }
+
     private static func listing(_ room: String) -> SSHExecResult {
         let output = Data(#"[{"room":"\#(room)","title":"","present":1}]"#.utf8)
         return SSHExecResult(stdout: output, stderr: Data(), exitStatus: 0, reachedEOF: true)

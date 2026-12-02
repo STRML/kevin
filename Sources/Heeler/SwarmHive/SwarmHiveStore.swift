@@ -1,0 +1,51 @@
+import Foundation
+import Observation
+
+/// One room's members for the native hive, kept fresh while the hive is shown. A refresh that
+/// fails keeps the members it had.
+@MainActor
+@Observable
+final class SwarmHiveStore {
+    let room: String
+    private(set) var hive: SwarmHive?
+    private(set) var error: String?
+
+    @ObservationIgnored private let client: @Sendable () async throws -> SwarmRoomsClient?
+    @ObservationIgnored private var latest = 0
+
+    init(room: String, client: @escaping @Sendable () async throws -> SwarmRoomsClient?) {
+        self.room = room
+        self.client = client
+    }
+
+    func refresh() async {
+        latest += 1
+        let ticket = latest
+        do {
+            guard let client = try await client() else {
+                guard ticket == latest, !Task.isCancelled else { return }
+                error = String(localized: "Swarm is unavailable on this Host.")
+                return
+            }
+            let members = try await client.roster(room: room)
+            guard ticket == latest, !Task.isCancelled else { return }
+            hive = SwarmHive(members: members)
+            error = nil
+        } catch {
+            guard ticket == latest, !Task.isCancelled else { return }
+            self.error = (error as? SwarmRoomsError)?.errorDescription
+                ?? String(localized: "Could not load the hive.")
+        }
+    }
+
+    /// The posts a member sent or was sent, oldest first.
+    func posts(of member: String) async throws -> [SwarmRoomMessage] {
+        guard let client = try await client() else { throw SwarmRoomsError.commandFailed }
+        return try await client.recent(room: room).filter { Self.involves($0, member: member) }
+    }
+
+    static func involves(_ message: SwarmRoomMessage, member: String) -> Bool {
+        message.sender == member
+            || message.recipients.split(separator: ",").contains { $0 == member[...] || $0 == "@\(member)"[...] }
+    }
+}

@@ -1,28 +1,146 @@
 import Foundation
 import HeelerSSH
 
-struct SwarmRoom: Decodable, Identifiable, Sendable {
+struct SwarmRoom: Decodable, Identifiable, Sendable, Equatable {
     let id: String
     let title: String
     let present: Int
+    let messages: Int
+    let working: Int
+    let blocked: Int
+    let stalled: Bool
+    /// Milliseconds since 1970 of the room's last post; 0 when the CLI does not say.
+    let lastActivityMs: Int64
 
     var displayName: String { title.isEmpty ? id : title }
+    var lastActivity: Date? {
+        lastActivityMs > 0 ? Date(timeIntervalSince1970: Double(lastActivityMs) / 1000) : nil
+    }
+
+    init(
+        id: String, title: String = "", present: Int = 0, messages: Int = 0, working: Int = 0,
+        blocked: Int = 0, stalled: Bool = false, lastActivityMs: Int64 = 0
+    ) {
+        self.id = id
+        self.title = title
+        self.present = present
+        self.messages = messages
+        self.working = working
+        self.blocked = blocked
+        self.stalled = stalled
+        self.lastActivityMs = lastActivityMs
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        title = try values.decodeIfPresent(String.self, forKey: .title) ?? ""
+        present = try values.decodeIfPresent(Int.self, forKey: .present) ?? 0
+        messages = try values.decodeIfPresent(Int.self, forKey: .messages) ?? 0
+        working = try values.decodeIfPresent(Int.self, forKey: .working) ?? 0
+        blocked = try values.decodeIfPresent(Int.self, forKey: .blocked) ?? 0
+        stalled = try values.decodeIfPresent(Bool.self, forKey: .stalled) ?? false
+        lastActivityMs = try values.decodeIfPresent(Int64.self, forKey: .lastActivityMs) ?? 0
+    }
+
+    /// Newest activity first; rooms that never said when go last, and ties keep a stable order.
+    static func byRecentActivity(_ rooms: [SwarmRoom]) -> [SwarmRoom] {
+        rooms.sorted { ($0.lastActivityMs, $1.id) > ($1.lastActivityMs, $0.id) }
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id = "room"
-        case title, present
+        case title, present, messages, working, blocked, stalled
+        case lastActivityMs = "last_activity_ms"
     }
 }
 
-struct SwarmRoomMember: Decodable, Identifiable, Sendable {
+/// A room the CLI put away: it can be read, not posted to.
+struct SwarmArchivedRoom: Decodable, Identifiable, Sendable, Equatable {
+    /// `<room>:<epoch-ms>`.
+    let id: String
+    let room: String
+    let title: String
+    let messages: Int
+    let archivedMs: Int64
+
+    var displayName: String { title.isEmpty ? room : title }
+    var archivedAt: Date? {
+        archivedMs > 0 ? Date(timeIntervalSince1970: Double(archivedMs) / 1000) : nil
+    }
+
+    init(id: String, room: String, title: String = "", messages: Int = 0, archivedMs: Int64 = 0) {
+        self.id = id
+        self.room = room
+        self.title = title
+        self.messages = messages
+        self.archivedMs = archivedMs
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        room = try values.decodeIfPresent(String.self, forKey: .room)
+            ?? String(id.split(separator: ":").first ?? "")
+        title = try values.decodeIfPresent(String.self, forKey: .title) ?? ""
+        messages = try values.decodeIfPresent(Int.self, forKey: .messages) ?? 0
+        archivedMs = try values.decodeIfPresent(Int64.self, forKey: .archivedMs) ?? 0
+    }
+
+    static func byRecentArchive(_ rooms: [SwarmArchivedRoom]) -> [SwarmArchivedRoom] {
+        rooms.sorted { ($0.archivedMs, $1.id) > ($1.archivedMs, $0.id) }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id = "archive_id"
+        case room, title, messages
+        case archivedMs = "archived_ms"
+    }
+}
+
+struct SwarmRoomMember: Decodable, Identifiable, Sendable, Equatable {
     let id: String
     let present: Bool
     let state: String?
     let doing: String?
+    let role: String?
+    /// The track the coordinator put this member on; the hive groups by it.
+    let track: String?
+    let model: String?
+    let harness: String?
+    let verified: Bool
+
+    init(
+        id: String, present: Bool, state: String? = nil, doing: String? = nil, role: String? = nil,
+        track: String? = nil, model: String? = nil, harness: String? = nil, verified: Bool = false
+    ) {
+        self.id = id
+        self.present = present
+        self.state = state
+        self.doing = doing
+        self.role = role
+        self.track = track
+        self.model = model
+        self.harness = harness
+        self.verified = verified
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        present = try values.decode(Bool.self, forKey: .present)
+        state = try values.decodeIfPresent(String.self, forKey: .state)
+        doing = try values.decodeIfPresent(String.self, forKey: .doing)
+        role = try values.decodeIfPresent(String.self, forKey: .role)
+        track = try values.decodeIfPresent(String.self, forKey: .track)
+        model = try values.decodeIfPresent(String.self, forKey: .model)
+        harness = try values.decodeIfPresent(String.self, forKey: .harness)
+        verified = (try? values.decodeIfPresent(Bool.self, forKey: .verified)) ?? false
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id = "agent"
-        case present, state, doing
+        case present, state, doing, role, track, model, harness, verified
     }
 }
 
@@ -97,6 +215,11 @@ struct SwarmRoomsClient: Sendable {
         return try Self.decode([SwarmRoom].self, result: result)
     }
 
+    func archivedRooms(waitsForSlot: Bool = true) async throws -> [SwarmArchivedRoom] {
+        let result = try await execute(SwarmRoomsCommand.archivedRooms(), Data(), waitsForSlot)
+        return try Self.decode([SwarmArchivedRoom].self, result: result)
+    }
+
     /// Whether the swarm CLI is on the Host. A Host that cannot say throws.
     func isInstalled(waitsForSlot: Bool = true) async throws -> Bool {
         let result = try await execute(SwarmRoomsCommand.installed(), Data(), waitsForSlot)
@@ -122,6 +245,15 @@ struct SwarmRoomsClient: Sendable {
         guard Self.isRoom(room) else { throw SwarmRoomsError.invalidResponse }
         let result = try await execute(SwarmRoomsCommand.roster(room: room), Data(), true)
         return try Self.decode([SwarmRoomMember].self, result: result)
+    }
+
+    /// The room's latest posts, oldest first, in one exec.
+    func recent(room: String, count: Int = SwarmRoomsClient.timelineLimit) async throws -> [SwarmRoomMessage] {
+        guard Self.isRoom(room) else { throw SwarmRoomsError.invalidResponse }
+        let result = try await execute(SwarmRoomsCommand.tail(room: room, count: count), Data(), true)
+        guard result.reachedEOF, result.exitStatus == 0 else { throw SwarmRoomsError.commandFailed }
+        let decoder = JSONDecoder()
+        return result.stdout.split(separator: 0x0A).compactMap { try? decoder.decode(SwarmRoomMessage.self, from: Data($0)) }
     }
 
     func watch(
