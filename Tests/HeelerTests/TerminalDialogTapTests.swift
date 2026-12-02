@@ -334,24 +334,32 @@ struct TerminalDialogTapTests {
 extension TerminalDialogTapTests {
     private static let ansiblePlaybook = "'/Users/dev/.cache/claude/venv/bin/ansible-playbook'"
 
-    /// The rows of the phone's screen as the Host read them, wrapped options and footer included.
+    /// The rows of the phone's screen as the Host read them, styled as agy 1.5.3 draws them (the bold title and
+    /// the grey rule, the selected row in blue, the key names bold), wrapped options and footer included.
     private func ansibleScreen() -> ANSIScreen {
-        ScreenFixture.synthetic([
+        let esc = "\u{1B}[0m"
+        func styled(_ codes: String, _ text: String) -> String { "\(esc)\u{1B}[\(codes)m\(text)\(esc)" }
+        let width = 80
+        let footerLeft = "esc to cancel"
+        let model = "Gemini 4 Neon · high"
+        let gap = String(repeating: " ", count: width - footerLeft.count - model.count)
+        let rows = [
             "Thought for 1m 33s (Commit identifier verified for the target repository ...)",
             "",
-            "Command",
-            String(repeating: "─", count: 78),
-            "Reason: The playbook upgrades Xcode via the Mac App Store (mas upgrade),",
-            "accepts system-wide Xcode licenses with sudo, and deletes CoreSimulator",
-            "runtimes (xcrun simctl runtime delete notSupported) across four Studio",
-            "hosts, which cannot be undone.",
-            "Requesting permission for:",
-            "   cd /Users/dev/git/oss/demo-repo/bench/studio-cluster/ansible &&",
-            "/Users/dev/.cache/claude/venv/bin/ansible-playbook -i inventory.yml",
-            "site.yml --tags xcode,coresimulator,rtool",
+            styled("1;38;5;3", "Command"),
+            styled("38;5;8", String(repeating: "─", count: width)),
+            styled("38;5;7", "Reason: The playbook upgrades Xcode via the Mac App Store (mas upgrade),"),
+            styled("38;5;7", "accepts system-wide Xcode licenses with sudo, and deletes CoreSimulator"),
+            styled("38;5;7", "runtimes (xcrun simctl runtime delete notSupported) across four Studio"),
+            styled("38;5;7", "hosts, which cannot be undone."),
             "",
-            "Run this command?",
-            "> 1. Yes, run command",
+            styled("1;38;5;7", "Requesting permission for:"),
+            styled("38;5;7", "   cd /Users/dev/git/oss/demo-repo/bench/studio-cluster/ansible &&"),
+            styled("38;5;7", "/Users/dev/.cache/claude/venv/bin/ansible-playbook -i inventory.yml"),
+            styled("38;5;7", "site.yml --tags xcode,coresimulator,rtool"),
+            "",
+            styled("1", "Run this command?"),
+            styled("38;5;12", "> 1. Yes, run command"),
             "  2. Yes, and always allow in this conversation for commands that start with",
             Self.ansiblePlaybook,
             "  3. Yes, and always allow for commands that start with",
@@ -359,9 +367,12 @@ extension TerminalDialogTapTests {
             "settings.json)",
             "  4. No, cancel",
             "",
-            "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command · ctrl+r Review",
-            "mlx-kernel (main) | auto | Gemini 4 Neon (High)",
-        ])
+            "  " + styled("1;38;5;12", "↑/↓") + styled("38;5;8", " Navigate · ") + styled("1;38;5;12", "tab")
+                + styled("38;5;8", " Amend · ") + styled("1;38;5;12", "ctrl+g")
+                + styled("38;5;8", " edit/expand command"),
+            styled("38;5;8", footerLeft + gap) + styled("2", model),
+        ]
+        return ANSIScreenDecoder.decode(rows.joined(separator: "\r\n"))
     }
 
     private func ansibleDialog() throws -> BlockedDialog {
@@ -438,7 +449,9 @@ extension TerminalDialogTapTests {
         let layout = ansibleLayout(dialog)
         #expect(layout.verified)
         let rows = layout.targets.filter { $0.choice == .option(2) }.map(\.row)
-        #expect(rows.contains(15))
+        #expect(Set(rows).isSuperset(of: [16, 17]))
+        let third = layout.targets.filter { $0.choice == .option(3) }.map(\.row)
+        #expect(Set(third).isSuperset(of: [18, 19, 20]))
         #expect(layout.targets.contains { $0.choice == .option(2) && $0.activationColumn != nil })
         let held = TerminalClickConfirmation.Held(target: target(), choice: .option(2), label: "x",
                                                   dialog: dialog.fingerprint, answer: .keys)
