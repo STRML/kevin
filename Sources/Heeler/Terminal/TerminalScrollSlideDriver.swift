@@ -77,6 +77,12 @@ final class TerminalScrollSlideDriver {
     /// saw no new rows: what a frame's row looked like before the frame, kept
     /// so a frame already on screen when its rows are read still shows as changed.
     private var idlePixels: [Int: Int] = [:]
+    /// The frame token when those pixels were read, and how many more ticks to
+    /// read them again: the pixels change only after the token does, a frame
+    /// late at most, so an unmoved token needs no new read and a quiet screen
+    /// costs the tick nothing.
+    private var idleToken: String?
+    private var idleRefreshes = 0
     private var learnedRows: [String]?
     /// Whether this screen's pinned rows are known, even if there are none. A
     /// touch on a screen where they are not only watches: the picture stays on
@@ -112,7 +118,8 @@ final class TerminalScrollSlideDriver {
         pending = nil
         baseline = surface.rowTexts()
         if !observing, !bands.isEmpty, !surface.pin(bands) { return cancel() }
-        captureIdlePixels()
+        idleToken = nil
+        refreshIdlePixels()
     }
 
     func drag(by points: CGFloat, at now: Duration) {
@@ -197,7 +204,7 @@ final class TerminalScrollSlideDriver {
             self.baseline = rows
             return
         }
-        guard rows != baseline else { return captureIdlePixels() }
+        guard rows != baseline else { return refreshIdlePixels() }
         var edges = TerminalPinnedBands.between(old: baseline, new: rows)
         if rows.count != surface.rows() { edges.bottom = 0 }
         switch matcher.match(old: scrolling(baseline, edges), new: scrolling(rows, edges)) {
@@ -229,6 +236,19 @@ final class TerminalScrollSlideDriver {
     private func scrolling(_ rows: [String], _ bands: TerminalPinnedBands) -> [String] {
         let end = max(bands.top, rows.count - bands.bottom)
         return Array(rows[min(bands.top, rows.count)..<min(end, rows.count)])
+    }
+
+    /// Reads the idle pixels again while the frame token has just moved: on that
+    /// tick and the next, since the pixels land up to a frame after the token.
+    private func refreshIdlePixels() {
+        let token = surface.frameToken()
+        if token != idleToken {
+            idleToken = token
+            idleRefreshes = 2
+        }
+        guard idleRefreshes > 0 else { return }
+        idleRefreshes -= 1
+        captureIdlePixels()
     }
 
     /// Remembers the pixels of the first and last scrolling rows, the two the
@@ -281,6 +301,8 @@ final class TerminalScrollSlideDriver {
         bands = held.bands
         guard surface.pin(bands) else { return cancel() }
         showOffset(easing: false)
+        idleToken = surface.frameToken()
+        idleRefreshes = 1
         captureIdlePixels()
     }
 

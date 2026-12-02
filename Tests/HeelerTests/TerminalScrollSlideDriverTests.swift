@@ -252,6 +252,19 @@ struct TerminalScrollSlideDriverTests {
         #expect(upFake.shown.last?.offset == -10)
     }
 
+    @Test func aQuietScreenCostsNoPixelReadsAndAMovedTokenCostsTwoTicksOfThem() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        driver.begin(at: ms(0))
+        driver.drag(by: 30, at: ms(8))
+        let afterBegin = fake.probed.count
+        for step in 0..<20 { driver.tick(at: ms(16 + 4 * step)) }
+        #expect(fake.probed.count == afterBegin + 2)
+        fake.present()
+        for step in 20..<40 { driver.tick(at: ms(16 + 4 * step)) }
+        #expect(fake.probed.count == afterBegin + 2 + 4)
+    }
+
     @Test func aFrameWhoseOnlyEligibleRowIsTheHiddenEndHasNoProbeAndWaitsOnTheToken() {
         let (driver, fake) = make()
         fake.pixelsEnabled = true
