@@ -182,7 +182,7 @@ struct InputShortcutStripPresentationTests {
 
     @MainActor @Suite(.serialized)
     struct HostedTypingNavigation {
-        @Test func movedSwitcherShowsTheHeaderColorBehindItsChips() throws {
+        @Test func movedSwitcherShowsTheHeaderColorBehindItsChips() async throws {
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             let window = UIWindow(windowScene: scene)
             let root = VStack(spacing: 0) {
@@ -199,9 +199,16 @@ struct InputShortcutStripPresentationTests {
             window.rootViewController = host
             window.isHidden = false
             defer { window.isHidden = true }
-            window.layoutIfNeeded()
+            let deadline = ContinuousClock.now + .seconds(3)
+            while ContinuousClock.now < deadline {
+                window.layoutIfNeeded()
+                if let bar = Self.descendant(TerminalAgentSwitcherBar.self, in: host.view),
+                   !bar.bounds.isEmpty, bar.convert(bar.bounds, to: host.view).minY >= 44 { break }
+                try await Task.sleep(for: .milliseconds(15))
+            }
             let bar = try #require(Self.descendant(TerminalAgentSwitcherBar.self, in: host.view))
             let row = bar.convert(bar.bounds, to: host.view)
+            try #require(!row.isEmpty && row.maxY <= host.view.bounds.midY)
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
             let image = UIGraphicsImageRenderer(bounds: host.view.bounds, format: format).image { _ in
@@ -213,7 +220,7 @@ struct InputShortcutStripPresentationTests {
                 bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
             pixel.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
             let rgb = try #require(pixel.data).assumingMemoryBound(to: UInt8.self)
-            #expect(rgb[0] > 235 && rgb[1] < 25 && rgb[2] < 25, "Header fill at switcher \(row): \(rgb[0]), \(rgb[1]), \(rgb[2])")
+            #expect(rgb[0] >= 253 && rgb[1] <= 2 && rgb[2] <= 2, "Header fill at switcher \(row): \(rgb[0]), \(rgb[1]), \(rgb[2])")
         }
 
         #if DEBUG && targetEnvironment(simulator)
@@ -268,10 +275,12 @@ struct InputShortcutStripPresentationTests {
             }
 
             var frames: [String: CGRect] = [:]
+            var previousFrames: [String: CGRect] = [:]
             let labels = ["Toggle Keyboard", "Hide quick key row", "Show keyboard"]
             let deadline = ContinuousClock.now + .seconds(5)
             repeat {
                 window.layoutIfNeeded()
+                frames.removeAll(keepingCapacity: true)
                 let controls = Self.controls(in: window)
                 for label in labels {
                     if let control = controls[label] {
@@ -283,7 +292,8 @@ struct InputShortcutStripPresentationTests {
                     frames["Ghostty"] = grid.convert(grid.bounds, to: window)
                     frames["Chips"] = chips.convert(chips.bounds, to: window)
                 }
-                if frames.count == 5 { break }
+                if frames.count == 5 && frames == previousFrames { break }
+                previousFrames = frames
                 try await Task.sleep(for: .milliseconds(20))
             } while ContinuousClock.now < deadline
             let safe = window.bounds.inset(by: window.safeAreaInsets)
