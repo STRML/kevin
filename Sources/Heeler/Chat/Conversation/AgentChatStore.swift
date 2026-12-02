@@ -2593,6 +2593,10 @@ final class AgentChatStore {
         return base + "/devin-store:" + evidenceRoot
     }
 
+    /// Whether a Claude Code window followed at the tail lets go of its top at the cap. Turn it off to read the whole
+    /// transcript again, as before the trim.
+    private static let trimsFollowedClaudeWindow = true
+
     private func makeEngine(_ reference: ConversationReference) -> ChatConversationEngine {
         var agyLimits = AgyBackgroundWorkFollower.Limits()
         agyLimits.subagentIdleSettle = timing.agySubagentIdleSettle
@@ -2604,7 +2608,8 @@ final class AgentChatStore {
             files: source.files, cache: source.cache, adapter: source.adapter,
             agyBackgroundWorkLimits: agyLimits,
             transcriptRoot: source.sessionEvidence == nil ? nil : evidenceRoot,
-            sessionMayPrecedeItsStore: source.sessionEvidence != nil, now: now)
+            sessionMayPrecedeItsStore: source.sessionEvidence != nil,
+            trimsFollowedClaudeWindow: Self.trimsFollowedClaudeWindow, now: now)
     }
 
     // MARK: Candidates

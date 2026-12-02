@@ -535,6 +535,7 @@ actor ChatConversationEngine {
         transcriptRoot: String? = nil,
         sessionMayPrecedeItsStore: Bool = false,
         localization: String = ChatCacheDocument.currentLocalization,
+        trimsFollowedClaudeWindow: Bool = true,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.transcriptRoot = transcriptRoot
@@ -550,6 +551,7 @@ actor ChatConversationEngine {
         self.agyBackgroundWorkLimits = agyBackgroundWorkLimits
         self.agySwarmLimits = agySwarmLimits
         self.now = now
+        if !trimsFollowedClaudeWindow, reference.program == .claude { windowLimit = (.max, .max) }
     }
 
     /// Shows what the device kept from an earlier visit, before the Host
