@@ -360,9 +360,13 @@ final class ChatSwarmBoardModel {
         if blocksBySeq.keys.contains(where: { !live.contains($0) }) {
             blocksBySeq = blocksBySeq.filter { live.contains($0.key) }
         }
+        if measuredHeights.keys.contains(where: { !live.contains($0) }) {
+            measuredHeights = measuredHeights.filter { live.contains($0.key) }
+        }
     }
 
     func recordMeasuredHeight(_ height: ChatMeasuredHeight, for seq: Int) {
+        if let live = liveSeqs, !live.contains(seq) { return }
         measuredHeights[seq] = height
     }
 
