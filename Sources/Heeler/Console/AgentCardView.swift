@@ -720,7 +720,7 @@ struct AgentListMessageLine: View {
         Text(verbatim: text)
             .font(.caption)
             .foregroundStyle(.secondary)
-            .lineLimit(2)
+            .lineLimit(1)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilitySortPriority(-1)
