@@ -129,6 +129,7 @@ final class CmuxPaneAttach {
          typedWrite: (@MainActor (Input) async throws -> CmuxReply?)? = nil,
          predictionLocator: PredictionEngine.Locator? = nil,
          isPredictable: @escaping @MainActor () -> Bool = { true },
+         isLinkFresh: @escaping @MainActor () -> Bool = { true },
          release: @escaping @MainActor () async -> Void) {
         self.surfaceID = surfaceID
         self.tally = tally
@@ -156,7 +157,7 @@ final class CmuxPaneAttach {
         }
         self.release = release
         prediction = predictionLocator.map { locate in
-            CmuxPrediction(locate: locate, now: now, isReadable: isPredictable, repaint: { [weak self] in self?.repaint() })
+            CmuxPrediction(locate: locate, now: now, isReadable: { isPredictable() && isLinkFresh() }, repaint: { [weak self] in self?.repaint() })
         }
     }
 
@@ -297,6 +298,7 @@ final class CmuxPaneAttach {
     /// A new drag: its first rows start over, and a unit still on its way
     /// from the last one is called back.
     private func forgetWheel() {
+        prediction?.reset()
         wheel.beginDrag()
         cancelUnwantedUnit()
     }
@@ -348,6 +350,7 @@ final class CmuxPaneAttach {
     /// Without mouse tracking cmux moves the Mac's view, or turns the wheel
     /// into arrow keys. Raw click reports and motion never enter the wheel path.
     private func turnWheel(_ reports: [TmuxReport]) {
+        if reports.contains(where: { $0.wheel != nil }) { prediction?.reset() }
         guard lastGrid?.takesWheel == true, let shown else { return }
         for notch in reports.compactMap(\.wheel) {
             wheel.turn(older: notch.button == .wheelUp,

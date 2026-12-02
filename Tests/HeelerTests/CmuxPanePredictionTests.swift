@@ -27,7 +27,10 @@ struct CmuxPanePredictionTests {
         var pump: Task<Void, Never>?
         var painted = 0
 
-        init(locator: PredictionEngine.Locator? = CmuxEditorLocator.claude, isPredictable: Bool = true) {
+        init(
+            locator: PredictionEngine.Locator? = CmuxEditorLocator.claude, isPredictable: Bool = true,
+            linkIsFresh: Bool = true
+        ) {
             let attach = CmuxPaneAttach(
                 surfaceID: surfaceID,
                 write: { [unowned self] input in typed.append(input) },
@@ -37,7 +40,8 @@ struct CmuxPanePredictionTests {
                     if let failure { throw failure }
                     return reply
                 },
-                predictionLocator: locator, isPredictable: { isPredictable }, release: {})
+                predictionLocator: locator, isPredictable: { isPredictable }, isLinkFresh: { linkIsFresh },
+                release: {})
             self.attach = attach
             let session = attach.open(columns: CmuxPanePredictionTests.columns, rows: CmuxPanePredictionTests.rows)
             self.session = session
@@ -190,6 +194,28 @@ struct CmuxPanePredictionTests {
         try await settles { fixture.underlined() == "hi" }
         fixture.session?.resize(cols: Self.columns - 10, rows: Self.rows)
         try await settles { !fixture.row().dropFirst(2).hasPrefix("hi") }
+        await fixture.finish()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aLinkTheHostHasNotSpokenOnForSevenSecondsGetsNoGuess() async throws {
+        let fixture = Fixture(linkIsFresh: false)
+        try await ready(fixture)
+        fixture.type("hi")
+        try await settles { fixture.typed == [.text("hi")] }
+        try await quiet()
+        #expect(fixture.underlined().isEmpty)
+        await fixture.finish()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aFingerThatStartsScrollingTakesTheGuessAway() async throws {
+        let fixture = Fixture()
+        try await ready(fixture)
+        fixture.type("hi")
+        try await settles { fixture.underlined() == "hi" }
+        fixture.session?.beginScrollDrag()
+        try await settles { fixture.underlined().isEmpty && !fixture.row().dropFirst(2).hasPrefix("hi") }
         await fixture.finish()
     }
 

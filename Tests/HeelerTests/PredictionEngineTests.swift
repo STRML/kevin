@@ -447,13 +447,15 @@ struct PredictionEngineTests {
 
     // MARK: Gate (F5, F12, F13)
 
-    @Test("nothing is guessed where mouse tracking is on, or the rows are scrolled back, or no editor shows (F5)")
+    @Test("nothing is guessed where mouse tracking is on, the program holds the alternate screen, the rows are scrolled back, or no editor shows (F5)")
     func gateRefuses() {
         var tracked = screen()
         tracked.modes = [.init(code: 1000, on: true)]
         var back = screen()
         back.anchor = "scrollback"
-        for grid in [tracked, back, screen(showsEditor: false)] {
+        var fullScreen = screen()
+        fullScreen.activeScreen = .alternate
+        for grid in [tracked, back, fullScreen, screen(showsEditor: false)] {
             var engine = started(showing: grid)
             let changed = engine.accept(keys("a"), at: at(10))
             #expect(!changed)
@@ -518,6 +520,69 @@ struct PredictionEngineTests {
         engine.fenced(1, .sent(afterSeq: 1), at: at(22))
         #expect(engine.guesses.allSatisfy { $0.fence == 1 })
         #expect(engine.guesses.count == 2)
+    }
+
+    // MARK: Replies that lag a screen, a reset and a missing fence (review of 8a56a76)
+
+    @Test("a screen that shows a key's echo before its reply arrives does not take the key twice")
+    func echoBeforeTheReplyIsDrawnOnce() {
+        var engine = started()
+        engine.accept(keys("h"), at: at(10))
+        engine.receive(screen("h"), sequence: 2, at: at(40))
+        let before = engine.render(on: screen("h"))
+        #expect(draft(before) == "h")
+        engine.fenced(1, .sent(afterSeq: 1), at: at(50))
+        #expect(engine.guesses.isEmpty)
+        let after = screen("h")
+        #expect(draft(engine.render(on: after)) == "h")
+    }
+
+    @Test("a screen that echoes both keys while only the first reply is in shows each once, and the second reply settles it")
+    func twoEchoesOneReply() {
+        var engine = started()
+        engine.accept(keys("h"), at: at(10))
+        engine.accept(keys("i"), at: at(12))
+        engine.fenced(1, .sent(afterSeq: 1), at: at(20))
+        engine.receive(screen("hi"), sequence: 2, at: at(40))
+        #expect(draft(engine.render(on: screen("hi"))) == "hi")
+        #expect(engine.guesses.count == 2)
+        engine.fenced(1, .sent(afterSeq: 1), at: at(50))
+        #expect(engine.guesses.isEmpty)
+        #expect(draft(engine.render(on: screen("hi"))) == "hi")
+    }
+
+    @Test("an echo that is only in a newer screen is not drawn over a line that already holds earlier text twice")
+    func partialEchoKeepsTheRest() {
+        var engine = started()
+        engine.accept(keys("ab"), at: at(10))
+        engine.receive(screen("a"), sequence: 2, at: at(30))
+        let drawn = engine.render(on: screen("a"))
+        #expect(draft(drawn) == "ab")
+        #expect(underlined(drawn) == "ab")
+    }
+
+    @Test("a reply for a write sent before a reset does not answer a key accepted after it")
+    func staleReplyAfterReset() {
+        var engine = started()
+        engine.accept(keys("h"), at: at(10))
+        engine.reset(at: at(20))
+        engine.accept(keys("i"), at: at(30))
+        #expect(engine.guesses.count == 1)
+        engine.fenced(1, .failed, at: at(40))
+        #expect(engine.guesses.count == 1)
+        engine.fenced(1, .sent(afterSeq: 1), at: at(50))
+        #expect(engine.guesses.first?.fence == 1)
+    }
+
+    @Test("a first write that carried no guess and came back unfenced turns guessing off (F31)")
+    func firstUnfencedReplyWithNoGuess() {
+        var engine = started()
+        engine.accept([.other], at: at(10))
+        engine.fenced(1, .unfenced, at: at(20))
+        #expect(!engine.isEnabled)
+        engine.accept(keys("a"), at: at(30))
+        #expect(engine.guesses.isEmpty)
+        #expect(!engine.hasDrawnGuess)
     }
 
     // MARK: The click guard's input (F14)

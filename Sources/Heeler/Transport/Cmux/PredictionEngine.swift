@@ -148,7 +148,7 @@ struct PredictionEngine: Sendable {
     }
 
     private func identified(_ grid: CmuxGrid) -> PredictionEditor? {
-        guard grid.showsLiveRows, !grid.tracksMouse else { return nil }
+        guard grid.showsLiveRows, grid.activeScreen == .primary, !grid.tracksMouse else { return nil }
         return locate(grid)
     }
 
@@ -163,6 +163,12 @@ struct PredictionEngine: Sendable {
         }
         let ids = outbox.prefix(count).compactMap { $0 }
         outbox.removeFirst(count)
+        // A write the Host answers with no fence, whatever it carried, says it cannot fence.
+        if reply == .unfenced {
+            isEnabled = false
+            killAll(counting: false, at: now)
+            return
+        }
         guard let first = ids.first, let index = guesses.firstIndex(where: { $0.id == first }) else { return }
         switch reply {
         case .sent(let afterSeq):
@@ -174,8 +180,7 @@ struct PredictionEngine: Sendable {
         case .queued, .failed:
             kill(from: index, counting: reply == .failed, at: now)
         case .unfenced:
-            isEnabled = false
-            kill(from: index, counting: false, at: now)
+            break
         }
     }
 
@@ -248,7 +253,8 @@ struct PredictionEngine: Sendable {
 
     /// A resize, a scroll, a pane or a link that is gone: nothing a guess says holds.
     mutating func reset(at now: ContinuousClock.Instant) {
-        outbox.removeAll()
+        // Writes already out still get their replies: each keeps its place in the line, guessing nothing.
+        outbox = outbox.map { _ in nil }
         killAll(counting: false, at: now)
     }
 
@@ -288,9 +294,12 @@ struct PredictionEngine: Sendable {
     /// or the screen no longer shows an editor.
     func render(on grid: CmuxGrid) -> CmuxGrid {
         let drawn = guesses.prefix { isDrawable($0) }
-        guard isEnabled, !drawn.isEmpty, let editor = identified(grid), var line = PredictionLine(grid, editor) else {
-            return grid
-        }
+        guard isEnabled, !drawn.isEmpty, let editor = identified(grid) else { return grid }
+        // The line is the guesses applied to the screen they were made on, never to a newer one: a
+        // screen that already shows a key's echo, with the Host's reply still on its way, would take
+        // the key twice.
+        let origin = base?.grid ?? grid
+        guard let originEditor = identified(origin), var line = PredictionLine(origin, originEditor) else { return grid }
         for guess in drawn where line.apply(guess.key) == .refused { return grid }
         return line.written(into: grid, editor: editor)
     }
