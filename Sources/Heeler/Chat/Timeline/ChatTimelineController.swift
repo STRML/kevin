@@ -326,6 +326,12 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
         return collectionView.cellForItem(at: IndexPath(item: index, section: 0))?.frame
     }
 
+    /// The revision of the row a cell on screen was last configured with, for tests; nil off screen.
+    func shownRevision(of id: ChatRowID) -> Int? {
+        guard let index = layout.index(of: id) else { return nil }
+        return (collectionView.cellForItem(at: IndexPath(item: index, section: 0)) as? ChatHostingCell)?.rowRevision
+    }
+
     /// The rows with cells on screen, top first, for tests.
     var visibleRowIDs: [ChatRowID] {
         collectionView.indexPathsForVisibleItems
@@ -426,6 +432,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
             PerfTrace.count("chat.cell.configure")
             cellBuilds += 1
             cell.rowID = id
+            cell.rowRevision = row.revision
             let isExpanded = expanded.contains(id)
             let files = expandedFiles[id] ?? []
             let actions = rowActions
@@ -2199,6 +2206,7 @@ final class ChatCollectionView: UICollectionView {
 final class ChatHostingCell: UICollectionViewCell {
     /// The row the cell was last configured with.
     var rowID: ChatRowID?
+    var rowRevision: Int?
 
     /// Told how long the self-sizing of each row took, in milliseconds, for tests.
     @MainActor static var measureObserver: ((ChatRowID, Double) -> Void)?
