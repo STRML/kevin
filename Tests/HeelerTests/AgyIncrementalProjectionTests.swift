@@ -102,7 +102,7 @@ struct AgyIncrementalProjectionTests {
         return framer.append(conversation.conversation(steps: steps))
     }
 
-    private static func projected(_ lines: [ChatLine], activity: ChatAgentActivity = .working) -> ChatTranscript {
+    static func projected(_ lines: [ChatLine], activity: ChatAgentActivity = .working) -> ChatTranscript {
         var reducer = AgyTranscriptReducer()
         reducer.append(lines)
         return reducer.transcript(ChatProjectionContext(windowStart: 0, activity: activity))

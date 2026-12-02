@@ -78,12 +78,25 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
 
     mutating func prepend(_ lines: [ChatLine]) { append(lines) }
 
+    /// Keeps the newest `maxCount` steps and `maxBytes` of the ones before the
+    /// newest, which may be as long as a line can be. A launch that is still
+    /// running, or a call still waiting for its result, stays in the window
+    /// so its end finds it, unless that holds back more than twice the cap.
     func trimOffset(maxCount: Int, maxBytes: Int) -> UInt64? {
+        guard let soft = cut(keepingAtMost: maxCount, bytes: maxBytes) else { return nil }
+        guard let pin = checkpoint.earliestUnfinishedCall(), pin < soft else { return soft }
+        let hard = cut(keepingAtMost: Self.doubled(maxCount), bytes: Self.doubled(maxBytes)) ?? 0
+        return max(pin, hard)
+    }
+
+    private static func doubled(_ value: Int) -> Int { value > Int.max / 2 ? Int.max : value * 2 }
+
+    private func cut(keepingAtMost maxCount: Int, bytes maxBytes: Int) -> UInt64? {
         var count = 0
         var bytes = 0
         for index in orderedSteps.indices.reversed() {
             count += 1
-            bytes += orderedSteps[index].length
+            if index != orderedSteps.count - 1 { bytes += orderedSteps[index].length }
             guard count > maxCount || bytes > maxBytes else { continue }
             return index + 1 < orderedSteps.count ? orderedSteps[index + 1].offset : nil
         }
@@ -400,6 +413,14 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             return (held.projection, held.count)
         }
 
+        /// The earliest call the last projection saw start work that has not
+        /// ended, or wait for a result.
+        func earliestUnfinishedCall() -> UInt64? {
+            lock.lock()
+            defer { lock.unlock() }
+            return saved?.projection.earliestUnfinishedCall
+        }
+
         func save(
             _ projection: Projection, lineage: UUID, activity: ChatAgentActivity, windowStart: UInt64,
             steps: [AgyStep]
@@ -433,6 +454,14 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         var seenSteps: Set<Int> = []
 
         let toolCache: ToolActivityCache
+
+        var earliestUnfinishedCall: UInt64? {
+            let running = tasks.values.map { calls[$0] }.filter { $0.taskEnd == nil && !$0.killedByManageTask }
+                + subagents.values.map { calls[$0] }.filter { $0.subagentEnd == nil && !$0.killedByManageTask }
+                + schedules.values.compactMap { $0.callIndex }.map { calls[$0] }.filter { !$0.scheduleEnded }
+                + (pending + waits).map { calls[$0] }
+            return running.filter { !$0.stoppedByRestart }.map(\.callOffset).min()
+        }
 
         init(activity: ChatAgentActivity, windowStart: UInt64 = 0, toolCache: ToolActivityCache) {
             self.activity = activity
