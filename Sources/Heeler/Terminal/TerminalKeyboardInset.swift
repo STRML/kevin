@@ -92,6 +92,7 @@ final class TerminalKeyboardInset {
     /// The window this inset's terminal lives in. Keyboard notifications are
     /// process-wide; with two windows on iPad only the terminal's own window
     /// can say how much of it the keyboard covers.
+    var windowHeight: CGFloat? { window?.bounds.height }
     @ObservationIgnored private weak var window: UIWindow?
     /// A view inside the terminal's screen, when the terminal can rest above
     /// a bar rather than on the home indicator; see

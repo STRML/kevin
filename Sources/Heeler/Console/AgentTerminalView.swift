@@ -240,6 +240,7 @@ struct AgentTerminalView: View {
     }
 
     /// Bumped to put the Composer's keyboard away.
+    @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keySettings = TerminalKeyConfiguration()
     @State private var composerKeyboardDismissRequest = 0
     /// Follows the Agent's own session file for the usage strip (#325).
     @State private var sessionUsage = AgentSessionUsageStore()
@@ -919,7 +920,8 @@ struct AgentTerminalView: View {
             usesToolsKeyboard: usesDirectToolsKeyboard,
             expectsSystemKeyboard: expectsDirectSystemKeyboard,
             currentHeight: keyboardInset.height,
-            lastPresentedHeight: keyboardInset.lastPresentedHeight)
+            lastPresentedHeight: keyboardInset.lastPresentedHeight,
+            keyboardHeight: keySettings.keyboardHeight, windowHeight: keyboardInset.windowHeight)
     }
 
     private var activeKeyboardPresentation: AgentComposerKeyboardPresentation {
@@ -938,7 +940,8 @@ struct AgentTerminalView: View {
             currentHeight: keyboardInset.height,
             lastPresentedHeight: keyboardInset.lastPresentedHeight,
             presentation: composerKeyboardPresentation,
-            softwareKeyboardDismissed: keyboardInset.isSoftwareKeyboardDismissed)
+            softwareKeyboardDismissed: keyboardInset.isSoftwareKeyboardDismissed,
+            keyboardHeight: keySettings.keyboardHeight, windowHeight: keyboardInset.windowHeight)
     }
 
     /// On a cmux Host an image staged from this page goes into the Agent's

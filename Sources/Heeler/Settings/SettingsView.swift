@@ -392,6 +392,20 @@ struct TerminalKeysSettingsView: View {
 
     var body: some View {
         List {
+            Section("Quick row") {
+                Toggle("Show key row with native keyboard", isOn: $keys.showsNativeRow)
+                Toggle("Show key row with custom keyboard", isOn: $keys.showsCustomRow)
+                Toggle("Navigation at top while typing", isOn: $keys.navigationAtTopWhileTyping)
+            }
+            Section("Custom keyboard") {
+                Picker("Height", selection: $keys.keyboardHeight) {
+                    ForEach(CustomKeyboardHeight.allCases, id: \.self) { @Sendable height in
+                        Text(verbatim: height.title).tag(height)
+                    }
+                }
+            }
+            keyboardRows(.agent, title: "Agent keyboard rows")
+            keyboardRows(.terminal, title: "Terminal keyboard rows")
             Section("On the quick row") {
                 ForEach(keys.items, id: \.self) { @Sendable item in
                     MainActorContent { keyLabel(item) }
@@ -427,6 +441,23 @@ struct TerminalKeysSettingsView: View {
         .environment(\.editMode, .constant(.active))
         .navigationTitle("Keys")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func keyboardRows(_ page: CustomKeyboardPage, title: LocalizedStringKey) -> some View {
+        Section(title) {
+            ForEach(CustomKeyboardRow.allCases.filter { $0.page == page }, id: \.self) { @Sendable row in
+                MainActorContent {
+                    Picker(row.title, selection: Binding(
+                        get: { keys.visibility(of: row) },
+                        set: { keys.setVisibility($0, of: row) }
+                    )) {
+                        ForEach(KeyboardRowVisibility.allCases, id: \.self) { @Sendable mode in
+                            Text(verbatim: mode.title).tag(mode)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private func keyLabel(_ item: InputShortcutStripItem) -> some View {

@@ -65,7 +65,8 @@ struct AgentComposerKeyboardLayout: Equatable {
         currentHeight: CGFloat,
         lastPresentedHeight: CGFloat,
         presentation: AgentComposerKeyboardPresentation,
-        softwareKeyboardDismissed: Bool = false
+        softwareKeyboardDismissed: Bool = false,
+        keyboardHeight: CustomKeyboardHeight = .standard, windowHeight: CGFloat? = nil
     ) {
         switch presentation {
         case .hidden:
@@ -85,8 +86,8 @@ struct AgentComposerKeyboardLayout: Equatable {
             let toolsHeight =
                 lastPresentedHeight > 0
                 ? lastPresentedHeight : Self.minimumToolsHeight
-            availableToolsHeight = toolsHeight
-            contentInset = toolsHeight
+            availableToolsHeight = keyboardHeight.points(measured: toolsHeight, windowHeight: windowHeight)
+            contentInset = availableToolsHeight
         }
     }
 }

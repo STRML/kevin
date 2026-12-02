@@ -33,6 +33,7 @@ struct AgentChatSurfaceView: View {
     /// Swaps the detail back to the Agent terminal.
     private let selectSurface: (AgentDetailSurface) -> Void
 
+    @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keySettings = TerminalKeyConfiguration()
     @State private var fallbackTimeline = ChatTimelineModel()
     private var activeTimeline: ChatTimelineModel { chat?.timeline ?? fallbackTimeline }
     @State private var skillsStore: SkillsPaneStore?
@@ -2160,7 +2161,8 @@ struct AgentChatSurfaceView: View {
             currentHeight: keyboardInset.height,
             lastPresentedHeight: keyboardInset.lastPresentedHeight,
             presentation: composerKeyboardPresentation,
-            softwareKeyboardDismissed: keyboardInset.isSoftwareKeyboardDismissed)
+            softwareKeyboardDismissed: keyboardInset.isSoftwareKeyboardDismissed,
+            keyboardHeight: keySettings.keyboardHeight, windowHeight: keyboardInset.windowHeight)
     }
 
     private func prepareComposerKeyboardPresentation(

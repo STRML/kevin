@@ -107,6 +107,67 @@ struct InputShortcutStripPresentation: Equatable, Sendable {
     }
 }
 
+enum CustomKeyboardHeight: String, CaseIterable, Sendable {
+    case compact, standard, tall
+
+    var title: String {
+        switch self {
+        case .compact: String(localized: "Compact")
+        case .standard: String(localized: "Standard")
+        case .tall: String(localized: "Tall")
+        }
+    }
+
+    func points(measured: CGFloat, windowHeight: CGFloat?) -> CGFloat {
+        switch self {
+        case .standard: return measured
+        case .compact: return min(measured, max(132, measured - 60))
+        case .tall:
+            let limit = windowHeight.map { max(measured, $0 - 150) } ?? measured + 88
+            return min(measured + 88, limit)
+        }
+    }
+}
+
+enum CustomKeyboardPage { case agent, terminal }
+
+enum CustomKeyboardRow: String, CaseIterable, Sendable {
+    case agentEditing, agentNavigation, agentAnswer
+    case utility, numbers, upperLetters, homeLetters, lowerLetters, spaceAndModifiers
+
+    var page: CustomKeyboardPage {
+        switch self {
+        case .agentEditing, .agentNavigation, .agentAnswer: .agent
+        default: .terminal
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .agentEditing: String(localized: "Esc, Tab, Backspace")
+        case .agentNavigation: String(localized: "Left, Up, Right")
+        case .agentAnswer: String(localized: "Shift-Tab, Down, Enter")
+        case .utility: String(localized: "Navigation and F1–F6")
+        case .numbers: String(localized: "Numbers and F7–F12")
+        case .upperLetters: String(localized: "QWERTY row")
+        case .homeLetters: String(localized: "Home letters")
+        case .lowerLetters: String(localized: "Shift, letters, Backspace")
+        case .spaceAndModifiers: String(localized: "Modifiers, Space, arrows, Enter")
+        }
+    }
+}
+
+enum KeyboardRowVisibility: String, CaseIterable, Sendable {
+    case shown, hidden, toggle
+    var title: String {
+        switch self {
+        case .shown: String(localized: "Shown")
+        case .hidden: String(localized: "Hidden")
+        case .toggle: String(localized: "Behind toggle")
+        }
+    }
+}
+
 /// Stable identifiers are the on-disk format. Keyboard, More and Edit are fixed controls.
 struct TerminalKeyConfiguration: RawRepresentable, Equatable, Sendable {
     static let defaultsKey = "terminal.quick-keys"
@@ -126,17 +187,71 @@ struct TerminalKeyConfiguration: RawRepresentable, Equatable, Sendable {
     static let available = catalog.map(\.item)
     private(set) var items: [InputShortcutStripItem]
 
+    var showsNativeRow = true
+    var showsCustomRow = false
+    var navigationAtTopWhileTyping = true
+    var keyboardHeight = CustomKeyboardHeight.standard
+    private var rowVisibility: [CustomKeyboardRow: KeyboardRowVisibility] = [:]
+
+    func showsKeyRow(custom: Bool) -> Bool { custom ? showsCustomRow : showsNativeRow }
+
+    mutating func setKeyRow(_ shown: Bool, custom: Bool) {
+        if custom { showsCustomRow = shown } else { showsNativeRow = shown }
+    }
+
+    func visibility(of row: CustomKeyboardRow) -> KeyboardRowVisibility { rowVisibility[row] ?? .shown }
+
+    mutating func setVisibility(_ visibility: KeyboardRowVisibility, of row: CustomKeyboardRow) {
+        rowVisibility[row] = visibility == .shown ? nil : visibility
+    }
+
+    func visibleRows(in page: CustomKeyboardPage, expanded: Bool) -> [CustomKeyboardRow] {
+        CustomKeyboardRow.allCases.filter { row in
+            row.page == page && (visibility(of: row) == .shown || (expanded && visibility(of: row) == .toggle))
+        }
+    }
+
+    func hasRowToggle(in page: CustomKeyboardPage) -> Bool {
+        rowVisibility.contains { $0.key.page == page && $0.value == .toggle }
+    }
+
     init() { items = Self.defaults.map(\.item) }
 
     init(rawValue: String) {
         items = []
-        for id in rawValue.split(separator: ",") {
+        // The first section remains the original ordered shortcut IDs.
+        let sections = rawValue.components(separatedBy: "|")
+        for id in sections[0].split(separator: ",") {
             if let entry = Self.catalog.first(where: { $0.id == id }) { add(entry.item) }
+        }
+        for setting in sections.dropFirst() {
+            switch setting {
+            case "hideNative": showsNativeRow = false
+            case "showCustom": showsCustomRow = true
+            case "bottomNav": navigationAtTopWhileTyping = false
+            default:
+                let pair = setting.components(separatedBy: "=")
+                guard pair.count == 2 else { continue }
+                if pair[0] == "height", let height = CustomKeyboardHeight(rawValue: pair[1]) {
+                    keyboardHeight = height
+                } else if let row = CustomKeyboardRow(rawValue: pair[0]), let mode = KeyboardRowVisibility(rawValue: pair[1]) {
+                    setVisibility(mode, of: row)
+                }
+            }
         }
     }
 
     var rawValue: String {
-        items.compactMap { item in Self.catalog.first { $0.item == item }?.id }.joined(separator: ",")
+        let ids = items.compactMap { item in Self.catalog.first { $0.item == item }?.id }
+        var sections = [ids.joined(separator: ",")]
+        if !showsNativeRow { sections.append("hideNative") }
+        if showsCustomRow { sections.append("showCustom") }
+        if !navigationAtTopWhileTyping { sections.append("bottomNav") }
+        if keyboardHeight != .standard { sections.append("height=" + keyboardHeight.rawValue) }
+        for row in CustomKeyboardRow.allCases {
+            if let value = rowVisibility[row] { sections.append(row.rawValue + "=" + value.rawValue) }
+        }
+        return sections.joined(separator: "|")
     }
 
     mutating func add(_ item: InputShortcutStripItem) {

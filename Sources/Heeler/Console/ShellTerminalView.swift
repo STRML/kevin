@@ -72,6 +72,7 @@ struct ShellTerminalView: View {
         }
     }
 
+    @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keySettings = TerminalKeyConfiguration()
     @State private var keyboardControl = TerminalKeyboardControl()
     @State private var keyboardMode: TerminalKeyboardMode = .text
     @State private var ownKeyboardInset = TerminalKeyboardInset()
@@ -205,7 +206,7 @@ struct ShellTerminalView: View {
 
     private var keyboardLayout: AgentComposerKeyboardLayout {
         Self.keyboardLayout(
-            inset: keyboardInset, presentation: keyboardPresentation)
+            inset: keyboardInset, presentation: keyboardPresentation, height: keySettings.keyboardHeight)
     }
 
     /// A hardware keyboard attaching hides the system keyboard while the
@@ -213,13 +214,14 @@ struct ShellTerminalView: View {
     /// confirmed dismissal is what releases its pin to the last footprint.
     static func keyboardLayout(
         inset: TerminalKeyboardInset,
-        presentation: AgentComposerKeyboardPresentation
+        presentation: AgentComposerKeyboardPresentation, height: CustomKeyboardHeight = .standard
     ) -> AgentComposerKeyboardLayout {
         AgentComposerKeyboardLayout(
             currentHeight: inset.height,
             lastPresentedHeight: inset.lastPresentedHeight,
             presentation: presentation,
-            softwareKeyboardDismissed: inset.isSoftwareKeyboardDismissed)
+            softwareKeyboardDismissed: inset.isSoftwareKeyboardDismissed,
+            keyboardHeight: height, windowHeight: inset.windowHeight)
     }
 
     /// Keys suppresses the system keyboard, so UIKit really hides it and the
