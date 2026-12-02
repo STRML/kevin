@@ -248,7 +248,7 @@ struct AgentTerminalKeyStrip<More: View>: View {
                 .contextMenu { Button(lockTitle) { keyboardControl.toggleModifierLock(modifier) } }
                 .accessibilityAction(named: Text(lockTitle)) { keyboardControl.toggleModifierLock(modifier) }
         case .paste:
-            PinnedPasteControl(backgroundColor: .clear, symbolScale: metrics.symbol / 17, paste: paste)
+            PinnedPasteControl(backgroundColor: PinnedPasteControl.keyCapFill, keyMetrics: metrics, paste: paste)
                 .id(colorScheme)
                 .accessibilityHint(surface == .agentComposer
                     ? String(localized: "Pastes the clipboard into the draft")
