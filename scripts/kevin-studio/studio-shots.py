@@ -14,7 +14,9 @@ import uuid
 
 SCENES = ("agents", "terminal-down", "terminal-native", "terminal-keys", "switcher",
           "chat-heads-up", "chat-question", "swarms-picker", "swarms-hive", "swarms", "settings-keys")
-DEVICES = {"iphone-17": "iPhone-17", "iphone-17-pro-max": "iPhone-17-Pro-Max", "ipad": "iPad-A16"}
+DUO_OUTER = "iphone-duo-outer"
+DEVICES = {"iphone-17": "iPhone-17", "iphone-17-pro-max": "iPhone-17-Pro-Max",
+           DUO_OUTER: "iPhone-Duo", "ipad": "iPad-A16"}
 ORIENTATIONS = ("portrait", "landscape")
 APP = "com.samuelreed.kevin"
 RUNNER = APP + ".layout-tests.xctrunner"
@@ -68,7 +70,7 @@ class LayoutRelay:
             _, scene, orientation = image.stem.split("--")
             if scene not in SCENES or orientation not in ORIENTATIONS:
                 raise ValueError(f"unknown layout attachment: {image.name}")
-            validate_png(image, orientation)
+            validate_png(image, orientation, self.label)
             atomic_copy(image, self.dest / f"{scene}-{self.label}-{orientation}.png")
             self.copied.add(image.name)
         for name, source, dest in (("layout-request.json", RUNNER, APP), ("layout-response.json", APP, RUNNER)):
@@ -106,7 +108,7 @@ def run_logged(args, logfile, deadline, relay=None):
                     process.wait(timeout=3)
 
 
-def validate_png(path, orientation):
+def validate_png(path, orientation, device):
     with path.open("rb") as stream:
         header = stream.read(24)
     if len(header) != 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
@@ -115,6 +117,10 @@ def validate_png(path, orientation):
     height = int.from_bytes(header[20:24], "big")
     if not (width and height) or (width < height) != (orientation == "portrait"):
         raise ValueError(f"wrong orientation: {path.name} {width}x{height}")
+    if device == DUO_OUTER:
+        expected = (1398, 2034) if orientation == "portrait" else (2034, 1398)
+        if (width, height) != expected:
+            raise ValueError(f"{path.name}: expected Duo outer {expected[0]}x{expected[1]}, got {width}x{height}")
 
 
 def index(dest, failures):
@@ -143,6 +149,10 @@ def index(dest, failures):
 def exercise(label, device, testplan, dest, deadline):
     result = dest / "logs" / f"{label}.xcresult"
     log = dest / "logs" / f"{label}.log"
+    if label == DUO_OUTER:
+        # The Duo profile exposes both panels. Only the folded outer panel should drive XCTest.
+        sim("io", device, "screenConfig", "--display=primary-1", "power", "off")
+        sim("io", device, "screenConfig", "--display=primary", "power", "on")
     status = run_logged(["xcodebuild", "test-without-building", "-xctestrun", str(testplan),
                          "-destination", f"platform=iOS Simulator,id={device}", "-parallel-testing-enabled", "NO",
                          "-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "120",

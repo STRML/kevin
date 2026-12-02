@@ -201,7 +201,11 @@ final class LayoutMatrixTests: XCTestCase {
         // Publish atomically before checks so failed layouts still appear in the sheet.
         try FileManager.default.createDirectory(at: URL.documentsDirectory, withIntermediateDirectories: true)
         let file = URL.documentsDirectory.appendingPathComponent("layout--\(scene)--\(orientation).png")
-        try XCUIScreen.main.screenshot().pngRepresentation.write(to: file, options: .atomic)
+        let screenshot = XCUIScreen.main.screenshot()
+        guard let image = screenshot.image.cgImage, Self.hasVisibleContent(image) else {
+            throw Failure(message: "\(scene)/\(orientation) captured a blank display")
+        }
+        try screenshot.pngRepresentation.write(to: file, options: .atomic)
         let snapshot = try app.snapshot()
         var controls: [LayoutTarget] = []
         var keyboards: [CGRect] = []
@@ -238,6 +242,21 @@ final class LayoutMatrixTests: XCTestCase {
                 }
             }
         }
+    }
+
+    // On a headless Duo a panel can return a correctly sized but entirely black image.
+    private static func hasVisibleContent(_ image: CGImage) -> Bool {
+        let side = 32
+        guard let sample = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                     bytesPerRow: side, space: CGColorSpaceCreateDeviceGray(),
+                                     bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let data = sample.data else { return false }
+        sample.setFillColor(gray: 0, alpha: 1)
+        let rect = CGRect(x: 0, y: 0, width: side, height: side)
+        sample.fill(rect)
+        sample.draw(image, in: rect)
+        return UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: side * side)
+            .contains { $0 > 0 }
     }
 
     private func probe(_ controls: [LayoutTarget], scene: String, wait: LayoutWait? = nil) throws -> LayoutResponse {
