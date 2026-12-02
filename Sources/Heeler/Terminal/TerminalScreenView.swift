@@ -1041,9 +1041,12 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private(set) var slideTickMilliseconds: [Double] = []
     /// How many frames the slide has taken off its offset, for the gates.
     var slideCompensations: Int { slideDriver.compensations }
-    /// Where the main-thread time of the slide's ticks goes, by what the driver
-    /// asked the view for: calls and milliseconds, for the frame-budget gate.
+    /// Where the main-thread time of the slide's display ticks goes, by what the
+    /// driver asked the view for: calls and milliseconds, for the frame-budget
+    /// gate. Debug builds only, and only inside a tick, so the gesture's own
+    /// calls (begin, drag, learning) are not in it.
     private(set) var slideProfile: [String: (calls: Int, milliseconds: Double)] = [:]
+    private var profilingTick = false
     private var slideLearningTask: Task<Void, Never>?
     private var pinnedStrips: [UIImageView] = []
     private var pinnedKey: String?
@@ -3084,6 +3087,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
 
     private func profiled<T>(_ key: String, _ body: () -> T) -> T {
+        #if DEBUG
+        guard profilingTick else { return body() }
         let start = ContinuousClock.now
         let result = body()
         let spent = ContinuousClock.now - start
@@ -3091,6 +3096,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         slideProfile[key] = (entry.calls + 1, entry.milliseconds
             + Double(spent.components.seconds) * 1000 + Double(spent.components.attoseconds) / 1e15)
         return result
+        #else
+        return body()
+        #endif
     }
 
     private var slideSurface: TerminalScrollSlideDriver.Surface {
@@ -3155,7 +3163,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
 
     fileprivate func slideTick(_ link: CADisplayLink) {
         let start = ContinuousClock.now
+        profilingTick = true
         let needsMore = slideDriver.tick(at: .seconds(link.timestamp))
+        profilingTick = false
         let spent = ContinuousClock.now - start
         slideTickMilliseconds.append(Double(spent.components.seconds) * 1000 + Double(spent.components.attoseconds) / 1e15)
         if slideTickMilliseconds.count > 600 { slideTickMilliseconds.removeFirst(300) }
