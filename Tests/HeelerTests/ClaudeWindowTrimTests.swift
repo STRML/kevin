@@ -640,5 +640,42 @@ struct ClaudeWindowTrimTests {
         #expect(late.transcript.entries.count == reopened.transcript.entries.count)
         #expect(!late.transcript.entries.contains { $0.id.rawValue == "history-gap" })
     }
+
+    @Test func twoPollsOfTheLiveTailInFlightTogetherDoNotRewindItsCursor() async throws {
+        var conversation = Conversation()
+        let files = VirtualHostFiles()
+        await files.write(conversation.data(turns: 3_000), at: Self.path)
+        let gate = Gate()
+        let base = files.hostFiles()
+        let gated = ChatHostFiles(
+            status: base.status, list: base.list,
+            read: { range in
+                await gate.pass()
+                return try await base.read(range)
+            },
+            home: base.home, accountDirectories: base.accountDirectories)
+        let engine = try await Self.browsingEngine(files, hostFiles: gated)
+        let reading = ChatProjectionContext(activity: .idle, followsTail: false)
+        _ = try await Self.browse(engine, context: reading)
+
+        await files.append(conversation.turn(), to: Self.path)
+        await gate.arm()
+        let first = Task { await engine.poll(context: reading) }
+        var waited = 0
+        while !(await gate.isParked), waited < 300 {
+            try await Task.sleep(for: .milliseconds(10))
+            waited += 1
+        }
+        #expect(await gate.isParked, "the first poll never reached a read")
+        await files.append(conversation.turn(), to: Self.path)
+        let second = await engine.poll(context: reading)
+        let size = try #require(try await files.fileStatus(atPath: Self.path)?.size)
+        #expect(second.readOffset == size)
+        await gate.release()
+        let late = await first.value
+
+        #expect(late.readOffset == size, "the poll that finished last rewound the cursor to \(late.readOffset) of \(size)")
+        #expect(Self.promptNumbers(late).last == 3_002)
+    }
 }
 #endif

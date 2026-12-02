@@ -700,11 +700,12 @@ actor ChatConversationEngine {
     private func pollLiveTail() async -> ChatConversationSnapshot {
         guard let held = tail else { return snapshot }
         let startedAt = epoch
+        let version = tailVersion
         var polled = held.source
         do {
             let change = try await polled.poll(files)
-            // A reopen or a stop while the read was out replaced what this read.
-            guard startedAt == epoch, var live = tail else { return snapshot }
+            // A reopen, a stop or another read of the tail while this one was out replaced what it read.
+            guard startedAt == epoch, version == tailVersion, var live = tail else { return snapshot }
             switch change {
             case .unchanged:
                 tail?.source = polled
@@ -724,10 +725,10 @@ actor ChatConversationEngine {
             }
             update { $0.readFailure = nil }
         } catch let unavailable as ChatSourceUnavailable {
-            guard startedAt == epoch else { return snapshot }
+            guard startedAt == epoch, version == tailVersion else { return snapshot }
             stop(unavailable.reason)
         } catch {
-            guard startedAt == epoch else { return snapshot }
+            guard startedAt == epoch, version == tailVersion else { return snapshot }
             recordFailure(error)
         }
         noteReadProgress()
@@ -972,11 +973,13 @@ actor ChatConversationEngine {
             needsProjection = true
             update { $0.readFailure = nil }
         } catch let unavailable as ChatSourceUnavailable {
-            guard startedAt == epoch else { return snapshot }
+            guard startedAt == epoch, tail != nil, source?.readOffset == frontier else { return snapshot }
             stop(unavailable.reason)
             return snapshot
         } catch {
-            guard !Self.isCancellation(error), startedAt == epoch else { return snapshot }
+            guard !Self.isCancellation(error), startedAt == epoch, tail != nil, source?.readOffset == frontier else {
+                return snapshot
+            }
             recordFailure(error)
             let message =
                 (error as? TransportError)?.presentation.summary
@@ -2070,7 +2073,12 @@ actor ChatConversationEngine {
         var reducer: any ChatTranscriptReducer
     }
 
-    private var tail: LiveTail?
+    private var tail: LiveTail? {
+        didSet { tailVersion &+= 1 }
+    }
+    /// Changes whenever `tail` does, so a read of it that was out while another
+    /// operation replaced it is dropped, not committed over the newer state.
+    private var tailVersion = 0
     /// Whether the engine reads the newest records on their own beside a
     /// browsed window.
     var holdsLiveTail: Bool { tail != nil }
