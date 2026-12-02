@@ -1,0 +1,157 @@
+import Foundation
+import Testing
+
+@testable import Heeler
+
+/// the user's phone got slow and was then killed while the Chat swarm board sheet stayed open. The chat
+/// refreshes the board every second or four, so what the open sheet holds and spends per refresh must
+/// stay flat: this keeps a 285-post board open through 120 refreshes of the real follower and the
+/// real board model, and fails when a cycle costs more, or the process holds more, the longer it runs.
+@MainActor
+@Suite("Swarm sheet kept open", .serialized)
+struct SwarmSheetAccumulationTests {
+    private static let root = "/home/dev/.gemini/antigravity-cli"
+    private static let coordinatorID = "48193a76-cd29-4463-9c08-1cf07508f016"
+    private static let workerID = "83ccc706-d98a-4c67-86d0-94f0b02dede6"
+    private static let swarmID = "perf-open-sheet"
+    private static let baseDate = Date(timeIntervalSince1970: 1_780_000_020)
+    private static let cycles = 120
+    private static let window = 20
+    private static let postCount = 285
+    private static let appendEvery = 10
+
+    private struct Cycle {
+        var milliseconds: Double
+        var posts: Int
+        var parsed: Int
+        var rows: Int
+        var heights: Int
+        var footprint: UInt64
+    }
+
+    private static var swarmDirectory: String {
+        "\(root)/brain/\(coordinatorID)/.system_generated/swarm"
+    }
+
+    private static func boardLine(_ post: AgySwarmSnapshot.BoardMessage) -> String {
+        let object: [String: Any] = [
+            "seq": post.seq, "agent": post.agent, "text": post.text, "time": post.time, "channel": post.channel,
+        ]
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
+        return String(decoding: data, as: UTF8.self) + "\n"
+    }
+
+    private static func workerStep(_ index: Int) -> String {
+        #"{"step_index":\#(index),"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"/repo/F\#(index).swift\""}}]}"#
+            + "\n"
+    }
+
+    private static func footprint() -> UInt64 {
+        #if DEBUG && targetEnvironment(simulator)
+            return (try? ProcessMemorySample.current().footprintBytes) ?? 0
+        #else
+            return 0
+        #endif
+    }
+
+    private static func mean<T: BinaryInteger>(_ values: ArraySlice<T>) -> Double {
+        values.isEmpty ? 0 : Double(values.reduce(0) { $0 + Double($1) }) / Double(values.count)
+    }
+
+    private static func mean(_ values: ArraySlice<Double>) -> Double {
+        values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count)
+    }
+
+    private func keepTheSheetOpen(cycles: Int = SwarmSheetAccumulationTests.cycles) async throws -> [Cycle] {
+        let posts = SwarmPerfFixture.posts(count: Self.postCount + cycles / Self.appendEvery + 1, bodyBytes: 3_000)
+        let files = VirtualHostFiles()
+        await files.write(
+            """
+            {"title":"Perf","members":{
+              "coordinator":{"conversation_id":"\(Self.coordinatorID)","role":"coordinator","wake_mode":"anything"},
+              "worker-1":{"conversation_id":"\(Self.workerID)","role":"worker","wake_mode":"mentions","last_read_seq":1}}}
+            """,
+            at: "\(Self.swarmDirectory)/members.json")
+        var board = posts.prefix(Self.postCount).map(Self.boardLine).joined()
+        await files.write(board, at: "\(Self.swarmDirectory)/board.jsonl")
+        var transcript = Self.workerStep(1)
+        let transcriptPath = "\(Self.root)/brain/\(Self.workerID)/.system_generated/logs/transcript.jsonl"
+        await files.write(transcript, at: transcriptPath)
+
+        var follower = AgySwarmFollower()
+        let model = ChatSwarmBoardModel()
+        var held: AgySwarmSnapshot?
+        var nextPost = Self.postCount
+        var step = 1
+        var recorded: [Cycle] = []
+
+        for cycle in 0..<(cycles + 8) {
+            if cycle >= 8, (cycle - 8) % Self.appendEvery == 0, nextPost < posts.count {
+                board += Self.boardLine(posts[nextPost])
+                nextPost += 1
+                await files.write(board, at: "\(Self.swarmDirectory)/board.jsonl")
+            }
+            step += 1
+            transcript += Self.workerStep(step)
+            await files.write(transcript, at: transcriptPath)
+
+            let start = ContinuousClock.now
+            let next = try #require(
+                await follower.poll(
+                    root: Self.root, coordinatorID: Self.coordinatorID, hasSwarmHint: true,
+                    files: files.hostFiles(), at: Self.baseDate.addingTimeInterval(Double(cycle)),
+                    isCancellation: { _ in false }))
+            if next != held { held = next }
+            model.warm(swarm: next)
+            let tail = Array(next.boardPosts.suffix(30))
+            model.ensureBlocks(swarmID: Self.swarmID, posts: tail)
+            _ = model.buildState(
+                swarmID: Self.swarmID, filter: .all, posts: next.boardPosts, knownSeqs: next.knownPostSeqs,
+                highlightedSeq: nil)
+            for post in tail { model.recordMeasuredHeight(ChatMeasuredHeight(height: 120, width: 390, contentSizeCategory: "large", revision: 1), for: post.seq) }
+            model.forgetMeasuredHeights(keeping: Set(next.boardPosts.map(\.seq)))
+            await model.settled()
+            let elapsed = ContinuousClock.now - start
+
+            guard cycle >= 8 else { continue }
+            let counts = model.cacheCounts
+            recorded.append(
+                Cycle(
+                    milliseconds: Double(elapsed.components.attoseconds) / 1e15
+                        + Double(elapsed.components.seconds) * 1000,
+                    posts: next.boardPosts.count, parsed: counts.parsed, rows: counts.rows,
+                    heights: counts.heights, footprint: Self.footprint()))
+        }
+        return recorded
+    }
+
+    @Test func aBoardKeptOpenThroughManyRefreshesStaysFlat() async throws {
+        let cycles = try await keepTheSheetOpen()
+        let early = cycles.prefix(Self.window)
+        let late = cycles.suffix(Self.window)
+
+        let earlyMs = Self.mean(early.map(\.milliseconds)[...])
+        let lateMs = Self.mean(late.map(\.milliseconds)[...])
+        let earlyBytes = Self.mean(early.map(\.footprint)[...])
+        let lateBytes = Self.mean(late.map(\.footprint)[...])
+        let growthMB = (lateBytes - earlyBytes) / 1_048_576
+        let slope = (lateBytes - earlyBytes) / Double(cycles.count - Self.window)
+
+        for index in stride(from: 0, to: cycles.count, by: 20) {
+            let cycle = cycles[index]
+            print(
+                "TIMING swarm.open.cycle n=\(index) ms=\(cycle.milliseconds) posts=\(cycle.posts) "
+                    + "parsed=\(cycle.parsed) rows=\(cycle.rows) heights=\(cycle.heights) footprintMB=\(cycle.footprint / 1_048_576)"
+            )
+        }
+        print("GROWTH swarm.open cycles=\(cycles.count) earlyMs=\(earlyMs) lateMs=\(lateMs) footprintGrowthMB=\(growthMB) bytesPerCycle=\(slope)")
+
+        let last = try #require(cycles.last)
+        #expect(lateMs <= earlyMs * 1.5 + 5, "a refresh costs \(lateMs) ms late against \(earlyMs) ms early")
+        #expect(growthMB <= 16, "the process holds \(growthMB) MB more after \(cycles.count) refreshes")
+        #expect(last.posts == Self.postCount + cycles.count / Self.appendEvery, "posts held: \(last.posts)")
+        #expect(last.rows <= last.posts, "rows memoised: \(last.rows) for \(last.posts) posts")
+        #expect(last.parsed <= last.posts, "parsed posts held: \(last.parsed) for \(last.posts) posts")
+        #expect(last.heights <= last.posts, "heights held: \(last.heights) for \(last.posts) posts")
+    }
+}

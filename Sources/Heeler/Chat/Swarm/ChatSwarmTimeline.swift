@@ -362,6 +362,11 @@ final class ChatSwarmBoardModel {
         await parseTask?.value
     }
 
+    /// How many entries each per-post cache holds, for the tests that keep a board open.
+    var cacheCounts: (parsed: Int, rows: Int, heights: Int) {
+        (blocksBySeq.count, rowMemos.count, measuredHeights.count)
+    }
+
     func reset() {
         parseTask?.cancel()
         parseTask = nil
