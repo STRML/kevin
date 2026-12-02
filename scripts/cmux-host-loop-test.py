@@ -2830,6 +2830,32 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(self.summaries(event), {ONE: SAID, TWO: None})
         self.assertNotIn("summary", event["workspaces"][0]["terminals"][1])
 
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "cmux uses macOS PTYs")
+    def test_omp_age_follows_output_on_its_own_terminal_without_a_summary(self):
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        path = os.ttyname(slave)
+        fake = FakeCmux()
+        fake.workspaces[0]["terminals"][0]["agent_source"] = "omp"
+        fake.workspaces[0]["terminals"][1]["agent_source"] = "omp"
+        fake.ttys[ONE] = path
+        os.write(slave, b"first")
+        os.read(master, 5)
+        initial = os.stat(path).st_mtime_ns // 1_000_000
+        loop = self.start(fake)
+        first, other = loop.expect("inventory")["workspaces"][0]["terminals"]
+        self.assertEqual(first.get("output_at_ms"), initial)
+        self.assertNotIn("output_at_ms", other)
+        self.assertNotIn("summary", first)
+        os.write(slave, b"second")
+        os.read(master, 6)
+        latest = os.stat(path).st_mtime_ns // 1_000_000
+        self.assertGreater(latest, initial)
+        updated = loop.expect("inventory")["workspaces"][0]["terminals"]
+        self.assertEqual(updated[0].get("output_at_ms"), latest)
+        self.assertNotIn("output_at_ms", updated[1])
+
     def test_the_shape_is_the_shared_vector(self):
         expected = next(e["line"] for e in VECTORS["events"] if e["name"] == "inventoryWithSummaries")
         fake = FakeCmux()

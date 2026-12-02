@@ -306,39 +306,68 @@ struct CmuxChatProjectionTests {
         #expect(await f.link.commands.count == commands)
     }
 
-    @Test(.timeLimit(.minutes(1))) func aSummaryOnlyInventoryReordersTheSwitcherWithoutRepublishingTheList() async throws {
+    @Test(.timeLimit(.minutes(1))) func listAndSwitcherSortTheDisplayedAgesAndFollowActivity() async throws {
         let f = Fixture()
-        let suite = "switcher-activity-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let store = ConsoleStore(prefetchesProcessBoundChats: false, pins: PinnedAgentsStore(defaults: defaults),
+        let domain = "agents-sort-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let pins = PinnedAgentsStore(defaults: defaults)
+        let store = ConsoleStore(prefetchesProcessBoundChats: false, pins: pins,
                                  connectCmux: { _, _ in f.link }, switcherDefaults: defaults)
-        let second = UUID().uuidString
-        func send(firstAt: Int) throws {
-            let a = #"{"id":"\#(f.pane)","agent_source":"claude","agent_state":"blocked","foreground_pid":42,"summary":{"k":"said","at":\#(firstAt),"text":"first"}}"#
-            let b = #"{"id":"\#(second)","agent_source":"claude","agent_state":"working","foreground_pid":43,"summary":{"k":"said","at":200,"text":"second"}}"#
-            try f.emit(#"{"t":"inventory","gen":1,"workspaces":[{"id":"\#(f.workspace)","terminals":[\#(a),\#(b)]}],"groups":[]}"#)
+        let list = ConsoleListPresentationStore(defaults: defaults)
+        let kinds = ["claude", "agy", "claude", "claude", "claude", "claude", "omp", "claude", "omp", "omp", "agy"]
+        let titles = ["Kevin", "Kernel", "Claude", "Backup", "Rewrite", "Fork", "IQ3", "Health", "MCM", "Recall", "Music"]
+        let ages: [Int?] = [28, 22, 2, 2880, 120, 300, nil, 2880, nil, nil, 41]
+        let panes = kinds.map { _ in UUID().uuidString }
+        let now = 1_800_000_000_000
+        pins.togglePin(hostID: f.host.id, paneID: panes[1])
+        pins.togglePin(hostID: f.host.id, paneID: panes[0])
+        func inventory(ompAge: Int? = nil) throws {
+            let terminals: [[String: Any]] = panes.indices.map { i in
+                var row: [String: Any] = ["id": panes[i], "title": titles[i], "agent_source": kinds[i],
+                    "agent_state": i.isMultiple(of: 2) ? "idle" : "working", "foreground_pid": 50 + i]
+                if let age = ages[i] {
+                    row["summary"] = ["k": "said", "at": now - age * 60_000, "text": titles[i]]
+                }
+                if i == 8, let ompAge { row["output_at_ms"] = now - ompAge * 60_000 }
+                return row
+            }
+            let wire: [String: Any] = ["t": "inventory", "gen": 1, "groups": [],
+                "workspaces": [["id": f.workspace, "terminals": terminals]]]
+            try f.emit(String(decoding: JSONSerialization.data(withJSONObject: wire), as: UTF8.self))
         }
-        func waitForFirst(_ id: String) async throws {
-            try await waitForProjection("the switcher’s leading pane") { store.switcherAgents.first?.id.paneID == id }
+        func flat() -> [String] { list.filteredAgentSlice(in: store).filtered.map(\.id.paneID) }
+        func hostSection() -> [String] { list.sections(hosts: [f.host], console: store).flatMap(\.agents).map(\.id.paneID) }
+        func chips() -> [String] {
+            TerminalAgentSwitcherItem.items(for: store.switcherAgents, pins: pins) { _ in .heelerDefault }.map(\.id.paneID)
         }
         store.setHosts([f.host])
         defer { store.setHosts([]) }
         try f.emit(#"{"t":"connected","gen":1,"socket":"fixture.sock"}"#)
-        try send(firstAt: 100)
+        try inventory()
         await store.reactivate()
-        try await waitForFirst(second)
-        let listed = store.chatDisplayAgents.map(\.id.paneID)
-        #expect(listed == [f.pane, second])
-        let publications = store.chatDisplayPublicationCount
-        try send(firstAt: 300)
-        try await waitForFirst(f.pane)
-        #expect(store.chatDisplayPublicationCount == publications)
-        #expect(store.chatDisplayAgents.map(\.id.paneID) == listed)
-        store.setSwitcherOrder(.host)
-        try send(firstAt: 100)
-        store.setSwitcherOrder(.recentActivity)
-        try await waitForFirst(second)
+        try await waitForProjection("all mixed-program rows") { chips().count == panes.count }
+        let recent = [0, 1, 2, 10, 4, 5, 3, 7, 6, 8, 9].map { panes[$0] }
+        #expect(flat() == recent)
+        #expect(hostSection() == recent)
+        #expect(chips() == recent)
+
+        list.setScrollActive(true, userInitiated: true)
+        list.updateScrollOffsetFromTop(156)
+        try inventory(ompAge: 1)
+        let updated = [0, 1, 8, 2, 10, 4, 5, 3, 7, 6, 9].map { panes[$0] }
+        try await waitForProjection("OMP output reaches the strip") { chips() == updated }
+        #expect(flat() == recent)
+        list.setScrollActive(false)
+        #expect(flat() == updated)
+        #expect(hostSection() == updated)
+
+        let name = try #require(AgentSwitcherOrder(rawValue: "name"))
+        store.setSwitcherOrder(name)
+        let named = [0, 1, 3, 2, 5, 7, 6, 8, 10, 9, 4].map { panes[$0] }
+        try await waitForProjection("name order in the list and strip") { flat() == named && chips() == named }
+        #expect(hostSection() == named)
+        #expect(ConsoleStore(switcherDefaults: defaults).switcherOrder == name)
     }
 
     /// Mount the production surface under the same pane/opening identity as the detail column.
