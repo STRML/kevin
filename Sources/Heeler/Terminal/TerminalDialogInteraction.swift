@@ -149,7 +149,6 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
             dialog = BlockedDialogParser.parse(read, program: next.program).dialog
         }
         frame = next
-        view.clickConfirmation?.keep(whileGridIs: grid)
         let top = CmuxGridEncoder.firstRow(gridRows: grid.rows, localRows: mapper.rows, cursorRow: grid.cursor?.row)
         let viewport = text.components(separatedBy: "\n")
         if let headsUp, let screen, viewport.count == mapper.rows {
@@ -159,13 +158,14 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
             TerminalDialogLayout(dialog: $0, screen: read, viewport: viewport, columns: mapper.columns,
                                  firstRow: top, live: viewport.count == mapper.rows, tracksMouse: grid.tracksMouse)
         } }
+        view.clickConfirmation?.keep(dialog: dialog, layout: newLayout)
         if previous != dialog || newLayout != layout {
-            view.clickConfirmation?.cancel()
             let armed = arm.choice != nil
             if grid.tracksMouse && layout?.tracksMouse == false { clear() } else { disarm() }
             if down != nil { staleTouch = true }
             if let held = lastSent, held.attachment != next.attachment || held.dialog != dialog { lastSent = nil }
             layout = newLayout
+            view.clickConfirmation?.moved()
             rebuildAccessibility()
             if armed { notice(BlockedCardStore.changedMessage) }
         } else if priorNotice != headsUp || priorTargets != noticeTargets {
@@ -185,6 +185,20 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
         let region = layout?.targets.filter { $0.choice == choice }.reduce(CGRect.null) { $0.union(rect($1)) }
         guard let region, !region.isNull else { return nil }
         return region
+    }
+
+    /// The cell that clicks a choice's label, in the terminal view's coordinates, while the dialog on
+    /// screen is the one `fingerprint` names and the program reads the mouse.
+    func activationPoint(of choice: TerminalDialogChoice, in fingerprint: DialogFingerprint?) -> CGPoint? {
+        refreshNow()
+        guard dialog?.fingerprint == fingerprint, let layout, layout.tracksMouse,
+              let target = layout.targets.first(where: { $0.choice == choice && $0.activationColumn != nil }) else { return nil }
+        return labelPoint(of: target)
+    }
+
+    private func labelPoint(of target: TerminalDialogLayout.Target) -> CGPoint? {
+        guard let mapper = view?.gridPointMapper, let column = target.activationColumn else { return nil }
+        return CGPoint(x: mapper.gridOrigin.x + (CGFloat(column) + 0.5) * mapper.cellSize.width, y: rect(target).midY)
     }
 
     private func refreshNow() {
@@ -399,11 +413,8 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
                 self?.refreshNow()
                 guard let self, let button, elements.contains(where: { $0 === button }) else { return false }
                 if layout.tracksMouse {
-                    guard let view = self.view, let frame = self.frame, let column = target.activationColumn else { return false }
-                    let mapper = view.gridPointMapper
-                    let point = CGPoint(x: mapper.gridOrigin.x + (CGFloat(column) + 0.5) * mapper.cellSize.width,
-                                        y: rect(target).midY)
-                    guard view.clickAccessibleOption(at: point, grid: frame.grid) else { return false }
+                    guard let view = self.view, let frame = self.frame, let point = labelPoint(of: target),
+                          view.clickAccessibleOption(at: point, grid: frame.grid) else { return false }
                     if (try? TerminalDialogAnswer.plan(choice, on: dialog))?.focusesInput == true {
                         source?.focusInput()
                     }

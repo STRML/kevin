@@ -210,6 +210,89 @@ struct TerminalDialogTapTests {
         #expect(!afterClear)
     }
 
+    /// The phone question with `edit` applied to its raw rows, as the Host's screen.
+    private func questionScreen(edit: (inout [String]) -> Void = { _ in }) throws -> ANSIScreen {
+        var rows = try ScreenFixture.text("claude-39-c8-phone-question-titled-rule").components(separatedBy: "\r\n")
+        edit(&rows)
+        return ScreenFixture.synthetic(rows)
+    }
+
+    /// What `TerminalDialogInteraction.refresh` reads from the Host's `screen` while Ghostty shows `shown`.
+    private func read(_ screen: ANSIScreen, shown: ANSIScreen? = nil, tracksMouse: Bool = true)
+        throws -> (dialog: BlockedDialog, layout: TerminalDialogLayout) {
+        let dialog = try #require(BlockedDialogParser.parse(screen, program: .claude).dialog)
+        let text = (shown ?? screen).rows.map(\.text)
+        return (dialog, TerminalDialogLayout(dialog: dialog, screen: screen, viewport: text, columns: 80,
+                                             firstRow: 0, live: true, tracksMouse: tracksMouse))
+    }
+
+    private func target(row: Int = 33) -> CmuxPaneAttach.MouseTarget {
+        .init(grid: CmuxGrid(columns: 80, rows: 40, scrollbackRows: 0, historyRows: 0), size: .init(columns: 80, rows: 40),
+              column: 5, row: row, acceptedInput: 0, epoch: 0)
+    }
+
+    private func held(_ choice: TerminalDialogChoice, in dialog: BlockedDialog) -> TerminalClickConfirmation.Held {
+        .init(target: target(), choice: choice, label: "Large", dialog: dialog.fingerprint)
+    }
+
+    @Test func aStatusLineRepaintingAboveTheDialogKeepsTheHoldWhicheverPaintComesFirst() throws {
+        let before = try read(try questionScreen())
+        let ticked = try questionScreen { $0[0] = "Working (2m 5s, 1 file)" }
+        let confirmation = TerminalClickConfirmation()
+        let reading = try #require(TerminalClickConfirmation.reading(of: .option(2), in: before.dialog))
+        #expect(confirmation.tap(target(), reading: reading, enabled: true))
+        #expect(before.layout.verified)
+
+        // The Host's new screen arrives while Ghostty still shows the old text: no cell is known.
+        let early = try read(ticked, shown: try questionScreen())
+        #expect(early.dialog.fingerprint == before.dialog.fingerprint)
+        #expect(early.layout.targets.isEmpty && !early.layout.verified)
+        confirmation.keep(dialog: early.dialog, layout: early.layout)
+        #expect(confirmation.held?.label == before.dialog.option(2)?.label)
+
+        // Ghostty catches up: the cell is verified again.
+        let converged = try read(ticked)
+        #expect(converged.layout.verified)
+        confirmation.keep(dialog: converged.dialog, layout: converged.layout)
+        #expect(confirmation.held != nil)
+
+        // And the other order: Ghostty's text first, the Host's screen behind it.
+        let late = try read(try questionScreen(), shown: ticked)
+        #expect(!late.layout.verified)
+        confirmation.keep(dialog: late.dialog, layout: late.layout)
+        #expect(confirmation.held != nil)
+    }
+
+    @Test func theHoldFollowsTheDialogWhenItMovesDownOneRow() throws {
+        let before = try read(try questionScreen())
+        let moved = try read(try questionScreen { $0.insert("", at: 0) })
+        #expect(moved.dialog.fingerprint == before.dialog.fingerprint)
+        let held = held(.option(2), in: before.dialog)
+        #expect(TerminalClickConfirmation.holds(held, dialog: moved.dialog, layout: moved.layout))
+        let was = try #require(before.layout.targets.first { $0.choice == .option(2) && $0.activationColumn != nil })
+        let now = try #require(moved.layout.targets.first { $0.choice == .option(2) && $0.activationColumn != nil })
+        #expect(now.row == was.row + 1)
+        #expect(now.activationColumn == was.activationColumn)
+    }
+
+    @Test func aReplacedDialogOrAChoiceThatIsNotThereOrAProgramThatStoppedReadingTheMouseEndsTheHold() throws {
+        let before = try read(try questionScreen())
+        let held = held(.option(2), in: before.dialog)
+        #expect(TerminalClickConfirmation.holds(held, dialog: before.dialog, layout: before.layout))
+
+        let other = try read(try ScreenFixture.screen("claude-08-c4-auq-q1"))
+        #expect(other.dialog.fingerprint != before.dialog.fingerprint)
+        #expect(!TerminalClickConfirmation.holds(held, dialog: other.dialog, layout: other.layout))
+        #expect(!TerminalClickConfirmation.holds(held, dialog: nil, layout: nil))
+
+        let absent = self.held(.option(9), in: before.dialog)
+        #expect(before.layout.verified)
+        #expect(!TerminalClickConfirmation.holds(absent, dialog: before.dialog, layout: before.layout))
+
+        let plain = try read(try questionScreen(), tracksMouse: false)
+        #expect(!TerminalClickConfirmation.holds(held, dialog: plain.dialog, layout: plain.layout))
+    }
+
     @Test func guardedWriterChecksTheScreenAtDelivery() async throws {
         let screen = try question()
         let dialog = try #require(BlockedDialogParser.parse(screen, program: .claude).dialog)

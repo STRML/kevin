@@ -807,7 +807,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             guard oldValue !== clickConfirmation else { return }
             oldValue?.cancel()
             oldValue?.onChange = {}
+            oldValue?.resolve = { _, _ in nil }
             clickConfirmation?.deliver = { [weak self] target in self?.sendConfirmedClick(target) }
+            clickConfirmation?.resolve = { [weak self] choice, dialog in self?.currentTarget(of: choice, in: dialog) }
             clickConfirmation?.onChange = { [weak self] in self?.layoutConfirmBand() }
             layoutConfirmBand()
         }
@@ -850,6 +852,12 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                                 size: .init(columns: mapper.columns, rows: mapper.rows),
                                 viewport: text.components(separatedBy: "\n"))
     }
+    private func currentTarget(of choice: TerminalDialogChoice, in dialog: DialogFingerprint?) -> CmuxPaneAttach.MouseTarget? {
+        guard let pane = inputController?.liveCmuxPane,
+              let point = dialogInteraction?.activationPoint(of: choice, in: dialog) else { return nil }
+        return mouseCell(at: point, in: pane)
+    }
+
     private func clickOrHold(_ target: CmuxPaneAttach.MouseTarget, at point: CGPoint) -> Bool {
         guard let confirmation = clickConfirmation else { sendConfirmedClick(target); return false }
         let reading = gridPointMapper.cell(at: point).flatMap {

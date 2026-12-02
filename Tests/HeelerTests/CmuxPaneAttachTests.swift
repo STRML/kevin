@@ -29,11 +29,19 @@ struct CmuxPaneAttachTests {
         await session.end()
     }
 
+    /// What the dialog is read from: the rows it was last read on, the row each choice sits on, and which dialog it is.
+    @MainActor private final class Shown {
+        var lines: [String] = []
+        var dialog: DialogFingerprint?
+        var rows: [TerminalDialogChoice: Int] = [.option(2): 2, .option(1): 4, .option(3): 3]
+    }
+
     @MainActor private struct HeldTap {
         let wheel = Wheel()
         let session: TerminalAttachSession
         let attach: CmuxPaneAttach
         let confirmation = TerminalClickConfirmation()
+        let shown = Shown()
         let size = CmuxGrid.Size(columns: 20, rows: 6)
         let large = TerminalClickConfirmation.Reading(choice: .option(2), label: "Large", confirms: true)
         let small = TerminalClickConfirmation.Reading(choice: .option(1), label: "Small", confirms: true)
@@ -42,6 +50,30 @@ struct CmuxPaneAttachTests {
             session = try await wheel.open(columns: 20, rows: 6, paneColumns: 20, paneRows: 6)
             attach = try #require(wheel.attach)
             confirmation.deliver = { [attach] in attach.click($0) }
+            confirmation.resolve = { [attach, size, shown] choice, dialog in
+                guard dialog == shown.dialog, let row = shown.rows[choice] else { return nil }
+                let viewport = shown.lines + Array(repeating: "", count: max(0, size.rows - shown.lines.count))
+                return attach.mouseTarget(column: 3, row: row, size: size, viewport: viewport)
+            }
+        }
+
+        func reading(_ choice: TerminalDialogChoice, _ label: String, of dialog: DialogFingerprint?) -> TerminalClickConfirmation.Reading {
+            .init(choice: choice, label: label, confirms: true, dialog: dialog)
+        }
+
+        /// Paints `lines` as the screen, and waits until the pane would aim a click at it.
+        func paint(_ lines: [String], sequence: Int) async throws {
+            shown.lines = lines
+            wheel.paint(columns: 20, rows: 6, mouse: true, lines: lines, sequence: sequence)
+            let viewport = lines + Array(repeating: "", count: max(0, size.rows - lines.count))
+            let deadline = ContinuousClock.now + .seconds(10)
+            while attach.mouseTarget(column: 3, row: 2, size: size, viewport: viewport) == nil {
+                guard ContinuousClock.now < deadline else {
+                    Issue.record("The pane never showed the painted screen within 10 seconds.")
+                    throw SettleTimeout()
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
         }
 
         func cell(row: Int, showing lines: [String] = []) throws -> CmuxPaneAttach.MouseTarget {
@@ -122,25 +154,82 @@ struct CmuxPaneAttachTests {
         await held.session.end()
     }
 
-    @Test(.timeLimit(.minutes(1))) func aReplacementScreenDropsTheHeldChoiceAndASecondTapStartsANewSelection() async throws {
+    private func dialogFingerprint(_ fixture: String) throws -> DialogFingerprint {
+        try #require(BlockedDialogParser.parse(ScreenFixture.screen(fixture), program: .claude).dialog).fingerprint
+    }
+
+    /// The pane's output must be read for a painted screen to reach it.
+    private func reading(_ session: TerminalAttachSession) -> Task<Void, Never> {
+        Task { var output = session.output.makeAsyncIterator(); while !Task.isCancelled, (try? await output.next()) != nil {} }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aTapOnTheSameChoiceOfAnotherDialogStartsANewHoldWithoutSending() async throws {
         let held = try await HeldTap()
-        let first = try held.cell(row: 2)
-        held.confirmation.tap(first, reading: held.large, enabled: true)
-        let question = ["Which colour?", "1. Red", "2. Green"]
-        let painting = Task { var output = held.session.output.makeAsyncIterator(); _ = try? await output.next() }
-        defer { painting.cancel() }
-        held.wheel.paint(columns: 20, rows: 6, mouse: true, lines: question, sequence: 1)
-        let viewport = question + Array(repeating: "", count: held.size.rows - question.count)
-        try await settles { held.attach.mouseTarget(column: 3, row: 2, size: held.size, viewport: viewport) != nil }
-        let replacement = try held.cell(row: 2, showing: question)
-        held.confirmation.keep(whileGridIs: first.grid)
-        #expect(held.confirmation.held != nil)
-        held.confirmation.keep(whileGridIs: replacement.grid)
-        #expect(held.confirmation.held == nil)
-        let green = TerminalClickConfirmation.Reading(choice: .option(2), label: "Green", confirms: true)
-        #expect(held.confirmation.tap(replacement, reading: green, enabled: true))
+        let colours = try dialogFingerprint("claude-39-c8-phone-question-titled-rule")
+        let sizes = try dialogFingerprint("claude-08-c4-auq-q1")
+        #expect(colours != sizes)
+        held.confirmation.tap(try held.cell(row: 2), reading: held.reading(.option(2), "Large", of: colours), enabled: true)
+        #expect(held.confirmation.tap(try held.cell(row: 2), reading: held.reading(.option(2), "Green", of: sizes), enabled: true))
         try await held.quiet()
         #expect(held.confirmation.held?.label == "Green")
+        #expect(held.wheel.writes.isEmpty)
+        await held.session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aStatusLineRepaintingEverySecondStillLetsSendClickTheChoiceOnce() async throws {
+        let held = try await HeldTap()
+        let question = try dialogFingerprint("claude-39-c8-phone-question-titled-rule")
+        held.shown.dialog = question
+        held.confirmation.tap(try held.cell(row: 2), reading: held.reading(.option(2), "Large", of: question), enabled: true)
+        let painting = reading(held.session)
+        defer { painting.cancel() }
+        for second in 1...5 { try await held.paint(["working \(second)s"], sequence: second) }
+        held.confirmation.send()
+        try await settles { !held.wheel.writes.isEmpty }
+        try await held.quiet()
+        #expect(held.clicks() == [[3, 2]])
+        #expect(held.confirmation.held == nil)
+        await held.session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func sendAfterTheDialogShiftedDownOneRowClicksTheMovedRow() async throws {
+        let held = try await HeldTap()
+        let question = try dialogFingerprint("claude-39-c8-phone-question-titled-rule")
+        held.shown.dialog = question
+        held.confirmation.tap(try held.cell(row: 2), reading: held.reading(.option(2), "Large", of: question), enabled: true)
+        let painting = reading(held.session)
+        defer { painting.cancel() }
+        held.shown.rows[.option(2)] = 3
+        try await held.paint(["", "", "", "  2. Large"], sequence: 1)
+        held.confirmation.send()
+        try await settles { !held.wheel.writes.isEmpty }
+        try await held.quiet()
+        #expect(held.clicks() == [[3, 3]])
+        await held.session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func sendWithNoCellToAimAtWritesNothingAndKeepsTheHoldForTheNextSend() async throws {
+        let held = try await HeldTap()
+        held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
+        held.shown.rows[.option(2)] = nil
+        held.confirmation.send()
+        try await held.quiet()
+        #expect(held.wheel.writes.isEmpty)
+        #expect(held.confirmation.held?.label == "Large")
+        held.shown.rows[.option(2)] = 2
+        held.confirmation.send()
+        try await settles { !held.wheel.writes.isEmpty }
+        try await held.quiet()
+        #expect(held.clicks() == [[3, 2]])
+        await held.session.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func sendAfterInputWasAcceptedSinceTheTapWritesNothing() async throws {
+        let held = try await HeldTap()
+        held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
+        held.attach.invalidateScreenInput()
+        held.confirmation.send()
+        try await held.quiet()
         #expect(held.wheel.writes.isEmpty)
         await held.session.end()
     }
