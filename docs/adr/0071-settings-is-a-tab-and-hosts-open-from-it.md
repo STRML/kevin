@@ -29,14 +29,19 @@ ADR 0065.
   Host detail's return-to-origin button go with the tab. A request for Hosts, a
   Host's issue or a remembered Hosts selection selects Settings and opens the
   sheet (`ConsoleTab.destination(of:visibility:fallback:)`).
-- **Reachable with the keyboard up.** A compact list's navigation bar carries a
-  menu of every tab. The bar sits above the keyboard.
+- **Saved selections.** Only a list is ever the list the Console reopens on.
+  `ConsoleTab.restored(from:)` skips a saved name that is not a list and, when
+  the newest saved name is Hosts, opens Settings with Hosts open.
+- **Reachable with the keyboard up.** The navigation bar of the Agents,
+  Terminals, GitHub and Usage screens carries a menu of every tab on a compact
+  width. The bar sits above the keyboard.
 
 ## Consequences
 
 - Hosts is one step deeper than a tab was, and a modal over Settings rather
-  than a page pushed in it. Pushing the list in Settings' own stack needs its
-  `path` lifted out of `HostListView`, and was left for a change that can be
-  built and run.
-- GitHub and Usage still show their own screens without the compact tab menu,
-  so a keyboard raised there still hides the tab bar.
+  than a page pushed in it. On an iPad, where Settings is a sheet too, the
+  row closes Settings and opens Hosts, and closing Hosts shows Settings again.
+  Pushing the list in Settings' own stack needs its `path` lifted out of
+  `HostListView`, and was left for a change that can be built and run.
+- Settings has no tab menu, so a keyboard raised in one of its fields still
+  hides the tab bar there.

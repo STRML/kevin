@@ -249,7 +249,13 @@ extension ConsoleView {
             .sheet(isPresented: $isShowingHostIssues) {
                 ConsoleSheetContent(sheetPresentation) { hostIssuesSheet(presentation: $0) }
             }
-            .sheet(isPresented: $isShowingHostsSheet, onDismiss: { hostsTabRequest = nil }) {
+            .sheet(isPresented: $isShowingHostsSheet, onDismiss: {
+                hostsTabRequest = nil
+                if returnsToSettingsFromHosts {
+                    returnsToSettingsFromHosts = false
+                    isShowingSettingsSheet = true
+                }
+            }) {
                 ConsoleSheetContent(sheetPresentation) { presentation in
                     hostList(onDone: { isShowingHostsSheet = false })
                         .modifier(ConsoleSheetPresentationModifier(presentation: presentation))
@@ -391,6 +397,7 @@ extension ConsoleView {
     func openHostsFromSettings() {
         if isShowingSettingsSheet {
             opensHostsAfterSettings = true
+            returnsToSettingsFromHosts = true
             isShowingSettingsSheet = false
         } else {
             showHosts()

@@ -41,6 +41,8 @@ struct ConsoleView: View {
     @State var isShowingSettingsSheet = false
     @State var pendingSettingsHost: (id: Host.ID, opensHostHelper: Bool)? = nil
     @State var opensHostsAfterSettings = false
+    /// Hosts opened from Settings' row on an iPad, where closing it shows Settings again.
+    @State var returnsToSettingsFromHosts = false
     @State var isShowingListMenu = false
     @State var listMenuTitleFrame: CGRect? = nil
     @State var isStartingTerminal = false
@@ -262,11 +264,11 @@ struct ConsoleView: View {
             Tab(ConsoleTab.github.title, systemImage: ConsoleTab.gitHubSymbol, value: ConsoleTab.github) {
                 MainActorContent { gitHubTab() }
             }
-            .hidden(!console.isGitHubEnabled)
+            .hidden(!tabVisibility.isShown(.github))
             Tab(ConsoleTab.usage.title, systemImage: "chart.bar.xaxis", value: ConsoleTab.usage) {
                 MainActorContent { usageTab() }
             }
-            .hidden(!console.isUsageEnabled)
+            .hidden(!tabVisibility.isShown(.usage))
             Tab(value: ConsoleTab.settings) {
                 MainActorContent { settingsView() }
                     .id(settingsTabGeneration)
@@ -277,7 +279,7 @@ struct ConsoleView: View {
             .badge(hostUpdatesBadge)
         }
         .onAppear {
-            if listTab == nil { listTab = shownListTab }
+            restoreListTab()
             keyboardHandoff.isCovered = { [sceneWindow] in Self.isPresenting(over: sceneWindow) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidConnect)) { _ in
@@ -289,8 +291,8 @@ struct ConsoleView: View {
         Binding(
             get: {
                 if isSettingsTabSelected { return .settings }
-                if isUsageTabSelected, console.isUsageEnabled { return .usage }
-                if isGitHubTabSelected, console.isGitHubEnabled { return .github }
+                if isUsageTabSelected, tabVisibility.isShown(.usage) { return .usage }
+                if isGitHubTabSelected, tabVisibility.isShown(.github) { return .github }
                 return shownListTab
             },
             set: { requested in
@@ -357,6 +359,12 @@ struct ConsoleView: View {
             .keepSidebar(from: leaving)
     }
 
+    /// Closes Hosts for good, leaving Settings closed where Hosts came from it.
+    func closeHostsSheet() {
+        returnsToSettingsFromHosts = false
+        isShowingHostsSheet = false
+    }
+
     /// Hosts opens over Settings, which stays the tab behind it.
     func showHosts() {
         if !usesSidebarNavigation { selectedTab.wrappedValue = .settings }
@@ -372,7 +380,16 @@ struct ConsoleView: View {
     }
 
     var shownListTab: ConsoleTab {
-        listTab ?? ConsoleTab(rawValue: sceneListTab) ?? lastListTab
+        listTab ?? ConsoleTab.restored(from: [sceneListTab, lastListTab.rawValue]).list
+    }
+
+    /// A saved Hosts selection, which no tab holds now, opens Settings with
+    /// Hosts open, and the list it sat on stays the list.
+    func restoreListTab() {
+        guard listTab == nil else { return }
+        let restored = ConsoleTab.restored(from: [sceneListTab, lastListTab.rawValue])
+        pinListTab(restored.list)
+        if restored.opensHosts { selectedTab.wrappedValue = .hosts }
     }
 
     func pinListTab(_ tab: ConsoleTab) {
@@ -404,7 +421,7 @@ struct ConsoleView: View {
         isStartingTerminal = false
         connectionDetailRequest = nil
         isShowingHostIssues = false
-        isShowingHostsSheet = false
+        closeHostsSheet()
         pendingSettingsHost = nil
         isShowingSettingsSheet = false
     }

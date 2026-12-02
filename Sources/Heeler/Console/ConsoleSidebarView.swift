@@ -91,7 +91,7 @@ extension ConsoleView {
         } else {
             GitHubTabView(
                 store: console.gitHub, path: gitHubPath, terminals: gitHubTerminals, send: gitHubSend,
-                write: gitHubWrite)
+                write: gitHubWrite, tabMenu: AnyView(tabMenu(for: .github)))
                 .background {
                     ConsoleTabBarBridge(chromeScheme: nil, hidesBar: hidesTabBar, request: tabBarRequest)
                 }
@@ -200,13 +200,13 @@ extension ConsoleView {
         } else {
             AgentUsageTabView(
                 entries: usageEntries, scopeHostID: usageScope, metric: $usageMetric,
-                limitsRequested: $usageLimitsRequested)
+                limitsRequested: $usageLimitsRequested, tabMenu: AnyView(tabMenu(for: .usage)))
         }
     }
 
     func openUsage(for hostID: Host.ID) {
         usageScopeHostID = hostID
-        isShowingHostsSheet = false
+        closeHostsSheet()
         selectedTab.wrappedValue = .usage
     }
 
@@ -214,7 +214,7 @@ extension ConsoleView {
         guard console.isUsageEnabled else { return }
         let hostID = link.hostID.flatMap { id in hosts.consoleHosts.contains { $0.id == id } ? id : nil }
         usageScopeHostID = hostID
-        isShowingHostsSheet = false
+        closeHostsSheet()
         isShowingSettingsSheet = false
         selectedTab.wrappedValue = .usage
         usageLimitsRequested = link.showsLimits && hostID != nil

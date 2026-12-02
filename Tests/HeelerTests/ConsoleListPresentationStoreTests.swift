@@ -88,15 +88,24 @@ struct ConsoleListPresentationStoreTests {
     }
 
     @Test func aRememberedHostsSelectionOpensSettingsWithHostsOpen() {
-        let visibility = ConsoleTabVisibility(isGitHubEnabled: false, isUsageEnabled: false)
         #expect(
-            ConsoleTab.destination(restoring: "hosts", visibility: visibility, fallback: .agents)
-                == ConsoleTabDestination(tab: .settings, opensHosts: true))
+            ConsoleTab.restored(from: ["hosts", "terminals"])
+                == ConsoleRestoredTab(list: .terminals, opensHosts: true))
         #expect(
-            ConsoleTab.destination(restoring: "terminals", visibility: visibility, fallback: .agents)
-                == ConsoleTabDestination(tab: .terminals, opensHosts: false))
-        #expect(ConsoleTab.destination(restoring: "swarms-from-a-later-build", visibility: visibility, fallback: .agents) == nil)
+            ConsoleTab.restored(from: ["", "hosts"])
+                == ConsoleRestoredTab(list: .agents, opensHosts: true))
     }
+
+    @Test func aRememberedListIsNeverATabThatIsNotAList() {
+        #expect(ConsoleTab.restored(from: ["terminals", "agents"]) == ConsoleRestoredTab(list: .terminals, opensHosts: false))
+        for name in ["settings", "github", "usage", "swarms-from-a-later-build", ""] {
+            #expect(
+                ConsoleTab.restored(from: [name, "terminals"])
+                    == ConsoleRestoredTab(list: .terminals, opensHosts: false), "\(name)")
+        }
+        #expect(ConsoleTab.restored(from: []) == ConsoleRestoredTab(list: .agents, opensHosts: false))
+    }
+
 
     @Test func hostFilterPersistsAndPrunesRemovedHosts() throws {
         let (defaults, cleanup) = try makeDefaults()

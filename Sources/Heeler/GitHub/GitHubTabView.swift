@@ -24,10 +24,17 @@ struct GitHubTabView: View {
     let terminals: GitHubTerminalLink?
     let send: GitHubSendLink?
     let write: GitHubWriteLink
+    /// The Console's menu of every tab, for a keyboard that covers the tab bar.
+    var tabMenu: AnyView? = nil
 
     var body: some View {
         NavigationStack(path: $path) {
             GitHubListScreen(store: store, terminals: terminals, selection: nil)
+                .toolbar {
+                    if let tabMenu {
+                        ToolbarItem(placement: .topBarLeading) { tabMenu }
+                    }
+                }
                 .navigationDestination(for: GitHubItemLink.self) { link in
                     GitHubItemScreen(store: store, host: link.host, item: link.item, send: send, write: write)
                 }

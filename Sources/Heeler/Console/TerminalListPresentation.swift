@@ -86,13 +86,20 @@ extension ConsoleTab {
         return ConsoleTabDestination(tab: visibility.isShown(requested) ? requested : fallback, opensHosts: false)
     }
 
-    /// The tab a saved name stands for: Hosts opens Settings with Hosts open,
-    /// and a name no build knows opens nothing.
-    static func destination(
-        restoring rawValue: String, visibility: ConsoleTabVisibility, fallback: ConsoleTab
-    ) -> ConsoleTabDestination? {
-        ConsoleTab(rawValue: rawValue).map { destination(of: $0, visibility: visibility, fallback: fallback) }
+    /// What saved tab names, newest first, bring back. Only a list is ever the
+    /// list the Console reopens on, so a name that is none (a build that saved
+    /// Hosts, or one this build does not know) is skipped, and Agents stands
+    /// when nothing is left. A newest name of Hosts also opens Settings with
+    /// Hosts open.
+    static func restored(from names: [String]) -> ConsoleRestoredTab {
+        let tabs = names.compactMap(ConsoleTab.init(rawValue:))
+        return ConsoleRestoredTab(list: tabs.first(where: \.isList) ?? .agents, opensHosts: tabs.first == .hosts)
     }
+}
+
+struct ConsoleRestoredTab: Equatable, Sendable {
+    let list: ConsoleTab
+    let opensHosts: Bool
 }
 
 /// The Terminals tab's two groupings. By Workspace flattens every Host's
