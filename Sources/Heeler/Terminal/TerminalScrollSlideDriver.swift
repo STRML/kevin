@@ -42,7 +42,7 @@ final class TerminalScrollSlideDriver {
 
     /// The setting that turns the slide on. Off by default: on the alternate screen the phone holds
     /// no row beyond the screen it shows, so a slide exposes unpainted cells until the Host repaints.
-    static let defaultsKey = "terminal.pixel-scrolling"
+    nonisolated static let defaultsKey = "terminal.pixel-scrolling"
 
     /// Off, every scroll goes in whole rows as before the slide existed.
     static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
