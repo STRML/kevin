@@ -267,17 +267,18 @@ final class TerminalScrollSlideDriver {
         captureIdlePixels()
     }
 
-    /// Remembers the pixels of the first and last scrolling rows, the two the
-    /// offset can keep in view, while no frame is pending.
+    /// Remembers the pixels of the scrolling row the offset keeps in view (the
+    /// first when it slides down, the last when it slides up) while no frame is
+    /// pending. A drag that reverses forgets it, and the next read takes the
+    /// other end.
     private func captureIdlePixels() {
         idlePixels = [:]
         let total = surface.rows()
         guard !observing, slide != nil, total > 0 else { return }
         let top = min(bands.top, total - 1)
         let bottom = max(top, total - 1 - bands.bottom)
-        for row in Set([top, bottom]) {
-            if let pixels = surface.rowPixels(row) { idlePixels[row] = pixels }
-        }
+        let row = (slide?.offset ?? 0) < 0 ? bottom : top
+        if let pixels = surface.rowPixels(row) { idlePixels[row] = pixels }
     }
 
     /// The first scrolling row when the picture slides down, the last when it

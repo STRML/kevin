@@ -1049,6 +1049,12 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private(set) var slideTickMilliseconds: [Double] = []
     /// How many frames the slide has taken off its offset, for the gates.
     var slideCompensations: Int { slideDriver.compensations }
+    /// Where the main-thread time of the slide's display ticks goes, by what the
+    /// driver asked the view for: calls and milliseconds, for the frame-budget
+    /// gate. Debug builds only, and only inside a tick, so the gesture's own
+    /// calls (begin, drag, learning) are not in it.
+    private(set) var slideProfile: [String: (calls: Int, milliseconds: Double)] = [:]
+    private var profilingTick = false
     private var slideLearningTask: Task<Void, Never>?
     private var pinnedStrips: [UIImageView] = []
     private var pinnedKey: String?
@@ -3088,20 +3094,41 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         .seconds(CACurrentMediaTime())
     }
 
+    private func profiled<T>(_ key: String, _ body: () -> T) -> T {
+        #if DEBUG
+        guard profilingTick else { return body() }
+        let start = ContinuousClock.now
+        let result = body()
+        let spent = ContinuousClock.now - start
+        let entry = slideProfile[key] ?? (0, 0)
+        slideProfile[key] = (entry.calls + 1, entry.milliseconds
+            + Double(spent.components.seconds) * 1000 + Double(spent.components.attoseconds) / 1e15)
+        return result
+        #else
+        return body()
+        #endif
+    }
+
     private var slideSurface: TerminalScrollSlideDriver.Surface {
         .init(
             rowTexts: { [weak self] in
-                self?.terminalSession.readViewportText()?
-                    .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                self?.profiled("rowTexts") {
+                    self?.terminalSession.readViewportText()?
+                        .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                } ?? nil
             },
-            frameToken: { [weak self] in self?.presentedFrameToken },
+            frameToken: { [weak self] in self?.profiled("frameToken") { self?.presentedFrameToken } ?? nil },
             rowHeight: { [weak self] in self?.terminalCellSize.height ?? 0 },
             rows: { [weak self] in self?.terminalGridSize.rows ?? 0 },
             presentedOffset: { [weak self] in self?.layer.presentation()?.affineTransform().ty ?? 0 },
-            show: { [weak self] offset, easing in self?.showSlide(offset: offset, easing: easing) },
-            isEligible: { [weak self] in self.map { $0.slidesWithFinger && $0.window != nil } ?? false },
-            pin: { [weak self] bands in self?.pinRows(bands) ?? false },
-            rowPixels: { [weak self] row in self?.rowPixelHash(row) })
+            show: { [weak self] offset, easing in
+                self?.profiled("show") { self?.showSlide(offset: offset, easing: easing) }
+            },
+            isEligible: { [weak self] in
+                self?.profiled("isEligible") { self.map { $0.slidesWithFinger && $0.window != nil } ?? false } ?? false
+            },
+            pin: { [weak self] bands in self?.profiled("pin") { self?.pinRows(bands) ?? false } ?? false },
+            rowPixels: { [weak self] row in self?.profiled("rowPixels") { self?.rowPixelHash(row) } ?? nil })
     }
 
     func beginSlide() {
@@ -3144,7 +3171,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
 
     fileprivate func slideTick(_ link: CADisplayLink) {
         let start = ContinuousClock.now
+        profilingTick = true
         let needsMore = slideDriver.tick(at: .seconds(link.timestamp))
+        profilingTick = false
         let spent = ContinuousClock.now - start
         slideTickMilliseconds.append(Double(spent.components.seconds) * 1000 + Double(spent.components.attoseconds) / 1e15)
         if slideTickMilliseconds.count > 600 { slideTickMilliseconds.removeFirst(300) }
