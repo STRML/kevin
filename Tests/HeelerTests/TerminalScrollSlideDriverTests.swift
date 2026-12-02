@@ -220,6 +220,35 @@ struct TerminalScrollSlideDriverTests {
         #expect(upFake.shown.last?.offset == -10)
     }
 
+    @Test func aFrameThatLeavesTheVisibleEndRowUnchangedHasNoProbeAndWaitsOnTheToken() {
+        let (down, downFake) = make()
+        downFake.pixelsEnabled = true
+        downFake.header = 1
+        down.begin(at: ms(0))
+        down.drag(by: 70, at: ms(8))
+        downFake.hostScrolls(3)
+        down.tick(at: ms(16))
+        downFake.paint(row: downFake.rowCount - 1)
+        down.tick(at: ms(24))
+        down.tick(at: ms(32))
+        #expect(downFake.shown.last?.offset == 70)
+        down.tick(at: ms(40))
+        #expect(downFake.shown.last?.offset == 10)
+        let (up, upFake) = make()
+        upFake.pixelsEnabled = true
+        upFake.footer = 1
+        up.begin(at: ms(0))
+        up.drag(by: -70, at: ms(8))
+        upFake.hostScrolls(-3)
+        up.tick(at: ms(16))
+        upFake.paint(row: 0)
+        up.tick(at: ms(24))
+        up.tick(at: ms(32))
+        #expect(upFake.shown.last?.offset == -70)
+        up.tick(at: ms(40))
+        #expect(upFake.shown.last?.offset == -10)
+    }
+
     @Test func aTokenThatFirstChangesOnTheLastWaitingTickStillWaitsOneMoreFrame() {
         let (driver, fake) = make()
         driver.begin(at: ms(0))

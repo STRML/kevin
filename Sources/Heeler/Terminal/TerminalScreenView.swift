@@ -1036,6 +1036,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private var touchScrollMomentumTimestamp: CFTimeInterval = 0
     private lazy var slideDriver = TerminalScrollSlideDriver(surface: slideSurface)
     private nonisolated(unsafe) var slideDisplayLink: CADisplayLink?
+    /// What each of the last display ticks of a slide cost on the main thread,
+    /// in milliseconds, for the frame-budget gate.
+    private(set) var slideTickMilliseconds: [Double] = []
     private var slideLearningTask: Task<Void, Never>?
     private var pinnedStrips: [UIImageView] = []
     private var pinnedKey: String?
@@ -3130,7 +3133,12 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
 
     fileprivate func slideTick(_ link: CADisplayLink) {
-        guard !slideDriver.tick(at: .seconds(link.timestamp)) else { return }
+        let start = ContinuousClock.now
+        let needsMore = slideDriver.tick(at: .seconds(link.timestamp))
+        let spent = ContinuousClock.now - start
+        slideTickMilliseconds.append(Double(spent.components.seconds) * 1000 + Double(spent.components.attoseconds) / 1e15)
+        if slideTickMilliseconds.count > 600 { slideTickMilliseconds.removeFirst(300) }
+        guard !needsMore else { return }
         link.invalidate()
         slideDisplayLink = nil
     }

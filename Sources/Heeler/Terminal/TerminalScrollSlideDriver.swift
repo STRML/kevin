@@ -242,15 +242,17 @@ final class TerminalScrollSlideDriver {
         }
     }
 
-    /// A row the frame changed, on the side of the picture the offset keeps in
-    /// view: the top rows when it slides down, the bottom rows when it slides
-    /// up. Its pixels from before the rows changed are the baseline, so a frame
-    /// already on screen when its rows are read still counts as changed.
+    /// The first row the frame changed when the picture slides down, the last
+    /// when it slides up: the end of the scrolling rows the offset keeps in
+    /// view, since the band mask cuts the other end. A frame that left that row
+    /// unchanged, or one with no stored pixels for it, has no probe and waits on
+    /// the token. The row's pixels from before the rows changed are the baseline,
+    /// so a frame already on screen when its rows are read still counts as changed.
     private func probe(old: [String], new: [String], bands: TerminalPinnedBands) -> (row: Int, before: Int)? {
         let end = min(max(bands.top, new.count - bands.bottom), new.count, old.count)
-        var changed = (min(bands.top, end)..<end).filter { old[$0] != new[$0] && !new[$0].allSatisfy(\.isWhitespace) }
-        if (slide?.offset ?? 0) < 0 { changed.reverse() }
-        guard let row = changed.first(where: { idlePixels[$0] != nil }), let before = idlePixels[row] else { return nil }
+        let changed = (min(bands.top, end)..<end).filter { old[$0] != new[$0] && !new[$0].allSatisfy(\.isWhitespace) }
+        let slidingUp = (slide?.offset ?? 0) < 0
+        guard let row = slidingUp ? changed.last : changed.first, let before = idlePixels[row] else { return nil }
         return (row, before)
     }
 

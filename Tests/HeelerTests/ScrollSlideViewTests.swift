@@ -294,6 +294,41 @@ struct ScrollSlideViewTests {
         await rig.session?.end()
     }
 
+    /// A pinned drag with frames landing, as the finger moves: what each display
+    /// tick of the slide costs on the main thread, all the work a tick does (two
+    /// idle row hashes, the commit's rehash and repin included). Prints
+    /// `SCROLLGATE tickCost`.
+    @Test func aPinnedDragKeepsEveryDisplayTickWithinTheFrameBudget() async throws {
+        let rig = try await Self.rig(pinned: true)
+        defer { rig.window.isHidden = true }
+        let rows = min(rig.view.measuredGrid?.rows ?? 20, 30)
+        rig.view.beginSlide()
+        var top = 100
+        for step in 0..<90 {
+            rig.view.scrollTouch(translationY: 3)
+            if step % 15 == 14 {
+                top -= 1
+                rig.view.receive(Self.screen(top: top, rows: rows, pinned: true))
+            }
+            try await Task.sleep(for: .milliseconds(17))
+        }
+        let costs = rig.view.slideTickMilliseconds
+        rig.view.liftSlide(gliding: false)
+        guard costs.count >= 30 else {
+            Issue.record("only \(costs.count) slide ticks were measured")
+            await rig.session?.end()
+            return
+        }
+        let sorted = costs.sorted()
+        let mean = costs.reduce(0, +) / Double(costs.count)
+        let p95 = sorted[Int(Double(costs.count) * 0.95)]
+        let worst = sorted[costs.count - 1]
+        let passed = mean < 4 && p95 < 8 && worst < 16
+        print("SCROLLGATE tickCost \(passed ? "PASS" : "FAIL") ticks=\(costs.count) msMean=\(mean) msP95=\(p95) msMax=\(worst) (budget mean 4, p95 8, max 16 of a 16.7 ms tick, pinned drag, 6 frames landing)")
+        #expect(passed, "ticks \(costs.count), mean \(mean) ms, p95 \(p95) ms, max \(worst) ms")
+        await rig.session?.end()
+    }
+
     /// With the header and the input box pinned, the picture's own copies of
     /// them do not show in the body: the mask is the picture's own body that
     /// lands inside the band. At a positive offset d the top d points of the
