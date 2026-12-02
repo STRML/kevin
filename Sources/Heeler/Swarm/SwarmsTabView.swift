@@ -39,7 +39,7 @@ struct SwarmsTabView: View {
 
     private func clearBellsWhileShown() {
         guard isSelected else { return }
-        for host in store.hosts { store.session(for: host.hostID)?.clearBells() }
+        store.clearAllBells()
     }
 
     private var header: some View {
