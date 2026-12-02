@@ -31,6 +31,7 @@ struct LayoutRequest: Codable {
     var wait: LayoutWait? = nil
     var inspectDraft = false
     var orientation: LayoutOrientation? = nil
+    var inspectWindows = false
     let run: UUID
     let id: UUID
     let targets: [LayoutTarget]
@@ -41,6 +42,7 @@ struct LayoutResponse: Codable {
     /// Nil when the touch and accessibility receiver identify the requested control.
     let hits: [String?]
     var orientationResult: String? = nil
+    var windowTree: String? = nil
     var darkAppearance: Bool? = nil
     var calibrationIssues: [String]? = nil
     var draft: DraftViewport? = nil
@@ -110,6 +112,7 @@ enum DemoLayoutProbe {
                 if let orientation = request.orientation {
                     reply.orientationResult = await setOrientation(orientation, window: windows.first(where: \.isKeyWindow))
                 }
+                if request.inspectWindows { reply.windowTree = windowTree(windows) }
                 if request.inspectDraft { reply.draft = draftViewport(in: windows) }
                 if request.calibrate { reply.calibrationIssues = calibrate(in: windows) }
                 do {
@@ -119,6 +122,19 @@ enum DemoLayoutProbe {
             }
             do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
         }
+    }
+
+    private static func windowTree(_ windows: [UIWindow]) -> String {
+        var lines: [String] = []
+        func visit(_ view: UIView, depth: Int) {
+            guard lines.count < 1500, !view.isHidden, view.alpha > 0.01 else { return }
+            let frame = UIAccessibility.convertToScreenCoordinates(view.bounds, in: view)
+            lines.append("\(String(repeating: " ", count: depth))\(type(of: view)) id=\(identifier(view)) label=\(view.accessibilityLabel ?? "") frame=\(frame) interactive=\(view.isUserInteractionEnabled)")
+            for child in view.subviews.reversed() where lines.count < 1500 { visit(child, depth: depth + 1) }
+        }
+        for window in windows { visit(window, depth: 0) }
+        if lines.count == 1500 { lines.append("Visible view dump limited to 1500 entries.") }
+        return lines.joined(separator: "\n")
     }
 
     private static func setOrientation(_ desired: LayoutOrientation, window: UIWindow?) async -> String {

@@ -188,7 +188,33 @@ final class LayoutMatrixTests: XCTestCase {
     func testHeaderCentersWithNativeKeyboardInTerminalAndChat() throws {
         for (orientation, name) in orientations {
             do { try checkHeaderCenters(orientation, name) }
-            catch { XCTFail("Physical header/\(name): \(error.localizedDescription)") }
+            catch {
+                recordHeaderFailure(orientation: name, error: error)
+                XCTFail("Physical header/\(name): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func recordHeaderFailure(orientation: String, error: any Error) {
+        let scope = "header-\(orientation)"
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "\(scope)-screen"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+
+        let ax = XCTAttachment(string: "\(error.localizedDescription)\n\n\(app.debugDescription)")
+        ax.name = "\(scope)-accessibility"
+        ax.lifetime = .keepAlways
+        add(ax)
+
+        let relayReady = URL.documentsDirectory.appendingPathComponent("layout-relay-ready")
+        if FileManager.default.fileExists(atPath: relayReady.path),
+           let response = try? probe([], scene: scope, inspectWindows: true, responseTimeout: .seconds(2)),
+           let tree = response.windowTree {
+            let views = XCTAttachment(string: tree)
+            views.name = "\(scope)-UIKit-windows"
+            views.lifetime = .keepAlways
+            add(views)
         }
     }
 
@@ -240,7 +266,7 @@ final class LayoutMatrixTests: XCTestCase {
         try openMore("Chat")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.72)).tap()
         try waitForMoreAction(hittable: false, "Chat/\(name) More dismissal")
-        try tap(editor, "Chat/\(name) composer")
+        try tap(editor, "Chat/\(name) composer after More dismissal")
         try ready(keyboard, "Chat keyboard before return to Terminal in \(name)")
 
         try tapHeader(surface, "Chat/\(name) Show Agent Terminal center")
@@ -468,9 +494,10 @@ final class LayoutMatrixTests: XCTestCase {
     }
 
     private func probe(_ controls: [LayoutTarget], scene: String, wait: LayoutWait? = nil,
-                       calibrate: Bool = false, inspectDraft: Bool = false, orientation: LayoutOrientation? = nil) throws -> LayoutResponse {
+                       calibrate: Bool = false, inspectDraft: Bool = false, orientation: LayoutOrientation? = nil,
+                       inspectWindows: Bool = false, responseTimeout: Duration = .seconds(10)) throws -> LayoutResponse {
         let request = LayoutRequest(calibrate: calibrate, wait: wait, inspectDraft: inspectDraft,
-                                    orientation: orientation, run: run, id: UUID(), targets: controls)
+                                    orientation: orientation, inspectWindows: inspectWindows, run: run, id: UUID(), targets: controls)
         let documents = URL.documentsDirectory
         try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
         try JSONEncoder().encode(request).write(to: documents.appendingPathComponent("layout-request.json"), options: .atomic)
@@ -483,7 +510,7 @@ final class LayoutMatrixTests: XCTestCase {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
         }
         let url = documents.appendingPathComponent("layout-response.json")
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + responseTimeout
         var hits: LayoutResponse?
         repeat {
             if let data = try? Data(contentsOf: url), let reply = try? JSONDecoder().decode(LayoutResponse.self, from: data),
