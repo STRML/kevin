@@ -45,7 +45,9 @@ extension UITerminalView {
 extension HeelerTerminalView {
     /// A hash of the pixels the layer tree holds for one row of the grid, drawn
     /// on its own so reading it each display tick stays cheap. The slide uses it
-    /// to see when the pixels of a row a frame changed are on screen.
+    /// to see when the pixels of a row a frame changed are on screen. It draws
+    /// at one pixel per point and opaque, a ninth of a phone's pixels: the hash
+    /// only has to differ when the row's picture does.
     func rowPixelHash(_ row: Int) -> Int? {
         let mapper = gridPointMapper
         let rect = CGRect(
@@ -53,10 +55,17 @@ extension HeelerTerminalView {
             width: bounds.width, height: mapper.cellSize.height)
         guard rect.height > 0, rect.width > 0 else { return nil }
         var drew = false
-        let image = UIGraphicsImageRenderer(bounds: rect).image { _ in
+        let image = UIGraphicsImageRenderer(bounds: rect, format: Self.rowHashFormat).image { _ in
             drew = drawHierarchy(in: bounds, afterScreenUpdates: false)
         }
         guard drew, let data = image.cgImage?.dataProvider?.data else { return nil }
         return (data as Data).hashValue
     }
+
+    private static let rowHashFormat: UIGraphicsImageRendererFormat = {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return format
+    }()
 }
