@@ -238,6 +238,8 @@ final class ConsoleStore {
     /// Shared with the Console list: a pin toggle must re-sort `agents` in
     /// the same turn, so the store lives here rather than only on the view.
     let pins: PinnedAgentsStore
+    /// Which listed Agents ended a turn since the user last opened them.
+    let unread: UnreadAgentsStore
     let rowLayouts: AgentRowLayoutStore
     @ObservationIgnored let dismissedLaunchNotices: ChatLaunchNoticeDismissalStore
     let sidebarSnapshots = HerdrSidebarSnapshotStore()
@@ -343,6 +345,7 @@ final class ConsoleStore {
         chatPrefetchRetryDelay: Duration = .seconds(5),
         prefetchesProcessBoundChats: Bool = true,
         pins: PinnedAgentsStore = PinnedAgentsStore(),
+        unread: UnreadAgentsStore = UnreadAgentsStore(),
         rowLayouts: AgentRowLayoutStore = AgentRowLayoutStore(),
         dismissedLaunchNotices: ChatLaunchNoticeDismissalStore = ChatLaunchNoticeDismissalStore(),
         chatCache: any ChatTranscriptCache = VolatileChatTranscriptCache(),
@@ -424,6 +427,7 @@ final class ConsoleStore {
         self.chatPrefetchRetryDelay = chatPrefetchRetryDelay
         self.prefetchesProcessBoundChats = prefetchesProcessBoundChats
         self.pins = pins
+        self.unread = unread
         self.rowLayouts = rowLayouts
         self.dismissedLaunchNotices = dismissedLaunchNotices
         self.makeSession = makeSession
@@ -2518,6 +2522,7 @@ final class ConsoleStore {
         let previous = agentViewers[viewer]?.agent
         guard previous != shown else { return }
         agentViewers[viewer] = shown.map { AgentViewer(agent: $0, scene: scene) }
+        if let shown { unread.opened(shown) }
         for hostID in Set([previous?.hostID, shown?.hostID].compactMap(\.self)) {
             projections[hostID]?.setShownAgents(shownAgents(on: hostID))
         }
@@ -3983,6 +3988,8 @@ final class ConsoleStore {
             default: nil
             }
         })
+        unread.observe(Dictionary(displayedLive.map { ($0.id, $0.agent.status) }) { first, _ in first })
+        for viewer in agentViewers.values { unread.opened(viewer.agent) }
         let displayChanged = chatDisplayAgents != nextDisplay
         let switcherChanged = switcherAgents != line
         if displayChanged || switcherChanged || attentionAgentIDs != attention {

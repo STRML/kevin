@@ -38,6 +38,9 @@ struct AgentCardView: View {
     /// avoids running `AgentRowRenderer` twice per pass.
     var precomputedPresentation: AgentCardPresentation? = nil
     var messageMember: AgentListMessageMember?
+    /// Whether the Agent ended a turn since the user last opened it: a dot
+    /// at the row's leading edge.
+    var isUnread = false
 
     var cardColumn = CardIconWidth()
 
@@ -106,9 +109,23 @@ struct AgentCardView: View {
             }
         }
         .padding(.vertical, 4)
+        .overlay(alignment: .leading) { unreadDot }
         // Terminal blank rows become bounded extra card spacing on a phone.
         .padding(.bottom, CGFloat(min(layout.rowGap, 3)) * 8)
     }
+
+    /// In the list's leading margin, so the avatar and text keep their places.
+    @ViewBuilder private var unreadDot: some View {
+        if isUnread {
+            Circle()
+                .fill(Color.accentColor)
+                .frame(width: Self.unreadDotDiameter, height: Self.unreadDotDiameter)
+                .offset(x: -(Self.unreadDotDiameter + 4))
+                .accessibilityHidden(true)
+        }
+    }
+
+    private static let unreadDotDiameter: CGFloat = 8
 
     @ViewBuilder private var lastMessage: some View {
         if let messageMember { AgentListMessageRow(member: messageMember) }
@@ -129,7 +146,8 @@ struct AgentCardView: View {
         let spoken = speaksStatus ? status.displayTitle : nil
         return AgentStatusAvatar(mark: mark, status: status, diameter: side)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: [mark.label, spoken].compactMap { $0 }.joined(separator: ", ")))
+            .accessibilityLabel(Text(verbatim: [mark.label, spoken, isUnread ? String(localized: "Unread") : nil]
+                .compactMap { $0 }.joined(separator: ", ")))
     }
 
     /// Row 1, or the heading in its place, with the pin, its right side,

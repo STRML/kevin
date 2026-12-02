@@ -156,3 +156,80 @@ final class PinnedAgentsStore {
         defaults.set(data, forKey: Self.defaultsKey)
     }
 }
+
+/// Which Agents have finished, blocked or failed since the user last opened
+/// them. An Agent is unread while its status needs attention and the user has
+/// not opened it at that status. Opening it records the status; a later status
+/// that needs attention is another entry, and leaving attention clears the
+/// record so the next entry is unread. An Agent missing from an observation
+/// keeps its record, so a Host that is away does not unread what it listed.
+@MainActor
+@Observable
+final class UnreadAgentsStore {
+    private static let defaultsKey = "unread-agents"
+    private static let blobVersion = 1
+    private static let attention: Set<String> = ["blocked", "done", "error"]
+
+    private struct PersistedBlob: Codable {
+        let version: Int
+        let entries: [Entry]
+    }
+
+    private struct Entry: Codable, Equatable {
+        let hostID: UUID
+        let paneID: String
+        let status: String
+    }
+
+    private var acknowledged: [ConsoleAgent.ID: String]
+    private var statuses: [ConsoleAgent.ID: String] = [:]
+    @ObservationIgnored private nonisolated(unsafe) let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        guard let data = defaults.data(forKey: Self.defaultsKey),
+            let blob = try? JSONDecoder().decode(PersistedBlob.self, from: data),
+            blob.version == Self.blobVersion
+        else {
+            acknowledged = [:]
+            return
+        }
+        acknowledged = Dictionary(
+            blob.entries.map { (ConsoleAgent.ID(hostID: $0.hostID, paneID: $0.paneID), $0.status) },
+            uniquingKeysWith: { first, _ in first })
+    }
+
+    func isUnread(_ id: ConsoleAgent.ID) -> Bool {
+        guard let status = statuses[id], Self.attention.contains(status) else { return false }
+        return acknowledged[id] != status
+    }
+
+    /// The statuses the list shows now. Only these Agents are touched.
+    func observe(_ now: [ConsoleAgent.ID: AgentStatus]) {
+        var nextStatuses = statuses
+        var nextAcknowledged = acknowledged
+        for (id, status) in now {
+            nextStatuses[id] = status.rawValue
+            if !Self.attention.contains(status.rawValue) { nextAcknowledged[id] = nil }
+        }
+        if nextStatuses != statuses { statuses = nextStatuses }
+        if nextAcknowledged != acknowledged {
+            acknowledged = nextAcknowledged
+            persist()
+        }
+    }
+
+    /// The user opened this Agent: what it shows now is read.
+    func opened(_ id: ConsoleAgent.ID) {
+        guard let status = statuses[id], Self.attention.contains(status), acknowledged[id] != status else { return }
+        acknowledged[id] = status
+        persist()
+    }
+
+    private func persist() {
+        let entries = acknowledged.map { Entry(hostID: $0.key.hostID, paneID: $0.key.paneID, status: $0.value) }
+        guard let data = try? JSONEncoder().encode(PersistedBlob(version: Self.blobVersion, entries: entries))
+        else { return }
+        defaults.set(data, forKey: Self.defaultsKey)
+    }
+}

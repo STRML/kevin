@@ -179,7 +179,8 @@ extension ConsoleView {
                 isShownInWindow: shownAgentID == agent.id,
                 renamesTitle: renamesTitle,
                 offers: offers,
-                messageMember: listMessage(for: agent))
+                messageMember: listMessage(for: agent),
+                isUnread: console.unread.isUnread(agent.id))
         }
     }
 
@@ -642,7 +643,8 @@ extension ConsoleView {
                 qualifier: key.qualifier,
                 saved: key.saved,
                 precomputedPresentation: key.display.presentation,
-                messageMember: key.messageMember)
+                messageMember: key.messageMember,
+                isUnread: key.isUnread)
         } preview: {
             AgentCardView(
                 agent: key.agent,

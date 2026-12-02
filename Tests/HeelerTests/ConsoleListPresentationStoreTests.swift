@@ -1337,3 +1337,95 @@ struct AgentCardPresentationTests {
             workspaceLabel: workspace, repositoryCheckout: nil)
     }
 }
+
+/// Which Agents have finished, blocked or failed since the user last opened them.
+@MainActor
+@Suite("Agent unread ledger")
+struct AgentUnreadLedgerTests {
+    private let agent = ConsoleAgent.ID(hostID: UUID(), paneID: "p1")
+    private let other = ConsoleAgent.ID(hostID: UUID(), paneID: "p2")
+
+    private func store() throws -> (UnreadAgentsStore, UserDefaults, String) {
+        let suite = "hm-unread-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        return (UnreadAgentsStore(defaults: defaults), defaults, suite)
+    }
+
+    @Test func anAgentThatEndsATurnIsUnreadUntilItIsOpened() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .done, other: .working])
+        #expect(unread.isUnread(agent))
+        #expect(!unread.isUnread(other))
+        unread.opened(agent)
+        #expect(!unread.isUnread(agent))
+    }
+
+    @Test func anAgentWorkingOrIdleIsNeverUnread() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .working, other: .idle])
+        #expect(!unread.isUnread(agent) && !unread.isUnread(other))
+    }
+
+    @Test func aNewStatusThatNeedsAttentionIsUnreadAgainAfterItWasOpened() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .blocked])
+        unread.opened(agent)
+        unread.observe([agent: .done])
+        #expect(unread.isUnread(agent), "done is another entry than blocked")
+    }
+
+    @Test func leavingAttentionAndReturningIsUnreadAgain() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .done])
+        unread.opened(agent)
+        unread.observe([agent: .working])
+        unread.observe([agent: .done])
+        #expect(unread.isUnread(agent))
+    }
+
+    @Test func staysReadWhileTheSameStatusIsObservedAgain() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .done])
+        unread.opened(agent)
+        unread.observe([agent: .done])
+        #expect(!unread.isUnread(agent))
+    }
+
+    @Test func anAgentMissingFromAnObservationKeepsItsMark() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .done])
+        unread.opened(agent)
+        unread.observe([:])
+        unread.observe([agent: .done])
+        #expect(!unread.isUnread(agent), "a Host that is away does not make its Agents unread again")
+    }
+
+    @Test func aRowKeyThatDiffersOnlyInUnreadIsAnotherKey() {
+        let agent = ConsoleAgent(
+            hostID: UUID(), hostName: "devbox",
+            agent: Agent(
+                terminalID: "term", kind: "claude", title: "", status: .done, workspaceID: "w", tabID: "w:t",
+                paneID: "p", cwd: "/work", revision: 1),
+            workspaceLabel: nil, repositoryCheckout: nil)
+        let read = ConsoleAgentRowKey.makeForTesting(agent)
+        var unread = read
+        unread.isUnread = true
+        #expect(read != unread)
+    }
+
+    @Test func whatWasOpenedSurvivesARelaunch() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .done])
+        unread.opened(agent)
+        let relaunched = UnreadAgentsStore(defaults: defaults)
+        relaunched.observe([agent: .done])
+        #expect(!relaunched.isUnread(agent))
+    }
+}
