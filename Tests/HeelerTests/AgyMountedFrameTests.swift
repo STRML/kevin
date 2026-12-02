@@ -193,6 +193,10 @@ struct AgyMountedFrameTests {
         var unchangedPolls = 0
         private var last: (offset: UInt64?, revision: Int?)?
 
+        mutating func seed(_ snapshot: ChatConversationSnapshot, mounted: Mounted) {
+            last = (snapshot.transcript.entries.last?.sourceOffset, mounted.model.state.rows.last?.revision)
+        }
+
         mutating func note(_ snapshot: ChatConversationSnapshot, expectedEnd: UInt64, mounted: Mounted) {
             if snapshot.readOffset != expectedEnd { shortPolls += 1 }
             let now = (snapshot.transcript.entries.last?.sourceOffset, mounted.model.state.rows.last?.revision)
@@ -326,6 +330,7 @@ struct AgyMountedFrameTests {
         var tailSeen = 0
         var worstExtraFrames = 0
         var followPolls = PollCheck()
+        followPolls.seed(snapshot, mounted: mounted)
         for chunk in builder.tail(steps: appendCount) {
             await files.append(chunk, to: path)
             let expectedEnd = await UInt64(files.contents(of: path)?.count ?? 0)
@@ -339,7 +344,7 @@ struct AgyMountedFrameTests {
                 frame = await probe.nextFrame()
                 extra += 1
             }
-            if let frame { followFrame.add(ms(start, frame)) }
+            if let frame, tailShown(in: mounted) { followFrame.add(ms(start, frame)) }
             worstExtraFrames = max(worstExtraFrames, extra)
             if tailShown(in: mounted) { tailSeen += 1 }
         }
@@ -403,6 +408,7 @@ struct AgyMountedFrameTests {
         var upFrame = Stats(), upApply = Stats()
         var anchorMoves = 0
         var upPolls = PollCheck()
+        upPolls.seed(snapshot, mounted: mounted)
         for chunk in builder.tail(steps: appendCount) {
             await files.append(chunk, to: path)
             let expectedEnd = await UInt64(files.contents(of: path)?.count ?? 0)
