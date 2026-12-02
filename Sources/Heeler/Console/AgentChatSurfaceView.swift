@@ -1035,7 +1035,10 @@ struct AgentChatSurfaceView: View {
             canLoadOlder: { chat?.canLoadOlder ?? false },
             loadOlderAutomatically: { chat?.loadOlder(automatic: true) },
             followingChanged: { floatingControls.isFollowing = $0 },
-            firstPositionedLayout: { detailCrossfade?.contentDidAppear() },
+            firstPositionedLayout: {
+                if let chat { ChatOpenTrace.mark(.firstLayout, chat.agentID) }
+                detailCrossfade?.contentDidAppear()
+            },
             loadOutput: { chat?.loadOutput($0) },
             missingOutputText: missingOutputText,
             loadImage: { [weak chat] path in

@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 import UserNotifications
 
 /// Thin UNUserNotificationCenter delegate (#74). Every decision is pure and
@@ -50,6 +51,7 @@ final class AgentNotificationCenterDelegate: NSObject, UNUserNotificationCenterD
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
+        let tappedAt = CACurrentMediaTime()
         let isDefaultTap = response.actionIdentifier == UNNotificationDefaultActionIdentifier
         let target: AgentNotificationTarget? =
             isDefaultTap
@@ -58,7 +60,10 @@ final class AgentNotificationCenterDelegate: NSObject, UNUserNotificationCenterD
             : nil
         let complete = UncheckedSendable(completionHandler)
         Task { @MainActor [directory] in
-            if isDefaultTap { directory.open(target) }
+            if isDefaultTap {
+                if let target { ChatOpenTrace.tap(target.agentID, at: tappedAt) }
+                directory.open(target)
+            }
             complete.value()
         }
     }

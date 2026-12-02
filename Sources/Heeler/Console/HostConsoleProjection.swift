@@ -909,7 +909,9 @@ final class HostConsoleProjection: ConsoleHostProjection {
         defer { PerfTrace.end(span) }
         switch update {
         case .connectionHealthChanged: PerfTrace.count("host.update.health")
-        case .status(let status): PerfTrace.event("host.status", "host=\(host.name) status=\(status)")
+        case .status(let status):
+            PerfTrace.event("host.status", "host=\(host.name) status=\(status)")
+            if status == .connected { ChatOpenTrace.mark(.hostUsable, host: host.id) }
         case .event: PerfTrace.count("host.update.event")
         }
         isCheckingConnection = session.isCheckingConnection

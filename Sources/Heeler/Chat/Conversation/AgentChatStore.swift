@@ -915,6 +915,7 @@ final class AgentChatStore {
         viewers.insert(viewer)
         isVisible = true
         hasBeenShown = true
+        ChatOpenTrace.mark(.shown, agentID)
         needsAgentRefresh = true
         needsLaunchCheck = true
         needsAgyScreenCheck = true
@@ -1631,7 +1632,10 @@ final class AgentChatStore {
             "kind=\(readOlder ? "older" : polled ? "poll" : opened ? "open" : "reproject") entries=\(snapshot.transcript.entries.count)"
         )
         guard !Task.isCancelled, engine === self.engine, !isAwaitingSession else { return }
-        if didRead { stepReadTheHost = true }
+        if didRead {
+            stepReadTheHost = true
+            ChatOpenTrace.mark(.read, agentID)
+        }
         // The request is done, even with nothing new to read: the row shows
         // what the engine says now rather than the request.
         if readOlder, snapshot.older != .loading {
@@ -1644,6 +1648,7 @@ final class AgentChatStore {
             lastReadStartedAt = readStart
             lastAppliedRead = read
             if !snapshot.hasUnreadRecords { readToEndStartedAt = readStart }
+            ChatOpenTrace.mark(.current, agentID)
         }
         matchSends()
         if startSendReadBack() { matchSends() }
@@ -1742,6 +1747,7 @@ final class AgentChatStore {
             refreshBackgroundWork()
         }
         if isReadingSavedCopy { isReadingSavedCopy = false }
+        if restored { ChatOpenTrace.mark(.restored, agentID) }
     }
 
     /// Antigravity CLI and Claude Code report `Idle` or `Done` once a
@@ -1905,6 +1911,7 @@ final class AgentChatStore {
     /// Returns the record, unless reading it failed or a newer Console
     /// record overtook it.
     private func refreshAgent() async -> Agent? {
+        defer { ChatOpenTrace.mark(.agentRefreshed, agentID) }
         needsAgentRefresh = false
         lastAgentRefresh = now()
         let recordRevision = sessionRecordRevision
