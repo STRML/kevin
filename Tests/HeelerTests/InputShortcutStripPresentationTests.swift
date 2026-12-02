@@ -208,7 +208,7 @@ struct InputShortcutStripPresentationTests {
                     .environment(\.movesConsoleTabsForTyping, keyboardUp)
                     .environment(\.consoleTabs, ConsoleTabsControl(tabs: [.agents, .settings], selection: .agents, select: { _ in }))
                     .environment(\.horizontalSizeClass, width == 744 ? .regular : .compact)
-                    .environment(\.accessibilityReduceMotion, true)
+                    .transaction { $0.disablesAnimations = true }
                     .dynamicTypeSize(.large)
                     .defaultAppStorage(defaults)
             }

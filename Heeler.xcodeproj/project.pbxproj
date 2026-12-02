@@ -5045,7 +5045,6 @@
 				348740E2CDD018612CA89FC5 /* CmuxWire.swift */,
 				5C6E9EDC3C7D73B4C5053A6E /* PredictionEngine.swift */,
 				0875879A0CDD42190C436EBD /* PredictionLine.swift */,
-				F3824B76F810467670A79C60 /* .claude */,
 			);
 			path = Cmux;
 			sourceTree = "<group>";
@@ -5074,13 +5073,6 @@
 				78EB812B075130FEF77FC903 /* WebSocketLink.swift */,
 			);
 			path = WebSocket;
-			sourceTree = "<group>";
-		};
-		F3824B76F810467670A79C60 /* .claude */ = {
-			isa = PBXGroup;
-			children = (
-			);
-			path = .claude;
 			sourceTree = "<group>";
 		};
 		F3E669D1CA6D978A80B0080D /* Fixtures */ = {
