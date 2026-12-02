@@ -12,7 +12,7 @@ import UIKit
 /// (`SwarmSheetSoakTests`); this mounts the native hive and the room picker over a fake Host that serves a roster of
 /// 60 members (and 600 at ten times) and a board of 430 posts, lets their own refresh loops run, switches between
 /// rooms, and reads a member's posts the way a tap on a bee does. A display link and a main-actor heartbeat record the
-/// longest gaps and the footprint is sampled throughout. The bee detail sheet itself is private to the view and is not
+/// longest gaps (frame opportunities and model revisions, not a check of the cell drawn) and the footprint is sampled throughout. The bee detail sheet itself is private to the view and is not
 /// mounted: only the read behind it is timed.
 @MainActor
 @Suite("Swarm hive and room picker render soak", .serialized)
@@ -165,17 +165,17 @@ struct SwarmHiveRenderSoakTests {
 
         let rosterBefore = host.calls["roster"] ?? 0
         var shown: SwarmHive?
-        var visibleRevisions = 0
-        var drawnFrames = 0
+        var modelRevisions = 0
+        var frameOpportunities = 0
         start = CACurrentMediaTime()
         window.rootViewController = UIHostingController(rootView: SwarmNativeHiveView(store: hive, showTerminalHive: {}))
         for sample in 1...(seconds / 10) {
             for _ in 0..<20 {
                 try await Task.sleep(for: .milliseconds(500))
-                if await probe.nextFrame() != nil { drawnFrames += 1 }
+                if await probe.nextFrame() != nil { frameOpportunities += 1 }
                 if let now = hive.hive, now != shown {
                     shown = now
-                    visibleRevisions += 1
+                    modelRevisions += 1
                 }
             }
             footprints.append(Self.footprintMB())
@@ -193,11 +193,12 @@ struct SwarmHiveRenderSoakTests {
             "PERF swarm.render.summary scale=\(label) footprintStartMB=\(String(format: "%.1f", first)) "
                 + "footprintEndMB=\(String(format: "%.1f", last)) afterCloseMB=\(String(format: "%.1f", after)) "
                 + "worstMainActorStallMs=\(String(format: "%.1f", worstStall)) frameWaitTimeouts=\(probe.timeouts) "
-                + "refreshes=\(refreshes) visibleRevisions=\(visibleRevisions) drawnFrames=\(drawnFrames) hostCalls=\(host.calls)")
+                + "refreshes=\(refreshes) modelRevisions=\(modelRevisions) frameOpportunities=\(frameOpportunities) hostCalls=\(host.calls)")
         #expect(worstStall < 250, "the main actor stalled \(worstStall) ms (\(label)); a 250 ms diagnostic bar")
         #expect(last - first < 40, "the footprint grew \(last - first) MB (\(label)); a 40 MB diagnostic bar")
         #expect(refreshes >= 2, "the hive refreshed \(refreshes) times after the loop began (\(label)): \(host.calls)")
-        #expect(visibleRevisions >= 2 && drawnFrames > 0, "the hive showed \(visibleRevisions) revisions over \(drawnFrames) drawn frames (\(label))")
+        #expect(modelRevisions >= 2 && frameOpportunities > 0, "the hive model changed \(modelRevisions) times over \(frameOpportunities) frame opportunities (\(label))")
+        #expect(probe.timeouts == 0, "\(probe.timeouts) waits for a display-link frame timed out (\(label)); a diagnostic, not proof a bee was drawn")
         #expect(!footprints.contains(where: \.isNaN) && !after.isNaN, "a footprint reading was unavailable (\(label))")
     }
 

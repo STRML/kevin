@@ -324,6 +324,7 @@ struct ClaudeWindowTrimTests {
         let paging = try Self.engine(files)
         let keeping = try Self.engine(files)
         await paging.setWindowLimit(count: 1_000, bytes: 1 << 20)
+        await paging.setBrowseEviction(true)
         let reading = ChatProjectionContext(activity: .idle, followsTail: false)
         let following = ChatProjectionContext(activity: .idle, followsTail: true)
         var snapshot = await paging.open(directories: ["/home/dev/proj"], context: reading)

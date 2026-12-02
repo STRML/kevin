@@ -1890,6 +1890,14 @@ actor ChatConversationEngine {
     /// again until the timeline follows it: the next look then opens at the
     /// tail, as for a file that grew more than a poll reads.
     private var tailDetached = false
+    /// Whether a window paged back past its cap lets go of its newest end. Off
+    /// until the detached window keeps a live tail of its own: while detached
+    /// nothing reads the Host's tail.
+    private var evictsBrowseWindow = false
+
+    func setBrowseEviction(_ enabled: Bool) {
+        evictsBrowseWindow = enabled
+    }
 
     func setWindowLimit(count: Int, bytes: Int) {
         windowLimit = (count, bytes)
@@ -1951,7 +1959,7 @@ actor ChatConversationEngine {
     private func evictNewestIfNeeded() {
         let limit = windowLimit
         let trigger = (count: Self.quarterOver(limit.count), bytes: Self.quarterOver(limit.bytes))
-        guard !context.followsTail, var current = source, current.windowStart != nil,
+        guard evictsBrowseWindow, !context.followsTail, var current = source, current.windowStart != nil,
             reducer?.evictOffset(maxCount: trigger.count, maxBytes: trigger.bytes) != nil,
             let cut = reducer?.evictOffset(maxCount: limit.count, maxBytes: limit.bytes), cut < current.readOffset
         else { return }

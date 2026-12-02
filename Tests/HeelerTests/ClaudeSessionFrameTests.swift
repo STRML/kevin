@@ -73,6 +73,7 @@ struct ClaudeSessionFrameTests {
             files: files.hostFiles(), cache: VolatileChatTranscriptCache(),
             adapter: try #require(ChatTranscriptAdapter.standard(for: .claude)), now: { Date() })
         let context = ChatProjectionContext(activity: .working)
+        await engine.setBrowseEviction(true)
 
         let controller = ChatTimelineController(actions: ChatTimelineActions())
         let model = ChatTimelineModel()
