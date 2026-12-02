@@ -372,6 +372,27 @@ final class ChatSwarmBoardModel {
         measuredHeights = measuredHeights.filter { kept.contains($0.key) }
     }
 
+    deinit { parseTask?.cancel() }
+
+    /// Brief feedback for the current board. A dismissal or a new task ID cancels the delay.
+    func waitForFeedback(_ duration: Duration) async -> Bool {
+        #if DEBUG
+        let activity = sheetActivity
+        activity.delays += 1
+        activity.tasks += 1
+        defer {
+            activity.delays -= 1
+            activity.tasks -= 1
+        }
+        #endif
+        do {
+            try await Task.sleep(for: duration)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     func settled() async {
         await parseTask?.value
     }
@@ -386,17 +407,6 @@ final class ChatSwarmBoardModel {
         rowMemos.removeAll()
         measuredHeights.removeAll()
         lastScopeKey = nil
-        let oldParser = parser
-        #if DEBUG
-        let activity = sheetActivity
-        activity.tasks += 1
-        #endif
-        Task {
-            #if DEBUG
-            defer { activity.tasks -= 1 }
-            #endif
-            await oldParser.reset()
-        }
         parser = ChatSwarmMarkdownParser()
     }
 

@@ -119,6 +119,7 @@ struct ChatSwarmSheet: View {
     let isHostConnected: Bool
     let sheetPresentation: ConsoleSheetPresentation
 
+    @State private var boardModel: ChatSwarmBoardModel
     @State private var selectedTab: Tab
     @State private var selectedFilter: ChatSwarmBoardFilter = .all
     @State private var sheetDetent: PresentationDetent = .fraction(0.6)
@@ -140,6 +141,7 @@ struct ChatSwarmSheet: View {
         self.chat = chat
         self.isHostConnected = isHostConnected
         self.sheetPresentation = sheetPresentation
+        _boardModel = State(initialValue: chat.swarmBoardForPresentation())
         _selectedTab = State(initialValue: initialTab)
     }
 
@@ -173,6 +175,7 @@ struct ChatSwarmSheet: View {
                 case .post(let seq):
                     ChatSwarmPostDetailView(
                         chat: chat,
+                        boardModel: boardModel,
                         initialSeq: seq,
                         filter: selectedFilter,
                         openWorker: { memberName in
@@ -185,6 +188,11 @@ struct ChatSwarmSheet: View {
         .accessibilityIdentifier("chat.swarm.sheet")
         .onChange(of: chat.agySwarm == nil) { _, isNil in
             if isNil { dismiss() }
+        }
+        .task(id: scrollNonce) {
+            guard let seq = highlightedSeq else { return }
+            guard await boardModel.waitForFeedback(.seconds(1.6)) else { return }
+            if highlightedSeq == seq { highlightedSeq = nil }
         }
         .onChange(of: path.isEmpty) { _, isEmpty in
             if !isEmpty, sheetDetent != .large {
@@ -242,7 +250,6 @@ struct ChatSwarmSheet: View {
 
     private func boardPage(swarm: AgySwarmSnapshot) -> some View {
         let posts = filteredPosts(in: swarm)
-        let boardModel = chat.swarmBoard
         let listState = boardModel.buildState(
             swarmID: swarm.id,
             filter: selectedFilter,
@@ -395,23 +402,6 @@ struct ChatSwarmSheet: View {
         scrollNonce &+= 1
         scrollRequest = ChatSwarmScrollRequest(nonce: scrollNonce, target: seq)
         highlightedSeq = seq
-        #if DEBUG
-        let activity = chat.swarmBoard.sheetActivity
-        activity.delays += 1
-        activity.tasks += 1
-        #endif
-        Task { @MainActor in
-            #if DEBUG
-            defer {
-                activity.delays -= 1
-                activity.tasks -= 1
-            }
-            #endif
-            try? await Task.sleep(for: .seconds(1.6))
-            if highlightedSeq == seq {
-                highlightedSeq = nil
-            }
-        }
     }
 
     // MARK: - Members Tab
@@ -1004,20 +994,23 @@ private struct ChatSwarmPostDetailView: View {
     }
 
     let chat: AgentChatStore
+    let boardModel: ChatSwarmBoardModel
     let initialSeq: Int
     let filter: ChatSwarmBoardFilter
     let openWorker: (String) -> Void
 
     @State private var currentSeq: Int
-    @State private var didCopy = false
+    @State private var copyCount = 0
 
     init(
         chat: AgentChatStore,
+        boardModel: ChatSwarmBoardModel,
         initialSeq: Int,
         filter: ChatSwarmBoardFilter,
         openWorker: @escaping (String) -> Void
     ) {
         self.chat = chat
+        self.boardModel = boardModel
         self.initialSeq = initialSeq
         self.filter = filter
         self.openWorker = openWorker
@@ -1041,7 +1034,7 @@ private struct ChatSwarmPostDetailView: View {
         Group {
             if let swarm, let post {
                 let cited = post.citedSeqs(in: swarm.knownPostSeqs)
-                let blocks = chat.swarmBoard.parsedBlocks(for: post.seq, text: post.text)
+                let blocks = boardModel.parsedBlocks(for: post.seq, text: post.text)
                 let authorMember = swarm.members.first {
                     !$0.isCoordinator
                         && $0.name.caseInsensitiveCompare(post.agent) == .orderedSame
@@ -1075,7 +1068,7 @@ private struct ChatSwarmPostDetailView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .onChange(of: currentSeq) { _, _ in
-                        didCopy = false
+                        copyCount = 0
                         proxy.scrollTo("post-top", anchor: .top)
                     }
                 }
@@ -1092,18 +1085,11 @@ private struct ChatSwarmPostDetailView: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             UIPasteboard.general.string = post.text
-                            didCopy = true
-                            let copiedSeq = post.seq
-                            Task { @MainActor in
-                                try? await Task.sleep(for: .seconds(1.5))
-                                if currentSeq == copiedSeq {
-                                    didCopy = false
-                                }
-                            }
+                            copyCount &+= 1
                         } label: {
-                            Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
+                            Image(systemName: copyCount != 0 ? "checkmark" : "doc.on.doc")
                         }
-                        .accessibilityLabel(didCopy ? String(localized: "Copied") : String(localized: "Copy Post"))
+                        .accessibilityLabel(copyCount != 0 ? String(localized: "Copied") : String(localized: "Copy Post"))
                         .accessibilityIdentifier("chat.swarm.post.detail.copy")
                     }
                 }
@@ -1118,11 +1104,15 @@ private struct ChatSwarmPostDetailView: View {
         .navigationTitle(String(localized: "Post #\(currentSeq)"))
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("chat.swarm.post.detail")
+        .task(id: copyCount) {
+            guard copyCount != 0, await boardModel.waitForFeedback(.seconds(1.5)) else { return }
+            copyCount = 0
+        }
         .task(id: parseKey) {
             guard let swarm else { return }
             let targets = [post, previousPost, nextPost].compactMap(\.self)
             guard !targets.isEmpty else { return }
-            chat.swarmBoard.ensureBlocks(swarmID: swarm.id, posts: targets)
+            boardModel.ensureBlocks(swarmID: swarm.id, posts: targets)
         }
     }
 
@@ -1730,7 +1720,11 @@ struct ChatSwarmWorkerDetailView: View {
             } else {
                 let sleeper = Task<Void, Never> { try? await Task.sleep(for: .seconds(2)) }
                 pollSleeper = sleeper
-                await sleeper.value
+                await withTaskCancellationHandler {
+                    await sleeper.value
+                } onCancel: {
+                    sleeper.cancel()
+                }
                 pollSleeper = nil
             }
             guard !Task.isCancelled else { return }
