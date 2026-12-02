@@ -23,15 +23,27 @@ struct SwarmsTabView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if let hostID = store.selectedHostID, let session = store.session(for: hostID) {
+            if let hostID = store.selectedHostID, let source = store.openRoom(for: hostID) {
                 SwarmRoomBar(
-                    source: session.launch.source, mode: session.launch.mode,
+                    source: source, mode: store.mode, nativeHive: nativeHive(for: hostID),
                     back: { store.closeRoom(on: hostID) },
-                    setMode: { store.setMode($0, on: hostID) })
-                SwarmBoardScreen(
-                    session: session, terminal: terminal, themeAppearance: themeAppearance,
-                    keyboardControl: keyboardControl, keyboardInset: keyboardInset, keyboardMode: keyboardMode)
-                    .id(session.surfaceID)
+                    setMode: { store.setMode($0, on: hostID) },
+                    setNativeHive: { store.setPrefersNativeHive($0, on: hostID) })
+                if store.showsNativeHive(for: hostID), case .live(let room) = source,
+                    let client = store.roomsClient(for: hostID)
+                {
+                    SwarmNativeHiveView(
+                        room: room, client: client,
+                        showTerminalHive: { store.setPrefersNativeHive(false, on: hostID) })
+                        .id(room)
+                } else if let session = store.session(for: hostID) {
+                    SwarmBoardScreen(
+                        session: session, terminal: terminal, themeAppearance: themeAppearance,
+                        keyboardControl: keyboardControl, keyboardInset: keyboardInset, keyboardMode: keyboardMode)
+                        .id(session.surfaceID)
+                } else {
+                    Color.clear.overlay { ProgressView() }
+                }
             } else if let hostID = store.selectedHostID, let picker = store.picker(for: hostID) {
                 SwarmRoomPickerView(store: picker) { store.open($0, on: hostID) }
                     .id(hostID)
@@ -49,6 +61,12 @@ struct SwarmsTabView: View {
         }
         .onChange(of: isSelected, initial: true) { clearBellsWhileShown() }
         .onChange(of: store.unseenBells) { clearBellsWhileShown() }
+    }
+
+    /// Whether the room is shown as the app's own hive (true), the CLI's (false), or neither.
+    private func nativeHive(for hostID: UUID) -> Bool? {
+        guard store.mode == .hive, case .live? = store.openRoom(for: hostID) else { return nil }
+        return store.prefersNativeHive
     }
 
     private func clearBellsWhileShown() {

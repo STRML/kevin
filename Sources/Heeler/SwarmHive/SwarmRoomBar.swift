@@ -4,8 +4,11 @@ import SwiftUI
 struct SwarmRoomBar: View {
     let source: SwarmRoomSource
     let mode: SwarmViewMode
+    /// Whether the hive is the app's own; nil when the room is not shown as a hive the app can draw.
+    let nativeHive: Bool?
     let back: () -> Void
     let setMode: (SwarmViewMode) -> Void
+    let setNativeHive: (Bool) -> Void
 
     var body: some View {
         VStack(spacing: 6) {
@@ -20,6 +23,17 @@ struct SwarmRoomBar: View {
                     .font(.headline)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .trailing)
+                if let nativeHive {
+                    Button {
+                        setNativeHive(!nativeHive)
+                    } label: {
+                        Image(systemName: nativeHive ? "terminal" : "hexagon")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(nativeHive ? Text("Show the terminal hive") : Text("Show the app hive"))
+                    .accessibilityIdentifier("swarms.room.nativeToggle")
+                }
             }
             Picker("View", selection: Binding(get: { mode }, set: setMode)) {
                 ForEach(SwarmViewMode.allCases, id: \.self) { mode in

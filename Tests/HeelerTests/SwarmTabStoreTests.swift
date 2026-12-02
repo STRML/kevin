@@ -208,8 +208,15 @@ struct SwarmTabStoreTests {
 
     private static let hive = SwarmBoardLaunch(source: .live(room: "room"), mode: .hive)!
 
+    /// Settings that ask for the CLI's own hive, so every mode runs a terminal.
+    private static func terminalDefaults() -> UserDefaults {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        defaults.set(false, forKey: "swarmNativeHive")
+        return defaults
+    }
+
     private func makeSessionStore(
-        _ probe: Probe, defaults: UserDefaults = UserDefaults(suiteName: UUID().uuidString)!,
+        _ probe: Probe, defaults: UserDefaults = SwarmTabStoreTests.terminalDefaults(),
         made: @escaping @MainActor (UUID, UInt64?) -> Void = { _, _ in }
     ) -> SwarmTabStore {
         SwarmTabStore(
@@ -310,7 +317,7 @@ struct SwarmTabStoreTests {
     @Test func switchingModeRelaunchesTheSameRoomWithTheNewSubcommandAndIsRemembered() async {
         let probe = Probe()
         probe.answer(one, .success(true))
-        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let defaults = Self.terminalDefaults()
         let store = makeSessionStore(probe, defaults: defaults)
         store.update([connection(one, "a", generation: 1)])
         await store.waitForProbes()
@@ -337,6 +344,58 @@ struct SwarmTabStoreTests {
         #expect(store.open(.live(room: "alpha"), on: one)?.launch.mode == .cards)
     }
 
+    @Test func theAppsOwnHiveRunsNoTerminalAndOnlyForALiveRoomInHiveMode() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let store = makeSessionStore(probe, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        #expect(store.prefersNativeHive)
+        #expect(store.open(.live(room: "alpha"), on: one) == nil)
+        #expect(store.showsNativeHive(for: one))
+        #expect(store.openRoom(for: one) == .live(room: "alpha"))
+        #expect(store.session(for: one) == nil)
+        store.setMode(.cards, on: one)
+        #expect(!store.showsNativeHive(for: one))
+        #expect(store.session(for: one)?.launch.arguments == "--room=alpha view cards --bell")
+        store.setMode(.hive, on: one)
+        #expect(store.showsNativeHive(for: one))
+        #expect(store.session(for: one) == nil)
+        store.open(.archived(id: "alpha:1796175854991"), on: one)
+        #expect(!store.showsNativeHive(for: one))
+        #expect(store.session(for: one)?.launch.arguments == "view hive --archive=alpha:1796175854991 --bell")
+    }
+
+    @Test func askingForTheTerminalHiveStartsItForTheOpenRoomAndIsRemembered() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let store = makeSessionStore(probe, defaults: defaults)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        store.open(.live(room: "alpha"), on: one)
+        store.setPrefersNativeHive(false, on: one)
+        #expect(store.session(for: one)?.launch.arguments == "--room=alpha view hive --bell")
+        #expect(!store.showsNativeHive(for: one))
+        #expect(makeSessionStore(probe, defaults: defaults).prefersNativeHive == false)
+        store.setPrefersNativeHive(true, on: one)
+        #expect(store.session(for: one) == nil)
+        #expect(store.showsNativeHive(for: one))
+    }
+
+    @Test func theAppsHiveStaysOpenThroughAHostBeingAwayAndLeavesWithTheHost() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let store = makeSessionStore(probe, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        store.open(.live(room: "alpha"), on: one)
+        store.update([connection(one, "a", generation: nil)])
+        #expect(store.openRoom(for: one) == .live(room: "alpha"))
+        store.update([])
+        #expect(store.openRoom(for: one) == nil)
+    }
+
     @Test func goingBackEndsTheRoomsBoardAndLeavesThePickerToShow() async {
         let probe = Probe()
         probe.answer(one, .success(true))
@@ -346,6 +405,7 @@ struct SwarmTabStoreTests {
         store.open(.live(room: "alpha"), on: one)
         store.closeRoom(on: one)
         #expect(store.session(for: one) == nil)
+        #expect(store.openRoom(for: one) == nil)
         #expect(store.resumeSession(for: one) == nil)
     }
 
