@@ -59,6 +59,8 @@ final class TerminalScrollSlideDriver {
         /// The row whose pixels a frame changes, and what they were before.
         let probe: (row: Int, before: Int)?
         var ticks = 0
+        /// The tick the token was seen changed; 0 when it had already changed
+        /// by the time the rows were read, so the frame is on screen or about to be.
         var shownAtTick: Int?
     }
 
@@ -71,6 +73,9 @@ final class TerminalScrollSlideDriver {
     private var gliding = false
     private var lastMovement: Duration = .zero
     private var bands = TerminalPinnedBands()
+    /// The frame token at the last tick that saw no change, to tell a frame
+    /// already on screen when its rows are read.
+    private var lastToken: String?
     private var learnedRows: [String]?
     /// Whether this screen's pinned rows are known, even if there are none. A
     /// touch on a screen where they are not only watches: the picture stays on
@@ -103,6 +108,7 @@ final class TerminalScrollSlideDriver {
         slide?.takeOver(offset: observing ? 0 : held)
         pending = nil
         baseline = surface.rowTexts()
+        lastToken = surface.frameToken()
         if !observing, !bands.isEmpty, !surface.pin(bands) { cancel() }
     }
 
@@ -183,6 +189,9 @@ final class TerminalScrollSlideDriver {
     }
 
     private func readNewFrame(at now: Duration) {
+        let token = surface.frameToken()
+        let tokenBefore = lastToken
+        lastToken = token
         guard let rows = surface.rowTexts() else { return }
         guard let baseline else {
             self.baseline = rows
@@ -198,9 +207,11 @@ final class TerminalScrollSlideDriver {
             bandsKnown = true
             lastMovement = now
         case .shift(let shift) where shift != 0:
+            let presented = tokenBefore != nil && token != tokenBefore
             pending = Pending(
-                rows: rows, shift: shift, bands: edges, token: surface.frameToken(),
-                probe: probe(old: baseline, new: rows, bands: edges))
+                rows: rows, shift: shift, bands: edges, token: token,
+                probe: presented ? nil : probe(old: baseline, new: rows, bands: edges),
+                shownAtTick: presented ? 0 : nil)
             lastMovement = now
         case .shift:
             self.baseline = rows
@@ -241,6 +252,7 @@ final class TerminalScrollSlideDriver {
         }
         pending = nil
         baseline = held.rows
+        lastToken = surface.frameToken()
         slide?.gridShifted(rows: held.shift)
         bands = held.bands
         guard surface.pin(bands) else { return cancel() }

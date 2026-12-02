@@ -52,10 +52,11 @@ extension HeelerTerminalView {
             x: 0, y: mapper.gridOrigin.y + CGFloat(row) * mapper.cellSize.height,
             width: bounds.width, height: mapper.cellSize.height)
         guard rect.height > 0, rect.width > 0 else { return nil }
+        var drew = false
         let image = UIGraphicsImageRenderer(bounds: rect).image { _ in
-            drawHierarchy(in: bounds, afterScreenUpdates: false)
+            drew = drawHierarchy(in: bounds, afterScreenUpdates: false)
         }
-        guard let data = image.cgImage?.dataProvider?.data else { return nil }
+        guard drew, let data = image.cgImage?.dataProvider?.data else { return nil }
         return (data as Data).hashValue
     }
 }

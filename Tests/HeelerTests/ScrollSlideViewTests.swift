@@ -270,6 +270,24 @@ struct ScrollSlideViewTests {
         await rig.session?.end()
     }
 
+    /// The slide hashes one row of pixels on each display tick while a frame is
+    /// pending, on the main thread. Prints `SCROLLGATE rowHash` with the cost.
+    @Test func samplingOneRowOfPixelsIsCheapEnoughForADisplayTick() async throws {
+        let rig = try await Self.rig()
+        defer { rig.window.isHidden = true }
+        var hashes = 0
+        let runs = 60
+        let start = ContinuousClock.now
+        for _ in 0..<runs where rig.view.rowPixelHash(5) != nil { hashes += 1 }
+        let elapsed = ContinuousClock.now - start
+        let milliseconds = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+        let each = milliseconds / Double(runs)
+        let passed = hashes == runs && each < 4
+        print("SCROLLGATE rowHash \(passed ? "PASS" : "FAIL") valid=\(hashes)/\(runs) msEach=\(each) (budget 4 ms of a 16.7 ms tick)")
+        #expect(passed, "valid \(hashes)/\(runs), \(each) ms each")
+        await rig.session?.end()
+    }
+
     /// With the header and the input box pinned, the picture's own copies of
     /// them do not show in the body: the mask is the picture's own body that
     /// lands inside the band. At a positive offset d the top d points of the

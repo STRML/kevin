@@ -145,6 +145,20 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.shown.last?.offset == 10)
     }
 
+    @Test func aFrameAlreadyOnScreenWhenItsRowsAreReadIsNotWaitedOutToTheDeadline() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        fake.present()
+        fake.paint()
+        driver.tick(at: ms(16))
+        #expect(fake.shown.last?.offset == 70)
+        driver.tick(at: ms(24))
+        #expect(fake.shown.last?.offset == 10)
+    }
+
     @Test func pixelsThatNeverChangeLeaveTheOffsetUntilTheDeadline() {
         let (driver, fake) = make()
         fake.pixelsEnabled = true
