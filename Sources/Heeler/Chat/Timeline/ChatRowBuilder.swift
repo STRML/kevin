@@ -166,13 +166,15 @@ actor ChatRowBuilder {
         let base: UnsafeMutablePointer<[ChatMarkdownBlock]>
     }
 
-    /// Entries whose text has no memo yet, parsed on every core at once: parsing is pure, and a conversation
-    /// opened cold is all of them.
+    /// Entries with no memo at all, parsed on every core at once: parsing is pure, and a conversation opened
+    /// cold is all of them. An edited entry has a memo and is parsed alone when its row is built.
     private func parseMissingMarkdown(in entries: [ChatEntry]) -> [ChatEntryID: [ChatMarkdownBlock]] {
         var missing: [(id: ChatEntryID, text: String)] = []
+        var seen = Set<ChatEntryID>(minimumCapacity: entries.count)
         for entry in entries {
+            guard seen.insert(entry.id).inserted else { continue }
             guard let text = Self.markdownSource(of: .entry(entry.content)) else { continue }
-            if let old = entryMemos[.entry(entry.id)], Self.markdownSource(of: old.source) == text { continue }
+            if entryMemos[.entry(entry.id)] != nil { continue }
             missing.append((id: entry.id, text: text))
         }
         guard missing.count >= Self.parallelParseThreshold else { return [:] }

@@ -38,11 +38,11 @@ struct ChatRowBuilderParallelTests {
         }
 
         var edited = Set<ChatEntryID>()
-        for index in stride(from: 2, to: 120, by: 11) where index % 5 >= 2 {
+        for index in stride(from: 2, to: 120, by: 7) where index % 5 >= 2 {
             entries[index] = Self.entry(index, text: "# Edited \(index)\n\n- one\n- two\n\n```\ncode\n```")
             edited.insert(entries[index].id)
         }
-        #expect(edited.count >= 5)
+        #expect(edited.count >= 8, "the edited pass changes \(edited.count) rows, below the parallel threshold")
         let second = await builder.rows(for: ChatTimelineInput(entries: entries, entriesRevision: 2))
         #expect(second.map(\.id) == first.map(\.id))
         for built in Self.assistantBlocks(second) {
@@ -55,6 +55,22 @@ struct ChatRowBuilderParallelTests {
             } else {
                 #expect(row.revision == firstByID[row.id], "an unchanged row changed revision: \(row.id)")
             }
+        }
+    }
+
+    @Test func newEntriesParsedTogetherLeaveEveryEarlierRowAsItWas() async {
+        var entries = (0..<60).map { Self.entry($0) }
+        let builder = ChatRowBuilder()
+        let first = await builder.rows(for: ChatTimelineInput(entries: entries, entriesRevision: 1))
+        entries += (60..<90).map { Self.entry($0) }
+        let second = await builder.rows(for: ChatTimelineInput(entries: entries, entriesRevision: 2))
+        #expect(second.count == 90)
+        for built in Self.assistantBlocks(second) {
+            #expect(built.blocks == ChatMarkdown.blocks(from: built.source), "\(built.id)")
+        }
+        let firstByID = Dictionary(uniqueKeysWithValues: first.map { ($0.id, $0.revision) })
+        for row in second.prefix(60) {
+            #expect(row.revision == firstByID[row.id], "an earlier row changed revision: \(row.id)")
         }
     }
 

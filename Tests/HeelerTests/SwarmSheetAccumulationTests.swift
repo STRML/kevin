@@ -24,7 +24,8 @@ struct SwarmSheetAccumulationTests {
         var milliseconds: Double
         var pollMilliseconds: Double
         var compareMilliseconds: Double
-        var modelMilliseconds: Double
+        var modelStepMilliseconds: Double
+        var settleMilliseconds: Double
         var posts: Int
         var parsed: Int
         var rows: Int
@@ -56,7 +57,10 @@ struct SwarmSheetAccumulationTests {
 
     private static func footprint() -> UInt64 {
         #if DEBUG && targetEnvironment(simulator)
-            return (try? ProcessMemorySample.current().footprintBytes) ?? 0
+            do { return try ProcessMemorySample.current().footprintBytes } catch {
+                Issue.record("the process footprint could not be read: \(error)")
+                return 0
+            }
         #else
             return 0
         #endif
@@ -123,8 +127,10 @@ struct SwarmSheetAccumulationTests {
                 highlightedSeq: nil)
             for post in tail { model.recordMeasuredHeight(ChatMeasuredHeight(height: 120, width: 390, contentSizeCategory: "large", revision: 1), for: post.seq) }
             model.forgetMeasuredHeights(keeping: Set(next.boardPosts.map(\.seq)))
+            let modelStepMilliseconds = Self.milliseconds(since: phase)
+            phase = ContinuousClock.now
             await model.settled()
-            let modelMilliseconds = Self.milliseconds(since: phase)
+            let settleMilliseconds = Self.milliseconds(since: phase)
             let elapsed = ContinuousClock.now - start
 
             guard cycle >= 8 else { continue }
@@ -134,7 +140,7 @@ struct SwarmSheetAccumulationTests {
                     milliseconds: Double(elapsed.components.attoseconds) / 1e15
                         + Double(elapsed.components.seconds) * 1000,
                     pollMilliseconds: pollMilliseconds, compareMilliseconds: compareMilliseconds,
-                    modelMilliseconds: modelMilliseconds,
+                    modelStepMilliseconds: modelStepMilliseconds, settleMilliseconds: settleMilliseconds,
                     posts: next.boardPosts.count, parsed: counts.parsed, rows: counts.rows,
                     heights: counts.heights, footprint: Self.footprint()))
         }
@@ -186,14 +192,17 @@ struct SwarmSheetAccumulationTests {
             let cycle = cycles[index]
             print(
                 "TIMING swarm.open.cycle n=\(index) ms=\(cycle.milliseconds) pollMs=\(cycle.pollMilliseconds) "
-                    + "compareMs=\(cycle.compareMilliseconds) modelMs=\(cycle.modelMilliseconds) posts=\(cycle.posts) "
+                    + "compareMs=\(cycle.compareMilliseconds) modelStepMs=\(cycle.modelStepMilliseconds) settleWallMs=\(cycle.settleMilliseconds) posts=\(cycle.posts) "
                     + "parsed=\(cycle.parsed) rows=\(cycle.rows) heights=\(cycle.heights) footprintMB=\(cycle.footprint / 1_048_576)"
             )
         }
         let polls = Self.mean(cycles.map(\.pollMilliseconds)[...])
         let compares = Self.mean(cycles.map(\.compareMilliseconds)[...])
-        let models = Self.mean(cycles.map(\.modelMilliseconds)[...])
-        print("TIMING swarm.open.split meanPollMs=\(polls) meanCompareMs=\(compares) meanModelMs=\(models)")
+        let modelSteps = Self.mean(cycles.map(\.modelStepMilliseconds)[...])
+        let settles = Self.mean(cycles.map(\.settleMilliseconds)[...])
+        print(
+            "TIMING swarm.open.split meanPollMs=\(polls) meanCompareMs=\(compares) meanModelStepMs=\(modelSteps) "
+                + "meanSettleWallMs=\(settles)")
         print("GROWTH swarm.open cycles=\(cycles.count) earlyMs=\(earlyMs) lateMs=\(lateMs) footprintGrowthMB=\(growthMB) bytesPerCycle=\(slope)")
 
         let last = try #require(cycles.last)
