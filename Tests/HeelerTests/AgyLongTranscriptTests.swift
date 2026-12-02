@@ -65,6 +65,8 @@ struct AgyLongTranscriptTests {
         var mean: Double
         var worst: Double
         var requestedMB: Double
+        var pollMean: Double
+        var rowsMean: Double
     }
 
     private static func loadOlder(
@@ -86,6 +88,8 @@ struct AgyLongTranscriptTests {
     ) async -> (cost: AppendCost, last: ChatConversationSnapshot?) {
         var worst = 0.0
         var total = 0.0
+        var pollTotal = 0.0
+        var rowsTotal = 0.0
         var last: ChatConversationSnapshot?
         let readsBefore = await files.reads.count
         for chunk in builder.tail(steps: 50) {
@@ -93,17 +97,22 @@ struct AgyLongTranscriptTests {
             let expectedEnd = await UInt64(files.contents(of: path)?.count ?? 0)
             let start = ContinuousClock.now
             let snapshot = await engine.poll(context: context)
+            pollTotal += milliseconds(since: start)
             #expect(snapshot.readOffset == expectedEnd, "a poll read to \(snapshot.readOffset) of \(expectedEnd) bytes")
             #expect(snapshot.phase == .following(path: path))
             revision += 1
+            let rowsStart = ContinuousClock.now
             _ = await rowBuilder.rows(for: ChatTimelineInput(entries: snapshot.transcript.entries, entriesRevision: revision))
+            rowsTotal += milliseconds(since: rowsStart)
             let cost = milliseconds(since: start)
             worst = max(worst, cost)
             total += cost
             last = snapshot
         }
         let read = await files.reads.dropFirst(readsBefore).reduce(0) { $0 + $1.maxBytes }
-        return (AppendCost(mean: total / 50, worst: worst, requestedMB: Double(read) / 1_048_576), last)
+        return (AppendCost(
+            mean: total / 50, worst: worst, requestedMB: Double(read) / 1_048_576, pollMean: pollTotal / 50,
+            rowsMean: rowsTotal / 50), last)
     }
 
     private static func run(steps: Int, label: String) async throws -> Run {
@@ -227,6 +236,7 @@ struct AgyLongTranscriptTests {
             snapshot = cost.last ?? snapshot
             print(
                 "TIMING agy.window target=\(target) entries=\(entries) requests=\(requests) appendMeanMs=\(cost.cost.mean) "
+                    + "pollMeanMs=\(cost.cost.pollMean) rowsMeanMs=\(cost.cost.rowsMean) "
                     + "appendWorstMs=\(cost.cost.worst) loadedMB=\(megabytes)")
             arms.append((entries, cost.cost.mean, cost.cost.worst, megabytes))
         }
