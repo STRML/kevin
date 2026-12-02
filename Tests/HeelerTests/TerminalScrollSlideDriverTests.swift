@@ -24,6 +24,10 @@ struct TerminalScrollSlideDriverTests {
         /// Rows kept still at the top and bottom, as a chat TUI keeps a header and its input box.
         var header = 0
         var footer = 0
+        /// Whether the picture's pixels can be read, and the rows asked about.
+        var pixelsEnabled = false
+        var painted = 0
+        var probed: [Int] = []
 
         var rows: [String] {
             (0..<(rowCount - drop)).map { index in
@@ -39,6 +43,11 @@ struct TerminalScrollSlideDriverTests {
 
         func present() {
             frame += 1
+        }
+
+        /// The new frame's pixels reach the screen, a frame after its token.
+        func paint() {
+            painted += 1
         }
 
         func redraw() {
@@ -59,6 +68,10 @@ struct TerminalScrollSlideDriverTests {
             pin: { [unowned self] bands in
                 pinned.append(bands)
                 return canPin || bands.isEmpty
+            },
+            rowPixels: { [unowned self] row in
+                probed.append(row)
+                return pixelsEnabled ? painted : nil
             })
     }
 
@@ -115,6 +128,53 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.shown.last?.offset == 70)
         driver.tick(at: ms(32))
         #expect(fake.shown.last?.offset == 10)
+    }
+
+    @Test func theOffsetWaitsForTheChangedRowsPixelsNotForTheToken() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        fake.present()
+        driver.tick(at: ms(24))
+        #expect(fake.shown.last?.offset == 70)
+        fake.paint()
+        driver.tick(at: ms(32))
+        #expect(fake.shown.last?.offset == 10)
+    }
+
+    @Test func pixelsThatNeverChangeLeaveTheOffsetUntilTheDeadline() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        fake.present()
+        driver.tick(at: ms(24))
+        driver.tick(at: ms(32))
+        #expect(fake.shown.last?.offset == 70)
+        driver.tick(at: ms(40))
+        #expect(fake.shown.last?.offset == 10)
+    }
+
+    @Test func theProbedRowIsOnTheSideTheOffsetKeepsInView() {
+        let (down, downFake) = make()
+        downFake.pixelsEnabled = true
+        down.begin(at: ms(0))
+        down.drag(by: 70, at: ms(8))
+        downFake.hostScrolls(3)
+        down.tick(at: ms(16))
+        #expect(downFake.probed.first == 0)
+        let (up, upFake) = make()
+        upFake.pixelsEnabled = true
+        up.begin(at: ms(0))
+        up.drag(by: -70, at: ms(8))
+        upFake.hostScrolls(-3)
+        up.tick(at: ms(16))
+        #expect(upFake.probed.first == upFake.rowCount - 1)
     }
 
     @Test func aTokenThatFirstChangesOnTheLastWaitingTickStillWaitsOneMoreFrame() {

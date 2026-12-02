@@ -3087,7 +3087,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             presentedOffset: { [weak self] in self?.layer.presentation()?.affineTransform().ty ?? 0 },
             show: { [weak self] offset, easing in self?.showSlide(offset: offset, easing: easing) },
             isEligible: { [weak self] in self.map { $0.slidesWithFinger && $0.window != nil } ?? false },
-            pin: { [weak self] bands in self?.pinRows(bands) ?? false })
+            pin: { [weak self] bands in self?.pinRows(bands) ?? false },
+            rowPixels: { [weak self] row in self?.rowPixelHash(row) })
     }
 
     func beginSlide() {

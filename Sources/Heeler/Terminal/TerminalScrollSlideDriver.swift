@@ -29,14 +29,19 @@ final class TerminalScrollSlideDriver {
         /// cannot be done (no snapshot to cut them from): the slide then ends
         /// and the scroll goes on in whole rows, so no pinned row travels.
         var pin: (_ bands: TerminalPinnedBands) -> Bool
+        /// A hash of the pixels now on screen for one row of the picture, nil
+        /// when they cannot be read. A row whose text a frame changed shows
+        /// the frame once this differs from what it was before.
+        var rowPixels: (_ row: Int) -> Int?
     }
 
     /// Off, every scroll goes in whole rows as before the slide existed.
     static let isEnabled = true
-    /// How many display ticks a frame may take to show after its rows are read:
-    /// two for the new frame's token to change, and one more, because the pixels
-    /// reach the screen one display frame after the token changes (measured by
-    /// the G2px gate).
+    /// How many display ticks a frame may take to show after its rows are read.
+    /// The pixels reach the screen a display frame after the surface's token
+    /// changes, and not by the same number of frames each time (the G2px gate
+    /// measured 0 and 1), so the offset waits for the row's own pixels to
+    /// change; the token and this many ticks are only the fallback.
     static let framesBeforeApply = 3
     /// How long after the last movement the picture goes back to the grid.
     static let settleAfter: Duration = .milliseconds(250)
@@ -51,6 +56,8 @@ final class TerminalScrollSlideDriver {
         let shift: Int
         let bands: TerminalPinnedBands
         let token: String?
+        /// The row whose pixels a frame changes, and what they were before.
+        let probe: (row: Int, before: Int)?
         var ticks = 0
         var shownAtTick: Int?
     }
@@ -191,7 +198,9 @@ final class TerminalScrollSlideDriver {
             bandsKnown = true
             lastMovement = now
         case .shift(let shift) where shift != 0:
-            pending = Pending(rows: rows, shift: shift, bands: edges, token: surface.frameToken())
+            pending = Pending(
+                rows: rows, shift: shift, bands: edges, token: surface.frameToken(),
+                probe: probe(old: baseline, new: rows, bands: edges))
             lastMovement = now
         case .shift:
             self.baseline = rows
@@ -211,12 +220,21 @@ final class TerminalScrollSlideDriver {
         return Array(rows[min(bands.top, rows.count)..<min(end, rows.count)])
     }
 
+    /// A row the frame changed, on the side of the picture the offset keeps in
+    /// view: the top rows when it slides down, the bottom rows when it slides up.
+    private func probe(old: [String], new: [String], bands: TerminalPinnedBands) -> (row: Int, before: Int)? {
+        let end = min(max(bands.top, new.count - bands.bottom), new.count, old.count)
+        var changed = (min(bands.top, end)..<end).filter { old[$0] != new[$0] && !new[$0].allSatisfy(\.isWhitespace) }
+        if (slide?.offset ?? 0) < 0 { changed.reverse() }
+        guard let row = changed.first, let before = surface.rowPixels(row) else { return nil }
+        return (row, before)
+    }
+
     private func applyPendingIfShown() {
         guard var held = pending else { return }
         held.ticks += 1
-        if held.shownAtTick == nil, surface.frameToken() != held.token { held.shownAtTick = held.ticks }
-        let onScreen = held.shownAtTick.map { held.ticks > $0 } ?? false
-        let overdue = held.shownAtTick == nil && held.ticks >= Self.framesBeforeApply
+        let onScreen = pixelsShown(held) ?? tokenShown(&held)
+        let overdue = held.ticks >= Self.framesBeforeApply && (held.probe != nil || held.shownAtTick == nil)
         guard onScreen || overdue else {
             pending = held
             return
@@ -227,6 +245,18 @@ final class TerminalScrollSlideDriver {
         bands = held.bands
         guard surface.pin(bands) else { return cancel() }
         showOffset(easing: false)
+    }
+
+    /// Whether the probe row's pixels changed; nil when there is no probe.
+    private func pixelsShown(_ held: Pending) -> Bool? {
+        guard let probe = held.probe else { return nil }
+        return surface.rowPixels(probe.row).map { $0 != probe.before } ?? false
+    }
+
+    /// The fallback with no probe row: a display frame after the token changes.
+    private func tokenShown(_ held: inout Pending) -> Bool {
+        if held.shownAtTick == nil, surface.frameToken() != held.token { held.shownAtTick = held.ticks }
+        return held.shownAtTick.map { held.ticks > $0 } ?? false
     }
 
     private func settleIfIdle(at now: Duration) {
