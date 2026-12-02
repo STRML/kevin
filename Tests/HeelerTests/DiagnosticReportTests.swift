@@ -27,30 +27,34 @@ struct DiagnosticReportTests {
             withJSONObject: parts.merging(["version": "1.0.0", "timeStampBegin": "2026-12-01 09:00:00"]) { a, _ in a })
     }
 
-    private static let crash: [String: Any] = [
-        "version": "1.0.0",
-        "diagnosticMetaData": [
-            "exceptionType": 1, "signal": 11, "exceptionCode": 0, "appVersion": "3.0", "appBuildVersion": "47",
-        ],
-        "callStackTree": tree([
-            frame("dyld", 100, samples: 1, [
-                frame("Heeler", 2000, samples: 1, [
-                    frame("Heeler", 3000, samples: 1, [frame("libswiftCore.dylib", 40)])
+    private static var crash: [String: Any] {
+        [
+            "version": "1.0.0",
+            "diagnosticMetaData": [
+                "exceptionType": 1, "signal": 11, "exceptionCode": 0, "appVersion": "3.0", "appBuildVersion": "47",
+            ],
+            "callStackTree": tree([
+                frame("dyld", 100, samples: 1, [
+                    frame("Heeler", 2000, samples: 1, [
+                        frame("Heeler", 3000, samples: 1, [frame("libswiftCore.dylib", 40)])
+                    ])
                 ])
-            ])
-        ]),
-    ]
-
-    private static let hang: [String: Any] = [
-        "version": "1.0.0",
-        "diagnosticMetaData": ["hangDuration": "2.1 sec", "appBuildVersion": "47"],
-        "callStackTree": tree([
-            frame("dyld", 100, samples: 2, [
-                frame("Heeler", 5000, samples: 2, [frame("libsystem_kernel.dylib", 9, samples: 2)]),
             ]),
-            frame("other", 1, samples: 1),
-        ]),
-    ]
+        ]
+    }
+
+    private static var hang: [String: Any] {
+        [
+            "version": "1.0.0",
+            "diagnosticMetaData": ["hangDuration": "2.1 sec", "appBuildVersion": "47"],
+            "callStackTree": tree([
+                frame("dyld", 100, samples: 2, [
+                    frame("Heeler", 5000, samples: 2, [frame("libsystem_kernel.dylib", 9, samples: 2)]),
+                ]),
+                frame("other", 1, samples: 1),
+            ]),
+        ]
+    }
 
     @Test func aPayloadYieldsOneReportPerDiagnosticOfEachKind() throws {
         let data = try Self.payload([
