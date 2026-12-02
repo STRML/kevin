@@ -7,7 +7,6 @@ struct TerminalFullKeyboardLayout {
     let contentWidth: CGFloat
     let horizontalInset: CGFloat
     let keySpacing: CGFloat
-    let rowHeight: CGFloat
 
     static let rowSpacing: CGFloat = 4
 
@@ -16,7 +15,11 @@ struct TerminalFullKeyboardLayout {
         horizontalInset = 6 + 6 * expansion
         keySpacing = 4 + 2 * expansion
         contentWidth = max(0, size.width - horizontalInset * 2)
-        rowHeight = max(0, (size.height - 12 - 5 * Self.rowSpacing) / 6)
+    }
+
+    static func rowHeight(count: Int, height: CGFloat, insets: EdgeInsets, spacing: CGFloat) -> CGFloat {
+        let available = height - insets.top - insets.bottom - CGFloat(max(0, count - 1)) * spacing
+        return max(44, available / CGFloat(max(1, count)))
     }
 
     var characterWidth: CGFloat { max(0, (contentWidth - 9 * keySpacing) / 10) }
@@ -31,7 +34,7 @@ struct TerminalFullKeyboardLayout {
 }
 
 /// The shared full keyboard used by Agent tools and Open Terminal's Keys dock.
-/// Its six rows always fit the height supplied by the measured keyboard dock.
+/// A short dock scrolls vertically to keep each enabled row within reach.
 struct TerminalFullKeyboard: View {
     let isEnabled: Bool
     let keyboardControl: TerminalKeyboardControl
@@ -213,8 +216,7 @@ struct CustomKeyboardRows<Content: View>: View {
             let rows = settings.visibleRows(in: page, expanded: expanded)
             let toggle = settings.hasRowToggle(in: page)
             let count = rows.count + (toggle ? 1 : 0)
-            let available = geometry.size.height - insets.top - insets.bottom - CGFloat(max(0, count - 1)) * spacing
-            let height = max(44, available / CGFloat(max(1, count)))
+            let height = TerminalFullKeyboardLayout.rowHeight(count: count, height: geometry.size.height, insets: insets, spacing: spacing)
             ScrollView(.vertical) {
                 VStack(spacing: spacing) {
                     ForEach(rows, id: \.self) { @Sendable row in

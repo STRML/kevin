@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import Testing
 
 @testable import Heeler
@@ -7,7 +7,7 @@ import Testing
 @Suite("Terminal full keyboard layout", .serialized)
 struct TerminalFullKeyboardLayoutTests {
     @Test(arguments: [320, 390, 600, 834, 1024, 1366])
-    func rowsFillTheAvailableWidthWithoutChangingHeight(width: Int) {
+    func rowsFillTheAvailableWidth(width: Int) {
         for height in [220, 320, 420] {
             let layout = TerminalFullKeyboardLayout(size: CGSize(width: width, height: height))
             let gap = layout.keySpacing
@@ -25,10 +25,18 @@ struct TerminalFullKeyboardLayoutTests {
                 #expect(layout.sideKeyWidth(characterCount: count) > character)
             }
             #expect(layout.spaceWidth > 2 * character)
-            #expect(abs(6 * layout.rowHeight + 5 * TerminalFullKeyboardLayout.rowSpacing
-                + 12 - CGFloat(height)) < 0.001)
-            #expect(layout.rowHeight == TerminalFullKeyboardLayout(
-                size: CGSize(width: 390, height: height)).rowHeight)
+        }
+    }
+
+    @Test func customRowsFillTheirDockOrScrollAtTheMinimumKeyHeight() {
+        let insets = EdgeInsets(top: 4, leading: 6, bottom: 8, trailing: 6)
+        for count in 1...7 {
+            for height: CGFloat in [200, 300, 440] {
+                let row = TerminalFullKeyboardLayout.rowHeight(count: count, height: height, insets: insets, spacing: 4)
+                let occupied = row * CGFloat(count) + 4 * CGFloat(count - 1) + 12
+                #expect(row >= 44)
+                #expect(abs(occupied - height) < 0.001 || (row == 44 && occupied > height))
+            }
         }
     }
 }

@@ -180,6 +180,47 @@ struct InputShortcutStripPresentationTests {
         #expect(bottomHeight(row: false, top: true) == 0)
     }
 
+    @MainActor @Test func hostedHeaderReceivesTheSameNavigationAndReleasesTheTerminalInset() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let owner = UIViewController()
+        window.rootViewController = owner
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let canvasID = 70301
+        let barID = 70302
+
+        func content(atTop: Bool) -> some View {
+            VStack(spacing: 0) {
+                KeyboardLayoutProbe(tag: canvasID)
+                TypingNavigationSlot(atTop: atTop) { KeyboardLayoutProbe(tag: barID).frame(height: 44) }
+            }
+            .typingNavigationHeader {
+                AgentDetailHeader(palette: .system, isExpanded: .constant(false), onBack: nil,
+                    controlPlacement: .verticalToolbar)
+            }
+            .environment(\.accessibilityReduceMotion, true)
+        }
+        let host = UIHostingController(rootView: content(atTop: false))
+        host.safeAreaRegions = []
+        owner.addChild(host)
+        host.view.frame = CGRect(x: 0, y: 60, width: 390, height: 320)
+        owner.view.addSubview(host.view)
+        host.didMove(toParent: owner)
+        window.layoutIfNeeded()
+        let canvas = try #require(host.view.viewWithTag(canvasID))
+        let bottom = try #require(host.view.viewWithTag(barID))
+        let before = canvas.bounds.height
+        #expect(abs(bottom.convert(bottom.bounds, to: host.view).maxY - 320) <= 1)
+
+        host.rootView = content(atTop: true)
+        host.view.setNeedsLayout()
+        window.layoutIfNeeded()
+        let top = try #require(host.view.viewWithTag(barID))
+        #expect(abs(top.convert(top.bounds, to: host.view).minY) <= 1)
+        #expect(abs(canvas.bounds.height - before - 44) <= 1)
+    }
+
     @Test func keyRowGesturesAndButtonsChangeOnlyTheCurrentKeyboard() {
         var keys = TerminalKeyConfiguration()
         keys.setKeyRow(false, custom: false)
@@ -223,4 +264,14 @@ struct InputShortcutStripPresentationTests {
         #expect(!presentation.items.contains(.paste))
         #expect(!presentation.items.contains(.more))
     }
+}
+
+private struct KeyboardLayoutProbe: UIViewRepresentable {
+    let tag: Int
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.tag = tag
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {}
 }
