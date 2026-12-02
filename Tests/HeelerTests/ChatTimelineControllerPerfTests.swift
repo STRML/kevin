@@ -64,6 +64,11 @@ struct ChatTimelineControllerPerfTests {
             var text = SwarmPerfFixture.body(bytes: 3_000, seed: 90_001, citing: nil)
             var firstEdit = 0.0
             var worstEdit = 0.0
+            var changedRows: [Int] = []
+            PerfTrace.testCountObserver = { name, amount in
+                if name.description == "chat.apply.changed-rows" { changedRows.append(amount) }
+            }
+            defer { PerfTrace.testCountObserver = nil }
             for edit in 0...Self.streamedEdits {
                 text += "\n\nAnother streamed paragraph, number \(edit), with a few words in it."
                 all[last] = ChatEntry(
@@ -78,6 +83,10 @@ struct ChatTimelineControllerPerfTests {
                 if edit == 0 { firstEdit = milliseconds } else { worstEdit = max(worstEdit, milliseconds) }
             }
             perEntryEdit[count] = worstEdit / Double(count)
+            PerfTrace.testCountObserver = nil
+            let mostChanged = changedRows.max() ?? -1
+            #expect(!changedRows.isEmpty, "no apply reported its changed rows")
+            #expect(mostChanged <= 3, "a streamed edit to one answer changed \(mostChanged) rows at \(count) entries")
 
             let widthBefore = timeline.bounds.width
             start = ContinuousClock.now
@@ -100,16 +109,34 @@ struct ChatTimelineControllerPerfTests {
             }
             #expect(cellsSeen > 0, "no cell appeared while scrolling \(count) entries")
 
+            timeline.setContentOffset(.zero, animated: false)
+            window.layoutIfNeeded()
+            let heightBefore = timeline.contentSize.height
+            var worstTextSizeStep = 0.0
+            controller.setTypography(size: .accessibility2, font: .system)
+            let settleBy = ContinuousClock.now + .seconds(3)
+            repeat {
+                start = ContinuousClock.now
+                window.updateTraitsIfNeeded()
+                window.layoutIfNeeded()
+                worstTextSizeStep = max(worstTextSizeStep, Self.elapsed(start))
+                if timeline.contentSize.height > heightBefore { break }
+                try await Task.sleep(for: .milliseconds(10))
+            } while ContinuousClock.now < settleBy
+            #expect(timeline.contentSize.height > heightBefore, "a larger text size left the content at \(timeline.contentSize.height) pt")
+
             print(
                 "TIMING chat.controller entries=\(count) contentPt=\(Int(timeline.contentSize.height)) "
                     + "firstApplyMs=\(firstApply) firstEditApplyMs=\(firstEdit) worstStreamedEditApplyMs=\(worstEdit) "
-                    + "resizeMs=\(resize) worstScrollStepMs=\(worstScroll)")
+                    + "mostChangedRowsPerEdit=\(mostChanged) resizeMs=\(resize) worstScrollStepMs=\(worstScroll) "
+                    + "worstTextSizeStepMs=\(worstTextSizeStep)")
             if count == 2_000 {
                 #expect(firstApply < 250, "first apply \(firstApply) ms")
                 #expect(firstEdit < 250, "first edit apply \(firstEdit) ms")
                 #expect(worstEdit < 250, "worst streamed edit apply \(worstEdit) ms")
                 #expect(resize < 250, "resize \(resize) ms")
                 #expect(worstScroll < 250, "worst scroll step \(worstScroll) ms")
+                #expect(worstTextSizeStep < 250, "worst text size step \(worstTextSizeStep) ms")
             }
         }
         let low = perEntryEdit[500] ?? 0
