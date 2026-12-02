@@ -55,9 +55,7 @@ struct DiagnosticReport: Identifiable, Equatable, Sendable {
         diagnostic["at"] = began.timeIntervalSince1970
         diagnostic["samples"] = profile.total
         diagnostic["missedSamples"] = profile.missed
-        if profile.total > 0 {
-            diagnostic["stallID"] = hash(of: ["stall": Int(began.timeIntervalSince1970 * 1000)])
-        }
+        diagnostic["stallID"] = hash(of: ["stall": Int(began.timeIntervalSince1970 * 1000)])
         if let first = profile.first {
             let stack: [String: any Sendable] = ["frames": frameJSON(first)]
             diagnostic["firstStack"] = stack
@@ -188,7 +186,8 @@ struct DiagnosticReport: Identifiable, Equatable, Sendable {
         return frames.prefix(frameLimit).map { frame in
             let image = frame["image"] as? String ?? "?"
             if let symbol = frame["symbol"] as? String { return "\(image) \(symbol)" }
-            return "\(image) +\(frame["offset"] as? Int ?? 0)"
+            guard let offset = frame["offset"] as? Int else { return "\(image) \(frame["pc"] as? String ?? "?")" }
+            return "\(image) +\(offset)"
         }
     }
 

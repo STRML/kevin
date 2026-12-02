@@ -135,8 +135,8 @@ struct StallFrame: Equatable, Sendable {
             "pc": "0x" + String(address, radix: 16),
             "image": image,
             "base": "0x" + String(imageBase, radix: 16),
-            "offset": Int(address &- imageBase),
         ]
+        if imageBase != 0 { json["offset"] = Int(clamping: address &- imageBase) }
         if let signed { json["signed"] = "0x" + String(signed, radix: 16) }
         if let uuid { json["uuid"] = uuid }
         if let symbol { json["symbol"] = symbol }
@@ -145,7 +145,8 @@ struct StallFrame: Equatable, Sendable {
 
     /// `image symbol+offset`, or `image +offset` with no symbol: the line the Diagnostics list shows.
     var line: String {
-        symbol.map { "\(image) \($0)" } ?? "\(image) +\(address &- imageBase)"
+        if let symbol { return "\(image) \(symbol)" }
+        return imageBase == 0 ? "? 0x" + String(address, radix: 16) : "\(image) +\(address &- imageBase)"
     }
 }
 

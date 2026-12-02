@@ -82,7 +82,8 @@ def symbolicate(frames: list[dict], images: dict[str, tuple[Path, str]], atos_co
         if uuid in images:
             by_image.setdefault(uuid, []).append(index)
         else:
-            symbol = frame.get("symbol") or f"+{frame.get('offset', 0)}"
+            offset = frame.get("offset")
+            symbol = frame.get("symbol") or (f"+{offset}" if offset is not None else frame.get("pc", "?"))
             lines[index] = f"{frame.get('image', '?')} {symbol} (no dSYM)"
     for uuid, indexes in by_image.items():
         dwarf, arch = images[uuid]

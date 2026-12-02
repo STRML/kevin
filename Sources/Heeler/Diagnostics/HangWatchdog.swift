@@ -129,8 +129,11 @@ final class HangWatchdog: Sendable {
                 stall.profile.miss()
             }
             let seconds = time.timeIntervalSince(stall.began)
-            let due = stall.wrote ? stall.unsaved >= Self.samplesPerWrite
-                : stall.profile.total > 0 || seconds >= Self.markerThreshold
+            // The first stack is written at once, even after a marker that had none.
+            let firstStack = stack != nil && stall.profile.total == 1
+            let due = firstStack
+                || (stall.wrote ? stall.unsaved >= Self.samplesPerWrite
+                    : stall.profile.total > 0 || seconds >= Self.markerThreshold)
             let full = stall.attempts >= Self.mostSamples && stall.unsaved > 0
             guard due || full else {
                 state.stall = stall
@@ -142,15 +145,14 @@ final class HangWatchdog: Sendable {
             return stall
         }
         guard let toWrite else { return }
-        write(toWrite, seconds: time.timeIntervalSince(toWrite.began), isSettled: toWrite.profile.total == 0)
+        write(toWrite, seconds: time.timeIntervalSince(toWrite.began), isSettled: false)
     }
 
-    /// The main thread answered: the stall's last report, unless nothing new is known.
+    /// The main thread answered: the stall's last report, which replaces the ones written while it
+    /// went on. A stall too short to have been written, and too short to be noted, leaves nothing.
     private func finish(_ stall: Stall) {
         let seconds = (stall.endedAt ?? now()).timeIntervalSince(stall.began)
-        let sampled = stall.profile.total > 0
-        let unwritten = !stall.wrote && seconds >= Self.markerThreshold
-        guard unwritten || sampled else { return }
+        guard stall.wrote || seconds >= Self.markerThreshold else { return }
         write(stall, seconds: seconds, isSettled: true)
     }
 

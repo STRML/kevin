@@ -21,14 +21,14 @@ struct HangWatchdogTests {
         let watchdog: HangWatchdog
 
         /// `stacks` are what the sampler answers in turn, the last one for good; none means it cannot sample.
-        init(stacks: [[UInt]] = []) {
+        init(stacks: [[UInt]?] = []) {
             let clock = clock, recorded = recorded, screen = screen, attempts = attempts
             let queue = OSAllocatedUnfairLock(initialState: stacks)
             watchdog = HangWatchdog(
                 now: { clock.now }, context: { screen.withLock { $0 } },
                 sampler: {
                     attempts.withLock { $0 += 1 }
-                    return queue.withLock { $0.count > 1 ? $0.removeFirst() : $0.first }
+                    return queue.withLock { $0.count > 1 ? $0.removeFirst() : ($0.first ?? nil) }
                 },
                 record: { report, isSettled in recorded.withLock { $0.append((report, isSettled)) } })
         }
@@ -84,8 +84,42 @@ struct HangWatchdogTests {
         rig.watchdog.check()
         rig.clock.advance(2.5)
         rig.watchdog.check()
-        #expect(rig.reports.count == 2)
+        #expect(rig.settled.count == 1)
         #expect(Set(rig.reports.map(\.id)).count == 2)
+    }
+
+    @MainActor
+    @Test func aStallThatMissedItsStacksThroughTwoSecondsKeepsOneIdentityThroughTheFirstStack() throws {
+        let rig = Rig(stacks: [nil, nil, nil, nil, [7, 8]])
+        rig.watchdog.mainTicked()
+        for _ in 0..<5 {
+            rig.clock.advance(0.6)
+            rig.watchdog.check()
+        }
+        #expect(rig.reports.count == 2)
+        #expect(rig.settled.isEmpty)
+        let marker = try #require(rig.reports.first)
+        let withStack = try #require(rig.reports.last)
+        #expect(marker.id == withStack.id)
+        #expect(!marker.file.isEmpty && marker.file != withStack.file)
+        #expect(withStack.frames.count == 2)
+
+        let folder = DiagnosticsFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.directory) }
+        let store = DiagnosticsStore(folder: folder)
+        for (report, isSettled) in rig.recorded.withLock({ $0 }) { folder.write(report, isSettled: isSettled) }
+        store.reload()
+        #expect(store.pending(for: "mac").isEmpty)
+
+        rig.watchdog.mainTicked()
+        rig.watchdog.check()
+        let final = try #require(rig.settled.last)
+        #expect(rig.settled.count == 1)
+        folder.write(final, isSettled: true)
+        store.reload()
+        let copied = store.pending(for: "mac")
+        #expect(copied.map(\.id) == [marker.id])
+        #expect(copied.first?.frames.count == 2)
     }
 
     @Test(.serialized) func theContextNamesTheTabAndTheSheetOrRoomOverIt() {
