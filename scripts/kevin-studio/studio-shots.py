@@ -87,20 +87,21 @@ class LayoutRelay:
             if len(self.documents) != 2:
                 return
             (self.documents[RUNNER] / "layout-relay-ready").touch()
-        for image in self.documents[RUNNER].glob("layout--*--*.png"):
-            if image.name in self.copied:
+        for path in self.documents[RUNNER].glob("layout--*--*.*"):
+            if path.suffix not in (".png", ".txt") or path.name in self.copied:
                 continue
-            _, scene, orientation = image.stem.split("--")
+            _, scene, orientation = path.stem.split("--")
             if scene not in SCENES or orientation not in ORIENTATIONS:
-                raise ValueError(f"unknown layout attachment: {image.name}")
-            try:
-                validate_png(image, orientation, self.label)
-            except ValueError as error:
-                self.invalid[image.name] = str(error)
-                continue  # Keep forwarding scene requests and collecting the other captures.
-            self.invalid.pop(image.name, None)
-            atomic_copy(image, self.dest / f"{scene}-{self.label}-{orientation}.png")
-            self.copied.add(image.name)
+                raise ValueError(f"unknown layout attachment: {path.name}")
+            if path.suffix == ".png":
+                try:
+                    validate_png(path, orientation, self.label)
+                except ValueError as error:
+                    self.invalid[path.name] = str(error)
+                    continue  # Keep forwarding scene requests and collecting the other captures.
+                self.invalid.pop(path.name, None)
+            atomic_copy(path, self.dest / f"{scene}-{self.label}-{orientation}{path.suffix}")
+            self.copied.add(path.name)
         for name, source, dest in (("layout-request.json", RUNNER, APP), ("layout-response.json", APP, RUNNER)):
             path = self.documents[source] / name
             try:
@@ -153,7 +154,7 @@ def validate_png(path, orientation, device):
 
 def index(dest, failures):
     rows = ['<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">',
-            '<title>Kevin layout matrix</title><style>body{font:16px system-ui;margin:2rem;background:#fafafa;color:#191919}',
+            '<title>Kevin layout matrix</title><style>body{font:16px system-ui;margin:2rem;color-scheme:dark;background:#191919;color:#fafafa}',
             'section{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:.8rem}figure{margin:0}',
             'img{max-width:100%;height:300px;object-fit:contain}figcaption{margin-top:4px}pre{white-space:pre-wrap}</style>',
             '<h1>Kevin layout matrix</h1>']
@@ -168,7 +169,13 @@ def index(dest, failures):
                 else:
                     missing.append(name)
                     preview = "<strong>Missing capture</strong>"
-                rows.append(f"<figure>{preview}<figcaption>{device} · {orientation}</figcaption></figure>")
+                report = Path(name).with_suffix(".txt").name
+                details = ""
+                if (dest / report).is_file():
+                    count = len((dest / report).read_text().splitlines())
+                    details = f' · <a href="{report}">{count} layout issues</a>'
+                    failures.append(f"{scene}/{device}/{orientation}: {count} layout issues, see {report}")
+                rows.append(f"<figure>{preview}<figcaption>{device} · {orientation}{details}</figcaption></figure>")
         rows.append("</section>")
     if missing:
         failures.append(f"Missing {len(missing)} captures: " + ", ".join(missing))
@@ -188,9 +195,14 @@ def exercise(label, device, testplan, dest, deadline):
         stem = label if attempt == 0 else label + "-retry"
         log = dest / "logs" / f"{stem}.log"
         result = log.with_suffix(".xcresult")
-        if label == DUO_OUTER:
-            device_command("io", "screenConfig", "--display=primary-1", "power", "off", timeout=20)
-            device_command("io", "screenConfig", "--display=primary", "power", "on", timeout=20)
+        # Powering off the inner panel gives SpringBoard a 0x0 LCD-1 mode.
+        # Keep the native panel configuration. XCTest checks the app window and
+        # the relay checks the PNG dimensions before accepting an outer shot.
+        device_command("ui", "appearance", "dark", timeout=20)
+        appearance = device_command("ui", "appearance", timeout=10)
+        if appearance != "dark":
+            raise RuntimeError(f"{label}: expected dark appearance, got {appearance!r}")
+        print(f"SHOTS_APPEARANCE {label} {appearance}", flush=True)
         relay = LayoutRelay(device, label, dest)
         status = run_logged(["xcodebuild", "test-without-building", "-xctestrun", str(testplan),
                              "-destination", f"platform=iOS Simulator,id={device}", "-parallel-testing-enabled", "NO",
