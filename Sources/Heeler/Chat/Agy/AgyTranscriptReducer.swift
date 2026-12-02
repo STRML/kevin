@@ -31,6 +31,9 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
     /// projection: any step that lands elsewhere than the end of the file
     /// starts a new one, and a saved projection of another one is no use.
     private var lineage = UUID()
+    /// Timers and crons launched above the window that still run, so a fire
+    /// or a kill read below it finds them.
+    private var carriedSchedules: [String: ActiveSchedule] = [:]
 
     private mutating func ownCaches() {
         if !isKnownUniquelyReferenced(&toolCache) { toolCache = toolCache.copy() }
@@ -104,6 +107,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
     }
 
     mutating func drop(before offset: UInt64) {
+        carriedSchedules = checkpoint.schedulesLaunched(before: offset)
         ownCaches()
         toolCache.removeAll()
         let dropped = orderedSteps.firstIndex { $0.offset >= offset } ?? orderedSteps.count
@@ -126,7 +130,9 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             projection = saved.projection
             read = saved.count
         } else {
-            projection = Projection(activity: context.activity, windowStart: context.windowStart, toolCache: toolCache)
+            projection = Projection(
+                activity: context.activity, windowStart: context.windowStart, toolCache: toolCache,
+                schedules: carriedSchedules)
             // A fork's file starts where its parent stopped numbering,
             // without the parent's steps.
             if context.windowStart == 0, let first = ordered.first, let index = first.stepIndex, index > 0 {
@@ -423,6 +429,12 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             return saved?.projection.earliestUnfinishedCall
         }
 
+        func schedulesLaunched(before offset: UInt64) -> [String: ActiveSchedule] {
+            lock.lock()
+            defer { lock.unlock() }
+            return saved?.projection.schedulesLaunched(before: offset) ?? [:]
+        }
+
         func save(
             _ projection: Projection, lineage: UUID, activity: ChatAgentActivity, windowStart: UInt64,
             steps: [AgyStep]
@@ -465,10 +477,23 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             return running.filter { !$0.stoppedByRestart }.map(\.callOffset).min()
         }
 
-        init(activity: ChatAgentActivity, windowStart: UInt64 = 0, toolCache: ToolActivityCache) {
+        func schedulesLaunched(before offset: UInt64) -> [String: ActiveSchedule] {
+            schedules.filter { $0.value.callIndex.map { calls[$0].callOffset < offset } ?? true }
+                .mapValues {
+                    ActiveSchedule(
+                        callIndex: nil, isCron: $0.isCron, maxIterations: $0.maxIterations,
+                        timerCondition: $0.timerCondition, firedCount: $0.firedCount)
+                }
+        }
+
+        init(
+            activity: ChatAgentActivity, windowStart: UInt64 = 0, toolCache: ToolActivityCache,
+            schedules: [String: ActiveSchedule] = [:]
+        ) {
             self.activity = activity
             self.windowStart = windowStart
             self.toolCache = toolCache
+            self.schedules = schedules
             open = OpenTurn(turn: nil, isAboveWindow: true, startedAt: nil, isCompact: false)
         }
 
@@ -809,7 +834,11 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                     calls[taskCall].killedByManageTask = true
                 }
                 let workID = Self.taskWorkID(taskID)
-                if let workIndex = backgroundIndexByID[workID], transcript.backgroundWork[workIndex].state == .running {
+                if backgroundIndexByID[workID] == nil, windowStart > 0 {
+                    endBackgroundWork(
+                        id: workID, state: .stopped, offset: result.offset, step: result,
+                        fallbackDate: result.createdAt ?? calls[callIndex].callCreatedAt)
+                } else if let workIndex = backgroundIndexByID[workID], transcript.backgroundWork[workIndex].state == .running {
                     endBackgroundWork(
                         id: workID, state: .stopped, offset: result.offset, step: result,
                         fallbackDate: result.createdAt ?? calls[callIndex].callCreatedAt)

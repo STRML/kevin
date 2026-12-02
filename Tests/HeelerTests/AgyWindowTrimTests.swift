@@ -147,10 +147,30 @@ struct AgyWindowTrimTests {
     private struct StepList {
         var steps: [JSONValue] = []
 
-        mutating func add(_ source: String, _ type: String, content: String? = nil, calls: KeyValuePairs<String, JSONValue> = [:]) {
+        mutating func add(
+            _ source: String, _ type: String, status: String = "DONE", content: String? = nil,
+            calls: KeyValuePairs<String, JSONValue> = [:]
+        ) {
             steps.append(
                 AgyWindowTrimTests.dated(
-                    AgyToolActivityTests.step(steps.count, source, type, content: content, calls: calls), at: steps.count))
+                    AgyToolActivityTests.step(steps.count, source, type, status: status, content: content, calls: calls),
+                    at: steps.count))
+        }
+
+        /// A command or timer sent to the background; returns its task id.
+        mutating func launchBackground(_ kind: String) -> String {
+            let conversation = AgyWindowTrimTests.subagentID
+            let call: JSONValue =
+                kind == "timer"
+                ? .object(["DurationSeconds": .number(600), "Prompt": .string("check")])
+                : .object(["CommandLine": .string("sleep 600")])
+            add("MODEL", "PLANNER_RESPONSE", calls: [kind == "timer" ? "schedule" : "run_command": call])
+            let task = steps.count
+            add(
+                "MODEL", "GENERIC", status: "RUNNING",
+                content: AgyToolActivityTests.background(
+                    conversation, task: task, kind == "timer" ? "Timer: 10m, Prompt: check" : "sleep 600"))
+            return "\(conversation)/task-\(task)"
         }
 
         mutating func launchSubagent(_ id: String) {
@@ -206,6 +226,34 @@ struct AgyWindowTrimTests {
         #expect(result.trimmed, "\(ending): the window was never trimmed, so it tested nothing")
         let last = try #require(result.last)
         #expect(Self.runningWork(last.transcript).isEmpty, "\(ending): the subagent still shows as running")
+    }
+
+    @Test(arguments: ["command", "timer"], ["finish", "kill", "fire"], [1, 3])
+    func aCommandOrTimerLaunchedAboveTheCutEndsWhenItsFinishKillOrFireIsReadAfterIt(
+        kind: String, ending: String, linesPerPoll: Int
+    ) async throws {
+        var list = StepList()
+        list.add("USER_EXPLICIT", "USER_INPUT", content: "<USER_REQUEST>\nWatch the build\n</USER_REQUEST>")
+        let task = list.launchBackground(kind)
+        list.filler(10)
+        switch ending {
+        case "finish":
+            list.message(from: "system", "Task id \"\(task)\" finished with result:\nCommand exited with code 0.")
+        case "kill":
+            list.add(
+                "MODEL", "PLANNER_RESPONSE",
+                calls: ["manage_task": .object(["Action": .string("kill"), "TaskId": .string(task)])])
+            list.add("MODEL", "GENERIC", content: "Killed task.")
+        default: list.message(from: task, "check")
+        }
+        list.filler(10)
+        let file = list.jsonl
+        let result = await Self.followAndCompareRunningWork(
+            file.lines, data: file.data, label: "\(kind) \(ending)", cap: 2, linesPerPoll: linesPerPoll)
+        #expect(result.trimmed, "\(kind) \(ending): the window was never trimmed, so it tested nothing")
+        let last = try #require(result.last)
+        let ends = !(kind == "command" && ending == "fire")
+        #expect(Self.runningWork(last.transcript).isEmpty == ends, "\(kind) \(ending): running work at the end")
     }
 
     @Test func manyLaunchCutAndFinishCyclesLeaveABoundedWorkListThatKeepsWhatStillRuns() async throws {
