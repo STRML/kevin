@@ -459,7 +459,7 @@ struct InputShortcutStripPresentationTests {
             _ = try await switcher(atTop: false, restingTop: restingCanvasTop)
         }
 
-        @MainActor @Observable private final class BarMeasurement {
+        @MainActor @Observable fileprivate final class BarMeasurement {
             var band: NavigationBarBand?
         }
 
