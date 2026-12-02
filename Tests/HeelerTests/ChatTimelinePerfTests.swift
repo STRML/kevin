@@ -135,19 +135,17 @@ struct ChatTimelinePerfTests {
         #expect(growth.high <= growth.low * 2 + 0.01, "per entry: \(growth.high) ms at 4,000 against \(growth.low) ms at 500")
     }
 
+    #if DEBUG && targetEnvironment(simulator)
     private static func relievedFootprintMB() -> Double? {
-        #if DEBUG && targetEnvironment(simulator)
-            malloc_zone_pressure_relief(nil, 0)
-            guard let sample = try? ProcessMemorySample.current() else { return nil }
-            return Double(sample.footprintBytes) / 1_048_576
-        #else
-            return nil
-        #endif
+        malloc_zone_pressure_relief(nil, 0)
+        guard let sample = try? ProcessMemorySample.current() else { return nil }
+        return Double(sample.footprintBytes) / 1_048_576
     }
 
     /// What a conversation holds in memory once its rows are built: a phone that is killed is a phone that held too much.
     @Test func theRowsOfALongConversationHoldTheSameBytesPerEntryAtEveryLength() async throws {
         var perEntry: [Int: Double] = [:]
+        // Process-wide: other suites in the same process move this delta, so read it from a focused run or repeats.
         for count in [500, 2_000, 4_000] {
             let before = try #require(Self.relievedFootprintMB(), "the process footprint could not be read")
             let entries = Self.entries(count)
@@ -165,6 +163,7 @@ struct ChatTimelinePerfTests {
         let high = try #require(perEntry[4_000])
         #expect(high <= low * 2 + 4_096, "bytes per entry: \(high) at 4,000 against \(low) at 500")
     }
+    #endif
 
     @Test func comparingTwoMaterialisationsOfALongConversationFitsTheMainThreadStep() {
         for count in Self.counts {

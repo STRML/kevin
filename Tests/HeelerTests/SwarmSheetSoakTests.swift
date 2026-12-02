@@ -50,31 +50,67 @@ struct SwarmSheetSoakTests {
     }
 
     /// A 1 ms ticker on the main actor: the longest gap between its ticks while a step runs is the longest the
-    /// main actor was held without a suspension point.
+    /// main actor was held without a suspension point. `stop` also counts the gap since the last tick, so a step
+    /// that never yields, or one that blocks after its last suspension, is still seen.
     @MainActor private final class StallProbe {
-        private(set) var worst = 0.0
+        private var worst = 0.0
+        private var lastTick = ContinuousClock.now
+        private var generation = 0
         private var task: Task<Void, Never>?
 
+        private static func milliseconds(_ duration: Duration) -> Double {
+            Double(duration.components.attoseconds) / 1e15 + Double(duration.components.seconds) * 1000
+        }
+
         func start() {
+            generation += 1
+            let mine = generation
             worst = 0
-            let began = ContinuousClock.now
+            lastTick = ContinuousClock.now
             task = Task { @MainActor [weak self] in
-                var last = began
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(1))
+                    guard let self, self.generation == mine else { return }
                     let now = ContinuousClock.now
-                    let gap = Double((now - last).components.attoseconds) / 1e15 + Double((now - last).components.seconds) * 1000
-                    self?.worst = max(self?.worst ?? 0, gap)
-                    last = now
+                    self.worst = max(self.worst, Self.milliseconds(now - self.lastTick))
+                    self.lastTick = now
                 }
             }
         }
 
         func stop() -> Double {
+            generation += 1
             task?.cancel()
             task = nil
-            return worst
+            return max(worst, Self.milliseconds(ContinuousClock.now - lastTick))
         }
+    }
+
+    private static func block(milliseconds: Int) {
+        let end = ContinuousClock.now + .milliseconds(milliseconds)
+        while ContinuousClock.now < end {}
+    }
+
+    @Test func theStallProbeSeesAStepThatNeverYields() {
+        let probe = StallProbe()
+        probe.start()
+        Self.block(milliseconds: 60)
+        #expect(probe.stop() >= 55)
+    }
+
+    @Test func theStallProbeSeesABlockAfterTheLastSuspension() async throws {
+        let probe = StallProbe()
+        probe.start()
+        try await Task.sleep(for: .milliseconds(5))
+        Self.block(milliseconds: 60)
+        #expect(probe.stop() >= 55)
+    }
+
+    @Test func theStallProbeStaysQuietWhileTheMainActorIsFree() async throws {
+        let probe = StallProbe()
+        probe.start()
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(probe.stop() < 25)
     }
 
     private static func milliseconds(since start: ContinuousClock.Instant) -> Double {
@@ -342,6 +378,7 @@ struct SwarmSheetSoakTests {
             window.rootViewController = nil
             previousKeyWindow?.makeKey()
         }
+        let relievedUnmounted = Self.relievedFootprint()
         presentation.open = true
         var list: UICollectionView?
         let deadline = ContinuousClock.now + .seconds(8)
@@ -355,7 +392,8 @@ struct SwarmSheetSoakTests {
             }
             try await Task.sleep(for: .milliseconds(20))
         } while ContinuousClock.now < deadline
-        let mounted = try #require(list, "the real sheet never showed \(held) rows")
+        var mounted: UICollectionView? = try #require(list, "the real sheet never showed \(held) rows")
+        weak var weakList = mounted
         try await Task.sleep(for: .milliseconds(300))
         let relievedStart = Self.relievedFootprint()
 
@@ -392,20 +430,26 @@ struct SwarmSheetSoakTests {
                 Sample(
                     milliseconds: milliseconds, deferredLayoutMilliseconds: deferredLayoutMilliseconds,
                     footprint: Self.footprint(), rows: counts.rows, parsed: counts.parsed,
-                    heights: counts.heights, posts: mounted.numberOfItems(inSection: 0),
+                    heights: counts.heights, posts: mounted?.numberOfItems(inSection: 0) ?? -1,
                     stepWallMilliseconds: stepWallMilliseconds, mainStallMilliseconds: mainStallMilliseconds))
         }
         let relievedEnd = Self.relievedFootprint()
+        mounted = nil
+        list = nil
         presentation.open = false
-        for _ in 0..<10 {
+        let dismissDeadline = ContinuousClock.now + .seconds(5)
+        repeat {
             try await Task.sleep(for: .milliseconds(100))
             window.layoutIfNeeded()
-        }
+        } while ContinuousClock.now < dismissDeadline && (weakList != nil || host.presentedViewController != nil)
+        let listReleased = weakList == nil
         let relievedAfterDismiss = Self.relievedFootprint()
         print(
-            "GROWTH \(label).relieved posts=\(held) startMB=\(relievedStart) endMB=\(relievedEnd) "
-                + "afterDismissMB=\(relievedAfterDismiss) heldMB=\(relievedEnd - relievedStart) "
-                + "keptAfterDismissMB=\(relievedAfterDismiss - relievedStart)")
+            "GROWTH \(label).relieved posts=\(held) unmountedMB=\(relievedUnmounted) startMB=\(relievedStart) "
+                + "endMB=\(relievedEnd) afterDismissMB=\(relievedAfterDismiss) heldMB=\(relievedEnd - relievedStart) "
+                + "endToDismissMB=\(relievedAfterDismiss - relievedEnd) startToDismissMB=\(relievedAfterDismiss - relievedStart) "
+                + "dismissVsUnmountedMB=\(relievedAfterDismiss - relievedUnmounted) listReleased=\(listReleased)")
+        #expect(listReleased, "the board's collection view was alive 5 s after the sheet was dismissed")
         try Self.report(samples, held: held, label: label)
         let steps = chat.agySwarm?.members.map(\.steps).max() ?? 0
         if workersAdvance { #expect(steps >= 10, "the worker transcripts advanced to \(steps) steps") }
