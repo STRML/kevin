@@ -100,7 +100,7 @@ struct SwarmSheetAccumulationTests {
                 await follower.poll(
                     root: Self.root, coordinatorID: Self.coordinatorID, hasSwarmHint: true,
                     files: files.hostFiles(), at: Self.baseDate.addingTimeInterval(Double(cycle)),
-                    isCancellation: { _ in false }))
+                    isCancellation: { @Sendable _ in false }))
             if next != held { held = next }
             model.warm(swarm: next)
             let tail = Array(next.boardPosts.suffix(30))
