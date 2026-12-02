@@ -26,6 +26,8 @@ struct CmuxPanePredictionTests {
         var typed: [CmuxPaneAttach.Input] = []
         var pump: Task<Void, Never>?
         var painted = 0
+        /// Whether any painted frame ever carried an underlined guess, even one taken away again at once.
+        var drewAGuess = false
         var heard: ContinuousClock.Instant
 
         init(
@@ -56,6 +58,7 @@ struct CmuxPanePredictionTests {
                         guard let self else { return }
                         model.feed(bytes)
                         painted += 1
+                        if !underlined().isEmpty { drewAGuess = true }
                     }
                 } catch {}
             }
@@ -279,6 +282,7 @@ struct CmuxPanePredictionTests {
         try await settles { fixture.typed == [.text("hi")] }
         try await quiet()
         #expect(fixture.underlined().isEmpty)
+        #expect(!fixture.drewAGuess)
         await fixture.finish()
     }
 
