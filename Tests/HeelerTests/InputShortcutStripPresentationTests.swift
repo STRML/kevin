@@ -166,6 +166,34 @@ struct InputShortcutStripPresentationTests {
         #expect(system.contentInset == 300)
     }
 
+    @MainActor @Test func hidingTheRowAndMovingNavigationReleaseTheirExactHeights() {
+        func bottomHeight(row: Bool, top: Bool) -> CGFloat {
+            let chrome = VStack(spacing: 0) {
+                TerminalQuickRowSlot(shown: row) { Color.clear.frame(height: 48) }
+                TypingNavigationSlot(atTop: top) { Color.clear.frame(height: 44) }
+            }
+            return UIHostingController(rootView: chrome).sizeThatFits(in: CGSize(width: 390, height: 400)).height
+        }
+        let original = bottomHeight(row: true, top: false)
+        #expect(original - bottomHeight(row: false, top: false) == 48)
+        #expect(original - bottomHeight(row: true, top: true) == 44)
+        #expect(bottomHeight(row: false, top: true) == 0)
+    }
+
+    @Test func keyRowGesturesAndButtonsChangeOnlyTheCurrentKeyboard() {
+        var keys = TerminalKeyConfiguration()
+        keys.setKeyRow(false, custom: false)
+        #expect(!TerminalKeyConfiguration(rawValue: keys.rawValue).showsNativeRow)
+        keys.setKeyRow(true, custom: false)
+        keys.hideKeyRow(after: CGSize(width: 48, height: 10), custom: false)
+        #expect(keys.showsNativeRow)
+        keys.hideKeyRow(after: CGSize(width: 3, height: 40), custom: false)
+        #expect(!keys.showsNativeRow)
+        keys.setKeyRow(true, custom: true)
+        let restored = TerminalKeyConfiguration(rawValue: keys.rawValue)
+        #expect(restored.showsCustomRow && !restored.showsNativeRow)
+    }
+
     @Test func agentTerminalHasOneScrollableRowOfKeys() {
         let items = InputShortcutStripPresentation(surface: .agentComposer).items
         #expect(Array(items.prefix(8)) == [
