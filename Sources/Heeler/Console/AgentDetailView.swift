@@ -598,6 +598,7 @@ struct AgentDetailView: View {
                             selectSurface: { selectSurface($0) })
                     }
                     .equatable()
+                    .usesAgentDetailToolbar()
                 }
             } else {
                 AgentTerminalView(
@@ -645,6 +646,7 @@ struct AgentDetailView: View {
                     // view; the build before that swap is a placeholder and
                     // must not spend the keyboard handoff meant for the real one.
                     inheritsKeyboardHandoff: !permitsRetention || retainedAgent != nil || isOwnViewer)
+                .usesAgentDetailToolbar()
                 .id(ObjectIdentifier(attach))
             }
         }
