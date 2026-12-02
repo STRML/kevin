@@ -163,42 +163,27 @@ struct CmuxPaneAttachTests {
         Task { var output = session.output.makeAsyncIterator(); while !Task.isCancelled, (try? await output.next()) != nil {} }
     }
 
-    @Test(.timeLimit(.minutes(1))) func aReplacementDialogDropsTheHeldChoiceAndASecondTapStartsANewSelection() async throws {
+    @Test(.timeLimit(.minutes(1))) func aTapOnTheSameChoiceOfAnotherDialogStartsANewHoldWithoutSending() async throws {
         let held = try await HeldTap()
         let colours = try dialogFingerprint("claude-39-c8-phone-question-titled-rule")
         let sizes = try dialogFingerprint("claude-08-c4-auq-q1")
         #expect(colours != sizes)
-        held.shown.dialog = colours
         held.confirmation.tap(try held.cell(row: 2), reading: held.reading(.option(2), "Large", of: colours), enabled: true)
-        let painting = reading(held.session)
-        defer { painting.cancel() }
-        try await held.paint(["Which colour?", "1. Red", "2. Green"], sequence: 1)
-        held.shown.dialog = sizes
-        held.confirmation.keep(whileDialog: colours) { _ in true }
-        #expect(held.confirmation.held != nil)
-        held.confirmation.keep(whileDialog: sizes) { _ in true }
-        #expect(held.confirmation.held == nil)
-        held.confirmation.send()
-        #expect(held.confirmation.tap(try held.cell(row: 2, showing: ["Which colour?", "1. Red", "2. Green"]),
-                                      reading: held.reading(.option(2), "Green", of: sizes), enabled: true))
+        #expect(held.confirmation.tap(try held.cell(row: 2), reading: held.reading(.option(2), "Green", of: sizes), enabled: true))
         try await held.quiet()
         #expect(held.confirmation.held?.label == "Green")
         #expect(held.wheel.writes.isEmpty)
         await held.session.end()
     }
 
-    @Test(.timeLimit(.minutes(1))) func aStatusLineRepaintingEverySecondKeepsTheHoldAndSendClicksTheChoiceOnce() async throws {
+    @Test(.timeLimit(.minutes(1))) func aStatusLineRepaintingEverySecondStillLetsSendClickTheChoiceOnce() async throws {
         let held = try await HeldTap()
         let question = try dialogFingerprint("claude-39-c8-phone-question-titled-rule")
         held.shown.dialog = question
         held.confirmation.tap(try held.cell(row: 2), reading: held.reading(.option(2), "Large", of: question), enabled: true)
         let painting = reading(held.session)
         defer { painting.cancel() }
-        for second in 1...5 {
-            try await held.paint(["working \(second)s"], sequence: second)
-            held.confirmation.keep(whileDialog: question) { held.shown.rows[$0] != nil }
-            #expect(held.confirmation.held?.label == "Large", "second \(second)")
-        }
+        for second in 1...5 { try await held.paint(["working \(second)s"], sequence: second) }
         held.confirmation.send()
         try await settles { !held.wheel.writes.isEmpty }
         try await held.quiet()
@@ -207,7 +192,7 @@ struct CmuxPaneAttachTests {
         await held.session.end()
     }
 
-    @Test(.timeLimit(.minutes(1))) func aDialogShiftedDownOneRowKeepsTheHoldAndTheClickLandsOnTheMovedRow() async throws {
+    @Test(.timeLimit(.minutes(1))) func sendAfterTheDialogShiftedDownOneRowClicksTheMovedRow() async throws {
         let held = try await HeldTap()
         let question = try dialogFingerprint("claude-39-c8-phone-question-titled-rule")
         held.shown.dialog = question
@@ -216,8 +201,6 @@ struct CmuxPaneAttachTests {
         defer { painting.cancel() }
         held.shown.rows[.option(2)] = 3
         try await held.paint(["", "", "", "  2. Large"], sequence: 1)
-        held.confirmation.keep(whileDialog: question) { held.shown.rows[$0] != nil }
-        #expect(held.confirmation.held?.label == "Large")
         held.confirmation.send()
         try await settles { !held.wheel.writes.isEmpty }
         try await held.quiet()
@@ -225,17 +208,19 @@ struct CmuxPaneAttachTests {
         await held.session.end()
     }
 
-    @Test(.timeLimit(.minutes(1))) func aDialogThatNoLongerOffersTheChoiceDropsTheHoldAndSendWritesNothing() async throws {
+    @Test(.timeLimit(.minutes(1))) func sendWithNoCellToAimAtWritesNothingAndKeepsTheHoldForTheNextSend() async throws {
         let held = try await HeldTap()
-        let question = try dialogFingerprint("claude-39-c8-phone-question-titled-rule")
-        held.shown.dialog = question
-        held.confirmation.tap(try held.cell(row: 2), reading: held.reading(.option(2), "Large", of: question), enabled: true)
+        held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
         held.shown.rows[.option(2)] = nil
-        held.confirmation.keep(whileDialog: question) { held.shown.rows[$0] != nil }
-        #expect(held.confirmation.held == nil)
         held.confirmation.send()
         try await held.quiet()
         #expect(held.wheel.writes.isEmpty)
+        #expect(held.confirmation.held?.label == "Large")
+        held.shown.rows[.option(2)] = 2
+        held.confirmation.send()
+        try await settles { !held.wheel.writes.isEmpty }
+        try await held.quiet()
+        #expect(held.clicks() == [[3, 2]])
         await held.session.end()
     }
 

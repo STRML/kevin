@@ -84,6 +84,9 @@ struct TerminalDialogLayout: Equatable {
         var activationColumn: Int?
     }
     let tracksMouse: Bool
+    /// Whether the displayed text agrees with the Host's screen on every row. Without it `targets` is
+    /// empty because the two have not met yet, not because the dialog has no choices.
+    private(set) var verified = false
     private(set) var targets: [Target] = []
     var keyTargets: [Target] { tracksMouse ? [] : targets }
     var accessibilityTargets: [Target] { tracksMouse ? targets.filter { $0.activationColumn != nil } : targets }
@@ -95,6 +98,7 @@ struct TerminalDialogLayout: Equatable {
         // The host-loop grid and Ghostty paint arrive independently. A matching option alone
         // cannot distinguish two questions with the same Yes/No rows.
         guard Self.matches(screen: screen, viewport: viewport, columns: columns, firstRow: firstRow) else { return }
+        verified = true
         var hiddenChoices: Set<TerminalDialogChoice> = []
         var encountered: Set<TerminalDialogChoice> = []
         for span in dialog.terminalChoices where screen.rows.indices.contains(span.row) {
@@ -243,21 +247,31 @@ final class TerminalClickConfirmation {
         return true
     }
 
-    /// Clicks the held choice where it is now. Nothing is sent when the dialog or the choice has gone, or
-    /// when input was accepted since the tap.
+    /// Clicks the held choice where it is now. With no cell to aim at yet (the screen and the Host's
+    /// have not met) nothing is sent and the hold stays; input accepted since the tap, or a dialog
+    /// that is gone, ends it.
     func send() {
-        guard let current = held else { return }
+        guard let current = held, let fresh = resolve(current.choice, current.dialog) else { return }
         release()
-        guard let fresh = resolve(current.choice, current.dialog), fresh.epoch == current.target.epoch,
-              fresh.acceptedInput == current.target.acceptedInput else { return }
+        guard fresh.epoch == current.target.epoch, fresh.acceptedInput == current.target.acceptedInput else { return }
         deliver(fresh)
     }
 
-    /// Releases the hold unless `dialog` is the one that was tapped and `offers` still has its choice.
-    /// Nothing else on the screen counts.
-    func keep(whileDialog dialog: DialogFingerprint?, offers: (TerminalDialogChoice) -> Bool) {
+    /// Releases the hold unless `Self.holds` says it survives this read of the screen.
+    func keep(dialog: BlockedDialog?, layout: TerminalDialogLayout?) {
         guard let current = held else { return }
-        if current.dialog != dialog || !offers(current.choice) { release() }
+        if !Self.holds(current, dialog: dialog, layout: layout) { release() }
+    }
+
+    /// Whether a hold survives a read of the screen. It does while the dialog is the one that was
+    /// tapped and the program still reads the mouse; every other row, and the dialog's place on
+    /// the screen, do not matter. A layout built from text the Host's screen has not met yet knows
+    /// no cells, so it neither keeps nor drops the hold; one that has met it must still offer the
+    /// choice.
+    static func holds(_ held: Held, dialog: BlockedDialog?, layout: TerminalDialogLayout?) -> Bool {
+        guard dialog?.fingerprint == held.dialog, let layout, layout.tracksMouse else { return false }
+        guard layout.verified else { return true }
+        return layout.targets.contains { $0.choice == held.choice && $0.activationColumn != nil }
     }
 
     /// The dialog moved with the hold kept: whatever marks the held choice is drawn again.

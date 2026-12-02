@@ -158,10 +158,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
             TerminalDialogLayout(dialog: $0, screen: read, viewport: viewport, columns: mapper.columns,
                                  firstRow: top, live: viewport.count == mapper.rows, tracksMouse: grid.tracksMouse)
         } }
-        view.clickConfirmation?.keep(whileDialog: dialog?.fingerprint) { choice in
-            newLayout?.tracksMouse == true
-                && newLayout?.targets.contains { $0.choice == choice && $0.activationColumn != nil } == true
-        }
+        view.clickConfirmation?.keep(dialog: dialog, layout: newLayout)
         if previous != dialog || newLayout != layout {
             let armed = arm.choice != nil
             if grid.tracksMouse && layout?.tracksMouse == false { clear() } else { disarm() }
