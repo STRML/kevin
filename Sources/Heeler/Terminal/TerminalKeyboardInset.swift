@@ -275,7 +275,8 @@ final class TerminalKeyboardInset {
         coalesceTask = Task { [weak self] in
             try? await sleep(Self.coalesceDelay)
             guard !Task.isCancelled else { return }
-            self?.apply(height)
+            guard let self else { return }
+            self.apply(self.coalescingHeight)
         }
     }
 
@@ -700,9 +701,8 @@ final class TerminalKeyboardInset {
                 activationState: scene.activationState)
         else { return nil }
         let frameInWindow = window.convert(endFrame, from: window.screen.coordinateSpace)
-        return insetHeight(
-            covered: window.bounds.intersection(frameInWindow).height,
-            bottomSafeArea: contentBottomInset ?? window.safeAreaInsets.bottom)
+        return frameCoverage(frameInWindow, bounds: window.bounds, homeIndicator: window.safeAreaInsets.bottom,
+            contentBottom: contentBottomInset ?? window.safeAreaInsets.bottom, isGuide: false)
     }
 
     /// How far the keyboard reaches above the terminal's bottom edge as the
@@ -719,12 +719,37 @@ final class TerminalKeyboardInset {
                 activationState: scene.activationState),
             let guideFrame = keyboardLayoutGuideFrame(in: window)
         else { return nil }
-        let frame = window.bounds.intersection(guideFrame)
-        let includesBottomSafeArea = abs(frame.maxY - window.bounds.maxY) <= 1
-        return insetHeight(
-            covered: frame.height,
-            bottomSafeArea: includesBottomSafeArea
-                ? contentBottomInset ?? window.safeAreaInsets.bottom : 0)
+        return frameCoverage(guideFrame, bounds: window.bounds, homeIndicator: window.safeAreaInsets.bottom,
+            contentBottom: contentBottomInset ?? window.safeAreaInsets.bottom, isGuide: true)
+    }
+
+    /// A docked frame may end at the window edge or the safe-area edge.
+    /// Its top, measured against the actual content bottom, is the same.
+    nonisolated static func frameCoverage(_ frame: CGRect, bounds: CGRect, homeIndicator: CGFloat,
+                                          contentBottom: CGFloat, isGuide: Bool) -> CGFloat {
+        let visible = bounds.intersection(frame)
+        guard !visible.isEmpty else { return 0 }
+        let atWindowEdge = abs(visible.maxY - bounds.maxY) <= 1
+        let atSafeEdge = abs(visible.maxY - (bounds.maxY - homeIndicator)) <= 1
+        if atWindowEdge || atSafeEdge {
+            return max(0, bounds.maxY - contentBottom - visible.minY)
+        }
+        return insetHeight(covered: visible.height, bottomSafeArea: isGuide ? 0 : contentBottom)
+    }
+
+    /// A tab bar can leave during the same keyboard presentation. Keep the
+    /// window-space target and update the amount this content has to move.
+    func contentEdgeDidChange() {
+        guard let window, capturesPresentedHeight, !isHoldingHandoffHeight,
+              keyboardRideTarget > 0, let bottom = Self.contentBottomInset(of: contentAnchor, in: window),
+              abs(keyboardRideContentInset - bottom) > 0.5 else { return }
+        let adjusted = Self.insetHeight(covered: keyboardRideTarget, bottomSafeArea: bottom)
+        keyboardRideContentInset = bottom
+        if coalesceTask != nil {
+            coalescingHeight = adjusted
+        } else {
+            apply(adjusted)
+        }
     }
 
     /// How far above `window`'s bottom edge a terminal containing `anchor`

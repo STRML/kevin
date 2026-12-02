@@ -1201,7 +1201,7 @@ struct AgentTerminalView: View {
                 },
                 onView: { window, view in
                     keyboardInset.attach(to: window, contentAnchor: view)
-                })
+                }, onLayout: keyboardInset.contentEdgeDidChange)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
@@ -2266,7 +2266,7 @@ private struct AttachLinksView: View {
     }
 }
 
-private struct AgentTerminalKeyboardInsetModifier: ViewModifier {
+struct AgentTerminalKeyboardInsetModifier: ViewModifier {
     let height: CGFloat
 
     func body(content: Content) -> some View {

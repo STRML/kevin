@@ -562,7 +562,7 @@ struct AgentChatSurfaceView: View {
                 },
                 onView: { window, view in
                     keyboardInset.attach(to: window, contentAnchor: view)
-                })
+                }, onLayout: keyboardInset.contentEdgeDidChange)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
