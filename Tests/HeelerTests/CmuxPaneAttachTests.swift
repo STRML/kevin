@@ -44,8 +44,9 @@ struct CmuxPaneAttachTests {
             confirmation.deliver = { [attach] in attach.click($0) }
         }
 
-        func cell(row: Int) throws -> CmuxPaneAttach.MouseTarget {
-            try #require(attach.mouseTarget(column: 3, row: row, size: size, viewport: Array(repeating: "", count: 6)))
+        func cell(row: Int, showing lines: [String] = []) throws -> CmuxPaneAttach.MouseTarget {
+            let viewport = lines + Array(repeating: "", count: max(0, size.rows - lines.count))
+            return try #require(attach.mouseTarget(column: 3, row: row, size: size, viewport: viewport))
         }
 
         func quiet() async throws { try await Task.sleep(for: .milliseconds(50)) }
@@ -125,9 +126,11 @@ struct CmuxPaneAttachTests {
         let held = try await HeldTap()
         let first = try held.cell(row: 2)
         held.confirmation.tap(first, reading: held.large, enabled: true)
-        held.wheel.paint(columns: 20, rows: 6, mouse: true, lines: ["Which colour?", "1. Red", "2. Green"], sequence: 1)
-        try await settles { (try? held.cell(row: 2))?.grid != first.grid }
-        let replacement = try held.cell(row: 2)
+        let question = ["Which colour?", "1. Red", "2. Green"]
+        held.wheel.paint(columns: 20, rows: 6, mouse: true, lines: question, sequence: 1)
+        let viewport = question + Array(repeating: "", count: held.size.rows - question.count)
+        try await settles { held.attach.mouseTarget(column: 3, row: 2, size: held.size, viewport: viewport) != nil }
+        let replacement = try held.cell(row: 2, showing: question)
         held.confirmation.keep(whileGridIs: first.grid)
         #expect(held.confirmation.held != nil)
         held.confirmation.keep(whileGridIs: replacement.grid)
