@@ -82,6 +82,9 @@ final class TerminalScrollSlideDriver {
     /// saw no new rows: what a frame's row looked like before the frame, kept
     /// so a frame already on screen when its rows are read still shows as changed.
     private var idlePixels: [Int: Int] = [:]
+    /// The row this tick already hashed for a frame's probe, so a compensation on the same tick keeps that
+    /// read as the new baseline in place of hashing the row again.
+    private var tickPixelRead: (row: Int, pixels: Int)?
     /// The frame token when those pixels were read, and how many more ticks to
     /// read them again: the pixels change only after the token does, a frame
     /// late at most, so an unmoved token needs no new read and a quiet screen
@@ -212,6 +215,7 @@ final class TerminalScrollSlideDriver {
     @discardableResult
     func tick(at now: Duration) -> Bool {
         guard slide != nil else { return false }
+        tickPixelRead = nil
         guard surface.isEligible() else {
             cancel()
             return false
@@ -291,14 +295,18 @@ final class TerminalScrollSlideDriver {
     /// first when it slides down, the last when it slides up) while no frame is
     /// pending. A drag that reverses forgets it, and the next read takes the
     /// other end.
-    private func captureIdlePixels() {
+    private func captureIdlePixels(reusing read: (row: Int, pixels: Int)? = nil) {
         idlePixels = [:]
         let total = surface.rows()
         guard !observing, slide != nil, total > 0 else { return }
         let top = min(bands.top, total - 1)
         let bottom = max(top, total - 1 - bands.bottom)
         let row = (slide?.offset ?? 0) < 0 ? bottom : top
-        if let pixels = surface.rowPixels(row) { idlePixels[row] = pixels }
+        if let read, read.row == row {
+            idlePixels[row] = read.pixels
+        } else if let pixels = surface.rowPixels(row) {
+            idlePixels[row] = pixels
+        }
     }
 
     /// The first scrolling row when the picture slides down, the last when it
@@ -335,19 +343,22 @@ final class TerminalScrollSlideDriver {
         baseline = held.rows
         compensations += 1
         slide?.gridShifted(rows: held.shift)
+        let sameMask = held.bands == bands
         bands = held.bands
         guard surface.pin(bands) else { return cancel() }
         showOffset(easing: false)
         idleToken = surface.frameToken()
         idleRefreshes = 1
         rowReadAllowance = 0
-        captureIdlePixels()
+        captureIdlePixels(reusing: sameMask ? tickPixelRead : nil)
     }
 
     ///Whether the probe row's pixels changed; nil when there is no probe.
     private func pixelsShown(_ held: Pending) -> Bool? {
         guard let probe = held.probe else { return nil }
-        return surface.rowPixels(probe.row).map { $0 != probe.before } ?? false
+        guard let pixels = surface.rowPixels(probe.row) else { return false }
+        tickPixelRead = (probe.row, pixels)
+        return pixels != probe.before
     }
 
     /// The fallback with no probe row: a display frame after the token changes.
