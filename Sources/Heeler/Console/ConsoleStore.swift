@@ -262,6 +262,8 @@ final class ConsoleStore {
     @ObservationIgnored private let usageSettings: AgentUsageSettings
     /// The GitHub tab's lists (ADR 0065).
     let gitHub: GitHubStore
+    /// The Swarms tab: which Hosts have the swarm CLI, and the boards running on them.
+    @ObservationIgnored lazy var swarmTab: SwarmTabStore = makeSwarmTab()
     /// The connection on which each record's gh last needed the macOS
     /// desktop session, by its transport generation.
     @ObservationIgnored private var gitHubDesktopRoutes: [Host.ID: UInt64] = [:]
@@ -472,6 +474,7 @@ final class ConsoleStore {
         let hosts = catalogHosts.filter(\.serverKind.isConfirmed)
         let incoming = Dictionary(hosts.map { ($0.id, $0) }) { _, last in last }
         catalog = hosts
+        updateSwarmTab()
         applyUsageChoices()
         // A tmux Host's stored paths are what a connection last resolved (ADR
         // 0044), and a Rex Host's first stored socket what one looked up (ADR
@@ -3412,6 +3415,7 @@ final class ConsoleStore {
     /// usually already known to the transport, which learned it connecting.
     /// A core Host's Add needs it too, once an Agent has a Composer to show it.
     private func requestHostPlatforms(_ current: [any ConsoleHostProjection]) {
+        updateSwarmTab()
         for projection in current
         where projection.status == .connected && !projection.isAwaitingSnapshot {
             let hostID = projection.host.id
@@ -5433,5 +5437,64 @@ extension ConsoleStore: GitHubHostAccess {
         agents.filter { agent in
             records.contains(agent.hostID) && !isSavedChat(agent.id) && capabilities(for: agent.hostID).composerSend
         }
+    }
+}
+
+// MARK: Swarms tab
+
+extension ConsoleStore {
+    fileprivate func makeSwarmTab() -> SwarmTabStore {
+        SwarmTabStore(
+            probe: { [weak self] hostID in
+                guard let self else { throw TransportError.cancelled }
+                return try await self.swarmCLIInstalled(on: hostID)
+            },
+            makeSession: { [weak self] hostID, generation in
+                SwarmTerminalStore(
+                    hostID: hostID, generation: generation,
+                    runTerminal: { request, handler in
+                        guard let self else { throw TransportError.cancelled }
+                        let terminal = try await self.attachSwarmBoard(on: hostID, request)
+                        try await handler.runEndingSession(terminal)
+                    })
+            })
+    }
+
+    /// Tells the Swarms tab which Hosts are connected, and their generations. A Host on native
+    /// Windows has no `/bin/sh` to ask or run the board in, so it is never asked.
+    fileprivate func updateSwarmTab() {
+        swarmTab.update(
+            catalog.map { host in
+                let capabilities = capabilities(for: host.id)
+                var generation: UInt64?
+                if let projection = projections[host.id], projection.status == .connected,
+                    !projection.isAwaitingSnapshot, hostPlatforms[host.id] != .nativeWindows,
+                    !capabilities.isNativeWindowsCore, !capabilities.isNativeWindowsTUI
+                {
+                    generation = projection.transportGeneration
+                }
+                return SwarmTabStore.Connection(hostID: host.id, name: host.hostName, generation: generation)
+            })
+    }
+
+    func swarmCLIInstalled(on hostID: Host.ID) async throws -> Bool {
+        guard let client = await swarmRoomsClient(on: hostID) else { throw TransportError.cancelled }
+        return try await client.isInstalled()
+    }
+
+    func attachSwarmBoard(on hostID: Host.ID, _ request: TerminalAttachRequest) async throws -> TerminalAttachSession {
+        guard let projection = projections[hostID], projection.status == .connected else {
+            throw TransportError.sshUnreachable(detail: String(localized: "The Host is not connected."))
+        }
+        if let rex = projection as? RexConsoleProjection {
+            let session = try await rex.session.withConnection {
+                try await $0.transport.hostServices?.attachSwarmBoard(request)
+            }
+            guard let session else {
+                throw TransportError.sshUnreachable(detail: String(localized: "The Host is not connected."))
+            }
+            return session
+        }
+        return try await projection.withHostServices { try await $0.attachSwarmBoard(request) }
     }
 }

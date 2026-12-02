@@ -28,6 +28,42 @@ struct TerminalMouseReportingTests {
                 == Data([0x1B, 0x5B, 0x4D, 96, 255, 255]))
     }
 
+    @Test func aClickIsAPressThenARelease() {
+        #expect(
+            TerminalMouseEncoding.sgr.click(column: 5, row: 3)
+                == Data("\u{1B}[<0;5;3M\u{1B}[<0;5;3m".utf8))
+        // Normal tracking releases with button 3, every field biased by 32.
+        #expect(
+            TerminalMouseEncoding.legacy.click(column: 1, row: 1)
+                == Data([0x1B, 0x5B, 0x4D, 32, 33, 33, 0x1B, 0x5B, 0x4D, 35, 33, 33]))
+        #expect(
+            TerminalMouseEncoding.legacy.click(column: 400, row: 400)
+                == Data([0x1B, 0x5B, 0x4D, 32, 255, 255, 0x1B, 0x5B, 0x4D, 35, 255, 255]))
+    }
+
+    @Test func aTapClicksOnlyWhereTheProgramReadsTheMouseAndInTheEncodingItAsked() {
+        var tracker = TerminalModeTracker()
+        #expect(tracker.clickSequence(column: 2, row: 2) == nil)
+
+        tracker.receive(Data("\u{1B}[?1000h".utf8))
+        #expect(tracker.clickSequence(column: 2, row: 3) == TerminalMouseEncoding.legacy.click(column: 2, row: 3))
+
+        tracker.receive(Data("\u{1B}[?1006h".utf8))
+        #expect(tracker.clickSequence(column: 2, row: 3) == TerminalMouseEncoding.sgr.click(column: 2, row: 3))
+
+        tracker.receive(Data("\u{1B}[?1000l".utf8))
+        #expect(tracker.clickSequence(column: 2, row: 3) == nil)
+    }
+
+    @Test(arguments: [1000, 1002, 1003])
+    func everyTrackingModeTakesAClickAndAnSGRModeAloneDoesNot(mode: Int) {
+        var tracker = TerminalModeTracker()
+        tracker.receive(Data("\u{1B}[?1006h".utf8))
+        #expect(tracker.clickSequence(column: 1, row: 1) == nil)
+        tracker.receive(Data("\u{1B}[?\(mode)h".utf8))
+        #expect(tracker.clickSequence(column: 1, row: 1) != nil)
+    }
+
     @Test func bracketedPasteFollowsDECSET2004() {
         var tracker = TerminalModeTracker()
         #expect(!tracker.usesBracketedPaste)

@@ -6,6 +6,12 @@ enum SwarmRoomsCommand {
         execute("/usr/bin/env SWARM_ARCHIVE_IDLE_HOURS=0 swarm --json rooms")
     }
 
+    /// Whether the CLI is on the Host: on `PATH`, else in `~/.local/bin`. Exits 0 or 1
+    /// and starts no swarm, so it reaches no Redis.
+    static func installed() -> String {
+        execute(#"/bin/sh -c 'command -v swarm >/dev/null 2>&1 || [ -x "$HOME/.local/bin/swarm" ]'"#)
+    }
+
     static func roster(room: String) -> String {
         execute("\(inRoom(room)) --json roster")
     }

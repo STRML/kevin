@@ -1,0 +1,213 @@
+import SwiftUI
+
+/// The Swarms tab: the swarm CLI's board in a terminal on the chosen Host. The board keeps
+/// running while another tab is shown (`SwarmTabStore` owns it), a header names the Host and
+/// offers the others, and a board that ended offers Restart, once.
+struct SwarmsTabView: View {
+    let console: ConsoleStore
+    let terminal: TerminalSettings
+    let isSelected: Bool
+    @Environment(\.themeAppearance) private var themeAppearance
+    @State private var keyboardControl = TerminalKeyboardControl()
+    @State private var keyboardInset = TerminalKeyboardInset()
+    @State private var keyboardMode: TerminalKeyboardMode = .text
+
+    private var store: SwarmTabStore { console.swarmTab }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if let hostID = store.selectedHostID, let session = store.session(for: hostID) {
+                SwarmBoardScreen(
+                    session: session, terminal: terminal, themeAppearance: themeAppearance,
+                    keyboardControl: keyboardControl, keyboardInset: keyboardInset, keyboardMode: keyboardMode)
+                    .id(session.surfaceID)
+            } else {
+                Color.clear.overlay { ProgressView() }
+            }
+        }
+        // The board starts the first time the tab is shown and runs from then on.
+        .task(id: store.selectedHostID) {
+            if let hostID = store.selectedHostID { store.startSession(for: hostID) }
+        }
+        .onChange(of: store.hosts) {
+            if let hostID = store.selectedHostID { store.startSession(for: hostID) }
+        }
+        .onChange(of: isSelected, initial: true) { clearBellsWhileShown() }
+        .onChange(of: store.unseenBells) { clearBellsWhileShown() }
+    }
+
+    private func clearBellsWhileShown() {
+        guard isSelected else { return }
+        for host in store.hosts { store.session(for: host.hostID)?.clearBells() }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Menu {
+                ForEach(store.hosts, id: \.hostID) { host in
+                    Button {
+                        store.select(host.hostID)
+                    } label: {
+                        if host.hostID == store.selectedHostID {
+                            Label(host.name, systemImage: "checkmark")
+                        } else {
+                            Text(verbatim: host.name)
+                        }
+                    }
+                }
+            } label: {
+                Label {
+                    Text(verbatim: selectedName)
+                } icon: {
+                    Image(systemName: "person.3")
+                }
+            }
+            .disabled(store.hosts.count < 2)
+            .accessibilityIdentifier("swarms.host")
+            Spacer(minLength: 0)
+            keyboardMenu
+            if let hostID = store.selectedHostID, let session = store.session(for: hostID), session.hasEnded {
+                Button("Restart", systemImage: "arrow.clockwise") { session.restart() }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("swarms.restart")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    /// The soft keyboard, or the Keys dock with the keys a board needs and a phone keyboard has not
+    /// (Esc, Tab, arrows, Ctrl). A hardware keyboard needs neither.
+    private var keyboardMenu: some View {
+        Menu {
+            Button("Keyboard", systemImage: "keyboard") {
+                setKeyboardMode(.text)
+                keyboardControl.requestKeyboard()
+            }
+            Button("Keys", systemImage: "command") { setKeyboardMode(.controls) }
+            Button("Hide Keyboard", systemImage: "keyboard.chevron.compact.down") { hideKeyboard() }
+        } label: {
+            Image(systemName: keyboardMode == .controls ? "command" : "keyboard")
+        }
+        .accessibilityLabel("Keyboard")
+        .accessibilityIdentifier("swarms.keyboard")
+    }
+
+    /// As the shell terminal switches modes: the dock takes over the keyboard's footprint, and
+    /// returning to Text hands the system keyboard back in place.
+    private func setKeyboardMode(_ mode: TerminalKeyboardMode) {
+        guard mode != keyboardMode else { return }
+        if keyboardMode == .controls { keyboardInset.skipKeyboardRideLeavingToolsDock() }
+        ShellTerminalView.prepareKeyboardMode(mode, inset: keyboardInset)
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { keyboardMode = mode }
+        keyboardControl.setKeyboardMode(mode)
+        guard TerminalKeyboardMode.controlsReleaseFirstResponder else { return }
+        switch mode {
+        case .controls:
+            keyboardControl.dismissKeyboard()
+        case .text:
+            if !keyboardControl.isFirstResponder { keyboardControl.requestKeyboard() }
+        }
+    }
+
+    private func hideKeyboard() {
+        if keyboardMode == .controls {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { keyboardMode = .text }
+            keyboardInset.resumeHeightCapture()
+            keyboardControl.setKeyboardMode(.text)
+        }
+        keyboardControl.dismissKeyboard()
+    }
+
+    private var selectedName: String {
+        store.hosts.first { $0.hostID == store.selectedHostID }?.name ?? String(localized: "Swarms")
+    }
+}
+
+/// One board's terminal. Its own view so that a session's state is read where it is shown.
+private struct SwarmBoardScreen: View {
+    let session: SwarmTerminalStore
+    let terminal: TerminalSettings
+    let themeAppearance: ColorScheme
+    let keyboardControl: TerminalKeyboardControl
+    let keyboardInset: TerminalKeyboardInset
+    let keyboardMode: TerminalKeyboardMode
+
+    private var presentation: AgentComposerKeyboardPresentation {
+        ShellTerminalView.keyboardPresentation(
+            mode: keyboardMode, insetHeight: keyboardInset.height, keyboardIsUp: keyboardControl.isKeyboardUp)
+    }
+
+    private var layout: AgentComposerKeyboardLayout {
+        ShellTerminalView.keyboardLayout(inset: keyboardInset, presentation: presentation)
+    }
+
+    var body: some View {
+        ZStack {
+            screen
+            if case .ended(let message) = session.status {
+                notice(message)
+            }
+        }
+        .padding(.bottom, layout.contentInset)
+        // The dock sits at the system keyboard's last complete height, as the shell terminal's does.
+        .overlay(alignment: .bottom) {
+            if presentation != .hidden {
+                ShellTerminalKeysDock(settings: terminal, height: layout.availableToolsHeight, control: keyboardControl)
+                    .opacity(keyboardMode == .controls ? 1 : 0)
+                    .disabled(keyboardMode != .controls)
+                    .allowsHitTesting(keyboardMode == .controls)
+                    .accessibilityHidden(keyboardMode != .controls)
+            }
+        }
+        // `TerminalKeyboardInset` owns keyboard avoidance; UIKit's would resize the terminal twice.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .background {
+            WindowReader(
+                onWindow: { window in keyboardInset.attach(to: window) },
+                onView: { window, view in keyboardInset.attach(to: window, contentAnchor: view) })
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var screen: TerminalScreenView {
+        var screen = TerminalScreenView(feed: session.feed)
+        screen.inputController = session.input
+        screen.onSizeChanged = { cols, rows in session.viewDidResize(cols: cols, rows: rows) }
+        screen.onSend = { session.send($0) }
+        screen.onScroll = { sequence, rows in session.input.scroll(sequence, rows: rows) }
+        screen.onScrollDragBegan = { session.input.beginScrollDrag() }
+        screen.onPaste = { text, bracketed in _ = session.input.requestPaste(text, bracketedPaste: bracketed) }
+        screen.keyboardControl = keyboardControl
+        screen.retention = session.retention
+        screen.isLocalInputEnabled = true
+        screen.isRemoteScrollEnabled = session.status == .live
+        screen.theme = terminal.themes.terminalTheme(for: themeAppearance)
+        screen.displayColors = terminal.themes.colors(for: themeAppearance)
+        screen.fontSize = terminal.zoom.fontSize
+        screen.fontFamily = terminal.fonts.familyName
+        screen.onFontSizeChanged = { terminal.zoom.setFontSize($0) }
+        return screen
+    }
+
+    private func notice(_ message: String) -> some View {
+        VStack(spacing: 8) {
+            Text(verbatim: message)
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .padding(24)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .accessibilityIdentifier("swarms.ended")
+    }
+}
