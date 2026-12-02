@@ -5474,7 +5474,7 @@ extension ConsoleStore {
             },
             roomsClient: { [weak self] hostID in
                 guard let self else { throw TransportError.cancelled }
-                return try await self.swarmRoomsClient(on: hostID)
+                return try await self.requireSwarmRoomsClient(on: hostID)
             },
             makeSession: { [weak self] hostID, generation, launch in
                 SwarmTerminalStore(
@@ -5507,13 +5507,13 @@ extension ConsoleStore {
     /// Whether the swarm CLI is on the Host. A connected Host whose services cannot run it
     /// answers no, once; only a Host that is not connected has no answer to give.
     func swarmCLIInstalled(on hostID: Host.ID) async throws -> Bool {
-        guard let client = try await swarmRoomsClient(on: hostID) else { return false }
+        guard let client = try await requireSwarmRoomsClient(on: hostID) else { return false }
         return try await client.isInstalled()
     }
 
     /// The Host's swarm exec client; nil when its services cannot run one. Throws for a Host
     /// that is not connected.
-    func swarmRoomsClient(on hostID: Host.ID) async throws -> SwarmRoomsClient? {
+    func requireSwarmRoomsClient(on hostID: Host.ID) async throws -> SwarmRoomsClient? {
         guard let projection = projections[hostID], projection.status == .connected else {
             throw TransportError.cancelled
         }
