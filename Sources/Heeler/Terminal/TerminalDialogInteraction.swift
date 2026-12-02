@@ -44,6 +44,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
     private var sentNotice: ClaudeHeadsUp?
     private var noticeAttempt: UUID?
     private var dialog: BlockedDialog?
+    private var readsConclusively = true
     private var layout: TerminalDialogLayout?
     private var arm = TerminalDialogArm()
     private var timeout: Task<Void, Never>?
@@ -146,7 +147,9 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
                 sentNotice = nil
                 noticeAttempt = nil
             }
-            dialog = BlockedDialogParser.parse(read, program: next.program).dialog
+            let parsed = BlockedDialogParser.parse(read, program: next.program)
+            dialog = parsed.dialog
+            readsConclusively = parsed.excerpt == nil
         }
         frame = next
         let top = CmuxGridEncoder.firstRow(gridRows: grid.rows, localRows: mapper.rows, cursorRow: grid.cursor?.row)
@@ -158,7 +161,8 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
             TerminalDialogLayout(dialog: $0, screen: read, viewport: viewport, columns: mapper.columns,
                                  firstRow: top, live: viewport.count == mapper.rows, tracksMouse: grid.tracksMouse)
         } }
-        view.clickConfirmation?.keep(dialog: dialog, layout: newLayout)
+        view.clickConfirmation?.keep(dialog: dialog, layout: newLayout, sequence: next.sequence,
+                                     conclusive: readsConclusively)
         if previous != dialog || newLayout != layout {
             let armed = arm.choice != nil
             if grid.tracksMouse && layout?.tracksMouse == false { clear() } else { disarm() }
@@ -312,28 +316,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
         if arm.tap(choice, now: .now) {
             disarm()
             lastSent = (frame.attachment, dialog, choice)
-            if let window = view.window { window.addGestureRecognizer(outside) }
-            sending = Task { [weak self] in
-                guard let self else { return }
-                defer { sending = nil; outside.view?.removeGestureRecognizer(outside) }
-                var mayHaveTyped = false
-                do {
-                    let plan = try TerminalDialogAnswer.plan(choice, on: dialog)
-                    try await TerminalDialogAnswer.send(choice, on: dialog, io: frame.io,
-                                                        deliveryMayHaveStarted: { mayHaveTyped = $0 }) { [weak self] in
-                        guard let self, self.view?.window?.windowScene?.activationState == .foregroundActive,
-                              let current = source?.frame(), !current.grid.tracksMouse,
-                              current.sameTerminal(as: frame) else { return false }
-                        return !Task.isCancelled
-                    }
-                    if !Task.isCancelled, plan.focusesInput { source?.focusInput() }
-                } catch {
-                    if !mayHaveTyped { lastSent = nil }
-                    guard self.view?.window?.windowScene?.activationState == .foregroundActive, source?.frame() != nil else { return }
-                    if mayHaveTyped { notice(String(localized: "Answer stopped. Check the terminal before trying again.")) }
-                    else { notice((error as? HerdrCoreChatTyping.Refusal)?.message ?? BlockedCardStore.changedMessage) }
-                }
-            }
+            typeAnswer(choice, on: dialog, frame: frame, mouseAllowed: false)
         } else {
             let region = layout?.targets.filter { $0.choice == choice }.reduce(CGRect.null) { $0.union(rect($1)) }
             outline.frame = region ?? rect(target)
@@ -342,6 +325,51 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
             show(String(localized: "Tap again to choose"), beside: outline.frame)
             if let window = view.window { window.addGestureRecognizer(outside) }
             expire(after: TerminalDialogArm.lifetime)
+        }
+    }
+
+    /// Types a choice of the dialog on screen as its program takes it, where the program may read the mouse
+    /// and still not take a click: the confirmation's Send for Antigravity CLI's menu. False when the
+    /// screen is not that dialog, the pane has input it has not settled, or an answer is already on its
+    /// way. The terminal's input count is checked again at the write, so input typed after Send stops it.
+    func answer(_ choice: TerminalDialogChoice, in fingerprint: DialogFingerprint?,
+                finished: @escaping @MainActor (TerminalClickConfirmation.Writing) -> Void) -> Bool {
+        refreshNow()
+        guard sending == nil, let frame, frame.localWrites != CmuxPaneInput.unsettled, let dialog,
+              dialog.fingerprint == fingerprint,
+              layout?.targets.contains(where: { $0.choice == choice }) == true else { return false }
+        typeAnswer(choice, on: dialog, frame: frame, mouseAllowed: true, finished: finished)
+        return true
+    }
+
+    func stopAnswer() { sending?.cancel() }
+
+    private func typeAnswer(_ choice: TerminalDialogChoice, on dialog: BlockedDialog, frame: TerminalDialogFrame,
+                            mouseAllowed: Bool, finished: @escaping @MainActor (TerminalClickConfirmation.Writing) -> Void = { _ in }) {
+        if let window = view?.window { window.addGestureRecognizer(outside) }
+        sending = Task { [weak self] in
+            guard let self else { return }
+            defer { sending = nil; outside.view?.removeGestureRecognizer(outside) }
+            var mayHaveTyped = false
+            do {
+                let plan = try TerminalDialogAnswer.plan(choice, on: dialog)
+                let fence = try await TerminalDialogAnswer.send(choice, on: dialog, io: frame.io, fenced: mouseAllowed,
+                                                                deliveryMayHaveStarted: { mayHaveTyped = $0 }) { [weak self] in
+                    guard let self, self.view?.window?.windowScene?.activationState == .foregroundActive,
+                          let current = source?.frame(), mouseAllowed || !current.grid.tracksMouse,
+                          current.sameTerminal(as: frame),
+                          !mouseAllowed || current.localWrites == frame.localWrites else { return false }
+                    return !Task.isCancelled
+                }
+                if !Task.isCancelled, plan.focusesInput { source?.focusInput() }
+                finished(.sent(after: fence?.sequence))
+            } catch {
+                finished(mayHaveTyped ? .unknown : .notSent)
+                if !mayHaveTyped { lastSent = nil }
+                guard self.view?.window?.windowScene?.activationState == .foregroundActive, source?.frame() != nil else { return }
+                if mayHaveTyped { notice(String(localized: "Answer stopped. Check the terminal before trying again.")) }
+                else { notice((error as? HerdrCoreChatTyping.Refusal)?.message ?? BlockedCardStore.changedMessage) }
+            }
         }
     }
 

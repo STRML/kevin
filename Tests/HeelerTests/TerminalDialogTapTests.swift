@@ -326,3 +326,583 @@ struct TerminalDialogTapTests {
         func append(_ batch: [String]) { values += batch }
     }
 }
+
+/// the user's phone, build 48: an Antigravity CLI command permission, option 2 held, Send pressed, and the dialog
+/// stayed. agy answers a digit and does not take a click, so Send must type the digit, and a choice that
+/// changed nothing on screen must say so.
+@MainActor
+extension TerminalDialogTapTests {
+    private static let ansiblePlaybook = "'/Users/dev/.cache/claude/venv/bin/ansible-playbook'"
+
+    /// The rows of the phone's screen as the Host read them, wrapped options and footer included.
+    private func ansibleScreen() -> ANSIScreen {
+        ScreenFixture.synthetic([
+            "Thought for 1m 33s (Commit identifier verified for the target repository ...)",
+            "",
+            "Command",
+            String(repeating: "─", count: 78),
+            "Reason: The playbook upgrades Xcode via the Mac App Store (mas upgrade),",
+            "accepts system-wide Xcode licenses with sudo, and deletes CoreSimulator",
+            "runtimes (xcrun simctl runtime delete notSupported) across four Studio",
+            "hosts, which cannot be undone.",
+            "Requesting permission for:",
+            "   cd /Users/dev/git/oss/demo-repo/bench/studio-cluster/ansible &&",
+            "/Users/dev/.cache/claude/venv/bin/ansible-playbook -i inventory.yml",
+            "site.yml --tags xcode,coresimulator,rtool",
+            "",
+            "Run this command?",
+            "> 1. Yes, run command",
+            "  2. Yes, and always allow in this conversation for commands that start with",
+            Self.ansiblePlaybook,
+            "  3. Yes, and always allow for commands that start with",
+            "\(Self.ansiblePlaybook) (Persist to",
+            "settings.json)",
+            "  4. No, cancel",
+            "",
+            "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command · ctrl+r Review",
+            "mlx-kernel (main) | auto | Gemini 4 Neon (High)",
+        ])
+    }
+
+    private func ansibleDialog() throws -> BlockedDialog {
+        try #require(BlockedDialogParser.parse(ansibleScreen(), program: .agy).dialog)
+    }
+
+    private func ansibleLayout(_ dialog: BlockedDialog) -> TerminalDialogLayout {
+        let screen = ansibleScreen()
+        return TerminalDialogLayout(dialog: dialog, screen: screen, viewport: screen.rows.map(\.text), columns: 80,
+                                    firstRow: 0, live: true, tracksMouse: true)
+    }
+
+    private final class Writes {
+        var typed: [TerminalDialogChoice] = []
+        var clicks = 0
+        var typingAccepted = true
+        var finish: (@MainActor (TerminalClickConfirmation.Writing) -> Void)?
+    }
+
+    private func makeConfirmation(writing writes: Writes) -> TerminalClickConfirmation {
+        let confirmation = TerminalClickConfirmation()
+        confirmation.deliveryDeadline = .milliseconds(40)
+        confirmation.deliver = { _ in writes.clicks += 1 }
+        confirmation.typeChoice = { choice, _, finished in
+            guard writes.typingAccepted else { return false }
+            writes.typed.append(choice)
+            writes.finish = finished
+            return true
+        }
+        let aimed = target()
+        confirmation.resolve = { _, _ in aimed }
+        return confirmation
+    }
+
+    private func holdOption2(on confirmation: TerminalClickConfirmation, in dialog: BlockedDialog) throws {
+        let reading = try #require(TerminalClickConfirmation.reading(of: .option(2), in: dialog))
+        #expect(confirmation.tap(target(), reading: reading, enabled: true))
+    }
+
+    private func moved(_ tapped: CmuxPaneAttach.MouseTarget, epoch: Int = 0, input: Int = 0) -> CmuxPaneAttach.MouseTarget {
+        CmuxPaneAttach.MouseTarget(grid: tapped.grid, size: tapped.size, column: tapped.column, row: tapped.row,
+                                   acceptedInput: tapped.acceptedInput + input, epoch: tapped.epoch + epoch)
+    }
+
+    @Test func theAnswerOfAnAgyPermissionIsItsDigitAndAClaudeQuestionsIsAClick() throws {
+        let dialog = try ansibleDialog()
+        #expect(dialog.kind == .agyCommand)
+        #expect(dialog.options.count == 4)
+        let agy = try #require(TerminalClickConfirmation.reading(of: .option(2), in: dialog))
+        #expect(agy.confirms)
+        #expect(agy.answer == .keys)
+
+        let claude = try #require(BlockedDialogParser.parse(question(), program: .claude).dialog)
+        #expect(try #require(TerminalClickConfirmation.reading(of: .option(2), in: claude)).answer == .click)
+    }
+
+    @Test func theDigitReachesAgyThroughTheRealAnswerWriterWhileThePaneReadsTheMouse() async throws {
+        let dialog = try ansibleDialog()
+        #expect(try TerminalDialogAnswer.plan(.option(2), on: dialog).steps == [.keys(["2"])])
+        let screen = ansibleScreen()
+        let keys = KeyLog()
+        var io = BlockedScreenIO.unavailable
+        io.readScreen = { screen }
+        io.typeWhileShowing = { input, check in
+            guard await check(screen) else { throw TransportError.cancelled }
+            if case .keys(let batch) = input { await keys.append(batch) }
+        }
+        try await TerminalDialogAnswer.send(.option(2), on: dialog, io: io, current: { true })
+        #expect(keys.values == ["2"])
+    }
+
+    @Test func theLayoutOfTheWrappedOptionsOffersTheMouseCellThatHoldsTheChoice() throws {
+        let dialog = try ansibleDialog()
+        let layout = ansibleLayout(dialog)
+        #expect(layout.verified)
+        let rows = layout.targets.filter { $0.choice == .option(2) }.map(\.row)
+        #expect(rows.contains(15))
+        #expect(layout.targets.contains { $0.choice == .option(2) && $0.activationColumn != nil })
+        let held = TerminalClickConfirmation.Held(target: target(), choice: .option(2), label: "x",
+                                                  dialog: dialog.fingerprint, answer: .keys)
+        #expect(TerminalClickConfirmation.holds(held, dialog: dialog, layout: layout))
+    }
+
+    @Test func sendOnAnAgyChoiceTypesItAndClicksNothing() throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        try holdOption2(on: confirmation, in: ansibleDialog())
+        #expect(confirmation.held?.answer == .keys)
+        confirmation.send()
+        #expect(writes.typed == [.option(2)])
+        #expect(writes.clicks == 0)
+        #expect(confirmation.held == nil)
+        #expect(confirmation.attempt?.writing == true)
+        #expect(confirmation.attempt?.failed == false)
+    }
+
+    @Test func theDeadlineRunsFromTheWritesLandingNotFromItsStart() async throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        try holdOption2(on: confirmation, in: ansibleDialog())
+        confirmation.send()
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(confirmation.attempt?.failed == false)
+        #expect(confirmation.attempt?.writing == true)
+        writes.finish?(.sent(after: nil))
+        #expect(confirmation.attempt?.writing == false)
+        #expect(confirmation.attempt?.failed == false)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(confirmation.attempt?.failed == true)
+    }
+
+    @Test func aWriteThatNeverLeftIsNotDeliveredAtOnceAndAWriteThatNeverEndsAtTheLimit() async throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        let dialog = try ansibleDialog()
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        writes.finish?(.notSent)
+        #expect(confirmation.attempt?.failed == true)
+
+        confirmation.writeLimit = .milliseconds(40)
+        confirmation.retry()
+        #expect(writes.typed == [.option(2), .option(2)])
+        #expect(confirmation.attempt?.failed == false)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(confirmation.attempt?.failed == true)
+        writes.finish?(.sent(after: nil))
+        #expect(confirmation.attempt?.failed == true)
+    }
+
+    @Test func aDialogThatIsStillThereAfterTheDeadlineIsNotDeliveredAndRetryTypesItAgain() async throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        let dialog = try ansibleDialog()
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        writes.finish?(.sent(after: nil))
+        confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog))
+        #expect(confirmation.attempt?.failed == false)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(confirmation.attempt?.failed == true)
+        #expect(confirmation.held == nil)
+
+        confirmation.retry()
+        #expect(writes.typed == [.option(2), .option(2)])
+        #expect(confirmation.attempt?.failed == false)
+        writes.finish?(.sent(after: nil))
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(confirmation.attempt?.failed == true)
+    }
+
+    @Test func aScreenWhoseDialogClosedOrChangedEndsTheAttemptBeforeItsDeadline() async throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        let dialog = try ansibleDialog()
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        writes.finish?(.sent(after: nil))
+        confirmation.keep(dialog: nil, layout: nil)
+        #expect(confirmation.attempt == nil)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(confirmation.attempt == nil)
+
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        let other = try #require(BlockedDialogParser.parse(question(), program: .claude).dialog)
+        confirmation.keep(dialog: other, layout: nil)
+        #expect(confirmation.attempt == nil)
+    }
+
+    @Test func onlyAScreenNewerThanTheSendCanEndTheAttempt() throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        let dialog = try ansibleDialog()
+        confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 5)
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        confirmation.keep(dialog: nil, layout: nil, sequence: 5)
+        #expect(confirmation.attempt != nil)
+        confirmation.keep(dialog: nil, layout: nil, sequence: 6)
+        #expect(confirmation.attempt == nil)
+    }
+
+    @Test func retryWithNoOneToTypeItLeavesTheAttemptNotDelivered() async throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        try holdOption2(on: confirmation, in: ansibleDialog())
+        confirmation.send()
+        writes.finish?(.notSent)
+        writes.typingAccepted = false
+        confirmation.retry()
+        #expect(writes.typed == [.option(2)])
+        #expect(confirmation.attempt?.failed == true)
+    }
+
+    @Test func cancelAndANewTapEndTheAttemptAndItsDeadline() async throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        let dialog = try ansibleDialog()
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        writes.finish?(.sent(after: nil))
+        confirmation.cancel()
+        #expect(confirmation.attempt == nil)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(confirmation.attempt == nil)
+
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        let reading = try #require(TerminalClickConfirmation.reading(of: .option(1), in: dialog))
+        #expect(confirmation.tap(target(), reading: reading, enabled: true))
+        #expect(confirmation.attempt == nil)
+        #expect(confirmation.held?.choice == .option(1))
+    }
+
+    @Test func aSecondTapOnTheHeldAgyChoiceSendsItLikeSend() throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        let dialog = try ansibleDialog()
+        try holdOption2(on: confirmation, in: dialog)
+        try holdOption2(on: confirmation, in: dialog)
+        #expect(writes.typed == [.option(2)])
+        #expect(writes.clicks == 0)
+        #expect(confirmation.attempt?.failed == false)
+    }
+
+    @Test func aSecondTapAfterOtherInputIsANewHoldNotASend() throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        let dialog = try ansibleDialog()
+        try holdOption2(on: confirmation, in: dialog)
+        let reading = try #require(TerminalClickConfirmation.reading(of: .option(2), in: dialog))
+        #expect(confirmation.tap(moved(target(), input: 1), reading: reading, enabled: true))
+        #expect(writes.typed.isEmpty)
+        #expect(confirmation.held?.target.acceptedInput == 1)
+    }
+
+    @Test func theSameDialogAfterOtherInputOrANewEpochIsNeverAnsweredFromTheOldHold() throws {
+        let dialog = try ansibleDialog()
+        let tapped = target()
+        for later in [moved(tapped, input: 1), moved(tapped, epoch: 1)] {
+            let writes = Writes()
+            let confirmation = makeConfirmation(writing: writes)
+            try holdOption2(on: confirmation, in: dialog)
+            confirmation.resolve = { _, _ in later }
+            confirmation.send()
+            #expect(writes.typed.isEmpty)
+            #expect(confirmation.held == nil)
+            #expect(confirmation.attempt == nil)
+        }
+    }
+
+    @Test func aRetryAfterOtherInputOrANewEpochTypesNothingAndEndsTheAttempt() async throws {
+        let dialog = try ansibleDialog()
+        let tapped = target()
+        for later in [moved(tapped, input: 1), moved(tapped, epoch: 1)] {
+            let writes = Writes()
+            let confirmation = makeConfirmation(writing: writes)
+            try holdOption2(on: confirmation, in: dialog)
+            confirmation.send()
+            writes.finish?(.sent(after: nil))
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(confirmation.attempt?.failed == true)
+            confirmation.resolve = { _, _ in later }
+            confirmation.retry()
+            #expect(writes.typed == [.option(2)])
+            #expect(confirmation.attempt == nil)
+        }
+    }
+
+    @Test func withNoLiveMouseTargetAnAgySendAndItsRetryTypeNothing() async throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        let dialog = try ansibleDialog()
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.resolve = { _, _ in nil }
+        confirmation.send()
+        #expect(writes.typed.isEmpty)
+        #expect(confirmation.held?.choice == .option(2))
+        #expect(confirmation.attempt == nil)
+
+        let aimed = target()
+        confirmation.resolve = { _, _ in aimed }
+        confirmation.send()
+        writes.finish?(.sent(after: nil))
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(confirmation.attempt?.failed == true)
+        confirmation.resolve = { _, _ in nil }
+        confirmation.retry()
+        #expect(writes.typed == [.option(2)])
+        #expect(confirmation.attempt?.failed == true)
+    }
+
+    @Test func aWriteThatRunsPastItsLimitIsStoppedAndUnconfirmedNotRefused() async throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        var stopped = 0
+        confirmation.stopTyping = { stopped += 1 }
+        confirmation.writeLimit = .milliseconds(40)
+        try holdOption2(on: confirmation, in: ansibleDialog())
+        confirmation.send()
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(stopped == 1)
+        #expect(confirmation.attempt?.failure == .unconfirmed)
+        writes.finish?(.sent(after: nil))
+        #expect(confirmation.attempt?.failure == .unconfirmed)
+    }
+
+    @Test func aDefiniteRefusalAndAnUnknownWriteAreTwoFailures() throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        let dialog = try ansibleDialog()
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        writes.finish?(.notSent)
+        #expect(confirmation.attempt?.failure == .notDelivered)
+
+        confirmation.retry()
+        writes.finish?(.unknown)
+        #expect(confirmation.attempt?.failure == .unconfirmed)
+    }
+
+    @Test func aDeadlineWithAConclusiveNewerScreenStillShowingTheDialogIsNotDelivered() async throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        var stopped = 0
+        confirmation.stopTyping = { stopped += 1 }
+        let dialog = try ansibleDialog()
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        writes.finish?(.sent(after: 7))
+        confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 8)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(confirmation.attempt?.failure == .notDelivered)
+        #expect(stopped == 0)
+    }
+
+    @Test func aDeadlineWithNoConclusiveNewerScreenIsUnconfirmedWhateverWasSeenBefore() async throws {
+        let dialog = try ansibleDialog()
+        for observation in ["none", "same screen as the acknowledgment", "inconclusive newer screen"] {
+            let writes = Writes()
+            let confirmation = makeConfirmation(writing: writes)
+            try holdOption2(on: confirmation, in: dialog)
+            confirmation.send()
+            confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 6)
+            writes.finish?(.sent(after: 7))
+            switch observation {
+            case "same screen as the acknowledgment":
+                confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 7)
+            case "inconclusive newer screen":
+                confirmation.keep(dialog: nil, layout: nil, sequence: 8, conclusive: false)
+            default: break
+            }
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(confirmation.attempt?.failure == .unconfirmed, "\(observation)")
+        }
+    }
+
+    @Test func aSamePromptFrameThatArrivedBeforeTheAcknowledgmentCountsOnlyWhenNewerThanIt() async throws {
+        let dialog = try ansibleDialog()
+        for (standingAt, acknowledgedAt, failure) in [
+            (8, 7, TerminalClickConfirmation.Failure.notDelivered), (7, 7, .unconfirmed), (6, 7, .unconfirmed),
+        ] {
+            let writes = Writes()
+            let confirmation = makeConfirmation(writing: writes)
+            confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 5)
+            try holdOption2(on: confirmation, in: dialog)
+            confirmation.send()
+            confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: standingAt)
+            writes.finish?(.sent(after: acknowledgedAt))
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(confirmation.attempt?.failure == failure, "standing at \(standingAt), acknowledged at \(acknowledgedAt)")
+        }
+    }
+
+    @Test func anUnrecognizedScreenSettlesNothingBeforeOrAfterTheAcknowledgment() throws {
+        let dialog = try ansibleDialog()
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 5)
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        confirmation.keep(dialog: nil, layout: nil, sequence: 9, conclusive: false)
+        writes.finish?(.sent(after: 7))
+        #expect(confirmation.attempt != nil)
+        confirmation.keep(dialog: nil, layout: nil, sequence: 10, conclusive: false)
+        #expect(confirmation.attempt != nil)
+        confirmation.keep(dialog: nil, layout: nil, sequence: 11)
+        #expect(confirmation.attempt == nil)
+    }
+
+    @Test func aFencedAnswerOnAConnectionWithNoAcknowledgedLaneTypesNothing() async throws {
+        let dialog = try ansibleDialog()
+        let screen = ansibleScreen()
+        let keys = KeyLog()
+        var io = BlockedScreenIO.unavailable
+        io.readScreen = { screen }
+        io.typeWhileShowing = { input, check in
+            guard await check(screen) else { throw TransportError.cancelled }
+            if case .keys(let batch) = input { await keys.append(batch) }
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await TerminalDialogAnswer.send(.option(2), on: dialog, io: io, fenced: true, current: { true })
+        }
+        #expect(keys.values.isEmpty)
+    }
+
+    @Test func aCloseBeforeTheAcknowledgmentSettlesOnlyWhenItIsNewerThanTheAcknowledgedPosition() throws {
+        let dialog = try ansibleDialog()
+        for (closedAt, acknowledgedAt, settled) in [(8, 7, true), (7, 7, false), (6, 7, false)] {
+            let writes = Writes()
+            let confirmation = makeConfirmation(writing: writes)
+            confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 5)
+            try holdOption2(on: confirmation, in: dialog)
+            confirmation.send()
+            confirmation.keep(dialog: nil, layout: nil, sequence: closedAt)
+            #expect(confirmation.attempt?.writing == true)
+            writes.finish?(.sent(after: acknowledgedAt))
+            #expect((confirmation.attempt == nil) == settled, "closed at \(closedAt), acknowledged at \(acknowledgedAt)")
+        }
+    }
+
+    @Test func afterTheAcknowledgmentOnlyAScreenNewerThanItSettlesTheAttempt() throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        let dialog = try ansibleDialog()
+        confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 5)
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        writes.finish?(.sent(after: 7))
+        confirmation.keep(dialog: nil, layout: nil, sequence: 7)
+        #expect(confirmation.attempt != nil)
+        confirmation.keep(dialog: nil, layout: nil, sequence: 8)
+        #expect(confirmation.attempt == nil)
+    }
+
+    @Test func cancelAndANewTapDuringAParkedWriteStopTheWriter() throws {
+        let dialog = try ansibleDialog()
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        var stopped = 0
+        confirmation.stopTyping = { stopped += 1 }
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        confirmation.cancel()
+        #expect(stopped == 1)
+        #expect(confirmation.attempt == nil)
+
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        let other = try #require(TerminalClickConfirmation.reading(of: .option(1), in: dialog))
+        #expect(confirmation.tap(target(), reading: other, enabled: true))
+        #expect(stopped == 2)
+
+        confirmation.cancel()
+        try holdOption2(on: confirmation, in: dialog)
+        confirmation.send()
+        writes.finish?(.sent(after: nil))
+        confirmation.cancel()
+        #expect(stopped == 2)
+    }
+
+    @Test func aParkedWriterStopsWhenTheInputStampMovesWhileItReadsTheScreen() async throws {
+        let dialog = try ansibleDialog()
+        let screen = ansibleScreen()
+        let gate = Gate()
+        let stamp = Stamp()
+        let keys = KeyLog()
+        var io = BlockedScreenIO.unavailable
+        io.readScreen = { await gate.wait(); return screen }
+        io.typeWhileShowing = { input, check in
+            guard await check(screen) else { throw TransportError.cancelled }
+            if case .keys(let batch) = input { await keys.append(batch) }
+        }
+        let parked = io
+        let sending = Task { @MainActor in
+            try await TerminalDialogAnswer.send(.option(2), on: dialog, io: parked, current: { stamp.value == 0 })
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        stamp.value = 1
+        await gate.open()
+        await #expect(throws: (any Error).self) { try await sending.value }
+        #expect(keys.values.isEmpty)
+    }
+
+    @MainActor private final class Stamp {
+        var value = 0
+    }
+
+    private actor Gate {
+        private var opened = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            if opened { return }
+            await withCheckedContinuation { waiting.append($0) }
+        }
+
+        func open() {
+            opened = true
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
+    }
+
+    @Test func withConfirmationOffAnAgyTapTypesAtOnceAndNeverClicks() throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        let reading = try #require(TerminalClickConfirmation.reading(of: .option(2), in: ansibleDialog()))
+        #expect(!confirmation.tap(target(), reading: reading, enabled: false))
+        #expect(writes.typed == [.option(2)])
+        #expect(writes.clicks == 0)
+    }
+
+    @Test func anAgyMultiSelectToggleTypesItsDigitAtOnceAndNeverClicks() throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        let dialog = try #require(BlockedDialogParser.parse(
+            ScreenFixture.screen("agy-100-ask-question-multiselect-62x41"), program: .agy).dialog)
+        let toggle = try #require(TerminalClickConfirmation.reading(of: .option(2), in: dialog))
+        #expect(!toggle.confirms)
+        #expect(toggle.answer == .keys)
+        #expect(!confirmation.tap(target(), reading: toggle, enabled: true))
+        #expect(writes.typed == [.option(2)])
+        #expect(writes.clicks == 0)
+    }
+
+    @Test func aClaudeClickIsAlsoWatchedUntilTheScreenChangesAndMayBeRetried() async throws {
+        let writes = Writes()
+        let confirmation = makeConfirmation(writing: writes)
+        let claude = try #require(BlockedDialogParser.parse(question(), program: .claude).dialog)
+        let reading = try #require(TerminalClickConfirmation.reading(of: .option(2), in: claude))
+        #expect(confirmation.tap(target(), reading: reading, enabled: true))
+        confirmation.send()
+        #expect(writes.clicks == 1)
+        #expect(writes.typed.isEmpty)
+        #expect(confirmation.attempt?.failed == false)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(confirmation.attempt?.failed == true)
+        confirmation.retry()
+        #expect(writes.clicks == 2)
+        #expect(confirmation.attempt?.failed == false)
+    }
+}
