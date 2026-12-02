@@ -58,7 +58,7 @@ final class TerminalScrollSlideDriver {
         let token: String?
         /// The row whose pixels a frame changes, and what they were on the last
         /// tick before the rows changed.
-        let probe: (row: Int, before: Int)?
+        var probe: (row: Int, before: Int)?
         var ticks = 0
         /// The tick the token was seen changed, for a frame with no probe row.
         var shownAtTick: Int?
@@ -136,12 +136,14 @@ final class TerminalScrollSlideDriver {
 
     /// The row the offset keeps in view changes sides when the drag reverses,
     /// and the band mask moves with it: pixels read before that carry the old
-    /// mask, so they are no baseline. The next quiet tick reads them again; a
-    /// frame that arrives first waits on the token.
+    /// mask, so they are no baseline, and a frame already waiting on its probe
+    /// row would see the mask move as new pixels. The next quiet tick reads the
+    /// baseline again; a frame waiting or arriving first waits on the token.
     private func forgetIdlePixels() {
         idlePixels = [:]
         idleToken = nil
         idleRefreshes = 0
+        pending?.probe = nil
     }
 
     /// The finger lifted; a glide may follow.

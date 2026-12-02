@@ -293,6 +293,26 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.shown.last?.offset == 10)
     }
 
+    @Test func reversingWhileAFrameWaitsOnItsProbeDoesNotTakeAMovedMaskForNewPixels() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        #expect(fake.shown.last?.offset == 70)
+        driver.drag(by: -120, at: ms(18))
+        fake.paint(row: 0)
+        fake.paint(row: fake.rowCount - 1)
+        driver.tick(at: ms(24))
+        #expect(fake.shown.last?.offset == -50)
+        fake.present()
+        driver.tick(at: ms(32))
+        #expect(fake.shown.last?.offset == -50)
+        driver.tick(at: ms(40))
+        #expect(fake.shown.last?.offset == -110)
+    }
+
     @Test func aQuietScreenCostsNoPixelReadsAndAMovedTokenCostsTwoTicksOfThem() {
         let (driver, fake) = make()
         fake.pixelsEnabled = true
