@@ -326,11 +326,13 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
 
     /// Types a choice of the dialog on screen as its program takes it, where the program may read the mouse
     /// and still not take a click: the confirmation's Send for Antigravity CLI's menu. False when the
-    /// screen is not that dialog or an answer is already on its way.
+    /// screen is not that dialog, the pane has input it has not settled, or an answer is already on its
+    /// way. The terminal's input count is checked again at the write, so input typed after Send stops it.
     func answer(_ choice: TerminalDialogChoice, in fingerprint: DialogFingerprint?,
                 finished: @escaping @MainActor (TerminalClickConfirmation.Writing) -> Void) -> Bool {
         refreshNow()
-        guard sending == nil, let frame, let dialog, dialog.fingerprint == fingerprint,
+        guard sending == nil, let frame, frame.localWrites != CmuxPaneInput.unsettled, let dialog,
+              dialog.fingerprint == fingerprint,
               layout?.targets.contains(where: { $0.choice == choice }) == true else { return false }
         typeAnswer(choice, on: dialog, frame: frame, mouseAllowed: true, finished: finished)
         return true
@@ -349,7 +351,8 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
                                                     deliveryMayHaveStarted: { mayHaveTyped = $0 }) { [weak self] in
                     guard let self, self.view?.window?.windowScene?.activationState == .foregroundActive,
                           let current = source?.frame(), mouseAllowed || !current.grid.tracksMouse,
-                          current.sameTerminal(as: frame) else { return false }
+                          current.sameTerminal(as: frame),
+                          !mouseAllowed || current.localWrites == frame.localWrites else { return false }
                     return !Task.isCancelled
                 }
                 if !Task.isCancelled, plan.focusesInput { source?.focusInput() }
