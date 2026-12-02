@@ -171,12 +171,14 @@ final class TerminalClickConfirmation {
 
     struct Held {
         let target: CmuxPaneAttach.MouseTarget
+        let point: CGPoint
         let choice: TerminalDialogChoice
         let label: String
     }
 
     private(set) var held: Held?
     @ObservationIgnored var deliver: (CmuxPaneAttach.MouseTarget) -> Void = { _ in }
+    @ObservationIgnored var resolve: (Held) -> CmuxPaneAttach.MouseTarget? = { $0.target }
     @ObservationIgnored var onChange: () -> Void = {}
 
     static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
@@ -196,27 +198,32 @@ final class TerminalClickConfirmation {
         }
     }
 
-    func tap(_ target: CmuxPaneAttach.MouseTarget, reading: Reading?, enabled: Bool) {
-        guard enabled else { release(); deliver(target); return }
-        guard let reading else {
-            let wasHeld = held != nil
+    /// True when the tap was spent on the confirmation (held, sent, or it
+    /// cleared a held choice); false when it clicked at once or nothing was held.
+    @discardableResult
+    func tap(_ target: CmuxPaneAttach.MouseTarget, at point: CGPoint = .zero,
+             reading: Reading?, enabled: Bool) -> Bool {
+        let wasHeld = held != nil
+        guard enabled, let reading else {
             release()
-            if !wasHeld { deliver(target) }
-            return
+            if !enabled || !wasHeld { deliver(target) }
+            return enabled && wasHeld
         }
-        guard reading.confirms else { release(); deliver(target); return }
+        guard reading.confirms else { release(); deliver(target); return false }
         if let current = held, current.choice == reading.choice {
             release()
-            deliver(current.target)
+            deliver(target)
         } else {
-            hold(Held(target: target, choice: reading.choice, label: reading.label))
+            hold(Held(target: target, point: point, choice: reading.choice, label: reading.label))
         }
+        return true
     }
 
     func send() {
         guard let current = held else { return }
         release()
-        deliver(current.target)
+        guard let fresh = resolve(current) else { return }
+        deliver(fresh)
     }
 
     func cancel() { release() }

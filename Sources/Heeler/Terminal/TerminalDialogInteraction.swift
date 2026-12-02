@@ -306,7 +306,8 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
                     let point = CGPoint(x: mapper.gridOrigin.x + (CGFloat(column) + 0.5) * mapper.cellSize.width,
                                         y: rect(target).midY)
                     guard view.clickAccessibleOption(at: point, grid: frame.grid) else { return false }
-                    if (try? TerminalDialogAnswer.plan(choice, on: dialog))?.focusesInput == true {
+                    if view.clickConfirmation?.held == nil,
+                       (try? TerminalDialogAnswer.plan(choice, on: dialog))?.focusesInput == true {
                         source?.focusInput()
                     }
                     return true
