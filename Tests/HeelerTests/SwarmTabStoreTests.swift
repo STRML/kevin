@@ -275,4 +275,126 @@ struct SwarmTabStoreTests {
         first?.clearBells()
         #expect(store.unseenBells == 1)
     }
+
+    // MARK: A Host that is away
+
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var open = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let resume = lock.withLock { () -> Bool in
+                    if open { return true }
+                    waiting.append(continuation)
+                    return false
+                }
+                if resume { continuation.resume() }
+            }
+        }
+
+        func release() {
+            let all = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+                open = true
+                defer { waiting = [] }
+                return waiting
+            }
+            for continuation in all { continuation.resume() }
+        }
+    }
+
+    private func makeAwayStore(_ probe: Probe, grace: Gate) -> SwarmTabStore {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        return SwarmTabStore(
+            probe: { try await probe.ask($0) }, defaults: defaults, sleep: { _ in },
+            wait: { _ in await grace.wait() },
+            makeSession: { id, generation in
+                SwarmTerminalStore(hostID: id, generation: generation, runTerminal: { _, _ in })
+            })
+    }
+
+    private func settle() async {
+        for _ in 0..<20 { await Task.yield() }
+    }
+
+    @Test func theTabLeavesWhenTheLastSwarmHostHasBeenAwayPastTheGraceAndComesBackWithIt() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let grace = Gate()
+        let store = makeAwayStore(probe, grace: grace)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        #expect(store.isTabShown)
+        store.update([connection(one, "a", generation: nil)])
+        #expect(store.isTabShown)
+        grace.release()
+        await settle()
+        #expect(!store.isTabShown)
+        store.update([connection(one, "a", generation: 2)])
+        #expect(store.isTabShown)
+    }
+
+    @Test func aHostBackWithinTheGraceKeepsTheTabAndItsBoard() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let grace = Gate()
+        let store = makeAwayStore(probe, grace: grace)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        let board = store.startSession(for: one)
+        store.update([connection(one, "a", generation: nil)])
+        store.update([connection(one, "a", generation: 1)])
+        grace.release()
+        await settle()
+        #expect(store.isTabShown)
+        #expect(store.session(for: one) === board)
+    }
+
+    @Test func noBoardIsStartedOnAHostThatIsAwayAndHasNoneRunning() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let store = makeAwayStore(probe, grace: Gate())
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        store.update([connection(one, "a", generation: nil)])
+        #expect(store.startSession(for: one) == nil)
+    }
+
+    @Test func aHostThatNoLongerHasTheCLILosesItsBoardAndItsBells() async {
+        let probe = Probe()
+        probe.answer(one, .success(true), .success(false))
+        let store = makeAwayStore(probe, grace: Gate())
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        let board = store.startSession(for: one)
+        board?.noteOutput(Data("\u{07}".utf8))
+        #expect(store.unseenBells == 1)
+        store.update([connection(one, "a", generation: 2)])
+        await store.waitForProbes()
+        #expect(store.session(for: one) == nil)
+        #expect(store.unseenBells == 0)
+        store.clearAllBells()
+    }
+
+    @Test func bellsOfABoardWhoseHostLeftTheTabAreNotCountedAndClearWithTheRest() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        probe.answer(two, .success(true))
+        let grace = Gate()
+        let store = makeAwayStore(probe, grace: grace)
+        store.update([connection(one, "a", generation: 1), connection(two, "b", generation: 1)])
+        await store.waitForProbes()
+        let first = store.startSession(for: one)
+        let second = store.startSession(for: two)
+        first?.noteOutput(Data("\u{07}".utf8))
+        second?.noteOutput(Data("\u{07}\u{07}".utf8))
+        store.update([connection(one, "a", generation: nil), connection(two, "b", generation: 1)])
+        grace.release()
+        await settle()
+        #expect(store.unseenBells == 2)
+        store.clearAllBells()
+        #expect(store.unseenBells == 0)
+        #expect(first?.bellCount == 0)
+    }
 }

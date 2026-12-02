@@ -20,15 +20,22 @@ final class SwarmTabStore {
     private static let retryDelays: [Duration] = [.seconds(3), .seconds(10)]
     static let retries = retryDelays.count
     private static let chosenKey = "swarmTabHost"
+    /// How long a Host that was connected may be away before it stops counting as having the CLI,
+    /// so a dropped link does not take the tab, and the place in it, away.
+    static let awayGrace: Duration = .seconds(60)
 
     private(set) var connections: [Connection] = []
     private var answers: [UUID: Bool] = [:]
+    /// Hosts that have been away longer than the grace.
+    private var lapsed: Set<UUID> = []
     private var chosen: UUID?
     /// The boards that have been started, which stay running while another tab is shown.
     private var sessions: [UUID: SwarmTerminalStore] = [:]
     @ObservationIgnored private let makeSession: (@MainActor (UUID, UInt64?) -> SwarmTerminalStore)?
     @ObservationIgnored private var asked: [UUID: UInt64] = [:]
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var awayTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private let wait: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private let probe: @Sendable (UUID) async throws -> Bool
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
@@ -37,17 +44,22 @@ final class SwarmTabStore {
         probe: @escaping @Sendable (UUID) async throws -> Bool,
         defaults: UserDefaults = .standard,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        wait: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         makeSession: (@MainActor (UUID, UInt64?) -> SwarmTerminalStore)? = nil
     ) {
         self.makeSession = makeSession
+        self.wait = wait
         self.probe = probe
         self.defaults = defaults
         self.sleep = sleep
         chosen = defaults.string(forKey: Self.chosenKey).flatMap(UUID.init(uuidString:))
     }
 
-    /// The Hosts with the CLI, in the order they were given.
-    var hosts: [Connection] { connections.filter { answers[$0.hostID] == true } }
+    /// The Hosts with the CLI, in the order they were given, that are connected or have only just
+    /// been away.
+    var hosts: [Connection] {
+        connections.filter { answers[$0.hostID] == true && !lapsed.contains($0.hostID) }
+    }
 
     var isTabShown: Bool { !hosts.isEmpty }
 
@@ -65,7 +77,7 @@ final class SwarmTabStore {
     /// that does not have the CLI.
     @discardableResult
     func startSession(for hostID: UUID) -> SwarmTerminalStore? {
-        guard let makeSession, answers[hostID] == true,
+        guard let makeSession, hosts.contains(where: { $0.hostID == hostID }),
             let connection = connections.first(where: { $0.hostID == hostID })
         else { return nil }
         if let existing = sessions[hostID],
@@ -73,14 +85,24 @@ final class SwarmTabStore {
         {
             return existing
         }
+        // A board is never first started on a Host that is away.
+        guard connection.generation != nil else { return nil }
         sessions[hostID]?.stop()
         let made = makeSession(hostID, connection.generation)
         sessions[hostID] = made
         return made
     }
 
-    /// Bells rung by boards that nobody has looked at since.
-    var unseenBells: Int { sessions.values.reduce(0) { $0 + $1.bellCount } }
+    /// Bells rung by the boards of the Hosts the tab shows, which nobody has looked at since.
+    var unseenBells: Int {
+        hosts.reduce(0) { $0 + (sessions[$1.hostID]?.bellCount ?? 0) }
+    }
+
+    /// The tab is being looked at: every board's bells are seen, including a board whose Host
+    /// has left the tab.
+    func clearAllBells() {
+        for session in sessions.values { session.clearBells() }
+    }
 
     func select(_ hostID: UUID) {
         guard hosts.contains(where: { $0.hostID == hostID }) else { return }
@@ -94,6 +116,9 @@ final class SwarmTabStore {
         let known = Set(next.map(\.hostID))
         for id in Array(answers.keys) where !known.contains(id) { answers[id] = nil }
         for id in Array(sessions.keys) where !known.contains(id) { sessions.removeValue(forKey: id)?.stop() }
+        for id in Array(awayTasks.keys) where !known.contains(id) { awayTasks.removeValue(forKey: id)?.cancel() }
+        lapsed.formIntersection(known)
+        for connection in next { trackAway(connection) }
         for id in Array(tasks.keys) where !known.contains(id) { tasks.removeValue(forKey: id)?.cancel() }
         for id in Array(asked.keys) where !known.contains(id) { asked[id] = nil }
         for connection in next {
@@ -103,6 +128,27 @@ final class SwarmTabStore {
             tasks[id]?.cancel()
             tasks[id] = Task { [weak self] in await self?.ask(id, generation: generation) }
         }
+    }
+
+    /// A Host that connects is no longer away; one that was connected and is not starts the clock.
+    private func trackAway(_ connection: Connection) {
+        let id = connection.hostID
+        if connection.generation != nil {
+            awayTasks.removeValue(forKey: id)?.cancel()
+            lapsed.remove(id)
+            return
+        }
+        guard awayTasks[id] == nil, !lapsed.contains(id), answers[id] == true else { return }
+        awayTasks[id] = Task { [weak self, wait] in
+            do { try await wait(Self.awayGrace) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.lapse(id)
+        }
+    }
+
+    private func lapse(_ id: UUID) {
+        awayTasks[id] = nil
+        lapsed.insert(id)
     }
 
     /// Returns once every question now on its way has been answered or given up.
@@ -116,6 +162,7 @@ final class SwarmTabStore {
                 let present = try await probe(id)
                 guard !Task.isCancelled, asked[id] == generation else { return }
                 answers[id] = present
+                if !present { sessions.removeValue(forKey: id)?.stop() }
                 return
             } catch {
                 guard !Task.isCancelled, asked[id] == generation, attempt < Self.retries else { return }
