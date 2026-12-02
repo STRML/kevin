@@ -720,6 +720,23 @@ extension TerminalDialogTapTests {
         }
     }
 
+    @Test func aSamePromptFrameThatArrivedBeforeTheAcknowledgmentCountsOnlyWhenNewerThanIt() async throws {
+        let dialog = try ansibleDialog()
+        for (standingAt, acknowledgedAt, failure) in [
+            (8, 7, TerminalClickConfirmation.Failure.notDelivered), (7, 7, .unconfirmed), (6, 7, .unconfirmed),
+        ] {
+            let writes = Writes()
+            let confirmation = makeConfirmation(writing: writes)
+            confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: 5)
+            try holdOption2(on: confirmation, in: dialog)
+            confirmation.send()
+            confirmation.keep(dialog: dialog, layout: ansibleLayout(dialog), sequence: standingAt)
+            writes.finish?(.sent(after: acknowledgedAt))
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(confirmation.attempt?.failure == failure, "standing at \(standingAt), acknowledged at \(acknowledgedAt)")
+        }
+    }
+
     @Test func anUnrecognizedScreenSettlesNothingBeforeOrAfterTheAcknowledgment() throws {
         let dialog = try ansibleDialog()
         let writes = Writes()

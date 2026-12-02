@@ -243,6 +243,7 @@ final class TerminalClickConfirmation {
         fileprivate let clicks: Int
         fileprivate(set) var since: Int?
         fileprivate(set) var closedAt: Int?
+        fileprivate(set) var standingAt: Int?
         fileprivate(set) var sawItStanding = false
         fileprivate(set) var writing: Bool
         fileprivate(set) var failure: Failure?
@@ -378,7 +379,8 @@ final class TerminalClickConfirmation {
     private func observe(_ attempt: Attempt, dialog: BlockedDialog?, sequence: Int?) {
         let left = attempt.held.dialog == nil || dialog?.fingerprint != attempt.held.dialog
         if attempt.writing {
-            if left { self.attempt?.closedAt = max(attempt.closedAt ?? .min, sequence ?? .max) }
+            let latest = max((left ? attempt.closedAt : attempt.standingAt) ?? .min, sequence ?? .max)
+            if left { self.attempt?.closedAt = latest } else { self.attempt?.standingAt = latest }
         } else if !attempt.isOlder(than: sequence) {
             if left { endAttempt() } else { self.attempt?.sawItStanding = true }
         }
@@ -440,6 +442,7 @@ final class TerminalClickConfirmation {
         case .sent(let fence):
             attempt?.writing = false
             if let closed = attempt?.closedAt, fence.map({ closed > $0 }) ?? true { return endAttempt() }
+            if let standing = attempt?.standingAt, fence.map({ standing > $0 }) ?? true { attempt?.sawItStanding = true }
             attempt?.since = fence ?? seen
             arm(id, after: deliveryDeadline)
             onChange()
