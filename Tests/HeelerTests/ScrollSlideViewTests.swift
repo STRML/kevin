@@ -50,6 +50,13 @@ struct ScrollSlideViewTests {
         let rows = min(view.measuredGrid?.rows ?? 20, 30)
         view.receive(screen(top: 100, rows: rows, pinned: pinned))
         try #require(await eventually { view.terminalSession.readViewportText()?.contains("line 102 ") == true })
+        // A touch on a screen whose pinned rows are unknown only watches, so the
+        // screen first scrolls twice with no finger on it, and the view learns them.
+        for top in [101, 100] {
+            try await Task.sleep(for: .milliseconds(150))
+            view.receive(screen(top: top, rows: rows, pinned: pinned))
+        }
+        try await Task.sleep(for: .milliseconds(200))
         return Rig(
             window: window, view: view, session: session, controller: input,
             rowHeight: view.gridPointMapper.cellSize.height)
@@ -169,10 +176,13 @@ struct ScrollSlideViewTests {
         defer { rig.window.isHidden = true }
         let rows = min(rig.view.measuredGrid?.rows ?? 20, 30)
         rig.view.beginSlide()
+        let atBegin = await Self.eventually(timeout: .seconds(3)) { strips(rig.view).count == 2 }
+        #expect(atBegin, "strips at the first touch: \(strips(rig.view).count)")
         rig.view.scrollTouch(translationY: 3 * rig.rowHeight + 4)
         rig.view.receive(Self.screen(top: 97, rows: rows, pinned: true))
-        let pinned = await Self.eventually(timeout: .seconds(3)) { strips(rig.view).count == 2 && abs(offset(rig.view) - 4) < 0.5 }
-        #expect(pinned, "strips \(strips(rig.view).count), offset \(offset(rig.view))")
+        let landed = await Self.eventually(timeout: .seconds(3)) { abs(offset(rig.view) - 4) < 0.5 }
+        #expect(landed, "offset \(offset(rig.view)), wanted 4 once the frame landed")
+        #expect(strips(rig.view).count == 2)
         let home = CGPoint(x: rig.view.center.x - rig.view.bounds.width / 2, y: rig.view.center.y - rig.view.bounds.height / 2)
         let found = strips(rig.view).sorted { $0.frame.minY < $1.frame.minY }
         if found.count == 2 {
@@ -225,31 +235,30 @@ struct ScrollSlideViewTests {
     }
 
     /// With the header and the input box pinned, the picture's own copies of
-    /// them do not show in the body: the picture is masked to the rows between
-    /// the strips, wherever the offset puts it.
-    @Test func theSlidingPictureIsMaskedToTheBandBetweenThePinnedStrips() async throws {
+    /// them do not show in the body: the mask is the picture's own body that
+    /// lands inside the band. At a positive offset d the top d points of the
+    /// band have no picture (background), so the mask meets the bottom strip but
+    /// starts d below the top one; at a negative offset it is the other way.
+    @Test func theSlidingPictureIsMaskedToItsOwnBodyInsideTheBand() async throws {
         let rig = try await Self.rig(pinned: true)
         defer { rig.window.isHidden = true }
-        let rows = min(rig.view.measuredGrid?.rows ?? 20, 30)
         rig.view.beginSlide()
-        rig.view.scrollTouch(translationY: 3 * rig.rowHeight)
-        rig.view.receive(Self.screen(top: 97, rows: rows, pinned: true))
-        let learned = await Self.eventually(timeout: .seconds(3)) { strips(rig.view).count == 2 }
-        #expect(learned)
-        rig.view.liftSlide(gliding: false)
-        _ = await Self.eventually(timeout: .seconds(3)) { strips(rig.view).isEmpty }
-        rig.view.beginSlide()
-        let slide = rig.rowHeight * 0.9
-        rig.view.scrollTouch(translationY: slide)
         let pinned = await Self.eventually(timeout: .seconds(3)) { strips(rig.view).count == 2 }
         #expect(pinned)
-        #expect(rig.view.layer.mask != nil)
-        let mask = try #require(rig.view.layer.mask)
-        let band = rig.view.convert(mask.frame, to: rig.view.superview)
-        let top = try #require(strips(rig.view).min { $0.frame.minY < $1.frame.minY })
-        let bottom = try #require(strips(rig.view).max { $0.frame.minY < $1.frame.minY })
-        #expect(abs(band.minY - top.frame.maxY) < 0.5, "mask top \(band.minY) vs strip bottom \(top.frame.maxY)")
-        #expect(abs(band.maxY - bottom.frame.minY) < 0.5, "mask bottom \(band.maxY) vs strip top \(bottom.frame.minY)")
+        let found = strips(rig.view).sorted { $0.frame.minY < $1.frame.minY }
+        guard found.count == 2 else { return }
+        let h = found[0].frame.maxY, b = found[1].frame.minY
+        let d = rig.rowHeight * 0.9
+        rig.view.scrollTouch(translationY: d)
+        var mask = try #require(rig.view.layer.mask)
+        var band = rig.view.convert(mask.frame, to: rig.view.superview)
+        #expect(abs(band.minY - (h + d)) < 0.5, "offset +d: mask top \(band.minY), wanted \(h + d)")
+        #expect(abs(band.maxY - b) < 0.5, "offset +d: mask bottom \(band.maxY), wanted \(b)")
+        rig.view.scrollTouch(translationY: -2 * d)
+        mask = try #require(rig.view.layer.mask)
+        band = rig.view.convert(mask.frame, to: rig.view.superview)
+        #expect(abs(band.minY - h) < 0.5, "offset -d: mask top \(band.minY), wanted \(h)")
+        #expect(abs(band.maxY - (b - d)) < 0.5, "offset -d: mask bottom \(band.maxY), wanted \(b - d)")
         await rig.session?.end()
     }
 
@@ -294,21 +303,13 @@ struct ScrollSlideViewTests {
     }
 
     /// Pixels, not frames: header and input box are full-width blocks, the body
-    /// is text. At an offset either way, no row of the strip between a pinned
-    /// band and the body, where the picture's own copy of a pinned row would
-    /// have slid, may be that block colour.
+    /// is text. At an offset either way, no row of the strip where the picture's
+    /// copy of a pinned row would have slid may be that block colour. Two
+    /// controls make the check mean something: the block is seen in the strip
+    /// at rest, and with the first, wrong, mask (which began at h-d) the leak is seen.
     @Test func noPinnedPixelsShowInTheBodyAtEitherOffset() async throws {
         let rig = try await Self.rig(pinned: true)
         defer { rig.window.isHidden = true }
-        let rows = min(rig.view.measuredGrid?.rows ?? 20, 30)
-        rig.view.beginSlide()
-        rig.view.scrollTouch(translationY: 3 * rig.rowHeight)
-        rig.view.receive(Self.screen(top: 97, rows: rows, pinned: true))
-        let learned = await Self.eventually(timeout: .seconds(3)) { strips(rig.view).count == 2 }
-        #expect(learned)
-        rig.view.liftSlide(gliding: false)
-        _ = await Self.eventually(timeout: .seconds(3)) { strips(rig.view).isEmpty && abs(offset(rig.view)) < 0.01 }
-
         rig.view.beginSlide()
         let pinnedNow = await Self.eventually(timeout: .seconds(3)) { strips(rig.view).count == 2 }
         #expect(pinnedNow)
@@ -318,22 +319,35 @@ struct ScrollSlideViewTests {
         let footerTop = found[1].frame.minY
         let render = UIGraphicsImageRenderer(bounds: container.bounds)
         func shot() -> UIImage { render.image { _ in container.drawHierarchy(in: container.bounds, afterScreenUpdates: false) } }
+        func leak(_ image: UIImage, _ block: [UInt8], from: CGFloat, to: CGFloat) -> Double {
+            stride(from: from, to: to, by: 2).map { share(of: block, at: $0, in: image) }.max() ?? 0
+        }
 
         let still = shot()
         let block = pixel(of: still, atY: headerBottom / 2)
-        let drop = rig.rowHeight * 0.9
-        rig.view.scrollTouch(translationY: drop)
+        #expect(share(of: block, at: headerBottom / 2, in: still) > 0.9, "control: the header block is not on screen at rest")
+        let d = rig.rowHeight * 0.9
+        rig.view.scrollTouch(translationY: d)
         try await Task.sleep(for: .milliseconds(150))
         let down = shot()
-        for y in stride(from: headerBottom + 2, to: headerBottom + drop - 2, by: 2) {
-            #expect(share(of: block, at: y, in: down) < 0.5, "offset +\(drop): block colour in the body at y=\(y)")
-        }
-        rig.view.scrollTouch(translationY: -2 * drop)
+        #expect(leak(down, block, from: headerBottom + 2, to: headerBottom + d - 2) < 0.5, "block colour in the body below the header at +d")
+        #expect(down.pngData() != still.pngData(), "control: the body did not move")
+
+        let band = try #require(rig.view.layer.mask)
+        let correct = band.frame
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        band.frame = CGRect(x: 0, y: headerBottom - d, width: correct.width, height: correct.height + d)
+        CATransaction.commit()
+        try await Task.sleep(for: .milliseconds(150))
+        let wrong = shot()
+        #expect(leak(wrong, block, from: headerBottom + 2, to: headerBottom + d - 2) >= 0.5, "control: the first mask's leak is not seen, so the check cannot fail")
+
+        rig.view.scrollTouch(translationY: 0.001)
+        rig.view.scrollTouch(translationY: -2 * d)
         try await Task.sleep(for: .milliseconds(150))
         let up = shot()
-        for y in stride(from: footerTop - drop + 2, to: footerTop - 2, by: 2) {
-            #expect(share(of: block, at: y, in: up) < 0.5, "offset -\(drop): block colour in the body at y=\(y)")
-        }
+        #expect(leak(up, block, from: footerTop - d + 2, to: footerTop - 2) < 0.5, "block colour in the body above the input box at -d")
         await rig.session?.end()
     }
 }

@@ -16,6 +16,8 @@ struct TerminalScrollSlideDriverTests {
         var shown: [(offset: CGFloat, easing: Bool)] = []
         var presented: CGFloat = 0
         var unreadable = false
+        /// Rows the screen is shorter by, as after a resize.
+        var drop = 0
         var eligible = true
         var canPin = true
         var pinned: [TerminalPinnedBands] = []
@@ -24,7 +26,7 @@ struct TerminalScrollSlideDriverTests {
         var footer = 0
 
         var rows: [String] {
-            (0..<rowCount).map { index in
+            (0..<(rowCount - drop)).map { index in
                 if index < header { return "header \(index)" }
                 if index >= rowCount - footer { return "input \(index)" }
                 return "line \(top + index) of the document"
@@ -60,9 +62,9 @@ struct TerminalScrollSlideDriverTests {
             })
     }
 
-    private func make() -> (TerminalScrollSlideDriver, Fake) {
+    private func make(known: Bool = true) -> (TerminalScrollSlideDriver, Fake) {
         let fake = Fake()
-        return (TerminalScrollSlideDriver(surface: fake.surface), fake)
+        return (TerminalScrollSlideDriver(surface: fake.surface, bandsKnown: known), fake)
     }
 
     private func ms(_ value: Int) -> Duration { .milliseconds(value) }
@@ -329,7 +331,7 @@ struct TerminalScrollSlideDriverTests {
     }
 
     @Test func rowsLeftInPlaceByScrollingOutputAreLearnedBeforeAnyTouch() {
-        let (driver, fake) = make()
+        let (driver, fake) = make(known: false)
         fake.header = 1
         fake.footer = 2
         driver.learn()
@@ -337,24 +339,66 @@ struct TerminalScrollSlideDriverTests {
         driver.learn()
         driver.begin(at: ms(0))
         #expect(fake.pinned == [TerminalPinnedBands(top: 1, bottom: 2)])
+        driver.drag(by: 9, at: ms(8))
+        #expect(fake.shown.last?.offset == 9)
     }
 
-    @Test func aRedrawLearnsNoBands() {
-        let (driver, fake) = make()
+    @Test func aRedrawForgetsTheBandsSoTheNextTouchOnlyWatches() {
+        let (driver, fake) = make(known: false)
         fake.footer = 2
+        driver.learn()
+        fake.hostScrolls(2)
         driver.learn()
         fake.redraw()
         driver.learn()
         driver.begin(at: ms(0))
+        driver.drag(by: 9, at: ms(8))
         #expect(fake.pinned.isEmpty)
+        #expect(fake.shown.isEmpty)
+    }
+
+    @Test func aChangeOfScreenHeightForgetsTheBands() {
+        let (driver, fake) = make(known: false)
+        fake.footer = 2
+        driver.learn()
+        fake.hostScrolls(2)
+        driver.learn()
+        fake.drop = 1
+        driver.learn()
+        driver.begin(at: ms(0))
+        driver.drag(by: 9, at: ms(8))
+        #expect(fake.shown.isEmpty)
     }
 
     @Test func aScreenThatChangedOnlyAtItsEndLearnsNoBands() {
-        let (driver, fake) = make()
+        let (driver, fake) = make(known: false)
         driver.learn()
         fake.footer = 1
         driver.learn()
         driver.begin(at: ms(0))
+        driver.drag(by: 9, at: ms(8))
         #expect(fake.pinned.isEmpty)
+        #expect(fake.shown.isEmpty)
+    }
+
+    @Test func aFirstTouchOnAScreenWithUnknownBandsOnlyWatchesAndTeachesTheNext() {
+        let (driver, fake) = make(known: false)
+        fake.header = 1
+        fake.footer = 2
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        fake.present()
+        driver.tick(at: ms(24))
+        #expect(fake.shown.isEmpty)
+        #expect(fake.pinned.isEmpty)
+        driver.lift(gliding: false, at: ms(30))
+        #expect(!driver.tick(at: ms(30) + TerminalScrollSlideDriver.settleAfter))
+        #expect(fake.shown.isEmpty)
+        driver.begin(at: ms(500))
+        #expect(fake.pinned == [TerminalPinnedBands(top: 1, bottom: 2)])
+        driver.drag(by: 11, at: ms(508))
+        #expect(fake.shown.last?.offset == 11)
     }
 }

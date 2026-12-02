@@ -61,9 +61,16 @@ final class TerminalScrollSlideDriver {
     private var lastMovement: Duration = .zero
     private var bands = TerminalPinnedBands()
     private var learnedRows: [String]?
+    /// Whether this screen's pinned rows are known, even if there are none. A
+    /// touch on a screen where they are not only watches: the picture stays on
+    /// the grid, the scroll goes in whole rows, and the first frame that moved
+    /// rows teaches the next touch which rows to hold still.
+    private var bandsKnown: Bool
+    private var observing = false
 
-    init(surface: Surface) {
+    init(surface: Surface, bandsKnown: Bool = false) {
         self.surface = surface
+        self.bandsKnown = bandsKnown
     }
 
     /// Whether the display link has anything left to do.
@@ -81,15 +88,17 @@ final class TerminalScrollSlideDriver {
             guard height > 0, surface.rows() > 0 else { return }
             slide = TerminalScrollSlide(rowHeight: height, screenRows: surface.rows())
         }
-        slide?.takeOver(offset: held)
+        observing = !bandsKnown
+        slide?.takeOver(offset: observing ? 0 : held)
         pending = nil
         baseline = surface.rowTexts()
-        if !bands.isEmpty, !surface.pin(bands) { cancel() }
+        if !observing, !bands.isEmpty, !surface.pin(bands) { cancel() }
     }
 
     func drag(by points: CGFloat, at now: Duration) {
         guard slide != nil else { return }
         lastMovement = now
+        guard !observing else { return }
         slide?.drag(by: points)
         showOffset(easing: false)
     }
@@ -114,9 +123,14 @@ final class TerminalScrollSlideDriver {
         pending = nil
         guard slide != nil else { return }
         slide = nil
-        bands = TerminalPinnedBands()
+        forgetBands()
         surface.show(0, false)
         _ = surface.pin(bands)
+    }
+
+    private func forgetBands() {
+        bands = TerminalPinnedBands()
+        bandsKnown = false
     }
 
     /// Reads the screen between touches: when it moved by whole rows with some
@@ -126,12 +140,18 @@ final class TerminalScrollSlideDriver {
         guard slide == nil, let rows = surface.rowTexts() else { return }
         defer { learnedRows = rows }
         guard let before = learnedRows, rows != before else { return }
+        guard rows.count == before.count else { return forgetBands() }
         var edges = TerminalPinnedBands.between(old: before, new: rows)
         if rows.count != surface.rows() { edges.bottom = 0 }
-        guard case .shift(let shift) = matcher.match(old: scrolling(before, edges), new: scrolling(rows, edges)),
-            shift != 0
-        else { return }
-        bands = edges
+        switch matcher.match(old: scrolling(before, edges), new: scrolling(rows, edges)) {
+        case .shift(let shift) where shift != 0:
+            bands = edges
+            bandsKnown = true
+        case .shift:
+            break
+        case .ambiguous, .unmatched:
+            forgetBands()
+        }
     }
 
     /// One display tick. Returns whether another is needed.
@@ -161,6 +181,11 @@ final class TerminalScrollSlideDriver {
         var edges = TerminalPinnedBands.between(old: baseline, new: rows)
         if rows.count != surface.rows() { edges.bottom = 0 }
         switch matcher.match(old: scrolling(baseline, edges), new: scrolling(rows, edges)) {
+        case .shift(let shift) where shift != 0 && observing:
+            self.baseline = rows
+            bands = edges
+            bandsKnown = true
+            lastMovement = now
         case .shift(let shift) where shift != 0:
             pending = Pending(rows: rows, shift: shift, bands: edges, token: surface.frameToken())
             lastMovement = now
@@ -168,8 +193,8 @@ final class TerminalScrollSlideDriver {
             self.baseline = rows
         case .ambiguous, .unmatched:
             self.baseline = rows
-            bands = TerminalPinnedBands()
-            easeBack()
+            forgetBands()
+            if !observing { easeBack() }
             lastMovement = now
         }
     }
@@ -200,7 +225,7 @@ final class TerminalScrollSlideDriver {
     private func settleIfIdle(at now: Duration) {
         if fingerDown, now - lastMovement >= Self.fingerStale { fingerDown = false }
         guard !fingerDown, !gliding, pending == nil, now - lastMovement >= Self.settleAfter else { return }
-        easeBack()
+        if !observing { easeBack() }
         slide = nil
     }
 
