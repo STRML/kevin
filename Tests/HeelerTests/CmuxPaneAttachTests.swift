@@ -29,6 +29,129 @@ struct CmuxPaneAttachTests {
         await session.end()
     }
 
+    @MainActor private struct HeldTap {
+        let wheel = Wheel()
+        let session: TerminalAttachSession
+        let attach: CmuxPaneAttach
+        let confirmation = TerminalClickConfirmation()
+        let size = CmuxGrid.Size(columns: 20, rows: 6)
+        let large = TerminalClickConfirmation.Reading(choice: .option(2), label: "Large", confirms: true)
+        let small = TerminalClickConfirmation.Reading(choice: .option(1), label: "Small", confirms: true)
+
+        init() async throws {
+            session = try await wheel.open(columns: 20, rows: 6, paneColumns: 20, paneRows: 6)
+            attach = try #require(wheel.attach)
+            confirmation.deliver = { [attach] in attach.click($0) }
+        }
+
+        func cell(row: Int) throws -> CmuxPaneAttach.MouseTarget {
+            try #require(attach.mouseTarget(column: 3, row: row, size: size, viewport: Array(repeating: "", count: 6)))
+        }
+
+        func quiet() async throws { try await Task.sleep(for: .milliseconds(50)) }
+
+        func clicks() -> [[Int]] {
+            wheel.writes.compactMap { input -> [Int]? in
+                guard case .click(let target, _) = input else { return nil }
+                return [target.column, target.row]
+            }
+        }
+    }
+
+    @Test func aTapOnAChoiceIsHeldWithoutAClickUntilSendDeliversExactlyOne() async throws {
+        let held = try await HeldTap()
+        held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
+        try await held.quiet()
+        #expect(held.confirmation.held?.label == "Large")
+        #expect(held.wheel.writes.isEmpty)
+        held.confirmation.send()
+        try await settles { !held.wheel.writes.isEmpty }
+        try await held.quiet()
+        #expect(held.clicks() == [[3, 2]])
+        #expect(held.confirmation.held == nil)
+        held.confirmation.send()
+        try await held.quiet()
+        #expect(held.clicks().count == 1)
+        await held.session.end()
+    }
+
+    @Test func aSecondTapOnTheSameChoiceSendsOneClick() async throws {
+        let held = try await HeldTap()
+        held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
+        held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
+        try await settles { !held.wheel.writes.isEmpty }
+        try await held.quiet()
+        #expect(held.clicks() == [[3, 2]])
+        #expect(held.confirmation.held == nil)
+        await held.session.end()
+    }
+
+    @Test func cancelWritesNothing() async throws {
+        let held = try await HeldTap()
+        held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
+        held.confirmation.cancel()
+        held.confirmation.send()
+        try await held.quiet()
+        #expect(held.confirmation.held == nil)
+        #expect(held.wheel.writes.isEmpty)
+        await held.session.end()
+    }
+
+    @Test func aTapOnAnotherChoiceMovesTheSelectionAndSendsThatCell() async throws {
+        let held = try await HeldTap()
+        held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
+        held.confirmation.tap(try held.cell(row: 4), reading: held.small, enabled: true)
+        try await held.quiet()
+        #expect(held.wheel.writes.isEmpty)
+        #expect(held.confirmation.held?.label == "Small")
+        held.confirmation.send()
+        try await settles { !held.wheel.writes.isEmpty }
+        try await held.quiet()
+        #expect(held.clicks() == [[3, 4]])
+        await held.session.end()
+    }
+
+    @Test func aScreenThatChangedUnderAHeldTapReceivesNoClick() async throws {
+        let held = try await HeldTap()
+        held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
+        held.wheel.paint(columns: 20, rows: 6, mouse: true, lines: ["next question"], sequence: 1)
+        held.confirmation.send()
+        try await held.quiet()
+        #expect(held.wheel.writes.isEmpty)
+        await held.session.end()
+    }
+
+    @Test func aToggleOrAnOffSettingClicksAtOnceAndReleasesWhatWasHeld() async throws {
+        let held = try await HeldTap()
+        held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
+        let toggle = TerminalClickConfirmation.Reading(choice: .option(3), label: "Medium", confirms: false)
+        held.confirmation.tap(try held.cell(row: 3), reading: toggle, enabled: true)
+        try await settles { !held.wheel.writes.isEmpty }
+        try await held.quiet()
+        #expect(held.clicks() == [[3, 3]])
+        #expect(held.confirmation.held == nil)
+        held.confirmation.tap(try held.cell(row: 5), reading: held.small, enabled: false)
+        try await settles { held.clicks().count == 2 }
+        try await held.quiet()
+        #expect(held.clicks() == [[3, 3], [3, 5]])
+        #expect(held.confirmation.held == nil)
+        await held.session.end()
+    }
+
+    @Test func aTapOutsideEveryChoiceClearsAHeldTapAndOtherwiseClicks() async throws {
+        let held = try await HeldTap()
+        held.confirmation.tap(try held.cell(row: 2), reading: held.large, enabled: true)
+        held.confirmation.tap(try held.cell(row: 0), reading: nil, enabled: true)
+        try await held.quiet()
+        #expect(held.confirmation.held == nil)
+        #expect(held.wheel.writes.isEmpty)
+        held.confirmation.tap(try held.cell(row: 0), reading: nil, enabled: true)
+        try await settles { !held.wheel.writes.isEmpty }
+        try await held.quiet()
+        #expect(held.clicks() == [[3, 0]])
+        await held.session.end()
+    }
+
     @Test func aPrimaryScreenMustEchoItsLiveAnchorForAClick() async throws {
         let wheel = Wheel()
         let session = try await wheel.open(columns: 8, rows: 2, paneColumns: 8, paneRows: 2, screen: .primary)
