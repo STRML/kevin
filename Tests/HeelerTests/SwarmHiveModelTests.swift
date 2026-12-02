@@ -4,6 +4,7 @@ import Testing
 
 @testable import Heeler
 
+@MainActor
 @Suite("Swarm native hive")
 struct SwarmHiveModelTests {
     private func member(

@@ -77,6 +77,7 @@ struct ScrollSlideViewTests {
 
     /// Reads the surface's frame token and the picture's offset on every display
     /// tick, in the order the main thread sees them.
+    @MainActor
     private final class Sampler: NSObject {
         private let view: HeelerTerminalView
         private(set) var samples: [(token: String?, offset: CGFloat)] = []
