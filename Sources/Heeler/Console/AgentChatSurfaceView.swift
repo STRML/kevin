@@ -120,6 +120,7 @@ struct AgentChatSurfaceView: View {
     @Environment(\.usesVerticalToolbar) private var usesVerticalToolbar
     @Environment(\.detailTopChromeInset) private var topChromeInset
     @Environment(\.detailBarRow) private var barRow
+    @Environment(\.portraitCoverHeaderTop) private var portraitCoverHeaderTop
     @Environment(\.detailSurfaceEdges) private var surfaceEdges
 
     init(
@@ -575,7 +576,7 @@ struct AgentChatSurfaceView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.clear, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbar(.visible, for: .navigationBar)
+        .toolbar(portraitCoverHeaderTop == nil ? .visible : .hidden, for: .navigationBar)
         .detailHeaderBarControls(
             headerControlPlacement,
             palette: themePalette,
@@ -2247,7 +2248,7 @@ struct AgentChatSurfaceView: View {
     /// At the same height as the terminal's, so swapping surfaces leaves
     /// the header's controls in place.
     private var backHeaderTop: CGFloat {
-        AgentDetailHeader.top(outputTop: topInset, barRow: barRow)
+        portraitCoverHeaderTop ?? AgentDetailHeader.top(outputTop: topInset, barRow: barRow)
     }
 
     private var headerSharesBar: Bool { AgentDetailHeader.levelsWithBar(barRow) }

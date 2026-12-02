@@ -315,6 +315,7 @@ struct AgentTerminalView: View {
     @State private var mountedWindow = WindowReference()
     @Environment(\.detailTopChromeInset) private var topChromeInset
     @Environment(\.detailBarRow) private var barRow
+    @Environment(\.portraitCoverHeaderTop) private var portraitCoverHeaderTop
     @Environment(\.detailSurfaceEdges) private var surfaceEdges
     /// The window's own controls over this screen's top-leading corner, on
     /// a windowed iPad; see `onWindowControlsHeightChange`.
@@ -1231,7 +1232,7 @@ struct AgentTerminalView: View {
         // and the terminal unobscured while still applying status-bar contrast.
         .toolbarBackground(Color.clear, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbar(.visible, for: .navigationBar)
+        .toolbar(portraitCoverHeaderTop == nil ? .visible : .hidden, for: .navigationBar)
         .detailHeaderBarControls(
             headerControlPlacement,
             palette: themePalette,
@@ -1256,7 +1257,7 @@ struct AgentTerminalView: View {
     }
 
     private var backHeaderTop: CGFloat {
-        AgentDetailHeader.top(outputTop: terminalTopInset, barRow: barRow)
+        portraitCoverHeaderTop ?? AgentDetailHeader.top(outputTop: terminalTopInset, barRow: barRow)
     }
 
     @Environment(\.openAgentDisplay) private var openAgentDisplay
