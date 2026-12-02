@@ -23,6 +23,7 @@ extension View {
 /// Agent did runs full width.
 struct ChatRowView: View {
     @Environment(\.agentDisplayDensity) private var density
+    @Environment(\.chatTextPercent) private var percent
     @Environment(\.chatFonts) private var chatFonts
     let row: ChatRow
     let isExpanded: Bool
@@ -41,7 +42,7 @@ struct ChatRowView: View {
             .fixedSize(horizontal: false, vertical: true)
             // Under its group's header, as its member.
             .padding(.leading, row.isNested ? 20 : 0)
-            .padding(.top, row.topSpacing(in: density))
+            .padding(.top, row.topSpacing(in: density, percent: percent))
             .overlay(alignment: .leading) {
                 if row.isNested {
                     Rectangle()

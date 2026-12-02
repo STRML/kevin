@@ -76,6 +76,17 @@ struct ChatRow: Identifiable, Sendable {
         case olderHistory(ChatOlderHistory)
         case turnHeader(ChatTurnHeader)
         case toolGroup(ChatToolGroup)
+
+        /// Whether the row is one of the tool rows, which are a tap target
+        /// tall around one line: a call, a group's header, reasoning with text
+        /// to open.
+        var isToolRow: Bool {
+            switch self {
+            case .tool, .toolGroup: true
+            case .reasoning(let reasoning): !reasoning.text.isEmpty
+            default: false
+            }
+        }
     }
 
     let id: ChatRowID
@@ -85,6 +96,9 @@ struct ChatRow: Identifiable, Sendable {
     let revision: Int
     /// Space above the row: tight within a turn, looser between turns.
     var topSpacing: CGFloat
+    /// Whether the row before this one is a tool row, whose tap target
+    /// already leaves blank room above and below its line.
+    var followsToolRow = false
     /// Shown inside an open tool group, under its header.
     var isNested = false
     /// The model's text inside an open turn fold, which reads as the
@@ -113,9 +127,13 @@ struct ChatRow: Identifiable, Sendable {
         }
     }
 
-    func topSpacing(in density: AgentDisplayDensity) -> CGFloat {
-        if case .turnHeader = content { return density.timelineGap(topSpacing, startsTurn: true) }
-        return density.timelineGap(topSpacing)
+    func topSpacing(in density: AgentDisplayDensity, percent: Int = 100) -> CGFloat {
+        let toolRows = (content.isToolRow ? 1 : 0) + (followsToolRow ? 1 : 0)
+        let slack = density.actionRowSlack(percent: percent) * CGFloat(toolRows)
+        if case .turnHeader = content {
+            return density.timelineGap(topSpacing, startsTurn: true, percent: percent, slack: slack)
+        }
+        return density.timelineGap(topSpacing, percent: percent, slack: slack)
     }
 
     /// The text the row wraps, for the layout's first guess at its height.
@@ -123,8 +141,8 @@ struct ChatRow: Identifiable, Sendable {
     /// stays a line or two whatever it ran.
     var extent: ChatRowExtent? { extent(in: .comfortable) }
 
-    func extent(in density: AgentDisplayDensity) -> ChatRowExtent? {
-        let topSpacing = self.topSpacing(in: density)
+    func extent(in density: AgentDisplayDensity, percent: Int = 100) -> ChatRowExtent? {
+        let topSpacing = self.topSpacing(in: density, percent: percent)
         switch content {
         case .assistant(let source, let blocks):
             return ChatRowExtent(
