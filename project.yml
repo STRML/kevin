@@ -372,6 +372,25 @@ targets:
       - package: HeelerOverlay
       - package: GhosttyTerminal
 
+  HeelerLayoutUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - Tests/HeelerLayoutUITests
+      - Sources/Heeler/Demo/DemoLayoutProbe.swift
+      - path: Tests/HeelerTests/ChatFixtures/screens/claude/claude-heads-up-52-short.ansi
+        buildPhase: resources
+      - path: Tests/HeelerTests/ChatFixtures/screens/claude/claude-39-c8-phone-question-titled-rule.ansi
+        buildPhase: resources
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.samuelreed.kevin.layout-tests
+        TEST_TARGET_NAME: Heeler
+        TARGETED_DEVICE_FAMILY: "1,2"
+    dependencies:
+      - target: Heeler
+
   # Operator-authorized tests against disposable live Agents. These are not
   # members of HeelerTests or its complete CI coverage contract.
   HeelerLiveTests:
@@ -391,6 +410,15 @@ targets:
       - package: GhosttyTerminal
 
 schemes:
+  HeelerLayoutUITests:
+    build:
+      targets:
+        Heeler: all
+    test:
+      targets:
+        - HeelerLayoutUITests
+      language: en
+      region: US
   Heeler:
     build:
       targets:

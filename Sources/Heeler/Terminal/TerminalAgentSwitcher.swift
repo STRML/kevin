@@ -1035,6 +1035,7 @@ final class TerminalAgentChip: UIControl {
         else { return }
         appliedItem = item
         appliedSelected = selected
+        accessibilityIdentifier = "terminal.agent.\(item.id.hostID.uuidString).\(item.id.paneID)"
 
         isSelected = selected
         if patch.updatesTitle {
