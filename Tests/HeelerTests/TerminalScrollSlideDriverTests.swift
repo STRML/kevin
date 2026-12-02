@@ -466,6 +466,7 @@ struct TerminalScrollSlideDriverTests {
         fake.hostScrolls(3)
         fake.present()
         driver.tick(at: ms(32))
+        #expect(fake.shown.last?.offset == 10)
         fake.paint()
         driver.tick(at: ms(40))
         #expect(fake.shown.last?.offset == -50)
