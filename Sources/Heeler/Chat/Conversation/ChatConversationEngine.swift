@@ -1876,14 +1876,14 @@ actor ChatConversationEngine {
     /// follows the tail, so what it shows is the newest entries. The records
     /// stay in the file, and a request for older history reads them again.
     private func trimWindowIfNeeded() {
-        guard context.followsTail, olderSearch == nil, var current = source, let reducer,
-            let start = current.windowStart
+        guard context.followsTail, olderSearch == nil, var current = source, let start = current.windowStart
         else { return }
         let limit = Self.windowLimit
-        guard reducer.trimOffset(maxCount: limit.count + limit.count / 4, maxBytes: limit.bytes + limit.bytes / 4) != nil,
-            let cut = reducer.trimOffset(maxCount: limit.count, maxBytes: limit.bytes), cut > start
+        guard
+            reducer?.trimOffset(maxCount: limit.count + limit.count / 4, maxBytes: limit.bytes + limit.bytes / 4) != nil,
+            let cut = reducer?.trimOffset(maxCount: limit.count, maxBytes: limit.bytes), cut > start
         else { return }
-        self.reducer?.drop(before: cut)
+        reducer?.drop(before: cut)
         current.dropWindow(before: cut)
         source = current
         update { $0.readsFromStart = false }

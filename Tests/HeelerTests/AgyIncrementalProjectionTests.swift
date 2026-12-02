@@ -78,4 +78,102 @@ struct AgyIncrementalProjectionTests {
             warmMilliseconds <= coldMilliseconds * 0.2,
             "a projection after one appended step took \(warmMilliseconds) ms against \(coldMilliseconds) ms for the first")
     }
+
+    // MARK: Written again, copied, dropped
+
+    private static let edits: [(old: String, new: String)] = [
+        ("--filter T", "--filter U"), ("/work/proj/src/f", "/work/proj/src/g"), ("needle", "noodle"),
+        ("Completed At: 2026-11-08T00:20:12", "Completed At: 2026-11-08T00:20:13"),
+    ]
+
+    /// The same line with text of the same length changed, so it holds the same offsets and lengths.
+    private static func edited(_ line: ChatLine) -> ChatLine {
+        var data = line.data
+        for edit in edits {
+            guard let range = data.range(of: Data(edit.old.utf8)) else { continue }
+            data.replaceSubrange(range, with: Data(edit.new.utf8))
+        }
+        return ChatLine(offset: line.offset, length: line.length, data: data)
+    }
+
+    private static func conversationLines(steps: Int) -> [ChatLine] {
+        var conversation = AgySyntheticTranscript()
+        var framer = JSONLLineFramer(startOffset: 0)
+        return framer.append(conversation.conversation(steps: steps))
+    }
+
+    private static func projected(_ lines: [ChatLine], activity: ChatAgentActivity = .working) -> ChatTranscript {
+        var reducer = AgyTranscriptReducer()
+        reducer.append(lines)
+        return reducer.transcript(ChatProjectionContext(windowStart: 0, activity: activity))
+    }
+
+    @Test func aStepWrittenAgainWithTheSameOffsetAndLengthShowsWhatItNowSays() {
+        let original = Self.conversationLines(steps: 300)
+        let rewritten = original.map(Self.edited)
+        #expect(rewritten.map(\.data) != original.map(\.data), "the edits matched no line")
+        let context = ChatProjectionContext(windowStart: 0, activity: .working)
+        var reducer = AgyTranscriptReducer()
+        reducer.append(original)
+        let before = reducer.transcript(context)
+        reducer.append(rewritten)
+        let after = reducer.transcript(context)
+        #expect(after == Self.projected(rewritten), "a rewritten step kept the row it had")
+        #expect(before != after, "the rewrite changed no row, so it tested nothing")
+    }
+
+    @Test func copiesOfAReducerThatAppendDifferentStepsAtTheSameOffsetsStayApart() {
+        let original = Self.conversationLines(steps: 400)
+        let base = Array(original[..<300])
+        let first = Array(original[300...])
+        let second = first.map(Self.edited)
+        let context = ChatProjectionContext(windowStart: 0, activity: .working)
+        var one = AgyTranscriptReducer()
+        one.append(base)
+        _ = one.transcript(context)
+        var two = one
+        for (index, (a, b)) in zip(first, second).enumerated() {
+            one.append([a])
+            two.append([b])
+            if index % 7 == 0 {
+                #expect(two.transcript(context) == Self.projected(base + second[...index]), "second copy at \(index)")
+                #expect(one.transcript(context) == Self.projected(base + first[...index]), "first copy at \(index)")
+            }
+        }
+        #expect(one.transcript(context) == Self.projected(original))
+        #expect(two.transcript(context) == Self.projected(base + second))
+        #expect(one.transcript(context) != two.transcript(context), "the copies ended alike, so it tested nothing")
+    }
+
+    @Test func aCopyThatProjectsWhileItsOriginalAppendsNeverTakesTheOriginalsFold() {
+        let original = Self.conversationLines(steps: 400)
+        let context = ChatProjectionContext(windowStart: 0, activity: .working)
+        var grown = AgyTranscriptReducer()
+        grown.append(Array(original[..<300]))
+        _ = grown.transcript(context)
+        let snapshot = grown
+        grown.append(Array(original[300...]))
+        _ = grown.transcript(context)
+        #expect(snapshot.transcript(context) == Self.projected(Array(original[..<300])))
+        #expect(grown.transcript(context) == Self.projected(original))
+    }
+
+    @Test(arguments: AgyIncrementalProjectionTests.fixtures)
+    func aCallDroppedBeforeItsCompletionArrivesShowsTheCompletionWhenItsPageIsReadAgain(fixture: String) throws {
+        let all = try ChatFixture.lines("agy/\(fixture).jsonl")
+        let full = Self.projected(all, activity: .idle)
+        let context = ChatProjectionContext(windowStart: 0, activity: .idle)
+        for cut in stride(from: 1, to: all.count, by: 2) {
+            for read in stride(from: cut, to: all.count, by: 3) {
+                var reducer = AgyTranscriptReducer()
+                reducer.append(Array(all[..<read]))
+                _ = reducer.transcript(context)
+                reducer.drop(before: all[cut].offset)
+                _ = reducer.transcript(ChatProjectionContext(windowStart: all[cut].offset, activity: .idle))
+                reducer.append(Array(all[read...]))
+                reducer.prepend(Array(all[..<cut]))
+                #expect(reducer.transcript(context) == full, "\(fixture): dropped before \(cut), read to \(read)")
+            }
+        }
+    }
 }
