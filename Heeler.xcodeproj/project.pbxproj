@@ -506,6 +506,7 @@
 		547CAC0CD4BF2095D61C07E2 /* tmux-heeler-status-v1.json in Resources */ = {isa = PBXBuildFile; fileRef = 1765851A869BD4D35E29CF58 /* tmux-heeler-status-v1.json */; };
 		54888AFC62E07E5AEB509C2D /* ChatSheetSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A4CB1E4F45E4974900F84B1 /* ChatSheetSection.swift */; };
 		5499FB2505705DE8A890ADFC /* GrokScreenBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E41202BE4EADE30655C31B6 /* GrokScreenBuilder.swift */; };
+		549F4D6E140110DE628581D4 /* ChatTimelineControllerPerfTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09E0C99FDF4F4702AF40D872 /* ChatTimelineControllerPerfTests.swift */; };
 		54D3A4F4FBF8F3F6C154BACE /* AppActivityCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0B72AE2059C59D8A59C9B2A /* AppActivityCoordinator.swift */; };
 		551F48B64880888D0279A7C8 /* GrokStopGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1BD4B67D964A41744C324A5 /* GrokStopGuard.swift */; };
 		554C1ECECE17B440C8B37A3D /* AgentNotificationRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB37CBDC9DE0CE539FC476A0 /* AgentNotificationRenderer.swift */; };
@@ -1620,6 +1621,7 @@
 		098C31232D2C36F910033723 /* droid */ = {isa = PBXFileReference; lastKnownFileType = folder; name = droid; path = integrations/droid; sourceTree = SOURCE_ROOT; };
 		09C8B33506454D0170CEEC11 /* PiTranscriptLocator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PiTranscriptLocator.swift; sourceTree = "<group>"; };
 		09C9FB49251E6D882F895843 /* RexProgramStatusLiveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexProgramStatusLiveTests.swift; sourceTree = "<group>"; };
+		09E0C99FDF4F4702AF40D872 /* ChatTimelineControllerPerfTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTimelineControllerPerfTests.swift; sourceTree = "<group>"; };
 		0A319930B80D42FB33DC8E42 /* AgentNotificationBannerStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentNotificationBannerStoreTests.swift; sourceTree = "<group>"; };
 		0A5AC4A835B6FCE7731E251E /* TerminalScrollControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalScrollControl.swift; sourceTree = "<group>"; };
 		0A731AA7731BEF3F0672FCB1 /* RexTerminalSizeOwnershipTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexTerminalSizeOwnershipTests.swift; sourceTree = "<group>"; };
@@ -3232,6 +3234,7 @@
 				492F0346506BE7CB862D819D /* ChatStopPlanTests.swift */,
 				0F96022102B873697A508C05 /* ChatSubagentPresentationTests.swift */,
 				866CBB6E58F431BF10EA101C /* ChatTextSettingsTests.swift */,
+				09E0C99FDF4F4702AF40D872 /* ChatTimelineControllerPerfTests.swift */,
 				1F9035C3382AC68FFA311C2D /* ChatTimelineControllerTests.swift */,
 				B156B1E015D9241895BF0798 /* ChatTimelineGeometryTests.swift */,
 				04590FE5A89516AA37803A89 /* ChatTimelinePerfTests.swift */,
@@ -6456,6 +6459,7 @@
 				E9092EBAD88200F03DBF52F0 /* ChatStopPlanTests.swift in Sources */,
 				BDE2E8E33E9D7B06ACE56246 /* ChatSubagentPresentationTests.swift in Sources */,
 				C895B6AEC9BC2E9F8626B04C /* ChatTextSettingsTests.swift in Sources */,
+				549F4D6E140110DE628581D4 /* ChatTimelineControllerPerfTests.swift in Sources */,
 				D40345774BCF8AA5A5BDD1FB /* ChatTimelineControllerTests.swift in Sources */,
 				DD843F1EB2667F08EC4A19BC /* ChatTimelineGeometryTests.swift in Sources */,
 				215E51EC683F943CBFBFFFCD /* ChatTimelinePerfTests.swift in Sources */,

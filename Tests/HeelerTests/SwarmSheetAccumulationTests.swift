@@ -96,11 +96,11 @@ struct SwarmSheetAccumulationTests {
             await files.write(transcript, at: transcriptPath)
 
             let start = ContinuousClock.now
-            let next = try #require(
-                await follower.poll(
-                    root: Self.root, coordinatorID: Self.coordinatorID, hasSwarmHint: true,
-                    files: files.hostFiles(), at: Self.baseDate.addingTimeInterval(Double(cycle)),
-                    isCancellation: { @Sendable _ in false }))
+            let polled = await follower.poll(
+                root: Self.root, coordinatorID: Self.coordinatorID, hasSwarmHint: true,
+                files: files.hostFiles(), at: Self.baseDate.addingTimeInterval(Double(cycle)),
+                isCancellation: { @Sendable _ in false })
+            let next = try #require(polled)
             if next != held { held = next }
             model.warm(swarm: next)
             let tail = Array(next.boardPosts.suffix(30))
@@ -123,6 +123,35 @@ struct SwarmSheetAccumulationTests {
                     heights: counts.heights, footprint: Self.footprint()))
         }
         return recorded
+    }
+
+    @Test func aBoardWhoseWindowMovesOnHoldsOnlyThePostsItShowsNow() async throws {
+        let window = 285
+        let step = 5
+        let posts = SwarmPerfFixture.posts(count: window + step * Self.cycles, bodyBytes: 3_000)
+        let model = ChatSwarmBoardModel()
+        var heldRows = 0
+        var heldParsed = 0
+        var heldHeights = 0
+        for cycle in 0...Self.cycles {
+            let live = Array(posts[(cycle * step)..<(cycle * step + window)])
+            let known = Set(live.map(\.seq))
+            model.ensureBlocks(swarmID: Self.swarmID, posts: Array(live.suffix(30)))
+            _ = model.buildState(
+                swarmID: Self.swarmID, filter: .all, posts: live, knownSeqs: known, highlightedSeq: nil)
+            for post in live.suffix(30) {
+                model.recordMeasuredHeight(
+                    ChatMeasuredHeight(height: 120, width: 390, contentSizeCategory: "large", revision: 1), for: post.seq)
+            }
+            model.forgetMeasuredHeights(keeping: known)
+            await model.settled()
+            let counts = model.cacheCounts
+            (heldRows, heldParsed, heldHeights) = (counts.rows, counts.parsed, counts.heights)
+        }
+        print("GROWTH swarm.window cycles=\(Self.cycles) live=\(window) rows=\(heldRows) parsed=\(heldParsed) heights=\(heldHeights)")
+        #expect(heldRows <= window, "rows memoised: \(heldRows) for a window of \(window)")
+        #expect(heldParsed <= window, "parsed posts held: \(heldParsed) for a window of \(window)")
+        #expect(heldHeights <= window, "heights held: \(heldHeights) for a window of \(window)")
     }
 
     @Test func aBoardKeptOpenThroughManyRefreshesStaysFlat() async throws {

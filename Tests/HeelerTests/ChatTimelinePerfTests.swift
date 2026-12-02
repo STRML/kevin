@@ -88,6 +88,38 @@ struct ChatTimelinePerfTests {
         }
     }
 
+    @Test func fiftyEditsToTheLastAnswerCostAboutOneRebuildEachAtEveryLength() async {
+        for count in [500, 2_000, 4_000] {
+            var all = Self.entries(count)
+            let builder = ChatRowBuilder()
+            _ = await builder.rows(for: ChatTimelineInput(entries: all, entriesRevision: 1))
+            var steady = Double.infinity
+            for revision in 2...4 {
+                let start = ContinuousClock.now
+                _ = await builder.rows(for: ChatTimelineInput(entries: all, entriesRevision: revision))
+                steady = min(steady, Self.elapsed(start))
+            }
+            var worst = 0.0
+            var total = 0.0
+            let last = all.count - 1
+            var rng = SwarmPerfFixture.Generator(state: 11)
+            var text = SwarmPerfFixture.body(bytes: 3_000, seed: 90_001, citing: nil)
+            for edit in 0..<50 {
+                text += SwarmPerfFixture.paragraph(&rng, words: 60) + "\n\n"
+                all[last] = ChatEntry(
+                    id: all[last].id, sourceOffset: all[last].sourceOffset,
+                    content: .assistant(ChatAssistantMessage(text: text)))
+                let start = ContinuousClock.now
+                _ = await builder.rows(for: ChatTimelineInput(entries: all, entriesRevision: 5 + edit))
+                let milliseconds = Self.elapsed(start)
+                worst = max(worst, milliseconds)
+                total += milliseconds
+            }
+            print("TIMING chat.streamEdits entries=\(count) steadyMs=\(steady) worstEditMs=\(worst) meanEditMs=\(total / 50)")
+            #expect(worst <= steady * 4 + 25, "an edit at \(count) entries cost \(worst) ms against \(steady) ms for an unchanged rebuild")
+        }
+    }
+
     @Test func coldBuildingTheRowsCostsTheSamePerEntryAtEveryLength() async {
         var costs: [Int: Double] = [:]
         for count in Self.counts {
