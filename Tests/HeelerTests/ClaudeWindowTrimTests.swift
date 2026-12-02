@@ -190,6 +190,43 @@ struct ClaudeWindowTrimTests {
         #expect(reducer.index.queueOperations.count < held / 2, "\(reducer.index.queueOperations.count) of \(held) operations remain")
     }
 
+    private static func operationBytes(_ reducer: ClaudeTranscriptReducer, before offset: UInt64 = .max) -> Int {
+        reducer.index.queueOperations.values.filter { $0.offset < offset }.reduce(0) { $0 + ($1.content?.utf8.count ?? 0) }
+    }
+
+    @Test func largeWaitingPromptsKeptAcrossRepeatedCutsStayWithinAByteBound() throws {
+        var lines = [#"{"type":"user","uuid":"p1","parentUuid":null,"message":{"role":"user","content":"Hello"},"promptSource":"typed","origin":{"kind":"human"}}"#]
+        for n in 1...20 {
+            let text = String(repeating: "waiting ", count: 5_000) + "\(n)"
+            lines.append(#"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-10-16T15:39:24.530Z","content":"\#(text)","sessionId":"s1"}"#)
+            lines.append(
+                #"{"type":"assistant","uuid":"a\#(n)","parentUuid":"p1","message":{"id":"m\#(n)","role":"assistant","content":[{"type":"text","text":"Working \#(n)"}]},"apiBlockIndex":0}"#)
+        }
+        let all = ClaudeSample.lines(lines.joined(separator: "\n"))
+        var reducer = ClaudeSample.reducer(all)
+        #expect(Self.operationBytes(reducer) > 600 << 10, "the fixture holds only \(Self.operationBytes(reducer)) bytes of prompts")
+        for cut in stride(from: 10, to: all.count, by: 10) {
+            reducer.drop(before: all[cut].offset)
+            let above = Self.operationBytes(reducer, before: all[cut].offset)
+            #expect(above <= 256 << 10, "\(above) bytes of prompts above a cut at \(cut)")
+        }
+        #expect(Self.operationBytes(reducer, before: all[all.count - 10].offset) > 0, "no waiting prompt was kept above the last cut")
+    }
+
+    @Test func queueOperationsCountTowardTheBrowseCapToo() throws {
+        var lines = [#"{"type":"user","uuid":"p1","parentUuid":null,"message":{"role":"user","content":"Hello"},"promptSource":"typed","origin":{"kind":"human"}}"#]
+        let text = String(repeating: "queued ", count: 300)
+        for n in 1...400 {
+            lines.append(#"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-10-16T15:39:24.530Z","content":"\#(text)\#(n)","sessionId":"s1"}"#)
+            lines.append(#"{"type":"queue-operation","operation":"remove","timestamp":"2026-10-16T15:39:25.530Z","content":"\#(text)\#(n)","sessionId":"s1"}"#)
+        }
+        var reducer = ClaudeSample.reducer(ClaudeSample.lines(lines.joined(separator: "\n")))
+        let held = reducer.index.queueOperations.count
+        let cut = try #require(reducer.evictOffset(maxCount: .max, maxBytes: 256 << 10), "\(held) operations never evicted")
+        reducer.drop(from: cut)
+        #expect(reducer.index.queueOperations.count < held / 2, "\(reducer.index.queueOperations.count) of \(held) operations remain")
+    }
+
     // MARK: Engine
 
     private static func engine(_ files: VirtualHostFiles, cache: VolatileChatTranscriptCache = VolatileChatTranscriptCache())

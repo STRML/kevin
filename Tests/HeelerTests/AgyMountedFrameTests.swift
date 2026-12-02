@@ -772,6 +772,12 @@ struct AgyMountedFrameTests {
         let startRevision = chat.agySwarm?.boardRevision ?? 0
         let startKnownPosts = chat.agySwarm?.knownPostSeqs.contains(initialPosts) ?? false
         #expect(startKnownPosts, "the board never caught up to its \(initialPosts) starting posts (\(label))")
+        var baselineMemberSizes: [Int: UInt64] = [:]
+        for index in 0..<Soak.memberCount {
+            baselineMemberSizes[index] = (try await files.fileStatus(atPath: Soak.member(index)))?.size ?? 0
+            let end = await files.returnedEnd(of: Soak.member(index))
+            #expect(end >= baselineMemberSizes[index, default: 0], "member \(index) was not read to its end at the baseline (\(label))")
+        }
         let baseline = Self.footprintMB()
         print("PERF agy.soak.baseline scale=\(label) footprintMB=\(String(format: "%.1f", baseline)) readOffset=\(startOffset)")
         let producer = SwarmProducer(
@@ -822,6 +828,15 @@ struct AgyMountedFrameTests {
         await waitFor("the board to show the last post", seconds: 30) {
             chat.agySwarm?.knownPostSeqs.contains(lastPostSeq) ?? false
         }
+        for _ in 0..<300 {
+            var caughtUp = true
+            for index in written {
+                let size = (try await files.fileStatus(atPath: Soak.member(index)))?.size ?? 0
+                if await files.returnedEnd(of: Soak.member(index)) < size { caughtUp = false }
+            }
+            if caughtUp { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
         for (path, bytes) in await files.drainReturnedBytes() where Soak.category(path) == "member" {
             memberBytes[path, default: 0] += bytes
         }
@@ -830,7 +845,14 @@ struct AgyMountedFrameTests {
         let finalEntryOffset = chat.conversation.transcript.entries.last?.sourceOffset
         let finalRevision = chat.agySwarm?.boardRevision ?? 0
         let lastPostShown = chat.agySwarm?.knownPostSeqs.contains(lastPostSeq) ?? false
-        let stalledMembers = written.filter { memberBytes[Soak.member($0), default: 0] == 0 }
+        var behindMembers: [Int] = []
+        for index in written.sorted() {
+            let size = (try await files.fileStatus(atPath: Soak.member(index)))?.size ?? 0
+            if await files.returnedEnd(of: Soak.member(index)) < size || size <= baselineMemberSizes[index, default: 0] {
+                behindMembers.append(index)
+            }
+        }
+        let stalledMembers = written.filter { memberBytes[Soak.member($0), default: 0] == 0 || behindMembers.contains($0) }
         let relievedSamples = samples.map(\.relieved)
         let first = relievedSamples.first ?? .nan
         let last = relievedSamples.last ?? .nan
