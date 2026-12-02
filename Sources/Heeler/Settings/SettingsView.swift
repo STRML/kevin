@@ -79,6 +79,8 @@ struct SettingsView: View {
     var hostsBadge: Text? = nil
     /// Closes Settings where it is presented as a sheet, as on iPad; nil
     /// where it is a tab.
+    @Environment(\.movesConsoleTabsForTyping) private var movesTabsForTyping
+    @Environment(\.consoleTabs) private var consoleTabs
     var onDone: (@MainActor () -> Void)? = nil
     /// Injected app-wide by `ContentView`; absent in previews, where the
     /// Overlay Networks row is left out.
@@ -310,6 +312,9 @@ struct SettingsView: View {
         .readableColumnPage()
         .navigationTitle("Settings")
         .toolbar {
+            if movesTabsForTyping, onDone == nil, let consoleTabs {
+                ToolbarItem(placement: .topBarLeading) { ConsoleTabsMenu(control: consoleTabs) }
+            }
             if let onDone {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done", action: onDone)
