@@ -132,6 +132,40 @@ struct InputShortcutStripPresentationTests {
         return (leading, width - 1 - trailing)
     }
 
+    @Test func legacyShortcutsKeepKeyboardDefaultsAndPreferencesRoundTrip() {
+        var settings = TerminalKeyConfiguration(rawValue: "tab,escape")
+        #expect(settings.showsKeyRow(custom: false))
+        #expect(!settings.showsKeyRow(custom: true))
+        #expect(settings.navigationAtTopWhileTyping)
+        #expect(settings.keyboardHeight == .standard)
+        for row in CustomKeyboardRow.allCases { #expect(settings.visibility(of: row) == .shown) }
+        settings.setKeyRow(false, custom: false)
+        settings.setKeyRow(true, custom: true)
+        settings.navigationAtTopWhileTyping = false
+        settings.keyboardHeight = .tall
+        settings.setVisibility(.toggle, of: .agentNavigation)
+        settings.setVisibility(.hidden, of: .numbers)
+        let restored = TerminalKeyConfiguration(rawValue: settings.rawValue)
+        #expect(restored == settings)
+        #expect(restored.items == [.key(.tab), .key(.escape)])
+        #expect(!restored.showsKeyRow(custom: false) && restored.showsKeyRow(custom: true))
+        #expect(!restored.visibleRows(in: .agent, expanded: false).contains(.agentNavigation))
+        #expect(restored.visibleRows(in: .agent, expanded: true).contains(.agentNavigation))
+        #expect(!restored.visibleRows(in: .terminal, expanded: true).contains(.numbers))
+    }
+
+    @Test func customDockHeightLeavesTheSystemKeyboardFootprintAlone() {
+        let heights = CustomKeyboardHeight.allCases.map { height in
+            AgentComposerKeyboardLayout(currentHeight: 0, lastPresentedHeight: 300,
+                presentation: .tools, keyboardHeight: height).contentInset
+        }
+        #expect(heights[0] < heights[1] && heights[1] < heights[2])
+        #expect(heights[1] == 300)
+        let system = AgentComposerKeyboardLayout(currentHeight: 300, lastPresentedHeight: 300,
+            presentation: .system, keyboardHeight: .tall)
+        #expect(system.contentInset == 300)
+    }
+
     @Test func agentTerminalHasOneScrollableRowOfKeys() {
         let items = InputShortcutStripPresentation(surface: .agentComposer).items
         #expect(Array(items.prefix(8)) == [
