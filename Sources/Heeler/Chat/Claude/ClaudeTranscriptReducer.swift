@@ -46,6 +46,22 @@ struct ClaudeTranscriptReducer: ChatTranscriptReducer {
         }
     }
 
+    func trimOffset(maxCount: Int, maxBytes: Int) -> UInt64? {
+        index.trimOffset(maxCount: maxCount, maxBytes: maxBytes)
+    }
+
+    mutating func drop(before offset: UInt64) {
+        index.drop(before: offset)
+    }
+
+    func evictOffset(maxCount: Int, maxBytes: Int) -> UInt64? {
+        index.evictOffset(maxCount: maxCount, maxBytes: maxBytes)
+    }
+
+    mutating func drop(from offset: UInt64) {
+        index.drop(from: offset)
+    }
+
     /// The current branch. With the file's head loaded, a missing parent is
     /// a line that could not be read, and the walk bridges it; in a tail
     /// window it is where an older page continues.

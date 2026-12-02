@@ -144,6 +144,61 @@ struct ClaudeTranscriptIndex: Sendable {
         orderedRecords
     }
 
+    /// Where the window would start to hold at most `maxCount` of the newest
+    /// records and `maxBytes` of the ones before the newest, which may be as
+    /// long as a line can be; nil when it already does.
+    func trimOffset(maxCount: Int, maxBytes: Int) -> UInt64? {
+        var count = 0
+        var bytes = 0
+        for index in orderedRecords.indices.reversed() {
+            count += 1
+            if index != orderedRecords.count - 1 { bytes += orderedRecords[index].byteLength }
+            guard count > maxCount || bytes > maxBytes else { continue }
+            return index + 1 < orderedRecords.count ? orderedRecords[index + 1].byteOffset : nil
+        }
+        return nil
+    }
+
+    /// Where the window would end to hold at most `maxCount` of the oldest
+    /// records and `maxBytes` of the ones after the oldest; nil when it
+    /// already does.
+    func evictOffset(maxCount: Int, maxBytes: Int) -> UInt64? {
+        var count = 0
+        var bytes = 0
+        for index in orderedRecords.indices {
+            count += 1
+            if index != 0 { bytes += orderedRecords[index].byteLength }
+            guard count > maxCount || bytes > maxBytes else { continue }
+            return orderedRecords[index].byteOffset
+        }
+        return nil
+    }
+
+    /// Lets go of what the lines that start at or after `offset` held.
+    mutating func drop(from offset: UInt64) {
+        let kept = orderedRecords.firstIndex { $0.byteOffset >= offset } ?? orderedRecords.count
+        for record in orderedRecords[kept...] where records[record.uuid]?.byteOffset == record.byteOffset {
+            records[record.uuid] = nil
+        }
+        orderedRecords.removeSubrange(kept...)
+        queueOperations = queueOperations.filter { $0.key < offset }
+        invalidOffsets = invalidOffsets.filter { $0 < offset }
+        oversizedOffsets = oversizedOffsets.filter { $0 < offset }
+    }
+
+    /// Lets go of what the lines that start before `offset` held. A title or
+    /// a model they set stays, as the newest of its kind.
+    mutating func drop(before offset: UInt64) {
+        let dropped = orderedRecords.firstIndex { $0.byteOffset >= offset } ?? orderedRecords.count
+        for record in orderedRecords[..<dropped] where records[record.uuid]?.byteOffset == record.byteOffset {
+            records[record.uuid] = nil
+        }
+        orderedRecords.removeFirst(dropped)
+        queueOperations = queueOperations.filter { $0.key >= offset }
+        invalidOffsets = invalidOffsets.filter { $0 >= offset }
+        oversizedOffsets = oversizedOffsets.filter { $0 >= offset }
+    }
+
     private mutating func insertOrderedRecord(_ record: ClaudeRecord) {
         if let last = orderedRecords.last, last.byteOffset <= record.byteOffset {
             orderedRecords.append(record)

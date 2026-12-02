@@ -476,6 +476,7 @@
 		4F7640BFEBE281C9796F08A4 /* AgyPromptHistoryWitnessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21F628ADBD5C56632A59B1AE /* AgyPromptHistoryWitnessTests.swift */; };
 		4F8D9B9E42FA5D87E04FBEE3 /* CmuxEditorLocatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7444234C27F91E297130DE85 /* CmuxEditorLocatorTests.swift */; };
 		502CC9754DEAD577549E7A73 /* HostUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9735151D6DC37702FEB53E53 /* HostUpdates.swift */; };
+		508C2D139F16F1C1F2C2C6DD /* ClaudeWindowTrimTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CF1AE9DBBAA5D886FCFA676 /* ClaudeWindowTrimTests.swift */; };
 		50CBC054DCA15E70DC9DC083 /* QuestionFormTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBFF2FB93A9E434CE394A193 /* QuestionFormTests.swift */; };
 		50D96702E6B92B1D18A9CAD5 /* FileDiffStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2ACCB4440890C2D2CE8AC6E4 /* FileDiffStore.swift */; };
 		50E67CB0DF019434A7CCCF21 /* RexSessionBinderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31AF7002FC376090757377F7 /* RexSessionBinderTests.swift */; };
@@ -2421,6 +2422,7 @@
 		8C557145C32D45CA853361D3 /* TmuxPaneAttachTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TmuxPaneAttachTests.swift; sourceTree = "<group>"; };
 		8C5A562F5A01AE08691B8479 /* AttachTerminalStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachTerminalStoreTests.swift; sourceTree = "<group>"; };
 		8C6B9C302C533F3305AE2D26 /* HerdrCoreWindowsTransportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreWindowsTransportTests.swift; sourceTree = "<group>"; };
+		8CF1AE9DBBAA5D886FCFA676 /* ClaudeWindowTrimTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeWindowTrimTests.swift; sourceTree = "<group>"; };
 		8D23517AF3A39615725A0ADC /* ComposerStagingStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerStagingStore.swift; sourceTree = "<group>"; };
 		8D2A24209EC3661CE162743E /* DetailCrossfadeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailCrossfadeTests.swift; sourceTree = "<group>"; };
 		8D62DB610763EE2CF166E347 /* HerdrCoreChatTyping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreChatTyping.swift; sourceTree = "<group>"; };
@@ -3283,6 +3285,7 @@
 				67915AA97A2D8B0113F65CE4 /* ClaudeTranscriptLocatorTests.swift */,
 				43DC74615D7A661E18B7C9BA /* ClaudeTranscriptRecordTests.swift */,
 				5162822D813D88BCFFE4D281 /* ClaudeTranscriptReducerTests.swift */,
+				8CF1AE9DBBAA5D886FCFA676 /* ClaudeWindowTrimTests.swift */,
 				414B652A16576BEDEE9AE000 /* ClosePaneStoreTests.swift */,
 				CE5AACE6464E37763C770992 /* CmuxChatProjectionTests.swift */,
 				CF96B67A1638AFE4CF5D94B8 /* CmuxChatTypingTests.swift */,
@@ -6522,6 +6525,7 @@
 				8FC7B3F9BAC1C86576520AEF /* ClaudeTranscriptLocatorTests.swift in Sources */,
 				A3697D955BC7D40445F0520F /* ClaudeTranscriptRecordTests.swift in Sources */,
 				0BC0AEC83B834ACA7DB47C50 /* ClaudeTranscriptReducerTests.swift in Sources */,
+				508C2D139F16F1C1F2C2C6DD /* ClaudeWindowTrimTests.swift in Sources */,
 				61F58007C6B81F14D2F6B58B /* ClosePaneStoreTests.swift in Sources */,
 				BD95F512C974E31E0401984B /* CmuxChatProjectionTests.swift in Sources */,
 				9F40C2A6BA471564C874BE12 /* CmuxChatTypingTests.swift in Sources */,

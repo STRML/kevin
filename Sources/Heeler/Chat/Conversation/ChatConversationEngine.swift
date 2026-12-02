@@ -625,6 +625,11 @@ actor ChatConversationEngine {
     /// source to follow it changes nothing; the owner opens again.
     func poll(context: ChatProjectionContext) async -> ChatConversationSnapshot {
         setContext(context)
+        if tailDetached, !context.followsTail {
+            noteReadProgress()
+            projectIfNeeded()
+            return snapshot
+        }
         if var source {
             do {
                 if isCacheBacked, needsLiveHydrationForCurrentContext {
@@ -821,6 +826,7 @@ actor ChatConversationEngine {
         search.pageLength = min(search.pageLength * 2, source.olderPageLengths.maximum)
         olderSearch = search
         projectIfNeeded()
+        evictNewestIfNeeded()
         // Reopened, the window starts over at the tail below the saved rows
         // it reads again. Those bring nothing new, so they spend no search.
         if let current = self.source, joinedCache(windowStart: current.windowStart ?? current.readOffset) != nil {
@@ -1811,6 +1817,8 @@ actor ChatConversationEngine {
         self.source = source
         self.reducer = reducer
         droppedWork = [:]
+        windowWasTrimmed = false
+        tailDetached = false
         isCacheBacked = false
         hasFollowed = true
         olderUnreadable = false
@@ -1874,6 +1882,14 @@ actor ChatConversationEngine {
     /// The most steps and bytes a window holds while the timeline follows the
     /// tail; it is let go of down to this once a quarter over.
     private var windowLimit = (count: 2_000, bytes: 4 << 20)
+    /// Set once the window let go of its top: the saved rows above it are
+    /// read again by a request for older history, not joined back in.
+    private var windowWasTrimmed = false
+    /// Set once a request for older history let go of the newest end of a
+    /// window the reader had scrolled away from. Nothing reads the tail
+    /// again until the timeline follows it: the next look then opens at the
+    /// tail, as for a file that grew more than a poll reads.
+    private var tailDetached = false
 
     func setWindowLimit(count: Int, bytes: Int) {
         windowLimit = (count, bytes)
@@ -1922,14 +1938,37 @@ actor ChatConversationEngine {
         }
         reducer?.drop(before: cut)
         current.dropWindow(before: cut)
+        windowWasTrimmed = true
         source = current
         update { $0.readsFromStart = false }
+    }
+
+    /// Lets go of the newest end of a window the reader scrolled away from
+    /// once it is a quarter over its cap. A request for older history comes
+    /// from the reader at the top of the window, so the oldest records stay
+    /// and what is let go of is far from where they look. The records stay
+    /// in the file; the timeline reads the tail again when it follows it.
+    private func evictNewestIfNeeded() {
+        let limit = windowLimit
+        let trigger = (count: Self.quarterOver(limit.count), bytes: Self.quarterOver(limit.bytes))
+        guard !context.followsTail, !tailDetached, var current = source, current.windowStart != nil,
+            reducer?.evictOffset(maxCount: trigger.count, maxBytes: trigger.bytes) != nil,
+            let cut = reducer?.evictOffset(maxCount: limit.count, maxBytes: limit.bytes), cut < current.readOffset
+        else { return }
+        reducer?.drop(from: cut)
+        current.detachTail(at: cut)
+        source = current
+        tailDetached = true
+        needsProjection = true
+        noteReadProgress()
+        projectIfNeeded()
     }
 
     /// The saved document when its entries continue the live window without
     /// a gap, in the words the live rows use.
     private func joinedCache(windowStart: UInt64) -> ChatCacheDocument? {
-        guard adapter.joinsCachedHistory, let cached, cached.isWorded(in: localization), windowStart > 0,
+        guard adapter.joinsCachedHistory, !windowWasTrimmed, let cached, cached.isWorded(in: localization),
+            windowStart > 0,
             cached.coverageEnd >= windowStart, cached.coverageStart < windowStart
         else { return nil }
         return cached

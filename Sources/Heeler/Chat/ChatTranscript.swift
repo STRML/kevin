@@ -1739,6 +1739,12 @@ protocol ChatTranscriptReducer: Sendable {
     func trimOffset(maxCount: Int, maxBytes: Int) -> UInt64?
     /// Lets go of the lines that start before `offset`.
     mutating func drop(before offset: UInt64)
+    /// Where the window would end to hold at most `maxCount` of its oldest
+    /// lines and `maxBytes` of them; nil when it already does, or when the
+    /// program's reducer keeps no window to trim.
+    func evictOffset(maxCount: Int, maxBytes: Int) -> UInt64?
+    /// Lets go of the lines that start at or after `offset`.
+    mutating func drop(from offset: UInt64)
 }
 
 extension ChatTranscriptReducer {
@@ -1747,6 +1753,10 @@ extension ChatTranscriptReducer {
     func trimOffset(maxCount: Int, maxBytes: Int) -> UInt64? { nil }
 
     mutating func drop(before offset: UInt64) {}
+
+    func evictOffset(maxCount: Int, maxBytes: Int) -> UInt64? { nil }
+
+    mutating func drop(from offset: UInt64) {}
 
     func output(of line: ChatLine, for tool: ChatToolActivity) -> ChatToolOutput? { nil }
 }
