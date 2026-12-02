@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 
 @testable import Heeler
@@ -853,5 +854,16 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.pinned == [TerminalPinnedBands(top: 1, bottom: 2)])
         driver.drag(by: 11, at: ms(508))
         #expect(fake.shown.last?.offset == 11)
+    }
+
+    @Test func theSlideIsOffOnAFreshInstallAndOnlyTheSettingTurnsItOn() throws {
+        let suite = "slide-setting-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(!TerminalScrollSlideDriver.isEnabled(in: defaults))
+        defaults.set(true, forKey: TerminalScrollSlideDriver.defaultsKey)
+        #expect(TerminalScrollSlideDriver.isEnabled(in: defaults))
+        defaults.set(false, forKey: TerminalScrollSlideDriver.defaultsKey)
+        #expect(!TerminalScrollSlideDriver.isEnabled(in: defaults))
     }
 }

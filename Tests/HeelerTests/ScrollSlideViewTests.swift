@@ -30,7 +30,13 @@ struct ScrollSlideViewTests {
         }
     }
 
+    /// The wheel lines the fake Host was sent, whichever way.
+    @MainActor private final class WheelTally {
+        var lines = 0
+    }
+
     private struct Rig {
+        let wheel: WheelTally
         let setting: SlideSetting
         let window: UIWindow
         let view: HeelerTerminalView
@@ -42,11 +48,17 @@ struct ScrollSlideViewTests {
 
     private static func rig(cmux: Bool = true, pinned: Bool = false, slide: Bool = true) async throws -> Rig {
         let setting = SlideSetting(slide)
+        let wheel = WheelTally()
         let view = TerminalScreenView.makeConfiguredTerminal()
         var session: TerminalAttachSession?
         var input: TerminalInputController?
         if cmux {
-            let pane = CmuxPaneAttach(surfaceID: "P", write: { _ in }, release: {})
+            let pane = CmuxPaneAttach(
+                surfaceID: "P",
+                write: { input in
+                    if case .scroll(let lines, _, _, _) = input { wheel.lines += abs(lines) }
+                },
+                release: {})
             let opened = pane.open()
             let controller = TerminalInputController()
             let generation = controller.beginSession(writer: { opened.send($0) }, cmuxPane: pane)
@@ -78,7 +90,7 @@ struct ScrollSlideViewTests {
         }
         try await Task.sleep(for: .milliseconds(200))
         return Rig(
-            setting: setting, window: window, view: view, session: session, controller: input,
+            wheel: wheel, setting: setting, window: window, view: view, session: session, controller: input,
             rowHeight: view.gridPointMapper.cellSize.height)
     }
 
@@ -211,52 +223,74 @@ struct ScrollSlideViewTests {
     }
 
     /// the user's build 49 report: a drag showed blank rows below the picture until the Host repainted. With the slide off
-    /// (the default) a 600 pt drag at 1,500 pt/s, the Host answering 120 ms after each touch event with rows it has
-    /// scrolled, leaves the picture on the grid and every row of every display frame painted. Prints
-    /// `PERF scroll.exposeBlankFrames`; clamping to held rows and prefetching are not built, since the alternate
-    /// screen holds no row beyond the one it shows.
-    @Test func withTheSettingOffADragNeverShowsABlankFrame() async throws {
+    /// (the default) a 600 pt drag at 1,500 pt/s and back again, the Host answering 120 ms after each touch event
+    /// with the rows it has scrolled to, leaves the picture on the grid, and every display frame shows a whole
+    /// screen: every row a distinct "line N" and N one more on each row than the one above. The wheel must reach the
+    /// Host and its rows must arrive, so a frozen viewport cannot pass. Prints `PERF scroll.exposeBlankFrames`;
+    /// clamping to held rows and prefetching are not built, since the alternate screen holds no row beyond the one it
+    /// shows.
+    @Test func withTheSettingOffADragAndItsReversalNeverShowABlankOrTornFrame() async throws {
         let rig = try await Self.rig(slide: false)
         defer { rig.window.isHidden = true }
         let rows = min(rig.view.measuredGrid?.rows ?? 20, 30)
         var blankFrames = 0
+        var tornFrames = 0
         var movedFrames = 0
         var frames = 0
         let view = rig.view
         let sampler = Sampler(view) {
             frames += 1
             if abs(view.transform.ty) > 0.01 { movedFrames += 1 }
-            let shown = view.terminalSession.readViewportText()?.split(separator: "\n", omittingEmptySubsequences: false) ?? []
-            let painted = shown.prefix(rows).allSatisfy { !$0.allSatisfy(\.isWhitespace) }
-            if !painted { blankFrames += 1 }
+            let shown = (view.terminalSession.readViewportText() ?? "").split(separator: "\n", omittingEmptySubsequences: false)
+            let numbers = shown.prefix(rows).compactMap { Self.lineNumber(String($0)) }
+            if numbers.count < rows { blankFrames += 1 } else if !zip(numbers, numbers.dropFirst()).allSatisfy({ $1 == $0 + 1 }) {
+                tornFrames += 1
+            }
             return nil
         }
         defer { sampler.stop() }
         rig.view.beginSlide()
         let steps = 25
         let perStep = 600.0 / Double(steps)
-        var scrolledRows = 0
-        for step in 1...steps {
-            rig.view.scrollTouch(translationY: CGFloat(perStep) * CGFloat(step))
-            let answered = Int(Double(step) * perStep / Double(rig.rowHeight))
-            if answered > scrolledRows {
-                scrolledRows = answered
-                let top = 100 - scrolledRows
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(120))
-                    view.receive(Self.screen(top: top, rows: rows))
-                }
+        var lastTop = 100
+        func touch(_ translation: Double) {
+            rig.view.scrollTouch(translationY: CGFloat(translation))
+            let top = 100 - Int(translation / Double(rig.rowHeight))
+            lastTop = top
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(120))
+                view.receive(Self.screen(top: top, rows: rows))
             }
+        }
+        for step in 1...steps {
+            touch(perStep * Double(step))
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        for step in (0..<steps).reversed() {
+            touch(perStep * Double(step))
             try await Task.sleep(for: .milliseconds(16))
         }
         rig.view.liftSlide(gliding: false)
-        try await Task.sleep(for: .milliseconds(400))
+        let settled = await Self.eventually(timeout: .seconds(3)) {
+            view.terminalSession.readViewportText()?.contains("line \(lastTop + 3) ") == true
+        }
+        try await Task.sleep(for: .milliseconds(200))
         sampler.stop()
-        print("PERF scroll.exposeBlankFrames=\(blankFrames) offsetMovedFrames=\(movedFrames) frames=\(frames) rowsScrolled=\(scrolledRows) (slide off; clampedFrames and rowsPrefetched do not apply: no held rows beyond the screen)")
-        #expect(frames > 30, "the display link ticked \(frames) times")
+        print("PERF scroll.exposeBlankFrames=\(blankFrames) tornFrames=\(tornFrames) offsetMovedFrames=\(movedFrames) frames=\(frames) wheelLinesSent=\(rig.wheel.lines) (slide off; clampedFrames and rowsPrefetched do not apply: no held rows beyond the screen)")
+        #expect(frames > 60, "the display link ticked \(frames) times")
         #expect(movedFrames == 0, "the picture moved on \(movedFrames) frames with the slide off")
-        #expect(blankFrames == 0, "\(blankFrames) frames showed a blank row")
+        #expect(blankFrames == 0, "\(blankFrames) frames showed a blank or unmarked row")
+        #expect(tornFrames == 0, "\(tornFrames) frames showed rows out of order")
+        #expect(rig.wheel.lines > 0, "no wheel line reached the Host")
+        #expect(settled, "the Host's last rows never reached the screen")
         await rig.session?.end()
+    }
+
+    /// The N of a "line N of the document" row, or nil for a blank or other row.
+    private static func lineNumber(_ row: String) -> Int? {
+        let parts = row.split(separator: " ")
+        guard parts.count >= 2, parts[0] == "line" else { return nil }
+        return Int(parts[1])
     }
 
     @Test func aTerminalNotOnACmuxPaneDoesNotSlide() async throws {
