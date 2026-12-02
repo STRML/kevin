@@ -64,11 +64,7 @@ struct ChatTimelineControllerPerfTests {
             var text = SwarmPerfFixture.body(bytes: 3_000, seed: 90_001, citing: nil)
             var firstEdit = 0.0
             var worstEdit = 0.0
-            var changedRows: [Int] = []
-            PerfTrace.testCountObserver = { name, amount in
-                if name.description == "chat.apply.changed-rows" { changedRows.append(amount) }
-            }
-            defer { PerfTrace.testCountObserver = nil }
+            var mostChanged = 0
             for edit in 0...Self.streamedEdits {
                 text += "\n\nAnother streamed paragraph, number \(edit), with a few words in it."
                 all[last] = ChatEntry(
@@ -76,17 +72,23 @@ struct ChatTimelineControllerPerfTests {
                     content: .assistant(ChatAssistantMessage(text: text)))
                 revision += 1
                 rows = await builder.rows(for: ChatTimelineInput(entries: all, entriesRevision: revision))
+                var changedRows: [Int] = []
+                PerfTrace.testCountObserver = { name, amount in
+                    if name.description == "chat.apply.changed-rows" { changedRows.append(amount) }
+                }
                 start = ContinuousClock.now
                 controller.apply(ChatTimelineState(generation: 1, revision: revision, rows: rows, isReady: true))
+                PerfTrace.testCountObserver = nil
                 window.layoutIfNeeded()
                 let milliseconds = Self.elapsed(start)
+                #expect(changedRows.count == 1, "edit \(edit) at \(count) entries reported \(changedRows.count) change counts")
+                #expect(
+                    changedRows.allSatisfy { (1...3).contains($0) },
+                    "edit \(edit) at \(count) entries changed \(changedRows) rows")
+                mostChanged = max(mostChanged, changedRows.max() ?? 0)
                 if edit == 0 { firstEdit = milliseconds } else { worstEdit = max(worstEdit, milliseconds) }
             }
             perEntryEdit[count] = worstEdit / Double(count)
-            PerfTrace.testCountObserver = nil
-            let mostChanged = changedRows.max() ?? -1
-            #expect(!changedRows.isEmpty, "no apply reported its changed rows")
-            #expect(mostChanged <= 3, "a streamed edit to one answer changed \(mostChanged) rows at \(count) entries")
 
             let widthBefore = timeline.bounds.width
             start = ContinuousClock.now
@@ -113,15 +115,16 @@ struct ChatTimelineControllerPerfTests {
             window.layoutIfNeeded()
             let heightBefore = timeline.contentSize.height
             var worstTextSizeStep = 0.0
-            controller.setTypography(size: .accessibility2, font: .system)
             let settleBy = ContinuousClock.now + .seconds(3)
+            start = ContinuousClock.now
+            controller.setTypography(size: .accessibility2, font: .system)
             repeat {
-                start = ContinuousClock.now
                 window.updateTraitsIfNeeded()
                 window.layoutIfNeeded()
                 worstTextSizeStep = max(worstTextSizeStep, Self.elapsed(start))
                 if timeline.contentSize.height > heightBefore { break }
                 try await Task.sleep(for: .milliseconds(10))
+                start = ContinuousClock.now
             } while ContinuousClock.now < settleBy
             #expect(timeline.contentSize.height > heightBefore, "a larger text size left the content at \(timeline.contentSize.height) pt")
 
