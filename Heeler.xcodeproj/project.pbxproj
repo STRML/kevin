@@ -1517,7 +1517,6 @@
 		FEC497C4A95E5F4D945EF3BA /* EventsSessionSubscriptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39AD641EA732307D72698216 /* EventsSessionSubscriptionsTests.swift */; };
 		FECD2316B6738DE819340427 /* PortPreviewRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A56E358688027FE5A17B648 /* PortPreviewRelay.swift */; };
 		FF2CFCBE032E152BDCBCB5BF /* TmuxControlReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A83C18E08C786CDACE75EDB /* TmuxControlReaderTests.swift */; };
-		FF33B01FEB2FB2206CA39DD6 /* SwarmBoardTerminalReplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31D462A934BB4003A047FEC1 /* SwarmBoardTerminalReplayTests.swift */; };
 		FF360C78FFCBC6B51F84DC9B /* QuestionForm.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B5E2443ECA538CD88C3208B /* QuestionForm.swift */; };
 		FF4620613A476ADEB25FBA96 /* HeelerOverlay in Frameworks */ = {isa = PBXBuildFile; productRef = 057E741CFFBFB6743BF488D5 /* HeelerOverlay */; };
 		FF6C5608680EC12281A13DBD /* GitHubSendSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 265248EED98FBE37D8B7BFF1 /* GitHubSendSheet.swift */; };
@@ -1870,7 +1869,6 @@
 		319524C8BEAFC2CBF36BF5B5 /* HostServerScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostServerScanner.swift; sourceTree = "<group>"; };
 		31AF7002FC376090757377F7 /* RexSessionBinderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexSessionBinderTests.swift; sourceTree = "<group>"; };
 		31B3368D352EFC805C2534F9 /* RealSSHFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RealSSHFixture.swift; sourceTree = "<group>"; };
-		31D462A934BB4003A047FEC1 /* SwarmBoardTerminalReplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwarmBoardTerminalReplayTests.swift; sourceTree = "<group>"; };
 		31EF2244FB7D39DA6BF6CFBC /* RexControlWebSocketLiveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexControlWebSocketLiveTests.swift; sourceTree = "<group>"; };
 		31F09325DE68693680E5A3BB /* HerdrSocketLocationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrSocketLocationTests.swift; sourceTree = "<group>"; };
 		3207EC84A97FAA930CD87CAC /* ChatCachedAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatCachedAgent.swift; sourceTree = "<group>"; };
@@ -3605,7 +3603,6 @@
 				84DA8573DB6A7EBC95A57F2F /* StartAgentStoreTests.swift */,
 				3F1B734144979FBEB879631A /* SwarmBoardCommandTests.swift */,
 				81DAA16BC5625F3F3BDE8CF3 /* SwarmBoardKeyboardTests.swift */,
-				31D462A934BB4003A047FEC1 /* SwarmBoardTerminalReplayTests.swift */,
 				95A19A1AC40E6AF356B68B2D /* SwarmHiveModelTests.swift */,
 				8A5A7ECE6245AB6B0E18B914 /* SwarmPerfFixture.swift */,
 				7CFE12F50A2A600DB2C59AB5 /* SwarmRoomPickerStoreTests.swift */,
@@ -6896,7 +6893,6 @@
 				3ECC4677BDBD122A9ABF9CAF /* StartAgentStoreTests.swift in Sources */,
 				13B7DB18AFAF014D8DE81DDF /* SwarmBoardCommandTests.swift in Sources */,
 				3339A13A40A06A203D6EB81B /* SwarmBoardKeyboardTests.swift in Sources */,
-				FF33B01FEB2FB2206CA39DD6 /* SwarmBoardTerminalReplayTests.swift in Sources */,
 				A28FC011AFF1333A3B8AA4E3 /* SwarmHiveModelTests.swift in Sources */,
 				68BE3867A5D9ADB43C93B9DD /* SwarmPerfFixture.swift in Sources */,
 				5BDA5D54A427A4F18D9B1BE5 /* SwarmRoomPickerStoreTests.swift in Sources */,
