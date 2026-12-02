@@ -296,11 +296,11 @@ struct AgyLongTranscriptTests {
     @MainActor
     private final class FrameClock: NSObject {
         private var link: CADisplayLink?
-        private var waiting: CheckedContinuation<Void, Never>?
+        private var waiting: CheckedContinuation<Bool, Never>?
         private var ticket = 0
 
-        /// Returns at the next display-link callback, or after a second without one.
-        func next() async {
+        /// Returns true at the next display-link callback, and false after a second without one.
+        func next() async -> Bool {
             await withCheckedContinuation { continuation in
                 ticket += 1
                 let mine = ticket
@@ -310,18 +310,20 @@ struct AgyLongTranscriptTests {
                 self.link = link
                 Task { [weak self] in
                     try? await Task.sleep(for: .seconds(1))
-                    guard let self, ticket == mine else { return }
-                    tick()
+                    guard let self, ticket == mine, waiting != nil else { return }
+                    finish(ticked: false)
                 }
             }
         }
 
-        @objc private func tick() {
+        @objc private func tick() { finish(ticked: true) }
+
+        private func finish(ticked: Bool) {
             link?.invalidate()
             link = nil
             let continuation = waiting
             waiting = nil
-            continuation?.resume()
+            continuation?.resume(returning: ticked)
         }
     }
 
@@ -357,13 +359,16 @@ struct AgyLongTranscriptTests {
         var worstAnchorDriftPt: Double
         var readOffsetsMatched: Bool
         var expectedRowAlwaysShown: Bool
+        var missedTicks: Int
+        var liveStateAdvanced: Bool
     }
 
-    /// 50 appends through the real engine and row builder into a `ChatTimelineController` in a window. Following,
-    /// the expected row is the newest one, which must be on screen after each append. Scrolled up, it is the row at
-    /// the top of the screen, which must stay where it was while the live state (the read offset) moves on.
-    /// `frameMs` runs from the append to the next display-link callback after the layout: a frame opportunity, not
-    /// proof the frame was presented.
+    /// 50 appends through the real engine and row builder into a `ChatTimelineController` in a window, synthetic
+    /// and without the surface around it. Following, the newest row must be on screen, drawn at the revision just
+    /// applied. Scrolled up, the row at the top must stay on screen where it was, while the live state (the last
+    /// entry and its row) moves on. `frameMs` runs from the append to the first display-link callback that finds
+    /// the expected row: a frame opportunity, not proof the frame was presented. A second without a callback is a
+    /// failure, not a measurement.
     private static func mountedArm(following: Bool) async throws -> MountedArm {
         var builder = AgySyntheticTranscript()
         let data = builder.conversation(steps: 4_000)
@@ -401,9 +406,10 @@ struct AgyLongTranscriptTests {
                 CGPoint(x: 0, y: max(0, timeline.contentSize.height - timeline.bounds.height) / 2), animated: false)
             controller.scrollViewDidEndDragging(timeline, willDecelerate: false)
         }
+        var missedTicks = 0
         for _ in 0..<30 {
             window.layoutIfNeeded()
-            await clock.next()
+            if !(await clock.next()) { missedTicks += 1 }
         }
         let anchor = controller.visibleRowIDs.first
         let anchorTop = anchor.flatMap { controller.cellFrame(of: $0) }.map { $0.minY - timeline.contentOffset.y }
@@ -421,6 +427,8 @@ struct AgyLongTranscriptTests {
         var worstDrift = 0.0
         var offsetsMatched = true
         var expectedShown = true
+        let firstRow = rows.last
+        let firstEntries = snapshot.transcript.entries.count
         for chunk in builder.tail(steps: 50) {
             await files.append(chunk, to: path)
             let expectedEnd = await UInt64(files.contents(of: path)?.count ?? 0)
@@ -437,24 +445,36 @@ struct AgyLongTranscriptTests {
             let main = milliseconds(since: applyStart)
             mainTotal += main
             mainWorst = max(mainWorst, main)
-            await clock.next()
+            func expectedRowShown() -> Bool {
+                if following {
+                    guard let last = rows.last else { return false }
+                    return controller.visibleRowIDs.contains(last.id) && controller.shownRevision(of: last.id) == last.revision
+                }
+                guard let anchor, let top = anchorTop, controller.visibleRowIDs.contains(anchor),
+                    let now = controller.cellFrame(of: anchor)
+                else { return false }
+                let drift = abs(now.minY - timeline.contentOffset.y - top)
+                worstDrift = max(worstDrift, drift)
+                return drift <= 1
+            }
+            var frames = 0
+            var shown = false
+            while frames < 60 {
+                guard await clock.next() else {
+                    missedTicks += 1
+                    break
+                }
+                frames += 1
+                if expectedRowShown() {
+                    shown = true
+                    break
+                }
+                window.layoutIfNeeded()
+            }
             let frame = milliseconds(since: start)
             frameTotal += frame
             frameWorst = max(frameWorst, frame)
-
-            var frames = 0
-            func expectedRowShown() -> Bool {
-                if following { return rows.last.map { controller.visibleRowIDs.contains($0.id) } ?? false }
-                guard let anchor, let top = anchorTop, let now = controller.cellFrame(of: anchor) else { return false }
-                worstDrift = max(worstDrift, abs(now.minY - timeline.contentOffset.y - top))
-                return true
-            }
-            while !expectedRowShown(), frames < 60 {
-                window.layoutIfNeeded()
-                await clock.next()
-                frames += 1
-            }
-            expectedShown = expectedShown && expectedRowShown()
+            expectedShown = expectedShown && shown
             worstFrames = max(worstFrames, frames)
         }
         beat.running = false
@@ -463,7 +483,8 @@ struct AgyLongTranscriptTests {
             entries: snapshot.transcript.entries.count, engineMeanMs: engineTotal / 50, mainMeanMs: mainTotal / 50,
             mainWorstMs: mainWorst, frameMeanMs: frameTotal / 50, frameWorstMs: frameWorst,
             worstStallMs: beat.worstStallMs, worstFramesToExpected: worstFrames, worstAnchorDriftPt: worstDrift,
-            readOffsetsMatched: offsetsMatched, expectedRowAlwaysShown: expectedShown)
+            readOffsetsMatched: offsetsMatched, expectedRowAlwaysShown: expectedShown, missedTicks: missedTicks,
+            liveStateAdvanced: snapshot.transcript.entries.count > firstEntries || rows.last?.revision != firstRow?.revision)
     }
 
     @Test func aMountedTimelineTakesFiftyAppendsWhileFollowingAndWhileScrolledUp() async throws {
@@ -474,12 +495,14 @@ struct AgyLongTranscriptTests {
                     + "engineMeanMs=\(arm.engineMeanMs) mainMeanMs=\(arm.mainMeanMs) mainWorstMs=\(arm.mainWorstMs) "
                     + "frameMeanMs=\(arm.frameMeanMs) frameWorstMs=\(arm.frameWorstMs) worstMainStallMs=\(arm.worstStallMs) "
                     + "worstFramesToExpectedRow=\(arm.worstFramesToExpected) worstAnchorDriftPt=\(arm.worstAnchorDriftPt) "
-                    + "frameOpportunityNotPresentation=true")
+                    + "controllerOnly=true synthetic=true frameOpportunityNotPresentation=true")
             let label = following ? "following" : "scrolled up"
             #expect(arm.readOffsetsMatched, "\(label): a poll stopped short of the file")
+            #expect(arm.missedTicks == 0, "\(label): \(arm.missedTicks) waits ended without a display-link callback")
+            #expect(arm.liveStateAdvanced, "\(label): the entries and rows did not move on over 50 appends")
             #expect(arm.expectedRowAlwaysShown, "\(label): the expected row was not on screen after an append")
             #expect(arm.worstAnchorDriftPt <= 1, "\(label): the row at the top moved \(arm.worstAnchorDriftPt) pt")
-            #expect(arm.worstStallMs < 250, "\(label): the main actor stalled \(arm.worstStallMs) ms")
+            #expect(arm.worstStallMs < 250, "\(label): the main actor stalled \(arm.worstStallMs) ms (a 250 ms diagnostic bar on a synthetic controller-only run, not the 16 ms device target)")
         }
     }
 }
