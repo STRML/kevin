@@ -49,6 +49,55 @@ struct ConsoleListPresentationStoreTests {
             isStatusFiltered: true) == .noSearchResults)
     }
 
+    @Test func theTabListsShowEveryVisibleTabAndHideTheHiddenOnes() {
+        func shown(github: Bool, usage: Bool) -> [ConsoleTab] {
+            ConsoleTab.shown(ConsoleTabVisibility(isGitHubEnabled: github, isUsageEnabled: usage))
+        }
+        #expect(shown(github: false, usage: false) == [.agents, .terminals, .settings])
+        #expect(shown(github: true, usage: false) == [.agents, .terminals, .github, .settings])
+        #expect(shown(github: false, usage: true) == [.agents, .terminals, .usage, .settings])
+        #expect(shown(github: true, usage: true) == [.agents, .terminals, .github, .usage, .settings])
+        for github in [false, true] {
+            for usage in [false, true] {
+                #expect(!shown(github: github, usage: usage).contains(.hosts))
+            }
+        }
+    }
+
+    @Test func everyShownTabIsReachableFromTheTabListWhateverTheKeyboardDoes() {
+        let visibility = ConsoleTabVisibility(isGitHubEnabled: true, isUsageEnabled: true)
+        for tab in ConsoleTab.shown(visibility) {
+            let destination = ConsoleTab.destination(of: tab, visibility: visibility, fallback: .agents)
+            #expect(destination == ConsoleTabDestination(tab: tab, opensHosts: false), "\(tab)")
+        }
+    }
+
+    @Test func aTabThatIsOffLandsOnTheFallback() {
+        let off = ConsoleTabVisibility(isGitHubEnabled: false, isUsageEnabled: false)
+        #expect(ConsoleTab.destination(of: .github, visibility: off, fallback: .terminals).tab == .terminals)
+        #expect(ConsoleTab.destination(of: .usage, visibility: off, fallback: .agents).tab == .agents)
+    }
+
+    @Test func settingsIsTopLevelAndHoldsHosts() {
+        let visibility = ConsoleTabVisibility(isGitHubEnabled: true, isUsageEnabled: true)
+        #expect(ConsoleTab.shown(visibility).contains(.settings))
+        #expect(!ConsoleTab.shown(visibility).contains(.hosts))
+        #expect(
+            ConsoleTab.destination(of: .hosts, visibility: visibility, fallback: .agents)
+                == ConsoleTabDestination(tab: .settings, opensHosts: true))
+    }
+
+    @Test func aRememberedHostsSelectionOpensSettingsWithHostsOpen() {
+        let visibility = ConsoleTabVisibility(isGitHubEnabled: false, isUsageEnabled: false)
+        #expect(
+            ConsoleTab.destination(restoring: "hosts", visibility: visibility, fallback: .agents)
+                == ConsoleTabDestination(tab: .settings, opensHosts: true))
+        #expect(
+            ConsoleTab.destination(restoring: "terminals", visibility: visibility, fallback: .agents)
+                == ConsoleTabDestination(tab: .terminals, opensHosts: false))
+        #expect(ConsoleTab.destination(restoring: "swarms-from-a-later-build", visibility: visibility, fallback: .agents) == nil)
+    }
+
     @Test func hostFilterPersistsAndPrunesRemovedHosts() throws {
         let (defaults, cleanup) = try makeDefaults()
         defer { cleanup() }
