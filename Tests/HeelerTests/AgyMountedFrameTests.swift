@@ -502,6 +502,8 @@ struct AgyMountedFrameTests {
         static var swarm: String { "\(brain(coordinator))/.system_generated/swarm" }
         static func memberID(_ index: Int) -> String { String(format: "7000000%d-1111-4000-8000-000000000001", index) }
         static func member(_ index: Int) -> String { "\(brain(memberID(index)))/.system_generated/logs/transcript.jsonl" }
+        /// The coordinator's own compact transcript, which the roster lists it as a member of.
+        static var coordinatorCompact: String { "\(brain(coordinator))/.system_generated/logs/transcript.jsonl" }
 
         static func category(_ path: String) -> String {
             if path.hasSuffix("/swarm/board.jsonl") { return "board" }
@@ -678,6 +680,11 @@ struct AgyMountedFrameTests {
         let postBytes = scale > 1 ? 2_500 : 8_000
         let initialPosts = 285 * scale
         await files.write((1...initialPosts).map { Soak.post($0, bytes: postBytes) }.joined(), at: Soak.swarm + "/board.jsonl")
+        if scale >= 10 {
+            // the user's coordinator has a 24 MB compact transcript of its own: over the member follower's first-sight limit.
+            var own = AgySyntheticTranscript()
+            await files.write(own.conversation(steps: 10_000), at: Soak.coordinatorCompact)
+        }
         var members: [AgySyntheticTranscript] = []
         for index in 0..<Soak.memberCount {
             var transcript = AgySyntheticTranscript()
@@ -924,6 +931,13 @@ struct AgyMountedFrameTests {
         #expect(finalRevision > startRevision && lastPostShown, "the swarm board never showed the last of \(posts) new posts (\(label))")
         #expect(runningAtEnd == 1, "\(runningAtEnd) background commands running at the end, one was launched and never ended (\(label))")
         #expect(stalledMembers.isEmpty, "\(stalledMembers.count) written members were never read again (\(label))")
+        if scale >= 10 {
+            let ownRead = await files.returnedEnd(of: Soak.coordinatorCompact)
+            let ownSize = (try await files.fileStatus(atPath: Soak.coordinatorCompact))?.size ?? 0
+            print("PERF agy.soak.selffollow scale=\(label) coordinatorCompactMB=\(ownSize / 1_048_576) returnedEnd=\(ownRead)")
+            #expect(ownSize > 16 << 20, "the coordinator's compact transcript is \(ownSize) bytes, not over the follower's limit")
+            #expect(ownRead == 0, "the coordinator's own compact transcript was read to \(ownRead) of \(ownSize) bytes (\(label))")
+        }
         #expect(worstStall < 250, "the main actor stalled \(worstStall) ms (\(label)); a 250 ms diagnostic bar")
         #expect(last - first < 40, "the footprint grew \(last - first) MB between \(first) and \(last) MB (\(label)); a 40 MB diagnostic bar")
         #expect(!relievedSamples.contains(where: \.isNaN), "a footprint reading was unavailable (\(label))")
