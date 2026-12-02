@@ -449,7 +449,9 @@ extension TerminalDialogTapTests {
         let layout = ansibleLayout(dialog)
         #expect(layout.verified)
         let rows = layout.targets.filter { $0.choice == .option(2) }.map(\.row)
-        #expect(rows.contains(15))
+        #expect(Set(rows).isSuperset(of: [16, 17]))
+        let third = layout.targets.filter { $0.choice == .option(3) }.map(\.row)
+        #expect(Set(third).isSuperset(of: [18, 19, 20]))
         #expect(layout.targets.contains { $0.choice == .option(2) && $0.activationColumn != nil })
         let held = TerminalClickConfirmation.Held(target: target(), choice: .option(2), label: "x",
                                                   dialog: dialog.fingerprint, answer: .keys)
