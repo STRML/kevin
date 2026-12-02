@@ -212,9 +212,11 @@ struct ClaudeTranscriptIndex: Sendable {
         var kept: Set<UInt64> = []
         var keptBytes = 0
         for enqueue in ClaudeTranscriptProjection.waitingEnqueues(self).reversed()
-        where kept.count < Self.keptWaitingEnqueues && enqueue.text.utf8.count <= Self.keptEnqueueBytes {
-            guard keptBytes + enqueue.text.utf8.count <= Self.keptEnqueueTotalBytes else { break }
-            keptBytes += enqueue.text.utf8.count
+        where enqueue.offset < offset && kept.count < Self.keptWaitingEnqueues {
+            let stored = queueOperations[enqueue.offset]?.content?.utf8.count ?? 0
+            guard stored <= Self.keptEnqueueBytes else { continue }
+            guard keptBytes + stored <= Self.keptEnqueueTotalBytes else { break }
+            keptBytes += stored
             kept.insert(enqueue.offset)
         }
         let waiting = kept

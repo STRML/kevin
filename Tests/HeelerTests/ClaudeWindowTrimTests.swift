@@ -213,6 +213,50 @@ struct ClaudeWindowTrimTests {
         #expect(Self.operationBytes(reducer, before: all[all.count - 10].offset) > 0, "no waiting prompt was kept above the last cut")
     }
 
+    private static func enqueueLine(_ content: String) -> String {
+        #"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-10-16T15:39:24.530Z","content":"\#(content)","sessionId":"s1"}"#
+    }
+
+    private static func reply(_ n: Int) -> String {
+        #"{"type":"assistant","uuid":"a\#(n)","parentUuid":"p1","message":{"id":"m\#(n)","role":"assistant","content":[{"type":"text","text":"Working \#(n)"}]},"apiBlockIndex":0}"#
+    }
+
+    @Test func aWaitingShellPromptIsBudgetedByTheContentStoredNotTheShortTextItShowsAs() {
+        var lines = [#"{"type":"user","uuid":"p1","parentUuid":null,"message":{"role":"user","content":"Hello"},"promptSource":"typed","origin":{"kind":"human"}}"#]
+        let padding = String(repeating: "x", count: 40_000)
+        for n in 1...20 {
+            lines.append(Self.enqueueLine("<bash-input>echo \(n)</bash-input>\(padding)"))
+            lines.append(Self.reply(n))
+        }
+        let all = ClaudeSample.lines(lines.joined(separator: "\n"))
+        var reducer = ClaudeSample.reducer(all)
+        #expect(Self.operationBytes(reducer) > 700 << 10)
+        let last = all[all.count - 1].offset
+        reducer.drop(before: last)
+        let above = Self.operationBytes(reducer, before: last)
+        #expect(above <= 256 << 10, "\(above) bytes of stored content were kept above the cut")
+        #expect(above > 0, "no waiting prompt was kept")
+    }
+
+    @Test func promptsStillInsideTheWindowDoNotCrowdOutOlderWaitingOnes() {
+        var lines = [#"{"type":"user","uuid":"p1","parentUuid":null,"message":{"role":"user","content":"Hello"},"promptSource":"typed","origin":{"kind":"human"}}"#]
+        for n in 1...3 {
+            lines.append(Self.enqueueLine("older prompt \(n)"))
+            lines.append(Self.reply(n))
+        }
+        let padding = String(repeating: "x", count: 40_000)
+        for n in 4...13 {
+            lines.append(Self.enqueueLine("<bash-input>echo \(n)</bash-input>\(padding)"))
+            lines.append(Self.reply(n))
+        }
+        let all = ClaudeSample.lines(lines.joined(separator: "\n"))
+        var reducer = ClaudeSample.reducer(all)
+        let cut = all[7].offset
+        reducer.drop(before: cut)
+        let older = reducer.index.queueOperations.values.filter { $0.offset < cut }.compactMap(\.content)
+        #expect(older.count == 3, "\(older.count) of 3 older waiting prompts were kept")
+    }
+
     @Test func queueOperationsCountTowardTheBrowseCapToo() throws {
         var lines = [#"{"type":"user","uuid":"p1","parentUuid":null,"message":{"role":"user","content":"Hello"},"promptSource":"typed","origin":{"kind":"human"}}"#]
         let text = String(repeating: "queued ", count: 300)
