@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import shlex
 import signal
 import subprocess
 import sys
@@ -23,7 +24,10 @@ RUNNER = APP + ".layout-tests.xctrunner"
 
 
 def command(*args, timeout=20):
-    return subprocess.check_output(args, text=True, timeout=timeout, stderr=subprocess.STDOUT).strip()
+    try:
+        return subprocess.check_output(args, text=True, timeout=timeout, stderr=subprocess.STDOUT).strip()
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(f"{shlex.join(args)} exited {error.returncode}: {(error.output or '').strip()}") from error
 
 
 def sim(*args, timeout=20):
@@ -57,7 +61,7 @@ class LayoutRelay:
                 if bundle not in self.documents:
                     try:
                         container = sim("get_app_container", self.device, bundle, "data", timeout=3)
-                    except subprocess.CalledProcessError:
+                    except RuntimeError:
                         continue  # XCTest is still installing the runner/app.
                     documents = Path(container) / "Documents"
                     if documents.is_dir():
@@ -129,6 +133,7 @@ def index(dest, failures):
             'section{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:.8rem}figure{margin:0}',
             'img{max-width:100%;height:300px;object-fit:contain}figcaption{margin-top:4px}pre{white-space:pre-wrap}</style>',
             '<h1>Kevin layout matrix</h1>']
+    missing = []
     for scene in SCENES:
         rows.append(f"<h2>{scene}</h2><section>")
         for device in DEVICES:
@@ -137,10 +142,12 @@ def index(dest, failures):
                 if (dest / name).is_file():
                     preview = f'<a href="{name}"><img loading="lazy" alt="{name}" src="{name}"></a>'
                 else:
-                    failures.append(f"Missing {name}")
+                    missing.append(name)
                     preview = "<strong>Missing capture</strong>"
                 rows.append(f"<figure>{preview}<figcaption>{device} · {orientation}</figcaption></figure>")
         rows.append("</section>")
+    if missing:
+        failures.append(f"Missing {len(missing)} captures: " + ", ".join(missing))
     status = "<pre>" + html.escape("\n".join(failures)) + "</pre>" if failures else "<p>All checks passed.</p>"
     rows.insert(5, status)
     (dest / "index.html").write_text("\n".join(rows))
@@ -160,6 +167,20 @@ def exercise(label, device, testplan, dest, deadline):
     if status:
         issues = [line.strip() for line in log.read_text(errors="replace").splitlines() if "error:" in line]
         raise RuntimeError(f"{label}: xcodebuild exit {status}\n" + ("\n".join(issues) or str(log)))
+
+
+def device_runtime(model, anchor, installed):
+    """Duo ships a separate build at the same iOS version as the anchor."""
+    target = "com.apple.CoreSimulator.SimDeviceType." + model
+    version = next(r["version"] for r in installed if r["identifier"] == anchor)
+    compatible = [r["identifier"] for r in installed
+                  if r["isAvailable"] and r["version"] == version
+                  and any(t["identifier"] == target for t in r.get("supportedDeviceTypes", []))]
+    if anchor in compatible:
+        return anchor
+    if len(compatible) == 1:
+        return compatible[0]
+    raise ValueError(f"{model} needs one compatible iOS {version} runtime, found {compatible}")
 
 
 def main():
@@ -183,10 +204,14 @@ def main():
         runtime = next((r for r, devices in runtimes.items() if any(d["udid"].lower() == anchor.lower()
                        for d in devices)), None)
         if not runtime:
-            raise ValueError("KEVIN_SIM_ID does not identify an available simulator")
+            raise ValueError(f"KEVIN_SIM_ID={anchor!r} is unavailable. Devices: " + ", ".join(
+                f"{d['name']} ({d['udid']})" for devices in runtimes.values() for d in devices))
+        installed = json.loads(sim("list", "runtimes", "-j"))["runtimes"]
         for label, model in DEVICES.items():
+            selected = device_runtime(model, runtime, installed)
+            print(f"SHOTS_DEVICE {label} {selected}", flush=True)
             device = sim("create", f"Kevin layout {label} {uuid.uuid4().hex[:6]}",
-                         "com.apple.CoreSimulator.SimDeviceType." + model, runtime)
+                         "com.apple.CoreSimulator.SimDeviceType." + model, selected)
             owned[label] = str(uuid.UUID(device)).upper()
         dd = root / "kevin-dd"
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -217,11 +242,11 @@ def main():
         for device in owned.values():
             try:
                 sim("delete", device, timeout=15)
-            except (subprocess.SubprocessError, OSError) as error:
+            except (RuntimeError, subprocess.SubprocessError, OSError) as error:
                 failures.append(f"could not release {device}: {error}")
         index(dest, failures)
     for issue in failures:
-        print(issue, file=sys.stderr)
+        print(f"SHOTS_FAILURE {issue}", flush=True)
     print(f"SHOTS_EXIT {int(bool(failures))} in {time.monotonic()-started:.1f} s")
     return int(bool(failures))
 
@@ -229,5 +254,9 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except Exception as error:
+        print(f"SHOTS_FAILURE {type(error).__name__}: {error}", flush=True)
+        print("SHOTS_EXIT 1", flush=True)
+        sys.exit(1)
     finally:
         print("KEVIN-DONE", flush=True)
