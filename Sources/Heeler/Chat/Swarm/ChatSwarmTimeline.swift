@@ -347,7 +347,14 @@ final class ChatSwarmBoardModel {
                     copyText: post.text.isEmpty ? nil : post.text))
         }
 
+        forgetPosts(notIn: knownSeqs)
         return ChatSwarmListState(generation: gen, items: items)
+    }
+
+    /// Rows and parsed text of posts the board no longer holds; a filter keeps its siblings' entries.
+    private func forgetPosts(notIn live: Set<Int>) {
+        if rowMemos.count > live.count { rowMemos = rowMemos.filter { live.contains($0.key) } }
+        if blocksBySeq.count > live.count { blocksBySeq = blocksBySeq.filter { live.contains($0.key) } }
     }
 
     func recordMeasuredHeight(_ height: ChatMeasuredHeight, for seq: Int) {
