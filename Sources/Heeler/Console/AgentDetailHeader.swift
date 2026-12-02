@@ -885,6 +885,7 @@ extension EnvironmentValues {
     /// from its floating header into the bar.
     @Entry var usesVerticalToolbar = false
     @Entry var fitsAgentDetailToWindow = false
+    @Entry var portraitCoverHeaderTop: CGFloat? = nil
 }
 
 extension View {
@@ -910,25 +911,41 @@ private struct AgentDetailToolbar: ViewModifier {
     @Environment(\.detailTopChromeInset) private var parentTop
     @State private var mounted = WindowReference()
     @State private var outerDisplay = false
+    @State private var portraitHeaderTop: CGFloat?
     @State private var band: NavigationBarBand?
 
     func body(content: Content) -> some View {
+        let nativeBand = outerDisplay ? band ?? parentBand : parentBand
+        let nativeInset = outerDisplay ? max(parentTop, nativeBand?.bottom ?? 0) : parentTop
         content
             .environment(\.usesVerticalToolbar, !outerDisplay && verticalToolbar)
             .environment(\.fitsAgentDetailToWindow, outerDisplay)
-            .environment(\.detailBarRow, outerDisplay ? band ?? parentBand : parentBand)
-            .environment(\.detailTopChromeInset, outerDisplay ? max(parentTop, band?.bottom ?? 0) : parentTop)
+            .environment(\.portraitCoverHeaderTop, portraitHeaderTop)
+            .environment(\.detailBarRow, portraitHeaderTop == nil ? nativeBand : nil)
+            .environment(\.detailTopChromeInset, portraitHeaderTop.map(AgentDetailHeader.contentClearance(top:)) ?? nativeInset)
             .toolbarVerticalBehavior(outerDisplay ? .disabled : .automatic)
             .background {
                 WindowReader(onWindow: mounted.attach, onLayout: {
-                    guard let window = mounted.window, let display = window.windowScene?.screen else { return }
+                    guard let window = mounted.window, let scene = window.windowScene else { return }
                     // Native pixels identify the active panel across rotation and Display Zoom.
-                    let size = display.nativeBounds.size
+                    let size = scene.screen.nativeBounds.size
                     let coverPanel = min(size.width, size.height) == 1398 && max(size.width, size.height) == 2034
                     let outer = window.traitCollection.userInterfaceIdiom == .phone && coverPanel
                     if outerDisplay != outer { outerDisplay = outer }
+                    var headerTop: CGFloat?
+                    if outer && window.bounds.height > window.bounds.width {
+                        // The folded portrait bar puts the clock beside native buttons. Lay out
+                        // all detail controls together below the scene's status region.
+                        let status = window.convert(scene.statusBarManager?.statusBarFrame ?? .zero,
+                                                    from: scene.coordinateSpace).intersection(window.bounds)
+                        let statusBottom = status.isEmpty || status.height >= window.bounds.height
+                            ? 0 : status.maxY - window.bounds.minY
+                        headerTop = AgentDetailHeader.top(outputTop: max(window.safeAreaInsets.top, statusBottom),
+                                                          barRow: nil)
+                    }
+                    if portraitHeaderTop != headerTop { portraitHeaderTop = headerTop }
                 })
-                if outerDisplay {
+                if outerDisplay && portraitHeaderTop == nil {
                     NavigationBarTopReader { band = $0 }
                 }
             }
