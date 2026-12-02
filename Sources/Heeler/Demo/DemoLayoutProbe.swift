@@ -12,12 +12,25 @@ struct LayoutTarget: Codable {
     var name: String { identifier.isEmpty ? label : "\(identifier) [\(label)]" }
 }
 
-enum LayoutWait: String, Codable { case swarmListed, boardLive }
+enum LayoutWait: String, Codable { case paneSelected, swarmListed, boardLive }
+
+enum LayoutOrientation: String, Codable {
+    case portrait, landscape
+
+    var mask: UIInterfaceOrientationMask { self == .portrait ? .portrait : .landscapeRight }
+
+    func matches(_ orientation: UIInterfaceOrientation, size: CGSize) -> Bool {
+        guard size.width > 0, size.height > 0 else { return false }
+        return self == .portrait ? orientation == .portrait && size.height > size.width
+                                 : orientation.isLandscape && size.width > size.height
+    }
+}
 
 struct LayoutRequest: Codable {
     var calibrate: Bool = false
     var wait: LayoutWait? = nil
     var inspectDraft = false
+    var orientation: LayoutOrientation? = nil
     let run: UUID
     let id: UUID
     let targets: [LayoutTarget]
@@ -27,6 +40,7 @@ struct LayoutResponse: Codable {
     let id: UUID
     /// Nil when the touch and accessibility receiver identify the requested control.
     let hits: [String?]
+    var orientationResult: String? = nil
     var darkAppearance: Bool? = nil
     var calibrationIssues: [String]? = nil
     var draft: DraftViewport? = nil
@@ -93,6 +107,9 @@ enum DemoLayoutProbe {
                     .sorted { $0.windowLevel.rawValue > $1.windowLevel.rawValue }
                 var reply = LayoutResponse(id: request.id, hits: request.targets.map { mismatch($0, in: windows) })
                 reply.darkAppearance = windows.first(where: \.isKeyWindow).map { $0.traitCollection.userInterfaceStyle == .dark }
+                if let orientation = request.orientation {
+                    reply.orientationResult = await setOrientation(orientation, window: windows.first(where: \.isKeyWindow))
+                }
                 if request.inspectDraft { reply.draft = draftViewport(in: windows) }
                 if request.calibrate { reply.calibrationIssues = calibrate(in: windows) }
                 do {
@@ -102,6 +119,25 @@ enum DemoLayoutProbe {
             }
             do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
         }
+    }
+
+    private static func setOrientation(_ desired: LayoutOrientation, window: UIWindow?) async -> String {
+        guard let window, let scene = window.windowScene else { return "Missing foreground key scene" }
+        func orientation() -> UIInterfaceOrientation {
+            if #available(iOS 26, *) { return scene.effectiveGeometry.interfaceOrientation }
+            return scene.interfaceOrientation
+        }
+        func matches() -> Bool { desired.matches(orientation(), size: window.bounds.size) }
+        if matches() { return desired.rawValue }
+        var refusal: String?
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: desired.mask)) { refusal = $0.localizedDescription }
+        let deadline = ContinuousClock.now + .seconds(2)
+        repeat {
+            if matches() { return desired.rawValue }
+            if refusal != nil { break }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return "Orientation request cancelled" }
+        } while ContinuousClock.now < deadline
+        return "Wanted \(desired.rawValue), interface orientation \(orientation().rawValue), window \(window.bounds.size): \(refusal ?? "geometry did not settle")"
     }
 
     private static func draftViewport(in windows: [UIWindow]) -> DraftViewport? {
