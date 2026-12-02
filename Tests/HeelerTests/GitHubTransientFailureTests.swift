@@ -96,7 +96,8 @@ struct GitHubTransientFailureTests {
             settings: GitHubSettings(defaults: defaults), cache: cache, now: { Date(timeIntervalSince1970: 1_000) },
             sleep: { try await sleeper.sleep($0) })
         store.access = gh
-        store.setCatalog([Host(id: UUID(), name: "MacBook", address: "macbook.local", username: "u")], hostsOutOfSight: nil)
+        let machines = ["MacBook", "Other"].map { Host(id: UUID(), name: $0, address: "\($0).local", username: "u") }
+        store.setCatalog(machines, hostsOutOfSight: nil)
         store.tab(isVisible: visible)
         return Rig(store: store, gh: gh, sleeper: sleeper, host: store.hosts[0], cache: cache)
     }
@@ -166,6 +167,24 @@ struct GitHubTransientFailureTests {
         try? await Task.sleep(for: .milliseconds(50))
         #expect(rig.gh.runs == 1)
         #expect(rig.store.retry(showing: .pullRequest, on: rig.host) == nil)
+    }
+
+    @Test func anAskDueForAHostThatIsNoLongerShownReadsNothing() async throws {
+        let rig = rig([Self.failing("gh: HTTP 502")])
+        await rig.store.appear(showing: .pullRequest)
+        await rig.sleeper.waitForSleeps(1)
+        let other = try #require(rig.store.hosts.first { $0.id != rig.host.id })
+        rig.store.select(other)
+        await rig.sleeper.release()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(rig.gh.runs == 1)
+        #expect(rig.store.retry(showing: .pullRequest, on: rig.host) == nil)
+    }
+
+    @Test func aRateLimitWithAnEndIsAskedAgainOnlyAfterIt() async {
+        let now = Date(timeIntervalSince1970: 1_000)
+        #expect(GitHubReadFailure.rateLimited(retryAt: now.addingTimeInterval(30)).retryDelay(attempt: 4, now: now)
+            == .seconds(31))
     }
 
     @Test func aFailureWhileTheTabIsOutOfSightSchedulesNothingUntilItReturns() async {

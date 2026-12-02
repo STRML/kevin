@@ -70,6 +70,12 @@ final class GitHubStore {
     private enum RetryKey: Hashable {
         case list(Host.ID)
         case results(Host.ID, GitHubItem.Kind)
+
+        var host: Host.ID {
+            switch self {
+            case .list(let host), .results(let host, _): host
+            }
+        }
     }
 
     /// A next page's read that failed, and the list it was read for.
@@ -315,6 +321,10 @@ final class GitHubStore {
         retryTasks[key] = Task { [weak self, sleep] in
             guard (try? await sleep(delay)) != nil, !Task.isCancelled, let self, generation == self.generation else { return }
             self.retryTasks[key] = nil
+            guard self.isTabVisible, self.selectedHost?.id == key.host else {
+                self.retries[key] = nil
+                return
+            }
             await ask()
         }
     }
