@@ -41,6 +41,7 @@ struct LayoutResponse: Codable {
     let id: UUID
     /// Nil when the touch and accessibility receiver identify the requested control.
     let hits: [String?]
+    var centerReceiver: String? = nil
     var orientationResult: String? = nil
     var windowTree: String? = nil
     var darkAppearance: Bool? = nil
@@ -107,7 +108,10 @@ enum DemoLayoutProbe {
                     .flatMap { $0.windows.reversed() }
                     .filter { !$0.isHidden && $0.alpha > 0.01 && $0.isUserInteractionEnabled }
                     .sorted { $0.windowLevel.rawValue > $1.windowLevel.rawValue }
-                var reply = LayoutResponse(id: request.id, hits: request.targets.map { mismatch($0, in: windows) })
+                var receiver: String?
+                let recordReceiver: ((UIView) -> Void)? = request.targets.count == 1 ? { receiver = describe($0) } : nil
+                let hits = request.targets.map { mismatch($0, in: windows, recordReceiver: recordReceiver) }
+                var reply = LayoutResponse(id: request.id, hits: hits, centerReceiver: receiver)
                 reply.darkAppearance = windows.first(where: \.isKeyWindow).map { $0.traitCollection.userInterfaceStyle == .dark }
                 if let orientation = request.orientation {
                     reply.orientationResult = await setOrientation(orientation, window: windows.first(where: \.isKeyWindow))
@@ -181,10 +185,11 @@ enum DemoLayoutProbe {
             editorCanScroll: editor.isScrollEnabled && editor.panGestureRecognizer.isEnabled)
     }
 
-    static func mismatch(_ target: LayoutTarget, in windows: [UIWindow]) -> String? {
+    static func mismatch(_ target: LayoutTarget, in windows: [UIWindow], recordReceiver: ((UIView) -> Void)? = nil) -> String? {
         for window in windows {
             let local = window.convert(target.center, from: window.screen.coordinateSpace)
             guard let receiver = window.hitTest(local, with: nil) else { continue }
+            recordReceiver?(receiver)
             if receiver is UIWindow { return describe(receiver) }
             if let hit = receiver.accessibilityHitTest(target.center, event: nil) as? NSObject,
                belongs(hit, to: receiver), matches(target, hit) { return nil }
@@ -293,7 +298,10 @@ enum DemoLayoutProbe {
         if let hit = mismatch(target, in: windows) { issues.append("uncovered button hit \(hit)") }
         let inner = UIView(frame: button.bounds)
         button.addSubview(inner)
-        if let hit = mismatch(target, in: windows) { issues.append("owned button content hit \(hit)") }
+        var rawView: UIView?
+        let ownedMismatch = mismatch(target, in: windows, recordReceiver: { rawView = $0 })
+        if let ownedMismatch { issues.append("owned button content hit \(ownedMismatch)") }
+        if rawView !== inner { issues.append("owned button content did not report its actual inner receiver") }
         inner.removeFromSuperview()
         let interceptor = UIControl(frame: button.bounds.insetBy(dx: 4, dy: 4))
         interceptor.isAccessibilityElement = false

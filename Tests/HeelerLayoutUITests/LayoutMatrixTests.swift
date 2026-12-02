@@ -223,7 +223,8 @@ final class LayoutMatrixTests: XCTestCase {
         let target = LayoutTarget(identifier: element.identifier, label: element.label, frame: element.frame)
         let response = try probe([target], scene: context)
         guard response.hits.count == 1 else { throw Failure(message: "\(context) missing receiver result") }
-        print("HEADER_CENTER \(context) \(target.name) \(target.frame) receiver=\(response.hits[0] ?? target.name)")
+        let ownership = response.hits[0].map { "mismatch \($0)" } ?? "matched"
+        print("HEADER_CENTER \(context) target=\(target.name) \(target.frame) hitView=\(response.centerReceiver ?? "none") ownership=\(ownership)")
         try tap(element, context)
     }
 
@@ -256,24 +257,30 @@ final class LayoutMatrixTests: XCTestCase {
             }
             try tapHeader(more, context)
             try waitForMoreAction(hittable: true, context)
+            print("HEADER_ACTION \(context) opened Expand/Collapse")
         }
 
         try tapHeader(surface, "Terminal/\(name) Show Chat center")
         try ready(timeline, "Terminal/\(name) surface switch must open Chat")
+        print("HEADER_ACTION Terminal/\(name) surface opened Chat")
         let editor = element("Message the Agent")
         try tap(editor, "Chat/\(name) composer")
         try ready(keyboard, "Chat keyboard in \(name)")
         try openMore("Chat")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.72)).tap()
         try waitForMoreAction(hittable: false, "Chat/\(name) More dismissal")
+        print("HEADER_ACTION Chat/\(name) More dismissed")
         try tap(editor, "Chat/\(name) composer after More dismissal")
         try ready(keyboard, "Chat keyboard before return to Terminal in \(name)")
 
         try tapHeader(surface, "Chat/\(name) Show Agent Terminal center")
-        XCTAssertTrue(timeline.waitForNonExistence(timeout: 5), "Chat/\(name) surface switch left Chat visible")
+        guard timeline.waitForNonExistence(timeout: 5) else {
+            throw Failure(message: "Chat/\(name) surface switch left Chat visible")
+        }
         let showChat = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
                                                        "agent.header.surface", "Show Chat")).firstMatch
         try ready(showChat, "Chat/\(name) surface switch must open Terminal")
+        print("HEADER_ACTION Chat/\(name) surface opened Terminal")
         if !keyboard.exists { try keyboardAction("Show keyboard") }
         try ready(keyboard, "Terminal keyboard before More in \(name)")
         try openMore("Terminal")
@@ -334,9 +341,14 @@ final class LayoutMatrixTests: XCTestCase {
     private func rotate(_ orientation: UIDeviceOrientation, scene: String) throws {
         if XCUIDevice.shared.orientation != orientation { XCUIDevice.shared.orientation = orientation }
         guard ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4" else { return }
-        if orientation == .portrait && app.frame.size == CGSize(width: 466, height: 678) { return }
+        let window = app.frame.size
+        if orientation == .portrait && window == CGSize(width: 466, height: 678) {
+            print("DUO_GEOMETRY \(scene) portrait appWindow=\(window)")
+            return
+        }
         let desired: LayoutOrientation = orientation == .portrait ? .portrait : .landscape
         let reply = try probe([], scene: scene, orientation: desired)
+        print("DUO_GEOMETRY \(scene) \(desired.rawValue) appWindow=\(app.frame.size) sceneResult=\(reply.orientationResult ?? "missing")")
         guard reply.orientationResult == desired.rawValue else {
             throw Failure(message: "\(scene) Duo rotation: \(reply.orientationResult ?? "missing scene evidence")")
         }
