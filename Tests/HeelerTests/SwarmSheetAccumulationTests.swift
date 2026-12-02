@@ -13,7 +13,7 @@ struct SwarmSheetAccumulationTests {
     private static let root = "/home/dev/.gemini/antigravity-cli"
     private static let coordinatorID = "48193a76-cd29-4463-9c08-1cf07508f016"
     private static let workerID = "83ccc706-d98a-4c67-86d0-94f0b02dede6"
-    private static let swarmID = "perf-open-sheet"
+    private static let swarmID = coordinatorID
     private static let baseDate = Date(timeIntervalSince1970: 1_780_000_020)
     private static let cycles = 120
     private static let window = 20
@@ -259,6 +259,10 @@ struct SwarmSheetAccumulationTests {
         #expect(lateMs <= earlyMs * 1.5 + 5, "a refresh costs \(lateMs) ms late against \(earlyMs) ms early")
         #expect(growthMB <= 16, "the process holds \(growthMB) MB more after \(cycles.count) refreshes")
         #expect(last.posts == Self.postCount + cycles.count / Self.appendEvery, "posts held: \(last.posts)")
+        let appended = cycles.count / Self.appendEvery + 1
+        let jobs = last.parseJobs - (cycles.first?.parseJobs ?? 0)
+        #expect(jobs <= appended * 2, "\(jobs) parse jobs started over \(cycles.count) refreshes that appended \(appended) posts")
+        #expect(settles <= 10, "a refresh that parses nothing new waits \(settles) ms on the parse task")
         #expect(last.rows <= last.posts, "rows memoised: \(last.rows) for \(last.posts) posts")
         #expect(last.parsed <= last.posts, "parsed posts held: \(last.parsed) for \(last.posts) posts")
         #expect(last.heights <= last.posts, "heights held: \(last.heights) for \(last.posts) posts")
