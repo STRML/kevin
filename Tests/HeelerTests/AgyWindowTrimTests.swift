@@ -157,6 +157,24 @@ struct AgyWindowTrimTests {
                     at: steps.count))
         }
 
+        /// A cron that ends after `iterations` fires; returns its task id.
+        mutating func launchCron(iterations: Int) -> String {
+            let conversation = AgyWindowTrimTests.subagentID
+            add(
+                "MODEL", "PLANNER_RESPONSE",
+                calls: [
+                    "schedule": .object([
+                        "CronExpression": .string("*/5 * * * *"), "Prompt": .string("tick"),
+                        "MaxIterations": .number(Double(iterations)),
+                    ])
+                ])
+            let task = steps.count
+            add(
+                "MODEL", "GENERIC", status: "RUNNING",
+                content: AgyToolActivityTests.background(conversation, task: task, "Cron: */5 * * * *, Prompt: tick"))
+            return "\(conversation)/task-\(task)"
+        }
+
         /// A command or timer sent to the background; returns its task id.
         mutating func launchBackground(_ kind: String) -> String {
             let conversation = AgyWindowTrimTests.subagentID
@@ -254,6 +272,26 @@ struct AgyWindowTrimTests {
         let last = try #require(result.last)
         let ends = !(kind == "command" && ending == "fire")
         #expect(Self.runningWork(last.transcript).isEmpty == ends, "\(kind) \(ending): running work at the end")
+    }
+
+    @Test(arguments: [1, 2, 3], [1, 3])
+    func aCronLaunchedAboveTheCutStopsAtItsLastIterationWhetherOrNotEarlierFiresAreStillLoaded(
+        cap: Int, linesPerPoll: Int
+    ) async throws {
+        var list = StepList()
+        list.add("USER_EXPLICIT", "USER_INPUT", content: "<USER_REQUEST>\nTick twice\n</USER_REQUEST>")
+        let task = list.launchCron(iterations: 2)
+        list.filler(3)
+        list.message(from: task, "tick")
+        list.filler(3)
+        list.message(from: task, "tick")
+        list.filler(3)
+        let file = list.jsonl
+        let result = await Self.followAndCompareRunningWork(
+            file.lines, data: file.data, label: "cron", cap: cap, linesPerPoll: linesPerPoll)
+        #expect(result.trimmed, "cron cap \(cap): the window was never trimmed, so it tested nothing")
+        let last = try #require(result.last)
+        #expect(Self.runningWork(last.transcript).isEmpty, "cron cap \(cap): still running after its last fire")
     }
 
     @Test func manyLaunchCutAndFinishCyclesLeaveABoundedWorkListThatKeepsWhatStillRuns() async throws {
