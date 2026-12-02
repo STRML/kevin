@@ -28,7 +28,7 @@ final class LayoutMatrixTests: XCTestCase {
     private func element(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
 
     private func ready(_ target: XCUIElement, _ scene: String) throws {
-        guard target.waitForExistence(timeout: 5) else {
+        guard target.exists || target.waitForExistence(timeout: 5) else {
             throw Failure(message: "\(scene) missing \(target)")
         }
     }
@@ -121,12 +121,23 @@ final class LayoutMatrixTests: XCTestCase {
         XCTAssertFalse(app.keyboards.firstMatch.exists, "Terminal down still shows the system keyboard")
         try capture("terminal-down", name)
         try keyboardAction("Show keyboard")
-        let key = app.keyboards.keys.matching(NSPredicate(format: "label IN %@", ["x", "X"])).firstMatch
-        try tap(key, "Native keyboard")
-        let text = element("Message the Agent")
-        try ready(text, "Native keyboard composer")
-        XCTAssertTrue((text.value as? String)?.lowercased().contains("x") == true, "Keyboard center tap must type x")
-        try capture("terminal-native", name)
+        let keyboard = app.keyboards.firstMatch
+        try ready(keyboard, "Native keyboard")
+        var keyIssues: [String] = []
+        do {
+            let key = keyboard.keys.matching(NSPredicate(format: "label IN %@", ["x", "X"])).firstMatch
+            try ready(key, "Native keyboard X")
+            if !key.isHittable { try dismissSlideToTypeIntro() }
+            try tap(key, "Native keyboard X")
+            let text = element("Message the Agent")
+            try ready(text, "Native keyboard composer")
+            if (text.value as? String)?.lowercased().contains("x") != true {
+                keyIssues.append("Native keyboard X center did not type x in the composer")
+            }
+        } catch {
+            keyIssues.append(error.localizedDescription)
+        }
+        try capture("terminal-native", name, interactionIssues: keyIssues)
         try keyboardAction("Show tools keyboard")
         try ready(element("Control Keys"), "Custom keys")
         try capture("terminal-keys", name)
@@ -144,6 +155,21 @@ final class LayoutMatrixTests: XCTestCase {
             throw Failure(message: "Switcher center hit another control instead of \(nextID)")
         }
         try capture("switcher", name)
+    }
+
+    private func dismissSlideToTypeIntro() throws {
+        let prompt = NSPredicate(format: "label CONTAINS[c] %@", "sliding your finger across the letters")
+        for host in [app, XCUIApplication(bundleIdentifier: "com.apple.springboard")] {
+            let explanation = host.descendants(matching: .any).matching(prompt).firstMatch
+            let button = host.buttons["Continue"].firstMatch
+            if explanation.exists && button.exists && button.isHittable {
+                try tap(button, "Slide to Type introduction")
+                guard explanation.waitForNonExistence(timeout: 3) else {
+                    throw Failure(message: "Slide to Type introduction still covers the keyboard after Continue")
+                }
+                return
+            }
+        }
     }
 
     func testFoldedDuoDragScrollsTheDraftToItsFirstLine() throws {
@@ -239,25 +265,38 @@ final class LayoutMatrixTests: XCTestCase {
         let surface = element("agent.header.surface")
         let more = element("agent.header.more")
         let timeline = element("chat.timeline")
-        let actions = app.buttons.matching(NSPredicate(format: "label IN %@", ["Expand", "Collapse"]))
-        func moreActionIsHittable() -> Bool {
-            actions.allElementsBoundByIndex.contains { $0.isHittable }
+        let menuItems = NSPredicate(format: "elementType == %d AND identifier IN %@",
+            XCUIElement.ElementType.button.rawValue,
+            ["textformat.size", "arrow.up.and.down.and.arrow.left.and.right",
+             "inset.filled.topthird.rectangle", "menubar.arrow.up.rectangle"])
+        let menu = app.collectionViews.containing(menuItems).firstMatch
+        let action = menu.buttons.matching(NSPredicate(format: "label IN %@", ["Expand", "Collapse"])).firstMatch
+        func menuViewport() throws -> CGRect {
+            let screen = app.frame
+            let aboveKeyboard = CGRect(x: screen.minX, y: screen.minY, width: screen.width,
+                                       height: max(0, keyboard.frame.minY - screen.minY))
+            let viewport = menu.frame.intersection(aboveKeyboard)
+            guard !viewport.isEmpty && !viewport.isNull else { throw Failure(message: "No visible header menu viewport") }
+            return viewport
         }
-        func waitForMoreAction(hittable: Bool, _ context: String) throws {
-            let deadline = ContinuousClock.now + .seconds(5)
-            repeat {
-                if moreActionIsHittable() == hittable { return }
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
-            } while ContinuousClock.now < deadline
-            throw Failure(message: "\(context): expected Expand or Collapse hittable = \(hittable)")
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x - app.frame.minX, dy: y - app.frame.minY))
         }
         func openMore(_ detail: String) throws {
             let context = "\(detail)/\(name) More center"
-            guard !moreActionIsHittable() else {
-                throw Failure(message: "\(context): Expand or Collapse was already hittable before the tap")
-            }
+            guard !menu.exists else { throw Failure(message: "\(context): header menu was already present") }
             try tapHeader(more, context)
-            try waitForMoreAction(hittable: true, context)
+            try ready(menu, "\(context) header menu")
+            for _ in 0..<3 {
+                if action.exists && action.isHittable { break }
+                let rect = try menuViewport()
+                let start = point(rect.midX, rect.minY + rect.height * 0.68)
+                let end = point(rect.midX, rect.minY + rect.height * 0.22)
+                start.press(forDuration: 0.05, thenDragTo: end)
+            }
+            guard action.exists && action.isHittable else {
+                throw Failure(message: "\(context): menu opened but Expand or Collapse remained unreachable")
+            }
             print("HEADER_ACTION \(context) opened Expand/Collapse")
         }
 
@@ -268,8 +307,14 @@ final class LayoutMatrixTests: XCTestCase {
         try tap(editor, "Chat/\(name) composer")
         try ready(keyboard, "Chat keyboard in \(name)")
         try openMore("Chat")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.72)).tap()
-        try waitForMoreAction(hittable: false, "Chat/\(name) More dismissal")
+        let viewport = try menuViewport()
+        let screen = app.frame
+        let leftGap = viewport.minX - screen.minX
+        let rightGap = screen.maxX - viewport.maxX
+        guard max(leftGap, rightGap) > 2 else { throw Failure(message: "No outside point for Chat/\(name) More dismissal") }
+        let outsideX = leftGap > rightGap ? screen.minX + leftGap / 2 : screen.maxX - rightGap / 2
+        point(outsideX, viewport.midY).tap()
+        guard menu.waitForNonExistence(timeout: 3) else { throw Failure(message: "Chat/\(name) More remained open after dismissal") }
         print("HEADER_ACTION Chat/\(name) More dismissed")
         try tap(editor, "Chat/\(name) composer after More dismissal")
         try ready(keyboard, "Chat keyboard before return to Terminal in \(name)")
@@ -376,7 +421,7 @@ final class LayoutMatrixTests: XCTestCase {
         }
     }
 
-    private func capture(_ scene: String, _ orientation: String) throws {
+    private func capture(_ scene: String, _ orientation: String, interactionIssues: [String] = []) throws {
         let frame = app.frame
         if ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4" {
             let expected = orientation == "portrait" ? CGSize(width: 466, height: 678) : CGSize(width: 678, height: 466)
@@ -404,7 +449,7 @@ final class LayoutMatrixTests: XCTestCase {
         var inventory: [String: [CGRect]] = [:]
         collect(snapshot, frame: frame, controls: &controls, keyboards: &keyboards, inventory: &inventory)
         let sceneName = "\(scene)/\(orientation)"
-        var issues = Self.missingOrClipped(try requiredControls(scene), inventory: inventory, screen: frame)
+        var issues = interactionIssues + Self.missingOrClipped(try requiredControls(scene), inventory: inventory, screen: frame)
         if scene == "swarms-picker" || scene == "swarms-hive" {
             for id in ["swarms.keyboard", "swarms.keys.expand"] where inventory[id] != nil {
                 issues.append("unexpected terminal control \(id)")
