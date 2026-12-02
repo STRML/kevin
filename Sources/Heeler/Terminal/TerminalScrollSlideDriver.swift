@@ -118,16 +118,30 @@ final class TerminalScrollSlideDriver {
         pending = nil
         baseline = surface.rowTexts()
         if !observing, !bands.isEmpty, !surface.pin(bands) { return cancel() }
-        idleToken = nil
-        refreshIdlePixels()
+        idlePixels = [:]
+        idleToken = surface.frameToken()
+        idleRefreshes = 1
+        captureIdlePixels()
     }
 
     func drag(by points: CGFloat, at now: Duration) {
         guard slide != nil else { return }
         lastMovement = now
         guard !observing else { return }
+        let slidingUp = (slide?.offset ?? 0) < 0
         slide?.drag(by: points)
+        if ((slide?.offset ?? 0) < 0) != slidingUp { forgetIdlePixels() }
         showOffset(easing: false)
+    }
+
+    /// The row the offset keeps in view changes sides when the drag reverses,
+    /// and the band mask moves with it: pixels read before that carry the old
+    /// mask, so they are no baseline. The next quiet tick reads them again; a
+    /// frame that arrives first waits on the token.
+    private func forgetIdlePixels() {
+        idlePixels = [:]
+        idleToken = nil
+        idleRefreshes = 0
     }
 
     /// The finger lifted; a glide may follow.
