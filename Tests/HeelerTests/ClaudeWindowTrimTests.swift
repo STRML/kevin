@@ -119,6 +119,77 @@ struct ClaudeWindowTrimTests {
         #expect(kept <= 50 << 10, "keeping before \(byBytes) holds \(kept) bytes")
     }
 
+    private static let enqueue = #"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-10-16T15:39:24.530Z","content":"Also check the README","sessionId":"s1"}"#
+
+    /// A turn that opens, queues a prompt, and runs `calls` more Bash calls before anything delivers it.
+    private static func busyTurn(calls: Int) -> String {
+        var parent = "p1"
+        var lines = [
+            #"{"type":"user","uuid":"p1","parentUuid":null,"message":{"role":"user","content":"Run the tests"},"promptSource":"typed","origin":{"kind":"human"}}"#,
+            enqueue,
+        ]
+        for n in 1...calls {
+            lines.append(
+                #"{"type":"assistant","uuid":"a\#(n)","parentUuid":"\#(parent)","message":{"id":"m\#(n)","role":"assistant","content":[{"type":"tool_use","id":"toolu_\#(n)","name":"Bash","input":{"command":"make step\#(n)","description":"Step \#(n)"}}]},"apiBlockIndex":0}"#)
+            lines.append(
+                #"{"type":"user","uuid":"r\#(n)","parentUuid":"a\#(n)","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_\#(n)","content":"ok"}]},"toolUseResult":{"stdout":"ok","stderr":"","interrupted":false}}"#)
+            parent = "r\(n)"
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static let delivery = [
+        #"{"type":"queue-operation","operation":"remove","timestamp":"2026-10-16T15:39:53.049Z","content":"Also check the README","sessionId":"s1"}"#,
+        #"{"type":"attachment","uuid":"q1","parentUuid":"r40","attachment":{"type":"queued_command","prompt":"Also check the README","source_uuid":"src1","commandMode":"prompt","origin":{"kind":"human"}}}"#,
+    ].joined(separator: "\n")
+
+    @Test func aPromptQueuedAboveACutStillShowsAsWaitingAndIsReplacedWhenItsDeliveryIsRead() throws {
+        let lines = ClaudeSample.lines(Self.busyTurn(calls: 40))
+        let enqueueOffset = lines[1].offset
+        var reducer = ClaudeSample.reducer(lines)
+        let cut = try #require(reducer.trimOffset(maxCount: 20, maxBytes: .max))
+        #expect(cut > enqueueOffset, "the cut \(cut) kept the enqueue at \(enqueueOffset)")
+        reducer.drop(before: cut)
+        let bubble = ChatEntryID("queued:\(enqueueOffset)")
+        let waiting = reducer.transcript(ChatProjectionContext(windowStart: cut, activity: .working))
+        #expect(waiting.entries.contains { $0.id == bubble }, "the waiting prompt was lost by the cut")
+
+        let more = ClaudeSample.lines(Self.busyTurn(calls: 40) + "\n" + Self.delivery)
+        let tail = more.filter { $0.offset >= lines.last!.offset + UInt64(lines.last!.length) }
+        reducer.append(tail)
+        let delivered = reducer.transcript(ChatProjectionContext(windowStart: cut, activity: .working))
+        #expect(!delivered.entries.contains { $0.id == bubble }, "the delivered prompt still shows as waiting")
+        #expect(delivered.entries.contains { $0.id.rawValue == "user:src1" }, "the delivery shows no bubble")
+        #expect(delivered.unrecordedEntryIDs.isEmpty)
+    }
+
+    @Test func aPromptTakenBackAfterACutIsNoLongerWaiting() throws {
+        let lines = ClaudeSample.lines(Self.busyTurn(calls: 40))
+        var reducer = ClaudeSample.reducer(lines)
+        let cut = try #require(reducer.trimOffset(maxCount: 20, maxBytes: .max))
+        reducer.drop(before: cut)
+        let end = lines.last!.offset + UInt64(lines.last!.length)
+        let removal = ClaudeSample.lines(Self.busyTurn(calls: 40) + "\n" + Self.delivery.components(separatedBy: "\n")[0])
+            .filter { $0.offset >= end }
+        reducer.append(removal)
+        let after = reducer.transcript(ChatProjectionContext(windowStart: cut, activity: .working))
+        #expect(!after.entries.contains { $0.id.rawValue.hasPrefix("queued:") })
+    }
+
+    @Test func queueOperationsCountTowardTheCapSoAFileOfThemStillCuts() throws {
+        var lines = [#"{"type":"user","uuid":"p1","parentUuid":null,"message":{"role":"user","content":"Hello"},"promptSource":"typed","origin":{"kind":"human"}}"#]
+        let text = String(repeating: "queued ", count: 300)
+        for n in 1...400 {
+            lines.append(#"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-10-16T15:39:24.530Z","content":"\#(text)\#(n)","sessionId":"s1"}"#)
+            lines.append(#"{"type":"queue-operation","operation":"remove","timestamp":"2026-10-16T15:39:25.530Z","content":"\#(text)\#(n)","sessionId":"s1"}"#)
+        }
+        var reducer = ClaudeSample.reducer(ClaudeSample.lines(lines.joined(separator: "\n")))
+        let held = reducer.index.queueOperations.count
+        let cut = try #require(reducer.trimOffset(maxCount: .max, maxBytes: 256 << 10), "\(held) operations never cut")
+        reducer.drop(before: cut)
+        #expect(reducer.index.queueOperations.count < held / 2, "\(reducer.index.queueOperations.count) of \(held) operations remain")
+    }
+
     // MARK: Engine
 
     private static func engine(_ files: VirtualHostFiles, cache: VolatileChatTranscriptCache = VolatileChatTranscriptCache())
@@ -194,11 +265,16 @@ struct ClaudeWindowTrimTests {
         await reopened.setWindowLimit(count: 1_000, bytes: 1 << 20)
         let following = ChatProjectionContext(activity: .idle, followsTail: true)
         var snapshot = await reopened.open(directories: ["/home/dev/proj"], context: following)
+        let restored = snapshot.transcript.entries.count
+        let openedAt = try #require(snapshot.windowStart ?? filled.windowStart)
+        #expect(filled.transcript.entries.count >= 4_000)
+        #expect(restored >= 3_000, "the saved document was not restored: \(restored) entries on open")
         for _ in 0..<40 {
             await files.append(conversation.turn(), to: Self.path)
             snapshot = await reopened.poll(context: following)
         }
-        #expect(filled.transcript.entries.count >= 4_000)
+        let after = try #require(snapshot.windowStart)
+        #expect(after > openedAt, "the window still starts at \(after) after the trim")
         #expect(
             snapshot.transcript.entries.count <= 1_100,
             "\(snapshot.transcript.entries.count) entries are shown after the window was trimmed over a saved document")

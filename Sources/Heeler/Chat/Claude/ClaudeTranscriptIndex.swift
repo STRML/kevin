@@ -145,18 +145,34 @@ struct ClaudeTranscriptIndex: Sendable {
     }
 
     /// Where the window would start to hold at most `maxCount` of the newest
-    /// records and `maxBytes` of the ones before the newest, which may be as
-    /// long as a line can be; nil when it already does.
+    /// records and queue operations and `maxBytes` of the ones before the
+    /// newest, which may be as long as a line can be; nil when it already
+    /// does.
     func trimOffset(maxCount: Int, maxBytes: Int) -> UInt64? {
+        var records = orderedRecords.reversed().makeIterator()
+        var operations = queueOperations.values.sorted { $0.offset > $1.offset }.makeIterator()
+        var nextRecord = records.next()
+        var nextOperation = operations.next()
         var count = 0
         var bytes = 0
-        for index in orderedRecords.indices.reversed() {
+        var newer: UInt64?
+        while true {
+            let offset: UInt64
+            let length: Int
+            if let record = nextRecord, nextOperation.map({ record.byteOffset > $0.offset }) ?? true {
+                (offset, length) = (record.byteOffset, record.byteLength)
+                nextRecord = records.next()
+            } else if let operation = nextOperation {
+                (offset, length) = (operation.offset, (operation.content?.utf8.count ?? 0) + 64)
+                nextOperation = operations.next()
+            } else {
+                return nil
+            }
             count += 1
-            if index != orderedRecords.count - 1 { bytes += orderedRecords[index].byteLength }
-            guard count > maxCount || bytes > maxBytes else { continue }
-            return index + 1 < orderedRecords.count ? orderedRecords[index + 1].byteOffset : nil
+            if newer != nil { bytes += length }
+            if count > maxCount || bytes > maxBytes { return newer }
+            newer = offset
         }
-        return nil
     }
 
     /// Where the window would end to hold at most `maxCount` of the oldest
@@ -187,17 +203,24 @@ struct ClaudeTranscriptIndex: Sendable {
     }
 
     /// Lets go of what the lines that start before `offset` held. A title or
-    /// a model they set stays, as the newest of its kind.
+    /// a model they set stays, as the newest of its kind, and so does a
+    /// queued prompt still waiting to be delivered, which the projection
+    /// shows until a later record delivers or takes it back.
     mutating func drop(before offset: UInt64) {
+        let waiting = Set(
+            ClaudeTranscriptProjection.waitingEnqueues(self).suffix(Self.keptWaitingEnqueues).map(\.offset))
         let dropped = orderedRecords.firstIndex { $0.byteOffset >= offset } ?? orderedRecords.count
         for record in orderedRecords[..<dropped] where records[record.uuid]?.byteOffset == record.byteOffset {
             records[record.uuid] = nil
         }
         orderedRecords.removeFirst(dropped)
-        queueOperations = queueOperations.filter { $0.key >= offset }
+        queueOperations = queueOperations.filter { $0.key >= offset || waiting.contains($0.key) }
         invalidOffsets = invalidOffsets.filter { $0 >= offset }
         oversizedOffsets = oversizedOffsets.filter { $0 >= offset }
     }
+
+    /// The most queued prompts a cut keeps from above it.
+    private static let keptWaitingEnqueues = 32
 
     private mutating func insertOrderedRecord(_ record: ClaudeRecord) {
         if let last = orderedRecords.last, last.byteOffset <= record.byteOffset {
