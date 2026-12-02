@@ -23,7 +23,7 @@ struct BlockedCardStoreTests {
         init(_ fixture: String, live: Bool = true, terminalTypesBeforeWrite: Bool = false,
              readGate: ScriptedTransportCallGate? = nil, manuallyTimed: Bool = false,
              afterSequence: Int? = nil, loseReply: Bool = false, replyGate: ScriptedTransportCallGate? = nil,
-             prepareRetry: ScriptedTransportCallGate? = nil) throws {
+             prepareRetry: ScriptedTransportCallGate? = nil, terminalInputAfterFirstWrite: Bool = false) throws {
             let pane = FakePane(try Self.screen(fixture, stamp: stamp, live: live))
             self.pane = pane
             let clock = self.clock
@@ -34,14 +34,16 @@ struct BlockedCardStoreTests {
                 if let readGate { await readGate.waitUntilOpen() }
                 return sample
             }
+            let changedMessage = BlockedCardStore.changedMessage
             io.typeWhileShowing = { input, check in
                 var screen = try await pane.read()
-                if terminalTypesBeforeWrite, let read = screen.cmuxDialogRead {
+                let alreadyTyped = await !pane.keys.isEmpty
+                if terminalTypesBeforeWrite || (terminalInputAfterFirstWrite && alreadyTyped), let read = screen.cmuxDialogRead {
                     screen.cmuxDialogRead = CmuxDialogRead(holder: read.holder, showsLiveRows: read.showsLiveRows,
                                                           localWrites: read.localWrites + 1)
                 }
                 guard await check(screen) else {
-                    throw TransportError.cancelled
+                    throw HerdrCoreChatTyping.Refusal(message: changedMessage)
                 }
                 switch input {
                 case .keys(let keys): await pane.send(keys)
@@ -209,7 +211,7 @@ struct BlockedCardStoreTests {
         #expect(await chat.pane.keys == [["2"]])
     }
 
-    @Test(arguments: ["claude-01-ready", "claude-41-c8-phone-question2-padded-rule"])
+    @Test(arguments: ["claude-01-ready", "claude-10-c4-focus-next"])
     func onlyANewerScreenCanCloseASentQuestion(replacement: String) async throws {
         let original = "claude-39-c8-phone-question-titled-rule"
         let chat = try ScriptChat(original, afterSequence: 10)
@@ -226,7 +228,11 @@ struct BlockedCardStoreTests {
         await chat.pane.show(try ScriptChat.screen(replacement, stamp: chat.stamp, sequence: 10))
         try await chat.tick()
         #expect(store.delivery === receipt)
-        await chat.pane.show(try ScriptChat.screen(original, stamp: chat.stamp, sequence: 11))
+        // A different capture of "Which size?" has the same active page and choices.
+        let replay = try ScriptChat.screen("claude-41-c8-phone-question2-padded-rule", stamp: chat.stamp, sequence: 11)
+        let replayDialog = try #require(ClaudeDialogParser.parse(replay).dialog)
+        try #require(card.dialog.fingerprint.matches(replayDialog.fingerprint))
+        await chat.pane.show(replay)
         try await chat.tick()
         #expect(store.delivery === receipt)
         await store.perform(.choose(ordinal: 1), shownCard: card)
@@ -410,6 +416,23 @@ struct BlockedCardStoreTests {
         await answer.value
     }
 
+    @Test func refusingARetryInsideTheWriteLaneKeepsThePriorUncertainNotice() async throws {
+        let fixture = "claude-heads-up-52"
+        let chat = try ScriptChat(fixture, afterSequence: 10, loseReply: true, terminalInputAfterFirstWrite: true)
+        let store = chat.store
+        defer { store.end() }
+        store.show()
+        try #require(await chat.clock.parks(for: .seconds(1)))
+        let shown = try #require(store.headsUp)
+        await #expect(throws: ClaudeHeadsUp.DeliveryUnknown.self) { try await store.answerHeadsUp("2", shown: shown) }
+        let receipt = try #require(store.headsUpDelivery)
+        await chat.pane.show(try ScriptChat.screen(fixture, stamp: chat.stamp, sequence: 11))
+        await store.retryDelivery(receipt)
+        #expect(store.headsUpDelivery === receipt)
+        #expect(receipt.phase == .notDelivered)
+        #expect(await chat.pane.keys == [["2"]])
+    }
+
     @Test func aLostWriteReplyKeepsItsChoiceAndOffersAnExplicitRetry() async throws {
         let chat = try ScriptChat("claude-heads-up-52", afterSequence: 10, loseReply: true)
         defer { chat.store.end() }
@@ -449,7 +472,7 @@ struct BlockedCardStoreTests {
         let stamp = CmuxDialogRead(holder: .init(surfaceID: prior.surfaceID, connectionID: UUID(), pid: prior.pid,
                                                  program: prior.program, start: prior.start), showsLiveRows: true, localWrites: 0)
         let next: String = switch scenario {
-        case "new question": "claude-41-c8-phone-question2-padded-rule"
+        case "new question": "claude-10-c4-focus-next"
         case "new notice": "claude-heads-up-100-short"
         case "closed": "claude-01-ready"
         default: original
@@ -489,6 +512,7 @@ struct BlockedCardStoreTests {
         let shown = try #require(chat.store.headsUp)
         await #expect(throws: (any Error).self) { try await chat.store.answerHeadsUp("2", shown: shown) }
         #expect(await chat.pane.keys.isEmpty)
+        #expect(chat.store.headsUpDelivery == nil)
         chat.store.hide()
         #expect(chat.store.headsUp == nil)
     }
@@ -654,6 +678,7 @@ struct BlockedCardStoreTests {
         #expect(badges == [chat.stamp.holder.connectionID])
         await chat.store.perform(.choose(ordinal: 1), shownCard: saved)
         #expect(await chat.pane.keys.isEmpty)
+        #expect(chat.store.delivery == nil)
         #expect(chat.store.content == .card(saved))
 
         await chat.pane.show(ready)

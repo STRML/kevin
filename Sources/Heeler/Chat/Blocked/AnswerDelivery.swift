@@ -52,6 +52,9 @@ final class AnswerDelivery {
 
     let request: Request
     var phase = Phase.answering
+    /// A receipt exists while we verify the visible prompt. Only an admitted input,
+    /// including a write whose reply was lost, needs delivery confirmation.
+    var mayHaveWritten = false
     /// The last page attempted, including Claude’s final review.
     var formPage = 0
     var fingerprint: DialogFingerprint?
