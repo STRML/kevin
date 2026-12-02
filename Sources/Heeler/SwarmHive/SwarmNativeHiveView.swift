@@ -3,16 +3,11 @@ import SwiftUI
 /// A room's hive drawn natively: the coordinator as queen above one cluster of hexagons for each
 /// track or role. Each hexagon is at least a fingertip wide and tall; tapping one opens the member.
 struct SwarmNativeHiveView: View {
-    @State private var store: SwarmHiveStore
+    let store: SwarmHiveStore
     let showTerminalHive: () -> Void
     @State private var selected: SwarmHiveBee?
 
     private static let refreshEvery: Duration = .seconds(4)
-
-    init(room: String, client: @escaping @Sendable () async throws -> SwarmRoomsClient?, showTerminalHive: @escaping () -> Void) {
-        _store = State(initialValue: SwarmHiveStore(room: room, client: client))
-        self.showTerminalHive = showTerminalHive
-    }
 
     var body: some View {
         GeometryReader { proxy in

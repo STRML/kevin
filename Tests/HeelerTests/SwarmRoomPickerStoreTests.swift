@@ -12,6 +12,7 @@ struct SwarmRoomPickerStoreTests {
         private var rooms: String
         private var archived: String
         private var failing = false
+        private var failingArchive = false
         private var commands: [String] = []
 
         init(rooms: String = "[]", archived: String = "[]") {
@@ -21,6 +22,7 @@ struct SwarmRoomPickerStoreTests {
 
         var asked: [String] { lock.withLock { commands } }
         func fail(_ value: Bool) { lock.withLock { failing = value } }
+        func failArchive(_ value: Bool) { lock.withLock { failingArchive = value } }
         func setRooms(_ json: String) { lock.withLock { rooms = json } }
 
         var client: SwarmRoomsClient {
@@ -28,7 +30,8 @@ struct SwarmRoomPickerStoreTests {
                 execute: { command, _, _ in
                     let reply = self.lock.withLock { () -> (String, Bool) in
                         self.commands.append(command)
-                        return (command.hasSuffix("--archived") ? self.archived : self.rooms, self.failing)
+                        let isArchive = command.hasSuffix("--archived")
+                        return (isArchive ? self.archived : self.rooms, isArchive ? self.failingArchive : self.failing)
                     }
                     return SSHExecResult(
                         stdout: Data(reply.0.utf8), stderr: Data(), exitStatus: reply.1 ? 3 : 0, reachedEOF: true)
@@ -105,5 +108,31 @@ struct SwarmRoomPickerStoreTests {
         host.setRooms(#"[{"room":"quiet","last_activity_ms":1000,"present":0},{"room":"new","last_activity_ms":2000,"present":1}]"#)
         await picker.refresh()
         #expect(picker.rooms?.map(\.id) == ["new", "quiet"])
+    }
+
+    @Test func aCLIThatCannotListArchivesKeepsTheLiveRoomsAndNamesTheArchiveError() async {
+        let host = Host(rooms: Self.rooms)
+        host.failArchive(true)
+        let picker = store(host)
+        picker.showsArchived = true
+        await picker.refresh()
+        #expect(picker.rooms?.map(\.id) == ["busy", "stuck", "quiet"])
+        #expect(picker.error == nil)
+        #expect(picker.archived == nil)
+        #expect(picker.archivedError != nil)
+        host.failArchive(false)
+        await picker.refresh()
+        #expect(picker.archivedError == nil)
+        #expect(picker.archived != nil)
+    }
+
+    @Test func aFailedLiveListingDoesNotAskForArchivesAndAFailedArchiveDoesNotChangeTheLiveError() async {
+        let host = Host(rooms: Self.rooms)
+        host.fail(true)
+        let picker = store(host)
+        picker.showsArchived = true
+        await picker.refresh()
+        #expect(picker.error != nil)
+        #expect(!host.asked.contains { $0.hasSuffix("--archived") })
     }
 }

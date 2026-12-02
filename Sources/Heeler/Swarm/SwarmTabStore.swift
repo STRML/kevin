@@ -17,6 +17,11 @@ final class SwarmTabStore {
         let generation: UInt64?
     }
 
+    private struct HiveKey: Hashable {
+        let hostID: UUID
+        let room: String
+    }
+
     private static let retryDelays: [Duration] = [.seconds(3), .seconds(10)]
     static let retries = retryDelays.count
     private static let chosenKey = "swarmTabHost"
@@ -29,6 +34,7 @@ final class SwarmTabStore {
     /// The boards that have been started, which stay running while another tab is shown.
     private var sessions: [UUID: SwarmTerminalStore] = [:]
     @ObservationIgnored private var pickers: [UUID: SwarmRoomPickerStore] = [:]
+    @ObservationIgnored private var hives: [HiveKey: SwarmHiveStore] = [:]
     /// How the next room opens, and the one shown now switches to: the last choice, kept.
     private(set) var mode: SwarmViewMode
     /// The app's own hive for Hive mode, kept until the terminal one is asked for.
@@ -125,6 +131,7 @@ final class SwarmTabStore {
     /// Back to the picker: the room's board ends.
     func closeRoom(on hostID: UUID) {
         opened[hostID] = nil
+        for key in hives.keys where key.hostID == hostID { hives[key] = nil }
         sessions.removeValue(forKey: hostID)?.stop()
     }
 
@@ -163,10 +170,15 @@ final class SwarmTabStore {
         return made
     }
 
-    /// The Host's swarm exec client, for the views that read a room.
-    func roomsClient(for hostID: UUID) -> (@Sendable () async throws -> SwarmRoomsClient?)? {
+    /// The native hive's members for one room on one Host, made on first use and kept while that
+    /// room is open. Another Host's room of the same name is another store.
+    func hiveStore(for hostID: UUID, room: String) -> SwarmHiveStore? {
+        let key = HiveKey(hostID: hostID, room: room)
+        if let existing = hives[key] { return existing }
         guard let roomsClient else { return nil }
-        return { try await roomsClient(hostID) }
+        let made = SwarmHiveStore(room: room, client: { try await roomsClient(hostID) })
+        hives[key] = made
+        return made
     }
 
     /// Bells rung by the boards of the Hosts the tab shows, which nobody has looked at since.
@@ -194,6 +206,7 @@ final class SwarmTabStore {
         for id in Array(sessions.keys) where !known.contains(id) { sessions.removeValue(forKey: id)?.stop() }
         for id in Array(pickers.keys) where !known.contains(id) { pickers[id] = nil }
         for id in Array(opened.keys) where !known.contains(id) { opened[id] = nil }
+        for key in Array(hives.keys) where !known.contains(key.hostID) { hives[key] = nil }
 
         for id in Array(tasks.keys) where !known.contains(id) { tasks.removeValue(forKey: id)?.cancel() }
         for id in Array(asked.keys) where !known.contains(id) { asked[id] = nil }

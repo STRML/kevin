@@ -55,6 +55,13 @@ struct SwarmTabStoreTests {
 
     private struct Down: Error {}
 
+    private final class HostsAsked: @unchecked Sendable {
+        private let lock = NSLock()
+        private var asked: [UUID] = []
+        var hosts: [UUID] { lock.withLock { asked } }
+        func add(_ host: UUID) { lock.withLock { asked.append(host) } }
+    }
+
     private let one = UUID()
     private let two = UUID()
 
@@ -394,6 +401,35 @@ struct SwarmTabStoreTests {
         #expect(store.openRoom(for: one) == .live(room: "alpha"))
         store.update([])
         #expect(store.openRoom(for: one) == nil)
+    }
+
+    @Test func twoHostsWithARoomOfTheSameNameGetTheirOwnHiveStores() async throws {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        probe.answer(two, .success(true))
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let asked = HostsAsked()
+        let store = SwarmTabStore(
+            probe: { try await probe.ask($0) }, defaults: defaults, sleep: { _ in },
+            roomsClient: { host in
+                asked.add(host)
+                return nil
+            },
+            makeSession: nil)
+        store.update([connection(one, "a", generation: 1), connection(two, "b", generation: 1)])
+        await store.waitForProbes()
+        let first = try #require(store.hiveStore(for: one, room: "shared"))
+        let second = try #require(store.hiveStore(for: two, room: "shared"))
+        #expect(first !== second)
+        #expect(store.hiveStore(for: one, room: "shared") === first)
+        #expect(store.hiveStore(for: one, room: "other") !== first)
+        await first.refresh()
+        await second.refresh()
+        #expect(asked.hosts == [one, two])
+        store.open(.live(room: "shared"), on: one)
+        store.closeRoom(on: one)
+        #expect(store.hiveStore(for: one, room: "shared") !== first)
+        #expect(store.hiveStore(for: two, room: "shared") === second)
     }
 
     @Test func goingBackEndsTheRoomsBoardAndLeavesThePickerToShow() async {
