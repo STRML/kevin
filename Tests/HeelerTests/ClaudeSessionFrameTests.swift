@@ -1,0 +1,168 @@
+#if DEBUG
+import Darwin
+import Foundation
+import QuartzCore
+import Testing
+import UIKit
+
+@testable import Heeler
+
+/// the user's Kevin crashes in Chat mode on one Claude Code session (52 MB, records up to 1.3 MB with screenshots), never
+/// in its terminal. HEELER_CLAUDE_TRANSCRIPT names a copy of that transcript outside the repo (never committed). This
+/// opens it with its last records held back, mounts the timeline controller, then appends the held records one at a
+/// time, as the live session does, timing each from the write to the next display-link frame, with footprint samples.
+@MainActor
+@Suite("Claude session mounted frame cost", .serialized)
+struct ClaudeSessionFrameTests {
+    private static let session = "d8b6eda1-b087-43a2-8fad-6fafeec9c31c"
+    private static let path = "/home/dev/.claude/projects/-home-dev-proj/\(session).jsonl"
+    private static let heldBack = 300
+
+    @MainActor
+    final class Frames: NSObject {
+        private var link: CADisplayLink?
+        private var last: CFTimeInterval = 0
+        private(set) var longestGapMs = 0.0
+        private var waiters: [CheckedContinuation<CFTimeInterval, Never>] = []
+        func start() {
+            let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+        func stop() {
+            link?.invalidate()
+            for waiter in waiters { waiter.resume(returning: CACurrentMediaTime()) }
+            waiters = []
+        }
+        func reset() { longestGapMs = 0; last = 0 }
+        @objc private func tick(_ link: CADisplayLink) {
+            if last > 0 { longestGapMs = max(longestGapMs, (link.timestamp - last) * 1000) }
+            last = link.timestamp
+            let ready = waiters
+            waiters = []
+            for waiter in ready { waiter.resume(returning: CACurrentMediaTime()) }
+        }
+        func next() async -> CFTimeInterval { await withCheckedContinuation { waiters.append($0) } }
+    }
+
+    private static func footprintMB() -> Double {
+        #if targetEnvironment(simulator)
+            guard let sample = try? ProcessMemorySample.current() else { return 0 }
+            return Double(sample.footprintBytes) / 1_048_576
+        #else
+            return 0
+        #endif
+    }
+
+    private static func ms(_ start: CFTimeInterval, _ end: CFTimeInterval = CACurrentMediaTime()) -> Double { (end - start) * 1000 }
+
+    @Test func thisClaudeSessionAppendsEveryRealRecordToADrawnFrame() async throws {
+        guard let source = ProcessInfo.processInfo.environment["HEELER_CLAUDE_TRANSCRIPT"] else { return }
+        let data = try Data(contentsOf: URL(fileURLWithPath: source))
+        var lines = data.split(separator: 0x0A, omittingEmptySubsequences: false).map { Data($0) + Data([0x0A]) }
+        if lines.last == Data([0x0A]) { lines.removeLast() }
+        let held = Array(lines.suffix(Self.heldBack))
+        let initial = lines.dropLast(Self.heldBack).reduce(into: Data()) { $0.append($1) }
+
+        let files = VirtualHostFiles()
+        await files.write(initial, at: Self.path)
+        let baseline = Self.footprintMB()
+        let engine = ChatConversationEngine(
+            reference: ConversationReference(program: .claude, sessionID: Self.session),
+            cacheKey: ChatCacheKey(hostID: UUID(), herdrSession: "", program: .claude, conversationID: Self.session),
+            files: files.hostFiles(), cache: VolatileChatTranscriptCache(),
+            adapter: try #require(ChatTranscriptAdapter.standard(for: .claude)), now: { Date() })
+        let context = ChatProjectionContext(activity: .working)
+
+        let controller = ChatTimelineController(actions: ChatTimelineActions())
+        let model = ChatTimelineModel()
+        controller.timelineModel = model
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer { window.isHidden = true }
+        let frames = Frames()
+        frames.start()
+        defer { frames.stop() }
+        _ = await frames.next()
+
+        var revision = 0
+        func show(_ snapshot: ChatConversationSnapshot) async -> Double {
+            revision += 1
+            let transcript = snapshot.transcript
+            model.updateIfNeeded(
+                conversation: 1,
+                input: ChatTimelineInput(entries: transcript.entries, pending: [], older: snapshot.older, entriesRevision: revision),
+                turns: transcript.turns, precedingTurnEnd: transcript.precedingTurnEnd,
+                signals: ChatTurnSignals(
+                    activity: .working, isBackgroundWorkRunning: false, foldsFinishedTurns: true, isLive: true,
+                    olderAwaitsUser: false),
+                isReady: true)
+            await model.settled()
+            let start = CACurrentMediaTime()
+            controller.apply(model.state)
+            window.layoutIfNeeded()
+            return Self.ms(start)
+        }
+
+        frames.reset()
+        let openStart = CACurrentMediaTime()
+        var snapshot = await engine.open(directories: ["/home/dev/proj"], context: context)
+        let openApply = await show(snapshot)
+        let openFrame = Self.ms(openStart, await frames.next())
+        print(
+            "PERF claude.session open fileMB=\(String(format: "%.1f", Double(data.count) / 1_048_576)) "
+                + "phase=\(snapshot.phase) entries=\(snapshot.transcript.entries.count) toFrameMs=\(String(format: "%.1f", openFrame)) "
+                + "applyMs=\(String(format: "%.1f", openApply)) longestGapMs=\(String(format: "%.1f", frames.longestGapMs)) "
+                + "footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
+
+        var worst: [(ms: Double, gap: Double, bytes: Int, index: Int)] = []
+        var total = 0.0
+        for (index, line) in held.enumerated() {
+            frames.reset()
+            await files.append(line, to: Self.path)
+            let start = CACurrentMediaTime()
+            snapshot = await engine.poll(context: context)
+            let apply = await show(snapshot)
+            let toFrame = Self.ms(start, await frames.next())
+            total += toFrame
+            worst.append((toFrame, max(frames.longestGapMs, apply), line.count, index))
+            if index % 50 == 49 {
+                print(
+                    "GROWTH claude.session appended=\(index + 1) entries=\(snapshot.transcript.entries.count) "
+                        + "footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
+            }
+        }
+        worst.sort { $0.gap > $1.gap }
+        for row in worst.prefix(8) {
+            print(
+                "PERF claude.session slowappend index=\(row.index) recordKB=\(row.bytes / 1024) toFrameMs=\(String(format: "%.1f", row.ms)) "
+                    + "longestMainGapMs=\(String(format: "%.1f", row.gap))")
+        }
+        let gaps = worst.map(\.gap).sorted()
+        let p95 = gaps.isEmpty ? 0 : gaps[min(gaps.count - 1, Int(Double(gaps.count) * 0.95))]
+        print(
+            "PERF claude.session follow appends=\(held.count) toFrameMeanMs=\(String(format: "%.1f", total / Double(max(held.count, 1)))) "
+                + "gapP95Ms=\(String(format: "%.1f", p95)) gapWorstMs=\(String(format: "%.1f", gaps.last ?? 0)) "
+                + "footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
+
+        let timeline = controller.timeline
+        frames.reset()
+        var stepWorst = 0.0
+        let travel = max(0, timeline.contentSize.height - timeline.bounds.height)
+        for step in stride(from: 40, through: 0, by: -1) {
+            let start = CACurrentMediaTime()
+            timeline.setContentOffset(CGPoint(x: 0, y: travel * Double(step) / 40), animated: false)
+            window.layoutIfNeeded()
+            stepWorst = max(stepWorst, Self.ms(start))
+            _ = await frames.next()
+        }
+        print(
+            "PERF claude.session scroll contentPt=\(Int(timeline.contentSize.height)) worstStepMs=\(String(format: "%.1f", stepWorst)) "
+                + "longestGapMs=\(String(format: "%.1f", frames.longestGapMs)) footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
+        #expect((gaps.last ?? 0) < 250, "an append blocked the main thread for \(gaps.last ?? 0) ms")
+    }
+}
+#endif
