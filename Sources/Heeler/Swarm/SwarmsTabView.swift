@@ -28,12 +28,13 @@ struct SwarmsTabView: View {
                     setMode: { store.setMode($0, on: hostID) },
                     setNativeHive: { store.setPrefersNativeHive($0, on: hostID) })
                 if store.showsNativeHive(for: hostID), case .live(let room) = source,
-                    let client = store.roomsClient(for: hostID)
+                    let hive = store.hiveStore(for: hostID, room: room)
                 {
+                    // One store for each Host and room, so a room of the same name on another Host
+                    // starts with its own members and an unselected sheet.
                     SwarmNativeHiveView(
-                        room: room, client: client,
-                        showTerminalHive: { store.setPrefersNativeHive(false, on: hostID) })
-                        .id(room)
+                        store: hive, showTerminalHive: { store.setPrefersNativeHive(false, on: hostID) })
+                        .id(ObjectIdentifier(hive))
                 } else if let session = store.session(for: hostID) {
                     SwarmBoardScreen(
                         session: session, terminal: terminal, themeAppearance: themeAppearance, keyboard: keyboard)
