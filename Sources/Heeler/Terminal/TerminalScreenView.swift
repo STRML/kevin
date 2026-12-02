@@ -783,7 +783,6 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             oldValue?.cancel()
             oldValue?.onChange = {}
             clickConfirmation?.deliver = { [weak self] target in self?.sendConfirmedClick(target) }
-            clickConfirmation?.resolve = { [weak self] held in self?.freshTarget(for: held) }
             clickConfirmation?.onChange = { [weak self] in self?.layoutConfirmBand() }
             layoutConfirmBand()
         }
@@ -831,14 +830,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         let reading = gridPointMapper.cell(at: point).flatMap {
             dialogInteraction?.reading(row: $0.row - 1, column: $0.column - 1)
         }
-        return confirmation.tap(target, at: point, reading: reading, enabled: TerminalClickConfirmation.isEnabled())
-    }
-
-    private func freshTarget(for held: TerminalClickConfirmation.Held) -> CmuxPaneAttach.MouseTarget? {
-        guard let pane = inputController?.liveCmuxPane, let cell = gridPointMapper.cell(at: held.point),
-              dialogInteraction?.reading(row: cell.row - 1, column: cell.column - 1)?.choice == held.choice
-        else { return nil }
-        return mouseCell(at: held.point, in: pane)
+        return confirmation.tap(target, reading: reading, enabled: TerminalClickConfirmation.isEnabled())
     }
 
     private func sendConfirmedClick(_ target: CmuxPaneAttach.MouseTarget) {
@@ -861,14 +853,13 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         confirmBand.frame = region
         confirmBand.isHidden = false
         bringSubviewToFront(confirmBand)
-        UIAccessibility.post(notification: .announcement,
-                             argument: String(localized: "Send \(held.label) or Cancel"))
     }
 
     func clickAccessibleOption(at point: CGPoint, grid: CmuxGrid) -> Bool {
         guard let pane = inputController?.liveCmuxPane, let cell = mouseCell(at: point, in: pane),
               cell.grid == grid else { return false }
-        _ = clickOrHold(cell, at: point)
+        pane.click(cell)
+        forgetTypedLine()
         return true
     }
 

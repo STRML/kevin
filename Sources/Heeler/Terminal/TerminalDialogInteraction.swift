@@ -131,6 +131,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
             dialog = BlockedDialogParser.parse(read, program: next.program).dialog
         }
         frame = next
+        view.clickConfirmation?.keep(whileGridIs: grid)
         let top = CmuxGridEncoder.firstRow(gridRows: grid.rows, localRows: mapper.rows, cursorRow: grid.cursor?.row)
         let viewport = text.components(separatedBy: "\n")
         let newLayout = screen.flatMap { read in dialog.map {
@@ -306,8 +307,7 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
                     let point = CGPoint(x: mapper.gridOrigin.x + (CGFloat(column) + 0.5) * mapper.cellSize.width,
                                         y: rect(target).midY)
                     guard view.clickAccessibleOption(at: point, grid: frame.grid) else { return false }
-                    if view.clickConfirmation?.held == nil,
-                       (try? TerminalDialogAnswer.plan(choice, on: dialog))?.focusesInput == true {
+                    if (try? TerminalDialogAnswer.plan(choice, on: dialog))?.focusesInput == true {
                         source?.focusInput()
                     }
                     return true

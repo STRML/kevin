@@ -171,14 +171,12 @@ final class TerminalClickConfirmation {
 
     struct Held {
         let target: CmuxPaneAttach.MouseTarget
-        let point: CGPoint
         let choice: TerminalDialogChoice
         let label: String
     }
 
     private(set) var held: Held?
     @ObservationIgnored var deliver: (CmuxPaneAttach.MouseTarget) -> Void = { _ in }
-    @ObservationIgnored var resolve: (Held) -> CmuxPaneAttach.MouseTarget? = { $0.target }
     @ObservationIgnored var onChange: () -> Void = {}
 
     static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
@@ -201,8 +199,7 @@ final class TerminalClickConfirmation {
     /// True when the tap was spent on the confirmation (held, sent, or it
     /// cleared a held choice); false when it clicked at once or nothing was held.
     @discardableResult
-    func tap(_ target: CmuxPaneAttach.MouseTarget, at point: CGPoint = .zero,
-             reading: Reading?, enabled: Bool) -> Bool {
+    func tap(_ target: CmuxPaneAttach.MouseTarget, reading: Reading?, enabled: Bool) -> Bool {
         let wasHeld = held != nil
         guard enabled, let reading else {
             release()
@@ -212,9 +209,9 @@ final class TerminalClickConfirmation {
         guard reading.confirms else { release(); deliver(target); return false }
         if let current = held, current.choice == reading.choice {
             release()
-            deliver(target)
+            deliver(current.target)
         } else {
-            hold(Held(target: target, point: point, choice: reading.choice, label: reading.label))
+            hold(Held(target: target, choice: reading.choice, label: reading.label))
         }
         return true
     }
@@ -222,8 +219,11 @@ final class TerminalClickConfirmation {
     func send() {
         guard let current = held else { return }
         release()
-        guard let fresh = resolve(current) else { return }
-        deliver(fresh)
+        deliver(current.target)
+    }
+
+    func keep(whileGridIs grid: CmuxGrid) {
+        if let current = held, current.target.grid != grid { release() }
     }
 
     func cancel() { release() }
