@@ -287,6 +287,14 @@ final class LayoutMatrixTests: XCTestCase {
         let documents = URL.documentsDirectory
         try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
         try JSONEncoder().encode(request).write(to: documents.appendingPathComponent("layout-request.json"), options: .atomic)
+        let ready = documents.appendingPathComponent("layout-relay-ready")
+        let startupDeadline = ContinuousClock.now + .seconds(95)
+        while !FileManager.default.fileExists(atPath: ready.path) {
+            guard ContinuousClock.now < startupDeadline else {
+                throw Failure(message: "\(scene) timed out waiting for the Studio runner to locate the app containers")
+            }
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+        }
         let url = documents.appendingPathComponent("layout-response.json")
         let deadline = ContinuousClock.now + .seconds(10)
         var hits: LayoutResponse?
