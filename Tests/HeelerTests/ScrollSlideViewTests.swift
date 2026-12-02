@@ -310,6 +310,38 @@ struct ScrollSlideViewTests {
         await rig.session?.end()
     }
 
+    /// The pixel read draws a row at one pixel per point, so the hash has to
+    /// still differ when one glyph of the row does: a letter case, a digit and a
+    /// comma for a full stop. Prints `SCROLLGATE rowHashSensitivity`.
+    @Test func aSingleGlyphChangedInARowChangesItsPixelHash() async throws {
+        let rig = try await Self.rig(cmux: false)
+        defer { rig.window.isHidden = true }
+        let view = rig.view
+        view.receive(Data("\u{1B}[?25l".utf8))
+        func write(_ text: String) async throws -> Int? {
+            view.receive(Data("\u{1B}[6;1H\u{1B}[2K\(text)".utf8))
+            try await Task.sleep(for: .milliseconds(150))
+            return view.rowPixelHash(5)
+        }
+        let base = try await write("report: total 4,200 units.")
+        let again = try await write("report: total 4,200 units.")
+        let variants = [
+            "case": "report: Total 4,200 units.",
+            "digit": "report: total 4,260 units.",
+            "punctuation": "report: total 4,200 units,",
+        ]
+        var same: [String] = []
+        for (name, text) in variants.sorted(by: { $0.key < $1.key }) {
+            let hash = try await write(text)
+            if hash == nil || hash == base { same.append(name) }
+            _ = try await write("report: total 4,200 units.")
+        }
+        let passed = base != nil && base == again && same.isEmpty
+        print("SCROLLGATE rowHashSensitivity \(passed ? "PASS" : "FAIL") readable=\(base != nil) repeatable=\(base == again) unchangedByGlyph=\(same)")
+        #expect(passed, "readable \(base != nil), repeatable \(base == again), hash unchanged for \(same)")
+        await rig.session?.end()
+    }
+
     /// A pinned drag with frames landing, as the finger moves: what each display
     /// tick of the slide costs on the main thread, all the work a tick does (two
     /// idle row hashes, the commit's rehash and repin included). Prints
