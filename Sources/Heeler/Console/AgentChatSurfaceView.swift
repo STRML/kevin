@@ -2674,7 +2674,7 @@ private struct ClaudeHeadsUpNotice: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: shown.offer.heading).font(.headline).accessibilityAddTraits(.isHeader)
             Text(verbatim: shown.offer.text)
-            if let delivery = store.delivery, case .headsUp = delivery.request {
+            if let delivery = store.headsUpDelivery {
                 AnswerDeliveryRow(delivery: delivery, store: store)
             } else {
                 ViewThatFits(in: .horizontal) {
@@ -2691,10 +2691,7 @@ private struct ClaudeHeadsUpNotice: View {
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.regularMaterial)
-        .opacity(store.delivery.map { receipt in
-            if case .headsUp = receipt.request { return receipt.phase == .sent ? 0.68 : 1 }
-            return 1
-        } ?? 1)
+        .opacity(store.headsUpDelivery?.phase == .sent ? 0.68 : 1)
         .onChange(of: shown.offer, initial: true) { _, offer in
             error = nil
             UIAccessibility.post(notification: .announcement, argument: "\(offer.heading). \(offer.text)")

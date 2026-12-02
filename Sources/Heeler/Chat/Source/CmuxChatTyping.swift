@@ -122,6 +122,9 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
             guard case .acknowledged(let fence) = delivery else { throw CmuxFailure.deliveryUnknown }
             return fence
         }
+        io.prepareAnswerRetry = {
+            if self.state.needsSettlement { try await self.withInput(acceptSettlement: true) { _ in } }
+        }
         io.sendHeadsUpDigit = { digit, stamp, authorized in
             try await self.sendHeadsUpDigit(digit, from: stamp, whileShowing: authorized)
         }
@@ -140,7 +143,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
         }
     }
 
-    private func withInput<T>(_ body: @MainActor (CmuxChatAttach) async throws -> T) async throws -> T {
+    private func withInput<T>(acceptSettlement: Bool = false, _ body: @MainActor (CmuxChatAttach) async throws -> T) async throws -> T {
         guard !state.writing else { throw Refusal(message: Self.busy) }
         state.writing = true
         defer { state.writing = false }
@@ -149,7 +152,7 @@ final class CmuxChatTyping: CheckedChatTyping, CheckedComposerSend {
                 try await lease.settle()
                 _ = try await lease.read()
                 state.needsSettlement = false
-                throw Refusal(message: Self.checkLastInput)
+                if !acceptSettlement { throw Refusal(message: Self.checkLastInput) }
             }
             return try await body(lease)
         }

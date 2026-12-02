@@ -52,8 +52,8 @@ final class AnswerDelivery {
 
     let request: Request
     var phase = Phase.answering
-    /// A form's last write can be on the review page. Retry only that final action there.
-    var retry: Request
+    /// The last page attempted, including Claude’s final review.
+    var formPage = 0
     var fingerprint: DialogFingerprint?
     var readBarrier = 0
     var transcriptBarrier: UInt64?
@@ -63,8 +63,19 @@ final class AnswerDelivery {
 
     init(_ request: Request) {
         self.request = request
-        retry = request
         fingerprint = request.card?.dialog.fingerprint
+    }
+
+    /// A retry may resume on the page whose answer was uncertain or its immediate successor.
+    /// On Claude’s review page the Host must show exactly the answers the user submitted.
+    func resumePage(on dialog: BlockedDialog) -> Int? {
+        guard case .form(let original, let answers) = request, let form = QuestionForm(card: original) else { return nil }
+        for page in formPage...min(formPage + 1, form.questions.count) {
+            if form.page(dialog, shows: page) || (page == form.questions.count && form.review(dialog, shows: answers)) {
+                return page
+            }
+        }
+        return nil
     }
 
     func accepts(_ screen: ANSIScreen) -> Bool {

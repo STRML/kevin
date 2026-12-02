@@ -54,6 +54,8 @@ struct BlockedScreenIO: Sendable {
     /// Returns the Host fence for this checked write, including the final input in a multi-step answer.
     var writeAnswer: (@MainActor @Sendable (Typing, @escaping @Sendable (ANSIScreen) async -> Bool,
         (@MainActor @Sendable (ANSIScreen) -> Bool)?) async throws -> CmuxAnswerFence)? = nil
+    /// Settle uncertain input before an explicit Retry checks the current dialog again.
+    var prepareAnswerRetry: (@MainActor @Sendable () async throws -> Void)? = nil
     /// Called once a final answer's keys have left Heeler (ADR 0046).
     var recordAnswer: (@Sendable (BlockedAnswerKind) async -> Void)? = nil
 
@@ -188,6 +190,7 @@ final class BlockedCardStore {
     private(set) var content: Content = .none
     private(set) var headsUp: ClaudeHeadsUp.Shown?
     private(set) var delivery: AnswerDelivery?
+    private(set) var headsUpDelivery: AnswerDelivery?
     @ObservationIgnored private var issuedRead = 0
     @ObservationIgnored private var appliedRead = 0
     @ObservationIgnored private var newestFrame: CmuxAnswerFence?
@@ -205,7 +208,7 @@ final class BlockedCardStore {
     }
 
     func answerHeadsUp(_ digit: String, shown: ClaudeHeadsUp.Shown) async throws {
-        guard headsUp == shown, !headsUpAnswered, headsUpAttempt == nil, delivery == nil else { throw TransportError.cancelled }
+        guard headsUp == shown, !headsUpAnswered, headsUpAttempt == nil, headsUpDelivery == nil, progress != .acting else { throw TransportError.cancelled }
         let receipt = beginDelivery(.headsUp(shown, digit))
         let attempt = UUID()
         headsUpAttempt = attempt
@@ -274,6 +277,7 @@ final class BlockedCardStore {
     func displayedInputSessionChanged() {
         guard captureSessionCheck != nil else { return }
         discardDelivery()
+        closeHeadsUp()
         transcriptClosed = nil
         newestFrame = nil
         inputConversationGeneration += 1
@@ -484,6 +488,7 @@ final class BlockedCardStore {
     /// The Agent or its Host is gone.
     func end() {
         discardDelivery()
+        closeHeadsUp()
         transcriptClosed = nil
         isVisible = false
         updateWatching()
@@ -722,6 +727,7 @@ final class BlockedCardStore {
 
     private func tracksAnswer(_ action: DialogAction, on card: BlockedCard) -> Bool {
         guard hasAnswerEvidence else { return false }
+        if card.dialog.kind == .ompQuestion && card.dialog.focus.notesText != nil { return false }
         switch card.dialog.kind {
         case .claudeQuestion, .claudeQuestionReview, .codexQuestion, .codexAsyncQuestion, .grokQuestion,
              .ompQuestion, .ompQuestionReview, .openCodeQuestion, .agyQuestion, .devinQuestion,
@@ -739,7 +745,7 @@ final class BlockedCardStore {
         receipt.readBarrier = issuedRead
         receipt.transcriptBarrier = rexRecordEnd
         receipt.fence = newestFrame
-        delivery = receipt
+        if case .headsUp = request { headsUpDelivery = receipt } else { delivery = receipt }
         return receipt
     }
 
@@ -748,7 +754,7 @@ final class BlockedCardStore {
     }
 
     private func finishWrite(_ receipt: AnswerDelivery, succeeded: Bool) {
-        guard delivery === receipt else { return }
+        guard isCurrent(receipt) else { return }
         receipt.readBarrier = issuedRead
         receipt.fence = receipt.lastWrite ?? newestFrame
         receipt.phase = succeeded ? .sent : .notDelivered
@@ -757,11 +763,15 @@ final class BlockedCardStore {
             let deadline = clock.now() + .seconds(5)
             receipt.deadline = Task { [weak self, weak receipt] in
                 do { try await clock.sleep(max(.zero, deadline - clock.now())) } catch { return }
-                guard !Task.isCancelled, let receipt, self?.delivery === receipt, receipt.phase == .sent else { return }
+                guard !Task.isCancelled, let receipt, self?.isCurrent(receipt) == true, receipt.phase == .sent else { return }
                 receipt.phase = .notDelivered
             }
         }
         requestClaudeRead()
+    }
+
+    private func isCurrent(_ receipt: AnswerDelivery) -> Bool {
+        delivery === receipt || headsUpDelivery === receipt
     }
 
     private func discardDelivery() {
@@ -770,16 +780,31 @@ final class BlockedCardStore {
     }
 
     private func closeDelivery() {
-        let question = delivery?.request.card != nil
         discardDelivery()
-        if question {
-            claudeDialogWatch?.forgetOccupant()
-            clear()
-            quietSince = clock.now()
-        } else {
-            showHeadsUp(nil)
-            headsUpAnswered = false
+        claudeDialogWatch?.forgetOccupant()
+        clear()
+        quietSince = clock.now()
+    }
+
+    private func closeHeadsUp() {
+        headsUpDelivery?.deadline?.cancel()
+        headsUpDelivery = nil
+        showHeadsUp(nil)
+        headsUpAnswered = false
+    }
+
+    private func observeHeadsUp(_ screen: ANSIScreen) {
+        guard screen.cmuxDialogRead?.showsLiveRows == true else { return }
+        let next = ClaudeHeadsUp.Shown.read(screen)
+        if let receipt = headsUpDelivery, case .headsUp(let original, _) = receipt.request {
+            guard receipt.phase != .answering, receipt.accepts(screen) else { return }
+            if next?.run == original.run && next?.offer == original.offer {
+                headsUp = next
+                return
+            }
+            closeHeadsUp()
         }
+        showHeadsUp(next)
     }
 
     /// The watcher and the final write's immediate read share the same confirmation rule.
@@ -792,45 +817,50 @@ final class BlockedCardStore {
         }
         guard let receipt = delivery else { return false }
         guard receipt.phase != .answering, receipt.accepts(read.screen) else { return true }
-        if case .headsUp(let original, _) = receipt.request {
-            guard let stamp = read.screen.cmuxDialogRead, stamp.showsLiveRows else { return true }
-            if let next = ClaudeHeadsUp.Shown.read(read.screen), next.run == original.run, next.offer == original.offer {
-                headsUp = next
+        if checksCmuxClaude && read.screen.cmuxDialogRead?.showsLiveRows != true { return true }
+        switch read.result {
+        case .unrecognized: return true
+        case .dialog(let dialog):
+            if receipt.phase == .notDelivered, receipt.resumePage(on: dialog) != nil {
+                sampleClaudeDialog(read)
                 return true
             }
-        } else {
-            switch read.result {
-            case .unrecognized: return true
-            case .dialog(let dialog) where receipt.fingerprint?.matches(dialog.fingerprint) == true: return true
-            default: break
-            }
+            if receipt.fingerprint?.matches(dialog.fingerprint) == true { return true }
+        case .none: break
         }
         closeDelivery()
         return false
     }
 
     func retryDelivery(_ receipt: AnswerDelivery) async {
-        guard delivery === receipt, receipt.phase == .notDelivered else { return }
+        guard isCurrent(receipt), receipt.phase == .notDelivered else { return }
         receipt.phase = .answering // Reserve the retry before its first asynchronous read.
-        guard let read = await observeBeforeActing(), delivery === receipt,
-              receipt.accepts(read.screen) else {
-            if delivery === receipt { receipt.phase = .notDelivered }
+        do {
+            try await io.prepareAnswerRetry?()
+        } catch {
+            if isCurrent(receipt) { receipt.phase = .notDelivered }
             return
         }
-        let retry = receipt.retry
+        guard isCurrent(receipt), let read = await observeBeforeActing(), isCurrent(receipt),
+              receipt.accepts(read.screen) else {
+            if isCurrent(receipt) { receipt.phase = .notDelivered }
+            return
+        }
+        let retry = receipt.request
         if case .headsUp(let original, let digit) = retry {
             guard let shown = ClaudeHeadsUp.Shown.read(read.screen), shown.run == original.run,
-                  shown.offer == original.offer else { closeDelivery(); requestClaudeRead(); return }
-            discardDelivery()
+                  shown.offer == original.offer else { closeHeadsUp(); requestClaudeRead(); return }
+            closeHeadsUp()
             headsUp = shown
             headsUpAnswered = false
             do { try await answerHeadsUp(digit, shown: shown) } catch {}
             return
         }
         guard let expected = retry.card, let current = read.result.dialog,
-              expected.dialog.fingerprint.matches(current.fingerprint),
+              receipt.fingerprint?.matches(current.fingerprint) == true || receipt.resumePage(on: current) != nil,
               expected.conversationGeneration == nil || expected.conversationGeneration == inputConversationGeneration,
               expected.target == observedDroidTarget,
+              expected.cmuxRead?.holder == read.screen.cmuxDialogRead?.holder,
               expected.request?.callID == matchingRequest(for: current)?.callID else {
             receipt.phase = .notDelivered
             _ = holdsDelivery(on: read)
@@ -839,6 +869,8 @@ final class BlockedCardStore {
         discardDelivery()
         progress = .ready
         unconfirmedFingerprint = nil
+        degraded = nil
+        sampleClaudeDialog(read)
         present(read)
         guard case .card(let card) = content, card.dialog.fingerprint.matches(current.fingerprint) else {
             delivery = receipt
@@ -847,7 +879,10 @@ final class BlockedCardStore {
         }
         switch retry {
         case .question(_, let action): await perform(action, shownCard: card)
-        case .form(_, let answers): await submit(answers, shownCard: card)
+        case .form(let original, let answers):
+            if let page = receipt.resumePage(on: current) {
+                await submit(answers, shownCard: card, resuming: original, at: page)
+            }
         case .headsUp: break
         }
         if delivery == nil, case .card(let stillShown) = content,
@@ -987,9 +1022,10 @@ final class BlockedCardStore {
     /// question before its keys and turned by them, then Claude's review
     /// page once it lists the same answers. A page that shows anything else
     /// stops the answers there, on the generic card.
-    func submit(_ answers: [QuestionFormAnswer], shownCard: BlockedCard? = nil) async {
-        guard delivery == nil, progress == .ready, case .card(let shown) = content, let form = QuestionForm(card: shown),
-            answers.count == form.questions.count
+    func submit(_ answers: [QuestionFormAnswer], shownCard: BlockedCard? = nil,
+                resuming original: BlockedCard? = nil, at firstPage: Int = 0) async {
+        guard delivery == nil, progress == .ready, case .card(let shown) = content,
+            let form = QuestionForm(card: original ?? shown), answers.count == form.questions.count
         else { return }
         guard beginRexAnswer(shown, from: shownCard) else { return }
         actingSessionCheck = shownSessionCheck
@@ -999,7 +1035,8 @@ final class BlockedCardStore {
         }
         progress = .acting
         notice = nil
-        let receipt = hasAnswerEvidence ? beginDelivery(.form(shown, answers)) : nil
+        let receipt = hasAnswerEvidence ? beginDelivery(.form(original ?? shown, answers)) : nil
+        receipt?.formPage = firstPage
         defer { finishUnsent(receipt) }
         // A text the dialog won't take would stop the answers part way.
         for text in answers.compactMap(\.typedText) {
@@ -1026,7 +1063,9 @@ final class BlockedCardStore {
         }
         await waitOutGrace(for: page)
         waitingWhenSent = waitingCalls(answering: page)
-        for index in form.questions.indices {
+        for index in firstPage..<form.questions.count {
+            receipt?.formPage = index
+            receipt?.fingerprint = page.fingerprint
             let stopped = String(
                 localized: "Kevin stopped at question \(index + 1): the dialog didn't respond the way it expected. Finish here or in the terminal.")
             let answered =
@@ -1079,9 +1118,7 @@ final class BlockedCardStore {
             stopPartWay(on: page.fingerprint, last: current, reason: reviewProblem)
             return
         }
-        let reviewCard = BlockedCard(conversationGeneration: shown.conversationGeneration, target: shown.target,
-            dialog: page, request: shown.request, rexRecordEnd: shown.rexRecordEnd, cmuxRead: current.screen.cmuxDialogRead)
-        receipt?.retry = .question(reviewCard, .choose(ordinal: submitOption.ordinal))
+        receipt?.formPage = form.questions.count
         receipt?.fingerprint = page.fingerprint
         guard case .sent = await send(plan.steps, to: page.fingerprint) else { return }
         holdAnsweredRexCall()
@@ -1197,7 +1234,7 @@ final class BlockedCardStore {
                 if progress != .acting { clear() }
             }
         } else if claudeDialogWatch != nil {
-            showHeadsUp(nil)
+            if headsUpDelivery == nil { showHeadsUp(nil) }
             visibleClaudeRun = nil
             claudeDialogWatch = nil
             if progress != .acting { clear() }
@@ -1246,11 +1283,9 @@ final class BlockedCardStore {
         // Composer back.
         defer { endFirstUnknownRead() }
         guard !Task.isCancelled, progress != .acting, readsScreen, claudeDialogWatch?.id == watchID else { return }
+        if claudeDialogWatch != nil, let screen = observation?.screen { observeHeadsUp(screen) }
         if let observation, holdsDelivery(on: observation) { return }
         if claudeDialogWatch != nil {
-            if let screen = observation?.screen, screen.cmuxDialogRead?.showsLiveRows == true {
-                showHeadsUp(ClaudeHeadsUp.Shown.read(screen))
-            }
             sampleClaudeDialog(observation)
             if headsUp != nil { claudeDialogWatch?.nextRead = clock.now() + timing.watchInterval }
             guard let observation, claudeDialogWatch?.displayed == claudeDialogSample(observation) else { return }

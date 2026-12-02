@@ -233,6 +233,59 @@ struct BlockedCardStoreTests {
         #expect(store.content != .card(card))
     }
 
+    @Test func multiSelectKeepsTheSubmittedChoicesUntilANewerPageArrives() async throws {
+        let fixture = "claude-10-c4-focus-next"
+        let chat = try ScriptChat(fixture, afterSequence: 10)
+        let store = chat.store
+        defer { store.end() }
+        store.show()
+        try await chat.tick()
+        guard case .card(let card) = store.content else { Issue.record("missing captured multi-select"); return }
+        #expect(card.dialog.focus.checked == [1, 3])
+        await store.perform(.submitSelection([1, 3]), shownCard: card)
+        let receipt = try #require(store.delivery)
+        #expect(receipt.phase == .sent)
+        #expect(receipt.request.selection == "Red, Blue")
+        await chat.pane.show(try ScriptChat.screen("claude-11-c4-q2", stamp: chat.stamp, sequence: 10))
+        try await chat.tick()
+        #expect(store.delivery === receipt)
+        await chat.pane.show(try ScriptChat.screen(fixture, stamp: chat.stamp, sequence: 11))
+        try await chat.tick()
+        #expect(store.delivery === receipt)
+        await store.perform(.submitSelection([1, 3]), shownCard: card)
+        #expect(await chat.pane.keys == [["enter"]])
+        await chat.pane.show(try ScriptChat.screen("claude-11-c4-q2", stamp: chat.stamp, sequence: 12))
+        try await chat.tick()
+        #expect(store.delivery == nil)
+        try await chat.tick()
+        guard case .card(let next) = store.content else { Issue.record("missing captured second question"); return }
+        #expect(next.dialog.subject.question == "Which size?")
+    }
+
+    @Test func onlyANewerTranscriptResolvingTheAnsweredCallClosesItsReceipt() async throws {
+        let fixture = "claude-10-c4-focus-next"
+        let chat = try ScriptChat(fixture, afterSequence: 10)
+        let store = chat.store
+        let call = QuestionFormTests.claudeRequest
+        store.readRexRequests = { [call] }
+        store.update(transcript: Self.transcript(pending: [call]), recordEnd: 41)
+        defer { store.end() }
+        store.show()
+        try await chat.tick()
+        guard case .card(let card) = store.content else { Issue.record("missing recorded question"); return }
+        await store.perform(.submitSelection([1, 3]), shownCard: card)
+        let receipt = try #require(store.delivery)
+        store.update(transcript: Self.transcript(resolved: [call]), recordEnd: 41)
+        #expect(store.delivery === receipt)
+        store.update(transcript: Self.transcript(pending: [call], resolved: [chat.poll]), recordEnd: 42)
+        #expect(store.delivery === receipt)
+        store.update(transcript: Self.transcript(resolved: [call]), recordEnd: 43)
+        #expect(store.delivery == nil)
+        await chat.pane.show(try ScriptChat.screen(fixture, stamp: chat.stamp, sequence: 11))
+        try await chat.tick()
+        #expect(store.content == .none)
+    }
+
     @Test func unconfirmedNoticeRetriesTheSelectedDigitOnce() async throws {
         let fixture = "claude-heads-up-52"
         let chat = try ScriptChat(fixture, afterSequence: 10)
@@ -242,9 +295,9 @@ struct BlockedCardStoreTests {
         try #require(await chat.clock.parks(for: .seconds(1)))
         let shown = try #require(store.headsUp)
         try await store.answerHeadsUp("2", shown: shown)
-        let receipt = try #require(store.delivery)
+        let receipt = try #require(store.headsUpDelivery)
         try #require(await chat.clock.pass(.seconds(5)))
-        for _ in 0..<100 where receipt.phase != .notDelivered { await Task.yield() }
+        await receipt.deadline?.value
         #expect(receipt.phase == .notDelivered)
         #expect(await chat.pane.keys == [["2"]])
         await chat.pane.show(try ScriptChat.screen(fixture, stamp: chat.stamp, sequence: 11))
@@ -252,7 +305,7 @@ struct BlockedCardStoreTests {
         async let duplicate: Void = store.retryDelivery(receipt)
         _ = await (first, duplicate)
         #expect(await chat.pane.keys == [["2"], ["2"]])
-        #expect(store.delivery?.phase == .sent)
+        #expect(store.headsUpDelivery?.phase == .sent)
     }
 
     @Test func aLostWriteReplyKeepsItsChoiceAndOffersAnExplicitRetry() async throws {
@@ -262,8 +315,8 @@ struct BlockedCardStoreTests {
         try #require(await chat.clock.parks(for: .seconds(1)))
         let shown = try #require(chat.store.headsUp)
         await #expect(throws: ClaudeHeadsUp.DeliveryUnknown.self) { try await chat.store.answerHeadsUp("0", shown: shown) }
-        #expect(chat.store.delivery?.phase == .notDelivered)
-        #expect(chat.store.delivery?.request.selection == shown.offer.options.first { $0.digit == "0" }?.label)
+        #expect(chat.store.headsUpDelivery?.phase == .notDelivered)
+        #expect(chat.store.headsUpDelivery?.request.selection == shown.offer.options.first { $0.digit == "0" }?.label)
         #expect(await chat.pane.keys == [["0"]])
     }
 
