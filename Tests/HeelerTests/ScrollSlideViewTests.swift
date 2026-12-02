@@ -16,9 +16,14 @@ struct ScrollSlideViewTests {
     private final class SlideSetting {
         private let previous: Any?
 
-        init(_ on: Bool) {
+        /// `nil` leaves the key absent, as on a fresh install.
+        init(_ on: Bool?) {
             previous = UserDefaults.standard.object(forKey: TerminalScrollSlideDriver.defaultsKey)
-            UserDefaults.standard.set(on, forKey: TerminalScrollSlideDriver.defaultsKey)
+            if let on {
+                UserDefaults.standard.set(on, forKey: TerminalScrollSlideDriver.defaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: TerminalScrollSlideDriver.defaultsKey)
+            }
         }
 
         deinit {
@@ -30,13 +35,33 @@ struct ScrollSlideViewTests {
         }
     }
 
-    /// The wheel lines the fake Host was sent, whichever way.
-    @MainActor private final class WheelTally {
-        var lines = 0
+    /// A Host that scrolls a document by the wheel lines it is sent (positive: older, so the top row's number
+    /// falls) and repaints the whole grid 120 ms after each write, with the rows as they stood at that write.
+    @MainActor private final class FakeHost {
+        var top = 100
+        var rows = 20
+        /// Net wheel lines sent, the most older-ward it reached, and every line either way.
+        private(set) var signedLines = 0
+        private(set) var peakSignedLines = 0
+        private(set) var writes = 0
+        weak var view: HeelerTerminalView?
+
+        func wheel(lines: Int) {
+            writes += 1
+            signedLines += lines
+            peakSignedLines = max(peakSignedLines, signedLines)
+            top -= lines
+            let top = top
+            let rows = rows
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(120))
+                self?.view?.receive(ScrollSlideViewTests.screen(top: top, rows: rows))
+            }
+        }
     }
 
     private struct Rig {
-        let wheel: WheelTally
+        let host: FakeHost
         let setting: SlideSetting
         let window: UIWindow
         let view: HeelerTerminalView
@@ -46,17 +71,18 @@ struct ScrollSlideViewTests {
         let rowHeight: CGFloat
     }
 
-    private static func rig(cmux: Bool = true, pinned: Bool = false, slide: Bool = true) async throws -> Rig {
+    private static func rig(cmux: Bool = true, pinned: Bool = false, slide: Bool? = true) async throws -> Rig {
         let setting = SlideSetting(slide)
-        let wheel = WheelTally()
+        let host = FakeHost()
         let view = TerminalScreenView.makeConfiguredTerminal()
+        host.view = view
         var session: TerminalAttachSession?
         var input: TerminalInputController?
         if cmux {
             let pane = CmuxPaneAttach(
                 surfaceID: "P",
                 write: { input in
-                    if case .scroll(let lines, _, _, _) = input { wheel.lines += abs(lines) }
+                    if case .scroll(let lines, _, _, _) = input { host.wheel(lines: lines) }
                 },
                 release: {})
             let opened = pane.open()
@@ -90,7 +116,7 @@ struct ScrollSlideViewTests {
         }
         try await Task.sleep(for: .milliseconds(200))
         return Rig(
-            wheel: wheel, setting: setting, window: window, view: view, session: session, controller: input,
+            host: host, setting: setting, window: window, view: view, session: session, controller: input,
             rowHeight: view.gridPointMapper.cellSize.height)
     }
 
@@ -223,67 +249,102 @@ struct ScrollSlideViewTests {
     }
 
     /// the user's build 49 report: a drag showed blank rows below the picture until the Host repainted. With the slide off
-    /// (the default) a 600 pt drag at 1,500 pt/s and back again, the Host answering 120 ms after each touch event
-    /// with the rows it has scrolled to, leaves the picture on the grid, and every display frame shows a whole
-    /// screen: every row a distinct "line N" and N one more on each row than the one above. The wheel must reach the
-    /// Host and its rows must arrive, so a frozen viewport cannot pass. Prints `PERF scroll.exposeBlankFrames`;
-    /// clamping to held rows and prefetching are not built, since the alternate screen holds no row beyond the one it
-    /// shows.
-    @Test func withTheSettingOffADragAndItsReversalNeverShowABlankOrTornFrame() async throws {
-        let rig = try await Self.rig(slide: false)
+    /// (an absent setting, as on a fresh install) a drag of 600 pt older-ward and 300 pt back in one touch leaves the
+    /// picture on the grid, and every display frame shows the whole grid's rows: each reads "line N" with N one more
+    /// than the row above. The Host here is driven by the wheel lines the pane really wrote, repainting 120 ms after
+    /// each, so a broken wheel path leaves the viewport where it was and fails: the top row must move older-ward
+    /// after the first leg, and end on the Host's own last top, which is neither the seed nor the first leg's end.
+    /// What is sampled is the viewport's text and the view's model and presentation transforms on each display tick,
+    /// not composited pixels. Prints `PERF scroll.exposeBlankFrames`; clamping to held rows and prefetching are not
+    /// built, since the alternate screen holds no row beyond the one it shows.
+    @Test func withTheSettingAbsentADragAndItsReversalNeverShowABlankOrTornFrame() async throws {
+        let rig = try await Self.rig(slide: nil)
         defer { rig.window.isHidden = true }
-        let rows = min(rig.view.measuredGrid?.rows ?? 20, 30)
+        let view = rig.view
+        let host = rig.host
+        let gridRows = try #require(view.measuredGrid?.rows, "the terminal measured no grid")
+        host.rows = gridRows
+        view.receive(Self.screen(top: 100, rows: gridRows))
+        let seeded = await Self.eventually { Self.topRow(view) == 100 && Self.numbers(view, rows: gridRows) != nil }
+        try #require(seeded, "the full grid never showed the seed")
+
         var blankFrames = 0
         var tornFrames = 0
         var movedFrames = 0
         var frames = 0
-        let view = rig.view
         let sampler = Sampler(view) {
             frames += 1
-            if abs(view.transform.ty) > 0.01 { movedFrames += 1 }
-            let shown = (view.terminalSession.readViewportText() ?? "").split(separator: "\n", omittingEmptySubsequences: false)
-            let numbers = shown.prefix(rows).compactMap { Self.lineNumber(String($0)) }
-            if numbers.count < rows { blankFrames += 1 } else if !zip(numbers, numbers.dropFirst()).allSatisfy({ $1 == $0 + 1 }) {
-                tornFrames += 1
+            let presented = view.layer.presentation()?.transform.m42 ?? 0
+            if abs(view.transform.ty) > 0.01 || abs(presented) > 0.01 { movedFrames += 1 }
+            guard let numbers = Self.numbers(view, rows: gridRows) else {
+                blankFrames += 1
+                return nil
             }
+            if !zip(numbers, numbers.dropFirst()).allSatisfy({ $1 == $0 + 1 }) { tornFrames += 1 }
             return nil
         }
         defer { sampler.stop() }
-        rig.view.beginSlide()
+        view.beginSlide()
         let steps = 25
         let perStep = 600.0 / Double(steps)
-        var lastTop = 100
-        func touch(_ translation: Double) {
-            rig.view.scrollTouch(translationY: CGFloat(translation))
-            let top = 100 - Int(translation / Double(rig.rowHeight))
-            lastTop = top
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(120))
-                view.receive(Self.screen(top: top, rows: rows))
-            }
-        }
         for step in 1...steps {
-            touch(perStep * Double(step))
+            view.scrollTouch(translationY: CGFloat(perStep * Double(step)))
             try await Task.sleep(for: .milliseconds(16))
         }
-        for step in (0..<steps).reversed() {
-            touch(perStep * Double(step))
+        await Self.waitForQuiet(host)
+        let outwardTop = host.top
+        let movedOlder = await Self.eventually(timeout: .seconds(3)) { Self.topRow(view) == outwardTop }
+        let firstLegEnd = Self.topRow(view)
+        for step in (steps / 2..<steps).reversed() {
+            view.scrollTouch(translationY: CGFloat(perStep * Double(step)))
             try await Task.sleep(for: .milliseconds(16))
         }
-        rig.view.liftSlide(gliding: false)
-        let settled = await Self.eventually(timeout: .seconds(3)) {
-            view.terminalSession.readViewportText()?.contains("line \(lastTop + 3) ") == true
-        }
+        view.liftSlide(gliding: false)
+        await Self.waitForQuiet(host)
+        let finalTop = host.top
+        let settled = await Self.eventually(timeout: .seconds(3)) { Self.topRow(view) == finalTop }
         try await Task.sleep(for: .milliseconds(200))
         sampler.stop()
-        print("PERF scroll.exposeBlankFrames=\(blankFrames) tornFrames=\(tornFrames) offsetMovedFrames=\(movedFrames) frames=\(frames) wheelLinesSent=\(rig.wheel.lines) (slide off; clampedFrames and rowsPrefetched do not apply: no held rows beyond the screen)")
+        print("PERF scroll.exposeBlankFrames=\(blankFrames) tornFrames=\(tornFrames) offsetMovedFrames=\(movedFrames) frames=\(frames) gridRows=\(gridRows) hostWrites=\(host.writes) peakWheelLines=\(host.peakSignedLines) netWheelLines=\(host.signedLines) topSeed=100 topAfterFirstLeg=\(firstLegEnd.map(String.init) ?? "none") topFinal=\(finalTop) (slide setting absent; sampled viewport text and model plus presentation transform per display tick, not composited pixels; clampedFrames and rowsPrefetched do not apply: no held rows beyond the screen)")
         #expect(frames > 60, "the display link ticked \(frames) times")
         #expect(movedFrames == 0, "the picture moved on \(movedFrames) frames with the slide off")
-        #expect(blankFrames == 0, "\(blankFrames) frames showed a blank or unmarked row")
+        #expect(blankFrames == 0, "\(blankFrames) frames showed a blank or unmarked row among \(gridRows)")
         #expect(tornFrames == 0, "\(tornFrames) frames showed rows out of order")
-        #expect(rig.wheel.lines > 0, "no wheel line reached the Host")
-        #expect(settled, "the Host's last rows never reached the screen")
+        #expect(host.writes > 0 && host.peakSignedLines > 0, "no older-ward wheel line reached the Host")
+        #expect(movedOlder && outwardTop < 100, "the first leg never moved the viewport older-ward: host top \(outwardTop)")
+        #expect(host.signedLines > 0 && host.signedLines < host.peakSignedLines, "the reversal did not reach the Host as newer-ward lines")
+        #expect(settled && finalTop != 100 && finalTop != outwardTop, "the viewport never reached the Host's last top \(finalTop)")
         await rig.session?.end()
+    }
+
+    /// Waits until the Host has been sent no wheel line for half a second, so what it holds is where the gesture left it.
+    private static func waitForQuiet(_ host: FakeHost) async {
+        var seen = host.writes
+        var quietSince = ContinuousClock.now
+        let deadline = ContinuousClock.now + .seconds(6)
+        while ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+            if host.writes != seen {
+                seen = host.writes
+                quietSince = ContinuousClock.now
+            } else if ContinuousClock.now - quietSince >= .milliseconds(500) {
+                return
+            }
+        }
+    }
+
+    /// The top row's number, or nil when it is not a "line N" row.
+    private static func topRow(_ view: HeelerTerminalView) -> Int? {
+        let first = (view.terminalSession.readViewportText() ?? "").split(separator: "\n", omittingEmptySubsequences: false).first
+        return first.flatMap { lineNumber(String($0)) }
+    }
+
+    /// The numbers of the grid's `rows` rows, or nil when any is blank, not a "line N" row, or missing.
+    private static func numbers(_ view: HeelerTerminalView, rows: Int) -> [Int]? {
+        let shown = (view.terminalSession.readViewportText() ?? "").split(separator: "\n", omittingEmptySubsequences: false)
+        guard shown.count >= rows else { return nil }
+        let numbers = shown.prefix(rows).compactMap { lineNumber(String($0)) }
+        return numbers.count == rows ? numbers : nil
     }
 
     /// The N of a "line N of the document" row, or nil for a blank or other row.
