@@ -98,6 +98,12 @@ struct AgySwarmSnapshot: Equatable, Sendable {
         let displayTime: String?
         let recipientSummary: String?
         let rawCitedSeqs: [Int]
+        /// The start of the body on one line, read once as the post is made: every row, cell and ticker
+        /// reads it on each render, and a body can run to many kilobytes.
+        let singleLinePreview: String
+
+        /// Characters the preview keeps: more than any row or cell shows.
+        static let previewLimit = 600
 
         var id: Int { seq }
 
@@ -155,6 +161,31 @@ struct AgySwarmSnapshot: Equatable, Sendable {
             self.rawCitedSeqs =
                 rawCitedSeqs
                 ?? (isControl ? [] : AgySwarmParser.extractBoardTokens(in: text).citedSeqs)
+            self.singleLinePreview = Self.singleLine(text, limit: Self.previewLimit)
+        }
+
+        /// The first `limit` characters of `text` split on whitespace and joined by single spaces,
+        /// reading no further than it must.
+        static func singleLine(_ text: String, limit: Int) -> String {
+            var preview = ""
+            var count = 0
+            var pendingSpace = false
+            for character in text {
+                if character.isWhitespace {
+                    pendingSpace = count > 0
+                    continue
+                }
+                if pendingSpace {
+                    preview.append(" ")
+                    count += 1
+                    pendingSpace = false
+                    if count >= limit { break }
+                }
+                preview.append(character)
+                count += 1
+                if count >= limit { break }
+            }
+            return preview
         }
 
         static func == (lhs: BoardMessage, rhs: BoardMessage) -> Bool {
@@ -247,9 +278,6 @@ struct AgySwarmSnapshot: Equatable, Sendable {
             return targets.joined(separator: " ")
         }
 
-        var singleLinePreview: String {
-            text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        }
     }
 
     struct SystemAlert: Identifiable, Equatable, Sendable {
