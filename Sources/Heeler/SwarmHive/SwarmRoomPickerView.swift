@@ -51,7 +51,13 @@ struct SwarmRoomPickerView: View {
 
     @ViewBuilder
     private var archivedSection: some View {
-        if let archived = store.archived {
+        if let archivedError = store.archivedError {
+            Section("Archived") {
+                Text(verbatim: archivedError)
+                    .foregroundStyle(.errorInk)
+                    .accessibilityIdentifier("swarms.picker.archivedError")
+            }
+        } else if let archived = store.archived {
             Section("Archived") {
                 if archived.isEmpty {
                     Text("No archived rooms").foregroundStyle(.secondary)

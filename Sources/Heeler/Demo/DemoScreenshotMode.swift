@@ -137,8 +137,9 @@
                         switch wait {
                         case .swarmListed: return boards.isTabShown
                         case .boardLive:
-                            guard let host = boards.selectedHostID else { return false }
-                            return boards.session(for: host)?.status == .live
+                            guard let host = boards.selectedHostID, let session = boards.session(for: host) else { return false }
+                            return session.launch.source == .live(room: DemoSwarmFixture.room)
+                                && session.launch.mode == .board && session.status == .live
                         }
                     }
                 }
@@ -1690,6 +1691,7 @@
         nonisolated func swarmRoomsClient() -> SwarmRoomsClient? {
             guard DemoScreenshotMode.layoutRun != nil, hostID == DemoScreenshotFixture.studioHostID else { return nil }
             return SwarmRoomsClient(execute: { command, _, _ in
+                if let reply = DemoSwarmFixture.execute(command: command) { return reply }
                 guard command == SwarmRoomsCommand.installed() else { throw SwarmRoomsError.commandFailed }
                 return .init(stdout: Data(), stderr: Data(), exitStatus: 0, reachedEOF: true)
             }, openWatch: { _ in throw SwarmRoomsError.commandFailed })
@@ -1914,10 +1916,17 @@
             let (output, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
             let input = TerminalAttachInputQueue()
             terminalContinuations[target] = continuation
-            let isSwarmBoard: Bool = { if case .swarmBoard = target { return true } else { return false } }()
-            let text = isSwarmBoard
-                ? "\u{1b}[2J\u{1b}[H\u{1b}[1mSWARM BOARD\u{1b}[0m\r\n\r\nRoom       Member       Status\r\nheeler     coordinator  working\r\nheeler     verifier     ready\r\n"
-                : profile.terminalOutputs[target.identifier] ?? DemoScreenshotFixture.terminalOutput
+            let text: String
+            if case .swarmBoard(let launch) = target {
+                let room: String
+                switch launch.source {
+                case .live(let name), .archived(let name): room = name
+                }
+                text = "\u{1b}[2J\u{1b}[H\u{1b}[1mSWARM BOARD  \(room)\u{1b}[0m\r\n\r\n"
+                    + "Member        Status\r\ncoordinator   working\r\nverifier      waiting\r\n"
+            } else {
+                text = profile.terminalOutputs[target.identifier] ?? DemoScreenshotFixture.terminalOutput
+            }
             continuation.yield(Data(text.utf8))
             return TerminalAttachSession(output: { output }, input: input) {
                 await self.endTerminal(target)

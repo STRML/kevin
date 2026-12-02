@@ -14,9 +14,7 @@ struct SwarmsTabView: View {
     var hidesTabBar = false
     @Environment(\.themeAppearance) private var themeAppearance
     @Environment(\.movesConsoleTabsForTyping) private var movesConsoleTabsForTyping
-    @State private var keyboardControl = TerminalKeyboardControl()
-    @State private var keyboardInset = TerminalKeyboardInset()
-    @State private var keyboardMode: TerminalKeyboardMode = .text
+    @State private var keyboard = SwarmBoardKeyboard()
 
     private var store: SwarmTabStore { console.swarmTab }
 
@@ -30,16 +28,16 @@ struct SwarmsTabView: View {
                     setMode: { store.setMode($0, on: hostID) },
                     setNativeHive: { store.setPrefersNativeHive($0, on: hostID) })
                 if store.showsNativeHive(for: hostID), case .live(let room) = source,
-                    let client = store.roomsClient(for: hostID)
+                    let hive = store.hiveStore(for: hostID, room: room)
                 {
+                    // One store for each Host and room, so a room of the same name on another Host
+                    // starts with its own members and an unselected sheet.
                     SwarmNativeHiveView(
-                        room: room, client: client,
-                        showTerminalHive: { store.setPrefersNativeHive(false, on: hostID) })
-                        .id(room)
+                        store: hive, showTerminalHive: { store.setPrefersNativeHive(false, on: hostID) })
+                        .id(ObjectIdentifier(hive))
                 } else if let session = store.session(for: hostID) {
                     SwarmBoardScreen(
-                        session: session, terminal: terminal, themeAppearance: themeAppearance,
-                        keyboardControl: keyboardControl, keyboardInset: keyboardInset, keyboardMode: keyboardMode)
+                        session: session, terminal: terminal, themeAppearance: themeAppearance, keyboard: keyboard)
                         .id(session.surfaceID)
                 } else {
                     Color.clear.overlay { ProgressView() }
@@ -99,7 +97,9 @@ struct SwarmsTabView: View {
             .disabled(store.hosts.count < 2)
             .accessibilityIdentifier("swarms.host")
             Spacer(minLength: 0)
-            keyboardMenu
+            // Only a room that runs in a terminal has a keyboard to control: the picker and the
+            // app's own hive have none.
+            if let hostID = store.selectedHostID, store.session(for: hostID) != nil { keyboardMenu }
             if let hostID = store.selectedHostID, let session = store.session(for: hostID), session.hasEnded {
                 Button("Restart", systemImage: "arrow.clockwise") { session.restart() }
                     .buttonStyle(.bordered)
@@ -114,47 +114,14 @@ struct SwarmsTabView: View {
     /// (Esc, Tab, arrows, Ctrl). A hardware keyboard needs neither.
     private var keyboardMenu: some View {
         Menu {
-            Button("Keyboard", systemImage: "keyboard") {
-                setKeyboardMode(.text)
-                keyboardControl.requestKeyboard()
-            }
-            Button("Keys", systemImage: "command") { setKeyboardMode(.controls) }
-            Button("Hide Keyboard", systemImage: "keyboard.chevron.compact.down") { hideKeyboard() }
+            Button("Keyboard", systemImage: "keyboard") { keyboard.showSystemKeyboard() }
+            Button("Keys", systemImage: "command") { keyboard.setMode(.controls) }
+            Button("Hide Keyboard", systemImage: "keyboard.chevron.compact.down") { keyboard.hide() }
         } label: {
-            Image(systemName: keyboardMode == .controls ? "command" : "keyboard")
+            Image(systemName: keyboard.isExpanded ? "command" : "keyboard")
         }
         .accessibilityLabel("Keyboard")
         .accessibilityIdentifier("swarms.keyboard")
-    }
-
-    /// As the shell terminal switches modes: the dock takes over the keyboard's footprint, and
-    /// returning to Text hands the system keyboard back in place.
-    private func setKeyboardMode(_ mode: TerminalKeyboardMode) {
-        guard mode != keyboardMode else { return }
-        if keyboardMode == .controls { keyboardInset.skipKeyboardRideLeavingToolsDock() }
-        ShellTerminalView.prepareKeyboardMode(mode, inset: keyboardInset)
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { keyboardMode = mode }
-        keyboardControl.setKeyboardMode(mode)
-        guard TerminalKeyboardMode.controlsReleaseFirstResponder else { return }
-        switch mode {
-        case .controls:
-            keyboardControl.dismissKeyboard()
-        case .text:
-            if !keyboardControl.isFirstResponder { keyboardControl.requestKeyboard() }
-        }
-    }
-
-    private func hideKeyboard() {
-        if keyboardMode == .controls {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { keyboardMode = .text }
-            keyboardInset.resumeHeightCapture()
-            keyboardControl.setKeyboardMode(.text)
-        }
-        keyboardControl.dismissKeyboard()
     }
 
     private var selectedName: String {
@@ -163,23 +130,21 @@ struct SwarmsTabView: View {
 }
 
 /// One board's terminal. Its own view so that a session's state is read where it is shown.
-private struct SwarmBoardScreen: View {
+struct SwarmBoardScreen: View {
     let session: SwarmTerminalStore
     let terminal: TerminalSettings
     let themeAppearance: ColorScheme
-    let keyboardControl: TerminalKeyboardControl
-    let keyboardInset: TerminalKeyboardInset
-    let keyboardMode: TerminalKeyboardMode
+    let keyboard: SwarmBoardKeyboard
     @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keySettings = TerminalKeyConfiguration()
 
     private var presentation: AgentComposerKeyboardPresentation {
         ShellTerminalView.keyboardPresentation(
-            mode: keyboardMode, insetHeight: keyboardInset.height, keyboardIsUp: keyboardControl.isKeyboardUp)
+            mode: keyboard.mode, insetHeight: keyboard.inset.height, keyboardIsUp: keyboard.control.isKeyboardUp)
     }
 
     private var layout: AgentComposerKeyboardLayout {
         ShellTerminalView.keyboardLayout(
-            inset: keyboardInset, presentation: presentation, height: keySettings.keyboardHeight)
+            inset: keyboard.inset, presentation: presentation, height: keySettings.keyboardHeight)
     }
 
     var body: some View {
@@ -189,27 +154,51 @@ private struct SwarmBoardScreen: View {
                 notice(message)
             }
         }
+        // Always present under the board, the keyboard up or down, and riding the keyboard as the
+        // shell terminal's rows do; the Keys dock is not a keyboard that moves.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            keyRow
+                .ridesKeyboard(keyboard.inset, layoutInset: layout.contentInset, isEnabled: !keyboard.isExpanded)
+        }
         .padding(.bottom, layout.contentInset)
         // The dock sits at the system keyboard's last complete height, as the shell terminal's does.
         .overlay(alignment: .bottom) {
             if presentation != .hidden {
-                ShellTerminalKeysDock(settings: terminal, height: layout.availableToolsHeight, control: keyboardControl)
-                    .opacity(keyboardMode == .controls ? 1 : 0)
-                    .disabled(keyboardMode != .controls)
-                    .allowsHitTesting(keyboardMode == .controls)
-                    .accessibilityHidden(keyboardMode != .controls)
-                    .customKeyboardForTabNavigation(keyboardMode == .controls)
+                ShellTerminalKeysDock(settings: terminal, height: layout.availableToolsHeight, control: keyboard.control)
+                    .opacity(keyboard.isExpanded ? 1 : 0)
+                    .disabled(!keyboard.isExpanded)
+                    .allowsHitTesting(keyboard.isExpanded)
+                    .accessibilityHidden(!keyboard.isExpanded)
+                    .customKeyboardForTabNavigation(keyboard.isExpanded)
             }
         }
         // `TerminalKeyboardInset` owns keyboard avoidance; UIKit's would resize the terminal twice.
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        // The next terminal starts on the system keyboard, not on a Keys dock left open here.
+        .onDisappear { keyboard.hide() }
         .background {
             WindowReader(
-                onWindow: { window in keyboardInset.attach(to: window) },
-                onView: { window, view in keyboardInset.attach(to: window, contentAnchor: view) },
-                onLayout: keyboardInset.contentEdgeDidChange)
+                onWindow: { window in keyboard.inset.attach(to: window) },
+                onView: { window, view in keyboard.inset.attach(to: window, contentAnchor: view) },
+                onLayout: keyboard.inset.contentEdgeDidChange)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
+        }
+    }
+
+    /// The shared one-line row of the Agent terminal, with the board's own keys and, in its last
+    /// slot, the button that opens the full keyboard.
+    private var keyRow: some View {
+        AgentTerminalKeyStrip(
+            surface: .directInput, percent: terminal.zoom.percent, keyboardControl: keyboard.control,
+            toggleKeyboard: keyboard.toggleKeyboard, sendKey: keyboard.send, paste: keyboard.control.paste,
+            customKeyboard: keyboard.isExpanded, fixedKeys: SwarmBoardKeys.items
+        ) {
+            Button { keyboard.toggleExpansion() } label: {
+                Image(systemName: keyboard.isExpanded ? "keyboard.chevron.compact.down" : "keyboard.badge.ellipsis")
+            }
+            .accessibilityLabel(keyboard.isExpanded ? Text("Hide full keyboard") : Text("Show full keyboard"))
+            .accessibilityIdentifier("swarms.keys.expand")
         }
     }
 
@@ -221,7 +210,7 @@ private struct SwarmBoardScreen: View {
         screen.onScroll = { sequence, rows in session.input.scroll(sequence, rows: rows) }
         screen.onScrollDragBegan = { session.input.beginScrollDrag() }
         screen.onPaste = { text, bracketed in _ = session.input.requestPaste(text, bracketedPaste: bracketed) }
-        screen.keyboardControl = keyboardControl
+        screen.keyboardControl = keyboard.control
         screen.retention = session.retention
         screen.isLocalInputEnabled = true
         screen.isRemoteScrollEnabled = session.status == .live

@@ -122,6 +122,10 @@ struct AgentTerminalKeyStrip<More: View>: View {
     let paste: (String) -> Void
     var customKeyboard = false
     var restoresInParent = false
+    /// Replaces the configured keys with a list the surface owns (the Swarms board's). `more`
+    /// then sits pinned beside the hide button, on every page, where a configured row ends its
+    /// last page with Edit Keys.
+    var fixedKeys: [InputShortcutStripItem]?
     @ViewBuilder let more: () -> More
     @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keys = TerminalKeyConfiguration()
     @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
@@ -150,13 +154,13 @@ struct AgentTerminalKeyStrip<More: View>: View {
             keyControl(.keyboard)
             GeometryReader { proxy in
                 let strip = InputShortcutStripPresentation(surface: surface, keys: keys)
-                let items = Array(strip.leadingItems.dropFirst())
+                let items = fixedKeys ?? Array(strip.leadingItems.dropFirst())
                 let width = proxy.size.width
                 let target = metrics.target
                 let capacity = metrics.pageCapacity(width: width)
                 let spacing = metrics.pageSpacing(width: width)
-                // Reserve the final slot for Edit Keys, even when it needs a page of its own.
-                let pages = items.count / capacity + 1
+                // A configured row reserves the final slot for Edit Keys, even when it needs a page of its own.
+                let pages = fixedKeys == nil ? items.count / capacity + 1 : (items.count + capacity - 1) / capacity
                 ScrollView(.horizontal) {
                     HStack(spacing: 0) {
                         ForEach(0..<pages, id: \.self) { @Sendable page in
@@ -169,7 +173,7 @@ struct AgentTerminalKeyStrip<More: View>: View {
                             }
                             .frame(width: width, height: target, alignment: .leading)
                             .overlay(alignment: .trailing) {
-                                if page == pages - 1 {
+                                if fixedKeys == nil, page == pages - 1 {
                                     MainActorContent { keyControl(.edit) }
                                 }
                             }
@@ -181,6 +185,7 @@ struct AgentTerminalKeyStrip<More: View>: View {
                 .defaultScrollAnchor(.leading)
                 .scrollIndicators(.hidden)
             }
+            if fixedKeys != nil { keyControl(.more) }
             TerminalQuickRowButton(custom: customKeyboard, shows: false, face: metrics.face)
         }
         .padding(.horizontal, density.horizontalInset)
