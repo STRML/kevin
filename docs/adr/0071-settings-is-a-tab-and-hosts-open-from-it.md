@@ -33,8 +33,11 @@ ADR 0065.
   `ConsoleTab.restored(from:)` skips a saved name that is not a list and, when
   the newest saved name is Hosts, opens Settings with Hosts open.
 - **Reachable with the keyboard up.** The navigation bar of the Agents,
-  Terminals, GitHub and Usage screens carries a menu of every tab on a compact
-  width. The bar sits above the keyboard.
+  Terminals, GitHub, Usage and Swarms screens carries a menu of every tab on a
+  compact width, and the Agent, Chat, shell and missing-Agent headers carry it
+  while a keyboard is up. The Console puts the tabs in the environment
+  (`\.consoleTabs`), so each screen draws the same menu from the one list.
+  Where a keyboard moves the tabs to the top, Settings carries it too.
 
 ## Consequences
 
@@ -43,5 +46,3 @@ ADR 0065.
   row closes Settings and opens Hosts, and closing Hosts shows Settings again.
   Pushing the list in Settings' own stack needs its `path` lifted out of
   `HostListView`, and was left for a change that can be built and run.
-- Settings has no tab menu, so a keyboard raised in one of its fields still
-  hides the tab bar there.
