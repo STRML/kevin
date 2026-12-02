@@ -182,6 +182,69 @@ struct InputShortcutStripPresentationTests {
 
     @MainActor @Suite(.serialized)
     struct HostedTypingNavigation {
+        @Test(arguments: [50, 100, 400], [false, true])
+        func pasteHasTheSameRoundedSquareAsItsNeighbor(percent: Int, dark: Bool) throws {
+            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            let previous = scene.keyWindow
+            let metrics = TerminalKeyMetrics(percent: percent)
+            let row = AgentTerminalKeyStrip(surface: .directInput, percent: percent, keyboardControl: .init(),
+                toggleKeyboard: {}, sendKey: { _ in }, paste: { _ in }) { EmptyView() }
+            let pair = HStack(spacing: 0) {
+                row.keyControl(.paste)
+                row.keyControl(.key(.tab))
+            }
+            .fixedSize()
+            .background(Color(uiColor: .secondarySystemBackground))
+            .environment(\.layoutDirection, .leftToRight)
+            let host = UIHostingController(rootView: pair)
+            window.overrideUserInterfaceStyle = dark ? .dark : .light
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; previous?.makeKey() }
+            window.layoutIfNeeded()
+            let slot = try #require(Self.descendant(PinnedPasteView.self, in: host.view))
+            let native = try #require(Self.descendant(UIPasteControl.self, in: slot))
+            let target = slot.convert(slot.bounds, to: host.view)
+            let face = native.convert(native.bounds, to: host.view)
+            #expect(slot.bounds.size == CGSize(width: metrics.target, height: metrics.target))
+            #expect(abs(face.width - metrics.face) < 0.1 && abs(face.height - metrics.face) < 0.1)
+            #expect(native.configuration.cornerStyle == .fixed)
+            #expect(abs(native.configuration.cornerRadius * native.transform.a - metrics.radius) < 0.1)
+            for x in [CGFloat(0.5), slot.bounds.midX, slot.bounds.maxX - 0.5] {
+                let point = CGPoint(x: x, y: slot.bounds.midY)
+                #expect(native.point(inside: slot.convert(point, to: native), with: nil))
+            }
+
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(bounds: host.view.bounds, format: format).image { _ in
+                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            }
+            let bitmap = try #require(image.cgImage)
+            func rgb(at dx: CGFloat, _ dy: CGFloat, neighbor: Bool = false) throws -> [Int] {
+                let x = floor(target.midX + dx + (neighbor ? metrics.target : 0))
+                let y = floor(target.midY + dy)
+                let sample = try #require(bitmap.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+                let pixel = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                    bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+                pixel.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                let bytes = try #require(pixel.data).assumingMemoryBound(to: UInt8.self)
+                return [Int(bytes[0]), Int(bytes[1]), Int(bytes[2])]
+            }
+            let insetEdge = metrics.face / 2 - 4
+            let edge = try rgb(at: insetEdge, 0, neighbor: true)
+            let corner = metrics.target / 2 - 1
+            let outside = try rgb(at: corner, corner, neighbor: true)
+            try #require(edge != outside, "Reference key must show both its face and the row behind its corner")
+            for (dx, dy) in [(insetEdge, CGFloat.zero), (insetEdge, insetEdge), (corner, corner)] {
+                let paste = try rgb(at: dx, dy)
+                let tab = try rgb(at: dx, dy, neighbor: true)
+                #expect(zip(paste, tab).allSatisfy { abs($0 - $1) <= 3 },
+                        "Paste \(paste), Tab \(tab) at (\(dx), \(dy)), \(percent)%, dark \(dark)")
+            }
+        }
+
         @Test func movedSwitcherShowsTheHeaderColorBehindItsChips() async throws {
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             let previous = scene.keyWindow
