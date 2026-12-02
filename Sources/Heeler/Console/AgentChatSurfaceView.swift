@@ -522,7 +522,7 @@ struct AgentChatSurfaceView: View {
         .overlay(alignment: .top) {
             AgentDetailHeaderBackdrop(color: themeColors.background, top: backHeaderTop)
         }
-        .overlay(alignment: .top) {
+        .typingNavigationHeader {
             KeyedContent(key: headerChromeKey) {
                 AgentDetailHeader(
                     palette: themePalette,

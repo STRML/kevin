@@ -81,13 +81,17 @@ struct TerminalKeysKeyboardTests {
             inset: inset, presentation: text).contentInset == 0)
     }
 
-    /// The optional shortcut row shows only while turned on and in Text
-    /// mode; the Keys keyboard already carries every key on it.
-    @Test func shortcutRowShowsOnlyWhenEnabledInTextMode() {
-        #expect(ShellTerminalView.showsShortcutRow(isEnabled: true, keyboardMode: .text))
-        #expect(!ShellTerminalView.showsShortcutRow(isEnabled: true, keyboardMode: .controls))
-        #expect(!ShellTerminalView.showsShortcutRow(isEnabled: false, keyboardMode: .text))
-        #expect(!ShellTerminalView.showsShortcutRow(isEnabled: false, keyboardMode: .controls))
+    @Test func shellRowChoiceMigratesWithoutOverwritingNewKeyboardSettings() throws {
+        let name = "shell-row-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(false, forKey: "shell-terminal.shortcut-row")
+        TerminalKeyConfiguration.migrateShellRow(in: defaults)
+        let saved = try #require(defaults.string(forKey: TerminalKeyConfiguration.defaultsKey))
+        #expect(!TerminalKeyConfiguration(rawValue: saved).showsNativeRow)
+        defaults.set(true, forKey: "shell-terminal.shortcut-row")
+        TerminalKeyConfiguration.migrateShellRow(in: defaults)
+        #expect(defaults.string(forKey: TerminalKeyConfiguration.defaultsKey) == saved)
     }
 
     /// Keys suppresses the system keyboard, so its will-hide is a real

@@ -327,6 +327,7 @@ struct AgentComposerView: View {
     @Environment(\.themeColors) private var themeColors
     @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
     @Environment(\.chatFonts) private var chatFonts
+    @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keySettings = TerminalKeyConfiguration()
     @State private var revealsStatus = false
     private var canPullKeyboard: Bool { isKeyboardPresented && (hasSoftwareKeyboard || isToolsKeyboardPresented) }
 
@@ -350,12 +351,14 @@ struct AgentComposerView: View {
                 .padding(.vertical, density.rowInset)
                 .padding(.horizontal, density.horizontalInset)
                 .modifier(AgentCompactStatusGesture(density: density, revealed: $revealsStatus))
-            ComposerSwitcherSlot(
-                fallback: switcher, provider: switcherProvider,
-                isInputFocused: isInputFocused, keyboardHandoff: keyboardHandoff,
-                isKeyboardUp: isKeyboardPresented, toggleKeyboard: dismissOrPresentKeyboard,
-                isToolsKeyboardPresented: isToolsKeyboardPresented, switchKeyboard: keyboardSwitchAction,
-                modeControl: modeControl, minimumHeight: AgentDisplayDensity.controlHeight)
+            TypingNavigationSlot(atTop: keySettings.navigationAtTopWhileTyping && (hasSoftwareKeyboard || isToolsKeyboardPresented)) {
+                ComposerSwitcherSlot(
+                    fallback: switcher, provider: switcherProvider,
+                    isInputFocused: isInputFocused, keyboardHandoff: keyboardHandoff,
+                    isKeyboardUp: isKeyboardPresented, toggleKeyboard: dismissOrPresentKeyboard,
+                    isToolsKeyboardPresented: isToolsKeyboardPresented, switchKeyboard: keyboardSwitchAction,
+                    modeControl: modeControl, minimumHeight: AgentDisplayDensity.controlHeight)
+            }
         }
         .padding(.top, density.outerInset)
         .padding(.bottom, density.cardBottomInset(keyboardVisible: canPullKeyboard))
@@ -532,6 +535,9 @@ struct AgentComposerView: View {
             addMenu
                 .modifier(attachLinksPopover)
             voiceButton
+            if terminalKeys != nil, !keySettings.showsKeyRow(custom: isToolsKeyboardPresented) {
+                TerminalQuickRowButton(custom: isToolsKeyboardPresented, shows: true)
+            }
             HStack(alignment: .bottom, spacing: 0) {
                 editor
                 primaryButton

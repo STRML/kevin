@@ -115,6 +115,7 @@ struct AgentDetailHeader: View {
     var controlPlacement = AgentDetailHeaderControlPlacement.floating
     var holdsControlRoom = false
 
+    @Environment(\.typingNavigation) private var typingNavigation
     @State private var trailingWidth: CGFloat = 0
     @State private var trailingSafeInset: CGFloat = 0
     @State private var frame = CGRect.zero
@@ -161,7 +162,9 @@ struct AgentDetailHeader: View {
         let _ = PerfTrace.count("AgentDetailHeader.body")
         HStack(alignment: .top, spacing: Self.rowSpacing) {
             leadingSlot
-            if showsTitle, let title {
+            if let typingNavigation {
+                typingNavigation.environment(\.inTypingNavigation, true).frame(maxWidth: .infinity)
+            } else if showsTitle, let title {
                 titlePill(title)
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
             } else {
@@ -186,10 +189,10 @@ struct AgentDetailHeader: View {
             if let onBack {
                 AgentDetailHeaderBackButton(attentionCount: attentionCount, action: onBack)
                     .frame(
-                        width: showsTitle
+                        width: showsTitle && typingNavigation == nil
                             ? max(barSlot(\.leading), AgentDetailHeaderBackButton.width(count: attentionCount)) : nil,
                         alignment: .leading)
-            } else if showsTitle {
+            } else if showsTitle || (typingNavigation != nil && controlPlacement == .horizontalToolbar) {
                 Color.clear.frame(width: barSlot(\.leading))
             }
         }
@@ -199,7 +202,7 @@ struct AgentDetailHeader: View {
     private var trailingControls: some View {
         switch controlPlacement {
         case .horizontalToolbar:
-            if showsTitle {
+            if showsTitle || typingNavigation != nil {
                 Color.clear.frame(width: barSlot(\.trailing), height: Self.controlSize)
             }
         case .floating where holdsControlRoom:
@@ -905,5 +908,55 @@ struct AgentDetailHeaderBackdrop: View {
         .frame(height: height)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// Pass the existing switcher and its responder-handoff actions from the
+/// composer to the header without polling the editor or copying its focus state.
+private struct TypingNavigationPreference: PreferenceKey {
+    static var defaultValue: AnyView? { nil }
+
+    static func reduce(value: inout AnyView?, nextValue: () -> AnyView?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+private struct TypingNavigationKey: EnvironmentKey {
+    static var defaultValue: AnyView? { nil }
+}
+
+extension EnvironmentValues {
+    var typingNavigation: AnyView? {
+        get { self[TypingNavigationKey.self] }
+        set { self[TypingNavigationKey.self] = newValue }
+    }
+    @Entry var hostsTypingNavigation = false
+    @Entry var inTypingNavigation = false
+}
+
+struct TypingNavigationSlot<Bar: View>: View {
+    let atTop: Bool
+    @ViewBuilder let bar: () -> Bar
+    @Environment(\.hostsTypingNavigation) private var hasHeader
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let usesHeader = hasHeader && atTop
+        VStack(spacing: 0) {
+            if !usesHeader { bar().transition(.opacity) }
+        }
+        .animation(reduceMotion ? nil : .spring(KeyboardRideMotion.spring), value: usesHeader)
+        .preference(key: TypingNavigationPreference.self, value: usesHeader ? AnyView(bar()) : nil)
+    }
+}
+
+extension View {
+    func typingNavigationHeader<Header: View>(@ViewBuilder _ header: @escaping () -> Header) -> some View {
+        overlayPreferenceValue(TypingNavigationPreference.self) { switcher in
+            header()
+                .environment(\.typingNavigation, switcher)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+        .environment(\.hostsTypingNavigation, true)
     }
 }

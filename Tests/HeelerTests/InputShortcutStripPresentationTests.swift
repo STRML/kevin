@@ -172,7 +172,7 @@ struct InputShortcutStripPresentationTests {
                 TerminalQuickRowSlot(shown: row) { Color.clear.frame(height: 48) }
                 TypingNavigationSlot(atTop: top) { Color.clear.frame(height: 44) }
             }
-            return UIHostingController(rootView: chrome).sizeThatFits(in: CGSize(width: 390, height: 400)).height
+            return UIHostingController(rootView: chrome.environment(\.hostsTypingNavigation, true)).sizeThatFits(in: CGSize(width: 390, height: 400)).height
         }
         let original = bottomHeight(row: true, top: false)
         #expect(original - bottomHeight(row: false, top: false) == 48)

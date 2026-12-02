@@ -171,6 +171,14 @@ enum KeyboardRowVisibility: String, CaseIterable, Sendable {
 /// Stable identifiers are the on-disk format. Keyboard, More and Edit are fixed controls.
 struct TerminalKeyConfiguration: RawRepresentable, Equatable, Sendable {
     static let defaultsKey = "terminal.quick-keys"
+    static func migrateShellRow(in defaults: UserDefaults) {
+        guard defaults.object(forKey: defaultsKey) == nil,
+              let saved = defaults.object(forKey: "shell-terminal.shortcut-row") as? Bool else { return }
+        var keys = Self()
+        keys.showsNativeRow = saved
+        defaults.set(keys.rawValue, forKey: defaultsKey)
+    }
+
     private typealias Entry = (id: String, item: InputShortcutStripItem)
     private static let defaults: [Entry] = [
         ("control", .modifier(.control)), ("option", .modifier(.option)),
@@ -197,6 +205,11 @@ struct TerminalKeyConfiguration: RawRepresentable, Equatable, Sendable {
 
     mutating func setKeyRow(_ shown: Bool, custom: Bool) {
         if custom { showsCustomRow = shown } else { showsNativeRow = shown }
+    }
+
+    mutating func hideKeyRow(after drag: CGSize, custom: Bool) {
+        guard drag.height >= 26, drag.height > abs(drag.width) else { return }
+        setKeyRow(false, custom: custom)
     }
 
     func visibility(of row: CustomKeyboardRow) -> KeyboardRowVisibility { rowVisibility[row] ?? .shown }

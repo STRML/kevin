@@ -1162,7 +1162,7 @@ struct AgentTerminalView: View {
                 palette: themePalette)
         }
         .padding(.top, terminalTopInset)
-        .overlay(alignment: .top) {
+        .typingNavigationHeader {
             ZStack(alignment: .top) {
                 if headerControlPlacement == .floating || isBackHeaderExpanded || connectionRecoveryTitle != nil {
                     AgentDetailHeaderBackdrop(color: themePalette.background, top: backHeaderTop)
@@ -1384,7 +1384,8 @@ struct AgentTerminalView: View {
                     chromeColorScheme: terminal.themes.selection(for: themeAppearance)
                         .chromeColorScheme(for: themeAppearance),
                     isKeyboardUp: directSwitcherKeyboardIsUp,
-                    isToolsKeyboardPresented: usesDirectToolsKeyboard),
+                    isToolsKeyboardPresented: usesDirectToolsKeyboard,
+                    placesKeyboardNavigationAtTop: activeKeyboardPresentation == .tools || keyboardInset.height > 0),
                 interactions: .init(
                     switcher: agentSwitcher,
                     actions: composerActions(anchorsClose: true),
@@ -1450,7 +1451,8 @@ struct AgentTerminalView: View {
             terminalKeys: { toggle in
                 AgentTerminalKeyStrip(
                     surface: .agentComposer, percent: terminal.zoom.percent, keyboardControl: keyboardControl, toggleKeyboard: toggle,
-                    sendKey: sendAgentQuickKey, paste: composer.insertIntoDraft) { EmptyView() }
+                    sendKey: sendAgentQuickKey, paste: composer.insertIntoDraft,
+                    customKeyboard: composerKeyboardPresentation == .tools, restoresInParent: true) { EmptyView() }
             },
             interrupt: stopInterrupt,
             offersSend: console.capabilities(for: agent.hostID).composerSend)

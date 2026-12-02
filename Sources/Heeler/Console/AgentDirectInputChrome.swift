@@ -15,6 +15,7 @@ struct AgentDirectInputChromeContext {
         /// Ghostty first-responder / tools intent for the switcher toggle glyph.
         let isKeyboardUp: Bool
         let isToolsKeyboardPresented: Bool
+        var placesKeyboardNavigationAtTop = false
     }
 
     struct Interactions {
@@ -46,6 +47,7 @@ struct AgentDirectInputChrome: View {
     let context: AgentDirectInputChromeContext
     @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
     @Environment(\.themeColors) private var themeColors
+    @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keys = TerminalKeyConfiguration()
     @State private var revealsStatus = false
 
     private var presentation: AgentDirectInputChromeContext.Presentation {
@@ -66,14 +68,22 @@ struct AgentDirectInputChrome: View {
             AgentTerminalKeyStrip(
                 surface: .directInput, percent: presentation.textPercent, keyboardControl: interactions.keyboardControl,
                 toggleKeyboard: interactions.toggleKeyboard, sendKey: interactions.sendQuickKey,
-                paste: interactions.paste) { moreMenu }
+                paste: interactions.paste, customKeyboard: presentation.isToolsKeyboardPresented,
+                restoresInParent: true) { moreMenu }
                 .modifier(AgentCompactStatusGesture(density: density, revealed: $revealsStatus))
-            TerminalAgentSwitcherRow(
-                switcher: interactions.switcher, isKeyboardUp: presentation.isKeyboardUp,
-                toggleKeyboard: interactions.toggleKeyboard,
-                isToolsKeyboardPresented: presentation.isToolsKeyboardPresented,
-                switchKeyboard: interactions.switchKeyboard, modeControl: modeControl,
-                minimumHeight: AgentDisplayDensity.controlHeight)
+            TypingNavigationSlot(atTop: keys.navigationAtTopWhileTyping && presentation.placesKeyboardNavigationAtTop) {
+                HStack(spacing: 0) {
+                    if !keys.showsKeyRow(custom: presentation.isToolsKeyboardPresented) {
+                        TerminalQuickRowButton(custom: presentation.isToolsKeyboardPresented, shows: true)
+                    }
+                    TerminalAgentSwitcherRow(
+                        switcher: interactions.switcher, isKeyboardUp: presentation.isKeyboardUp,
+                        toggleKeyboard: interactions.toggleKeyboard,
+                        isToolsKeyboardPresented: presentation.isToolsKeyboardPresented,
+                        switchKeyboard: interactions.switchKeyboard, modeControl: modeControl,
+                        minimumHeight: AgentDisplayDensity.controlHeight)
+                }
+            }
         }
         .background(themeColors.background.ignoresSafeArea(edges: .bottom))
     }
@@ -110,6 +120,8 @@ struct AgentTerminalKeyStrip<More: View>: View {
     let toggleKeyboard: () -> Void
     let sendKey: (AgentQuickKey) -> Void
     let paste: (String) -> Void
+    var customKeyboard = false
+    var restoresInParent = false
     @ViewBuilder let more: () -> More
     @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keys = TerminalKeyConfiguration()
     @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
@@ -119,6 +131,21 @@ struct AgentTerminalKeyStrip<More: View>: View {
     private var metrics: TerminalKeyMetrics { TerminalKeyMetrics(percent: percent) }
 
     var body: some View {
+        VStack(spacing: 0) {
+            TerminalQuickRowSlot(shown: keys.showsKeyRow(custom: customKeyboard)) { keyRow }
+            if !restoresInParent, !keys.showsKeyRow(custom: customKeyboard) {
+                TerminalQuickRowButton(custom: customKeyboard, shows: true)
+            }
+        }
+        .onChange(of: keys) { previous, current in
+            for case .modifier(let modifier) in previous.items
+            where !current.showsKeyRow(custom: customKeyboard) || !current.items.contains(.modifier(modifier)) {
+                keyboardControl.setModifierArmed(modifier, armed: false)
+            }
+        }
+    }
+
+    private var keyRow: some View {
         HStack(spacing: TerminalKeyMetrics.gap) {
             keyControl(.keyboard)
             GeometryReader { proxy in
@@ -154,15 +181,14 @@ struct AgentTerminalKeyStrip<More: View>: View {
                 .defaultScrollAnchor(.leading)
                 .scrollIndicators(.hidden)
             }
+            TerminalQuickRowButton(custom: customKeyboard, shows: false, face: metrics.face)
         }
         .padding(.horizontal, density.horizontalInset)
         .frame(height: metrics.target)
         .background(Color(uiColor: .secondarySystemBackground))
-        .onChange(of: keys) { previous, current in
-            for case .modifier(let modifier) in previous.items where !current.items.contains(.modifier(modifier)) {
-                keyboardControl.setModifierArmed(modifier, armed: false)
-            }
-        }
+        .simultaneousGesture(DragGesture(minimumDistance: 22).onEnded { value in
+            keys.hideKeyRow(after: value.translation, custom: customKeyboard)
+        })
         .sheet(isPresented: $editsKeys) {
             NavigationStack {
                 TerminalKeysSettingsView()
@@ -252,5 +278,45 @@ private struct TerminalKeyHitStyle: ButtonStyle {
             .frame(width: side, height: side)
             .contentShape(.rect)
             .opacity(configuration.isPressed ? 0.65 : 1)
+    }
+}
+
+
+struct TerminalQuickRowSlot<Keys: View>: View {
+    let shown: Bool
+    @ViewBuilder let keys: () -> Keys
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        VStack(spacing: 0) {
+            if shown { keys().transition(.opacity) }
+        }
+        .animation(reduceMotion ? nil : .spring(KeyboardRideMotion.spring), value: shown)
+    }
+}
+
+struct TerminalQuickRowButton: View {
+    let custom: Bool
+    let shows: Bool
+    var face: CGFloat? = nil
+    @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keys = TerminalKeyConfiguration()
+
+    var body: some View {
+        Button {
+            keys.setKeyRow(shows, custom: custom)
+        } label: {
+            Image(systemName: shows ? "rectangle.bottomthird.inset.filled" : "chevron.down")
+                .font(.system(size: (face ?? 40) * 0.42, weight: .medium))
+                .frame(width: face, height: face)
+                .background {
+                    if let face {
+                        RoundedRectangle(cornerRadius: face * 0.2).fill(Color(uiColor: PinnedPasteControl.keyCapFill))
+                    }
+                }
+                .frame(width: max(44, face ?? 0), height: max(44, face ?? 0))
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(shows ? String(localized: "Show quick key row") : String(localized: "Hide quick key row"))
+        .keyboardShortcut("k", modifiers: [.control, .shift, .command])
     }
 }
