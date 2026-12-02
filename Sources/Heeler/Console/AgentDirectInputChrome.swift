@@ -122,6 +122,9 @@ struct AgentTerminalKeyStrip<More: View>: View {
     let paste: (String) -> Void
     var customKeyboard = false
     var restoresInParent = false
+    /// Replaces the configured keys with a list the surface owns (the Swarms board's). The last
+    /// slot, which holds Edit Keys on a configured row, then holds `more`.
+    var fixedKeys: [InputShortcutStripItem]?
     @ViewBuilder let more: () -> More
     @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keys = TerminalKeyConfiguration()
     @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
@@ -150,12 +153,12 @@ struct AgentTerminalKeyStrip<More: View>: View {
             keyControl(.keyboard)
             GeometryReader { proxy in
                 let strip = InputShortcutStripPresentation(surface: surface, keys: keys)
-                let items = Array(strip.leadingItems.dropFirst())
+                let items = fixedKeys ?? Array(strip.leadingItems.dropFirst())
                 let width = proxy.size.width
                 let target = metrics.target
                 let capacity = metrics.pageCapacity(width: width)
                 let spacing = metrics.pageSpacing(width: width)
-                // Reserve the final slot for Edit Keys, even when it needs a page of its own.
+                // Reserve the final slot for Edit Keys (or a fixed row's `more`), even when it needs a page of its own.
                 let pages = items.count / capacity + 1
                 ScrollView(.horizontal) {
                     HStack(spacing: 0) {
@@ -170,7 +173,7 @@ struct AgentTerminalKeyStrip<More: View>: View {
                             .frame(width: width, height: target, alignment: .leading)
                             .overlay(alignment: .trailing) {
                                 if page == pages - 1 {
-                                    MainActorContent { keyControl(.edit) }
+                                    MainActorContent { keyControl(fixedKeys == nil ? .edit : .more) }
                                 }
                             }
                         }

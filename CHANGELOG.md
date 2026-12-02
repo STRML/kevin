@@ -9,6 +9,7 @@ Entries reference the pull request that made the change.
 
 ### Added
 
+- Use the key row under the **Swarms** board: arrows, Enter, Esc, Tab, ⇧Tab and the board's own shortcuts (Space, `m`, `b`, `/`, `?`), with the same hide and show setting as the Agent terminal and a button that opens the full keyboard. (Kevin build 48)
 - Answer Claude Code’s **Heads up** tips above the Chat composer or tap a numbered choice in the cmux terminal while Claude continues working. (Kevin build 47)
 - Choose **Display** in an Agent’s menu to adjust Chat text, Terminal zoom, and spacing across the app. Compact is the default. The iPhone Composer puts its controls beside the draft and keeps more of the conversation visible with the keyboard open. (Kevin build 46)
 
