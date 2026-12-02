@@ -262,9 +262,9 @@ struct ScrollSlideViewTests {
         let gap = frameAt.flatMap { frame in offsetAt.map { $0 - frame } }
         let agreement = pixelsAt.flatMap { pixel in offsetAt.map { $0 - pixel } }
         let scrolled = rig.view.terminalSession.readViewportText()?.contains("line \(99 + bodyRow) ") == true
-        let same = swapped && scrolled && validPixels && (agreement.map { abs($0) <= 1 } ?? false)
+        let same = swapped && scrolled && validPixels && (agreement == 0)
             && (gap.map { (0...2).contains($0) } ?? false)
-        let detail = "swapped=\(swapped) scrolled=\(scrolled) validPixels=\(validPixels) samples=\(samples.count) frameChangedAtTick=\(frameAt.map(String.init) ?? "never") pixelsChangedAtTick=\(pixelsAt.map(String.init) ?? "never") offsetChangedAtTick=\(offsetAt.map(String.init) ?? "never") gapTicks=\(gap.map(String.init) ?? "none") offsetMinusPixelsTicks=\(agreement.map(String.init) ?? "none") (body row \(bodyRow) hashed alone each tick; pixelsChangedAtTick is the first tick the row equals its settled picture, which must differ from the picture before the send; the offset must change with it, within one tick)"
+        let detail = "swapped=\(swapped) scrolled=\(scrolled) validPixels=\(validPixels) samples=\(samples.count) frameChangedAtTick=\(frameAt.map(String.init) ?? "never") pixelsChangedAtTick=\(pixelsAt.map(String.init) ?? "never") offsetChangedAtTick=\(offsetAt.map(String.init) ?? "never") gapTicks=\(gap.map(String.init) ?? "none") offsetMinusPixelsTicks=\(agreement.map(String.init) ?? "none") (body row \(bodyRow) hashed alone each tick; pixelsChangedAtTick is the first tick the row equals its settled picture, which must differ from the picture before the send; the offset must change on that same tick: +1 is the late compensation, -1 is early, and either fails)"
         print("SCROLLGATE G2swap \(same ? "PASS" : "FAIL") \(detail)")
         #expect(same, "\(detail)")
         await rig.session?.end()
