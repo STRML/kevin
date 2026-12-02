@@ -272,6 +272,25 @@ struct TerminalAgentSwitcherChurnTests {
         }
     }
 
+    @Test func aReorderWaitsForTheDragAndItsDecelerationThenAppliesTheLatestBatch() async throws {
+        let bar = TerminalAgentSwitcherBar(frame: CGRect(x: 0, y: 0, width: 320, height: 40))
+        let scroll = try #require(bar.subviews.compactMap { $0 as? UIScrollView }.first)
+        let ids = Self.ids()
+        bar.scheduleUpdate(items: Self.items(ids, tick: 0), selectedID: ids[0])
+        bar.scrollViewWillBeginDragging(scroll)
+        bar.scheduleUpdate(items: Self.items(ids, tick: 1), selectedID: ids[0])
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(bar.chips.map(\.id) == ids)
+        bar.scrollViewDidEndDragging(scroll, willDecelerate: true)
+        let last = Self.items(ids, tick: 2)
+        bar.scheduleUpdate(items: last, selectedID: ids[0])
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(bar.chips.map(\.id) == ids)
+        bar.scrollViewDidEndDecelerating(scroll)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(bar.chips.map(\.id) == last.map(\.id))
+    }
+
     @Test func theStripShowsTheOrderItIsGivenAndANewPaneLandsInItsHostPosition() async throws {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
         let bar = TerminalAgentSwitcherBar(frame: CGRect(x: 0, y: 0, width: 402, height: 40))
