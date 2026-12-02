@@ -26,7 +26,7 @@ struct AgyMountedFrameTests {
         private(set) var longestGapMs = 0.0
         private(set) var frames = 0
         private(set) var hitches = 0
-        private var waiters: [CheckedContinuation<CFTimeInterval, Never>] = []
+        private var waiters: [CheckedContinuation<CFTimeInterval?, Never>] = []
         private var waiterIDs: [Int] = []
         private var waiterCount = 0
         /// Waits that ended after a second without a frame: failures, not samples.
@@ -41,7 +41,7 @@ struct AgyMountedFrameTests {
         func stop() {
             link?.invalidate()
             link = nil
-            for waiter in waiters { waiter.resume(returning: CACurrentMediaTime()) }
+            for waiter in waiters { waiter.resume(returning: nil) }
             waiters = []
             waiterIDs = []
         }
@@ -69,7 +69,8 @@ struct AgyMountedFrameTests {
             for waiter in ready { waiter.resume(returning: CACurrentMediaTime()) }
         }
 
-        func nextFrame() async -> CFTimeInterval {
+        /// The time of the next frame, or nil after a second without one.
+        func nextFrame() async -> CFTimeInterval? {
             await withCheckedContinuation { continuation in
                 waiterCount += 1
                 let mine = waiterCount
@@ -80,7 +81,7 @@ struct AgyMountedFrameTests {
                     guard let self, let index = waiterIDs.firstIndex(of: mine) else { return }
                     waiterIDs.remove(at: index)
                     timeouts += 1
-                    waiters.remove(at: index).resume(returning: CACurrentMediaTime())
+                    waiters.remove(at: index).resume(returning: nil)
                 }
             }
         }
@@ -186,6 +187,20 @@ struct AgyMountedFrameTests {
         return (id, frame.minY - controller.timeline.contentOffset.y)
     }
 
+    /// Whether each poll after an append reached the byte the append wrote, and moved the newest entry or its row on.
+    private struct PollCheck {
+        var shortPolls = 0
+        var unchangedPolls = 0
+        private var last: (offset: UInt64?, revision: Int?)?
+
+        mutating func note(_ snapshot: ChatConversationSnapshot, expectedEnd: UInt64, mounted: Mounted) {
+            if snapshot.readOffset != expectedEnd { shortPolls += 1 }
+            let now = (snapshot.transcript.entries.last?.sourceOffset, mounted.model.state.rows.last?.revision)
+            if let last, last.offset == now.0, last.revision == now.1 { unchangedPolls += 1 }
+            last = now
+        }
+    }
+
     /// How long each row took to measure, by row, for one phase.
     @MainActor
     final class RowCosts {
@@ -271,7 +286,7 @@ struct AgyMountedFrameTests {
         let following = ChatProjectionContext(activity: .working, followsTail: true)
         let scrolledUp = ChatProjectionContext(activity: .working)
         // A short window, so the tail trim runs while the appends come in.
-        await engine.setWindowLimit(count: 200, bytes: 4 << 20)
+        await engine.setWindowLimit(count: 100, bytes: 4 << 20)
         var mounted = try mount()
         defer { mounted.window.isHidden = true }
         let probe = FrameProbe()
@@ -296,11 +311,12 @@ struct AgyMountedFrameTests {
         let openStart = CACurrentMediaTime()
         var snapshot = await engine.open(directories: ["/home/dev/proj"], context: following)
         let openApply = await show(snapshot, on: &mounted)
-        let openFrame = ms(openStart, await probe.nextFrame())
+        let openFrame = await probe.nextFrame().map { ms(openStart, $0) } ?? .nan
         let openStall = probe.longestGapMs, openMainStall = heartbeat.longestStallMs
         ChatHostingCell.measureObserver = nil
         ChatHostingCell.configureObserver = nil
         let openRows = mounted.model.state.rows
+        let openWindowStart = snapshot.windowStart ?? 0
         #expect(!mounted.controller.timeline.visibleCells.isEmpty, "the opened Chat shows no cells (\(label))")
 
         // Following the tail: each append is timed to the first frame that shows the newest row at its new revision.
@@ -309,18 +325,21 @@ struct AgyMountedFrameTests {
         var followFrame = Stats(), followApply = Stats()
         var tailSeen = 0
         var worstExtraFrames = 0
+        var followPolls = PollCheck()
         for chunk in builder.tail(steps: appendCount) {
             await files.append(chunk, to: path)
+            let expectedEnd = await UInt64(files.contents(of: path)?.count ?? 0)
             let start = CACurrentMediaTime()
             snapshot = await engine.poll(context: following)
             followApply.add(await show(snapshot, on: &mounted))
+            followPolls.note(snapshot, expectedEnd: expectedEnd, mounted: mounted)
             var frame = await probe.nextFrame()
             var extra = 0
-            while !tailShown(in: mounted), extra < 30 {
+            while frame != nil, !tailShown(in: mounted), extra < 30 {
                 frame = await probe.nextFrame()
                 extra += 1
             }
-            followFrame.add(ms(start, frame))
+            if let frame { followFrame.add(ms(start, frame)) }
             worstExtraFrames = max(worstExtraFrames, extra)
             if tailShown(in: mounted) { tailSeen += 1 }
         }
@@ -346,7 +365,7 @@ struct AgyMountedFrameTests {
             }
         }
         let olderApply = await show(snapshot, on: &mounted)
-        let olderFrame = ms(olderStart, await probe.nextFrame())
+        let olderFrame = await probe.nextFrame().map { ms(olderStart, $0) } ?? .nan
         let entriesLoaded = snapshot.transcript.entries.count
         ChatHostingCell.measureObserver = nil
         ChatHostingCell.configureObserver = nil
@@ -383,12 +402,15 @@ struct AgyMountedFrameTests {
         heartbeat.reset()
         var upFrame = Stats(), upApply = Stats()
         var anchorMoves = 0
+        var upPolls = PollCheck()
         for chunk in builder.tail(steps: appendCount) {
             await files.append(chunk, to: path)
+            let expectedEnd = await UInt64(files.contents(of: path)?.count ?? 0)
             let start = CACurrentMediaTime()
             snapshot = await engine.poll(context: scrolledUp)
             upApply.add(await show(snapshot, on: &mounted))
-            upFrame.add(ms(start, await probe.nextFrame()))
+            upPolls.note(snapshot, expectedEnd: expectedEnd, mounted: mounted)
+            if let frame = await probe.nextFrame() { upFrame.add(ms(start, frame)) }
             guard let anchor, let now = firstVisible(mounted), now.id == anchor.id, abs(now.y - anchor.y) <= 1 else {
                 anchorMoves += 1
                 continue
@@ -413,7 +435,7 @@ struct AgyMountedFrameTests {
                 + "\(followFrame.line("toFrameMs")) \(followApply.line("applyMs")) "
                 + "longestFrameGapMs=\(String(format: "%.1f", followStall)) mainActorStallMs=\(String(format: "%.1f", followMainStall)) "
                 + "hitches=\(followHitches) frames=\(followFrames) worstExtraFramesToTail=\(worstExtraFrames) "
-                + "windowStart=\(followWindowStart) trimmedWindow=\(followWindowStart > 0) frameTimeoutsSoFar=\(probe.timeouts)")
+                + "windowStart=\(followWindowStart) windowStartAtOpen=\(openWindowStart) frameTimeoutsSoFar=\(probe.timeouts)")
         print(
             "PERF agy.mounted.older scale=\(label) entries=\(entriesLoaded) pages=\(pages) "
                 + "toFrameMs=\(String(format: "%.1f", olderFrame)) applyMs=\(String(format: "%.1f", olderApply)) "
@@ -428,10 +450,16 @@ struct AgyMountedFrameTests {
 
         #expect(tailSeen == appendCount, "the newest step was visible after \(tailSeen) of \(appendCount) appends (\(label))")
         #expect(anchorMoves == 0, "the rows on screen moved on \(anchorMoves) of \(appendCount) appends while scrolled up (\(label))")
+        #expect(followPolls.shortPolls == 0, "\(followPolls.shortPolls) polls while following read short of the file end (\(label))")
+        #expect(upPolls.shortPolls == 0, "\(upPolls.shortPolls) polls while scrolled up read short of the file end (\(label))")
+        #expect(followPolls.unchangedPolls == 0, "\(followPolls.unchangedPolls) appends left the newest entry and row as they were while following (\(label))")
+        #expect(upPolls.unchangedPolls == 0, "\(upPolls.unchangedPolls) appends left the newest entry and row as they were while scrolled up (\(label))")
         #expect(probe.timeouts == 0, "\(probe.timeouts) waits for a frame ended after a second without one (\(label))")
-        #expect(followWindowStart > 0, "the window never trimmed while the appends came in, so the tail trim went untested (\(label))")
-        #expect(followStall < 100, "following the tail blocked the main thread for \(followStall) ms (\(label))")
-        #expect(upStall < 100, "appends while scrolled up blocked the main thread for \(upStall) ms (\(label))")
+        #expect(
+            followWindowStart > openWindowStart,
+            "the window start stayed at \(openWindowStart) while the appends came in, so the tail trim went untested (\(label))")
+        #expect(followMainStall < 100, "following the tail stalled the main actor for \(followMainStall) ms (\(label))")
+        #expect(upMainStall < 100, "appends while scrolled up stalled the main actor for \(upMainStall) ms (\(label))")
         #expect(followFrame.p95 < 100, "p95 append-to-frame \(followFrame.p95) ms while following (\(label))")
         #expect(upFrame.p95 < 100, "p95 append-to-frame \(upFrame.p95) ms while scrolled up (\(label))")
     }
