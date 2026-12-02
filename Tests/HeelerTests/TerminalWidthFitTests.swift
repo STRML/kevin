@@ -10,8 +10,8 @@ import Testing
 @MainActor
 @Suite("Terminal width fit", .timeLimit(.minutes(1)))
 struct TerminalWidthFitTests {
-    static let percents = [70, 80, 85, 100, 160]
-    static let widths: [(name: String, pixels: Int)] = [("390 pt phone", 1170), ("iPad", 3072)]
+    nonisolated static let percents = [70, 80, 85, 100, 160]
+    nonisolated static let widths: [(name: String, pixels: Int)] = [("390 pt phone", 1170), ("iPad", 3072)]
 
     static func baseSize(_ percent: Int) -> Float {
         TerminalZoomSettings.clamped(TerminalZoomSettings.defaultFontSize * Float(percent) / 100)
