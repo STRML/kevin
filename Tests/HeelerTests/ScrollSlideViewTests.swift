@@ -318,27 +318,38 @@ struct ScrollSlideViewTests {
         defer { rig.window.isHidden = true }
         let view = rig.view
         view.receive(Data("\u{1B}[?25l".utf8))
-        func write(_ text: String) async throws -> Int? {
-            view.receive(Data("\u{1B}[6;1H\u{1B}[2K\(text)".utf8))
-            try await Task.sleep(for: .milliseconds(150))
-            return view.rowPixelHash(5)
+        struct Read {
+            let hash: Int?
+            let textShown: Bool
         }
-        let base = try await write("report: total 4,200 units.")
-        let again = try await write("report: total 4,200 units.")
+        func write(_ text: String) async throws -> Read {
+            view.receive(Data("\u{1B}[6;1H\u{1B}[2K\(text)".utf8))
+            let shown = await Self.eventually { view.terminalSession.readViewportText()?.contains(text) == true }
+            try await Task.sleep(for: .milliseconds(150))
+            return Read(hash: view.rowPixelHash(5), textShown: shown)
+        }
+        let original = "report: total 4,200 units."
+        let base = try await write(original)
+        let again = try await write(original)
         let variants = [
             "case": "report: Total 4,200 units.",
             "digit": "report: total 4,260 units.",
             "punctuation": "report: total 4,200 units,",
         ]
-        var same: [String] = []
+        var problems: [String] = []
         for (name, text) in variants.sorted(by: { $0.key < $1.key }) {
-            let hash = try await write(text)
-            if hash == nil || hash == base { same.append(name) }
-            _ = try await write("report: total 4,200 units.")
+            let changed = try await write(text)
+            let restored = try await write(original)
+            let distinct = changed.textShown && changed.hash != nil && changed.hash != base.hash
+            let back = restored.textShown && restored.hash == base.hash
+            if !distinct || !back {
+                problems.append("\(name)(shown=\(changed.textShown) differs=\(changed.hash != base.hash) restoredShown=\(restored.textShown) restoredEqualsBase=\(restored.hash == base.hash))")
+            }
         }
-        let passed = base != nil && base == again && same.isEmpty
-        print("SCROLLGATE rowHashSensitivity \(passed ? "PASS" : "FAIL") readable=\(base != nil) repeatable=\(base == again) unchangedByGlyph=\(same)")
-        #expect(passed, "readable \(base != nil), repeatable \(base == again), hash unchanged for \(same)")
+        let ready = base.textShown && base.hash != nil && again.textShown && base.hash == again.hash
+        let passed = ready && problems.isEmpty
+        print("SCROLLGATE rowHashSensitivity \(passed ? "PASS" : "FAIL") baseReadable=\(ready) problems=\(problems)")
+        #expect(passed, "base readable and repeatable \(ready), problems \(problems)")
         await rig.session?.end()
     }
 
