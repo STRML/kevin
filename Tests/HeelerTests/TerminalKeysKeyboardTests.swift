@@ -26,7 +26,7 @@ struct TerminalKeysKeyboardTests {
         let shell = ShellTerminalView(store: store, agentID: .init(hostID: UUID(), paneID: "shell"),
             terminal: settings, activity: AppActivityCoordinator(), isReturning: false, managesLifecycle: false,
             keyboardInsetOverride: inset, onBack: {})
-        let host = UIHostingController(rootView: shell.defaultAppStorage(defaults).environment(\.accessibilityReduceMotion, true))
+        let host = UIHostingController(rootView: shell.defaultAppStorage(defaults).transaction { $0.animation = nil })
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.rootViewController = host
