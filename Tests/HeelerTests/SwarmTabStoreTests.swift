@@ -310,6 +310,8 @@ struct SwarmTabStoreTests {
         #expect(store.hosts.isEmpty)
         probe.holds = []
         store.update([connection(one, "a", generation: 2)])
+        // The stale yes from generation 1 must not show the tab before generation 2 answers.
+        #expect(!store.isTabShown)
         await store.waitForProbes()
         #expect(store.isTabShown)
         #expect(probe.asked == [one, one])
