@@ -27,6 +27,7 @@ actor InMemoryHostFiles: HostServices {
     private var lostReplaceAnswer: (any Error)?
     private var losesConnectionWithAnswer = false
     private var replaceFailure: (any Error)?
+    private var homeFailure: (any Error)?
     private let home: String
 
     init(files: [String: Data] = [:], home: String = "/home/dev") {
@@ -101,7 +102,15 @@ actor InMemoryHostFiles: HostServices {
         replaceFailure = failure
     }
 
-    func hostHomeDirectory() async throws -> String { home }
+    /// Asking for the home folder fails with this, as on a Host whose link is down.
+    func setHomeFailure(_ failure: (any Error)?) {
+        homeFailure = failure
+    }
+
+    func hostHomeDirectory() async throws -> String {
+        if let homeFailure { throw homeFailure }
+        return home
+    }
 
     func readHostFileRange(_ range: RemoteFileRange) async throws -> RemoteFileSlice {
         if let step = beforeReadOf.removeValue(forKey: range.path) { try await step(self) }

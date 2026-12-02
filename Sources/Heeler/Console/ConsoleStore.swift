@@ -266,9 +266,11 @@ final class ConsoleStore {
     let gitHub: GitHubStore
     /// The Swarms tab: which Hosts have the swarm CLI, and the boards running on them.
     @ObservationIgnored lazy var swarmTab: SwarmTabStore = makeSwarmTab()
-    @ObservationIgnored private lazy var diagnosticsSync = DiagnosticsHostSync(store: .shared)
-    /// The connection each Host last had its diagnostics copied over, so a Host that cannot take them is asked once a connection.
-    @ObservationIgnored private var diagnosticsGenerations: [Host.ID: UInt64] = [:]
+    @ObservationIgnored private lazy var diagnosticsSync: DiagnosticsHostSync = {
+        DiagnosticsStore.shared.didGainReports = { [weak self] in self?.copyDiagnosticsToConnectedHosts() }
+        return DiagnosticsHostSync(store: .shared)
+    }()
+    @ObservationIgnored private var diagnosticsRetry: Task<Void, Never>?
     /// The connection on which each record's gh last needed the macOS
     /// desktop session, by its transport generation.
     @ObservationIgnored private var gitHubDesktopRoutes: [Host.ID: UInt64] = [:]
@@ -5504,27 +5506,46 @@ extension ConsoleStore {
             })
     }
 
-    /// Sends each connected Mac the crash and hang diagnostics it has not had, once each.
+    private func copyDiagnosticsToConnectedHosts() {
+        copyDiagnostics(to: Array(projections.values))
+    }
+
+    /// Sends each connected Mac the crash and hang diagnostics it has not had, once each. Runs
+    /// when a Host connects and when a report arrives. A copy that failed tries again in 30 seconds.
     private func copyDiagnostics(to current: [any ConsoleHostProjection]) {
         for projection in current
         where projection.status == .connected && !projection.isAwaitingSnapshot {
-            let hostID = projection.host.id
-            let hostKey = hostID.uuidString
-            guard diagnosticsGenerations[hostID] != projection.transportGeneration,
-                diagnosticsSync.hasPending(for: hostKey)
-            else { continue }
-            diagnosticsGenerations[hostID] = projection.transportGeneration
+            let hostKey = projection.host.id.uuidString
+            let generation = projection.transportGeneration
+            guard diagnosticsSync.shouldAttempt(hostKey: hostKey, generation: generation) else { continue }
+            // A cmux Host is a Mac by definition; the other Servers report their kernel.
+            let kernel = projection.host.serverKind == .cmux ? HerdrCoreLocator.macOSKernel : projection.kernel
             let sync = diagnosticsSync
             Task {
+                let outcome: DiagnosticsHostSync.Outcome?
                 if let rex = projection as? RexConsoleProjection {
-                    try? await rex.session.withConnection { connection in
-                        guard let services = connection.transport.hostServices else { return }
-                        await sync.copyPending(hostKey: hostKey, services: services)
+                    outcome = try? await rex.session.withConnection { connection in
+                        guard let services = connection.transport.hostServices else { return nil }
+                        return await sync.copyPending(
+                            hostKey: hostKey, generation: generation, kernel: kernel, services: services)
                     }
                 } else {
-                    try? await projection.withHostServices { await sync.copyPending(hostKey: hostKey, services: $0) }
+                    outcome = try? await projection.withHostServices {
+                        await sync.copyPending(hostKey: hostKey, generation: generation, kernel: kernel, services: $0)
+                    }
                 }
+                if outcome?.needsRetry ?? true { retryDiagnosticsSoon() }
             }
+        }
+    }
+
+    private func retryDiagnosticsSoon() {
+        guard diagnosticsRetry == nil else { return }
+        diagnosticsRetry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            guard !Task.isCancelled, let self else { return }
+            diagnosticsRetry = nil
+            copyDiagnosticsToConnectedHosts()
         }
     }
 

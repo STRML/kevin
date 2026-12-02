@@ -4,11 +4,21 @@ import UIKit
 import os
 
 /// Where the app is, for a watchdog marker: set on the main thread, read from the watchdog's.
+/// The open tab, and a sheet or room shown over it, each fill a layer.
 enum HangContext {
-    private static let current = OSAllocatedUnfairLock(initialState: "")
+    enum Layer: Int, CaseIterable {
+        case tab, sheet
+    }
 
-    static func set(_ screen: String) { current.withLock { $0 = screen } }
-    static func get() -> String { current.withLock { $0 } }
+    private static let layers = OSAllocatedUnfairLock(initialState: [Layer: String]())
+
+    static func set(_ layer: Layer, _ place: String?) {
+        layers.withLock { $0[layer] = place }
+    }
+
+    static func get() -> String {
+        layers.withLock { held in Layer.allCases.compactMap { held[$0] }.joined(separator: " › ") }
+    }
 }
 
 /// Takes MetricKit's crash, hang, CPU and disk-write diagnostics into the store.

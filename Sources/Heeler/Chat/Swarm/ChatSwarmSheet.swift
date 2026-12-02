@@ -183,6 +183,8 @@ struct ChatSwarmSheet: View {
         }
         .modifier(ChatSwarmSheetPresentationModifier(presentation: sheetPresentation, detent: $sheetDetent))
         .accessibilityIdentifier("chat.swarm.sheet")
+        .onAppear { HangContext.set(.sheet, "Chat swarm sheet: \(chat.agySwarm?.displayTitle ?? "")") }
+        .onDisappear { HangContext.set(.sheet, nil) }
         .onChange(of: chat.agySwarm == nil) { _, isNil in
             if isNil { dismiss() }
         }
