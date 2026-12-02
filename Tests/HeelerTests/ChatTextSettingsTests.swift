@@ -335,24 +335,28 @@ struct ChatTextSettingsTests {
         let firstFrame = try #require(controller.cellFrame(of: first.id))
         let point = CGPoint(x: firstFrame.midX, y: firstFrame.minY + 1)
 
-        // Nothing changed between the touch going down and lifting: it opens the row it pressed.
-        #expect(controller.beginGapTap(at: point))
-        #expect(controller.endGapTap(at: point) == first.id)
-
-        // The row it pressed left while the finger was down, and the gap under the finger is now another row's.
+        // The row it pressed moved down a place while the finger was down, and the gap under the
+        // finger is now another row's. Rows of one height swap, so nothing above the gap moves.
         #expect(controller.beginGapTap(at: point))
         controller.apply(
-            ChatTimelineState(generation: 1, revision: 2, rows: [assistant, second], isReady: true))
-        let moved = ContinuousClock.now + .seconds(2)
-        while ContinuousClock.now < moved, controller.cellFrame(of: first.id) != nil {
+            ChatTimelineState(generation: 1, revision: 2, rows: [assistant, second, first], isReady: true))
+        let swapDeadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < swapDeadline, controller.visibleRowIDs != [assistant.id, second.id, first.id] {
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(20))
         }
+        window.layoutIfNeeded()
+        let swapped = try #require(controller.cellFrame(of: second.id))
+        #expect(swapped.minY == firstFrame.minY)
         #expect(controller.gapTapTarget(at: point) == second.id)
         #expect(controller.endGapTap(at: point) == nil)
 
         // A lift with no press that began in a gap opens nothing.
         #expect(controller.endGapTap(at: point) == nil)
+
+        // Nothing changed between the touch going down and lifting: it opens the row it pressed.
+        #expect(controller.beginGapTap(at: point))
+        #expect(controller.endGapTap(at: point) == second.id)
     }
 
     private static var ranTool: ChatToolActivity {
