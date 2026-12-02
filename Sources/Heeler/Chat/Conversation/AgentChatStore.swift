@@ -642,6 +642,11 @@ final class AgentChatStore {
     /// A page above the oldest message shown that waits for the loop, by
     /// who asked for it.
     @ObservationIgnored private var olderRequest: OlderRequest?
+    /// Pages of the gap between the history browsed and the live tail that
+    /// the loop still reads for the last request, when the timeline reached
+    /// the gap's row.
+    @ObservationIgnored private var newerPagesLeft = 0
+    private static let pagesPerNewerRequest = 6
     @ObservationIgnored private var sendReadBackStart: (layout: Int, windowStart: UInt64)?
     /// A long request for older history takes turns with looking for what
     /// the Agent writes, so the newest rows never wait for the oldest.
@@ -1134,6 +1139,22 @@ final class AgentChatStore {
         return conversation.older == .available || isFailedOlder
     }
 
+    /// Whether a request for the messages below the gap can start right now.
+    var canLoadNewer: Bool {
+        guard case .following = conversation.phase else { return false }
+        if case .failed = conversation.newer { return true }
+        return conversation.newer == .available
+    }
+
+    /// Reads the gap between the history browsed and the live tail below it, a
+    /// few pages at a time, from the end of the history toward the tail.
+    func loadNewer() {
+        guard canLoadNewer else { return }
+        newerPagesLeft = Self.pagesPerNewerRequest
+        conversation.newer = .loading
+        wake()
+    }
+
     /// Reads above the oldest message shown, a page per turn of the loop, for
     /// the user or, `automatic`, for a timeline whose rows do not fill the
     /// screen. Leaving Chat keeps the request; it goes on when Chat returns.
@@ -1598,6 +1619,7 @@ final class AgentChatStore {
         var opened = false
         var didRead = true
         var readOlder = false
+        var readNewer = false
         let pollsFirst = pollsBeforeNextOlderPage
         pollsBeforeNextOlderPage = false
         let engineRead = PerfTrace.beginInterval("chat.read", "pane=\(agent.paneID)")
@@ -1605,6 +1627,11 @@ final class AgentChatStore {
             pollsBeforeNextOlderPage = pollsFirst
             snapshot = await engine.reproject(context: context)
             didRead = false
+        } else if newerPagesLeft > 0, !pollsFirst, case .following = conversation.phase {
+            snapshot = await engine.loadNewer(context: context)
+            newerPagesLeft -= 1
+            readNewer = true
+            pollsBeforeNextOlderPage = true
         } else if let request = olderRequest, !pollsFirst {
             snapshot = await engine.loadOlder(context: context, automatic: request == .automatic)
             readOlder = true
@@ -1639,6 +1666,11 @@ final class AgentChatStore {
         // what the engine says now rather than the request.
         if readOlder, snapshot.older != .loading {
             olderRequest = nil
+            pollsBeforeNextOlderPage = false
+            appliedRevision = nil
+        }
+        if readNewer, newerPagesLeft == 0 || snapshot.newer != .available {
+            newerPagesLeft = 0
             pollsBeforeNextOlderPage = false
             appliedRevision = nil
         }
@@ -1781,7 +1813,8 @@ final class AgentChatStore {
                 await self.step()
                 guard !Task.isCancelled, self.shouldRunLoop else { break }
                 // The next page of a request doesn't wait for the pace.
-                if self.isVisible, self.olderRequest != nil, self.engine != nil, !self.isAwaitingSession,
+                if self.isVisible, self.olderRequest != nil || self.newerPagesLeft > 0, self.engine != nil,
+                    !self.isAwaitingSession,
                     !self.isBackingOffTimeout
                 {
                     continue
@@ -2315,6 +2348,7 @@ final class AgentChatStore {
             conversation.isFromCache = !conversation.transcript.entries.isEmpty
             if conversation.older == .loading { conversation.older = .available }
             olderRequest = nil
+            newerPagesLeft = 0
             appliedRevision = nil
             refreshBackgroundWork()
             return
@@ -2420,6 +2454,7 @@ final class AgentChatStore {
         withdrawnEntries = []
         withdrawnRevision = 0
         olderRequest = nil
+        newerPagesLeft = 0
         sendReadBackStart = nil
         pollsBeforeNextOlderPage = false
         needsRelocate = false
@@ -2938,6 +2973,7 @@ final class AgentChatStore {
         next.readFailure = transcriptReadFailure ?? agentRefreshFailure
         if isAwaitingSession { next.phase = .unavailable(awaitingReason) }
         if olderRequest != nil, next.older == .available { next.older = .loading }
+        if newerPagesLeft > 0, next.newer == .available { next.newer = .loading }
         if next.entriesVersion != conversation.entriesVersion { lastActivity = now() }
         conversation = next
         // A prompt the transcript recorded since: the terminal is back in

@@ -11,6 +11,9 @@ struct ChatTimelineActions {
     var topJumpLoadFeedback: @MainActor () -> Void = {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     }
+    /// The timeline reached the gap's row: read the next messages below the
+    /// history browsed.
+    var loadNewer: @MainActor () -> Void = {}
     /// The list asks for earlier history by itself while its rows do not
     /// fill the screen.
     var loadOlderAutomatically: @MainActor () -> Void = {}
@@ -42,6 +45,7 @@ struct ChatTimelineActions {
 struct ChatRowActions {
     var toggle: @MainActor (ChatRowID) -> Void
     var loadOlder: @MainActor () -> Void
+    var loadNewer: @MainActor () -> Void = {}
     var copy: @MainActor (String) -> Void
     var selectText: @MainActor (String) -> Void
     var missingOutputText: String
@@ -494,6 +498,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
         ChatRowActions(
             toggle: { [weak self] id in self?.toggle(id) },
             loadOlder: { [weak self] in self?.actions.loadOlder() },
+            loadNewer: { [weak self] in self?.actions.loadNewer() },
             copy: { text in UIPasteboard.general.string = text },
             selectText: { [weak self] text in self?.selectText(text) },
             missingOutputText: actions.missingOutputText,

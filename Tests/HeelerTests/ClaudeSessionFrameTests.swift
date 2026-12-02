@@ -73,6 +73,7 @@ struct ClaudeSessionFrameTests {
             files: files.hostFiles(), cache: VolatileChatTranscriptCache(),
             adapter: try #require(ChatTranscriptAdapter.standard(for: .claude)), now: { Date() })
         let context = ChatProjectionContext(activity: .working)
+        await engine.setBrowseEviction(true)
 
         let controller = ChatTimelineController(actions: ChatTimelineActions())
         let model = ChatTimelineModel()
@@ -164,7 +165,9 @@ struct ClaudeSessionFrameTests {
                 + "longestGapMs=\(String(format: "%.1f", frames.longestGapMs)) footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
         // Scroll back the way a reader does: ask for older history page after page, until 40 MB of the file is
         // loaded or it reaches the start, showing each page and timing it to the next frame.
+        let newestAtOpen = snapshot.transcript.entries.last?.id
         var page = 0
+        var peak = 0.0
         var worstPage = (ms: 0.0, gap: 0.0, entries: 0)
         while snapshot.older != .reachedStart, page < 120 {
             frames.reset()
@@ -182,6 +185,7 @@ struct ClaudeSessionFrameTests {
             let toFrame = Self.ms(start, await frames.next())
             page += 1
             if frames.longestGapMs > worstPage.gap { worstPage = (toFrame, frames.longestGapMs, snapshot.transcript.entries.count) }
+            peak = max(peak, Self.footprintMB() - baseline)
             if page % 10 == 0 {
                 print(
                     "GROWTH claude.session.older page=\(page) entries=\(snapshot.transcript.entries.count) "
@@ -206,9 +210,80 @@ struct ClaudeSessionFrameTests {
         print(
             "PERF claude.session.olderScroll contentPt=\(Int(timeline.contentSize.height)) worstStepMs=\(String(format: "%.1f", olderStepWorst)) "
                 + "longestGapMs=\(String(format: "%.1f", frames.longestGapMs)) footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
-        #expect(snapshot.older == .reachedStart && snapshot.windowStart == 0, "the reader stopped at \(snapshot.older) after \(page) pages")
+        let reachedStart = snapshot.older == .reachedStart && snapshot.windowStart == 0
+        let olderReport = "the reader stopped at \(snapshot.older) after \(page) pages"
+        let heldLiveTail = await engine.holdsLiveTail
+        peak = max(peak, Self.footprintMB() - baseline)
+
+        // Scroll back down the way a reader does: the gap below the history shown reads page after page toward the
+        // live tail, which joins it.
+        var forward = 0
+        var worstForward = (ms: 0.0, gap: 0.0)
+        var worstAnchorShift = 0.0
+        var anchorsChecked = 0
+        var anchorsLost = 0
+        var pagesWithoutAnchor = 0
+        let rowLayout = try #require(timeline.collectionViewLayout as? ChatTimelineLayout)
+        let gapRow = ChatRowID.entry(ChatEntryID("history-gap"))
+        func visibleRows() -> [ChatRowID] {
+            let ids = rowLayout.itemIDs()
+            return timeline.indexPathsForVisibleItems.compactMap { $0.item < ids.count ? ids[$0.item] : nil }
+        }
+        func top(of id: ChatRowID) -> Double? {
+            guard visibleRows().contains(id), let index = rowLayout.itemIDs().firstIndex(of: id),
+                let attributes = timeline.layoutAttributesForItem(at: IndexPath(item: index, section: 0))
+            else { return nil }
+            return attributes.frame.minY - timeline.contentOffset.y
+        }
+        while snapshot.newer == .available, forward < 400 {
+            // The reader sits at the gap: the row above it is the anchor, and it must stay on screen where it was
+            // across every page, the one that joins the live tail included.
+            var anchor: (id: ChatRowID, top: Double)?
+            let ids = rowLayout.itemIDs()
+            if let gap = ids.firstIndex(of: gapRow), gap > 0,
+                let gapAttributes = timeline.layoutAttributesForItem(at: IndexPath(item: gap, section: 0))
+            {
+                let wanted = max(0, min(gapAttributes.frame.midY - timeline.bounds.height / 2, timeline.contentSize.height - timeline.bounds.height))
+                timeline.setContentOffset(CGPoint(x: 0, y: wanted), animated: false)
+                window.layoutIfNeeded()
+                if let shown = top(of: ids[gap - 1]) { anchor = (ids[gap - 1], shown) }
+            }
+            if anchor == nil { pagesWithoutAnchor += 1 }
+            frames.reset()
+            let start = CACurrentMediaTime()
+            snapshot = await engine.loadNewer(context: context)
+            _ = await show(snapshot)
+            let toFrame = Self.ms(start, await frames.next())
+            forward += 1
+            if let anchor {
+                if let after = top(of: anchor.id) {
+                    anchorsChecked += 1
+                    worstAnchorShift = max(worstAnchorShift, abs(after - anchor.top))
+                } else {
+                    anchorsLost += 1
+                }
+            }
+            if frames.longestGapMs > worstForward.gap { worstForward = (toFrame, frames.longestGapMs) }
+            peak = max(peak, Self.footprintMB() - baseline)
+        }
         let grown = Self.footprintMB() - baseline
-        #expect(grown < 40, "paging back to the start grew the footprint \(grown) MB; the bar is 40 MB")
+        peak = max(peak, grown)
+        print(
+            "PERF claude.session.newer pages=\(forward) newer=\(snapshot.newer) entries=\(snapshot.transcript.entries.count) "
+                + "worstPageToFrameMs=\(String(format: "%.1f", worstForward.ms)) worstPageGapMs=\(String(format: "%.1f", worstForward.gap)) "
+                + "peakMB=\(String(format: "%.1f", peak)) endMB=\(String(format: "%.1f", grown)) heldLiveTail=\(heldLiveTail) "
+                + "anchorsChecked=\(anchorsChecked) anchorsLost=\(anchorsLost) pagesWithoutAnchor=\(pagesWithoutAnchor) "
+                + "worstAnchorShiftPt=\(String(format: "%.1f", worstAnchorShift))")
+        #expect(reachedStart, "\(olderReport)")
+        #expect(heldLiveTail, "paging back never let go of the newest end, so the live tail was never read on its own")
+        #expect(snapshot.newer == .none && !(await engine.holdsLiveTail), "paging forward stopped at \(snapshot.newer) after \(forward) pages")
+        #expect(snapshot.transcript.entries.last?.id == newestAtOpen, "the newest row after paging forward is \(String(describing: snapshot.transcript.entries.last?.id)), not the one the file ends with")
+        #expect(
+            anchorsLost == 0 && pagesWithoutAnchor == 0 && anchorsChecked == forward,
+            "\(anchorsChecked) of \(forward) pages kept the row above the gap on screen; \(anchorsLost) lost it, \(pagesWithoutAnchor) had none to check")
+        #expect(worstAnchorShift < 2, "the row above the gap moved \(worstAnchorShift) pt across a page toward the tail")
+        #expect(peak < 40, "browsing the file back and forth peaked \(peak) MB above the baseline; the bar is 40 MB")
+        #expect(worstForward.gap < 250, "a page toward the tail blocked the main thread for \(worstForward.gap) ms")
         #expect((gaps.last ?? 0) < 250, "an append blocked the main thread for \(gaps.last ?? 0) ms")
         #expect(worstPage.gap < 250, "an older page blocked the main thread for \(worstPage.gap) ms")
     }

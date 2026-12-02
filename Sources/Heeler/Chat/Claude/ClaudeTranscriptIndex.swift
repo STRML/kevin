@@ -144,32 +144,50 @@ struct ClaudeTranscriptIndex: Sendable {
         orderedRecords
     }
 
+    /// What the window holds, oldest first: each record and queue operation
+    /// with the bytes it weighs.
+    private var weights: [(offset: UInt64, length: Int)] {
+        let operations = queueOperations.values.sorted { $0.offset < $1.offset }
+            .map { (offset: $0.offset, length: ($0.content?.utf8.count ?? 0) + 64) }
+        var merged: [(offset: UInt64, length: Int)] = []
+        merged.reserveCapacity(orderedRecords.count + operations.count)
+        var next = 0
+        for record in orderedRecords {
+            while next < operations.count, operations[next].offset < record.byteOffset {
+                merged.append(operations[next])
+                next += 1
+            }
+            merged.append((record.byteOffset, record.byteLength))
+        }
+        merged.append(contentsOf: operations[next...])
+        return merged
+    }
+
     /// Where the window would start to hold at most `maxCount` of the newest
-    /// records and `maxBytes` of the ones before the newest, which may be as
-    /// long as a line can be; nil when it already does.
+    /// records and queue operations and `maxBytes` of the ones before the
+    /// newest, which may be as long as a line can be; nil when it already
+    /// does.
     func trimOffset(maxCount: Int, maxBytes: Int) -> UInt64? {
-        var count = 0
+        let items = weights
         var bytes = 0
-        for index in orderedRecords.indices.reversed() {
-            count += 1
-            if index != orderedRecords.count - 1 { bytes += orderedRecords[index].byteLength }
-            guard count > maxCount || bytes > maxBytes else { continue }
-            return index + 1 < orderedRecords.count ? orderedRecords[index + 1].byteOffset : nil
+        for (count, index) in items.indices.reversed().enumerated() {
+            if count > 0 { bytes += items[index].length }
+            guard count + 1 > maxCount || bytes > maxBytes else { continue }
+            return index + 1 < items.count ? items[index + 1].offset : nil
         }
         return nil
     }
 
     /// Where the window would end to hold at most `maxCount` of the oldest
-    /// records and `maxBytes` of the ones after the oldest; nil when it
-    /// already does.
+    /// records and queue operations and `maxBytes` of the ones after the
+    /// oldest; nil when it already does.
     func evictOffset(maxCount: Int, maxBytes: Int) -> UInt64? {
-        var count = 0
+        let items = weights
         var bytes = 0
-        for index in orderedRecords.indices {
-            count += 1
-            if index != 0 { bytes += orderedRecords[index].byteLength }
-            guard count > maxCount || bytes > maxBytes else { continue }
-            return orderedRecords[index].byteOffset
+        for (index, item) in items.enumerated() {
+            if index > 0 { bytes += item.length }
+            guard index + 1 > maxCount || bytes > maxBytes else { continue }
+            return item.offset
         }
         return nil
     }
@@ -187,17 +205,37 @@ struct ClaudeTranscriptIndex: Sendable {
     }
 
     /// Lets go of what the lines that start before `offset` held. A title or
-    /// a model they set stays, as the newest of its kind.
+    /// a model they set stays, as the newest of its kind, and so does a
+    /// queued prompt still waiting to be delivered, which the projection
+    /// shows until a later record delivers or takes it back.
     mutating func drop(before offset: UInt64) {
+        var kept: Set<UInt64> = []
+        var keptBytes = 0
+        for enqueue in ClaudeTranscriptProjection.waitingEnqueues(self).reversed()
+        where enqueue.offset < offset && kept.count < Self.keptWaitingEnqueues {
+            let stored = queueOperations[enqueue.offset]?.content?.utf8.count ?? 0
+            guard stored <= Self.keptEnqueueBytes else { continue }
+            guard keptBytes + stored <= Self.keptEnqueueTotalBytes else { break }
+            keptBytes += stored
+            kept.insert(enqueue.offset)
+        }
+        let waiting = kept
         let dropped = orderedRecords.firstIndex { $0.byteOffset >= offset } ?? orderedRecords.count
         for record in orderedRecords[..<dropped] where records[record.uuid]?.byteOffset == record.byteOffset {
             records[record.uuid] = nil
         }
         orderedRecords.removeFirst(dropped)
-        queueOperations = queueOperations.filter { $0.key >= offset }
+        queueOperations = queueOperations.filter { $0.key >= offset || waiting.contains($0.key) }
         invalidOffsets = invalidOffsets.filter { $0 >= offset }
         oversizedOffsets = oversizedOffsets.filter { $0 >= offset }
     }
+
+    /// The most queued prompts a cut keeps from above it, and the most text
+    /// each and all of them keep: a longer waiting prompt shows no bubble
+    /// once a cut passes it.
+    private static let keptWaitingEnqueues = 32
+    private static let keptEnqueueBytes = 64 << 10
+    private static let keptEnqueueTotalBytes = 256 << 10
 
     private mutating func insertOrderedRecord(_ record: ClaudeRecord) {
         if let last = orderedRecords.last, last.byteOffset <= record.byteOffset {

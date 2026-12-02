@@ -323,6 +323,23 @@ struct TranscriptFollower: Sendable {
         }
     }
 
+    /// Reads the lines after the window's newest end, which `detachTail` moved
+    /// back: at least `length` bytes when they last that long, and no further
+    /// than `end`. A line cut by `end` is handed on once its newline is read.
+    /// Nil when the file is gone or no longer has the bytes.
+    mutating func loadNewer(_ files: ChatHostFiles, length: Int, until end: UInt64) async throws -> [ChatLine]? {
+        guard readOffset < end else { return [] }
+        var noHead: Data? = nil
+        let budget = max(length, limits.readChunk)
+        var next = self
+        guard let lines = try await next.readForward(files, until: end, budget: budget, capturingHead: &noHead) else {
+            return nil
+        }
+        guard next.readOffset > readOffset else { return nil }
+        self = next
+        return lines
+    }
+
     // MARK: Reading
 
     /// Reads from `readOffset` toward `end`, at most `budget` bytes, feeding
@@ -467,6 +484,12 @@ extension TranscriptFollower: ChatTranscriptSource {
         readOffset = offset
         tailAnchor = Data()
         isOpen = false
+    }
+
+    mutating func resumeTail() {
+        guard !tailAnchor.isEmpty, readOffset > (windowStart ?? 0) else { return }
+        modificationTime = nil
+        isOpen = true
     }
 
     /// Spent once the window has moved back `olderSearch` bytes since the
