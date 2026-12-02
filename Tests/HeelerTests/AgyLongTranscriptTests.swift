@@ -2,6 +2,7 @@
 import Darwin
 import Foundation
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -288,6 +289,198 @@ struct AgyLongTranscriptTests {
         #expect(large.appendMeanMs <= small.appendMeanMs * 2.5 + 40, "append \(large.appendMeanMs) ms at x2 against \(small.appendMeanMs) ms at x0.25")
         #expect(large.entries <= small.entries * 3 + 400, "\(large.entries) entries at x2 against \(small.entries) at x0.25")
         #expect(large.afterAppendsMB <= small.afterAppendsMB * 2 + 60, "\(large.afterAppendsMB) MB at x2 against \(small.afterAppendsMB) MB at x0.25")
+    }
+
+    // MARK: Mounted timeline
+
+    @MainActor
+    private final class FrameClock: NSObject {
+        private var link: CADisplayLink?
+        private var waiting: CheckedContinuation<Void, Never>?
+        private var ticket = 0
+
+        /// Returns at the next display-link callback, or after a second without one.
+        func next() async {
+            await withCheckedContinuation { continuation in
+                ticket += 1
+                let mine = ticket
+                waiting = continuation
+                let link = CADisplayLink(target: self, selector: #selector(tick))
+                link.add(to: .main, forMode: .common)
+                self.link = link
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(1))
+                    guard let self, ticket == mine else { return }
+                    tick()
+                }
+            }
+        }
+
+        @objc private func tick() {
+            link?.invalidate()
+            link = nil
+            let continuation = waiting
+            waiting = nil
+            continuation?.resume()
+        }
+    }
+
+    @MainActor
+    private final class Heartbeat {
+        var worstStallMs = 0.0
+        var running = true
+
+        func start() -> Task<Void, Never> {
+            Task { @MainActor in
+                var last = ContinuousClock.now
+                while running {
+                    try? await Task.sleep(for: .milliseconds(2))
+                    let now = ContinuousClock.now
+                    let elapsed = now - last
+                    let gap = Double(elapsed.components.attoseconds) / 1e15 + Double(elapsed.components.seconds) * 1000
+                    worstStallMs = max(worstStallMs, gap - 2)
+                    last = now
+                }
+            }
+        }
+    }
+
+    private struct MountedArm {
+        var entries: Int
+        var engineMeanMs: Double
+        var mainMeanMs: Double
+        var mainWorstMs: Double
+        var frameMeanMs: Double
+        var frameWorstMs: Double
+        var worstStallMs: Double
+        var worstFramesToExpected: Int
+        var worstAnchorDriftPt: Double
+        var readOffsetsMatched: Bool
+        var expectedRowAlwaysShown: Bool
+    }
+
+    /// 50 appends through the real engine and row builder into a `ChatTimelineController` in a window. Following,
+    /// the expected row is the newest one, which must be on screen after each append. Scrolled up, it is the row at
+    /// the top of the screen, which must stay where it was while the live state (the read offset) moves on.
+    /// `frameMs` runs from the append to the next display-link callback after the layout: a frame opportunity, not
+    /// proof the frame was presented.
+    private static func mountedArm(following: Bool) async throws -> MountedArm {
+        var builder = AgySyntheticTranscript()
+        let data = builder.conversation(steps: 4_000)
+        let files = VirtualHostFiles()
+        await files.write(data, at: path)
+        let engine = ChatConversationEngine(
+            reference: ConversationReference(program: .agy, sessionID: id),
+            cacheKey: ChatCacheKey(hostID: UUID(), herdrSession: "", program: .agy, conversationID: id),
+            files: files.hostFiles(), cache: VolatileChatTranscriptCache(), adapter: .agy)
+        let context = ChatProjectionContext(activity: .idle, followsTail: following)
+        var snapshot = await engine.open(directories: ["/home/dev/proj"], context: context)
+        if !following {
+            for _ in 0..<3 { snapshot = await loadOlder(engine, context: context, automatic: false) }
+        }
+        let rowBuilder = ChatRowBuilder()
+        var revision = 1
+        var rows = await rowBuilder.rows(for: ChatTimelineInput(entries: snapshot.transcript.entries, entriesRevision: revision))
+
+        let controller = ChatTimelineController(actions: ChatTimelineActions())
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        controller.apply(ChatTimelineState(generation: 1, revision: revision, rows: rows, isReady: true))
+        window.layoutIfNeeded()
+        let timeline = controller.timeline
+        let clock = FrameClock()
+        if following {
+            controller.followLatest()
+        } else {
+            controller.scrollViewWillBeginDragging(timeline)
+            timeline.setContentOffset(
+                CGPoint(x: 0, y: max(0, timeline.contentSize.height - timeline.bounds.height) / 2), animated: false)
+            controller.scrollViewDidEndDragging(timeline, willDecelerate: false)
+        }
+        for _ in 0..<30 {
+            window.layoutIfNeeded()
+            await clock.next()
+        }
+        let anchor = controller.visibleRowIDs.first
+        let anchorTop = anchor.flatMap { controller.cellFrame(of: $0) }.map { $0.minY - timeline.contentOffset.y }
+        #expect(controller.isFollowing == following, "the mounted list does not start \(following ? "following" : "scrolled up")")
+        #expect(anchorTop != nil || following, "no row is on screen at the top of the scrolled-up list")
+
+        let beat = Heartbeat()
+        let heartbeat = beat.start()
+        var engineTotal = 0.0
+        var mainTotal = 0.0
+        var mainWorst = 0.0
+        var frameTotal = 0.0
+        var frameWorst = 0.0
+        var worstFrames = 0
+        var worstDrift = 0.0
+        var offsetsMatched = true
+        var expectedShown = true
+        for chunk in builder.tail(steps: 50) {
+            await files.append(chunk, to: path)
+            let expectedEnd = await UInt64(files.contents(of: path)?.count ?? 0)
+            let start = ContinuousClock.now
+            snapshot = await engine.poll(context: context)
+            revision += 1
+            rows = await rowBuilder.rows(for: ChatTimelineInput(entries: snapshot.transcript.entries, entriesRevision: revision))
+            engineTotal += milliseconds(since: start)
+            offsetsMatched = offsetsMatched && snapshot.readOffset == expectedEnd
+            let applyStart = ContinuousClock.now
+            controller.apply(ChatTimelineState(generation: 1, revision: revision, rows: rows, isReady: true))
+            window.layoutIfNeeded()
+            CATransaction.flush()
+            let main = milliseconds(since: applyStart)
+            mainTotal += main
+            mainWorst = max(mainWorst, main)
+            await clock.next()
+            let frame = milliseconds(since: start)
+            frameTotal += frame
+            frameWorst = max(frameWorst, frame)
+
+            var frames = 0
+            func expectedRowShown() -> Bool {
+                if following { return rows.last.map { controller.visibleRowIDs.contains($0.id) } ?? false }
+                guard let anchor, let top = anchorTop, let now = controller.cellFrame(of: anchor) else { return false }
+                worstDrift = max(worstDrift, abs(now.minY - timeline.contentOffset.y - top))
+                return true
+            }
+            while !expectedRowShown(), frames < 60 {
+                window.layoutIfNeeded()
+                await clock.next()
+                frames += 1
+            }
+            expectedShown = expectedShown && expectedRowShown()
+            worstFrames = max(worstFrames, frames)
+        }
+        beat.running = false
+        await heartbeat.value
+        return MountedArm(
+            entries: snapshot.transcript.entries.count, engineMeanMs: engineTotal / 50, mainMeanMs: mainTotal / 50,
+            mainWorstMs: mainWorst, frameMeanMs: frameTotal / 50, frameWorstMs: frameWorst,
+            worstStallMs: beat.worstStallMs, worstFramesToExpected: worstFrames, worstAnchorDriftPt: worstDrift,
+            readOffsetsMatched: offsetsMatched, expectedRowAlwaysShown: expectedShown)
+    }
+
+    @Test func aMountedTimelineTakesFiftyAppendsWhileFollowingAndWhileScrolledUp() async throws {
+        for following in [true, false] {
+            let arm = try await Self.mountedArm(following: following)
+            print(
+                "PERF agy.mounted arm=\(following ? "following" : "scrolledUp") appends=50 entries=\(arm.entries) "
+                    + "engineMeanMs=\(arm.engineMeanMs) mainMeanMs=\(arm.mainMeanMs) mainWorstMs=\(arm.mainWorstMs) "
+                    + "frameMeanMs=\(arm.frameMeanMs) frameWorstMs=\(arm.frameWorstMs) worstMainStallMs=\(arm.worstStallMs) "
+                    + "worstFramesToExpectedRow=\(arm.worstFramesToExpected) worstAnchorDriftPt=\(arm.worstAnchorDriftPt) "
+                    + "frameOpportunityNotPresentation=true")
+            let label = following ? "following" : "scrolled up"
+            #expect(arm.readOffsetsMatched, "\(label): a poll stopped short of the file")
+            #expect(arm.expectedRowAlwaysShown, "\(label): the expected row was not on screen after an append")
+            #expect(arm.worstAnchorDriftPt <= 1, "\(label): the row at the top moved \(arm.worstAnchorDriftPt) pt")
+            #expect(arm.worstStallMs < 250, "\(label): the main actor stalled \(arm.worstStallMs) ms")
+        }
     }
 }
 #endif
