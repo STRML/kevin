@@ -25,6 +25,10 @@ struct DiagnosticsHostSyncTests {
         ) async -> DiagnosticsHostSync.Outcome {
             await sync.copyPending(hostKey: key, generation: generation, kernel: kernel, services: host)
         }
+
+        func shouldAttempt(key: String = "mac", generation: UInt64 = 1, kernel: String?) -> Bool {
+            sync.shouldAttempt(hostKey: key, generation: generation, kernel: kernel)
+        }
     }
 
     private func rig() throws -> Rig {
@@ -32,6 +36,10 @@ struct DiagnosticsHostSyncTests {
         let store = DiagnosticsStore(folder: folder)
         let reports = store.ingest(payload: try DiagnosticsFixtures.payload(), end: end)
         return Rig(folder: folder, store: store, sync: DiagnosticsHostSync(store: store), reports: reports)
+    }
+
+    private func macWithoutKernel(home: String? = nil) -> InMemoryHostFiles {
+        InMemoryHostFiles(files: [DiagnosticsHostSync.macMarker: Data("plist".utf8)], home: home ?? macHome)
     }
 
     @Test func eachReportIsWrittenToTheMacsLogsFolderOnce() async throws {
@@ -48,7 +56,7 @@ struct DiagnosticsHostSyncTests {
         await host.clearJournal()
         #expect(await rig.copy(to: host, kernel: darwin) == .nothingPending)
         #expect(await host.journal.isEmpty)
-        #expect(!rig.sync.shouldAttempt(hostKey: "mac", generation: 1))
+        #expect(!rig.shouldAttempt(kernel: darwin))
     }
 
     @Test func aRelaunchDoesNotCopyAgain() async throws {
@@ -69,42 +77,82 @@ struct DiagnosticsHostSyncTests {
         defer { rig.cleanUp() }
         let host = InMemoryHostFiles(home: macHome)
         await rig.copy(to: host, kernel: darwin)
-        #expect(!rig.sync.shouldAttempt(hostKey: "mac", generation: 1))
+        #expect(!rig.shouldAttempt(kernel: darwin))
 
         let marker = DiagnosticReport.watchdog(date: end.addingTimeInterval(60), stalledSeconds: 2.1, context: "Swarms")
         rig.store.add([marker])
-        #expect(rig.sync.shouldAttempt(hostKey: "mac", generation: 1))
+        #expect(rig.shouldAttempt(kernel: darwin))
         #expect(await rig.copy(to: host, kernel: darwin) == .sent(1, failed: false))
         #expect(await host.writes.last?.path == "\(directory)/\(marker.hostFileName)")
         #expect(await host.writes.count == 3)
     }
 
-    @Test func aHostThatIsNotAMacGetsNothingAndIsNotAskedAgainOnThatConnection() async throws {
+    @Test func aReportThatArrivesWhileACopyIsWaitingOnTheLinkIsCopiedByTheSameRun() async throws {
         let rig = try rig()
         defer { rig.cleanUp() }
-        let linux = InMemoryHostFiles(home: "/home/dev")
-        #expect(await rig.copy(to: linux, key: "box", kernel: HerdrCoreLocator.linuxKernel) == .notAMac)
+        let host = InMemoryHostFiles(home: macHome)
+        let (gate, release) = AsyncStream.makeStream(of: Void.self)
+        await host.onNextReplace { _ in for await _ in gate { break } }
+
+        let copy = Task { await rig.copy(to: host, kernel: darwin) }
+        while await host.replaceCalls < 1 { await Task.yield() }
+        let marker = DiagnosticReport.watchdog(date: end.addingTimeInterval(60), stalledSeconds: 2.1, context: "Swarms")
+        rig.store.add([marker])
+        #expect(!rig.shouldAttempt(kernel: darwin))
+        release.yield()
+        release.finish()
+
+        #expect(await copy.value == .sent(3, failed: false))
+        #expect(await host.files["\(directory)/\(marker.hostFileName)"] == marker.file)
+        #expect(rig.store.pending(for: "mac").isEmpty)
+    }
+
+    @Test func aKnownLinuxOrWindowsHostGetsNothingAndIsNotAskedAgainOnThatConnection() async throws {
+        let rig = try rig()
+        defer { rig.cleanUp() }
+        let linux = InMemoryHostFiles(home: "/Users/dev")
+        let linuxKernel = HerdrCoreLocator.linuxKernel
+        #expect(await rig.copy(to: linux, key: "box", kernel: linuxKernel) == .notAMac)
+        #expect(await rig.copy(to: linux, key: "win", kernel: HerdrCoreLocator.windowsKernel) == .notAMac)
         #expect(await linux.journal.isEmpty)
-        #expect(!rig.sync.shouldAttempt(hostKey: "box", generation: 1))
-        #expect(rig.sync.shouldAttempt(hostKey: "box", generation: 2))
+        #expect(!rig.shouldAttempt(key: "box", kernel: linuxKernel))
+        #expect(rig.shouldAttempt(key: "box", generation: 2, kernel: linuxKernel))
         #expect(rig.store.pending(for: "box").count == 2)
     }
 
-    @Test func theKernelOutranksTheHomeFolder() async throws {
+    @Test func aHostWithNoKernelIsAMacOnlyWhenItHasAFileOnlyMacOSHas() async throws {
         let rig = try rig()
         defer { rig.cleanUp() }
-        let linuxWithMacLikeHome = InMemoryHostFiles(home: "/Users/dev")
-        #expect(await rig.copy(to: linuxWithMacLikeHome, key: "a", kernel: HerdrCoreLocator.linuxKernel) == .notAMac)
-        #expect(await rig.copy(to: linuxWithMacLikeHome, key: "b", kernel: HerdrCoreLocator.windowsKernel) == .notAMac)
-        #expect(await linuxWithMacLikeHome.journal.isEmpty)
+        let notMac = InMemoryHostFiles(home: macHome)
+        #expect(await rig.copy(to: notMac, key: "a", kernel: nil) == .notAMac)
+        #expect(await notMac.journal.isEmpty)
+        #expect(await rig.copy(to: macWithoutKernel(), key: "b", kernel: nil) == .sent(2, failed: false))
     }
 
-    @Test func aHostWithNoKernelYetIsAMacWhenItsHomeIsUnderUsers() async throws {
+    @Test func aHostThatCannotSayWhatItIsWaitsForItsKernelAndThenIsCopied() async throws {
         let rig = try rig()
         defer { rig.cleanUp() }
-        #expect(await rig.copy(to: InMemoryHostFiles(home: "/home/dev"), key: "a", kernel: nil) == .notAMac)
-        #expect(await rig.copy(to: InMemoryHostFiles(home: #"C:\Users\dev"#), key: "b", kernel: nil) == .notAMac)
-        #expect(await rig.copy(to: InMemoryHostFiles(home: macHome), key: "c", kernel: nil) == .sent(2, failed: false))
+        let host = InMemoryHostFiles(home: macHome)
+        await host.setStatusFailure(TransportError.hostFeatureUnavailable(feature: "Chat"))
+        #expect(await rig.copy(to: host, kernel: nil) == .unknownPlatform)
+        #expect(await host.journal.isEmpty)
+        #expect(!rig.shouldAttempt(kernel: nil))
+
+        #expect(rig.shouldAttempt(kernel: darwin))
+        #expect(await rig.copy(to: host, kernel: darwin) == .sent(2, failed: false))
+    }
+
+    @Test func aLinkThatFailsWhileAskingWhatTheHostIsIsRetriedNotSetAside() async throws {
+        let rig = try rig()
+        defer { rig.cleanUp() }
+        let host = macWithoutKernel()
+        await host.setStatusFailure(TransportError.sshUnreachable(detail: "gone"))
+        let outcome = await rig.copy(to: host, kernel: nil)
+        #expect(outcome.needsRetry)
+        #expect(rig.shouldAttempt(kernel: nil))
+
+        await host.setStatusFailure(nil)
+        #expect(await rig.copy(to: host, kernel: nil) == .sent(2, failed: false))
     }
 
     @Test func eachHostIsSentTheReportsOnItsOwn() async throws {
@@ -125,7 +173,7 @@ struct DiagnosticsHostSyncTests {
         #expect(await rig.copy(to: host, kernel: darwin) == .sent(2, failed: false))
         #expect(await host.files[existing] == Data("from an earlier install".utf8))
         #expect(await host.writes.count == 1)
-        #expect(!rig.sync.shouldAttempt(hostKey: "mac", generation: 1))
+        #expect(!rig.shouldAttempt(kernel: darwin))
     }
 
     @Test func aFolderThatCannotBeMadeLeavesEverythingForTheNextTryOnTheSameConnection() async throws {
@@ -137,7 +185,7 @@ struct DiagnosticsHostSyncTests {
         #expect(outcome == .sent(0, failed: true))
         #expect(outcome.needsRetry)
         #expect(rig.store.pending(for: "mac").count == 2)
-        #expect(rig.sync.shouldAttempt(hostKey: "mac", generation: 1))
+        #expect(rig.shouldAttempt(kernel: darwin))
 
         await host.setFolderFailure(nil)
         #expect(await rig.copy(to: host, kernel: darwin) == .sent(2, failed: false))
@@ -151,7 +199,7 @@ struct DiagnosticsHostSyncTests {
         let outcome = await rig.copy(to: host, kernel: darwin)
         #expect(outcome.needsRetry)
         #expect(rig.store.pending(for: "mac").count == 2)
-        #expect(rig.sync.shouldAttempt(hostKey: "mac", generation: 1))
+        #expect(rig.shouldAttempt(kernel: darwin))
 
         await host.setReplaceFailure(nil)
         #expect(await rig.copy(to: host, kernel: darwin) == .sent(2, failed: false))
@@ -164,7 +212,7 @@ struct DiagnosticsHostSyncTests {
         let host = InMemoryHostFiles(home: macHome)
         await host.setHomeFailure(TransportError.sshUnreachable(detail: "gone"))
         #expect(await rig.copy(to: host, kernel: darwin).needsRetry)
-        #expect(rig.sync.shouldAttempt(hostKey: "mac", generation: 1))
+        #expect(rig.shouldAttempt(kernel: darwin))
         await host.setHomeFailure(nil)
         #expect(await rig.copy(to: host, kernel: darwin) == .sent(2, failed: false))
     }

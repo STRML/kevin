@@ -28,6 +28,7 @@ actor InMemoryHostFiles: HostServices {
     private var losesConnectionWithAnswer = false
     private var replaceFailure: (any Error)?
     private var homeFailure: (any Error)?
+    private var statusFailure: (any Error)?
     private let home: String
 
     init(files: [String: Data] = [:], home: String = "/home/dev") {
@@ -105,6 +106,17 @@ actor InMemoryHostFiles: HostServices {
     /// Asking for the home folder fails with this, as on a Host whose link is down.
     func setHomeFailure(_ failure: (any Error)?) {
         homeFailure = failure
+    }
+
+    /// Stating a path fails with this, as on a transport that cannot.
+    func setStatusFailure(_ failure: (any Error)?) {
+        statusFailure = failure
+    }
+
+    func fileStatus(atPath path: String) async throws -> RemoteFileStatus? {
+        if let statusFailure { throw statusFailure }
+        if let file = files[path] { return RemoteFileStatus(kind: .regular, size: UInt64(file.count)) }
+        return folders.contains(path) ? RemoteFileStatus(kind: .directory, size: nil) : nil
     }
 
     func hostHomeDirectory() async throws -> String {
