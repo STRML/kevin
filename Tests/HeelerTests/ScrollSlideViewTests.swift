@@ -313,9 +313,11 @@ struct ScrollSlideViewTests {
             try await Task.sleep(for: .milliseconds(17))
         }
         let costs = rig.view.slideTickMilliseconds
+        let compensations = rig.view.slideCompensations
+        let pinnedStrips = strips(rig.view).count
         rig.view.liftSlide(gliding: false)
-        guard costs.count >= 30 else {
-            Issue.record("only \(costs.count) slide ticks were measured")
+        guard costs.count >= 60, compensations >= 4, pinnedStrips == 2 else {
+            Issue.record("not the load the gate needs: \(costs.count) ticks (60 wanted), \(compensations) compensations (4 wanted of 6 frames), \(pinnedStrips) pinned strips (2 wanted)")
             await rig.session?.end()
             return
         }
@@ -324,7 +326,7 @@ struct ScrollSlideViewTests {
         let p95 = sorted[Int(Double(costs.count) * 0.95)]
         let worst = sorted[costs.count - 1]
         let passed = mean < 4 && p95 < 8 && worst < 16
-        print("SCROLLGATE tickCost \(passed ? "PASS" : "FAIL") ticks=\(costs.count) msMean=\(mean) msP95=\(p95) msMax=\(worst) (budget mean 4, p95 8, max 16 of a 16.7 ms tick, pinned drag, 6 frames landing)")
+        print("SCROLLGATE tickCost \(passed ? "PASS" : "FAIL") ticks=\(costs.count) msMean=\(mean) msP95=\(p95) msMax=\(worst) compensations=\(compensations) pinnedStrips=\(pinnedStrips) (budget mean 4, p95 8, max 16 of a 16.7 ms tick, pinned drag, 6 frames landing)")
         #expect(passed, "ticks \(costs.count), mean \(mean) ms, p95 \(p95) ms, max \(worst) ms")
         await rig.session?.end()
     }

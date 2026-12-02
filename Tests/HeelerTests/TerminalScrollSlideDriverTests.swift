@@ -18,6 +18,8 @@ struct TerminalScrollSlideDriverTests {
         var unreadable = false
         /// Rows the screen is shorter by, as after a resize.
         var drop = 0
+        /// Rows at the top left empty, as a screen with a blank margin.
+        var blankTop = 0
         var eligible = true
         var canPin = true
         var pinned: [TerminalPinnedBands] = []
@@ -32,6 +34,7 @@ struct TerminalScrollSlideDriverTests {
 
         var rows: [String] {
             (0..<(rowCount - drop)).map { index in
+                if index < blankTop { return "" }
                 if index < header { return "header \(index)" }
                 if index >= rowCount - footer { return "input \(index)" }
                 return "line \(top + index) of the document"
@@ -247,6 +250,22 @@ struct TerminalScrollSlideDriverTests {
         #expect(upFake.shown.last?.offset == -70)
         up.tick(at: ms(40))
         #expect(upFake.shown.last?.offset == -10)
+    }
+
+    @Test func aFrameWhoseOnlyEligibleRowIsTheHiddenEndHasNoProbeAndWaitsOnTheToken() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        fake.blankTop = 2
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        fake.paint(row: fake.rowCount - 1)
+        driver.tick(at: ms(24))
+        driver.tick(at: ms(32))
+        #expect(fake.shown.last?.offset == 70)
+        driver.tick(at: ms(40))
+        #expect(fake.shown.last?.offset == 10)
     }
 
     @Test func aTokenThatFirstChangesOnTheLastWaitingTickStillWaitsOneMoreFrame() {
