@@ -170,9 +170,12 @@ struct ClaudeSessionFrameTests {
             frames.reset()
             let start = CACurrentMediaTime()
             snapshot = await engine.loadOlder(context: context, automatic: false)
-            while snapshot.older == .loading {
+            var searches = 0
+            while snapshot.older == .loading, searches < 400 {
                 snapshot = await engine.loadOlder(context: context, automatic: false)
+                searches += 1
             }
+            #expect(snapshot.older != .loading, "page \(page) still searched after \(searches) requests")
             _ = await show(snapshot)
             timeline.setContentOffset(.zero, animated: false)
             window.layoutIfNeeded()
@@ -203,6 +206,9 @@ struct ClaudeSessionFrameTests {
         print(
             "PERF claude.session.olderScroll contentPt=\(Int(timeline.contentSize.height)) worstStepMs=\(String(format: "%.1f", olderStepWorst)) "
                 + "longestGapMs=\(String(format: "%.1f", frames.longestGapMs)) footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
+        #expect(snapshot.older == .reachedStart && snapshot.windowStart == 0, "the reader stopped at \(snapshot.older) after \(page) pages")
+        let grown = Self.footprintMB() - baseline
+        #expect(grown < 40, "paging back to the start grew the footprint \(grown) MB; the bar is 40 MB")
         #expect((gaps.last ?? 0) < 250, "an append blocked the main thread for \(gaps.last ?? 0) ms")
         #expect(worstPage.gap < 250, "an older page blocked the main thread for \(worstPage.gap) ms")
     }
