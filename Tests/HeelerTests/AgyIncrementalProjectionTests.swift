@@ -176,4 +176,47 @@ struct AgyIncrementalProjectionTests {
             }
         }
     }
+
+    /// A planner step that shows its command, and a record written just before it with the same step index and
+    /// another command, so the pairs of calls and results stay as they were.
+    private static func duplicatePair(in lines: [ChatLine]) -> (index: Int, earlier: ChatLine)? {
+        for index in lines.indices.dropFirst(160) {
+            let changed = edited(lines[index])
+            guard changed.data != lines[index].data, lines[index].data.range(of: Data("view_file".utf8)) != nil
+            else { continue }
+            return (index, ChatLine(offset: lines[index - 1].offset + 1, length: changed.length, data: changed.data))
+        }
+        return nil
+    }
+
+    @Test func aRecordWrittenBeforeALoadedOneWithItsStepIndexTakesOverItsRowLikeAFreshProjection() throws {
+        let lines = Self.conversationLines(steps: 300)
+        let pair = try #require(Self.duplicatePair(in: lines))
+        var reducer = AgyTranscriptReducer()
+        reducer.append(lines)
+        let context = ChatProjectionContext(windowStart: 0, activity: .working)
+        let before = reducer.transcript(context)
+        reducer.append([pair.earlier])
+        var all = lines
+        all.insert(pair.earlier, at: pair.index)
+        let fresh = Self.projected(all)
+        #expect(reducer.transcript(context) == fresh, "the row kept what the later record said")
+        #expect(fresh != before, "the earlier record changed no row, so it tested nothing")
+    }
+
+    @Test func droppingTheEarlierRecordOfTwoWithOneStepIndexLetsTheLaterOneShowLikeAFreshProjection() throws {
+        let lines = Self.conversationLines(steps: 300)
+        let pair = try #require(Self.duplicatePair(in: lines))
+        var all = lines
+        all.insert(pair.earlier, at: pair.index)
+        var reducer = AgyTranscriptReducer()
+        reducer.append(all)
+        let wins = reducer.transcript(ChatProjectionContext(windowStart: 0, activity: .working))
+        reducer.drop(before: lines[pair.index].offset)
+        let context = ChatProjectionContext(windowStart: lines[pair.index].offset, activity: .working)
+        var never = AgyTranscriptReducer()
+        never.append(Array(lines[pair.index...]))
+        #expect(reducer.transcript(context) == never.transcript(context))
+        #expect(wins != Self.projected(lines), "the earlier record changed no row, so it tested nothing")
+    }
 }
