@@ -5475,7 +5475,7 @@ extension ConsoleStore {
             makeSession: { [weak self] hostID, generation in
                 SwarmTerminalStore(
                     hostID: hostID, generation: generation,
-                    runTerminal: { request, handler in
+                    runTerminal: { [weak self] request, handler in
                         guard let self else { throw TransportError.cancelled }
                         let terminal = try await self.attachSwarmBoard(on: hostID, request)
                         try await handler.runEndingSession(terminal)
