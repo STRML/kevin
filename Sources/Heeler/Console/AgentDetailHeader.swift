@@ -186,19 +186,12 @@ struct AgentDetailHeader: View {
         }
         .padding(.leading, trailingSafeInset)
         .foregroundStyle(palette.foreground)
-        .toolbar {
-            if controlPlacement == .horizontalToolbar, movesConsoleTabsForTyping, let consoleTabs {
-                ToolbarItem(placement: .topBarLeading) {
-                    ConsoleTabsMenu(control: consoleTabs)
-                }
-            }
-        }
     }
 
     @ViewBuilder
     private var leadingSlot: some View {
         if controlPlacement != .verticalToolbar {
-            if let onBack {
+            if let onBack, controlPlacement == .floating {
                 AgentDetailHeaderBackButton(attentionCount: attentionCount, action: onBack)
                     .frame(
                         width: showsTitle
@@ -355,14 +348,32 @@ struct AgentDetailHeaderBarControls: ToolbarContent {
     var actions: [AgentDetailHeaderAction] = []
     var surfaceSwitch: AgentDetailSurfaceSwitch?
     var details: [AgentDetailHeaderDetails.Line] = []
+    var onBack: (() -> Void)?
+    var attentionCount = 0
+    var showsTrailingControls = true
+    @Environment(\.consoleTabs) private var consoleTabs
+    @Environment(\.movesConsoleTabsForTyping) private var movesConsoleTabsForTyping
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            AgentDetailHeaderTrailingControls(
-                palette: palette, isExpanded: $isExpanded, actions: actions,
-                surfaceSwitch: surfaceSwitch, details: details)
+        if let onBack {
+            ToolbarItem(placement: .topBarLeading) {
+                AgentDetailHeaderBackButton(attentionCount: attentionCount, action: onBack)
+            }
+            .toolbarItemBackground(.hidden)
         }
-        .toolbarItemBackground(.hidden)
+        if movesConsoleTabsForTyping, let consoleTabs {
+            ToolbarItem(placement: .topBarLeading) {
+                ConsoleTabsMenu(control: consoleTabs)
+            }
+        }
+        if showsTrailingControls {
+            ToolbarItem(placement: .topBarTrailing) {
+                AgentDetailHeaderTrailingControls(
+                    palette: palette, isExpanded: $isExpanded, actions: actions,
+                    surfaceSwitch: surfaceSwitch, details: details)
+            }
+            .toolbarItemBackground(.hidden)
+        }
     }
 }
 
@@ -788,7 +799,8 @@ extension View {
         surfaceSwitch: AgentDetailSurfaceSwitch? = nil,
         onBack: (() -> Void)? = nil,
         details: [AgentDetailHeaderDetails.Line] = [],
-        attentionCount: Int = 0
+        attentionCount: Int = 0,
+        showsHorizontalTrailingControls: Bool = true
     ) -> some View {
         toolbar {
             #if compiler(>=6.4)
@@ -797,18 +809,14 @@ extension View {
                     isExpanded: isExpanded, actions: actions,
                     surfaceSwitch: surfaceSwitch, onBack: onBack, details: details,
                     attentionCount: attentionCount)
-            } else if placement == .horizontalToolbar {
-                AgentDetailHeaderBarControls(
-                    palette: palette, isExpanded: isExpanded, actions: actions,
-                    surfaceSwitch: surfaceSwitch, details: details)
             }
-            #else
+            #endif
             if placement == .horizontalToolbar {
                 AgentDetailHeaderBarControls(
                     palette: palette, isExpanded: isExpanded, actions: actions,
-                    surfaceSwitch: surfaceSwitch, details: details)
+                    surfaceSwitch: surfaceSwitch, details: details, onBack: onBack,
+                    attentionCount: attentionCount, showsTrailingControls: showsHorizontalTrailingControls)
             }
-            #endif
         }
     }
 

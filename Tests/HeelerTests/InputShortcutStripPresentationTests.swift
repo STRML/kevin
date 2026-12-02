@@ -203,8 +203,9 @@ struct InputShortcutStripPresentationTests {
                     closeAgent: nil, backToConsole: {}),
                 toggleKeyboard: {}, switchKeyboard: {}, keyboardControl: TerminalKeyboardControl(),
                 sendQuickKey: { _ in }, paste: { _ in }, showComposer: {}, restoreComposerThen: { $0() })
+            let measurement = BarMeasurement()
             func content(keyboardUp: Bool) -> some View {
-                MountedDetail(keyboardUp: keyboardUp, interactions: interactions)
+                MountedDetail(keyboardUp: keyboardUp, interactions: interactions, measurement: measurement)
                     .environment(\.movesConsoleTabsForTyping, keyboardUp)
                     .environment(\.consoleTabs, ConsoleTabsControl(tabs: [.agents, .settings], selection: .agents, select: { _ in }))
                     .environment(\.horizontalSizeClass, width == 744 ? .regular : .compact)
@@ -231,19 +232,30 @@ struct InputShortcutStripPresentationTests {
 
             func switcher(atTop: Bool, restingTop: CGFloat? = nil) async throws -> TerminalAgentSwitcherBar {
                 let deadline = ContinuousClock.now + .seconds(5)
+                var actualBand = CGRect.null
+                var switcherFrame = CGRect.null
+                var canvasTop: CGFloat?
                 repeat {
                     window.layoutIfNeeded()
-                    if let bar = Self.descendant(TerminalAgentSwitcherBar.self, in: host.view), bar.chips.count == items.count,
+                    if let native = Self.descendant(UINavigationBar.self, in: window) {
+                        actualBand = native.convert(native.bounds, to: window)
+                    }
+                    if let bar = Self.descendant(TerminalAgentSwitcherBar.self, in: host.view),
                        let canvas = host.view.viewWithTag(70301) {
-                        let frame = bar.convert(bar.bounds, to: window)
-                        let canvasTop = canvas.convert(canvas.bounds, to: window).minY
-                        if atTop, frame.maxY < bounds.midY, canvasTop >= frame.maxY - 1 { return bar }
-                        if !atTop, abs(frame.maxY - bounds.maxY) <= 1,
-                           restingTop.map({ abs(canvasTop - $0) <= 1 }) ?? true { return bar }
+                        switcherFrame = bar.convert(bar.bounds, to: window)
+                        let canvasY = canvas.convert(canvas.bounds, to: window).minY
+                        canvasTop = canvasY
+                        if let measured = measurement.band, actualBand.height >= AgentDetailHeader.controlSize,
+                           abs(measured.bottom - actualBand.maxY) <= 1, bar.chips.count == items.count {
+                            if atTop, switcherFrame.maxY < bounds.midY { return bar }
+                            if !atTop, abs(switcherFrame.maxY - bounds.maxY) <= 1,
+                               restingTop.map({ abs(canvasY - $0) <= 1 }) ?? true { return bar }
+                        }
                     }
                     try await Task.sleep(for: .milliseconds(10))
                 } while ContinuousClock.now < deadline
-                throw LayoutError.switcherDidNotReachEdge(atTop: atTop)
+                throw LayoutError(atTop: atTop, measured: measurement.band, native: actualBand,
+                    switcher: switcherFrame, canvasTop: canvasTop)
             }
             func visibleChips(_ bar: TerminalAgentSwitcherBar) -> [TerminalAgentChip] {
                 bar.chips.filter { bar.bounds.contains($0.convert($0.bounds, to: bar)) }
@@ -263,7 +275,7 @@ struct InputShortcutStripPresentationTests {
             let band = nativeBar.convert(nativeBar.bounds, to: window)
             #expect(nativeBar.traitCollection.horizontalSizeClass == (width == 744 ? .regular : .compact))
             try #require(!nativeBar.isHidden && nativeBar.alpha > 0 && band.height >= AgentDetailHeader.controlSize)
-            #expect(row.minY >= band.maxY - 1, "Switcher \(row) is covered by native navigation bar \(band)")
+            #expect(abs(row.minY - band.maxY) <= 1, "Switcher \(row) must sit directly below native navigation bar \(band)")
             #expect(abs(row.minX) <= 1)
             #expect(abs(row.width - bottomSize.width) <= 1 && abs(row.height - bottomSize.height) <= 1)
             let chips = visibleChips(top)
@@ -278,7 +290,8 @@ struct InputShortcutStripPresentationTests {
             var frames: [(String, CGRect)] = []
             for label in headerLabels + switcherLabels {
                 let isHeaderControl = headerLabels.contains(label)
-                let control = try #require((isHeaderControl ? nativeControls : controls)[label], "Missing \(label)")
+                let candidates = isHeaderControl ? nativeControls : controls
+                let control = try #require(candidates[label], "Missing \(label) among \(candidates.keys.sorted())")
                 let frame = window.convert(control.accessibilityFrame, from: window.screen.coordinateSpace)
                 if isHeaderControl {
                     #expect(band.contains(CGPoint(x: frame.midX, y: frame.midY)), "\(label) sits outside the native bar")
@@ -309,10 +322,15 @@ struct InputShortcutStripPresentationTests {
             _ = try await switcher(atTop: false, restingTop: restingCanvasTop)
         }
 
+        @MainActor @Observable private final class BarMeasurement {
+            var band: NavigationBarBand?
+        }
+
         private struct MountedDetail: View {
             let keyboardUp: Bool
             let interactions: AgentDirectInputChromeContext.Interactions
-            @State private var bar: NavigationBarBand?
+            let measurement: BarMeasurement
+            private var bar: NavigationBarBand? { measurement.band }
 
             private var placement: AgentDetailHeaderControlPlacement {
                 AgentDetailHeaderControlPlacement(headerSharesBar: AgentDetailHeader.levelsWithBar(bar), usesVerticalToolbar: false)
@@ -331,7 +349,7 @@ struct InputShortcutStripPresentationTests {
                         }
                         .detailHeaderBarControls(placement, palette: .system, isExpanded: .constant(false),
                             actions: [], surfaceSwitch: surface)
-                        .background { NavigationBarTopReader { bar = $0 } }
+                        .background { NavigationBarTopReader { measurement.band = $0 } }
                 }
             }
 
@@ -357,7 +375,13 @@ struct InputShortcutStripPresentationTests {
             }
         }
 
-        private enum LayoutError: Error { case switcherDidNotReachEdge(atTop: Bool) }
+        private struct LayoutError: Error {
+            let atTop: Bool
+            let measured: NavigationBarBand?
+            let native: CGRect
+            let switcher: CGRect
+            let canvasTop: CGFloat?
+        }
 
         private static func descendant<V: UIView>(_ type: V.Type, in view: UIView) -> V? {
             if let match = view as? V { return match }

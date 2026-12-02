@@ -8,7 +8,7 @@ import UIKit
 @MainActor
 @Suite("Keys keyboard", .serialized)
 struct TerminalKeysKeyboardTests {
-    @Test func nativeKeyboardPlacesTheShellInputRowInItsHeaderAndReturnsItsHeightToGhostty() async throws {
+    @Test func nativeKeyboardMovesTheShellRowUnderTheHeaderAndGhosttyOccupiesTheReleasedBottomEdge() async throws {
         let suite = "shell-nav-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -49,15 +49,19 @@ struct TerminalKeysKeyboardTests {
         let surface = try #require(descendant(HeelerTerminalView.self, in: host.view))
         let bottom = try #require(descendant(PinnedPasteView.self, in: host.view))
         let bottomY = bottom.convert(bottom.bounds, to: host.view).midY
-        let before = surface.bounds.height
+        let before = surface.convert(surface.bounds, to: host.view)
         preferences.navigationAtTopWhileTyping = true
         defaults.set(preferences.rawValue, forKey: TerminalKeyConfiguration.defaultsKey)
         try #require(await Self.eventually {
             window.layoutIfNeeded()
             guard let top = descendant(PinnedPasteView.self, in: host.view) else { return false }
-            return top.convert(top.bounds, to: host.view).midY + 44 < bottomY && surface.bounds.height > before + 47
+            return top.convert(top.bounds, to: host.view).midY + 48 < bottomY
         })
-        #expect(abs(surface.bounds.height - before - 48) <= 1)
+        let paste = try #require(descendant(PinnedPasteView.self, in: host.view))
+        let topRowBottom = paste.convert(paste.bounds, to: host.view).midY + 24
+        let after = surface.convert(surface.bounds, to: host.view)
+        #expect(abs(after.minY - topRowBottom) <= 1, "Ghostty \(after) must start below the 48-point input row")
+        #expect(abs(after.maxY - before.maxY - 48) <= 1, "Ghostty before \(before), after \(after)")
     }
 
     @Test func movingABottomTabBarRebasesAnAlreadyVisibleKeyboardWithoutAnotherFrame() async throws {

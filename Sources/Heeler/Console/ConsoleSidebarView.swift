@@ -238,6 +238,7 @@ extension ConsoleView {
                 horizontalSizeClass: horizontalSizeClass,
                 size: geometry.size,
                 safeAreaInsets: geometry.safeAreaInsets)
+            let measuresDetailBar = horizontalSizeClass == .regular || movesTabsForTyping
             NavigationSplitView(
                 columnVisibility: splitVisibilityBinding(for: tab, presentation: presentation),
                 preferredCompactColumn: compactColumn(for: tab)
@@ -272,7 +273,7 @@ extension ConsoleView {
                                 \.detailTopChromeInset,
                                 horizontalSizeClass == .regular ? detailTopInset(for: tab) : 0)
                             .environment(
-                                \.detailBarRow, horizontalSizeClass == .regular ? detailBar : nil)
+                                \.detailBarRow, measuresDetailBar ? detailBar : nil)
                             .environment(\.detailSurfaceEdges, detailSurfaceEdges(for: tab))
                             .environment(\.revealDetailSidebar, sidebarReveal(for: tab))
                             .environment(\.consoleHostFilter, hostFilter)
@@ -295,7 +296,7 @@ extension ConsoleView {
                                 }
                             }
                             .background {
-                                if horizontalSizeClass == .regular {
+                                if measuresDetailBar {
                                     NavigationBarTopReader { detailBar = $0 }
                                 }
                             }

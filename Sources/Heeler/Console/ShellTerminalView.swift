@@ -434,7 +434,7 @@ struct ShellTerminalView: View {
                 headerControlPlacement, palette: themePalette,
                 isExpanded: $isBackHeaderExpanded,
                 actions: backHeaderActions,
-                onBack: showsBackButton && usesVerticalToolbar
+                onBack: showsBackButton
                     ? {
                         guard !isReturning else { return }
                         Task { await goBack() }
