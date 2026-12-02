@@ -426,20 +426,24 @@ struct AgentChatSurfaceView: View {
     }
 
     private var headerStatusTitle: String? {
-        if case .reconnecting(let seconds) = chat?.catchUpPresentation {
+        if case .reconnecting(let seconds) = catchUpPresentation {
             return String(localized: "Reconnecting to \(agent.hostName)… \(seconds) s")
         }
         if let recovery = console.connectionRecoveryTitle(for: agent.hostID) { return recovery }
         if isCheckingAntigravityConversation { return String(localized: "Checking conversation…") }
-        switch chat?.catchUpPresentation {
+        switch catchUpPresentation {
         case .updating: return String(localized: "Updating…")
         case .upToDate: return String(localized: "Up to date")
         case .reconnecting, .none: return nil
         }
     }
 
+    private var catchUpPresentation: ChatCatchUp.Presentation {
+        chat?.catchUpPresentation ?? ChatCatchUp.Presentation.none
+    }
+
     private var isHeaderStatusSettled: Bool {
-        chat?.catchUpPresentation == .upToDate
+        catchUpPresentation == .upToDate
     }
 
     private var showsChatInput: Bool {
