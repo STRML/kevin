@@ -244,6 +244,7 @@ struct ConsoleView: View {
                 listPresentation.pruneHostFilter(keeping: consoleHosts)
             }
             .environment(\.consoleCommandRegistry, commandRegistry)
+            .environment(\.consoleTabs, tabsControl(selecting: currentTab))
             .focusedSceneValue(\.consoleCommandTarget, commandTarget)
     }
 

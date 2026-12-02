@@ -555,6 +555,33 @@ extension EnvironmentValues {
     @Entry var revealDetailSidebar: (@MainActor @Sendable () -> Void)? = nil
     @Entry var showsDetailBackButton = false
     @Entry var consoleHostFilter: Set<Host.ID> = []
+    /// The Console's tabs, for any screen drawn where its tab bar is out of reach.
+    @Entry var consoleTabs: ConsoleTabsControl? = nil
+}
+
+/// The Console's tabs in the order the tab bar shows them, the one now selected
+/// and what a pick does. `ConsoleTabsMenu` draws it.
+struct ConsoleTabsControl: Sendable {
+    let tabs: [ConsoleTab]
+    let selection: ConsoleTab
+    let select: @MainActor @Sendable (ConsoleTab) -> Void
+}
+
+struct ConsoleTabsMenu: View {
+    let control: ConsoleTabsControl
+
+    var body: some View {
+        Menu {
+            Picker("Tabs", selection: Binding(get: { control.selection }, set: { control.select($0) })) {
+                ForEach(control.tabs) { @Sendable item in
+                    Label(item.title, systemImage: item.symbol).tag(item)
+                }
+            }
+        } label: {
+            Label("Tabs", systemImage: "line.3.horizontal")
+        }
+        .accessibilityIdentifier("console.tab-menu")
+    }
 }
 
 struct NavigationBarBand: Equatable {

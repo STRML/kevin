@@ -573,16 +573,11 @@ extension ConsoleView {
 
     /// Every tab, for a compact list whose tab bar the keyboard covers.
     func tabMenu(for tab: ConsoleTab) -> some View {
-        Menu {
-            Picker("Tabs", selection: Binding(get: { tab }, set: { selectTab($0) })) {
-                ForEach(shownTabs) { @Sendable item in
-                    Label(item.title, systemImage: item.symbol).tag(item)
-                }
-            }
-        } label: {
-            Label("Tabs", systemImage: "line.3.horizontal")
-        }
-        .accessibilityIdentifier("console.tab-menu")
+        ConsoleTabsMenu(control: tabsControl(selecting: tab))
+    }
+
+    func tabsControl(selecting tab: ConsoleTab) -> ConsoleTabsControl {
+        ConsoleTabsControl(tabs: shownTabs, selection: tab) { selectTab($0) }
     }
 
     func wideSidebarListMenus(for tab: ConsoleTab) -> some View {
