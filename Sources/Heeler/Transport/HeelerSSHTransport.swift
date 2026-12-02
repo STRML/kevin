@@ -3985,9 +3985,6 @@ actor HeelerSSHTransport: Transport {
         do {
             let lease = try await channelAdmission.acquire(.attach)
             admissionLease = lease
-            if request.target == .swarmBoard {
-                return try await attachSwarmBoard(request, lease: lease)
-            }
             let socketPath = try await resolvedSocketPath()
             let selectedAttachCommand = Self.attachCommand(
                 agentAttachCommand: attachCommand,
@@ -4070,48 +4067,60 @@ actor HeelerSSHTransport: Transport {
         }
     }
 
-    /// The swarm board's PTY: the same pumps and session as an attach, but with no
-    /// herdr socket, API or probe filter, and the board's own command. Called
-    /// with the channel state `.opening` and the lease held, as `attachTerminal`
-    /// leaves them, and throws into its cleanup.
-    private func attachSwarmBoard(
-        _ request: TerminalAttachRequest, lease: SSHChannelAdmissionLease
-    ) async throws -> TerminalAttachSession {
-        let channel: any HeelerSSHAttachChannel
+    /// The swarm board's PTY: the same pumps, admission and session as an attach, but with no
+    /// herdr socket, API or probe filter, and the board's own command.
+    func attachSwarmBoard(_ request: TerminalAttachRequest) async throws -> TerminalAttachSession {
+        guard request.target == .swarmBoard else {
+            throw TransportError.channelFailed(detail: String(localized: "Not the swarm board."))
+        }
+        guard terminalChannelStates[request.target] == nil else {
+            throw TransportError.terminalChannelAlreadyOpen
+        }
+        terminalChannelStates[request.target] = .opening
+        var admissionLease: SSHChannelAdmissionLease?
         do {
-            channel = try await connection.openPTY(
-                command: SwarmBoardCommand.execLine,
-                columns: request.cols,
-                rows: request.rows,
-                timeout: requestTimeout)
-        } catch {
-            if let error = error as? TransportError { throw error }
-            throw await mapOperationError(error)
-        }
-        let outputGate = HeelerSSHAttachOutputGate()
-        let input = TerminalAttachInputQueue()
-        nextTerminalReaderID &+= 1
-        let readerID = nextTerminalReaderID
-        terminalChannelStates[request.target] = .streaming(readerID: readerID)
-        let readerTask = Task {
-            await self.runAttachChannel(
-                target: request.target,
-                readerID: readerID,
-                channel: channel,
-                admissionLease: lease,
+            let lease = try await channelAdmission.acquire(.attach)
+            admissionLease = lease
+            let channel: any HeelerSSHAttachChannel
+            do {
+                channel = try await connection.openPTY(
+                    command: SwarmBoardCommand.execLine,
+                    columns: request.cols,
+                    rows: request.rows,
+                    timeout: requestTimeout)
+            } catch {
+                if let error = error as? TransportError { throw error }
+                throw await mapOperationError(error)
+            }
+            let outputGate = HeelerSSHAttachOutputGate()
+            let input = TerminalAttachInputQueue()
+            nextTerminalReaderID &+= 1
+            let readerID = nextTerminalReaderID
+            terminalChannelStates[request.target] = .streaming(readerID: readerID)
+            let readerTask = Task {
+                await self.runAttachChannel(
+                    target: request.target,
+                    readerID: readerID,
+                    channel: channel,
+                    admissionLease: lease,
+                    input: input,
+                    output: outputGate,
+                    attachCommand: "swarm",
+                    dropsStartupProbe: false)
+            }
+            return TerminalAttachSession(
+                output: outputGate.makeOutput,
                 input: input,
-                output: outputGate,
-                attachCommand: "swarm",
-                dropsStartupProbe: false)
-        }
-        return TerminalAttachSession(
-            output: outputGate.makeOutput,
-            input: input,
-            onEndStarted: outputGate.beginExplicitEnd
-        ) {
-            input.finish()
-            readerTask.cancel()
-            await readerTask.value
+                onEndStarted: outputGate.beginExplicitEnd
+            ) {
+                input.finish()
+                readerTask.cancel()
+                await readerTask.value
+            }
+        } catch {
+            if let admissionLease { await admissionLease.release() }
+            terminalChannelStates.removeValue(forKey: request.target)
+            throw error
         }
     }
 

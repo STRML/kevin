@@ -202,4 +202,77 @@ struct SwarmTabStoreTests {
         store.select(two)
         #expect(store.selectedHostID == one)
     }
+
+    // MARK: Sessions
+
+    private func makeSessionStore(_ probe: Probe, made: @escaping @MainActor (UUID, UInt64?) -> Void = { _, _ in })
+        -> SwarmTabStore
+    {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        return SwarmTabStore(
+            probe: { try await probe.ask($0) }, defaults: defaults, sleep: { _ in },
+            makeSession: { id, generation in
+                made(id, generation)
+                return SwarmTerminalStore(hostID: id, generation: generation, runTerminal: { _, _ in })
+            })
+    }
+
+    @Test func aBoardIsStartedOnceAndKeptThroughTabSwitchesAndTheHostBeingAway() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        var made = 0
+        let store = makeSessionStore(probe) { _, _ in made += 1 }
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        let first = store.startSession(for: one)
+        #expect(first != nil)
+        #expect(store.startSession(for: one) === first)
+        #expect(store.session(for: one) === first)
+        store.update([connection(one, "a", generation: nil)])
+        #expect(store.startSession(for: one) === first)
+        #expect(made == 1)
+    }
+
+    @Test func aNewConnectionMakesANewBoardAndEndsTheOldOne() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let store = makeSessionStore(probe)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        let first = store.startSession(for: one)
+        store.update([connection(one, "a", generation: 2)])
+        await store.waitForProbes()
+        let second = store.startSession(for: one)
+        #expect(second !== first)
+        #expect(second?.generation == 2)
+    }
+
+    @Test func noBoardIsStartedForAHostWithoutTheCLIOrOneTakenOffTheList() async {
+        let probe = Probe()
+        probe.answer(one, .success(false))
+        probe.answer(two, .success(true))
+        let store = makeSessionStore(probe)
+        store.update([connection(one, "a", generation: 1), connection(two, "b", generation: 1)])
+        await store.waitForProbes()
+        #expect(store.startSession(for: one) == nil)
+        #expect(store.startSession(for: two) != nil)
+        store.update([connection(one, "a", generation: 1)])
+        #expect(store.session(for: two) == nil)
+    }
+
+    @Test func theBellsOfEveryBoardAddUpAndClearWithTheirBoard() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        probe.answer(two, .success(true))
+        let store = makeSessionStore(probe)
+        store.update([connection(one, "a", generation: 1), connection(two, "b", generation: 1)])
+        await store.waitForProbes()
+        let first = store.startSession(for: one)
+        let second = store.startSession(for: two)
+        first?.noteOutput(Data("\u{07}\u{07}".utf8))
+        second?.noteOutput(Data("\u{07}".utf8))
+        #expect(store.unseenBells == 3)
+        first?.clearBells()
+        #expect(store.unseenBells == 1)
+    }
 }
