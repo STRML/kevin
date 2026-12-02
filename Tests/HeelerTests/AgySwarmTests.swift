@@ -444,7 +444,7 @@ struct AgySwarmTests {
         #expect(reads == baselineReads)
     }
 
-    @MainActor @Observable private final class BoardPresentationState {
+    @MainActor @Observable final class BoardPresentationState {
         var open = false
     }
 
