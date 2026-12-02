@@ -305,6 +305,15 @@ struct SettingsView: View {
             HostFileCacheSettingsSection(cache: console.hostFileCache, remeasuring: chatCacheClears)
 
             Section {
+                NavigationLink {
+                    DiagnosticsSettingsView(store: .shared)
+                } label: {
+                    Label("Diagnostics", systemImage: "waveform.path.ecg")
+                }
+                .accessibilityIdentifier("settings.diagnostics")
+            }
+
+            Section {
                 ForEach(Self.aboutRows) { @Sendable row in
                     MainActorContent { aboutRow(row) }
                 }

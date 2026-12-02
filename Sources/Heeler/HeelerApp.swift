@@ -13,6 +13,7 @@ struct HeelerApp: App {
 
     init() {
         PerfTrace.startIfEnabled()
+        DiagnosticsRuntime.start()
         Task.detached(priority: .utility) {
             try? ImagePreparer.cleanupRemnants()
             try? FilePreparer.cleanupRemnants()

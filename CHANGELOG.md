@@ -9,8 +9,12 @@ Entries reference the pull request that made the change.
 
 ### Added
 
+<<<<<<< HEAD
 - Pick a swarm from large rows on the Swarms tab, each showing who is online, working or blocked, when the room last spoke, and a **Stalled** mark. Open an archived room read-only. A room opens as a hexagon hive drawn by the app (each hexagon at least 44 pt, tap one for its state and recent posts) or as the CLI's terminal hive, **Cards** or **Board**, and Heeler remembers your choice. (Kevin build 48)
 - Use the key row under the **Swarms** board: arrows, Enter, Esc, Tab, ⇧Tab and the board's own shortcuts (Space, `m`, `b`, `/`, `?`), with the same hide and show setting as the Agent terminal and a button that opens the full keyboard. (Kevin build 48)
+=======
+- See Kevin's own crashes, hangs and CPU or disk-write exceptions in **Settings › Diagnostics**, with the type, signal and top frames of each, and share one as a file. iOS hands them over at the next launch. Kevin copies each once to `~/Library/Logs/Kevin/diagnostics` on a connected Mac Host. TestFlight builds also note when the main thread stalls for 2 seconds, and which tab was open. (Kevin build 48)
+>>>>>>> 093af8968
 - Answer Claude Code’s **Heads up** tips above the Chat composer or tap a numbered choice in the cmux terminal while Claude continues working. (Kevin build 47)
 - Choose **Display** in an Agent’s menu to adjust Chat text, Terminal zoom, and spacing across the app. Compact is the default. The iPhone Composer puts its controls beside the draft and keeps more of the conversation visible with the keyboard open. (Kevin build 46)
 
