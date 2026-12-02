@@ -57,9 +57,13 @@ struct DiagnosticReport: Identifiable, Equatable, Sendable {
         if profile.total > 0 {
             diagnostic["stallID"] = hash(of: ["stall": Int(began.timeIntervalSince1970 * 1000)])
         }
-        if let first = profile.first { diagnostic["firstStack"] = ["frames": frameJSON(first)] }
+        if let first = profile.first {
+            let stack: [String: any Sendable] = ["frames": frameJSON(first)]
+            diagnostic["firstStack"] = stack
+        }
         if let top = profile.top {
-            diagnostic["topStack"] = ["count": top.count, "frames": frameJSON(top.stack)]
+            let stack: [String: any Sendable] = ["count": top.count, "frames": frameJSON(top.stack)]
+            diagnostic["topStack"] = stack
         }
         return made(.watchdog, date: began, diagnostic: diagnostic)
     }

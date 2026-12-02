@@ -114,7 +114,8 @@ enum DiagnosticsContext {
         ]
         if let chat = DiagnosticsBreadcrumbs.chat {
             json["program"] = chat.program
-            json["transcript"] = ["entries": chat.entries, "bytesRead": Int(clamping: chat.bytesRead)]
+            let transcript: [String: Int] = ["entries": chat.entries, "bytesRead": Int(clamping: chat.bytesRead)]
+            json["transcript"] = transcript
         }
         return json
     }
