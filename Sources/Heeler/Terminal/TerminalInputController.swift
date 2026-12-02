@@ -211,6 +211,7 @@ final class TerminalInputController {
         guard generation == liveGeneration, let acknowledgedWriter else {
             throw TerminalAttachInputError.sessionEnded
         }
+        pane?.predict(data, guessing: false)
         try await acknowledgedWriter(data)
     }
 
@@ -320,6 +321,7 @@ final class TerminalInputController {
         guard isEnabled, let writer, !text.isEmpty,
             text.unicodeScalars.allSatisfy({ $0.properties.generalCategory != .control })
         else { return false }
+        pane?.predict(Data(text.utf8), guessing: false)
         writer(Data(text.utf8))
         return true
     }
@@ -439,6 +441,8 @@ final class TerminalInputController {
         source: AttachUserMessageIndex.OutgoingSource
     ) {
         userMessageIndex.observeOutgoing(data, source: source)
+        // The pane draws what the user types before the write queue reaches it.
+        pane?.predict(data, guessing: source == .keystroke)
         writer(data)
     }
 
@@ -452,6 +456,7 @@ final class TerminalInputController {
         source: AttachUserMessageIndex.OutgoingSource
     ) {
         userMessageIndex.observeOutgoing(TerminalBracketedPaste.encode(text, bracketed: bracketed), source: source)
+        pane?.predictPaste()
         paster.paste(text)
     }
 

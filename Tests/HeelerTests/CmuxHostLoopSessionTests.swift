@@ -501,6 +501,18 @@ final class SteppedClock: Sendable {
         return try #require(Double(line["deadline"] ?? ""))
     }
 
+    /// A pane tells a quiet link from a dead one by the line the Host sends every five seconds.
+    @Test(.timeLimit(.minutes(1))) func theHostsAliveLineReachesTheReader() async throws {
+        let started = try await start()
+        try await connect(started)
+        await started.channel.emit(#"{"t":"alive","now":500}"#)
+        await started.channel.emit(#"{"t":"alive","now":505}"#)
+        try await drained(started.channel)
+        #expect(try await started.next() == .alive)
+        await started.channel.emit(#"{"t":"alive","now":510}"#)
+        #expect(try await started.next() == .alive)
+    }
+
     /// A phone's clock that runs fast would otherwise keep an old, higher reading of the Host's
     /// clock, and give commands longer on the Host than their callers wait.
     @Test func aClockThatDriftsApartStopsInflatingDeadlines() async throws {

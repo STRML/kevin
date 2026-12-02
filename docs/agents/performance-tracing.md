@@ -29,6 +29,7 @@ the newest eight.
 | `stat` | One second: frames, hitches, the time the main run loop spent awake (`busyMs`), and every span and count. |
 | `interval` | Work that waits: a Host read, rows built off the main actor. |
 | `event` | A moment: a Host's connection status. |
+| `event` `predict.*` | Predicted echo on a cmux pane. Every mark carries `pane=`, a random id of that pane's attach (never the pane's or Host's name), so two panes never meet. Per accepted operation: `predict.key` (`op`, the key count, `made=`, the ids of the guesses it made, logged before any paint), `predict.encoded` (a paint that carried or dropped a guess: `paint`, `new=` the ids it draws for the first time, so a paint that read two keys at once names both, and `drawn=` the count), `predict.fed` (a surface took those bytes; never logged for bytes dropped, evicted or left over with no surface) and `predict.tick` (the first display tick after that, a software proxy for the presented frame). Outcomes name guesses: `predict.reply` (`after_seq`, `queued` or `failed`), `predict.screen`, `predict.timer` and `predict.reset` carry `confirmed=` and `killed=` id lists, because a screen that empties the guesses may be a rollback. First-pixel proxy: `predict.key` to the `predict.tick` of the paint whose `new=` holds the guess. Time saved: `predict.key` to the `predict.screen` listing it in `confirmed=`. |
 
 Hitches also go to the unified log under category `Perf`, and spans to
 signposts (category `PerfTrace`) for Instruments.

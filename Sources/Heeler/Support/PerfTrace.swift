@@ -111,6 +111,14 @@ enum PerfTrace {
         PerfTraceSink.shared.write(record)
     }
 
+    /// Marks the first display tick after this call. The tick is a software proxy for the frame the
+    /// system presents, which the app cannot see.
+    @MainActor
+    static func eventAtNextFrame(_ name: StaticString, _ detail: @autoclosure () -> String = "") {
+        guard isEnabled else { return }
+        PerfTraceRecorder.shared.markAtNextFrame(name.description, detail())
+    }
+
     /// Marks a moment: a connection, a snapshot, a scenario's start.
     static func event(_ name: StaticString, _ detail: @autoclosure () -> String = "") {
         guard isEnabled else { return }
@@ -443,8 +451,21 @@ final class PerfTraceRecorder: NSObject {
         self.observer = observer
     }
 
+    private var marks: [(name: String, detail: String)] = []
+
+    func markAtNextFrame(_ name: String, _ detail: String) {
+        marks.append((name, detail))
+    }
+
     @objc private func tick(_ link: CADisplayLink) {
         let now = link.timestamp
+        for mark in marks {
+            var record = PerfRecord(time: CACurrentMediaTime(), kind: "event")
+            record.n = mark.name
+            record.d = mark.detail.isEmpty ? nil : mark.detail
+            PerfTraceSink.shared.write(record)
+        }
+        marks.removeAll()
         let interval = max(link.targetTimestamp - link.timestamp, 1.0 / 240)
         PerfMainThreadSampler.noteFrame(interval: interval)
         defer {

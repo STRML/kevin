@@ -448,7 +448,8 @@ actor CmuxHostLoopSession {
             resolve(id, of: session, with: result.mapError(Self.failure))
             return nil
         case .alive:
-            return nil
+            // A view of a pane tells a quiet link from a dead one by these.
+            break
         case .inventory(let generation, _):
             guard generation == current.generation else { return nil }
         case .grid, .viewportLost:
@@ -561,7 +562,9 @@ private actor CmuxEventQueue {
                 waiting.append(.inventory(generation: generation, inventory.replacing(previous)))
                 return
             }
-        case .viewportLost, .result, .alive:
+        case .alive:
+            waiting.removeAll { if case .alive = $0 { true } else { false } }
+        case .viewportLost, .result:
             break
         }
         waiting.append(event)

@@ -75,6 +75,9 @@ final class CmuxPaneAttach {
     /// is never cut short.
     private let scroll: @MainActor (Input, _ withdrawal: CmuxCancellation) async throws -> CmuxReply?
     private let release: @MainActor () async -> Void
+    /// Carries typed input, a paste or a key and returns the Host's answer, which names the screens
+    /// out when it was sent.
+    private let writeTyped: @MainActor (Input) async throws -> CmuxReply?
     private let input: TerminalAttachInputQueue
     private let tally: TerminalInputTally
     private var encoder = CmuxGridEncoder()
@@ -82,6 +85,13 @@ final class CmuxPaneAttach {
     private var lastGrid: CmuxGrid?
     /// The screen the renderer last read, and the pane row at its top.
     private var shown: (grid: CmuxGrid, top: Int)?
+    /// Predicted echo, where the Host fences typed input and a locator reads the program's editor.
+    private var prediction: CmuxPrediction?
+    /// Whether the last paint carried a guess, so what is on screen is not what `lastGrid` says.
+    private var paintedGuess = false
+    private var paintNumber = 0
+    /// What the last paint that carried or dropped a guess says, until the store has fed its bytes.
+    private var paintMark: String?
     private var reader: CheckedContinuation<Data?, any Error>?
     private var readID: UUID?
     private let reports = AsyncStream<TerminalSizeReport>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -119,6 +129,12 @@ final class CmuxPaneAttach {
          writeEdit: WriteEdit? = nil,
          write: @escaping @MainActor (Input) async throws -> Void,
          scroll: (@MainActor (Input, _ withdrawal: CmuxCancellation) async throws -> CmuxReply?)? = nil,
+         typedWrite: (@MainActor (Input) async throws -> CmuxReply?)? = nil,
+         predictionLocator: PredictionEngine.Locator? = nil,
+         isPredictable: @escaping @MainActor () -> Bool = { true },
+         lastHeard: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now },
+         linkStaleAfter: Duration = .seconds(7),
+         predictionExpiryFloor: Duration = PredictionEngine.expiryFloor,
          release: @escaping @MainActor () async -> Void) {
         self.surfaceID = surfaceID
         self.tally = tally
@@ -140,7 +156,16 @@ final class CmuxPaneAttach {
                 if let text = try await read() { try await write(.text(text)) }
             }
         }
+        writeTyped = typedWrite ?? { input in
+            try await write(input)
+            return nil
+        }
         self.release = release
+        prediction = predictionLocator.map { locate in
+            CmuxPrediction(locate: locate, now: now, isReadable: isPredictable,
+                heardAt: lastHeard, staleAfter: linkStaleAfter, expiryFloor: predictionExpiryFloor,
+                repaint: { [weak self] in self?.repaint() })
+        }
     }
 
     /// `fitting` takes the size as it opens, for a view that shows the terminal.
@@ -183,7 +208,8 @@ final class CmuxPaneAttach {
     var usesAlternateScreen: Bool { lastGrid?.activeScreen == .alternate }
 
     func mouseTarget(column: Int, row: Int, size local: CmuxGrid.Size, viewport: [String]) -> MouseTarget? {
-        guard !closed, !paneHasPendingInput(), let shown, shown.grid == lastGrid, shown.grid.showsLiveRows, shown.grid.tracksMouse,
+        guard !closed, !paneHasPendingInput(), !paintedGuess, let shown, shown.grid == lastGrid, shown.grid.showsLiveRows,
+              shown.grid.tracksMouse,
               size?.columns == local.columns, size?.rows == local.rows, viewport.count == local.rows,
               (0..<min(local.columns, shown.grid.columns)).contains(column), (0..<local.rows).contains(row),
               row + shown.top < shown.grid.rows,
@@ -193,7 +219,7 @@ final class CmuxPaneAttach {
     }
 
     func click(_ target: MouseTarget) {
-        guard !closed, target.grid == lastGrid, target.acceptedInput == tally.count else { return }
+        guard !closed, !paintedGuess, target.grid == lastGrid, target.acceptedInput == tally.count else { return }
         let sendBy = now() + .milliseconds(200)
         input.perform(isInput: true) { try await self.deliverClick(target, sendBy: sendBy) }
     }
@@ -217,6 +243,7 @@ final class CmuxPaneAttach {
     /// a key, paste, click or another view's input separates them.
     func replaceText(from before: String, to after: String, starting: Bool) -> Bool {
         guard !closed, after.unicodeScalars.allSatisfy({ $0.properties.generalCategory != .control }) else { return false }
+        prediction?.reset()
         let instant = ContinuousClock.now
         if let replacement, instant < replacement.deadline, replacement.tally == tally.count, replacement.after == before {
             replacement.after = after
@@ -255,13 +282,17 @@ final class CmuxPaneAttach {
 
     private func type(_ bytes: Data) async throws {
         for item in TmuxKeyReader.read(bytes) {
+            let keys = PredictedKey.read([item]).count
             switch item {
-            case .text(let text): try await typed(.text(text))
-            case .paste(let text): try await typed(.paste(text))
+            case .text(let text): try await typed(.text(text), keys: keys)
+            case .paste(let text): try await typed(.paste(text), keys: keys)
             case .key(let key):
                 // Ends the view, so nothing typed behind the key can run a line without it.
-                guard let input = Input.keystroke(Self.keyName(key.name)) else { throw Self.unpressableKey }
-                try await typed(input)
+                guard let input = Input.keystroke(Self.keyName(key.name)) else {
+                    prediction?.fenced(keys, reply: .failure(Self.unpressableKey))
+                    throw Self.unpressableKey
+                }
+                try await typed(input, keys: keys)
             case .reports(let reports):
                 // Wheel reports in the key stream are not a drag's: the drag's own
                 // reports come by `scrolled`, with a begin and a momentum.
@@ -274,6 +305,7 @@ final class CmuxPaneAttach {
     /// A new drag: its first rows start over, and a unit still on its way
     /// from the last one is called back.
     private func forgetWheel() {
+        prediction?.reset()
         wheel.beginDrag()
         cancelUnwantedUnit()
     }
@@ -290,9 +322,29 @@ final class CmuxPaneAttach {
         inFlight.withdrawal.cancel()
     }
 
-    private func typed(_ input: Input) async throws {
+    private func typed(_ input: Input, keys: Int) async throws {
         dropWheel()
-        try await send(input)
+        guard !closed else { throw TerminalAttachInputError.sessionEnded }
+        do {
+            let reply = try await writeTyped(input)
+            prediction?.fenced(keys, reply: .success(reply))
+        } catch {
+            prediction?.fenced(keys, reply: .failure(error))
+            throw error
+        }
+    }
+
+    /// Bytes the view accepted, before the queue has written any of them: what they type is drawn
+    /// now, where a locator reads the program's editor.
+    func predict(_ bytes: Data, guessing: Bool) {
+        guard !closed else { return }
+        prediction?.accept(bytes, guessing: guessing)
+    }
+
+    /// A paste the view accepted, which goes as one write.
+    func predictPaste() {
+        guard !closed else { return }
+        prediction?.acceptPaste()
     }
 
     /// A scroll gesture's bytes. The terminal view writes arrow keys for one
@@ -305,6 +357,7 @@ final class CmuxPaneAttach {
     /// Without mouse tracking cmux moves the Mac's view, or turns the wheel
     /// into arrow keys. Raw click reports and motion never enter the wheel path.
     private func turnWheel(_ reports: [TmuxReport]) {
+        if reports.contains(where: { $0.wheel != nil }) { prediction?.reset() }
         guard lastGrid?.takesWheel == true, let shown else { return }
         for notch in reports.compactMap(\.wheel) {
             wheel.turn(older: notch.button == .wheelUp,
@@ -362,7 +415,7 @@ final class CmuxPaneAttach {
 
     private func sendPaste(_ text: String) async throws {
         dropWheel()
-        do { try await send(.paste(text)) }
+        do { try await typed(.paste(text), keys: 1) }
         catch { finish(throwing: error); throw error }
     }
 
@@ -395,6 +448,7 @@ final class CmuxPaneAttach {
         size = grid
         if changed {
             wheel.rebase()
+            prediction?.reset()
             receive(lastGrid, sequence: lastSequence)
         }
         report.local = grid
@@ -534,7 +588,10 @@ final class CmuxPaneAttach {
         let before = lastGrid
         let isNewer = sequence > lastSequence
         lastGrid = grid
-        if isNewer { lastSequence = sequence }
+        if isNewer {
+            lastSequence = sequence
+            prediction?.received(grid, sequence: sequence)
+        }
         if grid.takesWheel {
             let comparable = before.flatMap { $0.takesWheel && $0.hasShape(of: grid) ? $0 : nil }
             if comparable == nil { wheel.rebase() }
@@ -546,6 +603,23 @@ final class CmuxPaneAttach {
             dropWheel()
         }
         pendingGrid = grid
+        deliverPending()
+    }
+
+    /// The trace mark of the paint whose bytes the view has just taken, once.
+    func takePaintMark() -> String? {
+        defer { paintMark = nil }
+        return paintMark
+    }
+
+    /// Paints `lastGrid` again, for a guess the engine drew or took away.
+    private func repaint() {
+        guard !closed, let lastGrid else { return }
+        pendingGrid = lastGrid
+        deliverPending()
+    }
+
+    private func deliverPending() {
         guard let reader, let paint = paint() else { return }
         self.reader = nil
         readID = nil
@@ -557,11 +631,19 @@ final class CmuxPaneAttach {
     private func paint() -> Data? {
         guard let grid = pendingGrid else { return nil }
         pendingGrid = nil
-        let painted = encoder.encode(grid, local: size.map { CmuxGrid.Size(columns: $0.columns, rows: $0.rows) })
+        let drawn = prediction?.render(on: grid) ?? grid
+        let painted = encoder.encode(drawn, local: size.map { CmuxGrid.Size(columns: $0.columns, rows: $0.rows) })
         if painted.kind != .skipped {
             let top = CmuxGridEncoder.firstRow(
-                gridRows: grid.rows, localRows: size?.rows ?? grid.rows, cursorRow: grid.cursor?.row)
+                gridRows: drawn.rows, localRows: size?.rows ?? drawn.rows, cursorRow: drawn.cursor?.row)
             shown = (grid, top)
+            let drewGuess = prediction?.renderedGuess == true
+            if let prediction, drewGuess || paintedGuess, !painted.bytes.isEmpty {
+                paintNumber += 1
+                paintMark = prediction.paintMark(number: paintNumber)
+                PerfTrace.event("predict.encoded", paintMark ?? "")
+            }
+            paintedGuess = drewGuess
         }
         return painted.bytes.isEmpty ? nil : painted.bytes
     }
@@ -598,6 +680,7 @@ final class CmuxPaneAttach {
         inputTask?.cancel()
         inputTask = nil
         settling?.cancel()
+        prediction?.end()
         let waiting = reader
         reader = nil
         pendingGrid = nil
