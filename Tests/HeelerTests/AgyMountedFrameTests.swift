@@ -743,14 +743,14 @@ struct AgyMountedFrameTests {
             rootView: AgyChatMount(store: store, selected: row.id, host: host, settings: settings))
         window.isHidden = false
         await waitFor("the surface to show the Chat", seconds: 60) { chat.hasBeenShown }
-        await waitFor("the Chat to follow the coordinator's transcript live", seconds: 60) { Self.isLive(chat) }
+        await waitFor("the Chat to follow the coordinator's transcript live", seconds: 60) { Self.isLive(chat, following: Soak.transcript) }
         await waitFor("the transcript to load") { !chat.conversation.transcript.entries.isEmpty }
         await waitFor("the swarm") { chat.agySwarm != nil }
         print(
             "PERF agy.soak.open scale=\(label) toLiveMs=\(String(format: "%.0f", Self.ms(openStart))) "
                 + "mainActorStallMs=\(String(format: "%.1f", heartbeat.longestStallMs)) "
                 + "frameGapMs=\(String(format: "%.1f", probe.longestGapMs)) hitches=\(probe.hitches)")
-        #expect(Self.isLive(chat), "the Chat never reached a live following state on the coordinator (\(label))")
+        #expect(Self.isLive(chat, following: Soak.transcript), "the Chat never reached a live following state on the coordinator (\(label))")
         heartbeat.reset()
         probe.resetGaps()
 
@@ -763,9 +763,11 @@ struct AgyMountedFrameTests {
             second.isHidden = false
             sheetWindow = second
         }
-        await settle(chat, seconds: 120)
+        await settle(chat, files: files, seconds: 120)
 
         let startOffset = chat.conversation.readOffset
+        let baselineEnd = (try await files.fileStatus(atPath: Soak.transcript))?.size ?? 0
+        #expect(startOffset == baselineEnd, "the baseline read \(startOffset) of \(baselineEnd) bytes of the coordinator (\(label))")
         let startEntryOffset = chat.conversation.transcript.entries.last?.sourceOffset
         let startRevision = chat.agySwarm?.boardRevision ?? 0
         let startKnownPosts = chat.agySwarm?.knownPostSeqs.contains(initialPosts) ?? false
@@ -820,6 +822,9 @@ struct AgyMountedFrameTests {
         await waitFor("the board to show the last post", seconds: 30) {
             chat.agySwarm?.knownPostSeqs.contains(lastPostSeq) ?? false
         }
+        for (path, bytes) in await files.drainReturnedBytes() where Soak.category(path) == "member" {
+            memberBytes[path, default: 0] += bytes
+        }
 
         let finalOffset = chat.conversation.readOffset
         let finalEntryOffset = chat.conversation.transcript.entries.last?.sourceOffset
@@ -862,19 +867,21 @@ struct AgyMountedFrameTests {
         max(10, ProcessInfo.processInfo.environment["HEELER_SOAK_SECONDS"].flatMap(Int.init) ?? 180)
     }
 
-    private static func isLive(_ chat: AgentChatStore) -> Bool {
-        guard case .following = chat.conversation.phase else { return false }
+    private static func isLive(_ chat: AgentChatStore, following path: String) -> Bool {
+        guard case .following(let followed) = chat.conversation.phase, followed == path else { return false }
         return !chat.conversation.isFromCache && chat.conversation.readFailure == nil
     }
 
-    /// Waits until the Chat has stopped reading: the transcript offset, the board revision and the post count held
-    /// for three seconds, so the opening backfill is over before the baseline.
-    private func settle(_ chat: AgentChatStore, seconds: Int) async {
+    /// Waits until the Chat has stopped reading: the transcript offset, the board revision and the post count held,
+    /// and the Host returned no more than a poll's anchor re-reads, for three seconds, so the opening backfill of the
+    /// transcript, the board and every member is over before the baseline.
+    private func settle(_ chat: AgentChatStore, files: VirtualHostFiles, seconds: Int) async {
         var last: (UInt64, Int, Int)?
         var steady = 0
         for _ in 0..<(seconds * 2) {
             let now = (chat.conversation.readOffset, chat.agySwarm?.boardRevision ?? 0, chat.agySwarm?.postCount ?? 0)
-            steady = last.map { $0 == now } == true ? steady + 1 : 0
+            let returned = await files.drainReturnedBytes().values.reduce(0, +)
+            steady = last.map { $0 == now } == true && returned < 32 << 10 ? steady + 1 : 0
             if steady >= 6 { return }
             last = now
             try? await Task.sleep(for: .milliseconds(500))
