@@ -341,6 +341,10 @@ final class AttachTerminalStore {
     /// the last session that said; nil for a Server Kind that sizes to the view.
     private(set) var sizeReport: TerminalSizeReport?
     private(set) var sizeShowing: SizeShowing
+    /// The most columns the Host keeps for this terminal, once it answered a
+    /// view's size with fewer for as long as the size notice waits; the view
+    /// grows its cell until they fill the width. Lasts as long as the session.
+    private(set) var hostColumnCap: Int?
     /// What the view says while the live terminal shows at a size another
     /// device set, once that has held for a moment (ADR 0053); nil otherwise.
     private(set) var sizeNotice: TerminalSizeNotice?
@@ -399,6 +403,7 @@ final class AttachTerminalStore {
     /// size on its way, as on opening or rotating, says nothing.
     private let settleSizeNotice: @Sendable () async throws -> Void
     private var sizeNoticeTask: Task<Void, Never>?
+    private var columnCapTask: Task<Void, Never>?
     /// The client whose size the user chose to keep: no notice for it until
     /// another client takes the size, or the sizes agree.
     private var keptSizeOwner: String?
@@ -740,7 +745,27 @@ final class AttachTerminalStore {
         if report.takenAway > takenAwaySeen, isShowing { sizeShowing.fitsOnItsOwn = false }
         takenAwaySeen = report.takenAway
         sizeReport = report
+        updateColumnCap()
         updateSizeNotice()
+    }
+
+    /// A short grid that holds for the notice's settle is the Host's limit, not
+    /// the answer still on its way to the size just asked for.
+    private func updateColumnCap() {
+        guard let candidate = sizeReport.flatMap(TerminalWidthFit.cap(in:)) else {
+            columnCapTask?.cancel()
+            columnCapTask = nil
+            return
+        }
+        guard candidate != hostColumnCap else { return }
+        columnCapTask?.cancel()
+        columnCapTask = Task { [weak self, settle = settleSizeNotice] in
+            do { try await settle() } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.columnCapTask = nil
+            guard self.sizeReport.flatMap(TerminalWidthFit.cap(in:)) == candidate else { return }
+            self.hostColumnCap = candidate
+        }
     }
 
     /// Shows the notice once a live terminal's size has been set elsewhere
@@ -1077,6 +1102,9 @@ final class AttachTerminalStore {
         self.session = nil
         sizeReportTask?.cancel()
         sizeReportTask = nil
+        columnCapTask?.cancel()
+        columnCapTask = nil
+        hostColumnCap = nil
         fittedSession = nil
         isFitting = false
         hideSizeNotice()

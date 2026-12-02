@@ -249,6 +249,9 @@ struct TerminalScreenView: UIViewRepresentable {
     /// reports as its display facts.
     var displayColors: TerminalThemeColors?
     var fontSize: Float = TerminalZoomSettings.defaultFontSize
+    /// The columns the Host keeps, when fewer than fit the width: the cell
+    /// grows until they fill it, so `fontSize` is the smallest the text goes.
+    var hostColumnCap: Int?
     var fontFamily: String?
     /// Pinch-to-zoom and the ⌘+/⌘- shortcut change the size in place; the
     /// screen forwards the new value so it lands in the global setting.
@@ -277,6 +280,7 @@ struct TerminalScreenView: UIViewRepresentable {
             onSend: onSend, onScroll: onScroll, onPaste: onPaste)
         view.applyTheme(theme)
         view.applyFontSize(fontSize)
+        view.applyHostColumnCap(hostColumnCap)
         view.applyFontFamily(fontFamily)
         view.onOpenLink = { url in openURL(url) }
         view.onScrollDragBegan = onScrollDragBegan
@@ -399,6 +403,7 @@ struct TerminalScreenView: UIViewRepresentable {
         }
         view.applyTheme(theme)
         view.applyFontSize(fontSize)
+        view.applyHostColumnCap(hostColumnCap)
         view.applyFontFamily(fontFamily)
         view.onFontSizeChanged = onFontSizeChanged
         // Deliberately no viewport read here. A SwiftUI update must not write
@@ -840,6 +845,13 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private(set) var appliedTheme: TerminalTheme
     private(set) var appliedFontSize: Float
     private(set) var appliedFontFamily: String?
+    /// The columns the Host keeps for this terminal, when fewer than fit the
+    /// width. The size the surface draws at grows until they span it.
+    private var hostColumnCap: Int?
+    private var fittedFontSize: Float?
+    private var isAwaitingFitMetrics = false
+    private var fitRecheck: Task<Void, Never>?
+    private static let fitRecheckDelay: Duration = .milliseconds(300)
     var onFontSizeChanged: ((Float) -> Void)?
     var onOpenLink: ((URL) -> Void)?
     /// A finger starts or gives up a scroll.
@@ -1277,14 +1289,60 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             return false
         }
         appliedFontSize = clamped
+        fittedFontSize = nil
+        awaitFitMetrics()
         return true
+    }
+
+    func applyHostColumnCap(_ cap: Int?) {
+        guard cap != hostColumnCap else { return }
+        hostColumnCap = cap
+        fitToHostColumns()
+    }
+
+    /// Grows the cell until the Host's columns fill the width, and goes back
+    /// to the text size once there is no such limit. Reads the cell the surface
+    /// measured, so it waits for the measurement after each change.
+    private func fitToHostColumns() {
+        guard !isAwaitingFitMetrics, let cellPixels, bounds.width > 0 else { return }
+        let scale = window?.screen.nativeScale ?? traitCollection.displayScale
+        guard scale > 0 else { return }
+        let current = fittedFontSize ?? appliedFontSize
+        let next = TerminalWidthFit.fontSize(
+            base: appliedFontSize, current: current, cellPixels: cellPixels.width,
+            viewPixels: Int(bounds.width * scale), cap: hostColumnCap)
+        guard next != current,
+            terminalController.setTerminalConfiguration(
+                Self.terminalConfiguration(size: next, family: appliedFontFamily))
+        else { return }
+        fittedFontSize = next == appliedFontSize ? nil : next
+        awaitFitMetrics()
+    }
+
+    private func awaitFitMetrics() {
+        isAwaitingFitMetrics = true
+        fitRecheck?.cancel()
+        fitRecheck = Task { [weak self] in
+            try? await Task.sleep(for: Self.fitRecheckDelay)
+            guard let self, !Task.isCancelled else { return }
+            self.isAwaitingFitMetrics = false
+            self.fitToHostColumns()
+        }
+    }
+
+    private func finishFitMetrics() {
+        guard isAwaitingFitMetrics else { return fitToHostColumns() }
+        fitRecheck?.cancel()
+        fitRecheck = nil
+        isAwaitingFitMetrics = false
+        fitToHostColumns()
     }
 
     @discardableResult
     func applyFontFamily(_ family: String?) -> Bool {
         guard family != appliedFontFamily,
             terminalController.setTerminalConfiguration(
-                Self.terminalConfiguration(size: appliedFontSize, family: family))
+                Self.terminalConfiguration(size: fittedFontSize ?? appliedFontSize, family: family))
         else {
             return false
         }
@@ -2943,6 +3001,7 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
         terminalCellSize = CGSize(
             width: CGFloat(size.cellWidthPixels) / scale,
             height: CGFloat(size.cellHeightPixels) / scale)
+        finishFitMetrics()
     }
 
     private func reportCellPixels() {
