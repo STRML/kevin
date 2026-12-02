@@ -204,13 +204,16 @@ final class UnreadAgentsStore {
         return acknowledged[id] != status
     }
 
-    /// The statuses the list shows now. Only these Agents are touched.
+    /// The statuses the live list shows now. Only these Agents are unread, and
+    /// only their records change: one that is absent keeps its record, with no
+    /// dot until it is live again.
     func observe(_ now: [ConsoleAgent.ID: AgentStatus]) {
-        var nextStatuses = statuses
+        let nextStatuses = now.mapValues(\.rawValue)
         var nextAcknowledged = acknowledged
-        for (id, status) in now {
-            nextStatuses[id] = status.rawValue
-            if !Self.attention.contains(status.rawValue) { nextAcknowledged[id] = nil }
+        for (id, status) in nextStatuses {
+            // Another status than the one opened is another entry, and a return
+            // to the opened one later is a new entry too.
+            if !Self.attention.contains(status) || nextAcknowledged[id] != status { nextAcknowledged[id] = nil }
         }
         if nextStatuses != statuses { statuses = nextStatuses }
         if nextAcknowledged != acknowledged {

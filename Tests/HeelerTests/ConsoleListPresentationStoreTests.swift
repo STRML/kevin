@@ -1406,6 +1406,32 @@ struct AgentUnreadLedgerTests {
         #expect(!unread.isUnread(agent), "a Host that is away does not make its Agents unread again")
     }
 
+    @Test func aReturnToTheOpenedStatusThroughAnotherOneIsUnreadAgain() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .done])
+        unread.opened(agent)
+        unread.observe([agent: .blocked])
+        #expect(unread.isUnread(agent))
+        unread.observe([agent: .done])
+        #expect(unread.isUnread(agent), "blocked was an entry of its own, so this done is a new one")
+    }
+
+    @Test func anAgentThatIsNotLiveShowsNoDotAndKeepsItsRecordUntilItIs() throws {
+        let (unread, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        unread.observe([agent: .done])
+        #expect(unread.isUnread(agent))
+        unread.observe([other: .working])
+        #expect(!unread.isUnread(agent), "a saved row for an absent pane shows no dot")
+        unread.observe([agent: .done])
+        unread.opened(agent)
+        unread.observe([other: .working])
+        #expect(!unread.isUnread(agent))
+        unread.observe([agent: .done])
+        #expect(!unread.isUnread(agent), "the record outlived the absence")
+    }
+
     @Test func aRowKeyThatDiffersOnlyInUnreadIsAnotherKey() {
         let agent = ConsoleAgent(
             hostID: UUID(), hostName: "devbox",

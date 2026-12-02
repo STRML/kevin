@@ -102,8 +102,12 @@ struct AgentCardView: View {
                     markView(side: leadSide, speaksStatus: speaksStatus)
                     VStack(alignment: .leading, spacing: 6) {
                         titleLine(presentation, trailing: lines.title)
-                        lastMessage
-                        detailLineViews(lines.details)
+                        // One secondary line: the last message when there is one, else the details.
+                        if messageMember?.message != nil {
+                            lastMessage
+                        } else {
+                            detailLineViews(lines.details)
+                        }
                     }
                 }
             }
@@ -709,18 +713,19 @@ private struct AgentListMessageRow: View {
     let member: AgentListMessageMember
 
     var body: some View {
-        if let message = member.message { AgentListMessageLine(text: message.displayText) }
+        if let message = member.message { AgentListMessageLine(text: message.displayText, lineLimit: 1) }
     }
 }
 
 struct AgentListMessageLine: View {
     let text: String
+    var lineLimit = 2
 
     var body: some View {
         Text(verbatim: text)
             .font(.caption)
             .foregroundStyle(.secondary)
-            .lineLimit(1)
+            .lineLimit(lineLimit)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilitySortPriority(-1)
