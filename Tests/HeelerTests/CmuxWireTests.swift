@@ -222,6 +222,25 @@ enum CmuxWireVectors {
         #expect(bare.afterSeq == nil)
     }
 
+    @Test func anAttachReplyNamesWhatTheScriptCanDo() throws {
+        let line = Data(
+            (#"{"t":"result","id":1,"ok":true,"surface_id":"\#(Self.surface)","attachment":"abc","#
+                + #""features":["typed_fence","future_thing"]}"#).utf8)
+        guard case .result(_, .success(let reply)) = CmuxEvent(line: line) else {
+            Issue.record("not a reply")
+            return
+        }
+        #expect(reply.features == ["typed_fence", "future_thing"])
+        #expect(reply.names(.typedFence))
+        let older = Data(#"{"t":"result","id":1,"ok":true,"surface_id":"\#(Self.surface)","attachment":"abc"}"#.utf8)
+        guard case .result(_, .success(let bare)) = CmuxEvent(line: older) else {
+            Issue.record("not a reply")
+            return
+        }
+        #expect(bare.features.isEmpty)
+        #expect(!bare.names(.typedFence))
+    }
+
     @Test func theWheelCodesAreTheLoopsOwn() {
         #expect(CmuxCommandError.Code.noSgr.rawValue == "no_sgr")
         #expect(CmuxCommandError.Code.paced.rawValue == "paced")

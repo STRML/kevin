@@ -554,6 +554,7 @@ class Loop:
         reply = self.result(identifier)
         self.assert_ok(reply)
         self.attachments[surface] = reply["attachment"]
+        self.attach_reply = reply
         return reply["attachment"]
 
     def assert_ok(self, event):
@@ -966,6 +967,32 @@ class InputTests(unittest.TestCase):
             self.fake.called("mobile.terminal.paste"),
             [{"surface_id": ONE, "client_id": self.loop.participant(), "text": "one\ntwo", "submit_key": "none"}])
         self.assertEqual(self.fake.called("mobile.terminal.input"), [])
+
+    def test_the_attach_reply_names_the_typed_fence(self):
+        self.assertEqual(self.loop.attach_reply["features"], ["typed_fence"])
+
+    def test_every_typed_reply_carries_the_screens_out_when_it_was_sent(self):
+        loop = Loop(self, timing={"poll": 30, "list": 30, "renew": 30})
+        loop.expect("inventory")
+        loop.attach()
+        shown = loop.expect("grid")
+        commands = [
+            ("input", {"text": "a"}), ("input", {"text": "one\ntwo", "paste": True}),
+            ("key", {"key": "backspace"}), ("key", {"key": "ctrl-m"}),
+        ]
+        for number, (name, fields) in enumerate(commands, start=2):
+            loop.send(id=number, gen=1, cmd=name, surface_id=ONE, **fields)
+            reply = loop.result(number)
+            loop.assert_ok(reply)
+            self.assertEqual((reply["delivery"], reply["after_seq"]), ("sent", shown["seq"]), (name, fields))
+
+    def test_a_typed_command_the_pane_holds_is_fenced_and_queued(self):
+        self.fake.cold.add(ONE)
+        for number, (name, fields) in enumerate([("input", {"text": "a"}), ("key", {"key": "left"})], start=2):
+            self.loop.send(id=number, gen=1, cmd=name, surface_id=ONE, **fields)
+            reply = self.loop.result(number)
+            self.assertEqual((reply["delivery"], reply["queued"]), ("queued", True), name)
+            self.assertIsInstance(reply["after_seq"], int)
 
     def test_keys_go_through_send_key(self):
         expected = {
