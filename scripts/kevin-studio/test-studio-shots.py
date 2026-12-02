@@ -54,6 +54,62 @@ class RelayTests(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 relay.locate(shots.APP, time.monotonic() - 1)
 
+    def test_rejected_landscape_does_not_interrupt_other_images_or_control_requests(self):
+        with tempfile.TemporaryDirectory() as root:
+            dest = Path(root)
+            relay = shots.LayoutRelay("udid", "iphone-17", dest)
+            for bundle in (shots.APP, shots.RUNNER):
+                docs = dest / bundle / "Documents"
+                docs.mkdir(parents=True)
+                relay.documents[bundle] = docs
+            runner = relay.documents[shots.RUNNER]
+            bad = runner / "layout--agents--landscape.png"
+
+            def png_header(width, height):
+                return b"\x89PNG\r\n\x1a\n" + (13).to_bytes(4, "big") + b"IHDR" + width.to_bytes(4, "big") + height.to_bytes(4, "big")
+
+            bad.write_bytes(png_header(1206, 2622))
+            (runner / "layout--agents--portrait.png").write_bytes(png_header(1206, 2622))
+            (runner / "layout-request.json").write_text("next scene")
+            relay.step(time.monotonic() + 3)
+            self.assertIn("1206x2622", relay.invalid[bad.name])
+            self.assertTrue((dest / "agents-iphone-17-portrait.png").exists())
+            self.assertFalse((dest / "agents-iphone-17-landscape.png").exists())
+            self.assertEqual((relay.documents[shots.APP] / "layout-request.json").read_text(), "next scene")
+            bad.write_bytes(png_header(2622, 1206))
+            relay.step(time.monotonic() + 3)
+            self.assertFalse(relay.invalid)
+            self.assertTrue((dest / "agents-iphone-17-landscape.png").exists())
+
+    def test_only_initial_duo_shell_crash_gets_one_deadline_bounded_reboot(self):
+        crash = f"Testing failed:\nSimulator device failed to launch {shots.RUNNER}. The system shell probably crashed."
+        for label, output, status_after_reboot, expected_attempts in [
+                (shots.DUO_OUTER, crash, 0, 2), (shots.DUO_OUTER, crash, 71, 2),
+                ("ipad", crash, 0, 1), (shots.DUO_OUTER, "test: error: a control was covered", 0, 1)]:
+            with self.subTest(label=label, output=output, retry_status=status_after_reboot), tempfile.TemporaryDirectory() as root:
+                dest = Path(root)
+                (dest / "logs").mkdir()
+                attempts = []
+                def run(args, log, deadline, relay):
+                    attempts.append((log, args[-1]))
+                    code = 71 if len(attempts) == 1 else status_after_reboot
+                    log.write_text(output if code else "passed")
+                    return code
+                with patch.object(shots, "run_logged", run), patch.object(shots, "sim") as sim, contextlib.redirect_stdout(io.StringIO()):
+                    if expected_attempts == 2 and status_after_reboot == 0:
+                        shots.exercise(label, "udid", "plan", dest, time.monotonic() + 8)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, label):
+                            shots.exercise(label, "udid", "plan", dest, time.monotonic() + 8)
+                self.assertEqual(len(set(attempts)), expected_attempts)
+                operations = [c.args[0] for c in sim.call_args_list]
+                self.assertEqual(operations.count("shutdown"), expected_attempts - 1)
+                self.assertEqual(operations.count("bootstatus"), expected_attempts - 1)
+                self.assertEqual(operations.count("io"), 2 * expected_attempts if label == shots.DUO_OUTER else 0)
+                for call in sim.call_args_list:
+                    self.assertGreater(call.kwargs["timeout"], 0)
+                    self.assertLessEqual(call.kwargs["timeout"], 8)
+
 
 if __name__ == "__main__":
     unittest.main()

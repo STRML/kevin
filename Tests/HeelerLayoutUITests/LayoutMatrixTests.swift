@@ -13,12 +13,17 @@ final class LayoutMatrixTests: XCTestCase {
         if scene.hasPrefix("chat-") { app.launchArguments.append("--demo-chat") }
         if scene == "swarms" { app.launchArguments += ["-swarmRoomMode", "hive", "-swarmNativeHive", "YES"] }
         app.launchEnvironment = ["KEVIN_LAYOUT_RUN": run.uuidString, "KEVIN_LAYOUT_SCENE": scene]
-        app.launchEnvironment["KEVIN_LAYOUT_PANE"] = pane
         if let capture {
             let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: capture, withExtension: "ansi"))
             app.launchEnvironment["KEVIN_LAYOUT_ANSI"] = try Data(contentsOf: url).base64EncodedString()
         }
         app.launch()
+        if let pane {
+            let row = agentRow(pane)
+            try revealSidebar(unlessVisible: row, scene: scene)
+            try tap(row, "\(scene) open \(pane)")
+            try ready(element("agent.header.surface"), "\(scene) Agent detail")
+        }
     }
 
     private func element(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
@@ -35,6 +40,26 @@ final class LayoutMatrixTests: XCTestCase {
         target.coordinate(withNormalizedOffset: center).tap()
     }
 
+    private func agentRow(_ pane: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@",
+                                                             "agent.row.", ".\(pane)")).firstMatch
+    }
+
+    private func revealSidebar(unlessVisible target: XCUIElement, scene: String) throws {
+        let deadline = ContinuousClock.now + .seconds(6)
+        let reveal = ["Show Agents", "Show Sidebar"].map { app.buttons[$0].firstMatch }
+        var didOpen = false
+        repeat {
+            if target.exists && target.isHittable { return }
+            if !didOpen, let button = reveal.first(where: { $0.exists && $0.isHittable }) {
+                try tap(button, "\(scene) show sidebar")
+                didOpen = true
+            }
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+        } while ContinuousClock.now < deadline
+        throw Failure(message: "\(scene) sidebar did not expose \(target)")
+    }
+
     private func keyboardAction(_ label: String) throws {
         let control = app.buttons[label].firstMatch
         if !control.exists, app.buttons["Keyboard controls"].firstMatch.exists {
@@ -48,26 +73,16 @@ final class LayoutMatrixTests: XCTestCase {
         if direct.exists && direct.isHittable { try tap(direct, name); return }
         let tabs = element("console.tab-menu")
         let sidebar = element("console.sidebar-lists")
+        if !tabs.exists || !tabs.isHittable { try revealSidebar(unlessVisible: sidebar, scene: name) }
         try tap(tabs.exists && tabs.isHittable ? tabs : sidebar, name)
         try tap(app.buttons[name].firstMatch, name)
     }
 
     func testCenterAuditRejectsTouchInterceptingOverlay() throws {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 300, height: 400))
-        let button = UIButton(frame: CGRect(x: 20, y: 60, width: 85, height: 44))
-        button.isAccessibilityElement = true
-        button.accessibilityIdentifier = "calibration.save"
-        window.addSubview(button)
-        window.isHidden = false
-        defer { window.isHidden = true }
-        let target = LayoutTarget(identifier: "calibration.save", label: "", frame: button.accessibilityFrame)
-        XCTAssertNil(DemoLayoutProbe.mismatch(target, in: [window]))
-        let cover = UIView(frame: button.frame.insetBy(dx: 20, dy: 10))
-        cover.isAccessibilityElement = true
-        cover.accessibilityIdentifier = "calibration.cover"
-        window.addSubview(cover)
-        let receiver = try XCTUnwrap(DemoLayoutProbe.mismatch(target, in: [window]))
-        XCTAssertTrue(receiver.contains("calibration.cover"), receiver)
+        try launch("agents")
+        let response = try probe([], scene: "Center audit calibration", calibrate: true)
+        let issues = try XCTUnwrap(response.calibrationIssues)
+        XCTAssertTrue(issues.isEmpty, issues.joined(separator: "\n"))
     }
 
     func testEntirelyOffscreenFixedControlIsReported() {
@@ -91,8 +106,8 @@ final class LayoutMatrixTests: XCTestCase {
     func testAgents() throws {
         try launch("agents")
         try both("agents") {
-            let row = app.descendants(matching: .any).matching(
-                NSPredicate(format: "label MATCHES[c] %@", ".*(Checkout review|Polish the Attach experience|ios-polish|docs-review).*")).firstMatch
+            let row = agentRow("checkout:p3")
+            try revealSidebar(unlessVisible: row, scene: "Agents list")
             try ready(row, "Agents list with demo Agent rows")
         }
     }
@@ -103,7 +118,7 @@ final class LayoutMatrixTests: XCTestCase {
     private func terminalAndSwitcher(_ orientation: UIDeviceOrientation, _ name: String) throws {
         XCUIDevice.shared.orientation = orientation
         try launch("terminal", pane: "mobile:p1")
-        try ready(app.buttons["Show keyboard"].firstMatch, "Terminal")
+        try ready(element("agent.header.surface"), "Terminal")
         XCTAssertFalse(app.keyboards.firstMatch.exists, "Terminal down still shows the system keyboard")
         try capture("terminal-down", name)
         try keyboardAction("Show keyboard")
@@ -209,12 +224,12 @@ final class LayoutMatrixTests: XCTestCase {
 
     func testHeadsUp() throws {
         try launch("chat-heads-up", pane: "docs:p2", capture: "claude-heads-up-52-short")
-        try both("chat-heads-up") { try ready(app.buttons["Learn more"].firstMatch, "Heads up") }
+        try both("chat-heads-up") { try ready(element("chat.heads-up.1"), "Heads up") }
     }
 
     func testQuestion() throws {
         try launch("chat-question", pane: "checkout:p3", capture: "claude-39-c8-phone-question-titled-rule")
-        try both("chat-question") { try ready(element("Which size?"), "Question card") }
+        try both("chat-question") { try ready(element("chat.blocked.minimize"), "Question card") }
     }
 
     func testSwarms() throws {
@@ -258,17 +273,20 @@ final class LayoutMatrixTests: XCTestCase {
 
     private func capture(_ scene: String, _ orientation: String) throws {
         let frame = app.frame
-        guard (frame.width < frame.height) == (orientation == "portrait") else {
+        guard XCUIDevice.shared.orientation == (orientation == "portrait" ? .portrait : .landscapeLeft),
+              (frame.width < frame.height) == (orientation == "portrait") else {
             throw Failure(message: "\(scene) failed to rotate to \(orientation): \(frame)")
         }
         // Publish atomically before checks so failed layouts still appear in the sheet.
         try FileManager.default.createDirectory(at: URL.documentsDirectory, withIntermediateDirectories: true)
         let file = URL.documentsDirectory.appendingPathComponent("layout--\(scene)--\(orientation).png")
-        let screenshot = XCUIScreen.main.screenshot()
-        guard let image = screenshot.image.cgImage, Self.hasVisibleContent(image) else {
+        let screenshot = try Self.uprightScreenshot(XCUIScreen.main.screenshot().image,
+                                                   orientation: XCUIDevice.shared.orientation, window: frame.size)
+        guard let image = screenshot.cgImage, Self.hasVisibleContent(image) else {
             throw Failure(message: "\(scene)/\(orientation) captured a blank display")
         }
-        try screenshot.pngRepresentation.write(to: file, options: .atomic)
+        let png = try XCTUnwrap(screenshot.pngData(), "Could not encode the screenshot")
+        try png.write(to: file, options: .atomic)
         let snapshot = try app.snapshot()
         var controls: [LayoutTarget] = []
         var keyboards: [CGRect] = []
@@ -307,6 +325,59 @@ final class LayoutMatrixTests: XCTestCase {
         }
     }
 
+    // XCTest can return the physical portrait bitmap for a landscape screen. Apply
+    // its orientation to the pixels before encoding a PNG for a browser.
+    private static func uprightScreenshot(_ image: UIImage, orientation: UIDeviceOrientation, window: CGSize) throws -> UIImage {
+        guard let raw = image.cgImage else { throw Failure(message: "Screenshot has no image data") }
+        var rotation = image.imageOrientation
+        if rotation == .up && raw.width < raw.height && window.width > window.height {
+            switch orientation {
+            case .landscapeLeft: rotation = .left
+            case .landscapeRight: rotation = .right
+            default: throw Failure(message: "Landscape window with unexpected device orientation \(orientation.rawValue)")
+            }
+        }
+        let quarterTurn = [.left, .right, .leftMirrored, .rightMirrored].contains(rotation)
+        let size = CGSize(width: quarterTurn ? raw.height : raw.width, height: quarterTurn ? raw.width : raw.height)
+        guard window.width > 0, window.height > 0,
+              abs(size.width - window.width * size.height / window.height) <= 2 else {
+            throw Failure(message: "Screenshot \(size) disagrees with window \(window)")
+        }
+        let oriented = UIImage(cgImage: raw, scale: 1, orientation: rotation)
+        if rotation == .up { return oriented }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            oriented.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+
+    func testLandscapePNGAppliesScreenshotRotationToThePixels() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let source = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 4), format: format).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 2, height: 4))
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        let raw = try XCTUnwrap(source.cgImage)
+        for (metadata, whiteOnLeft) in [(UIImage.Orientation.up, true), (.right, false)] {
+            let tagged = UIImage(cgImage: raw, scale: 1, orientation: metadata)
+            let upright = try Self.uprightScreenshot(tagged, orientation: .landscapeLeft, window: CGSize(width: 4, height: 2))
+            let png = try XCTUnwrap(upright.pngData())
+            let decoded = try XCTUnwrap(UIImage(data: png)?.cgImage)
+            XCTAssertEqual(decoded.width, 4)
+            XCTAssertEqual(decoded.height, 2)
+            let left = try XCTUnwrap(decoded.cropping(to: CGRect(x: 0, y: 0, width: 1, height: 1)))
+            let right = try XCTUnwrap(decoded.cropping(to: CGRect(x: 3, y: 0, width: 1, height: 1)))
+            XCTAssertEqual(Self.hasVisibleContent(left), whiteOnLeft)
+            XCTAssertEqual(Self.hasVisibleContent(right), !whiteOnLeft)
+        }
+    }
+
     // On a headless Duo a panel can return a correctly sized but entirely black image.
     private static func hasVisibleContent(_ image: CGImage) -> Bool {
         let side = 32
@@ -323,8 +394,9 @@ final class LayoutMatrixTests: XCTestCase {
     }
 
     private func probe(_ controls: [LayoutTarget], scene: String, wait: LayoutWait? = nil,
-                       inspectDraft: Bool = false) throws -> LayoutResponse {
-        let request = LayoutRequest(wait: wait, inspectDraft: inspectDraft, run: run, id: UUID(), targets: controls)
+                       calibrate: Bool = false, inspectDraft: Bool = false) throws -> LayoutResponse {
+        let request = LayoutRequest(calibrate: calibrate, wait: wait, inspectDraft: inspectDraft,
+                                    run: run, id: UUID(), targets: controls)
         let documents = URL.documentsDirectory
         try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
         try JSONEncoder().encode(request).write(to: documents.appendingPathComponent("layout-request.json"), options: .atomic)
@@ -378,7 +450,8 @@ final class LayoutMatrixTests: XCTestCase {
 
     private static func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
         let overlap = a.intersection(b)
-        return !overlap.isNull && overlap.width > 0 && overlap.height > 0
+        // Adjacent fractional-point row edges can differ by a few floating-point ULPs.
+        return !overlap.isNull && overlap.width > 0.000001 && overlap.height > 0.000001
     }
 
     private func collect(_ node: any XCUIElementSnapshot, frame: CGRect, controls: inout [LayoutTarget],
