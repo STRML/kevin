@@ -86,6 +86,7 @@ struct AnswerDeliveryRow: View {
             if delivery.phase == .notDelivered {
                 Button("Retry") { Task { await store.retryDelivery(delivery) } }
                     .buttonStyle(.bordered)
+                    .disabled(delivery.awaitingReconnect)
                     .accessibilityIdentifier("chat.answer.retry")
             }
         }

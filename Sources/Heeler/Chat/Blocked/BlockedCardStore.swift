@@ -194,6 +194,8 @@ final class BlockedCardStore {
     @ObservationIgnored private var issuedRead = 0
     @ObservationIgnored private var appliedRead = 0
     @ObservationIgnored private var newestFrame: CmuxAnswerFence?
+    @ObservationIgnored private var newestHolder: CmuxChatHolder?
+    @ObservationIgnored private var retiredConnection: UUID?
     @ObservationIgnored private var transcriptClosed: AnswerDelivery?
     private(set) var headsUpAnswered = false
 
@@ -216,13 +218,13 @@ final class BlockedCardStore {
         do {
             guard headsUpDelivery === receipt, progress != .acting else { throw TransportError.cancelled }
             receipt.lastWrite = try await shown.send(digit, io: io, fenced: true) { [weak self] in
-                self?.headsUpDelivery === receipt && self?.headsUp == shown && self?.progress != .acting
+                self?.isCurrent(receipt) == true && self?.headsUp == shown && self?.progress != .acting
             }
         } catch {
             finishWrite(receipt, succeeded: false)
             throw error
         }
-        if headsUpDelivery === receipt {
+        if isCurrent(receipt) {
             headsUpAnswered = true
             finishWrite(receipt, succeeded: true)
         }
@@ -281,6 +283,8 @@ final class BlockedCardStore {
         closeHeadsUp()
         transcriptClosed = nil
         newestFrame = nil
+        newestHolder = nil
+        retiredConnection = nil
         inputConversationGeneration += 1
         firstSeen = nil
         shownSessionCheck = nil
@@ -675,8 +679,14 @@ final class BlockedCardStore {
     }
 
     func cmuxConnectionChanged(_ connected: Bool) {
-        guard checksCmuxClaude, cmuxConnected != connected else { return }
+        guard (checksCmuxClaude || io.writeAnswer != nil), cmuxConnected != connected else { return }
         cmuxConnected = connected
+        if !connected {
+            retiredConnection = newestHolder?.connectionID ?? retiredConnection
+            for receipt in [delivery, headsUpDelivery, transcriptClosed].compactMap({ $0 }) {
+                receipt.disconnect(after: issuedRead)
+            }
+        }
         updateWatching()
     }
 
@@ -747,6 +757,7 @@ final class BlockedCardStore {
         receipt.readBarrier = issuedRead
         receipt.transcriptBarrier = rexRecordEnd
         receipt.fence = newestFrame
+        receipt.holder = newestHolder
         if case .headsUp = request { headsUpDelivery = receipt } else { delivery = receipt }
         return receipt
     }
@@ -773,7 +784,7 @@ final class BlockedCardStore {
     }
 
     private func isCurrent(_ receipt: AnswerDelivery) -> Bool {
-        delivery === receipt || headsUpDelivery === receipt
+        !receipt.awaitingReconnect && (delivery === receipt || headsUpDelivery === receipt)
     }
 
     private func discardDelivery() {
@@ -798,7 +809,16 @@ final class BlockedCardStore {
     private func observeHeadsUp(_ screen: ANSIScreen) {
         guard screen.cmuxDialogRead?.showsLiveRows == true else { return }
         let next = ClaudeHeadsUp.Shown.read(screen)
-        if let receipt = headsUpDelivery, case .headsUp(let original, _) = receipt.request {
+        if let receipt = headsUpDelivery, case .headsUp(let original, let digit) = receipt.request {
+            if receipt.awaitingReconnect {
+                guard receipt.canInspectReplacement(screen) else { return }
+                closeHeadsUp()
+                showHeadsUp(next)
+                if let next, receipt.sameProcess(on: screen), next.offer == original.offer {
+                    beginDelivery(.headsUp(next, digit)).phase = .notDelivered
+                }
+                return
+            }
             guard receipt.phase != .answering, receipt.accepts(screen) else { return }
             if next?.run == original.run && next?.offer == original.offer {
                 headsUp = next
@@ -812,12 +832,14 @@ final class BlockedCardStore {
     /// The watcher and the final write's immediate read share the same confirmation rule.
     private func holdsDelivery(on read: DialogObservation) -> Bool {
         if let closed = transcriptClosed {
-            if !closed.accepts(read.screen) || read.result.fingerprint.map({ closed.fingerprint?.matches($0) == true }) == true {
+            if !(closed.accepts(read.screen) || closed.canInspectReplacement(read.screen))
+                || read.result.fingerprint.map({ closed.fingerprint?.matches($0) == true }) == true {
                 return true
             }
             transcriptClosed = nil
         }
         guard let receipt = delivery else { return false }
+        if receipt.awaitingReconnect { return reconcileDisconnectedQuestion(receipt, on: read) }
         guard receipt.phase != .answering, receipt.accepts(read.screen) else { return true }
         if checksCmuxClaude && read.screen.cmuxDialogRead?.showsLiveRows != true { return true }
         switch read.result {
@@ -832,6 +854,26 @@ final class BlockedCardStore {
         }
         closeDelivery()
         return false
+    }
+
+    private func reconcileDisconnectedQuestion(_ old: AnswerDelivery, on read: DialogObservation) -> Bool {
+        guard old.canInspectReplacement(read.screen) else { return true }
+        if case .unrecognized = read.result { return true }
+        guard let dialog = read.result.dialog, old.sameProcess(on: read.screen),
+              old.fingerprint?.matches(dialog.fingerprint) == true || old.resumePage(on: dialog) != nil,
+              old.request.card?.request?.callID == matchingRequest(for: dialog)?.callID else {
+            closeDelivery()
+            return false
+        }
+        if checksCmuxClaude {
+            sampleClaudeDialog(read)
+            guard let confirmed = claudeDialogWatch?.confirmed, confirmed == claudeDialogSample(read) else { return true }
+        }
+        let replacement = beginDelivery(old.request)
+        replacement.fingerprint = old.fingerprint
+        replacement.formPage = old.formPage
+        replacement.phase = .notDelivered
+        return true
     }
 
     func retryDelivery(_ receipt: AnswerDelivery) async {
@@ -861,7 +903,7 @@ final class BlockedCardStore {
               receipt.fingerprint?.matches(current.fingerprint) == true || receipt.resumePage(on: current) != nil,
               expected.conversationGeneration == nil || expected.conversationGeneration == inputConversationGeneration,
               expected.target == observedDroidTarget,
-              expected.cmuxRead?.holder == read.screen.cmuxDialogRead?.holder,
+              receipt.holder == read.screen.cmuxDialogRead?.holder,
               expected.request?.callID == matchingRequest(for: current)?.callID else {
             receipt.phase = .notDelivered
             _ = holdsDelivery(on: read)
@@ -1816,6 +1858,7 @@ final class BlockedCardStore {
     @discardableResult
     private func confirm(_ plan: DialogActionPlan, on fingerprint: DialogFingerprint) async -> Bool {
         if let receipt = delivery, receipt.request.card != nil {
+            guard !receipt.awaitingReconnect else { return false }
             if let floor = receipt.transcriptBarrier, let end = rexRecordEnd, end > floor,
                let id = receipt.request.card?.request?.callID, resolvedToolUseIDs.contains(id) {
                 receipt.readBarrier = issuedRead
@@ -2004,9 +2047,12 @@ final class BlockedCardStore {
             return nil
         }
         guard number >= appliedRead, session == inputConversationGeneration, watchID == claudeDialogWatch?.id else { return nil }
-        if let frame = screen.cmuxFrame, let latest = newestFrame, latest.follows(frame) { return nil }
+        if let frame = screen.cmuxFrame {
+            if frame.connection == retiredConnection || newestFrame?.follows(frame) == true { return nil }
+        }
         appliedRead = number
         if let frame = screen.cmuxFrame { newestFrame = frame }
+        newestHolder = screen.cmuxDialogRead?.holder
         screen.blockedReadNumber = number
         if program == .devin, awaitingSession {
             droidStartupGuidance = DevinInputBox.guidance(screen) ?? String(localized: "Open this terminal to finish Devin startup. Chat needs the foreground client’s local session lock.")

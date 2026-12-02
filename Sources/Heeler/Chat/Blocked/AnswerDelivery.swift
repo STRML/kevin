@@ -55,6 +55,8 @@ final class AnswerDelivery {
     /// The last page attempted, including Claude’s final review.
     var formPage = 0
     var fingerprint: DialogFingerprint?
+    var awaitingReconnect = false
+    var holder: CmuxChatHolder?
     var readBarrier = 0
     var transcriptBarrier: UInt64?
     var fence: CmuxAnswerFence?
@@ -78,12 +80,34 @@ final class AnswerDelivery {
         return nil
     }
 
+    func disconnect(after read: Int) {
+        deadline?.cancel()
+        readBarrier = read
+        awaitingReconnect = true
+        phase = .notDelivered
+    }
+
+    /// A disconnected receipt can be inspected on a live pane in the next connection.
+    /// It cannot authorize a write there.
+    func canInspectReplacement(_ screen: ANSIScreen) -> Bool {
+        guard awaitingReconnect, screen.blockedReadNumber > readBarrier,
+              let old = holder, let read = screen.cmuxDialogRead, read.showsLiveRows,
+              let frame = screen.cmuxFrame else { return false }
+        return frame.connection == read.holder.connectionID && frame.connection != old.connectionID
+            && frame.pane == old.surfaceID && read.holder.surfaceID == old.surfaceID
+    }
+
+    func sameProcess(on screen: ANSIScreen) -> Bool {
+        guard let holder, let next = screen.cmuxDialogRead?.holder else { return false }
+        return holder.pid == next.pid && holder.start == next.start && holder.program == next.program
+    }
+
     func advanceTranscriptFence(to end: UInt64?) {
         if let end { transcriptBarrier = max(transcriptBarrier ?? end, end) }
     }
 
     func accepts(_ screen: ANSIScreen) -> Bool {
-        guard screen.blockedReadNumber > readBarrier else { return false }
+        guard !awaitingReconnect, screen.blockedReadNumber > readBarrier else { return false }
         if let stamp = screen.cmuxDialogRead, !stamp.showsLiveRows { return false }
         guard let fence else { return true }
         return screen.cmuxFrame?.follows(fence) == true

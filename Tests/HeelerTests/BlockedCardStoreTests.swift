@@ -381,6 +381,65 @@ struct BlockedCardStoreTests {
         #expect(await chat.pane.keys == [["0"]])
     }
 
+    @Test(arguments: ["same question", "new question", "same notice", "new notice", "closed"])
+    func aRetainedStoreNeverReplaysALostAnswerIntoANewConnection(_ scenario: String) async throws {
+        let notice = scenario.hasSuffix("notice")
+        let original = notice ? "claude-heads-up-52" : "claude-39-c8-phone-question-titled-rule"
+        let chat = try ScriptChat(original, afterSequence: 10, loseReply: true)
+        let store = chat.store
+        defer { store.end() }
+        store.show()
+        try await chat.tick()
+        if notice {
+            let shown = try #require(store.headsUp)
+            await #expect(throws: ClaudeHeadsUp.DeliveryUnknown.self) { try await store.answerHeadsUp("2", shown: shown) }
+        } else {
+            guard case .card(let card) = store.content else { Issue.record("missing original question"); return }
+            await store.perform(.choose(ordinal: 1), shownCard: card)
+        }
+        let old = try #require(notice ? store.headsUpDelivery : store.delivery)
+        try #require(old.phase == .notDelivered)
+        let firstWrites = await chat.pane.keys
+        try #require(firstWrites.count == 1)
+        store.cmuxConnectionChanged(false)
+        #expect(old.awaitingReconnect)
+        await store.retryDelivery(old)
+        let prior = chat.stamp.holder
+        let stamp = CmuxDialogRead(holder: .init(surfaceID: prior.surfaceID, connectionID: UUID(), pid: prior.pid,
+                                                 program: prior.program, start: prior.start), showsLiveRows: true, localWrites: 0)
+        let next: String = switch scenario {
+        case "new question": "claude-41-c8-phone-question2-padded-rule"
+        case "new notice": "claude-heads-up-100-short"
+        case "closed": "claude-01-ready"
+        default: original
+        }
+        await chat.pane.show(try ScriptChat.screen(next, stamp: stamp, sequence: 1))
+        store.cmuxConnectionChanged(true)
+        for _ in 0..<4 { try await chat.tick() }
+        await store.retryDelivery(old)
+        #expect(await chat.pane.keys == firstWrites)
+        if scenario.hasPrefix("same") {
+            let replacement = try #require(notice ? store.headsUpDelivery : store.delivery)
+            #expect(replacement !== old)
+            #expect(replacement.phase == .notDelivered)
+            #expect(replacement.holder == stamp.holder)
+            #expect(replacement.request.selection == old.request.selection)
+            await chat.pane.show(try ScriptChat.screen(next, stamp: stamp, sequence: 2))
+            await store.retryDelivery(replacement)
+            #expect(await chat.pane.keys == firstWrites + firstWrites)
+        } else {
+            #expect(store.delivery == nil)
+            #expect(store.headsUpDelivery == nil)
+            switch scenario {
+            case "new question":
+                guard case .card(let current) = store.content else { Issue.record("missing new question"); return }
+                #expect(current.cmuxRead?.holder == stamp.holder)
+            case "new notice": #expect(store.headsUp?.run == stamp.holder.connectionID)
+            default: #expect(store.content == .none)
+            }
+        }
+    }
+
     @Test func aNoticeDigitIsRefusedIfTerminalInputArrivesInsideTheWriteLane() async throws {
         let chat = try ScriptChat("claude-heads-up-52", terminalTypesBeforeWrite: true)
         defer { chat.store.end() }
