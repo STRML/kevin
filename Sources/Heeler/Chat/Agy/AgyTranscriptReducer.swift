@@ -23,14 +23,22 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
     private var orderedSteps: [AgyStep] = []
     private var invalid: Set<UInt64> = []
     private var oversized: Set<UInt64> = []
-    private let toolCache = ToolActivityCache()
-    private let checkpoint = ProjectionCheckpoint()
+    /// Shared only by copies of a reducer that hold the same steps: a
+    /// mutation gives the reducer caches of its own first (`ownCaches`).
+    private var toolCache = ToolActivityCache()
+    private var checkpoint = ProjectionCheckpoint()
     /// Names the steps held, up to the ones appended after the last
     /// projection: any step that lands elsewhere than the end of the file
     /// starts a new one, and a saved projection of another one is no use.
     private var lineage = UUID()
 
+    private mutating func ownCaches() {
+        if !isKnownUniquelyReferenced(&toolCache) { toolCache = toolCache.copy() }
+        if !isKnownUniquelyReferenced(&checkpoint) { checkpoint = ProjectionCheckpoint() }
+    }
+
     mutating func append(_ lines: [ChatLine]) {
+        ownCaches()
         for line in lines {
             if line.isTruncated {
                 oversized.insert(line.offset)
@@ -50,6 +58,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             return
         }
         lineage = UUID()
+        if existed { toolCache.removeAll() }
         var low = 0
         var high = orderedSteps.count
         while low < high {
@@ -82,6 +91,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
     }
 
     mutating func drop(before offset: UInt64) {
+        ownCaches()
         let dropped = orderedSteps.firstIndex { $0.offset >= offset } ?? orderedSteps.count
         guard dropped > 0 || invalid.contains(where: { $0 < offset }) || oversized.contains(where: { $0 < offset })
         else { return }
@@ -319,6 +329,22 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
 
         private let lock = NSLock()
         private var entries: [ChatEntryID: Entry] = [:]
+
+        func copy() -> ToolActivityCache {
+            let copy = ToolActivityCache()
+            lock.lock()
+            copy.entries = entries
+            lock.unlock()
+            return copy
+        }
+
+        /// Forgets every row: a step written again at an offset it already
+        /// held may say something else the fingerprint does not see.
+        func removeAll() {
+            lock.lock()
+            entries = [:]
+            lock.unlock()
+        }
 
         func activity(for call: AgyToolCall, agent: ChatAgentActivity) -> ChatToolActivity {
             let fingerprint = call.fingerprint(agent: agent)
