@@ -371,7 +371,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     return .headReached
                 }
 
-                let lines = convertRows(olderRows, into: &state)
+                let lines = convertRows(olderRows, into: &state, updatesTailToolQueue: false)
                 state.oldestLoadedSeq = olderRows.first?.seq ?? state.oldestLoadedSeq
                 state.oldestByteOffset = olderRows.first?.byteOff ?? state.oldestByteOffset
                 state.hasOlderRows = response.hasMore && (state.oldestLoadedSeq ?? 0) > 0
@@ -382,6 +382,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                 throw CancellationError()
             } catch {
                 if Self.shouldFallbackToSFTP(error) {
+                    await client.markUnavailable()
                     return .rewritten
                 }
                 throw error
@@ -530,7 +531,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             let trimmed = Self.trimTrailingNewlines(data)
             let finalData: Data
             if program == .claude,
-               reference.path == nil,
+               isPrimaryFile,
                let expectedIDs = state.synthesizedToolUseIDsByOffset[reference.offset],
                !expectedIDs.isEmpty
             {
@@ -686,16 +687,26 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
 
     private func convertRows(
         _ rows: [ProjectedTranscriptRow],
-        into state: inout ProjectedState
+        into state: inout ProjectedState,
+        updatesTailToolQueue: Bool = true
     ) -> [ChatLine] {
         var lines: [ChatLine] = []
         lines.reserveCapacity(rows.count)
+        var batchToolUseIDs: [String] = []
         for row in rows {
             state.rowsBySeq[row.seq] = row
             state.rawByteLengthsByOffset[row.byteOff] = row.byteLen
             switch program {
             case .claude:
-                if let line = synthesizeClaudeLine(for: row, state: &state) {
+                let line: ChatLine?
+                if updatesTailToolQueue {
+                    line = synthesizeClaudeLine(
+                        for: row, state: &state, pendingToolUseIDs: &state.pendingClaudeToolUseIDs)
+                } else {
+                    line = synthesizeClaudeLine(
+                        for: row, state: &state, pendingToolUseIDs: &batchToolUseIDs)
+                }
+                if let line {
                     lines.append(line)
                 }
             case .agy:
@@ -703,7 +714,15 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     lines.append(line)
                 }
             default:
-                if let line = synthesizeClaudeLine(for: row, state: &state) {
+                let line: ChatLine?
+                if updatesTailToolQueue {
+                    line = synthesizeClaudeLine(
+                        for: row, state: &state, pendingToolUseIDs: &state.pendingClaudeToolUseIDs)
+                } else {
+                    line = synthesizeClaudeLine(
+                        for: row, state: &state, pendingToolUseIDs: &batchToolUseIDs)
+                }
+                if let line {
                     lines.append(line)
                 }
             }
@@ -713,7 +732,8 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
 
     private func synthesizeClaudeLine(
         for row: ProjectedTranscriptRow,
-        state: inout ProjectedState
+        state: inout ProjectedState,
+        pendingToolUseIDs: inout [String]
     ) -> ChatLine? {
         let uuid = "proj-\(row.seq)"
         let parentUUID: Any = row.seq > 0 ? "proj-\(row.seq - 1)" : NSNull()
@@ -739,8 +759,8 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             for (idx, tool) in tools.enumerated() {
                 if tool.name == "tool_result" {
                     let callID: String
-                    if !state.pendingClaudeToolUseIDs.isEmpty {
-                        callID = state.pendingClaudeToolUseIDs.removeFirst()
+                    if !pendingToolUseIDs.isEmpty {
+                        callID = pendingToolUseIDs.removeFirst()
                     } else {
                         callID = "proj-call-\(row.seq)-\(idx)"
                     }
@@ -773,7 +793,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             }
             for (idx, tool) in (row.tools ?? []).enumerated() {
                 let callID = "proj-call-\(row.seq + 1)-\(idx)"
-                state.pendingClaudeToolUseIDs.append(callID)
+                pendingToolUseIDs.append(callID)
                 blocks.append([
                     "type": "tool_use",
                     "id": callID,

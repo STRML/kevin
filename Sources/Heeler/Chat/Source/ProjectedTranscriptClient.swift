@@ -471,6 +471,12 @@ actor ProjectedTranscriptClient {
         cachedHealth = nil
     }
 
+    /// Marks the helper temporarily unavailable (using `negativeHealthTTL`) so an
+    /// immediate reopen triggered by `.rewritten` falls back directly to SFTP.
+    func markUnavailable() {
+        cachedHealth = .unavailable(checkedAt: now())
+    }
+
     func health(force: Bool = false) async -> ProjectedIndexHealth? {
         let currentDate = now()
         if !force, let cachedHealth {
