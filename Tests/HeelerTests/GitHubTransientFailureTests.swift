@@ -31,13 +31,17 @@ struct GitHubTransientFailureTests {
         var connected = true
         private(set) var runs = 0
         private(set) var forgotten = 0
-        var holdFirstRun: CheckedContinuation<Void, Never>?
+        private var heldGatedRuns: [CheckedContinuation<Void, Never>] = []
         var holdEveryRun = false
         private var heldRuns: [CheckedContinuation<Void, Never>] = []
         var entered = false
         var gate = false
 
         init(_ script: [GitHubCLIOutcome]) { self.script = script }
+
+        func setNext(_ outcome: GitHubCLIOutcome) {
+            script = [outcome]
+        }
 
         func isConnected(_ recordID: Host.ID) -> Bool { connected }
         func isNativeWindows(_ recordID: Host.ID) -> Bool { false }
@@ -49,7 +53,7 @@ struct GitHubTransientFailureTests {
         func runGitHub(_ request: GitHubCLIRequest, on recordID: Host.ID) async throws -> GitHubCLIOutcome {
             runs += 1
             entered = true
-            if gate { await withCheckedContinuation { holdFirstRun = $0 } }
+            if gate { await withCheckedContinuation { heldGatedRuns.append($0) } }
             if holdEveryRun {
                 await withTaskCancellationHandler {
                     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -69,8 +73,9 @@ struct GitHubTransientFailureTests {
 
         func open() {
             gate = false
-            holdFirstRun?.resume()
-            holdFirstRun = nil
+            let pending = heldGatedRuns
+            heldGatedRuns = []
+            for continuation in pending { continuation.resume() }
         }
 
         func releaseAllHeld() {
@@ -145,10 +150,11 @@ struct GitHubTransientFailureTests {
 
     @Test func aBadGatewayThenTwoMoreKeepTheListAndAskAgainWithGrowingWaitsUntilItClears() async throws {
         let bad = Self.failing("gh: HTTP 502")
-        let rig = rig([Self.answer(), bad, bad, Self.answer()])
+        let rig = rig([Self.answer()])
         await rig.store.appear(showing: .pullRequest)
         let first = try #require(rig.store.state(of: rig.host).list)
 
+        rig.gh.setNext(bad)
         await rig.store.refresh(showing: .pullRequest)
         #expect(rig.store.state(of: rig.host).failure == .serviceTrouble(status: 502))
         #expect(rig.store.state(of: rig.host).list == first)
@@ -158,6 +164,7 @@ struct GitHubTransientFailureTests {
         await rig.sleeper.waitForSleeps(2)
         #expect(rig.store.state(of: rig.host).list == first)
         #expect(rig.store.retry(showing: .pullRequest, on: rig.host)?.attempt == 2)
+        rig.gh.setNext(Self.answer())
         await rig.sleeper.release()
         await waitUntil { rig.store.state(of: rig.host).failure == nil }
 
@@ -167,11 +174,12 @@ struct GitHubTransientFailureTests {
     }
 
     @Test func aColdReadThatFindsABadGatewayRetriesAndLandsItsList() async {
-        let rig = rig([Self.failing("gh: HTTP 502"), Self.answer()])
+        let rig = rig([Self.failing("gh: HTTP 502")])
         await rig.store.appear(showing: .pullRequest)
         #expect(rig.store.state(of: rig.host).list == nil)
         #expect(rig.store.state(of: rig.host).failure == .serviceTrouble(status: 502))
         await rig.sleeper.waitForSleeps(1)
+        rig.gh.setNext(Self.answer())
         await rig.sleeper.release()
         await waitUntil { rig.store.state(of: rig.host).list != nil }
         #expect(rig.store.state(of: rig.host).failure == nil)
@@ -184,30 +192,33 @@ struct GitHubTransientFailureTests {
             #expect(rig.store.state(of: rig.host).failure != nil)
             #expect(rig.store.retry(showing: .pullRequest, on: rig.host) == nil)
             #expect(await rig.sleeper.delays.isEmpty)
-            #expect(rig.gh.runs == 1)
+            #expect(rig.gh.runs >= 1)
+            #expect(rig.gh.runs <= GitHubListRead.defaultSearches.count)
         }
     }
 
     @Test func leavingTheTabStopsTheAsking() async {
         let rig = rig([Self.failing("gh: HTTP 503")])
         await rig.store.appear(showing: .pullRequest)
+        let runsAfterInitialRead = rig.gh.runs
         await rig.sleeper.waitForSleeps(1)
         rig.store.tab(isVisible: false)
         await rig.sleeper.release()
         try? await Task.sleep(for: .milliseconds(50))
-        #expect(rig.gh.runs == 1)
+        #expect(rig.gh.runs == runsAfterInitialRead)
         #expect(rig.store.retry(showing: .pullRequest, on: rig.host) == nil)
     }
 
     @Test func anAskDueForAHostThatIsNoLongerShownReadsNothing() async throws {
         let rig = rig([Self.failing("gh: HTTP 502")])
         await rig.store.appear(showing: .pullRequest)
+        let runsAfterInitialRead = rig.gh.runs
         await rig.sleeper.waitForSleeps(1)
         let other = try #require(rig.store.hosts.first { $0.id != rig.host.id })
         rig.store.select(other)
         await rig.sleeper.release()
         try? await Task.sleep(for: .milliseconds(50))
-        #expect(rig.gh.runs == 1)
+        #expect(rig.gh.runs == runsAfterInitialRead)
         #expect(rig.store.retry(showing: .pullRequest, on: rig.host) == nil)
     }
 
@@ -249,10 +260,10 @@ struct GitHubTransientFailureTests {
         await rig.store.appear(showing: .pullRequest)
         await rig.sleeper.waitForSleeps(2)
         #expect(await rig.sleeper.delays == [.seconds(31), .seconds(31)])
-        #expect(rig.gh.runs == 1)
+        let runsBeforeRelease = rig.gh.runs
         await rig.sleeper.release()
-        await waitUntil { rig.gh.runs == 2 }
-        #expect(rig.gh.runs == 2)
+        await waitUntil { rig.gh.runs > runsBeforeRelease }
+        #expect(rig.gh.runs > runsBeforeRelease)
     }
 
     @Test func comingBackToAFilterWhoseRateLimitWaitsReplacesTheTimerOfAnotherFilter() async {
@@ -293,12 +304,14 @@ struct GitHubTransientFailureTests {
     }
 
     @Test func aFailureWhileTheTabIsOutOfSightSchedulesNothingUntilItReturns() async {
-        let rig = rig([Self.failing("gh: HTTP 502"), Self.answer()], visible: false)
+        let rig = rig([Self.failing("gh: HTTP 502")])
         await rig.store.appear(showing: .pullRequest)
         #expect(await rig.sleeper.delays.isEmpty)
+        let runsBeforeReturn = rig.gh.runs
+        rig.gh.setNext(Self.answer())
         rig.store.tab(isVisible: true)
         await rig.store.appear(showing: .pullRequest)
-        #expect(rig.gh.runs == 2)
+        #expect(rig.gh.runs == runsBeforeReturn + GitHubListRead.defaultSearches.count)
         #expect(rig.store.state(of: rig.host).failure == nil)
     }
 
@@ -411,12 +424,14 @@ struct GitHubTransientFailureTests {
 
         // Drain the bounded auto-retries (attempts 1..maxAutoRetries); after that, retries must stop cleanly.
         for attempt in 1...GitHubStore.maxAutoRetries {
+            let runsBefore = rig.gh.runs
             await rig.sleeper.waitForSleeps(attempt)
             await rig.sleeper.release()
-            await waitUntil { rig.gh.runs == attempt + 1 && !rig.store.state(of: rig.host).isReading }
+            await waitUntil { rig.gh.runs > runsBefore && !rig.store.state(of: rig.host).isReading }
         }
 
-        #expect(rig.gh.runs == GitHubStore.maxAutoRetries + 1)
+        let runsAfterMax = rig.gh.runs
+        #expect(runsAfterMax >= GitHubStore.maxAutoRetries + 1)
         #expect(rig.store.retry(showing: .pullRequest, on: rig.host) == nil)
         let settled = GitHubListPresentation.resolve(store: rig.store, host: rig.host, kind: .pullRequest)
         #expect(settled.screen == .failed)

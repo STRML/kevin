@@ -589,9 +589,7 @@ final class GitHubStore {
             let searches = toRead.map { index in
                 GitHubListRead.Search(kind: kind, query: list.searches[index].query, after: list.searches[index].endCursor)
             }
-            let answer = await run(GitHubListRead.request(searches), on: host).flatMap {
-                GitHubListRead.result(of: $0, searches: searches, at: now())
-            }
+            let answer = await runSearches(searches, preferring: kind, on: host)
             guard generation == self.generation, machines.contains(where: { $0.id == host.id }) else { return }
             states[host.id]?.readingMore.remove(kind)
             switch answer {
@@ -700,9 +698,7 @@ final class GitHubStore {
         states[host.id, default: HostState()].isReading = true
         if states[host.id]?.failure == .offline { states[host.id]?.failure = nil }
         let searches = GitHubListRead.defaultSearches
-        let answer = await run(GitHubListRead.request(searches), on: host).flatMap {
-            GitHubListRead.result(of: $0, searches: searches, at: now())
-        }
+        let answer = await runSearches(searches, preferring: shownKind, on: host)
         guard generation == self.generation, machines.contains(where: { $0.id == host.id }), !Task.isCancelled,
             connectionEpochs[host.id, default: 0] == epoch
         else { return }
@@ -825,8 +821,7 @@ final class GitHubStore {
         }
         let searches = GitHubListRead.queries(for: filter, kind: kind, ownerIsOrganization: isOrganization)
             .map { GitHubListRead.Search(kind: kind, query: $0) }
-        return await run(GitHubListRead.request(searches), on: host)
-            .flatMap { GitHubListRead.result(of: $0, searches: searches, at: now()) }
+        return await runSearches(searches, preferring: kind, on: host)
             .map { answer in
                 (GitHubItemList(firstPages: zip(searches, answer.pages).map { ($0.0.query, $0.1) }), answer.login)
             }
@@ -1112,6 +1107,111 @@ final class GitHubStore {
     /// Seconds since 1970 by the device's clock, which names a Worktree
     /// start's private ref and decides when a later start removes it.
     private static func epoch() -> Int { Int(Date().timeIntervalSince1970) }
+
+    private static let maxConcurrentSearchRequests = 2
+
+    private static func shouldRetryWithSmallerPage(_ failure: GitHubReadFailure) -> Bool {
+        switch failure {
+        case .serviceTrouble(502), .serviceTrouble(504), .timedOut:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func runSingleSearch(
+        _ search: GitHubListRead.Search,
+        on host: GitHubHost
+    ) async -> Result<(login: String, page: GitHubSearchPage), GitHubReadFailure> {
+        let initial = await run(
+            GitHubListRead.request([search], pageSize: GitHubListRead.pageSize), on: host
+        ).flatMap { GitHubListRead.result(of: $0, searches: [search], at: now()) }
+        switch initial {
+        case .success(let answer):
+            guard let page = answer.pages.first else {
+                return .failure(.failed(String(localized: "GitHub did not run this search.")))
+            }
+            return .success((answer.login, page))
+        case .failure(let failure) where Self.shouldRetryWithSmallerPage(failure):
+            let fallback = await run(
+                GitHubListRead.request([search], pageSize: GitHubListRead.fallbackPageSize), on: host
+            ).flatMap { GitHubListRead.result(of: $0, searches: [search], at: now()) }
+            return fallback.flatMap { answer in
+                guard let page = answer.pages.first else {
+                    return .failure(.failed(String(localized: "GitHub did not run this search.")))
+                }
+                return .success((answer.login, page))
+            }
+        case .failure(let failure):
+            return .failure(failure)
+        }
+    }
+
+    private func runSearches(
+        _ searches: [GitHubListRead.Search],
+        preferring preferredKind: GitHubItem.Kind,
+        on host: GitHubHost
+    ) async -> Result<GitHubListRead.Answer, GitHubReadFailure> {
+        guard !searches.isEmpty else {
+            return .success(GitHubListRead.Answer(login: "", pages: []))
+        }
+        if searches.count == 1 {
+            return await runSingleSearch(searches[0], on: host).map {
+                GitHubListRead.Answer(login: $0.login, pages: [$0.page])
+            }
+        }
+
+        let orderedIndices = searches.indices.filter { searches[$0].kind == preferredKind }
+            + searches.indices.filter { searches[$0].kind != preferredKind }
+
+        return await withTaskGroup(
+            of: (Int, Result<(login: String, page: GitHubSearchPage), GitHubReadFailure>).self
+        ) { group in
+            var nextPosition = 0
+            var pages = [GitHubSearchPage?](repeating: nil, count: searches.count)
+            var login: String?
+            var firstFailure: GitHubReadFailure?
+
+            func enqueueNext() {
+                guard firstFailure == nil, !Task.isCancelled, nextPosition < orderedIndices.count else { return }
+                let index = orderedIndices[nextPosition]
+                let search = searches[index]
+                nextPosition += 1
+                group.addTask {
+                    let result = await self.runSingleSearch(search, on: host)
+                    return (index, result)
+                }
+            }
+
+            let initialCount = min(Self.maxConcurrentSearchRequests, orderedIndices.count)
+            for _ in 0..<initialCount {
+                enqueueNext()
+            }
+
+            while let (index, outcome) = await group.next() {
+                switch outcome {
+                case .success(let value):
+                    if login == nil || !value.login.isEmpty { login = value.login }
+                    pages[index] = value.page
+                    enqueueNext()
+                case .failure(let failure):
+                    if firstFailure == nil {
+                        firstFailure = failure
+                        group.cancelAll()
+                    }
+                }
+            }
+
+            if let firstFailure {
+                return .failure(firstFailure)
+            }
+            let resolvedPages = pages.compactMap(\.self)
+            guard resolvedPages.count == searches.count else {
+                return .failure(.failed(String(localized: "GitHub did not run this search.")))
+            }
+            return .success(GitHubListRead.Answer(login: login ?? "", pages: resolvedPages))
+        }
+    }
 
     /// Runs on the first connected Server of the Host that can run gh.
     private func run(
