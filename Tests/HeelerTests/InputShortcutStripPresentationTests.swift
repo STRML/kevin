@@ -478,7 +478,21 @@ struct InputShortcutStripPresentationTests {
                 let frame = try #require(frames[label])
                 let center = CGPoint(x: frame.midX, y: frame.midY)
                 let receiver = try #require(window.hitTest(center, with: nil))
-                if label == "More" {
+                if label == "Control" {
+                    // SwiftUI dispatches this key inside its scroll container. Check
+                    // the specific key row and activate the modifier's own AX action.
+                    var ancestor: UIView? = receiver
+                    while ancestor != nil && !(ancestor is UIScrollView) { ancestor = ancestor?.superview }
+                    let scroller = try #require(ancestor as? UIScrollView)
+                    let scrollFrame = scroller.convert(scroller.bounds, to: window)
+                    #expect(abs(scrollFrame.midY - frame.midY) <= 1 && scrollFrame.width > frame.width)
+                    let key = try #require(Self.controls(in: scroller, visibleIn: window)[label])
+                    #expect(key.accessibilityActivate())
+                    let deadline = ContinuousClock.now + .seconds(2)
+                    while Self.controls(in: window, visibleIn: window)[label]?.accessibilityValue != "Armed",
+                          ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+                    #expect(Self.controls(in: window, visibleIn: window)[label]?.accessibilityValue == "Armed")
+                } else if label == "More" {
                     // SwiftUI labels the AX element. Its UIKit menu button receives touches.
                     let button = try #require(receiver as? UIButton, "More center hit \(type(of: receiver))")
                     let buttonFrame = button.convert(button.bounds, to: window)
@@ -522,7 +536,7 @@ struct InputShortcutStripPresentationTests {
         }
         #endif
 
-        @Test(arguments: [390, 430, 466, 669, 744, 951])
+        @Test(arguments: [390, 430, 466, 669, 678, 744, 951])
         func switcherStaysInItsBottomContainerAcrossKeyboardChanges(width: Int) async throws {
             let suite = "typing-navigation-" + UUID().uuidString
             let defaults = try #require(UserDefaults(suiteName: suite))
@@ -548,7 +562,7 @@ struct InputShortcutStripPresentationTests {
                 MountedDetail(keyboardUp: keyboardUp, interactions: interactions, measurement: measurement)
                     .environment(\.movesConsoleTabsForTyping, keyboardUp)
                     .environment(\.consoleTabs, ConsoleTabsControl(tabs: [.agents, .settings], selection: .agents, select: { _ in }))
-                    .environment(\.horizontalSizeClass, width >= 669 ? .regular : .compact)
+                    .environment(\.horizontalSizeClass, width >= 669 && width != 678 ? .regular : .compact)
                     .transaction { $0.disablesAnimations = true }
                     .dynamicTypeSize(.large)
                     .defaultAppStorage(defaults)
@@ -559,14 +573,16 @@ struct InputShortcutStripPresentationTests {
             let window = UIWindow(windowScene: scene)
             let host = UIHostingController(rootView: content(keyboardUp: false))
             host.safeAreaRegions = []
-            host.traitOverrides.horizontalSizeClass = width >= 669 ? .regular : .compact
+            host.traitOverrides.horizontalSizeClass = width >= 669 && width != 678 ? .regular : .compact
             window.rootViewController = host
             window.makeKeyAndVisible()
             defer {
                 window.isHidden = true
                 previous?.makeKeyAndVisible()
             }
-            window.frame = CGRect(x: 0, y: 0, width: CGFloat(width), height: width == 744 ? 340 : 560)
+            let heights = [390: 844, 430: 932, 466: 678, 669: 951, 678: 466, 744: 1133, 951: 669]
+            let height = try #require(heights[width])
+            window.frame = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
             let bounds = window.bounds
             #expect(bounds.width == CGFloat(width))
 
@@ -604,7 +620,12 @@ struct InputShortcutStripPresentationTests {
             let bottom = try await switcher(keyboardUp: false)
             let restingCanvas = try #require(host.view.viewWithTag(70301))
             let restingCanvasTop = restingCanvas.convert(restingCanvas.bounds, to: window).minY
-            let bottomSize = bottom.bounds.size
+            func keyboardButtonFrame(_ name: String) throws -> CGRect {
+                let control = try #require(Self.controls(in: window, visibleIn: window)[name])
+                return window.convert(control.accessibilityFrame, from: window.screen.coordinateSpace)
+            }
+            let bottomFrame = bottom.convert(bottom.bounds, to: window)
+            let bottomKeyboard = try keyboardButtonFrame("Show keyboard")
             let bottomChips = visibleChips(bottom).map(\.id)
             try #require(bottomChips.count >= 2)
             let container = try #require(bottom.superview)
@@ -614,13 +635,20 @@ struct InputShortcutStripPresentationTests {
             let row = raised.convert(raised.bounds, to: window)
             let nativeBar = try #require(Self.descendant(UINavigationBar.self, in: window))
             let band = nativeBar.convert(nativeBar.bounds, to: window)
-            #expect(nativeBar.traitCollection.horizontalSizeClass == (width >= 669 ? .regular : .compact))
+            #expect(nativeBar.traitCollection.horizontalSizeClass == (width >= 669 && width != 678 ? .regular : .compact))
             try #require(!nativeBar.isHidden && nativeBar.alpha > 0 && band.height >= AgentDetailHeader.controlSize)
             #expect(row.minY > band.maxY)
             #expect(abs(row.minX) <= 1)
-            #expect(abs(row.width - bottomSize.width) <= 1 && abs(row.height - bottomSize.height) <= 1)
+            let raisedKeyboard = try keyboardButtonFrame("Dismiss keyboard")
+            #expect(abs(row.minX - bottomFrame.minX) <= 1 && abs(row.height - bottomFrame.height) <= 1)
+            #expect(abs(raisedKeyboard.maxX - bottomKeyboard.maxX) <= 1)
+            #expect(abs(raisedKeyboard.maxX + 8 - bounds.maxX) <= 1)
+            #expect(abs(raisedKeyboard.midY - row.midY) <= 1)
             let chips = visibleChips(raised)
-            #expect(chips.map(\.id) == bottomChips)
+            // The keyboard mode button takes one slot from the scrollable chips.
+            // Every agent stays in order and returns to its starting position on dismissal.
+            #expect(!chips.isEmpty && bottomChips.starts(with: chips.map(\.id)))
+            #expect(raised.chips.map(\.id) == items.map(\.id))
             let canvas = try #require(host.view.viewWithTag(70301))
             #expect(abs(canvas.convert(canvas.bounds, to: window).minY - restingCanvasTop) <= 1)
             #expect(canvas.convert(canvas.bounds, to: window).maxY <= row.minY + 1)
@@ -663,6 +691,10 @@ struct InputShortcutStripPresentationTests {
             host.rootView = content(keyboardUp: false)
             let restored = try await switcher(keyboardUp: false, restingTop: restingCanvasTop)
             #expect(restored === bottom && restored.superview === container)
+            #expect(visibleChips(restored).map(\.id) == bottomChips)
+            let finalFrame = restored.convert(restored.bounds, to: window)
+            #expect(abs(finalFrame.width - bottomFrame.width) <= 1 && abs(finalFrame.maxY - bottomFrame.maxY) <= 1)
+            print("BOTTOM_SWITCHER width=\(width) down=\(bottomFrame) up=\(row) button=\(raisedKeyboard) restored=\(finalFrame)")
         }
 
         private static func expectReceiver(_ receiver: UIView, at point: CGPoint, label: String, frame: CGRect, in window: UIWindow) {
