@@ -102,9 +102,17 @@ struct AgentDetailHeader: View {
     var title: AgentDetailHeaderTitle?
     /// Temporarily replaces the task title and reveals it even while folded,
     /// without changing the user's expansion preference or the other controls.
-    var statusTitle: String?
-    /// The status says something finished, so it shows no spinner.
-    var statusIsSettled = false
+    var connectionStatusTitle: String?
+    var catchUp: ChatCatchUp.Presentation = .none
+
+    private var statusTitle: String? {
+        if let connectionStatusTitle { return connectionStatusTitle }
+        switch catchUp {
+        case .updating: return String(localized: "Updating…")
+        case .upToDate: return String(localized: "Up to date")
+        case .reconnecting, .none: return nil
+        }
+    }
     /// Chat's confirmed model and effort sit beside the launch folder.
     var sessionSettings: AgentSessionSettings?
     /// The whole title opens the native model menu when switching is supported.
@@ -336,7 +344,7 @@ struct AgentDetailHeader: View {
 
     private func titleLabel(_ title: AgentDetailHeaderTitle) -> some View {
         HStack(spacing: 6) {
-            if statusTitle != nil, statusIsSettled {
+            if statusTitle != nil, catchUp == .upToDate {
                 Image(systemName: "checkmark")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.success)

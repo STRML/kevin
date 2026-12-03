@@ -4,7 +4,7 @@ import Foundation
 /// with "Updating", a short "Up to date" once the Host answers, or the Host
 /// being reconnected with the seconds spent waiting.
 struct ChatCatchUp: Equatable {
-    enum Presentation: Equatable {
+    enum Presentation: Equatable, Sendable {
         case none
         case updating
         case upToDate

@@ -426,25 +426,17 @@ struct AgentChatSurfaceView: View {
         chat != nil && isBoundAntigravity && console.awaitsAntigravityCheck(agent.id)
     }
 
-    private var headerStatusTitle: String? {
+    private var connectionStatusTitle: String? {
         if case .reconnecting(let seconds) = catchUpPresentation {
             return String(localized: "Reconnecting to \(agent.hostName)… \(seconds) s")
         }
         if let recovery = console.connectionRecoveryTitle(for: agent.hostID) { return recovery }
         if isCheckingAntigravityConversation { return String(localized: "Checking conversation…") }
-        switch catchUpPresentation {
-        case .updating: return String(localized: "Updating…")
-        case .upToDate: return String(localized: "Up to date")
-        case .reconnecting, .none: return nil
-        }
+        return nil
     }
 
     private var catchUpPresentation: ChatCatchUp.Presentation {
         chat?.catchUpPresentation ?? ChatCatchUp.Presentation.none
-    }
-
-    private var isHeaderStatusSettled: Bool {
-        catchUpPresentation == .upToDate
     }
 
     private var showsChatInput: Bool {
@@ -546,8 +538,8 @@ struct AgentChatSurfaceView: View {
                     actions: backHeaderActions,
                     surfaceSwitch: terminalSurfaceSwitch,
                     title: AgentDetailHeaderTitle(agent),
-                    statusTitle: headerStatusTitle,
-                    statusIsSettled: isHeaderStatusSettled,
+                    connectionStatusTitle: connectionStatusTitle,
+                    catchUp: catchUpPresentation,
                     sessionSettings: sessionSettings,
                     sessionControls: sessionControls,
                     attentionCount: console.attentionCount(excluding: agent.id),
@@ -1268,7 +1260,8 @@ struct AgentChatSurfaceView: View {
             headerSharesBar: headerSharesBar,
             backHeaderTop: backHeaderTop,
             attentionCount: console.attentionCount(excluding: agent.id),
-            statusTitle: headerStatusTitle,
+            connectionStatusTitle: connectionStatusTitle,
+            catchUp: catchUpPresentation,
             sessionSettings: sessionSettings,
             isSessionControlsEnabled: isSessionControlsEnabled,
             switchingSettingRaw: switchingSetting?.rawValue,
@@ -2429,7 +2422,8 @@ private struct HeaderChromeKey: Equatable, Sendable {
     var headerSharesBar: Bool
     var backHeaderTop: CGFloat
     var attentionCount: Int
-    var statusTitle: String?
+    var connectionStatusTitle: String?
+    var catchUp: ChatCatchUp.Presentation
     var sessionSettings: AgentSessionSettings?
     var isSessionControlsEnabled: Bool
     var switchingSettingRaw: Int?
