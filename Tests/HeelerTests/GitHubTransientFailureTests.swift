@@ -28,15 +28,18 @@ struct GitHubTransientFailureTests {
     @MainActor
     private final class FakeGitHub: GitHubHostAccess {
         var script: [GitHubCLIOutcome]
+        var connected = true
         private(set) var runs = 0
         private(set) var forgotten = 0
         var holdFirstRun: CheckedContinuation<Void, Never>?
+        var holdEveryRun = false
+        private var heldRuns: [CheckedContinuation<Void, Never>] = []
         var entered = false
         var gate = false
 
         init(_ script: [GitHubCLIOutcome]) { self.script = script }
 
-        func isConnected(_ recordID: Host.ID) -> Bool { true }
+        func isConnected(_ recordID: Host.ID) -> Bool { connected }
         func isNativeWindows(_ recordID: Host.ID) -> Bool { false }
         func forgetGitHubRoutes(_ recordIDs: [Host.ID]) { forgotten += 1 }
         func runGitHubSeamScript(_ script: Data, on recordID: Host.ID) async throws -> GitExecResult {
@@ -47,6 +50,20 @@ struct GitHubTransientFailureTests {
             runs += 1
             entered = true
             if gate { await withCheckedContinuation { holdFirstRun = $0 } }
+            if holdEveryRun {
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                        heldRuns.append(continuation)
+                    }
+                } onCancel: {
+                    Task { @MainActor in
+                        let pending = self.heldRuns
+                        self.heldRuns = []
+                        for c in pending { c.resume() }
+                    }
+                }
+                try Task.checkCancellation()
+            }
             return script.count > 1 ? script.removeFirst() : script[0]
         }
 
@@ -54,6 +71,13 @@ struct GitHubTransientFailureTests {
             gate = false
             holdFirstRun?.resume()
             holdFirstRun = nil
+        }
+
+        func releaseAllHeld() {
+            holdEveryRun = false
+            let pending = heldRuns
+            heldRuns = []
+            for continuation in pending { continuation.resume() }
         }
     }
 
@@ -87,14 +111,20 @@ struct GitHubTransientFailureTests {
     }
 
     private func rig(
-        _ script: [GitHubCLIOutcome], cache: any GitHubListCache = VolatileGitHubListCache(), visible: Bool = true
+        _ script: [GitHubCLIOutcome],
+        cache: any GitHubListCache = VolatileGitHubListCache(),
+        visible: Bool = true,
+        readTimeout: Duration = GitHubStore.defaultReadTimeout,
+        timeoutSleep: (@Sendable (Duration) async throws -> Void)? = nil
     ) -> Rig {
         let defaults = UserDefaults(suiteName: "github-transient-\(UUID().uuidString)")!
         let gh = FakeGitHub(script)
         let sleeper = Sleeper()
         let store = GitHubStore(
             settings: GitHubSettings(defaults: defaults), cache: cache, now: { Date(timeIntervalSince1970: 1_000) },
-            sleep: { try await sleeper.sleep($0) })
+            sleep: { try await sleeper.sleep($0) },
+            readTimeout: readTimeout,
+            timeoutSleep: timeoutSleep ?? { try await Task.sleep(for: $0) })
         store.access = gh
         let machines = ["MacBook", "Other"].map { Host(id: UUID(), name: $0, address: "\($0).local", username: "u") }
         store.setCatalog(machines, hostsOutOfSight: nil)
@@ -367,6 +397,110 @@ struct GitHubTransientFailureTests {
         #expect(retrying.subtitle(readAt: now, now: now) == "GitHub is having trouble (502) · Retrying in 4s")
         let idle = try #require(GitHubHostStatus(failure: .serviceTrouble(status: 502), isConnected: true))
         #expect(idle.subtitle(readAt: now, now: now).hasPrefix("GitHub is having trouble (502) · "))
+    }
+
+    @Test func emptyCacheTransientFailuresExitReadingIntoRetryableErrorAfterBoundedRetries() async {
+        let rig = rig([Self.failing("gh: HTTP 502")])
+        await rig.store.appear(showing: .pullRequest)
+
+        // Immediately after first failure, presentation must leave "Reading..." and skeleton placeholders.
+        let duringRetry = GitHubListPresentation.resolve(store: rig.store, host: rig.host, kind: .pullRequest)
+        #expect(duringRetry.subtitle != .reading)
+        #expect(duringRetry.content == .failed(.serviceTrouble(status: 502)))
+        #expect(rig.store.retry(showing: .pullRequest, on: rig.host)?.attempt == 1)
+
+        // Drain the bounded auto-retries (attempts 1..maxAutoRetries); after that, retries must stop cleanly.
+        for attempt in 1...GitHubStore.maxAutoRetries {
+            await rig.sleeper.waitForSleeps(attempt)
+            await rig.sleeper.release()
+            await waitUntil { rig.gh.runs == attempt + 1 && !rig.store.state(of: rig.host).isReading }
+        }
+
+        #expect(rig.gh.runs == GitHubStore.maxAutoRetries + 1)
+        #expect(rig.store.retry(showing: .pullRequest, on: rig.host) == nil)
+        let settled = GitHubListPresentation.resolve(store: rig.store, host: rig.host, kind: .pullRequest)
+        #expect(settled.screen == .failed)
+        #expect(settled.subtitle == nil)
+        #expect(!settled.isReading)
+    }
+
+    @Test func hungReadHitsBoundedTimeoutAndExitsReadingCleanly() async {
+        let rig = rig([Self.answer()], readTimeout: .milliseconds(25))
+        rig.gh.holdEveryRun = true
+        await rig.store.appear(showing: .pullRequest)
+
+        #expect(!rig.store.state(of: rig.host).isReading)
+        #expect(rig.store.state(of: rig.host).failure == .timedOut)
+        let presentation = GitHubListPresentation.resolve(store: rig.store, host: rig.host, kind: .pullRequest)
+        #expect(presentation.subtitle != .reading)
+        #expect(presentation.content == .failed(.timedOut))
+        rig.gh.releaseAllHeld()
+    }
+
+    @Test func cachedItemsStayVisibleDuringRefreshAndHostDisconnect() async throws {
+        let cache = VolatileGitHubListCache()
+        let rig = rig([Self.failing("gh: HTTP 502")], cache: cache)
+        await cache.save(lastGood(), for: rig.host.id)
+
+        // Hold initial refresh in-flight; cached items remain visible without wiping to skeletons.
+        rig.gh.gate = true
+        let reading = Task { await rig.store.appear(showing: .pullRequest) }
+        await waitUntil { rig.gh.entered }
+        let whileReading = GitHubListPresentation.resolve(store: rig.store, host: rig.host, kind: .pullRequest)
+        #expect(whileReading.screen == .list)
+        guard case .rows(let shownDuringRefresh) = whileReading.content else {
+            Issue.record("expected cached rows while refreshing")
+            rig.gh.open()
+            return
+        }
+        #expect(shownDuringRefresh.login == Self.octo)
+        #expect(whileReading.subtitle == .reading)
+
+        rig.gh.open()
+        await reading.value
+
+        // Drop host connection (reconnecting); cached rows must still stay visible under Offline status.
+        rig.gh.connected = false
+        rig.store.hostConnectionChanged(for: rig.host.records[0], isConnected: false)
+        let whileOffline = GitHubListPresentation.resolve(store: rig.store, host: rig.host, kind: .pullRequest)
+        #expect(whileOffline.screen == .list)
+        guard case .rows = whileOffline.content else {
+            Issue.record("expected cached rows to remain visible while offline")
+            return
+        }
+        #expect(whileOffline.status?.kind == .offline)
+        #expect(whileOffline.subtitle != .reading)
+    }
+
+    @Test func hostReconnectCancelsStaleInFlightReadAndRecoversCleanly() async throws {
+        let rig = rig([Self.answer()])
+        rig.gh.connected = true
+        rig.gh.holdEveryRun = true
+
+        // Start a read that hangs on the pre-reconnect connection.
+        let stuckRead = Task { await rig.store.appear(showing: .pullRequest) }
+        await waitUntil { rig.gh.entered && rig.store.state(of: rig.host).isReading }
+
+        // Simulate host dropping to reconnecting, then recovering to connected.
+        rig.gh.connected = false
+        rig.store.hostConnectionChanged(for: rig.host.records[0], isConnected: false)
+
+        rig.gh.releaseAllHeld()
+        rig.gh.connected = true
+        rig.store.hostConnectionChanged(for: rig.host.records[0], isConnected: true)
+
+        await waitUntil { rig.store.state(of: rig.host).list != nil && !rig.store.state(of: rig.host).isReading }
+        await stuckRead.value
+
+        #expect(rig.store.state(of: rig.host).failure == nil)
+        #expect(!rig.store.state(of: rig.host).isReading)
+        let recovered = GitHubListPresentation.resolve(store: rig.store, host: rig.host, kind: .pullRequest)
+        #expect(recovered.screen == .list)
+        guard case .rows(let shown) = recovered.content else {
+            Issue.record("expected recovered rows after host reconnect")
+            return
+        }
+        #expect(shown.login == Self.octo)
     }
 
     private func waitUntil(_ condition: @MainActor () -> Bool) async {

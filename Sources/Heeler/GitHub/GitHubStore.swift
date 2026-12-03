@@ -134,6 +134,12 @@ final class GitHubStore {
     /// How long Send to Agent waits for the checkout read before it leaves
     /// the Agents unmarked.
     static let checkoutReadLimit: Duration = .seconds(8)
+    /// Safety ceiling on any single GitHub read so a wedged transport or
+    /// reconnect wait can never leave the tab stuck in "Reading…".
+    static let defaultReadTimeout: Duration = .seconds(65)
+    /// Maximum automatic backoff retries after transient trouble or timeouts
+    /// before settling on an explicit retryable error state.
+    static let maxAutoRetries = 3
 
     let settings: GitHubSettings
     /// The Hosts the menu offers, in catalog order.
@@ -154,6 +160,8 @@ final class GitHubStore {
 
     @ObservationIgnored weak var access: (any GitHubHostAccess)?
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
+    @ObservationIgnored private let readTimeout: Duration
+    @ObservationIgnored private let timeoutSleep: @Sendable (Duration) async throws -> Void
     /// Each pending ask with the filter it was scheduled for, nil for the
     /// list at the defaults.
     @ObservationIgnored private var retryTasks: [RetryKey: (filter: GitHubListFilter?, task: Task<Void, Never>)] = [:]
@@ -166,9 +174,14 @@ final class GitHubStore {
     /// Hosts that answered that they cannot run gh this way.
     @ObservationIgnored private var unsupported: Set<Host.ID> = []
     @ObservationIgnored private var loadedCaches: Set<Host.ID> = []
+    @ObservationIgnored private var cacheMigrationTask: Task<Void, Never>?
     @ObservationIgnored private var reads: [Host.ID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var readEpochs: [Host.ID: UInt64] = [:]
     /// Filtered reads, one per segment of a Host, with the filter each reads.
     @ObservationIgnored private var resultsReads: [ResultsKey: (filter: GitHubListFilter, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var resultsEpochs: [ResultsKey: UInt64] = [:]
+    @ObservationIgnored private var connectionEpochs: [Host.ID: UInt64] = [:]
+    @ObservationIgnored private var wasConnected: [Host.ID: Bool] = [:]
     /// Which owners GitHub said are organizations, by lowercased login.
     @ObservationIgnored private var ownerKinds: [String: Bool] = [:]
     @ObservationIgnored private var detailReads: [DetailKey: Task<Result<DetailAnswer, GitHubReadFailure>, Never>] = [:]
@@ -182,12 +195,16 @@ final class GitHubStore {
         settings: GitHubSettings = GitHubSettings(),
         cache: any GitHubListCache = VolatileGitHubListCache(),
         now: @escaping @Sendable () -> Date = { Date() },
-        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        readTimeout: Duration = GitHubStore.defaultReadTimeout,
+        timeoutSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.settings = settings
         self.cache = cache
         self.now = now
         self.sleep = sleep
+        self.readTimeout = readTimeout
+        self.timeoutSleep = timeoutSleep
     }
 
     var isEnabled: Bool { settings.isEnabled }
@@ -238,6 +255,10 @@ final class GitHubStore {
         }
         loadedCaches.formIntersection(ids)
         unsupported.formIntersection(ids)
+        connectionEpochs = connectionEpochs.filter { ids.contains($0.key) }
+        wasConnected = wasConnected.filter { ids.contains($0.key) }
+        readEpochs = readEpochs.filter { ids.contains($0.key) }
+        resultsEpochs = resultsEpochs.filter { ids.contains($0.key.host) }
         for (id, task) in reads where !ids.contains(id) {
             task.cancel()
             reads[id] = nil
@@ -248,7 +269,9 @@ final class GitHubStore {
         }
         let retained = hostsOutOfSight?.union(catalogHosts.map(\.id))
         if isEnabled, retained != nil || !moves.isEmpty {
-            Task { [cache] in
+            let previousMigration = cacheMigrationTask
+            cacheMigrationTask = Task { [cache] in
+                await previousMigration?.value
                 for move in moves {
                     if let list = await cache.load(move.from) { await cache.save(list, for: move.to) }
                 }
@@ -328,7 +351,9 @@ final class GitHubStore {
         let attempt = retries[key]?.attempt ?? 0
         retryTasks[key]?.task.cancel()
         retryTasks[key] = nil
-        guard isTabVisible, let failure, let delay = failure.retryDelay(attempt: attempt, now: now()) else {
+        guard isTabVisible, attempt < Self.maxAutoRetries, let failure,
+            let delay = failure.retryDelay(attempt: attempt, now: now())
+        else {
             retries[key] = nil
             return
         }
@@ -345,6 +370,69 @@ final class GitHubStore {
             await ask()
         }
         retryTasks[key] = (filter, task)
+    }
+
+    /// Updates connection state when a Server record connects or drops,
+    /// cancelling any stale pre-reconnect read and refreshing the visible tab.
+    func hostConnectionChanged(for recordID: Host.ID, isConnected connected: Bool) {
+        guard let host = machines.first(where: { $0.records.contains(recordID) }) else { return }
+        let nowConnected = connected || isConnected(host)
+        let transitionedToConnected = syncConnectionTransition(for: host, nowConnected: nowConnected)
+        if transitionedToConnected, isEnabled, isTabVisible, selectedHost?.id == host.id {
+            let kind = shownKind ?? .pullRequest
+            Task { [weak self] in
+                await self?.appear(showing: kind)
+            }
+        }
+    }
+
+    @discardableResult
+    private func syncConnectionTransition(for host: GitHubHost, nowConnected: Bool) -> Bool {
+        let previous = wasConnected[host.id]
+        wasConnected[host.id] = nowConnected
+        guard nowConnected else {
+            cancelRetries(on: host.id)
+            return false
+        }
+        guard previous == false else { return false }
+        let nextEpoch = connectionEpochs[host.id, default: 0] &+ 1
+        connectionEpochs[host.id] = nextEpoch
+
+        if let running = reads[host.id], readEpochs[host.id] != nextEpoch {
+            running.cancel()
+            reads[host.id] = nil
+            readEpochs[host.id] = nil
+            states[host.id]?.isReading = false
+        }
+        for (key, running) in resultsReads where key.host == host.id && resultsEpochs[key] != nextEpoch {
+            running.task.cancel()
+            resultsReads[key] = nil
+            resultsEpochs[key] = nil
+            states[host.id]?.results[key.kind]?.isReading = false
+        }
+        if let failure = states[host.id]?.failure, failure == .offline || failure.isOutage {
+            states[host.id]?.failure = nil
+            forgetRetry(.list(host.id))
+        }
+        if let kinds = states[host.id]?.results.keys.map(\.self) {
+            for kind in kinds {
+                if let failure = states[host.id]?.results[kind]?.failure, failure == .offline || failure.isOutage {
+                    states[host.id]?.results[kind]?.failure = nil
+                    forgetRetry(.results(host.id, kind))
+                }
+            }
+        }
+        return true
+    }
+
+    private func cancelRetries(on hostID: Host.ID) {
+        for key in retryTasks.keys where key.host == hostID {
+            retryTasks[key]?.task.cancel()
+            retryTasks[key] = nil
+        }
+        for key in retries.keys where key.host == hostID {
+            retries[key] = nil
+        }
     }
 
     /// The tab came back to a failure that already waits for a time: the wait
@@ -421,11 +509,17 @@ final class GitHubStore {
     func appear(showing kind: GitHubItem.Kind) async {
         guard isEnabled else { return }
         shownKind = kind
-        await loadSavedLists()
+        await loadSavedLists(prioritizing: selectedHost?.id)
         guard let host = selectedHost else { return }
+        let connected = isConnected(host)
+        syncConnectionTransition(for: host, nowConnected: connected)
         let state = state(of: host)
         let filter = filter(for: kind)
         if filter.isDefault {
+            guard connected else {
+                if state.failure == nil { states[host.id, default: HostState()].failure = .offline }
+                return
+            }
             guard !state.isReading else { return }
             // Until a rate limit ends, only a pull or Check Again asks again.
             if case .rateLimited(let retryAt?) = state.failure, now() < retryAt {
@@ -441,7 +535,7 @@ final class GitHubStore {
             return
         }
         // Offline, a filter has nothing to show until the Host connects.
-        guard isConnected(host) else { return }
+        guard connected else { return }
         if let results = state.results[kind], results.filter == filter {
             if results.isReading { return }
             if case .rateLimited(let retryAt?) = state.failure, now() < retryAt {
@@ -543,6 +637,8 @@ final class GitHubStore {
     /// on disk.
     func reset() {
         generation += 1
+        cacheMigrationTask?.cancel()
+        cacheMigrationTask = nil
         for task in reads.values { task.cancel() }
         for read in resultsReads.values { read.task.cancel() }
         for task in detailReads.values { task.cancel() }
@@ -550,7 +646,11 @@ final class GitHubStore {
         retryTasks = [:]
         retries = [:]
         reads = [:]
+        readEpochs = [:]
         resultsReads = [:]
+        resultsEpochs = [:]
+        connectionEpochs = [:]
+        wasConnected = [:]
         detailReads = [:]
         states = [:]
         details = [:]
@@ -560,8 +660,14 @@ final class GitHubStore {
         Task { [cache] in await cache.removeAll() }
     }
 
-    private func loadSavedLists() async {
-        for host in machines where !loadedCaches.contains(host.id) {
+    private func loadSavedLists(prioritizing preferredHostID: Host.ID? = nil) async {
+        await cacheMigrationTask?.value
+        let ordered = machines.sorted { lhs, rhs in
+            if lhs.id == preferredHostID { return true }
+            if rhs.id == preferredHostID { return false }
+            return false
+        }
+        for host in ordered where !loadedCaches.contains(host.id) {
             loadedCaches.insert(host.id)
             let generation = generation
             guard let list = await cache.load(host.id), generation == self.generation else { continue }
@@ -577,21 +683,29 @@ final class GitHubStore {
             await running.value
             return
         }
-        let task = Task { await performRead(host) }
+        let epoch = connectionEpochs[host.id, default: 0]
+        let task = Task { await performRead(host, epoch: epoch) }
         reads[host.id] = task
+        readEpochs[host.id] = epoch
         await task.value
-        if reads[host.id] == task { reads[host.id] = nil }
+        if reads[host.id] == task {
+            reads[host.id] = nil
+            readEpochs[host.id] = nil
+        }
     }
 
-    private func performRead(_ host: GitHubHost) async {
+    private func performRead(_ host: GitHubHost, epoch: UInt64) async {
         let generation = generation
         let started = now()
         states[host.id, default: HostState()].isReading = true
+        if states[host.id]?.failure == .offline { states[host.id]?.failure = nil }
         let searches = GitHubListRead.defaultSearches
         let answer = await run(GitHubListRead.request(searches), on: host).flatMap {
             GitHubListRead.result(of: $0, searches: searches, at: now())
         }
-        guard generation == self.generation, machines.contains(where: { $0.id == host.id }) else { return }
+        guard generation == self.generation, machines.contains(where: { $0.id == host.id }), !Task.isCancelled,
+            connectionEpochs[host.id, default: 0] == epoch
+        else { return }
         var state = states[host.id] ?? HostState()
         state.isReading = false
         switch answer {
@@ -634,13 +748,20 @@ final class GitHubStore {
             }
             running.task.cancel()
         }
-        let task = Task { await performResultsRead(kind, filter: filter, on: host) }
+        let epoch = connectionEpochs[host.id, default: 0]
+        let task = Task { await performResultsRead(kind, filter: filter, on: host, epoch: epoch) }
         resultsReads[key] = (filter, task)
+        resultsEpochs[key] = epoch
         await task.value
-        if resultsReads[key]?.task == task { resultsReads[key] = nil }
+        if resultsReads[key]?.task == task {
+            resultsReads[key] = nil
+            resultsEpochs[key] = nil
+        }
     }
 
-    private func performResultsRead(_ kind: GitHubItem.Kind, filter: GitHubListFilter, on host: GitHubHost) async {
+    private func performResultsRead(
+        _ kind: GitHubItem.Kind, filter: GitHubListFilter, on host: GitHubHost, epoch: UInt64
+    ) async {
         let generation = generation
         let started = now()
         var results = states[host.id]?.results[kind]
@@ -650,6 +771,7 @@ final class GitHubStore {
         let answer = await searchResults(kind, filter: filter, on: host)
         // The switch went off, the Host went, or the filter changed on.
         guard generation == self.generation, machines.contains(where: { $0.id == host.id }), !Task.isCancelled,
+            connectionEpochs[host.id, default: 0] == epoch,
             var landed = states[host.id]?.results[kind], landed.filter == filter
         else { return }
         landed.isReading = false
@@ -999,9 +1121,9 @@ final class GitHubStore {
     }
 
     /// A read on the Host's connected Servers in order, until one runs it,
-    /// and which one did. A write never comes through here.
-    private func onHost<Value>(
-        _ host: GitHubHost, _ body: @MainActor (any GitHubHostAccess, Host.ID) async throws -> Value
+    /// and which one did, bounded by `readTimeout`. A write never comes through here.
+    private func onHost<Value: Sendable>(
+        _ host: GitHubHost, _ body: @escaping @MainActor (any GitHubHostAccess, Host.ID) async throws -> Value
     ) async -> Result<(value: Value, record: Host.ID), GitHubReadFailure> {
         guard let access else { return .failure(.offline) }
         let connected = host.records.filter { access.isConnected($0) }
@@ -1009,7 +1131,10 @@ final class GitHubStore {
         var failure = GitHubReadFailure.unsupported
         for record in connected {
             do {
-                return .success((try await body(access, record), record))
+                let value = try await runWithTimeout {
+                    try await body(access, record)
+                }
+                return .success((value, record))
             } catch TransportError.hostFeatureUnavailable {
                 continue
             } catch {
@@ -1021,6 +1146,44 @@ final class GitHubStore {
             }
         }
         return .failure(failure)
+    }
+
+    private func runWithTimeout<Value: Sendable>(
+        _ body: @escaping @MainActor () async throws -> Value
+    ) async throws -> Value {
+        let readTask = Task { @MainActor in
+            try await body()
+        }
+        let timeoutSleep = self.timeoutSleep
+        let readTimeout = self.readTimeout
+        let first = FirstResult<Value>()
+        let timeoutTask = Task { @MainActor in
+            do {
+                try await timeoutSleep(readTimeout)
+            } catch {
+                return
+            }
+            readTask.cancel()
+            first.answer(.failure(TransportError.timedOut))
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                first.wait(continuation)
+                Task { @MainActor in
+                    do {
+                        let value = try await readTask.value
+                        timeoutTask.cancel()
+                        first.answer(.success(value))
+                    } catch {
+                        timeoutTask.cancel()
+                        first.answer(.failure(error))
+                    }
+                }
+            }
+        } onCancel: {
+            readTask.cancel()
+            timeoutTask.cancel()
+        }
     }
 
     private static func failure(_ error: any Error) -> GitHubReadFailure {
@@ -1054,5 +1217,30 @@ private final class FirstAnswer<Value: Sendable> {
     func answer(_ value: Value) {
         continuation?.resume(returning: value)
         continuation = nil
+    }
+}
+
+/// Resumes a throwing continuation with whichever of several answers comes first.
+@MainActor
+private final class FirstResult<Value: Sendable> {
+    private var continuation: CheckedContinuation<Value, any Error>?
+    private var pending: Result<Value, any Error>?
+
+    func wait(_ continuation: CheckedContinuation<Value, any Error>) {
+        if let pending {
+            self.pending = nil
+            continuation.resume(with: pending)
+        } else {
+            self.continuation = continuation
+        }
+    }
+
+    func answer(_ result: Result<Value, any Error>) {
+        if let continuation {
+            self.continuation = nil
+            continuation.resume(with: result)
+        } else if pending == nil {
+            pending = result
+        }
     }
 }
