@@ -9,21 +9,36 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 
 ### Added
 
-- Mac-side `kevind` WebSocket control plane (`GET /v1/ws`) and `/v1/unread` watermark sync in Host Helper (`0.5.25`), paired with iOS `KevindWebSocketClient` and conflict-free LWW unread sync across iPhone, Duo, and iPad. (Kevin build 55)
-- Rewrote `README.md` for `herdr`-free `cmux` + `agy`, Swarms, Duo, and 10x perf, structured Kevin release notes in `CHANGELOG.md`, and added the Build Host 3 dark-mode screenshot capture pipeline (`scripts/kevin-studio/capture-readme-screenshots.sh`, `docs/kevin-screenshots.md`). (Kevin build 55)
-
-### Changed
-
-- Split GitHub tab multi-search GraphQL loads into concurrent single-search requests (`first: 15`) with adaptive fallback to `8` on HTTP 502/504 or timeout, avoiding GitHub's 10-second edge timeout (`10.67 s` -> `4.53 s` measured on 127 open PRs). (Kevin build 55)
-- Compact Agent row line 2 now displays `<workspace> · <repo>/<folder> · <host>   <lines> <status>`, trimming `<lines>` first when narrow and resolving linked worktree roots cleanly. (Kevin build 55)
-- Swapped the quick-key bar toggle icon to `squares.below.rectangle` in Agent and Swarm terminals. (Kevin build 55)
-- Deduplicated redundant `ConsoleStore.rebuild()` ticks and reduced Chat timeline scroll/append CPU and memory churn. (Kevin build 55)
+- Seamless 1:1 edge-composited smooth terminal scrolling (on by default, toggleable in **Settings › Appearance › Smooth pixel scrolling**) that buffers departing row strips above and below the live surface with rubber-band over-drag clamping so finger drags never expose blank edges. (Kevin build 56)
+- Zero-subprocess git repository and linked-worktree resolution in `CmuxHostLoop` so cmux Agents show `<repo>/<folder>` (and non-git folder fallback) on row line 2. (Kevin build 56)
 
 ### Fixed
 
-- Fixed iPhone Duo inner/outer terminal viewport grid sizing across posture changes and Agents filter popover clipping on compact screens. (Kevin build 55)
+- Claude and Antigravity write-in prompts (`Type something.` / `Other`) now accept composer replies directly instead of refusing with `"The Agent is waiting for an answer. Answer it first."`, and numbered option **Send** stays reliable across live screen redraws. (Kevin build 56)
+- Rotating the device or folding/unfolding iPhone Duo while an agent terminal is open now immediately reconciles and forwards the new grid `(cols, rows)` to the host instead of staying stuck at the initial open size. (Kevin build 56)
+- Agents Read/Unread tracking now persists `lastReadAt` and `markAllReadAt` watermarks and tracks cmux `.working -> .idle` finished turns so unread badges survive backgrounding and reconnects. (Kevin build 56)
+- GitHub **Send to Agent** automatically reveals the composer text box when staging a draft into a terminal-mode agent. (Kevin build 56)
+- Quick-key bar toggle (`squares.below.rectangle`) stays reachable in Direct Input with a custom keyboard or no keyboard open, and downward swipe dismissal works with a shorter drag. (Kevin build 56)
 
-## [Kevin 0.1.18 (Builds 46-54)]
+## [Kevin 0.1.18 (Builds 46-55)]
+
+### Build 55
+
+#### Added
+
+- Mac-side `kevind` WebSocket control plane (`GET /v1/ws`) and `/v1/unread` watermark sync in Host Helper (`0.5.25`), paired with iOS `KevindWebSocketClient` and conflict-free LWW unread sync across iPhone, Duo, and iPad.
+- Rewrote `README.md` for `herdr`-free `cmux` + `agy`, Swarms, Duo, and 10x perf, structured Kevin release notes in `CHANGELOG.md`, and added the Build Host 3 dark-mode screenshot capture pipeline (`scripts/kevin-studio/capture-readme-screenshots.sh`, `docs/kevin-screenshots.md`).
+
+#### Changed
+
+- Split GitHub tab multi-search GraphQL loads into concurrent single-search requests (`first: 15`) with adaptive fallback to `8` on HTTP 502/504 or timeout, avoiding GitHub's 10-second edge timeout (`10.67 s` -> `4.53 s` measured on 127 open PRs).
+- Compact Agent row line 2 displays `<workspace> · <repo>/<folder> · <host>   <lines> <status>`, trimming `<lines>` first when narrow and resolving linked worktree roots cleanly.
+- Swapped the quick-key bar toggle icon to `squares.below.rectangle` in Agent and Swarm terminals.
+- Deduplicated redundant `ConsoleStore.rebuild()` ticks and reduced Chat timeline scroll/append CPU and memory churn.
+
+#### Fixed
+
+- Fixed iPhone Duo inner/outer terminal font scaling and Agents filter popover clipping on compact screens.
 
 ### Build 54
 
