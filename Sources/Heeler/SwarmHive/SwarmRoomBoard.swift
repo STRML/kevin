@@ -23,8 +23,7 @@ struct SwarmRoomBoard: Equatable, Sendable {
             guard known.insert(post.id).inserted else { continue }
             merged.append(post)
         }
-        merged.sort { StreamKey($0.id) < StreamKey($1.id) }
-        posts = Array(merged.suffix(cap))
+        posts = merged.map { (StreamKey($0.id), $0) }.sorted { $0.0 < $1.0 }.suffix(cap).map(\.1)
     }
 
     mutating func reset() {
@@ -38,37 +37,50 @@ extension SwarmPost {
     init(_ message: SwarmRoomMessage) {
         self.init(
             id: .stream(message.id), author: message.sender,
-            recipients: message.recipients.isEmpty ? nil : message.recipients, text: message.body, time: nil,
+            recipients: message.recipients.isEmpty ? nil : message.recipients, text: Self.preview(of: message.body),
+            time: nil,
             channel: nil, isBrief: false, isDone: false, isStall: false, cited: [])
+    }
+}
+
+extension SwarmPost {
+    /// The most of a body a CLI post keeps. The Board shows a few lines of a post, and a record can run to a mebibyte, so
+    /// the rest is dropped when the post is made.
+    static let previewLimit = 2_000
+
+    fileprivate static func preview(of body: String) -> String {
+        guard body.utf8.count > previewLimit else { return body }
+        return String(body.prefix(previewLimit)) + "…"
     }
 }
 
 /// A stream id `<ms>-<seq>` ordered by its two numbers; an id that is not that shape sorts first, by its text.
 private struct StreamKey: Comparable {
-    let milliseconds: Int
-    let sequence: Int
+    let isNumbered: Bool
+    let milliseconds: UInt64
+    let sequence: UInt64
     let text: String
 
     init(_ id: SwarmPostID) {
-        guard case .stream(let text) = id else {
-            self.init(milliseconds: -1, sequence: 0, text: "")
-            return
-        }
+        var text = ""
+        if case .stream(let value) = id { text = value }
         let parts = text.split(separator: "-", maxSplits: 1)
-        if parts.count == 2, let milliseconds = Int(parts[0]), let sequence = Int(parts[1]) {
-            self.init(milliseconds: milliseconds, sequence: sequence, text: text)
+        if parts.count == 2, let milliseconds = UInt64(parts[0]), let sequence = UInt64(parts[1]) {
+            self.init(isNumbered: true, milliseconds: milliseconds, sequence: sequence, text: text)
         } else {
-            self.init(milliseconds: -1, sequence: 0, text: text)
+            self.init(isNumbered: false, milliseconds: 0, sequence: 0, text: text)
         }
     }
 
-    private init(milliseconds: Int, sequence: Int, text: String) {
+    private init(isNumbered: Bool, milliseconds: UInt64, sequence: UInt64, text: String) {
+        self.isNumbered = isNumbered
         self.milliseconds = milliseconds
         self.sequence = sequence
         self.text = text
     }
 
     static func < (lhs: StreamKey, rhs: StreamKey) -> Bool {
-        (lhs.milliseconds, lhs.sequence, lhs.text) < (rhs.milliseconds, rhs.sequence, rhs.text)
+        (lhs.isNumbered ? 1 : 0, lhs.milliseconds, lhs.sequence, lhs.text)
+            < (rhs.isNumbered ? 1 : 0, rhs.milliseconds, rhs.sequence, rhs.text)
     }
 }

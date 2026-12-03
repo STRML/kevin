@@ -58,6 +58,24 @@ struct SwarmRoomBoardTests {
         #expect(board.posts[1].recipients == nil, "an empty recipient list is no recipients")
     }
 
+    @Test func aMebibytePostKeepsOnlyAPreviewAndAFullBoardOfThemStaysSmall() {
+        let body = String(repeating: "x", count: 1_048_576)
+        var board = SwarmRoomBoard(cap: 20)
+        board.merge((1...40).map { message("\($0)-0", body) })
+
+        #expect(board.posts.count == 20)
+        let bytes = board.posts.reduce(0) { $0 + $1.text.utf8.count }
+        #expect(bytes <= 20 * (SwarmPost.previewLimit + 4), "retained \(bytes) bytes of post text")
+        #expect(board.posts.allSatisfy { $0.text.hasSuffix("…") })
+    }
+
+    @Test func idsThatAreNotNumberedSortBeforeNumberedOnesAndNumbersBeyondIntRangeStillOrder() {
+        var board = SwarmRoomBoard()
+        board.merge([message("18446744073709551615-0"), message("odd"), message("5-0")])
+
+        #expect(board.posts.map(\.id) == [.stream("odd"), .stream("5-0"), .stream("18446744073709551615-0")])
+    }
+
     @Test func resetEmptiesTheBoard() {
         var board = SwarmRoomBoard()
         board.merge([message("5-0")])

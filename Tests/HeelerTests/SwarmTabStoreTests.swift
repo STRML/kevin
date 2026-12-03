@@ -456,6 +456,27 @@ struct SwarmTabStoreTests {
         #expect(store.showsNativeBoard(for: one), "closing the room ended the terminal board")
     }
 
+    @Test func closingARoomDropsItsStoreSoReopeningItStartsWithAnEmptyBoardAndAVisitedRoomIsNotKept() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let store = makeSessionStore(probe, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        store.setMode(.board, on: one)
+        store.open(.live(room: "alpha"), on: one)
+        let first = store.hiveStore(for: one, room: "alpha")
+        store.closeRoom(on: one)
+        store.open(.live(room: "beta"), on: one)
+        let beta = store.hiveStore(for: one, room: "beta")
+        store.closeRoom(on: one)
+        store.open(.live(room: "alpha"), on: one)
+        let again = store.hiveStore(for: one, room: "alpha")
+
+        #expect(first != nil && again != nil && first !== again, "a read still running for the first alpha cannot publish into the second")
+        #expect(again?.board.isEmpty == true)
+        #expect(beta !== again)
+    }
+
     @Test func anArchivedRoomIsNeverTheNativeBoardAndKeepsTheTerminalBoard() async {
         let probe = Probe()
         probe.answer(one, .success(true))
