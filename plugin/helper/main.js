@@ -14,6 +14,7 @@ import { keepLogBounded } from "./shared/delivery/log-trim.js";
 import { combineTmuxListeners, followStoredTmuxServers } from "./tmux/follower.js";
 import { tmuxPipeReaderListener } from "./tmux/pipe-reader.js";
 import { tmuxTranscriptListener } from "./tmux/transcript-watcher.js";
+import { startTranscriptIndexServer } from "./transcript-index/index.js";
 import { usageSessions } from "./usage/layout.js";
 import { rexUsageListener, tmuxUsageListener, usageListener } from "./usage/recorder.js";
 
@@ -25,6 +26,7 @@ console.log(`Heeler Host Helper ${version} started`);
 // The registrations sit beside that folder.
 const directory = fileURLToPath(new URL("..", import.meta.url));
 const log = (line) => console.log(line);
+const transcriptIndex = process.platform !== "win32" ? startTranscriptIndexServer({ directory, log }) : null;
 keepLogBounded(directory);
 keepApnsStatus({ directory, log });
 if (process.platform === "darwin") followCmux({ directory, log });
@@ -61,5 +63,8 @@ followRexServer({
 
 // A stop asked for is a clean exit, so the service's result stays success.
 for (const signal of ["SIGTERM", "SIGINT"]) {
-  process.on(signal, () => process.exit(0));
+  process.on(signal, () => {
+    transcriptIndex?.close();
+    process.exit(0);
+  });
 }
