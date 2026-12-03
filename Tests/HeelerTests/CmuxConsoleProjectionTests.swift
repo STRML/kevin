@@ -1,5 +1,7 @@
 import Foundation
 import Observation
+import SwiftUI
+import XCTest
 import Synchronization
 import Testing
 
@@ -7,6 +9,37 @@ import Testing
 
 @MainActor
 struct CmuxConsoleProjectionTests {
+    @Test func oldHostHelperClipsInsideTheClosingDelimiter() throws {
+        let cases = try #require(CmuxWireVectors.root()["legacyAgyPreviewCuts"] as? [[String: Any]])
+        for row in cases {
+            let body = String(repeating: "x", count: try #require(row["bodyCount"] as? Int))
+            let suffix = try #require(row["suffix"] as? String)
+            let raw = "<USER_REQUEST> " + body + suffix
+            let wire = try JSONSerialization.data(withJSONObject: ["k": "prompt", "at": 12, "text": raw] as [String: Any])
+            let summary = try JSONDecoder().decode(CmuxAgentSummary.self, from: wire)
+            #expect(summary.listPreview(for: "agy")?.displayText == "You: " + body + "…")
+            #expect(AgyStep.userRequest(in: raw, truncated: true)?.text == body + suffix)
+        }
+    }
+
+    @Test func wrappedPromptsUseTheSameWordsInChatAndListPreviews() throws {
+        let cases = try #require(CmuxWireVectors.root()["agyPromptPreviews"] as? [[String: String]])
+        for row in cases {
+            let raw = try #require(row["raw"])
+            let expected = try #require(row["text"])
+            #expect(AgyStep.userRequest(in: raw, truncated: false)?.text == expected)
+            let oldLine = raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            let payload: [String: Any] = ["k": "prompt", "at": 123, "text": oldLine]
+            let message = try JSONDecoder().decode(CmuxAgentSummary.self, from: JSONSerialization.data(withJSONObject: payload))
+            let member = AgentListMessageMember(cell: AgentListMessageCell(message.listPreview(for: "agy")),
+                                                status: .working, name: "Canvas")
+            #expect(member.message?.displayText == (expected.isEmpty ? nil : "You: " + expected))
+            #expect(AgentListMessageMember.workspacePreview(in: [member], collapsed: true)?.text ==
+                    (expected.isEmpty ? nil : "Canvas: You: " + expected))
+            #expect(message.listPreview(for: "codex") == message)
+        }
+    }
+
     @Test(.timeLimit(.minutes(1))) func listSummariesUpdateTheirOwnCellsAndClearOnWithdrawal() async throws {
         let link = RecordingCmuxTransport()
         var refreshes = 0
@@ -1633,5 +1666,44 @@ extension CmuxConsoleProjectionTests {
         await #expect(throws: HerdrCoreChatTyping.Refusal.self) {
             try await store.pasteImagePathIntoInput("/tmp/a.png", paneID: pane, on: host.id, keepingTo: old.corePin)
         }
+    }
+}
+
+final class AgentPromptPreviewCaptureTests: XCTestCase {
+    @MainActor
+    func testCaptureWrappedPromptInItsAgentRow() throws {
+        let raw = "<USER_REQUEST> Yes build it all </USER_REQUEST> unlisted metadata"
+        let wire = try JSONSerialization.data(withJSONObject: ["k": "prompt", "text": raw, "at": 1_796_150_000_000] as [String: Any])
+        let message = try JSONDecoder().decode(CmuxAgentSummary.self, from: wire).listPreview(for: "agy")
+        let member = AgentListMessageMember(cell: AgentListMessageCell(message), status: .working, name: "Canvas")
+        XCTAssertEqual(member.message?.displayText, "You: Yes build it all")
+        let agent = ConsoleAgent(hostID: UUID(), hostName: "MacBook", agent: Agent(
+            terminalID: "preview", kind: "agy", title: "Canvas Physics Engine", status: .working,
+            workspaceID: "w", tabID: "t", paneID: "p", cwd: "/work/Canvas", revision: 1),
+            workspaceLabel: "Canvas Physics Engine", repositoryCheckout: nil)
+        let view = AgentCardView(agent: agent, messageMember: member)
+            .padding(16).frame(width: 466).background(Color(uiColor: .systemBackground))
+            .environment(\.colorScheme, .dark)
+        let host = UIHostingController(rootView: view)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let size = host.sizeThatFits(in: CGSize(width: 466, height: 300))
+        let bounds = CGRect(origin: .zero, size: size)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = .dark
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.frame = bounds
+        window.layoutIfNeeded()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            XCTAssertTrue(host.view.drawHierarchy(in: bounds, afterScreenUpdates: true))
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "agents-prompt-preview"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { fitLine } from "../helper/shared/notification-detail.js";
 import { cmuxSummaries } from "../helper/cmux/summaries.js";
 
 const SESSION = "0199c1de-1111-7222-8333-444455556666";
@@ -84,6 +85,14 @@ const lineOf = async (status, entries, extra) => {
 
 suite("text the harness wrote is never a prompt", () => {
   const NOTIFICATION = "<task-notification>\n<task-id>bli2rrsep</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n</task-notification>";
+
+  for (const tag of ["command-name", "system-reminder", "local-command-stdout"]) {
+    test("keeps " + tag + " out of Claude harness previews but preserves a literal mention", async () => {
+      assert.equal(await lineOf("working", [human(0, "<" + tag + ">private</" + tag + ">")]), undefined);
+      const literal = "Document <" + tag + "> in the guide";
+      assert.equal((await lineOf("working", [human(1, literal)]))?.text, literal);
+    });
+  }
 
   test("a task notification does not stand for the prompt of a working pane", async () => {
     const line = await lineOf("working", [human(0, "fix the importer"), harness(10, NOTIFICATION)]);
@@ -243,6 +252,22 @@ suite("an Antigravity pane's preview", () => {
     await summaries().refresh(BOOT, [item(status, { kind: "agy", session: { id: AGY, workstream: null, cwd: "/work/api" }, strongAt: 0, ...extra })]);
     return written().panes.ABC;
   };
+
+  test("records the actual legacy fitLine cut inside the closing delimiter", () => {
+    const cases = JSON.parse(readFileSync(new URL("../test-vectors/cmux-wire-v1.json", import.meta.url))).legacyAgyPreviewCuts;
+    for (const { bodyCount, suffix } of cases) {
+      const body = "x".repeat(bodyCount);
+      assert.equal(fitLine("<USER_REQUEST>\n" + body + "\n</USER_REQUEST> metadata"), "<USER_REQUEST> " + body + suffix);
+    }
+  });
+
+  const vectors = JSON.parse(readFileSync(new URL("../test-vectors/cmux-wire-v1.json", import.meta.url))).agyPromptPreviews;
+  for (const { name, raw, text } of vectors) {
+    test("shows only user words in the " + name + " prompt", async () => {
+      const line = await agy("working", [typed(0, raw)]);
+      assert.equal(line?.text, text || undefined);
+    });
+  }
 
   test("is the newest thing the model said since the last prompt", async () => {
     const line = await agy("working", [typed(0, "plan the move"), planned(5, "First I will read the **config**."), step(6), planned(10, "Now the router."), step(11)]);
