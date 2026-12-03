@@ -1,6 +1,7 @@
 import SwiftUI
 import Testing
 import UIKit
+import XCTest
 
 @testable import Heeler
 
@@ -569,5 +570,120 @@ struct ChatTextSettingsTests {
         let comfortableText = try await height(of: user.id, in: .comfortable, percent: 100, rows: [assistant, user])
         let comfortableTool = try await height(of: user.id, in: .comfortable, percent: 100, rows: [tool, user])
         #expect(abs(comfortableText - comfortableTool) <= 0.5)
+    }
+}
+
+@MainActor
+final class ChatReadingCaptureTests: XCTestCase {
+    private struct Line: Equatable {
+        var start: Int
+        var end: Int
+        var y: CGFloat
+        var width: CGFloat
+    }
+
+    /// Each Text publishes its own index space, including the real line breaks
+    /// chosen by CoreText. Keep the blocks separate so a bullet is never counted as prose.
+    private final class Reading {
+        var blocks: [[Line]] = []
+    }
+
+    private func mount(_ markdown: String, size: CGSize, reading: ChatReadingStyle, scale: DynamicTypeSize = .large) throws
+        -> (window: UIWindow, host: UIView, lines: [[Line]]) {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let report = Reading()
+        let padding = ChatTimelineMetrics.horizontalPadding
+        let material = ChatMarkdownView(blocks: ChatMarkdown.blocks(from: markdown))
+            .padding(.horizontal, padding)
+            .padding(.trailing, 18)
+            .environment(\.chatReadingStyle, reading)
+            .environment(\.dynamicTypeSize, scale)
+            .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
+                let blocks = layouts.map { item -> [Line] in
+                    guard let start = item.layout.flatMap({ $0.flatMap(\.characterIndices) }).min() else { return [] }
+                    return item.layout.compactMap { line -> Line? in
+                        let indices = line.flatMap(\.characterIndices)
+                        guard let low = indices.min(), let high = indices.max() else { return nil }
+                        return Line(start: start.distance(to: low), end: start.distance(to: high) + 1,
+                                    y: line.origin.y, width: line.typographicBounds.width)
+                    }
+                }
+                Color.clear.onAppear { report.blocks = blocks }.onChange(of: blocks) { _, value in report.blocks = value }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .background(Color(uiColor: .systemBackground))
+            .environment(\.colorScheme, .dark)
+            .ignoresSafeArea()
+        let host = UIHostingController(rootView: material)
+        window.frame = CGRect(origin: .zero, size: size)
+        window.rootViewController = host
+        window.isHidden = false
+        host.view.frame = CGRect(origin: .zero, size: size)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while report.blocks.isEmpty, ContinuousClock.now < deadline {
+            window.layoutIfNeeded()
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.015))
+        }
+        XCTAssertFalse(report.blocks.isEmpty, "Mounted Markdown did not publish line fragments")
+        return (window, host.view, report.blocks)
+    }
+
+    func testCompareMountedChatReadingAtThreeViewports() throws {
+        let supplied = ProcessInfo.processInfo.environment["KEVIN_READABILITY_MARKDOWN_B64"]
+            .flatMap { Data(base64Encoded: $0) }.flatMap { String(data: $0, encoding: .utf8) }
+        let fixture = supplied ?? """
+        **Implementation notes**
+
+        - The settings file now contains the three paths used by the sample app. Review the paths before running the next check.
+        - Capture each change in the log. Keep \u{60}L1/L2/L3/L4/Middle/Range\u{60}, \u{60}current_max = 75A\u{60}, and \u{60}3x USR-TCP232-T2\u{60} verbatim.
+        """
+        let paragraph = String(repeating: "The settings file contains the paths used by the sample app. Review each change before running the next check. ", count: 5)
+        for size in [CGSize(width: 466, height: 678), CGSize(width: 390, height: 844), CGSize(width: 669, height: 951)] {
+            for (name, style) in [("legacy", ChatReadingStyle.inherited), ("chat", .proportional),
+                                  ("terminal-font", .terminal(.jetBrainsMono, points: 8))] {
+                let (window, host, _) = try mount(fixture, size: size, reading: style)
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 3
+                let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                    XCTAssertTrue(host.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true))
+                }
+                let capture = XCTAttachment(image: image)
+                capture.name = "chat-readability-\(Int(size.width))-\(name)"
+                capture.lifetime = .keepAlways
+                add(capture)
+                window.isHidden = true
+                let (proseWindow, _, blocks) = try mount(paragraph, size: size, reading: style)
+                defer { proseWindow.isHidden = true }
+                let lines = try XCTUnwrap(blocks.max { $0.count < $1.count })
+                XCTAssertGreaterThan(lines.count, 2)
+                let counts = lines.dropLast().map { $0.end - $0.start }.sorted()
+                let median = counts[counts.count / 2]
+                let pitch = abs(lines[1].y - lines[0].y)
+                XCTAssertGreaterThan(pitch, 0)
+                print("CHAT_READING mode=\(name) viewport=\(size) contentWidth=\(size.width - 50) size=Large percent=100 proseMedianCPL=\(median) lines=\(lines.count) baselinePt=\(pitch) linesPerTextViewport=\(Int(size.height / max(1, pitch)))")
+            }
+        }
+    }
+
+    func testShortInlineCodeMovesIntactAndLongPathsBreakAtSeparators() throws {
+        for token in ["L1/L2/L3/L4/Middle/Range", "current_max = 75A", "3x USR-TCP232-T2", "long_path/with-extra.parts/at_the-end"] {
+            let prefix = "Ready for the next test "
+            let text = prefix + "\u{60}" + token + "\u{60}"
+            let shown = ChatMarkdownView.wrappingInlineCode(token)
+            for width in [265, 300, 330] {
+                let (window, _, blocks) = try mount(text, size: CGSize(width: width, height: 180), reading: .proportional)
+                defer { window.isHidden = true }
+                let lines = try XCTUnwrap(blocks.max { $0.count < $1.count })
+                for line in lines.dropFirst() {
+                    let offset = line.start - prefix.count
+                    guard offset > 0 && offset < shown.count else { continue }
+                    let before = shown.prefix(offset).filter { $0 != "\u{2060}" && $0 != "\u{200B}" }
+                    XCTAssertTrue(token.count >= 24 && before.last.map { "/_.-".contains($0) } == true,
+                                  "\(token) broke after \(before), width \(width)")
+                }
+            }
+        }
     }
 }

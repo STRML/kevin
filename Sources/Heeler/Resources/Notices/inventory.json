@@ -76,7 +76,7 @@
       "id": "JetBrainsMono",
       "displayName": "JetBrains Mono",
       "version": null,
-      "source": "https://github.com/JetBrains/JetBrainsMono (embedded in the libghostty binary as Ghostty's default terminal font)",
+      "source": "https://github.com/JetBrains/JetBrainsMono (bundled for Chat and embedded in libghostty for Terminal)",
       "spdx": "OFL-1.1",
       "notice": "JetBrainsMono-OFL-1.1.txt"
     },

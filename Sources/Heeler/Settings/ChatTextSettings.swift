@@ -34,6 +34,7 @@ enum ChatFontOption: String, CaseIterable, Identifiable, Sendable {
 enum ChatTextSettings {
     static let sizeOffsetKey = "chat.text-size-offset"
     static let fontKey = "chat.font"
+    static let useTerminalFontKey = "chat.use-terminal-font"
 
     static let percentRange = 70...160
     static let defaultPercent = 100
@@ -165,17 +166,62 @@ extension EnvironmentValues {
     @Entry var openFullAgentSettings: (@MainActor () -> Void)? = nil
 }
 
+/// Only Chat's mounted reading surface supplies a reading style. Other Markdown
+/// consumers and the composer retain their own semantic fonts.
+enum ChatReadingStyle: Hashable, Sendable {
+    case inherited
+    case proportional
+    case terminal(TerminalFontOption, points: Int)
+
+    func uiFont(for style: UIFont.TextStyle, traits: UITraitCollection, percent: Int) -> UIFont {
+        let preferred = UIFont.preferredFont(forTextStyle: style, compatibleWith: traits)
+        let scale = CGFloat(percent) / 100
+        if case .terminal(let face, let points) = self {
+            let defaultTraits = UITraitCollection(preferredContentSizeCategory: .large)
+            let relative = UIFont.preferredFont(forTextStyle: style, compatibleWith: defaultTraits).pointSize / 17
+            let pointSize = UIFontMetrics(forTextStyle: style).scaledValue(for: CGFloat(points) * relative, compatibleWith: traits) * scale
+            let family = face.familyName ?? "JetBrains Mono"
+            let descriptor = UIFontDescriptor(fontAttributes: [.family: family])
+            return UIFont(descriptor: descriptor, size: pointSize)
+        }
+        let font = self == .proportional && style == .body
+            ? UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits) : preferred
+        return font.withSize(font.pointSize * scale)
+    }
+}
+
+struct ChatReadingTrait: UITraitDefinition {
+    static let defaultValue = ChatReadingStyle.inherited
+    static let identifier = AppIdentity.qualified("chat-reading-style")
+}
+
+private struct ChatReadingKey: EnvironmentKey, UITraitBridgedEnvironmentKey {
+    static let defaultValue = ChatReadingStyle.inherited
+    static func read(from traits: UITraitCollection) -> ChatReadingStyle { traits[ChatReadingTrait.self] }
+    static func write(to traits: inout UIMutableTraits, value: ChatReadingStyle) { traits[ChatReadingTrait.self] = value }
+}
+
 extension EnvironmentValues {
+    var chatReadingStyle: ChatReadingStyle {
+        get { self[ChatReadingKey.self] }
+        set { self[ChatReadingKey.self] = newValue }
+    }
+
     var chatFonts: ChatSemanticFonts {
-        ChatSemanticFonts(size: dynamicTypeSize, percent: chatTextPercent)
+        ChatSemanticFonts(size: dynamicTypeSize, percent: chatTextPercent, reading: chatReadingStyle)
     }
 }
 
 struct ChatSemanticFonts {
     let size: DynamicTypeSize
     let percent: Int
+    var reading: ChatReadingStyle = .inherited
 
     func font(_ style: Font.TextStyle, _ uiStyle: UIFont.TextStyle) -> Font {
+        if case .terminal = reading {
+            let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
+            return Font(reading.uiFont(for: uiStyle, traits: traits, percent: percent))
+        }
         let base = Font.system(style)
         if percent == 100 { return base }
         if #available(iOS 26.0, *) { return base.scaled(by: CGFloat(percent) / 100) }
@@ -183,7 +229,14 @@ struct ChatSemanticFonts {
         return .system(size: points, weight: style == .headline ? .semibold : .regular)
     }
 
-    var body: Font { font(.body, .body) }
+    var body: Font { reading == .proportional ? font(.subheadline, .subheadline) : font(.body, .body) }
+
+    var inlineCode: Font {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
+        let body = reading.uiFont(for: .body, traits: traits, percent: percent)
+        if case .terminal = reading { return Font(body.withSize(body.pointSize * 0.9)) }
+        return Font(UIFont.monospacedSystemFont(ofSize: body.pointSize * 0.9, weight: .regular))
+    }
     var callout: Font { font(.callout, .callout) }
     var headline: Font { font(.headline, .headline) }
     var subheadline: Font { font(.subheadline, .subheadline) }

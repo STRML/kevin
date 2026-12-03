@@ -22,6 +22,7 @@ struct ChatTimelineView: UIViewControllerRepresentable {
     var textPercent = ChatTextSettings.defaultPercent
     var density = AgentDisplayDensity.defaultValue
     var font: ChatFontOption = .system
+    var reading: ChatReadingStyle = .proportional
     /// A placeholder covers the list. SwiftUI's `accessibilityHidden` on
     /// this view leaves the collection view's rows in the accessibility
     /// tree, rows the screen doesn't show. (A refused Send's "Sending…"
@@ -37,7 +38,7 @@ struct ChatTimelineView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> ChatTimelineController {
         let controller = ChatTimelineController(actions: actions)
         controller.timelineModel = timelineModel
-        controller.setTypography(size: textSize, font: font, percent: textPercent, density: density)
+        controller.setTypography(size: textSize, font: font, percent: textPercent, density: density, reading: reading)
         controller.setTopObstruction(topObstruction)
         bottomEdge.controller = controller
         controller.setTrailingReserve(trailingReserve)
@@ -49,7 +50,7 @@ struct ChatTimelineView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: ChatTimelineController, context: Context) {
         controller.actions = actions
         controller.timelineModel = timelineModel
-        controller.setTypography(size: textSize, font: font, percent: textPercent, density: density)
+        controller.setTypography(size: textSize, font: font, percent: textPercent, density: density, reading: reading)
         controller.setTopObstruction(topObstruction)
         bottomEdge.controller = controller
         controller.setTrailingReserve(trailingReserve)
