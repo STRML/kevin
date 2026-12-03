@@ -649,9 +649,9 @@ struct CodexRawEvent: Decodable {
     // Legacy messages.
     var message: String?
     var kind: String?
-    var imageCount: Int
-    var localImages: [String]
-    var audioCount: Int
+    var imageCount = 0
+    var localImages: [String] = []
+    var audioCount = 0
     var phase: CodexMessagePhase?
     var delivery: String?
     var questions: [CodexRawAsyncQuestion]?
