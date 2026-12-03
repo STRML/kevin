@@ -512,6 +512,77 @@ struct ProjectedTranscriptClientTests {
         // Shared idle transcript stayed backed off (not re-read on poll 2).
         #expect(await files.reads.filter { $0.path == sharedTranscript }.count == 1)
     }
+
+    @Test func truncatedContentLengthThrowsInvalidResponseInsteadOfReturningPartialBody() async throws {
+        let client = ProjectedTranscriptClient(
+            transport: .httpOverSocketBridge { _ in
+                let headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 200\r\n\r\n"
+                let truncatedBody = #"{"ok":true"#
+                return Data((headers + truncatedBody).utf8)
+            }
+        )
+
+        do {
+            _ = try await client.tail(path: "/tmp/t.jsonl")
+            Issue.record("Expected invalidResponse for truncated HTTP body")
+        } catch ProjectedTranscriptClientError.invalidResponse {
+            // Expected
+        }
+    }
+
+    @Test func nextAfterCursorAdvancesFromRowsLastSeqOrNextSeqMinusOne() throws {
+        let tailWithRows = ProjectedTailResponse(
+            path: "/tmp/t.jsonl",
+            fileSize: 2048,
+            totalRows: 10,
+            nextSeq: 10,
+            rows: [
+                ProjectedTranscriptRow(seq: 8, byteOff: 1000, byteLen: 100, text: "a"),
+                ProjectedTranscriptRow(seq: 9, byteOff: 1100, byteLen: 100, text: "b")
+            ]
+        )
+        #expect(tailWithRows.nextAfterCursor == 9)
+
+        let emptyTail = ProjectedTailResponse(
+            path: "/tmp/t.jsonl",
+            fileSize: 0,
+            totalRows: 0,
+            nextSeq: 0,
+            rows: []
+        )
+        #expect(emptyTail.nextAfterCursor == -1)
+
+        let emptySinceAtTotal = ProjectedSinceResponse(
+            path: "/tmp/t.jsonl",
+            fileSize: 2048,
+            totalRows: 10,
+            nextSeq: 10,
+            reset: false,
+            rows: []
+        )
+        #expect(emptySinceAtTotal.nextAfterCursor == 9)
+
+        #expect(
+            ProjectedTranscriptClient.isCompleteHTTP1Response(
+                Data("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n{".utf8)
+            ) == false
+        )
+        #expect(
+            ProjectedTranscriptClient.isCompleteHTTP1Response(
+                Data("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n{ok}".utf8)
+            ) == true
+        )
+        #expect(
+            ProjectedTranscriptClient.isCompleteHTTP1Response(
+                Data("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n".utf8)
+            ) == false
+        )
+        #expect(
+            ProjectedTranscriptClient.isCompleteHTTP1Response(
+                Data("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n".utf8)
+            ) == true
+        )
+    }
 }
 
 private final class MockProjectedHTTPProtocol: URLProtocol, @unchecked Sendable {

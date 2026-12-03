@@ -1,0 +1,915 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import Heeler
+
+@MainActor
+@Suite("Projected transcript source & live wiring")
+struct ProjectedTranscriptSourceTests {
+    private static let hostID = UUID(uuidString: "A1111111-2222-3333-4444-555555555555")!
+    private static let claudeSessionID = "e951205e-24af-4a5e-baa7-3ccbebd2de2c"
+    private static let agyCoordinatorID = "48193a76-cd29-4463-9c08-1cf07508f016"
+    private static let claudePath = "/home/dev/.claude/projects/-home-dev-proj/e951205e-24af-4a5e-baa7-3ccbebd2de2c.jsonl"
+    private static let agyPath = "/home/dev/.gemini/antigravity-cli/conversations/48193a76-cd29-4463-9c08-1cf07508f016/transcript_full.jsonl"
+    private static let nowDate = Date(timeIntervalSince1970: 1_791_500_000)
+
+    private actor FakeSFTPFiles {
+        var dataByPath: [String: Data] = [:]
+        private(set) var statusPaths: [String] = []
+        private(set) var listRequests: [RemoteFileListingRequest] = []
+        private(set) var readRanges: [RemoteFileRange] = []
+
+        func setFile(_ data: Data, at path: String) {
+            dataByPath[path] = data
+        }
+
+        func append(_ chunk: Data, to path: String) {
+            var current = dataByPath[path] ?? Data()
+            current.append(chunk)
+            dataByPath[path] = current
+        }
+
+        var totalCalls: Int {
+            statusPaths.count + listRequests.count + readRanges.count
+        }
+
+        func hostFiles(home: String = "/home/dev") -> ChatHostFiles {
+            ChatHostFiles(
+                status: { path in
+                    await self.recordStatus(path)
+                },
+                list: { request in
+                    await self.recordList(request)
+                },
+                read: { range in
+                    try await self.recordRead(range)
+                },
+                home: { home }
+            )
+        }
+
+        private func recordStatus(_ path: String) -> RemoteFileStatus? {
+            statusPaths.append(path)
+            guard let data = dataByPath[path] else { return nil }
+            return RemoteFileStatus(kind: .regular, size: UInt64(data.count), modificationTime: 1)
+        }
+
+        private func recordList(_ request: RemoteFileListingRequest) -> RemoteFileListing? {
+            listRequests.append(request)
+            let prefix = request.directory.hasSuffix("/") ? request.directory : request.directory + "/"
+            var entries: [RemoteFileEntry] = []
+            for (path, data) in dataByPath where path.hasPrefix(prefix) {
+                let rel = String(path.dropFirst(prefix.count))
+                if !rel.contains("/") {
+                    entries.append(
+                        RemoteFileEntry(
+                            name: rel,
+                            status: RemoteFileStatus(kind: .regular, size: UInt64(data.count), modificationTime: 1)
+                        )
+                    )
+                }
+            }
+            return RemoteFileListing(entries: entries.sorted { $0.name < $1.name })
+        }
+
+        private func recordRead(_ range: RemoteFileRange) throws -> RemoteFileSlice {
+            readRanges.append(range)
+            guard let data = dataByPath[range.path] else {
+                throw TransportError.hostFileUnreadable(status: 2)
+            }
+            let start = min(Int(range.offset), data.count)
+            let end = min(start + range.maxBytes, data.count)
+            return RemoteFileSlice(data: Data(data[start..<end]), length: UInt64(data.count))
+        }
+    }
+
+    @Test func claudeTailPageAndSinceWorkEndToEndWithZeroSFTPReads() async throws {
+        let sftp = FakeSFTPFiles()
+        let requests = Mutex<[ProjectedTranscriptClient.BridgeRequest]>([])
+
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                requests.withLock { $0.append(req) }
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9001}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(Self.claudePath)",
+                      "fileSize": 8192,
+                      "totalRows": 7,
+                      "nextSeq": 7,
+                      "rows": [
+                        {"seq": 5, "byteOff": 4000, "byteLen": 200, "type": "user", "role": "user", "ts": "2026-12-03T01:00:00Z", "text": "Tail user prompt"},
+                        {"seq": 6, "byteOff": 4201, "byteLen": 300, "type": "assistant", "role": "assistant", "ts": "2026-12-03T01:00:02Z", "text": "Tail assistant reply"}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/page":
+                    let before = req.queryItems.first(where: { $0.name == "before" })?.value ?? ""
+                    let json: String
+                    if before == "5" {
+                        json = """
+                        {
+                          "path": "\(Self.claudePath)",
+                          "fileSize": 8192,
+                          "totalRows": 7,
+                          "before": 5,
+                          "hasMore": true,
+                          "rows": [
+                            {"seq": 4, "byteOff": 3000, "byteLen": 150, "type": "assistant", "role": "assistant", "ts": "2026-12-03T00:59:50Z", "text": "Older assistant turn"}
+                          ]
+                        }
+                        """
+                    } else {
+                        json = """
+                        {
+                          "path": "\(Self.claudePath)",
+                          "fileSize": 8192,
+                          "totalRows": 7,
+                          "before": 4,
+                          "hasMore": false,
+                          "rows": []
+                        }
+                        """
+                    }
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/since":
+                    let json = """
+                    {
+                      "path": "\(Self.claudePath)",
+                      "fileSize": 9000,
+                      "totalRows": 8,
+                      "nextSeq": 8,
+                      "reset": false,
+                      "rows": [
+                        {"seq": 7, "byteOff": 4502, "byteLen": 250, "type": "assistant", "role": "assistant", "ts": "2026-12-03T01:00:10Z", "text": "Live streamed reply"}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var adapter = try #require(ChatTranscriptAdapter.standard(for: .claude))
+        adapter.makeRecordSource = { sessionID, root in
+            ProjectedTranscriptSource(
+                program: .claude,
+                sessionID: sessionID,
+                transcriptRoot: root,
+                explicitPath: Self.claudePath,
+                client: client
+            )
+        }
+
+        let reference = ConversationReference(program: .claude, sessionID: Self.claudeSessionID)
+        let engine = ChatConversationEngine(
+            reference: reference,
+            cacheKey: ChatCacheKey(hostID: Self.hostID, socketLocation: .default, reference: reference),
+            files: await sftp.hostFiles(),
+            cache: VolatileChatTranscriptCache(),
+            adapter: adapter,
+            now: { Self.nowDate }
+        )
+
+        let opened = await engine.open(directories: ["/home/dev/proj"], context: ChatProjectionContext(activity: .idle))
+        #expect(opened.phase == .following(path: Self.claudePath))
+        #expect(opened.older == .available)
+        let openedTexts = opened.transcript.entries.compactMap { entry -> String? in
+            switch entry.content {
+            case .user(let msg): return msg.text
+            case .assistant(let msg): return msg.text
+            default: return nil
+            }
+        }
+        #expect(openedTexts == ["Tail user prompt", "Tail assistant reply"])
+
+        let paged = await engine.loadOlder(context: ChatProjectionContext(activity: .idle), automatic: false)
+        let pagedTexts = paged.transcript.entries.compactMap { entry -> String? in
+            if case .assistant(let msg) = entry.content { return msg.text }
+            if case .user(let msg) = entry.content { return msg.text }
+            return nil
+        }
+        #expect(pagedTexts == ["Older assistant turn", "Tail user prompt", "Tail assistant reply"])
+
+        let polled = await engine.poll(context: ChatProjectionContext(activity: .idle))
+        let polledTexts = polled.transcript.entries.compactMap { entry -> String? in
+            if case .assistant(let msg) = entry.content { return msg.text }
+            if case .user(let msg) = entry.content { return msg.text }
+            return nil
+        }
+        #expect(polledTexts == ["Older assistant turn", "Tail user prompt", "Tail assistant reply", "Live streamed reply"])
+
+        // Zero SFTP calls on any path for health + tail + page + since.
+        #expect(await sftp.totalCalls == 0)
+        let seenPaths = requests.withLock { $0.map(\.path) }
+        #expect(seenPaths == ["/v1/health", "/v1/tail", "/v1/page", "/v1/since"])
+        let sinceAfter = requests.withLock {
+            $0.last?.queryItems.first(where: { $0.name == "after" })?.value
+        }
+        #expect(sinceAfter == "6")
+    }
+
+    @Test func agyTailAndSinceWorkWithZeroSFTPReads() async throws {
+        let sftp = FakeSFTPFiles()
+        let pollPhase = Mutex(0)
+
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9002}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(Self.agyPath)",
+                      "fileSize": 2048,
+                      "totalRows": 2,
+                      "nextSeq": 2,
+                      "rows": [
+                        {"seq": 0, "byteOff": 0, "byteLen": 120, "type": "USER_INPUT", "role": "user", "text": "Ship phase 2"},
+                        {"seq": 1, "byteOff": 121, "byteLen": 180, "type": "PLANNER_RESPONSE", "role": "assistant", "text": "Wiring projected index"}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/since":
+                    let step = pollPhase.withLock { count -> Int in count += 1; return count }
+                    if step == 1 {
+                        let json = """
+                        {
+                          "path": "\(Self.agyPath)",
+                          "fileSize": 2400,
+                          "totalRows": 3,
+                          "nextSeq": 3,
+                          "reset": false,
+                          "rows": [
+                            {"seq": 2, "byteOff": 302, "byteLen": 140, "type": "PLANNER_RESPONSE", "role": "assistant", "text": "Done streaming"}
+                          ]
+                        }
+                        """
+                        return .init(statusCode: 200, body: Data(json.utf8))
+                    }
+                    return .init(statusCode: 200, body: Data(#"{"path":"\#(Self.agyPath)","fileSize":2400,"totalRows":3,"nextSeq":3,"reset":false,"rows":[]}"#.utf8))
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var adapter = try #require(ChatTranscriptAdapter.standard(for: .agy))
+        adapter.makeRecordSource = { sessionID, root in
+            ProjectedTranscriptSource(
+                program: .agy,
+                sessionID: sessionID,
+                transcriptRoot: root,
+                explicitPath: Self.agyPath,
+                client: client
+            )
+        }
+
+        let reference = ConversationReference(program: .agy, sessionID: Self.agyCoordinatorID)
+        let engine = ChatConversationEngine(
+            reference: reference,
+            cacheKey: ChatCacheKey(hostID: Self.hostID, socketLocation: .default, reference: reference),
+            files: await sftp.hostFiles(),
+            cache: VolatileChatTranscriptCache(),
+            adapter: adapter,
+            now: { Self.nowDate }
+        )
+
+        let opened = await engine.open(directories: [], context: ChatProjectionContext(activity: .idle))
+        #expect(opened.phase == .following(path: Self.agyPath))
+        let polled = await engine.poll(context: ChatProjectionContext(activity: .idle))
+        let messages = polled.transcript.entries.compactMap { entry -> String? in
+            if case .user(let u) = entry.content { return u.text }
+            if case .assistant(let a) = entry.content { return a.text }
+            return nil
+        }
+        #expect(messages == ["Ship phase 2", "Wiring projected index", "Done streaming"])
+        #expect(await sftp.totalCalls == 0)
+    }
+
+    @Test func blobHydratesStrippedToolOutputAndImageWithoutSFTPReads() async throws {
+        let sftp = FakeSFTPFiles()
+        let fullOutput = "HEADER\n" + String(repeating: "hydrated-line-payload-", count: 160) + "\nTAIL-END"
+        let escapedOutput = fullOutput.replacingOccurrences(of: "\n", with: "\\n")
+        let fullToolResultLine = Data(
+            """
+            {"type":"user","uuid":"raw-u-1","parentUuid":"raw-a-1","timestamp":"2026-12-03T01:00:05Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"original_server_call_99","content":"\(escapedOutput)"}]}}
+            """.utf8
+        )
+        let imageBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03])
+        let blobRequests = Mutex<[ProjectedTranscriptClient.BridgeRequest]>([])
+
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9003}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(Self.claudePath)",
+                      "fileSize": 10000,
+                      "totalRows": 2,
+                      "nextSeq": 2,
+                      "rows": [
+                        {
+                          "seq": 0,
+                          "byteOff": 100,
+                          "byteLen": 220,
+                          "type": "assistant",
+                          "role": "assistant",
+                          "ts": "2026-12-03T01:00:00Z",
+                          "text": "",
+                          "tools": [
+                            {"name": "bash", "summary": "cat large.log", "blob": {"offset": 500, "length": \(fullToolResultLine.count), "bytes": \(fullToolResultLine.count)}}
+                          ],
+                          "images": [
+                            {"blob": {"offset": 4000, "length": \(imageBytes.count), "bytes": \(imageBytes.count)}}
+                          ]
+                        },
+                        {
+                          "seq": 1,
+                          "byteOff": 500,
+                          "byteLen": \(fullToolResultLine.count),
+                          "type": "user",
+                          "role": "user",
+                          "ts": "2026-12-03T01:00:05Z",
+                          "text": "[Tool output omitted; tap to hydrate]",
+                          "tools": []
+                        }
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/blob":
+                    blobRequests.withLock { $0.append(req) }
+                    let offsetQuery = req.queryItems.first(where: { $0.name == "offset" })?.value
+                    if offsetQuery == "500" {
+                        return .init(statusCode: 200, body: fullToolResultLine)
+                    }
+                    if offsetQuery == "4000" {
+                        return .init(statusCode: 200, body: imageBytes)
+                    }
+                    return .init(statusCode: 404, body: Data())
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var adapter = try #require(ChatTranscriptAdapter.standard(for: .claude))
+        adapter.makeRecordSource = { sessionID, root in
+            ProjectedTranscriptSource(
+                program: .claude,
+                sessionID: sessionID,
+                transcriptRoot: root,
+                explicitPath: Self.claudePath,
+                client: client
+            )
+        }
+
+        let reference = ConversationReference(program: .claude, sessionID: Self.claudeSessionID)
+        let engine = ChatConversationEngine(
+            reference: reference,
+            cacheKey: ChatCacheKey(hostID: Self.hostID, socketLocation: .default, reference: reference),
+            files: await sftp.hostFiles(),
+            cache: VolatileChatTranscriptCache(),
+            adapter: adapter,
+            now: { Self.nowDate }
+        )
+
+        let opened = await engine.open(directories: [], context: ChatProjectionContext(activity: .idle))
+        let tool = try #require(
+            opened.transcript.entries.compactMap { entry -> ChatToolActivity? in
+                if case .tool(let activity) = entry.content { return activity }
+                return nil
+            }.first
+        )
+
+        let expandedResult = await engine.output(of: tool)
+        guard case .success(let expanded) = expandedResult else {
+            Issue.record("Expected expanded tool output from /v1/blob hydration, got \(expandedResult)")
+            return
+        }
+        let hydratedText = try #require(expanded.preview?.text)
+        #expect(hydratedText.contains("HEADER"))
+        #expect(hydratedText.contains("hydrated-line-payload-"))
+
+        // Also test explicit blob hydration for image payloads.
+        var directSource = ProjectedTranscriptSource(
+            program: .claude,
+            sessionID: Self.claudeSessionID,
+            explicitPath: Self.claudePath,
+            client: client
+        )
+        _ = try await directSource.open(await sftp.hostFiles())
+        let hydratedImage = try await directSource.hydrateBlob(
+            ProjectedBlobRef(offset: 4000, length: UInt64(imageBytes.count), bytes: UInt64(imageBytes.count)),
+            files: await sftp.hostFiles()
+        )
+        #expect(hydratedImage == imageBytes)
+
+        let seenBlobs = blobRequests.withLock {
+            $0.compactMap { $0.queryItems.first(where: { $0.name == "offset" })?.value }
+        }
+        #expect(seenBlobs == ["500", "4000"])
+        #expect(await sftp.totalCalls == 0)
+    }
+
+    @Test func fallsBackToSFTPWhenHealthFailsOrReturns404AndWhenSinceDrops() async throws {
+        let sftp = FakeSFTPFiles()
+        let sftpLine1 = Data(
+            #"{"type":"user","uuid":"u1","parentUuid":null,"timestamp":"2026-12-03T01:00:00Z","message":{"role":"user","content":"From SFTP initial"}}"#
+                .utf8
+        ) + Data([0x0A])
+        let sftpLine2 = Data(
+            #"{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":"2026-12-03T01:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"From SFTP appended"}]}}"#
+                .utf8
+        ) + Data([0x0A])
+        await sftp.setFile(sftpLine1, at: Self.claudePath)
+
+        // 1) /v1/health returns 404 -> open falls back to SFTP immediately.
+        let unhealthy404Client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                if req.path == "/v1/health" {
+                    return .init(statusCode: 404, body: Data())
+                }
+                Issue.record("Should not query projected endpoints when /v1/health returns 404")
+                return .init(statusCode: 404, body: Data())
+            }
+        )
+        var fallbackSource = ProjectedTranscriptSource(
+            program: .claude,
+            sessionID: Self.claudeSessionID,
+            explicitPath: Self.claudePath,
+            client: unhealthy404Client
+        )
+        let openedFallback = try #require(try await fallbackSource.open(await sftp.hostFiles()))
+        #expect(!fallbackSource.isUsingProjectedIndex)
+        #expect(openedFallback.count == 1)
+        #expect(await sftp.readRanges.count >= 1)
+
+        // 2) /v1/health throws connection refused -> open falls back to SFTP cleanly.
+        let refusedClient = ProjectedTranscriptClient(
+            transport: .bridge { _ in
+                throw ProjectedTranscriptClientError.unavailable
+            }
+        )
+        var refusedSource = ProjectedTranscriptSource(
+            program: .claude,
+            sessionID: Self.claudeSessionID,
+            explicitPath: Self.claudePath,
+            client: refusedClient
+        )
+        let openedRefused = try #require(try await refusedSource.open(await sftp.hostFiles()))
+        #expect(!refusedSource.isUsingProjectedIndex)
+        #expect(openedRefused.count == 1)
+
+        // 3) Healthy tail followed by /v1/since dropping with 404 -> poll transitions to SFTP seamlessly.
+        let tailLine0 = #"{"seq":0,"byteOff":0,"byteLen":\#(sftpLine1.count - 1),"type":"user","role":"user","ts":"2026-12-03T01:00:00Z","text":"From SFTP initial"}"#
+        let midDropClient = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9004}"#.utf8))
+                case "/v1/tail":
+                    return .init(
+                        statusCode: 200,
+                        body: Data(#"{"path":"\#(Self.claudePath)","fileSize":\#(sftpLine1.count),"totalRows":1,"nextSeq":1,"rows":[\#(tailLine0)]}"#.utf8)
+                    )
+                case "/v1/since":
+                    return .init(statusCode: 404, body: Data())
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var droppingSource = ProjectedTranscriptSource(
+            program: .claude,
+            sessionID: Self.claudeSessionID,
+            explicitPath: Self.claudePath,
+            client: midDropClient
+        )
+        _ = try await droppingSource.open(await sftp.hostFiles())
+        #expect(droppingSource.isUsingProjectedIndex)
+
+        await sftp.append(sftpLine2, to: Self.claudePath)
+        let pollChange = try await droppingSource.poll(await sftp.hostFiles())
+        #expect(!droppingSource.isUsingProjectedIndex)
+        switch pollChange {
+        case .reset(let lines, _), .appended(let lines):
+            #expect(lines.count >= 1)
+        default:
+            Issue.record("Expected SFTP fallback poll to deliver transcript lines, got \(pollChange)")
+        }
+    }
+
+    @Test func afterCursorAdvancesWithoutSkippingOrDuplicatingAcrossEmptyAndResetResponses() async throws {
+        let sftp = FakeSFTPFiles()
+        let recordedAfters = Mutex<[String]>([])
+        let phase = Mutex(0)
+
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9005}"#.utf8))
+                case "/v1/tail":
+                    let current = phase.withLock { $0 }
+                    if current == 0 {
+                        let json = """
+                        {
+                          "path": "\(Self.claudePath)",
+                          "fileSize": 5000,
+                          "totalRows": 12,
+                          "nextSeq": 12,
+                          "rows": [
+                            {"seq": 10, "byteOff": 2000, "byteLen": 100, "type": "user", "role": "user", "text": "Ten"},
+                            {"seq": 11, "byteOff": 2101, "byteLen": 100, "type": "assistant", "role": "assistant", "text": "Eleven"}
+                          ]
+                        }
+                        """
+                        return .init(statusCode: 200, body: Data(json.utf8))
+                    } else {
+                        let json = """
+                        {
+                          "path": "\(Self.claudePath)",
+                          "fileSize": 1200,
+                          "totalRows": 2,
+                          "nextSeq": 2,
+                          "rows": [
+                            {"seq": 0, "byteOff": 0, "byteLen": 80, "type": "user", "role": "user", "text": "Reset zero"},
+                            {"seq": 1, "byteOff": 81, "byteLen": 90, "type": "assistant", "role": "assistant", "text": "Reset one"}
+                          ]
+                        }
+                        """
+                        return .init(statusCode: 200, body: Data(json.utf8))
+                    }
+                case "/v1/since":
+                    if let after = req.queryItems.first(where: { $0.name == "after" })?.value {
+                        recordedAfters.withLock { $0.append(after) }
+                    }
+                    let step = phase.withLock { count -> Int in count += 1; return count }
+                    switch step {
+                    case 1:
+                        // Empty delta at steady state: cursor must stay at 11 without advancing past it.
+                        return .init(
+                            statusCode: 200,
+                            body: Data(#"{"path":"\#(Self.claudePath)","fileSize":5000,"totalRows":12,"nextSeq":12,"reset":false,"rows":[]}"#.utf8)
+                        )
+                    case 2:
+                        // Overlapping/out-of-order response containing seq 11 again plus 12 and 13:
+                        // seq 11 must be deduplicated; cursor must become 13.
+                        let json = """
+                        {
+                          "path": "\(Self.claudePath)",
+                          "fileSize": 5600,
+                          "totalRows": 14,
+                          "nextSeq": 14,
+                          "reset": false,
+                          "rows": [
+                            {"seq": 13, "byteOff": 2400, "byteLen": 100, "type": "assistant", "role": "assistant", "text": "Thirteen"},
+                            {"seq": 11, "byteOff": 2101, "byteLen": 100, "type": "assistant", "role": "assistant", "text": "Eleven dup"},
+                            {"seq": 12, "byteOff": 2202, "byteLen": 100, "type": "user", "role": "user", "text": "Twelve"}
+                          ]
+                        }
+                        """
+                        return .init(statusCode: 200, body: Data(json.utf8))
+                    case 3:
+                        // File truncated/replaced -> reset: true re-tails from server.
+                        return .init(
+                            statusCode: 200,
+                            body: Data(#"{"path":"\#(Self.claudePath)","fileSize":1200,"totalRows":2,"nextSeq":2,"reset":true,"rows":[]}"#.utf8)
+                        )
+                    default:
+                        return .init(
+                            statusCode: 200,
+                            body: Data(#"{"path":"\#(Self.claudePath)","fileSize":1200,"totalRows":2,"nextSeq":2,"reset":false,"rows":[]}"#.utf8)
+                        )
+                    }
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var source = ProjectedTranscriptSource(
+            program: .claude,
+            sessionID: Self.claudeSessionID,
+            explicitPath: Self.claudePath,
+            client: client
+        )
+        let files = await sftp.hostFiles()
+        let initial = try #require(try await source.open(files))
+        #expect(initial.count == 2)
+        #expect(source.currentAfterCursor == 11)
+
+        // Poll 1: empty
+        let c1 = try await source.poll(files)
+        guard case .unchanged = c1 else { Issue.record("Expected .unchanged"); return }
+        #expect(source.currentAfterCursor == 11)
+
+        // Poll 2: overlapping seq 11 + 13, 12 -> deduped & ordered as seq 12, 13
+        let c2 = try await source.poll(files)
+        guard case .appended(let lines2) = c2 else { Issue.record("Expected .appended"); return }
+        #expect(lines2.count == 2)
+        #expect(lines2.map(\.offset) == [2202, 2400])
+        #expect(source.currentAfterCursor == 13)
+
+        // Poll 3: reset: true -> fresh tail reset, cursor resets cleanly to 1
+        let c3 = try await source.poll(files)
+        guard case .reset(let resetLines, let replaced) = c3 else { Issue.record("Expected .reset"); return }
+        #expect(replaced == true)
+        #expect(resetLines.count == 2)
+        #expect(source.currentAfterCursor == 1)
+
+        // Poll 4: queries with after=1 after reset
+        _ = try await source.poll(files)
+        #expect(recordedAfters.withLock { $0 } == ["11", "11", "13", "1"])
+        #expect(await sftp.totalCalls == 0)
+    }
+
+    @Test func agentChatStoreWiresProjectedTranscriptAndAgySwarmWithZeroSFTPReads() async throws {
+        let sftp = FakeSFTPFiles()
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9006}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(Self.agyPath)",
+                      "fileSize": 4096,
+                      "totalRows": 2,
+                      "nextSeq": 2,
+                      "rows": [
+                        {"seq": 0, "byteOff": 0, "byteLen": 120, "type": "USER_INPUT", "role": "user", "text": "Coordinate swarm"},
+                        {"seq": 1, "byteOff": 121, "byteLen": 200, "type": "PLANNER_RESPONSE", "role": "assistant", "text": "Swarm running", "tools": [{"name": "swarm", "summary": "worker-1"}]}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/since":
+                    return .init(
+                        statusCode: 200,
+                        body: Data(#"{"path":"\#(Self.agyPath)","fileSize":4096,"totalRows":2,"nextSeq":2,"reset":false,"rows":[]}"#.utf8)
+                    )
+                case "/v1/swarm":
+                    let swarmJSON = """
+                    {
+                      "brain": "/home/dev/.gemini/antigravity-cli",
+                      "swarmDir": "/home/dev/.gemini/antigravity-cli/swarm/\(Self.agyCoordinatorID)",
+                      "title": "Projected live swarm",
+                      "rev": 7,
+                      "reset": true,
+                      "head": 7,
+                      "members": [
+                        {
+                          "name": "worker-1",
+                          "conversationId": "83ccc706-d98a-4c67-86d0-94f0b02dede6",
+                          "role": "Worker",
+                          "status": "working",
+                          "steps": 4,
+                          "posts": 2,
+                          "unread": 0
+                        }
+                      ],
+                      "channels": [{"name": "general", "topic": "live"}],
+                      "posts": [
+                        {"seq": 1, "rev": 7, "agent": "worker-1", "text": "Streaming via /v1/swarm", "time": "2026-12-03T01:00:05Z", "kind": "note", "channel": "general"}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(swarmJSON.utf8))
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        let agent = Agent(
+            terminalID: "term-agy-1",
+            kind: ChatProgram.agy.rawValue,
+            title: "Swarm Coord",
+            status: .working,
+            workspaceID: "w1",
+            tabID: "t1",
+            paneID: "w1:p1",
+            cwd: "/home/dev/proj",
+            revision: 1,
+            agentSession: AgentSessionInfo(
+                agent: ChatProgram.agy.sessionNaming.agent,
+                kind: .path,
+                source: ChatProgram.agy.sessionNaming.source,
+                value: Self.agyPath
+            )
+        )
+
+        var source = AgentChatSource(
+            hostID: Self.hostID,
+            socketLocation: .default,
+            files: await sftp.hostFiles(),
+            agentInfo: { agent },
+            cache: VolatileChatTranscriptCache(),
+            adapter: try #require(ChatTranscriptAdapter.standard(for: .agy))
+        )
+        source.resolveProjectedTranscriptClient = { client }
+        source.projectedSwarm = AgySwarmFollower.projectedFetcher(using: client)
+
+        let store = AgentChatStore(
+            agentID: ConsoleAgent.ID(hostID: Self.hostID, paneID: agent.paneID),
+            agent: agent,
+            program: .agy,
+            source: source,
+            dismissedLaunchNotices: ChatLaunchNoticeDismissalStore(defaults: UserDefaults(suiteName: "proj-test-\(UUID())") ?? .standard),
+            timing: AgentChatStore.Timing(activeInterval: .milliseconds(25), idleInterval: .milliseconds(25)),
+            now: { Self.nowDate }
+        )
+        let viewer = UUID()
+        store.show(viewer)
+        defer { store.end() }
+
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if store.conversation.transcript.entries.count >= 2, store.agySwarm != nil {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let entryTexts = store.conversation.transcript.entries.compactMap { entry -> String? in
+            if case .user(let u) = entry.content { return u.text }
+            if case .assistant(let a) = entry.content { return a.text }
+            return nil
+        }
+        #expect(entryTexts == ["Coordinate swarm", "Swarm running"])
+        #expect(store.agySwarm?.members.first?.name == "worker-1")
+        #expect(await sftp.totalCalls == 0)
+    }
+
+    @Test func loadOlderDoesNotLeakToolUseIDsIntoLivePollOrLoopWhenPageFails() async throws {
+        // 1) loadOlder isolates trailing assistant tool_use callIDs from live poll queue.
+        let sftp = FakeSFTPFiles()
+        let fullLiveResult = Data(
+            """
+            {"type":"user","uuid":"u-live","parentUuid":"a-live","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"server_live_id","content":"LIVE-TOOL-RESULT-OK"}]}}
+            """.utf8
+        )
+        let pageClient = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9010}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(Self.claudePath)",
+                      "fileSize": 5000,
+                      "totalRows": 4,
+                      "nextSeq": 4,
+                      "rows": [
+                        {"seq": 2, "byteOff": 300, "byteLen": 120, "type": "user", "role": "user", "tools": [{"name": "tool_result", "summary": "older res"}]},
+                        {"seq": 3, "byteOff": 500, "byteLen": 150, "type": "assistant", "role": "assistant", "tools": [{"name": "bash", "summary": "echo live"}]}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/page":
+                    // Ends on seq 1 assistant tool_use whose tool_result is already at seq 2.
+                    let json = """
+                    {
+                      "path": "\(Self.claudePath)",
+                      "fileSize": 5000,
+                      "totalRows": 4,
+                      "before": 2,
+                      "hasMore": false,
+                      "rows": [
+                        {"seq": 1, "byteOff": 100, "byteLen": 150, "type": "assistant", "role": "assistant", "tools": [{"name": "read_file", "summary": "old.txt"}]}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/since":
+                    let json = """
+                    {
+                      "path": "\(Self.claudePath)",
+                      "fileSize": 5500,
+                      "totalRows": 5,
+                      "nextSeq": 5,
+                      "reset": false,
+                      "rows": [
+                        {"seq": 4, "byteOff": 700, "byteLen": \(fullLiveResult.count), "type": "user", "role": "user", "tools": [{"name": "tool_result", "summary": "truncated"}]}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/blob":
+                    return .init(statusCode: 200, body: fullLiveResult)
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var source = ProjectedTranscriptSource(
+            program: .claude,
+            sessionID: Self.claudeSessionID,
+            explicitPath: Self.claudePath,
+            client: pageClient
+        )
+        let files = await sftp.hostFiles()
+        _ = try await source.open(files)
+        _ = try await source.loadOlder(files, length: nil, limit: nil)
+        let liveChange = try await source.poll(files)
+        guard case .appended(let appendedLines) = liveChange, let liveToolResultLine = appendedLines.first else {
+            Issue.record("Expected live poll tool_result line")
+            return
+        }
+        let parsedLive = try #require(
+            try JSONSerialization.jsonObject(with: liveToolResultLine.data) as? [String: Any]
+        )
+        let liveMsg = try #require(parsedLive["message"] as? [String: Any])
+        let liveBlocks = try #require(liveMsg["content"] as? [[String: Any]])
+        // Must pair with tail seq 3's tool_use ("proj-call-4-0"), NOT older page seq 1's ("proj-call-2-0")!
+        #expect(liveBlocks.first?["tool_use_id"] as? String == "proj-call-4-0")
+
+        // 2) loadOlder failing with 500/404 marks client unavailable so reopening falls back cleanly to SFTP without looping.
+        let sftpFallbackData = Data(
+            #"{"type":"user","uuid":"u-sftp","parentUuid":null,"message":{"role":"user","content":"Recovered via SFTP"}}"#
+                .utf8
+        ) + Data([0x0A])
+        await sftp.setFile(sftpFallbackData, at: Self.claudePath)
+        let tailCalls = Mutex(0)
+        let pageCalls = Mutex(0)
+
+        let flakyClient = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9011}"#.utf8))
+                case "/v1/tail":
+                    tailCalls.withLock { $0 += 1 }
+                    let json = """
+                    {
+                      "path": "\(Self.claudePath)",
+                      "fileSize": 5000,
+                      "totalRows": 4,
+                      "nextSeq": 4,
+                      "rows": [
+                        {"seq": 3, "byteOff": 500, "byteLen": 100, "type": "user", "role": "user", "text": "Tail row"}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/page":
+                    pageCalls.withLock { $0 += 1 }
+                    return .init(statusCode: 500, body: Data())
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var adapter = try #require(ChatTranscriptAdapter.standard(for: .claude))
+        adapter.makeRecordSource = { sessionID, root in
+            ProjectedTranscriptSource(
+                program: .claude,
+                sessionID: sessionID,
+                transcriptRoot: root,
+                explicitPath: Self.claudePath,
+                client: flakyClient
+            )
+        }
+        let reference = ConversationReference(program: .claude, sessionID: Self.claudeSessionID)
+        let engine = ChatConversationEngine(
+            reference: reference,
+            cacheKey: ChatCacheKey(hostID: Self.hostID, socketLocation: .default, reference: reference),
+            files: files,
+            cache: VolatileChatTranscriptCache(),
+            adapter: adapter,
+            now: { Self.nowDate }
+        )
+
+        _ = await engine.open(directories: [], context: ChatProjectionContext(activity: .idle))
+        let afterFailedPage = await engine.loadOlder(context: ChatProjectionContext(activity: .idle), automatic: false)
+        // Reopened over SFTP immediately without repeating /v1/tail + /v1/page loop.
+        #expect(tailCalls.withLock { $0 } == 1)
+        #expect(pageCalls.withLock { $0 } == 1)
+        let recoveredTexts = afterFailedPage.transcript.entries.compactMap { entry -> String? in
+            if case .user(let msg) = entry.content { return msg.text }
+            return nil
+        }
+        #expect(recoveredTexts == ["Recovered via SFTP"])
+    }
+}

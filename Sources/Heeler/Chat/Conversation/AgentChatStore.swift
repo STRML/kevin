@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 
 /// What one Agent's Chat reads through. ConsoleStore binds the closures
 /// late to the Host's live connection, so a reconnect never strands them.
@@ -56,6 +57,12 @@ struct AgentChatSource: Sendable {
     var yieldToVisibleChat: (@MainActor @Sendable () async -> Void)? = nil
     /// Whether any Chat on this Host is currently visible on screen.
     var hasVisibleChatOnHost: (@MainActor @Sendable () -> Bool)? = nil
+    /// Synchronous accessor for a Host-scoped projected transcript client, if already connected.
+    var projectedTranscriptClient: (@MainActor @Sendable () -> ProjectedTranscriptClient?)? = nil
+    /// Lazily resolves a projected transcript client for this Host (probing `<helperDir>/transcript-index.sock`).
+    var resolveProjectedTranscriptClient: (@Sendable () async -> ProjectedTranscriptClient?)? = nil
+    /// Optional projected `/v1/swarm` delta fetcher for Antigravity swarms.
+    var projectedSwarm: (@Sendable (_ brainDir: String, _ afterRev: Int) async throws -> ProjectedSwarmResponse?)? = nil
 }
 
 /// What a confirmed candidate goes through, keeping to the detail's core.
@@ -564,6 +571,8 @@ final class AgentChatStore {
     /// Background Work list stays empty: saved work alone could have ended
     /// long ago (ADR 0024).
     @ObservationIgnored private var hasReadLive = false
+    @ObservationIgnored private var projectedAgySwarmFollower = AgySwarmFollower()
+    @ObservationIgnored private let latestDirectoriesForSource = Mutex<[String]>([])
     /// What herdr last said the Agent's session is.
     @ObservationIgnored private var resolution: ConversationReference.Resolution
     /// A session the transcript says the conversation continued in, until
@@ -1034,6 +1043,7 @@ final class AgentChatStore {
         backgroundWorkDismissals = ChatBackgroundWorkDismissals()
         rawAgySwarm = nil
         agySwarm = nil
+        projectedAgySwarmFollower.reset()
         if isBackgroundWorkRunningForTurns { isBackgroundWorkRunningForTurns = false }
         notifyRunningBackgroundWorkIfNeeded()
     }
@@ -1703,8 +1713,10 @@ final class AgentChatStore {
             }
             polled = true
         } else if openIsDue {
+            let openDirectories = directories
+            latestDirectoriesForSource.withLock { $0 = openDirectories }
             snapshot = await engine.open(
-                directories: directories, context: context, lostAMessage: hasLostAMessage,
+                directories: openDirectories, context: context, lostAMessage: hasLostAMessage,
                 requiresLiveBody: hasUnsettledSends)
             if !Task.isCancelled, engine === self.engine { scheduleNextOpen(after: snapshot) }
             opened = true
@@ -1797,7 +1809,13 @@ final class AgentChatStore {
                 }
             }
             if snapshot.transcript.hasSwarmActivity || !snapshot.readsFromStart || rawAgySwarm != nil {
-                let swarm = await engine.followAgySwarm()
+                let swarm: AgySwarmSnapshot?
+                if let projectedSwarm = source.projectedSwarm {
+                    swarm = await followProjectedAgySwarm(
+                        snapshot: snapshot, projectedSwarm: projectedSwarm)
+                } else {
+                    swarm = await engine.followAgySwarm()
+                }
                 if engine === self.engine {
                     rawAgySwarm = swarm
                 }
@@ -2510,6 +2528,8 @@ final class AgentChatStore {
         sessionConcern = nil
         lastReadStartedAt = nil
         readToEndStartedAt = nil
+        let initialDirectories = directories
+        latestDirectoriesForSource.withLock { $0 = initialDirectories }
         engine = target.map(makeEngine)
         restored = false
         appliedRevision = nil
@@ -2536,6 +2556,7 @@ final class AgentChatStore {
         agyScreenEvidence = [:]
         rawAgySwarm = nil
         agySwarm = nil
+        projectedAgySwarmFollower.reset()
         swarmBoard?.reset()
         needsAgyScreenCheck = true
         lastAgyScreenCheck = nil
@@ -2604,15 +2625,84 @@ final class AgentChatStore {
     /// transcript again, as before the trim.
     private static let trimsFollowedClaudeWindow = true
 
+    private func followProjectedAgySwarm(
+        snapshot: ChatConversationSnapshot,
+        projectedSwarm: @escaping @Sendable (_ brainDir: String, _ afterRev: Int) async throws -> ProjectedSwarmResponse?
+    ) async -> AgySwarmSnapshot? {
+        guard program == .agy else { return nil }
+        let date = now()
+        guard case .following(let path) = snapshot.phase,
+            !snapshot.isFromCache,
+            snapshot.readFailure == nil,
+            let coordinatorID = AgyTranscriptLocator.sessionID(ofTranscript: path)
+        else {
+            return projectedAgySwarmFollower.snapshot(isLive: false, at: date)
+        }
+        let currentEngine = engine
+        var follower = projectedAgySwarmFollower
+        let result = await follower.poll(
+            root: AgyTranscriptLocator.root(ofTranscript: path),
+            coordinatorID: coordinatorID,
+            hasSwarmHint: snapshot.transcript.hasSwarmActivity,
+            files: source.files,
+            at: date,
+            isCancellation: { error in
+                error is CancellationError || error as? TransportError == .cancelled
+            },
+            projectedSwarm: projectedSwarm)
+        if engine === currentEngine,
+            case .following(let currentPath) = conversation.phase,
+            currentPath == path
+        {
+            projectedAgySwarmFollower = follower
+            return result
+        }
+        return projectedAgySwarmFollower.snapshot(isLive: false, at: date)
+    }
+
     private func makeEngine(_ reference: ConversationReference) -> ChatConversationEngine {
         var agyLimits = AgyBackgroundWorkFollower.Limits()
         agyLimits.subagentIdleSettle = timing.agySubagentIdleSettle
+        let cacheKey = ChatCacheKey(
+            hostID: source.hostID, socketLocation: source.socketLocation, reference: reference,
+            coreScope: transcriptCacheScope)
+        var effectiveAdapter = source.adapter
+        if (reference.program == .claude || reference.program == .agy),
+            source.projectedTranscriptClient != nil || source.resolveProjectedTranscriptClient != nil
+        {
+            let sourceCopy = source
+            let directoriesBox = latestDirectoriesForSource
+            let resolveClient: @Sendable () async -> ProjectedTranscriptClient? = {
+                if let getSync = sourceCopy.projectedTranscriptClient,
+                    let sync = await getSync()
+                {
+                    return sync
+                }
+                return await sourceCopy.resolveProjectedTranscriptClient?()
+            }
+            let explicitPath = reference.sessionID.hasPrefix("/") ? reference.sessionID : nil
+            let cache = source.cache
+            let resolveCachedPathHint: @Sendable () async -> String? = {
+                guard case .hit(let saved) = await cache.load(cacheKey), !saved.transcriptPath.isEmpty else {
+                    return nil
+                }
+                return saved.transcriptPath
+            }
+            effectiveAdapter.makeRecordSource = { sessionID, transcriptRoot in
+                ProjectedTranscriptSource(
+                    program: reference.program,
+                    sessionID: sessionID,
+                    directoriesProvider: { directoriesBox.withLock { $0 } },
+                    transcriptRoot: transcriptRoot,
+                    explicitPath: explicitPath,
+                    resolveCachedPathHint: resolveCachedPathHint,
+                    resolveClient: resolveClient)
+            }
+        }
         return ChatConversationEngine(
             reference: reference,
-            cacheKey: ChatCacheKey(
-                hostID: source.hostID, socketLocation: source.socketLocation, reference: reference,
-                coreScope: transcriptCacheScope),
-            files: source.files, cache: source.cache, adapter: source.adapter,
+            cacheKey: cacheKey,
+            files: source.files, cache: source.cache, adapter: effectiveAdapter,
             agyBackgroundWorkLimits: agyLimits,
             transcriptRoot: source.sessionEvidence == nil ? nil : evidenceRoot,
             sessionMayPrecedeItsStore: source.sessionEvidence != nil,
