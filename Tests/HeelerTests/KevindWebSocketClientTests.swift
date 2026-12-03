@@ -254,8 +254,8 @@ struct KevindWebSocketClientTests {
                     await conn.failReceive(KevindClientError.disconnected)
                     return
                 }
-                if text.contains(#""ch":"chat.subscribe""#) {
-                    await conn.enqueueText(#"{"ch":"chat.rows","ev":"delta","data":{"path":"/tmp/r.jsonl","seq":\#(attemptIndex),"attempt":\#(attemptIndex)}}"#)
+                if text.contains(#""ch":"chat""#) && text.contains(#""op":"subscribe""#) {
+                    await conn.enqueueText(#"{"ch":"chat","ev":"chat.rows","data":{"path":"/tmp/r.jsonl","seq":\#(attemptIndex),"attempt":\#(attemptIndex)}}"#)
                 }
             }
         }
@@ -303,12 +303,15 @@ struct KevindWebSocketClientTests {
 
         let http = FakeHTTPExecutor { req in
             if req.httpMethod == "GET" {
+                // Match Track 1 unread.js snapshot(): watermarks is a keyed JSON map with `unread`, `readAt`, `updatedAt`.
                 let body = """
                 {
-                  "watermarks": [
-                    {"agentId": "\(KevindUnreadWatermark.wireID(for: agentA))", "isUnread": true, "updatedAtMs": 2000},
-                    {"agentId": "\(KevindUnreadWatermark.wireID(for: agentB))", "isUnread": false, "updatedAtMs": 2000}
-                  ]
+                  "revision": 2,
+                  "markAllReadAt": 0,
+                  "watermarks": {
+                    "\(KevindUnreadWatermark.wireID(for: agentA))": {"agentId": "\(KevindUnreadWatermark.wireID(for: agentA))", "unread": true, "readAt": 0, "updatedAt": 2000, "seq": 1},
+                    "\(KevindUnreadWatermark.wireID(for: agentB))": {"agentId": "\(KevindUnreadWatermark.wireID(for: agentB))", "unread": false, "readAt": 2000, "updatedAt": 2000, "seq": 2}
+                  }
                 }
                 """
                 return KevindHTTPResponse(statusCode: 200, body: Data(body.utf8))
@@ -369,5 +372,74 @@ struct KevindWebSocketClientTests {
         #expect(requests.first?.httpMethod == "GET")
         #expect(requests.first?.url?.path == "/v1/unread")
         #expect(requests.filter { $0.httpMethod == "POST" }.count == 2)
+    }
+
+    @MainActor
+    @Test func kevindSessionUnreadDeltaChangedAndSetUseExactTrack1WireContract() async throws {
+        let store = UnreadAgentsStore(defaults: UserDefaults(suiteName: "kevind-ws-unread-\(UUID())")!)
+        let agentA = ConsoleAgent.ID(hostID: Self.hostID, paneID: "w1:p1")
+        let agentB = ConsoleAgent.ID(hostID: Self.hostID, paneID: "w1:p2")
+        let sentMessages = Mutex<[(ch: String, op: String, data: [String: Any])] >([])
+
+        let factory = ScriptedWebSocketFactory { _, _, _ in
+            FakeWebSocketConnection { text, conn in
+                guard let raw = text.data(using: .utf8),
+                    let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+                    let id = obj["id"] as? String,
+                    let ch = obj["ch"] as? String,
+                    let op = obj["op"] as? String
+                else { return }
+                let data = obj["data"] as? [String: Any] ?? [:]
+                sentMessages.withLock { $0.append((ch, op, data)) }
+
+                if ch == "unread", op == "get" {
+                    let reply = """
+                    {"id":"\(id)","ch":"unread","op":"get","ok":true,"data":{"revision":1,"markAllReadAt":0,"watermarks":{"\(KevindUnreadWatermark.wireID(for: agentA))":{"agentId":"\(KevindUnreadWatermark.wireID(for: agentA))","unread":true,"readAt":0,"updatedAt":1000,"seq":1}}}}
+                    """
+                    await conn.enqueueText(reply)
+                } else {
+                    await conn.enqueueText(#"{"id":"\#(id)","ch":"\#(ch)","op":"\#(op)","ok":true,"data":{"revision":2}}"#)
+                }
+            }
+        }
+
+        let session = try KevindSession(baseURL: Self.httpBaseURL, factory: factory)
+        try await session.connect()
+        defer { Task { await session.close() } }
+
+        let nowBox = Mutex(Date(timeIntervalSince1970: 5))
+        let sync = KevindUnreadSync(
+            store: store,
+            defaultHostID: Self.hostID,
+            session: session,
+            baseHTTPURL: Self.httpBaseURL,
+            now: { nowBox.withLock { $0 } }
+        )
+
+        // 1) Start passive unread.delta observer (must NOT send unsupported unread.subscribe).
+        sync.startObservingDeltas()
+        try await sync.syncInitial()
+        #expect(store.isUnread(agentA) == true)
+
+        // 2) Server pushes broadcast unread.delta with data.changed array matching unread.js.
+        let conn = try #require(factory.connections.first)
+        await conn.enqueueText("""
+        {"ch":"unread","ev":"unread.delta","data":{"op":"markUnread","revision":3,"markAllReadAt":0,"changed":[{"agentId":"\(KevindUnreadWatermark.wireID(for: agentB))","unread":true,"readAt":0,"updatedAt":4000,"seq":3}]}}
+        """)
+        for _ in 0..<100 where !store.isUnread(agentB) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.isUnread(agentB) == true)
+
+        // 3) WS unread.set sends { op: "markRead", agentId, unread: false, at } with ch="unread", op="set".
+        try await sync.markRead(agentA)
+        #expect(store.isUnread(agentA) == false)
+
+        let sent = sentMessages.withLock { $0 }
+        #expect(!sent.contains { $0.op == "subscribe" && $0.ch == "unread" })
+        let setCall = try #require(sent.last { $0.ch == "unread" && $0.op == "set" })
+        #expect(setCall.data["op"] as? String == "markRead")
+        #expect(setCall.data["unread"] as? Bool == false)
+        #expect(setCall.data["agentId"] as? String == KevindUnreadWatermark.wireID(for: agentA))
     }
 }

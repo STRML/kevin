@@ -10,10 +10,12 @@ struct KevindOutboundEnvelope: Codable, Equatable, Sendable {
 }
 
 struct KevindErrorPayload: Equatable, Sendable {
+    let status: Int?
     let code: String?
     let message: String
 
-    init(code: String? = nil, message: String) {
+    init(status: Int? = nil, code: String? = nil, message: String) {
+        self.status = status
         self.code = code
         self.message = message
     }
@@ -21,6 +23,7 @@ struct KevindErrorPayload: Equatable, Sendable {
 
 extension KevindErrorPayload: Codable {
     private enum CodingKeys: String, CodingKey {
+        case status
         case code
         case message
         case error
@@ -30,11 +33,13 @@ extension KevindErrorPayload: Codable {
         if let single = try? decoder.singleValueContainer(),
             let text = try? single.decode(String.self)
         {
+            self.status = nil
             self.code = nil
             self.message = text
             return
         }
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.status = try container.decodeIfPresent(Int.self, forKey: .status)
         self.code = try container.decodeIfPresent(String.self, forKey: .code)
         if let msg = try container.decodeIfPresent(String.self, forKey: .message) {
             self.message = msg
@@ -47,6 +52,7 @@ extension KevindErrorPayload: Codable {
 
     func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(status, forKey: .status)
         try container.encodeIfPresent(code, forKey: .code)
         try container.encode(message, forKey: .message)
     }
@@ -210,8 +216,9 @@ actor KevindWebSocketClient {
         let token: UUID
         let subscribeChannel: String
         let eventChannels: Set<String>
-        let subscribeOp: String
+        let subscribeOp: String?
         let unsubscribeChannel: String?
+        let unsubscribeOp: String?
         let data: JSONValue?
         let continuation: AsyncStream<KevindPushEvent>.Continuation
     }
@@ -352,9 +359,10 @@ actor KevindWebSocketClient {
             throw KevindClientError.disconnected
         }
 
+        let route = Self.normalizedRoute(channel: channel, op: op)
         nextRequestSeq &+= 1
         let requestID = "k-\(nextRequestSeq)"
-        let envelope = KevindOutboundEnvelope(id: requestID, ch: channel, op: op, data: data)
+        let envelope = KevindOutboundEnvelope(id: requestID, ch: route.ch, op: route.op, data: data)
         let encoded = try encoder.encode(envelope)
         let payloadText = String(decoding: encoded, as: UTF8.self)
         let effectiveTimeout = timeout ?? config.requestTimeout
@@ -418,8 +426,9 @@ actor KevindWebSocketClient {
     func subscribe(
         channel subscribeChannel: String,
         eventChannels: Set<String> = [],
-        op subscribeOp: String = "sub",
+        op subscribeOp: String? = "subscribe",
         unsubscribeChannel: String? = nil,
+        unsubscribeOp: String? = "unsubscribe",
         data: JSONValue? = nil
     ) -> AsyncStream<KevindPushEvent> {
         let token = UUID()
@@ -431,6 +440,7 @@ actor KevindWebSocketClient {
             eventChannels: acceptedChannels,
             subscribeOp: subscribeOp,
             unsubscribeChannel: unsubscribeChannel,
+            unsubscribeOp: unsubscribeOp,
             data: data,
             continuation: streamPair.continuation
         )
@@ -462,17 +472,32 @@ actor KevindWebSocketClient {
         return streamPair.stream
     }
 
+    /// Passively listens for server-broadcast push events (e.g. `unread.delta`) without
+    /// sending a `subscribe` or `unsubscribe` control frame.
+    func listen(eventChannels: Set<String>) -> AsyncStream<KevindPushEvent> {
+        let channel = eventChannels.sorted().first ?? ""
+        return subscribe(
+            channel: channel,
+            eventChannels: eventChannels,
+            op: nil,
+            unsubscribeChannel: nil,
+            unsubscribeOp: nil,
+            data: nil
+        )
+    }
+
     private func removeSubscription(token: UUID) async {
         guard let removed = subscriptions.removeValue(forKey: token) else { return }
+        guard removed.subscribeOp != nil else { return }
         if state == .connected,
             let conn = connection,
-            let unsubChannel = removed.unsubscribeChannel ?? derivedUnsubscribeChannel(from: removed.subscribeChannel)
+            let unsubRoute = resolvedUnsubscribeRoute(for: removed)
         {
             nextRequestSeq &+= 1
             let envelope = KevindOutboundEnvelope(
                 id: "k-\(nextRequestSeq)",
-                ch: unsubChannel,
-                op: "unsub",
+                ch: unsubRoute.ch,
+                op: unsubRoute.op,
                 data: removed.data
             )
             if let encoded = try? encoder.encode(envelope) {
@@ -481,9 +506,35 @@ actor KevindWebSocketClient {
         }
     }
 
-    private func derivedUnsubscribeChannel(from subscribeChannel: String) -> String? {
-        guard subscribeChannel.hasSuffix(".subscribe") else { return nil }
-        return String(subscribeChannel.dropLast(".subscribe".count)) + ".unsubscribe"
+    private func resolvedUnsubscribeRoute(for sub: ActiveSubscription) -> (ch: String, op: String)? {
+        if let unsubChannel = sub.unsubscribeChannel {
+            return Self.normalizedRoute(channel: unsubChannel, op: sub.unsubscribeOp ?? "unsubscribe")
+        }
+        if sub.subscribeChannel.hasSuffix(".subscribe") {
+            let prefix = String(sub.subscribeChannel.dropLast(".subscribe".count))
+            return (ch: prefix, op: "unsubscribe")
+        }
+        if sub.subscribeOp == "subscribe" {
+            let route = Self.normalizedRoute(channel: sub.subscribeChannel, op: sub.subscribeOp)
+            return (ch: route.ch, op: "unsubscribe")
+        }
+        return nil
+    }
+
+    private static func normalizedRoute(channel: String, op: String?) -> (ch: String, op: String) {
+        let trimmedCh = channel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedOp = op?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmedCh.contains("."), let dot = trimmedCh.firstIndex(of: ".") {
+            let ch = String(trimmedCh[..<dot])
+            let suffix = String(trimmedCh[trimmedCh.index(after: dot)...])
+            if trimmedOp.isEmpty || trimmedOp == "req" || trimmedOp == "sub" || trimmedOp == "unsub" {
+                return (ch: ch, op: suffix)
+            }
+            return (ch: ch, op: trimmedOp)
+        }
+        if trimmedOp == "sub" { return (ch: trimmedCh, op: "subscribe") }
+        if trimmedOp == "unsub" { return (ch: trimmedCh, op: "unsubscribe") }
+        return (ch: trimmedCh, op: trimmedOp.isEmpty ? "req" : trimmedOp)
     }
 
     private func sendActiveSubscriptions() async {
@@ -495,11 +546,13 @@ actor KevindWebSocketClient {
     }
 
     private func sendSubscriptionFrame(_ sub: ActiveSubscription, over conn: any KevindWebSocketConnection) async {
+        guard let rawOp = sub.subscribeOp else { return }
+        let route = Self.normalizedRoute(channel: sub.subscribeChannel, op: rawOp)
         nextRequestSeq &+= 1
         let envelope = KevindOutboundEnvelope(
             id: "k-\(nextRequestSeq)",
-            ch: sub.subscribeChannel,
-            op: sub.subscribeOp,
+            ch: route.ch,
+            op: route.op,
             data: sub.data
         )
         guard let encoded = try? encoder.encode(envelope) else { return }

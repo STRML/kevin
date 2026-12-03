@@ -130,7 +130,8 @@ actor KevindSession {
 
     func chatTail(path: String, limit: Int = 50) async throws -> ProjectedTailResponse {
         try await client.request(
-            channel: "chat.tail",
+            channel: "chat",
+            op: "tail",
             data: .object([
                 "path": .string(path),
                 "limit": .number(Double(max(1, limit))),
@@ -141,7 +142,8 @@ actor KevindSession {
 
     func chatPage(path: String, before: Int, limit: Int = 50) async throws -> ProjectedPageResponse {
         try await client.request(
-            channel: "chat.page",
+            channel: "chat",
+            op: "page",
             data: .object([
                 "path": .string(path),
                 "before": .number(Double(before)),
@@ -153,7 +155,8 @@ actor KevindSession {
 
     func chatSince(path: String, after: Int, limit: Int = 200) async throws -> ProjectedSinceResponse {
         try await client.request(
-            channel: "chat.since",
+            channel: "chat",
+            op: "since",
             data: .object([
                 "path": .string(path),
                 "after": .number(Double(after)),
@@ -168,7 +171,8 @@ actor KevindSession {
             throw ProjectedTranscriptClientError.blobTooLarge(length)
         }
         let value = try await client.request(
-            channel: "chat.blob",
+            channel: "chat",
+            op: "blob",
             data: .object([
                 "path": .string(path),
                 "offset": .number(Double(offset)),
@@ -198,10 +202,11 @@ actor KevindSession {
             payload["after"] = .number(Double(afterSeq))
         }
         let events = await client.subscribe(
-            channel: "chat.subscribe",
+            channel: "chat",
             eventChannels: ["chat.rows"],
-            op: "sub",
-            unsubscribeChannel: "chat.unsubscribe",
+            op: "subscribe",
+            unsubscribeChannel: "chat",
+            unsubscribeOp: "unsubscribe",
             data: .object(payload)
         )
         return mappedStream(events) { event in
@@ -211,10 +216,11 @@ actor KevindSession {
 
     func subscribeSwarm(brain: String, afterRev: Int = 0) async -> AsyncStream<ProjectedSwarmResponse> {
         let events = await client.subscribe(
-            channel: "swarm.subscribe",
+            channel: "swarm",
             eventChannels: ["swarm.delta"],
-            op: "sub",
-            unsubscribeChannel: "swarm.unsubscribe",
+            op: "subscribe",
+            unsubscribeChannel: "swarm",
+            unsubscribeOp: "unsubscribe",
             data: .object([
                 "brain": .string(brain),
                 "afterRev": .number(Double(afterRev)),
@@ -227,22 +233,19 @@ actor KevindSession {
 
     func subscribeInventory() async -> AsyncStream<KevindPushEvent> {
         await client.subscribe(
-            channel: "inventory.subscribe",
+            channel: "inventory",
             eventChannels: ["inventory.delta"],
-            op: "sub",
-            unsubscribeChannel: "inventory.unsubscribe",
+            op: "subscribe",
+            unsubscribeChannel: "inventory",
+            unsubscribeOp: "unsubscribe",
             data: nil
         )
     }
 
+    /// Listens passively for `unread.delta` broadcasts (`kevind` broadcasts unread
+    /// deltas to every connected WS client automatically without an `unread.subscribe` op).
     func subscribeUnread() async -> AsyncStream<KevindPushEvent> {
-        await client.subscribe(
-            channel: "unread.subscribe",
-            eventChannels: ["unread.delta"],
-            op: "sub",
-            unsubscribeChannel: "unread.unsubscribe",
-            data: nil
-        )
+        await client.listen(eventChannels: ["unread.delta"])
     }
 
     private nonisolated static func decode<T: Decodable>(_ value: JSONValue?, as type: T.Type) -> T? {

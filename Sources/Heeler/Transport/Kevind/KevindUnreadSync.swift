@@ -68,12 +68,12 @@ private struct KevindRawWatermark: Decodable {
     let updatedAtMs: Int64?
     let at: Double?
 
-    func resolve(defaultHostID: Host.ID?) -> KevindUnreadWatermark? {
+    func resolve(defaultHostID: Host.ID?, fallbackAgentKey: String? = nil) -> KevindUnreadWatermark? {
         let id: ConsoleAgent.ID?
         if let hostId, let paneId, !paneId.isEmpty {
             id = ConsoleAgent.ID(hostID: hostId, paneID: paneId)
-        } else if let agentId {
-            id = KevindUnreadWatermark.parseWireID(agentId, defaultHostID: defaultHostID)
+        } else if let rawID = agentId ?? fallbackAgentKey {
+            id = KevindUnreadWatermark.parseWireID(rawID, defaultHostID: defaultHostID)
         } else if let paneId, let defaultHostID, !paneId.isEmpty {
             id = ConsoleAgent.ID(hostID: defaultHostID, paneID: paneId)
         } else {
@@ -96,9 +96,9 @@ private struct KevindRawWatermark: Decodable {
         if let updatedAtMs {
             ts = updatedAtMs
         } else if let updatedAt {
-            ts = updatedAt > 1e12 ? Int64(updatedAt) : Int64(updatedAt * 1000.0)
+            ts = updatedAt > 1e12 || updatedAt >= 10_000_000_000 ? Int64(updatedAt) : Int64(updatedAt * 1000.0)
         } else if let at {
-            ts = at > 1e12 ? Int64(at) : Int64(at * 1000.0)
+            ts = at > 1e12 || at >= 10_000_000_000 ? Int64(at) : Int64(at * 1000.0)
         } else {
             ts = 0
         }
@@ -107,10 +107,26 @@ private struct KevindRawWatermark: Decodable {
     }
 }
 
+/// Decodes either a JSON array `[RawWatermark]` or a keyed object map `{ "<agentId>": RawWatermark }`.
+private struct KevindRawWatermarkCollection: Decodable {
+    let entries: [(key: String?, raw: KevindRawWatermark)]
+
+    init(from decoder: any Decoder) throws {
+        if let array = try? [KevindRawWatermark](from: decoder) {
+            self.entries = array.map { (key: nil, raw: $0) }
+            return
+        }
+        let dict = try [String: KevindRawWatermark](from: decoder)
+        self.entries = dict.map { (key: $0.key, raw: $0.value) }
+    }
+}
+
 private struct KevindUnreadListEnvelope: Decodable {
-    let watermarks: [KevindRawWatermark]?
-    let items: [KevindRawWatermark]?
-    let entries: [KevindRawWatermark]?
+    let watermarks: KevindRawWatermarkCollection?
+    let changed: KevindRawWatermarkCollection?
+    let items: KevindRawWatermarkCollection?
+    let entries: KevindRawWatermarkCollection?
+    let entry: KevindRawWatermark?
 }
 
 // MARK: - Sync Coordinator
@@ -221,7 +237,7 @@ final class KevindUnreadSync {
 
     func syncInitial() async throws {
         if let session, await session.state == .connected {
-            let value = try await session.client.request(channel: "unread.get", op: "req", data: nil)
+            let value = try await session.client.request(channel: "unread", op: "get", data: nil)
             let data = try encoder.encode(value)
             let decoded = parseWatermarks(from: data)
             _ = merge(decoded)
@@ -282,17 +298,23 @@ final class KevindUnreadSync {
         if let session, await session.state == .connected {
             if op == "markAllRead" {
                 _ = try await session.client.request(
-                    channel: "unread.markAll",
-                    data: .object(["at": .number(Double(atMs))])
+                    channel: "unread",
+                    op: "markAll",
+                    data: .object([
+                        "op": .string("markAllRead"),
+                        "at": .number(Double(atMs)),
+                    ])
                 )
                 return
             }
             if let agentID {
                 _ = try await session.client.request(
-                    channel: "unread.set",
+                    channel: "unread",
+                    op: "set",
                     data: .object([
+                        "op": .string(op),
                         "agentId": .string(KevindUnreadWatermark.wireID(for: agentID)),
-                        "isUnread": .bool(isUnread),
+                        "unread": .bool(isUnread),
                         "at": .number(Double(atMs)),
                     ])
                 )
@@ -336,8 +358,21 @@ final class KevindUnreadSync {
             return list.compactMap { $0.resolve(defaultHostID: defaultHostID) }
         }
         if let envelope = try? decoder.decode(KevindUnreadListEnvelope.self, from: data) {
-            let raw = envelope.watermarks ?? envelope.items ?? envelope.entries ?? []
-            return raw.compactMap { $0.resolve(defaultHostID: defaultHostID) }
+            let collections = [envelope.changed, envelope.watermarks, envelope.items, envelope.entries]
+            for collection in collections {
+                if let collection {
+                    var resolved = collection.entries.compactMap {
+                        $0.raw.resolve(defaultHostID: defaultHostID, fallbackAgentKey: $0.key)
+                    }
+                    if let singleEntry = envelope.entry?.resolve(defaultHostID: defaultHostID), resolved.isEmpty {
+                        resolved.append(singleEntry)
+                    }
+                    return resolved
+                }
+            }
+            if let singleEntry = envelope.entry?.resolve(defaultHostID: defaultHostID) {
+                return [singleEntry]
+            }
         }
         if let single = try? decoder.decode(KevindRawWatermark.self, from: data),
             let resolved = single.resolve(defaultHostID: defaultHostID)
