@@ -55,6 +55,7 @@ struct ConsoleListFilterChoices: View {
     @Binding var hostFilter: Set<Host.ID>
     let agentStatuses: ConsoleListPresentationStore?
     let counts: [ConsoleAgentStatusFilter: Int]
+    let order: Binding<AgentSwitcherOrder>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hostContentHeight: CGFloat = 220
     @State private var statusContentHeight: CGFloat = 220
@@ -62,6 +63,29 @@ struct ConsoleListFilterChoices: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if let order {
+                Menu {
+                    Picker("Sort", selection: order) {
+                        ForEach(AgentSwitcherOrder.allCases) { sort in
+                            Text(sort.title).tag(sort)
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Text("Sort")
+                        Spacer()
+                        Text(order.wrappedValue.title).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Sort")
+                .accessibilityValue(order.wrappedValue.title)
+                .accessibilityIdentifier("agents.filter.sort")
+                Divider().padding(.vertical, 6)
+            }
             if hosts.count > 1 {
                 heading("Host")
                 ScrollView {
@@ -494,7 +518,7 @@ struct ConsoleAgentListScrollFreeze: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onScrollPhaseChange { _, newPhase, context in
-                let active = newPhase.isScrolling
+                let active = newPhase == .tracking || newPhase.isScrolling
                 rowChanges.setScrollActive(active)
                 let position = Self.scrollPosition(for: context.geometry)
                 if active {

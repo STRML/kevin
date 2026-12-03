@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 enum AgentSwitcherOrder: String, CaseIterable, Identifiable {
-    case recentActivity, workspace, host
+    case recentActivity, workspace, host, name
     var id: Self { self }
 
     var title: String {
@@ -10,6 +10,7 @@ enum AgentSwitcherOrder: String, CaseIterable, Identifiable {
         case .recentActivity: String(localized: "Recent Activity")
         case .workspace: String(localized: "Workspace")
         case .host: String(localized: "Host")
+        case .name: String(localized: "Name")
         }
     }
 }
@@ -558,10 +559,18 @@ final class ConsoleListPresentationStore {
         let program: String
     }
 
-    /// True while the user is actively scrolling or resting mid-list away from
-    /// the top, holding row and Workspace card positions steady while live
-    /// status, title, and diff updates apply in place.
-    var isOrderFrozen: Bool { isScrollActive || isScrolledFromTop }
+    @ObservationIgnored private var listOrder: AgentSwitcherOrder?
+    /// Recent Activity catches up on release. Other orders also hold their
+    /// positions while the user reads away from the top.
+    var isOrderFrozen: Bool { isScrollActive || (isScrolledFromTop && listOrder != .recentActivity) }
+
+    private func rows(in console: ConsoleStore) -> [ConsoleAgent] {
+        if listOrder != console.switcherOrder {
+            listOrder = console.switcherOrder
+            clearFrozenRanks()
+        }
+        return console.switcherAgents
+    }
 
     func setScrollActive(_ active: Bool, userInitiated: Bool = false) {
         let becameUserScrolled = active && userInitiated && !hasUserScrolledSinceTop
@@ -689,7 +698,7 @@ final class ConsoleListPresentationStore {
             }
             self.lastPinnedPaneIDs = pinnedByHost
         }
-        guard isOrderFrozen, trimmedSearch.isEmpty else {
+        guard isOrderFrozen, trimmedSearch.isEmpty || isScrollActive else {
             lastDisplayedAgentIDs = agents.map(\.id)
             frozenAgentRanks.removeAll(keepingCapacity: true)
             nextFrozenAgentRank = 0
@@ -718,7 +727,7 @@ final class ConsoleListPresentationStore {
     }
 
     func orderedAgents(in console: ConsoleStore, searchQuery: String = "") -> [ConsoleAgent] {
-        let agents = console.chatDisplayAgents
+        let agents = rows(in: console)
         var pinnedByHost: [Host.ID: [String]] = [:]
         for agent in agents where pinnedByHost[agent.hostID] == nil {
             pinnedByHost[agent.hostID] = console.pins.pinnedPaneIDs(for: agent.hostID)
@@ -735,7 +744,7 @@ final class ConsoleListPresentationStore {
     ) -> FilteredAgentSlice {
         let freezeGen = orderFreezeGeneration
         let statusFilter = self.statusFilter
-        let rawAgents = console.chatDisplayAgents
+        let rawAgents = rows(in: console)
         let pinsRevision = console.pins.revision
         let trimmedSearch = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = FilteredAgentSliceKey(
@@ -1086,6 +1095,12 @@ final class ConsoleListPresentationStore {
         case .recentActivity:
             // Swift's stable sort retains desktop order on equal or missing timestamps.
             ordered = desktop.sorted { (activity[$0.id] ?? -1) > (activity[$1.id] ?? -1) }
+        case .name:
+            let names = desktop.map { row in
+                let title = row.agent.terminalTitleStripped?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return (row, title.isEmpty ? row.agent.displayName : title)
+            }
+            ordered = names.sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }.map(\.0)
         case .workspace:
             ordered = projectWorkspaceSections(groups: ConsoleHostSectionGroup.grouping(hosts),
                 effectiveAgents: priority, searched: priority, savedStructures: saved,
@@ -1284,7 +1299,7 @@ final class ConsoleListPresentationStore {
         let freezeGen = orderFreezeGeneration
         let statusFilter = self.statusFilter
         let collapsedHosts = self.collapsedHostIDs
-        let rawAgents = console.chatDisplayAgents
+        let rawAgents = rows(in: console)
         let pinsRevision = console.pins.revision
         let hostStatuses = console.hostStatuses
         let awaitingSnapshot = console.hostsAwaitingSnapshot
@@ -1350,7 +1365,7 @@ final class ConsoleListPresentationStore {
         let freezeGen = orderFreezeGeneration
         let statusFilter = self.statusFilter
         let collapsedWorkspaces = self.collapsedWorkspaceIDs
-        let rawAgents = console.chatDisplayAgents
+        let rawAgents = rows(in: console)
         let pinsRevision = console.pins.revision
         let savedStructures = console.savedWorkspaceStructures
         let trimmedSearch = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
