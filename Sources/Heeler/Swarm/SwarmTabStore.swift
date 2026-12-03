@@ -94,10 +94,10 @@ final class SwarmTabStore {
         return true
     }
 
-    /// How the open room is shown: the chosen mode, except that an archived room has no roster for the
-    /// app's cards and the CLI's cards are its board, so Cards there shows the Board.
+    /// How the open room is shown: the chosen mode, except that an archived room is read only through the
+    /// CLI's board, whatever mode was saved for live rooms.
     func effectiveMode(for hostID: UUID) -> SwarmViewMode {
-        if mode == .cards, case .archived? = opened[hostID] { return .board }
+        if case .archived? = opened[hostID] { return .board }
         return mode
     }
 

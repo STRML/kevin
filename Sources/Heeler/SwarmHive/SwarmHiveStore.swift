@@ -32,7 +32,9 @@ final class SwarmHiveStore {
             }
             let members = try await client.roster(room: room)
             guard ticket == latest, !Task.isCancelled else { return }
-            hive = SwarmHive(members: members)
+            let next = SwarmHive(members: members)
+            hive = next
+            latestPosts = latestPosts.filter { next.contains($0.key) }
             error = nil
         } catch {
             guard ticket == latest, !Task.isCancelled else { return }
@@ -50,10 +52,7 @@ final class SwarmHiveStore {
         else { return }
         var latest = latestPosts
         for post in posts { latest[post.sender] = post }
-        if let hive {
-            let members = Set((hive.queen.map { [$0] } ?? []).map(\.id) + hive.groups.flatMap(\.bees).map(\.id))
-            latest = latest.filter { members.contains($0.key) }
-        }
+        if let hive { latest = latest.filter { hive.contains($0.key) } }
         latestPosts = latest
     }
 

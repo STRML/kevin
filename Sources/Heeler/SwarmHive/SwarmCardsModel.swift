@@ -21,8 +21,7 @@ struct SwarmCards: Sendable {
     let cards: [SwarmCard]
 
     init(hive: SwarmHive, posts: [String: SwarmRoomMessage]) {
-        let bees = (hive.queen.map { [$0] } ?? []) + hive.groups.flatMap(\.bees)
-        cards = bees.map { SwarmCard(bee: $0, lastPost: posts[$0.id]) }
+        cards = hive.bees.map { SwarmCard(bee: $0, lastPost: posts[$0.id]) }
     }
 
     init(hive: SwarmHive, posts: [SwarmRoomMessage]) {

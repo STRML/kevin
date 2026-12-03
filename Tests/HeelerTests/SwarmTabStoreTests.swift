@@ -368,7 +368,8 @@ struct SwarmTabStoreTests {
         #expect(store.session(for: one) == nil)
         store.open(.archived(id: "alpha:1796175854991"), on: one)
         #expect(!store.showsNativeHive(for: one))
-        #expect(store.session(for: one)?.launch.arguments == "view hive --archive=alpha:1796175854991 --bell")
+        #expect(store.session(for: one)?.launch.arguments == "board --archive=alpha:1796175854991 --bell")
+        #expect(store.mode == .hive)
     }
 
     @Test func cardsAreTheAppsOwnViewAndBoardIsTheCLIsSoTheTwoNeverShowTheSameScreen() async {
