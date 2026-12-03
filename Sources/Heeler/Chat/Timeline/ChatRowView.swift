@@ -487,11 +487,12 @@ private struct ChatTurnHeaderRow: View {
             case .working(let since):
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     let interval = context.date.timeIntervalSince(since)
-                    Text("Working for \(Self.clock(interval))")
+                    Text(verbatim: header.workingLine(elapsed: Self.clock(interval)))
+                        .lineLimit(1)
                         .monospacedDigit()
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Working")
-                        .accessibilityValue(Self.spoken(interval))
+                        .accessibilityValue([Self.spoken(interval), header.spokenDetail].compactMap { $0 }.joined(separator: ", "))
                 }
                 .font(chatFonts.subheadline)
                 .foregroundStyle(.secondary)

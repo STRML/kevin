@@ -5,6 +5,8 @@ import SwiftUI
 struct SwarmNativeCardsView: View {
     let store: SwarmHiveStore
     let showTerminalBoard: () -> Void
+    /// Whether the tab is on screen: the cards read their room only while it is.
+    var isActive = true
     @State private var selected: SwarmHiveBee?
 
     private static let refreshEvery: Duration = .seconds(4)
@@ -18,7 +20,7 @@ struct SwarmNativeCardsView: View {
         }
         .refreshable { await refresh() }
         .accessibilityIdentifier("swarms.cards")
-        .task { await keepFresh() }
+        .task(id: isActive) { if isActive { await keepFresh() } }
         .sheet(item: $selected) { bee in
             NavigationStack {
                 SwarmBeeDetailView(store: store, bee: bee)

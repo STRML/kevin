@@ -12,9 +12,17 @@ final class SwarmHiveStore {
     /// The latest post seen from each member: one that scrolls out of the recent posts stays, and a member who leaves the roster loses theirs.
     private(set) var latestPosts: [String: SwarmRoomMessage] = [:]
 
+    /// The room's posts for the native Board, merged from every tail read. A failed read keeps what it had.
+    private(set) var board = SwarmRoomBoard()
+    /// Whether a tail read has succeeded yet, so an empty Board can tell no posts from not yet read.
+    private(set) var hasLoadedPosts = false
+    /// Why the last tail read failed, until one succeeds.
+    private(set) var postsError: String?
+
     @ObservationIgnored private let client: @Sendable () async throws -> SwarmRoomsClient?
     @ObservationIgnored private var latest = 0
     @ObservationIgnored private var latestPostsTicket = 0
+    @ObservationIgnored private var boardTicket = 0
 
     init(room: String, client: @escaping @Sendable () async throws -> SwarmRoomsClient?) {
         self.room = room
@@ -34,7 +42,8 @@ final class SwarmHiveStore {
             guard ticket == latest, !Task.isCancelled else { return }
             let next = SwarmHive(members: members)
             hive = next
-            latestPosts = latestPosts.filter { next.contains($0.key) }
+            let present = next.memberIDs
+            latestPosts = latestPosts.filter { present.contains($0.key) }
             error = nil
         } catch {
             guard ticket == latest, !Task.isCancelled else { return }
@@ -43,17 +52,44 @@ final class SwarmHiveStore {
         }
     }
 
+    /// The Board's posts alone: a read of the tail merged into the board, with no member state kept from it.
+    func refreshBoard() async {
+        boardTicket += 1
+        let ticket = boardTicket
+        guard let posts = await readTail(isCurrent: { ticket == self.boardTicket }) else { return }
+        board.merge(posts)
+        hasLoadedPosts = true
+    }
+
     /// The cards' last posts. A read that fails keeps the ones it had, and a quiet member keeps the last one seen.
     func refreshPosts() async {
         latestPostsTicket += 1
         let ticket = latestPostsTicket
-        guard let client = try? await client(), let posts = try? await client.recent(room: room),
-            ticket == latestPostsTicket, !Task.isCancelled
-        else { return }
+        guard let posts = await readTail(isCurrent: { ticket == self.latestPostsTicket }) else { return }
         var latest = latestPosts
         for post in posts { latest[post.sender] = post }
-        if let hive { latest = latest.filter { hive.contains($0.key) } }
+        if let present = hive?.memberIDs { latest = latest.filter { present.contains($0.key) } }
         latestPosts = latest
+    }
+
+    /// The room's recent posts, or nil when the read failed (and `postsError` says why) or was overtaken.
+    private func readTail(isCurrent: () -> Bool) async -> [SwarmRoomMessage]? {
+        let posts: [SwarmRoomMessage]
+        do {
+            guard let client = try await client() else {
+                if isCurrent(), !Task.isCancelled { postsError = String(localized: "Swarm is unavailable on this Host.") }
+                return nil
+            }
+            posts = try await client.recent(room: room)
+        } catch {
+            if isCurrent(), !Task.isCancelled {
+                postsError = (error as? SwarmRoomsError)?.errorDescription ?? String(localized: "Could not load the posts.")
+            }
+            return nil
+        }
+        guard isCurrent(), !Task.isCancelled else { return nil }
+        postsError = nil
+        return posts
     }
 
     /// The posts a member sent or was sent, oldest first.
