@@ -296,8 +296,9 @@ struct AgentsUnreadTests {
                     reconnectPolicy: ReconnectPolicy(initialDelay: .milliseconds(10), multiplier: 2, maxDelay: .milliseconds(50)),
                     keepalive: nil)
             })
-        console.syncHosts([host])
-        defer { console.syncHosts([]) }
+        defer { console.setHosts([]) }
+        console.setHosts([host])
+        await console.resume()
 
         for _ in 0..<100 where console.chatDisplayAgents.count < 3 {
             try await Task.sleep(for: .milliseconds(20))
@@ -335,12 +336,12 @@ struct AgentsUnreadTests {
 
     @MainActor
     @Observable
-    private final class FilterHarnessModel {
+    final class FilterHarnessModel {
         var unreadCount = 2
         var markAllReadCount = 0
     }
 
-    private struct FilterChoicesHarness: View {
+    struct FilterChoicesHarness: View {
         let presentation: ConsoleListPresentationStore
         let model: FilterHarnessModel
         @State private var hostFilter: Set<Host.ID> = []
@@ -561,8 +562,9 @@ struct AgentsUnreadTests {
                     reconnectPolicy: ReconnectPolicy(initialDelay: .milliseconds(10), multiplier: 2, maxDelay: .milliseconds(50)),
                     keepalive: nil)
             })
-        console.syncHosts([host])
-        defer { console.syncHosts([]) }
+        defer { console.setHosts([]) }
+        console.setHosts([host])
+        await console.resume()
 
         for _ in 0..<100 where console.chatDisplayAgents.count < 2 {
             try await Task.sleep(for: .milliseconds(20))
