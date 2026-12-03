@@ -340,6 +340,26 @@ struct TerminalWidthFitTests {
         for _ in 0..<12 { await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } } }
     }
 
+    @Test func aSmallerFontWhoseMeasuredCellStaysTooWideFallsBackAndHolds() async throws {
+        let controller = SynchronousController()
+        // Two different font requests rasterize to the same cell on the oversized side.
+        controller.measuredCell = { $0 <= 7 ? 13 : 20 }
+        controller.view.applyHostColumnCap(60)
+        controller.deliver(cell: 13)
+        await controller.drain()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while controller.writes.last?.size != 7, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        let settled = controller.writes.count
+        #expect(controller.writes.last?.size == 7)
+        let mapper = controller.view.gridPointMapper
+        #expect(mapper.gridOrigin.x + 60 * mapper.cellSize.width <= 390 - mapper.gridOrigin.x)
+        controller.deliver(cell: 13)
+        try await Task.sleep(for: .milliseconds(1100))
+        #expect(controller.writes.count == settled, "A quantized overshoot must not restart the zoom")
+    }
+
     @Test func aHostWiderThanTheMinimumFontReceivesTheEngineGrid() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
