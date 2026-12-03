@@ -933,4 +933,37 @@ struct ScrollSlideViewTests {
         #expect(rig.host.writes == writesAtHalt)
         await rig.session?.end()
     }
+
+    @Test func compositedEaseBackKeepsStripsVisibleDuringAnimationAndPreservesBaselineAcrossBandDiscovery() {
+        let bounds = CGRect(x: 0, y: 0, width: 320, height: 200)
+        let superview = UIView(frame: bounds)
+        let terminalView = UIView(frame: bounds)
+        superview.addSubview(terminalView)
+
+        let host = TerminalScrollCompositeHost()
+        let img = UIGraphicsImageRenderer(size: bounds.size).image { ctx in
+            UIColor.systemTeal.setFill()
+            ctx.fill(bounds)
+        }
+        // Baseline captured before pinned bands are known (full height 0..<200), using viewport-only geometryKey.
+        let viewportKey = "320x200|80x10|2000"
+        host.captureBaselineIfNeeded(bodyTop: 0, bodyBottom: 200, rowHeight: 20, geometryKey: viewportKey) { img }
+        // First shift discovers pinned bands (bodyTop=40, bodyBottom=140); baselineSnapshot must NOT self-purge!
+        host.didCommitShift(rows: 2, rowHeight: 20, bodyTop: 40, bodyBottom: 140, geometryKey: viewportKey) { img }
+        #expect(host.buffer.belowHeightPoints == 40)
+
+        // Position strip at -30 pt inside [40..<140].
+        host.layout(in: superview, relativeTo: terminalView, offset: -30, bodyTop: 40, bodyBottom: 140)
+        #expect(!host.isContainerHiddenForTesting)
+        #expect(host.visibleBelowStripFramesForTesting.first?.minY == 70)
+
+        // Ease-back to offset=0 with animated=true keeps container visible and moves strip flush outside bottom (minY == 100).
+        host.layout(in: superview, relativeTo: terminalView, offset: 0, bodyTop: 40, bodyBottom: 140, animated: true)
+        #expect(!host.isContainerHiddenForTesting)
+        #expect(host.visibleBelowStripFramesForTesting.first?.minY == 100)
+
+        // Non-animated completion at offset=0 hides container cleanly.
+        host.layout(in: superview, relativeTo: terminalView, offset: 0, bodyTop: 40, bodyBottom: 140, animated: false)
+        #expect(host.isContainerHiddenForTesting)
+    }
 }

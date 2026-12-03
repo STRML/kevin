@@ -333,9 +333,7 @@ final class TerminalScrollCompositeHost {
         snapshot: () -> UIImage?
     ) {
         invalidateIfGeometryChanged(geometryKey, bodyTop: bodyTop, bodyBottom: bodyBottom, rowHeight: rowHeight)
-        if baselineSnapshot == nil {
-            baselineSnapshot = snapshot()
-        }
+        baselineSnapshot = snapshot()
     }
 
     func didCommitShift(
@@ -418,7 +416,7 @@ final class TerminalScrollCompositeHost {
         let container = ensureContainer(in: superview, relativeTo: terminalView)
         container.frame = containerFrame
 
-        guard offset != 0 else {
+        if offset == 0 && !animated {
             container.isHidden = true
             aboveStripViews.forEach { $0.isHidden = true }
             belowStripViews.forEach { $0.isHidden = true }
@@ -426,6 +424,24 @@ final class TerminalScrollCompositeHost {
         }
 
         container.isHidden = false
+        if offset == 0 && animated {
+            // Animate already-visible strips flush off-edge in lockstep with terminalView.transform
+            // instead of hiding the container at t = 0.
+            repositionVisibleStripsForEaseToZero(
+                buffer.aboveStrips,
+                in: aboveStripViews,
+                containerWidth: container.bounds.width,
+                startEdge: 0,
+                stepUpward: true)
+            repositionVisibleStripsForEaseToZero(
+                buffer.belowStrips,
+                in: belowStripViews,
+                containerWidth: container.bounds.width,
+                startEdge: bodyHeight,
+                stepUpward: false)
+            return
+        }
+
         layoutSideStrips(
             buffer.aboveStrips,
             into: &aboveStripViews,
@@ -551,5 +567,34 @@ final class TerminalScrollCompositeHost {
             pool[used].isHidden = true
             used += 1
         }
+    }
+
+    private func repositionVisibleStripsForEaseToZero(
+        _ strips: [TerminalScrollEdgeStrip],
+        in pool: [UIImageView],
+        containerWidth: CGFloat,
+        startEdge: CGFloat,
+        stepUpward: Bool
+    ) {
+        var cursor = startEdge
+        for (index, strip) in strips.enumerated() where index < pool.count {
+            let imageView = pool[index]
+            guard !imageView.isHidden else { break }
+            let y = stepUpward ? cursor - strip.heightPoints : cursor
+            imageView.frame = CGRect(x: 0, y: y, width: containerWidth, height: strip.heightPoints)
+            cursor = stepUpward ? y : y + strip.heightPoints
+        }
+    }
+
+    var isContainerHiddenForTesting: Bool {
+        containerView?.isHidden ?? true
+    }
+
+    var visibleAboveStripFramesForTesting: [CGRect] {
+        aboveStripViews.filter { !$0.isHidden }.map(\.frame)
+    }
+
+    var visibleBelowStripFramesForTesting: [CGRect] {
+        belowStripViews.filter { !$0.isHidden }.map(\.frame)
     }
 }

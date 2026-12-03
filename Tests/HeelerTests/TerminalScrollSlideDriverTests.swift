@@ -920,4 +920,47 @@ struct TerminalScrollSlideDriverTests {
         driver.tick(at: ms(56))
         #expect(invalidations == 1)
     }
+
+    @Test func idleOutputBetweenGesturesAndLearnEditsInvalidateStaleComposite() {
+        let fake = Fake()
+        var invalidations = 0
+        var begins = 0
+        var surface = fake.surface
+        surface.clampOffset = { virtual, rowHeight in
+            TerminalScrollCompositeMath.compositedOffset(
+                virtualOffset: virtual, rowHeight: rowHeight, bufferedAbove: 0, bufferedBelow: 0)
+        }
+        surface.onSlideDidBegin = { begins += 1 }
+        surface.onInvalidateComposite = { invalidations += 1 }
+
+        let driver = TerminalScrollSlideDriver(surface: surface, bandsKnown: true)
+        driver.learn()
+        driver.begin(at: ms(0))
+        driver.drag(by: 7, at: ms(8))
+        driver.lift(gliding: false, at: ms(16))
+        _ = driver.tick(at: ms(16) + TerminalScrollSlideDriver.settleAfter)
+        #expect(!driver.needsTicks)
+        #expect(invalidations == 0)
+
+        // Case A: back-to-back gesture with unchanged rows preserves cache while refreshing baseline.
+        driver.begin(at: ms(500))
+        #expect(begins == 2)
+        #expect(invalidations == 0)
+        driver.lift(gliding: false, at: ms(508))
+        _ = driver.tick(at: ms(508) + TerminalScrollSlideDriver.settleAfter)
+
+        // Case B: idle screen change detected directly on next begin(at:) even before learn() runs.
+        fake.hostScrolls(1)
+        driver.begin(at: ms(1_000))
+        #expect(begins == 3)
+        #expect(invalidations == 1)
+        driver.lift(gliding: false, at: ms(1_008))
+        _ = driver.tick(at: ms(1_008) + TerminalScrollSlideDriver.settleAfter)
+
+        // Case C: idle middle-screen change (e.g. footer/header or shift(0) edit) during learn() invalidates.
+        driver.learn()
+        fake.footer = 1
+        driver.learn()
+        #expect(invalidations == 2)
+    }
 }

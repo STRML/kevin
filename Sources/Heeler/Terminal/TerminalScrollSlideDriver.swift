@@ -110,6 +110,7 @@ final class TerminalScrollSlideDriver {
     private var rowReadAllowance = 0
     private static let rowReadsAfterToken = 2
     private var learnedRows: [String]?
+    private var settledRows: [String]?
     /// Whether this screen's pinned rows are known, even if there are none. A
     /// touch on a screen where they are not only watches: the picture stays on
     /// the grid, the scroll goes in whole rows, and the first frame that moved
@@ -134,6 +135,7 @@ final class TerminalScrollSlideDriver {
         fingerDown = true
         lastMovement = now
         let held = surface.presentedOffset()
+        let startingFresh = slide == nil
         if slide == nil {
             let height = surface.rowHeight()
             guard height > 0, surface.rows() > 0 else { return }
@@ -143,6 +145,10 @@ final class TerminalScrollSlideDriver {
         slide?.takeOver(offset: observing ? 0 : held)
         pending = nil
         baseline = surface.rowTexts()
+        if startingFresh, let settledRows, baseline != settledRows {
+            surface.onInvalidateComposite?()
+        }
+        settledRows = nil
         if !observing, !bands.isEmpty, !surface.pin(bands) { return cancel() }
         surface.onSlideDidBegin?()
         idlePixels = [:]
@@ -213,6 +219,7 @@ final class TerminalScrollSlideDriver {
         guard slide == nil, let rows = surface.rowTexts() else { return }
         defer { learnedRows = rows }
         guard let before = learnedRows, rows != before else { return }
+        surface.onInvalidateComposite?()
         guard rows.count == before.count else { return forgetBands() }
         var edges = TerminalPinnedBands.between(old: before, new: rows)
         if rows.count != surface.rows() { edges.bottom = 0 }
@@ -388,6 +395,7 @@ final class TerminalScrollSlideDriver {
     private func settleIfIdle(at now: Duration) {
         if fingerDown, now - lastMovement >= Self.fingerStale { fingerDown = false }
         guard !fingerDown, !gliding, pending == nil, now - lastMovement >= Self.settleAfter else { return }
+        settledRows = baseline
         if !observing { easeBack() }
         slide = nil
     }
