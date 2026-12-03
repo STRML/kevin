@@ -9,6 +9,7 @@ Entries reference the pull request that made the change.
 
 ### Changed
 
+- Chat keeps the session title visible while it refreshes and shows a small spinner beside it. (Kevin build 52)
 - Keep the agent switcher above the keyboard while typing in Chat or Terminal. Open console navigation from the top left of the Agents list. (Kevin build 52)
 
 - Choose Recent Activity, Workspace, Host, or Name in the Agents filter. The list and switcher share that order and keep pins first. Recent Activity uses the age shown on each row, including the last pane output for cmux Pi and Oh My Pi agents. (Kevin build 51)

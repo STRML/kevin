@@ -1,7 +1,7 @@
 import Foundation
 
-/// What a Chat tells the person while it catches up with its Host: saved rows
-/// with "Updating", a short "Up to date" once the Host answers, or the Host
+/// What a Chat tells the person while it catches up with its Host: a progress mark beside
+/// its session title, a short checkmark once the Host answers, or the Host
 /// being reconnected with the seconds spent waiting.
 struct ChatCatchUp: Equatable {
     enum Presentation: Equatable, Sendable {
