@@ -117,8 +117,9 @@ struct InputShortcutStripPresentationTests {
         return (window, host.view)
     }
 
-    @MainActor private func keyStrip(placement: QuickKeyPlacement) -> AgentTerminalKeyStrip<Image> {
-        AgentTerminalKeyStrip(surface: .directInput, percent: 100, keyboardControl: TerminalKeyboardControl(),
+    @MainActor private func keyStrip(placement: QuickKeyPlacement, control: TerminalKeyboardControl = TerminalKeyboardControl())
+        -> AgentTerminalKeyStrip<Image> {
+        AgentTerminalKeyStrip(surface: .directInput, percent: 100, keyboardControl: control,
             sendKey: { _ in }, paste: { _ in }, placement: placement) { Image(systemName: "ellipsis") }
     }
 
@@ -186,6 +187,31 @@ struct InputShortcutStripPresentationTests {
         keys.setKeyRow(false, custom: false)
         #expect(!keys.showsBottomRow(custom: false) && !keys.showsEdgeColumn(custom: false))
         #expect(TerminalKeyConfiguration(rawValue: "tab|placement=sideways").placement == .bottom)
+    }
+
+    @MainActor @Test(arguments: [QuickKeyPlacement.bottom, .rightEdge])
+    func theFirstKeyInTheScrollingStripArmsItsModifierWhenActivated(placement: QuickKeyPlacement) throws {
+        let (store, name) = try defaults(placement: placement)
+        defer { store.removePersistentDomain(forName: name) }
+        let control = TerminalKeyboardControl()
+        let size = placement == .bottom ? CGSize(width: 390, height: 44) : CGSize(width: 44, height: 400)
+        let (window, view) = try mount(keyStrip(placement: placement, control: control), size: size, defaults: store)
+        defer { window.isHidden = true }
+        let key = try #require(accessibilityElement(labeled: "Control", in: view))
+        #expect(!control.isModifierArmed(.control))
+        #expect(key.accessibilityActivate())
+        #expect(control.isModifierArmed(.control))
+    }
+
+    @MainActor private func accessibilityElement(labeled label: String, in root: NSObject) -> NSObject? {
+        if root.isAccessibilityElement, root.accessibilityLabel == label { return root }
+        for case let child as NSObject in root.accessibilityElements ?? [] {
+            if let found = accessibilityElement(labeled: label, in: child) { return found }
+        }
+        for child in (root as? UIView)?.subviews ?? [] {
+            if let found = accessibilityElement(labeled: label, in: child) { return found }
+        }
+        return nil
     }
 
     @MainActor private func scroller(in view: UIView, where match: (UIScrollView) -> Bool) -> UIScrollView? {
