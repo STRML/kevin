@@ -20,7 +20,7 @@ struct SwarmHeaderTests {
         var menu: CGRect
     }
 
-    private static func elements(in window: UIWindow) -> [(label: String, frame: CGRect)] {
+    static func elements(in window: UIWindow) -> [(label: String, frame: CGRect)] {
         var found: [(String, CGRect)] = []
         var visited = Set<ObjectIdentifier>()
         func visit(_ element: NSObject) {

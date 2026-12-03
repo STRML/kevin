@@ -147,7 +147,15 @@ struct ChatSwarmSheet: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            Group {
+            VStack(spacing: 0) {
+                SwarmHeader(title: chat.agySwarm?.displayTitle ?? String(localized: "Swarm"), leading: .close) {
+                    dismiss()
+                } menuItems: {
+                    headerMenuItems
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+
                 if let swarm = chat.agySwarm {
                     rootPage(swarm: swarm)
                         .navigationTitle(swarm.displayTitle)
@@ -159,12 +167,9 @@ struct ChatSwarmSheet: View {
                         .navigationTitle("Swarm")
                 }
             }
+            .background(Color(uiColor: .systemGroupedBackground))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Destination.self) { destination in
                 switch destination {
                 case .worker(let memberName):
@@ -204,6 +209,13 @@ struct ChatSwarmSheet: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var headerMenuItems: some View {
+        Button("Show All Posts") { selectedFilter = .all }
+            .disabled(selectedFilter == .all)
+        Toggle("Show Stopped Members", isOn: $showsKilledMembers)
     }
 
     private func rootPage(swarm: AgySwarmSnapshot) -> some View {

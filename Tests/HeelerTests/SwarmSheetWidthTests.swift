@@ -59,6 +59,8 @@ struct SwarmSheetWidthTests {
         var list: CGRect
         var row: CGRect
         var navigationBar: CGRect?
+        var close: CGRect?
+        var more: CGRect?
         var safeArea: UIEdgeInsets
     }
 
@@ -70,8 +72,9 @@ struct SwarmSheetWidthTests {
 
     private static func describe(_ frames: Frames) -> String {
         let bar = frames.navigationBar.map { "barX=\($0.minX) barW=\($0.width)" } ?? "bar=none"
+        let header = "closeX=\(frames.close?.minX ?? -1) moreMaxX=\(frames.more?.maxX ?? -1)"
         return "windowW=\(frames.window.width) outerX=\(frames.outer.minX) outerW=\(frames.outer.width) "
-            + "hostedX=\(frames.sheet.minX) hostedW=\(frames.sheet.width) \(bar) "
+            + "hostedX=\(frames.sheet.minX) hostedW=\(frames.sheet.width) \(bar) \(header) "
             + "safeL=\(frames.safeArea.left) safeR=\(frames.safeArea.right) controlX=\(frames.control.minX) "
             + "controlW=\(frames.control.width) listX=\(frames.list.minX) listW=\(frames.list.width) "
             + "rowX=\(frames.row.minX) rowW=\(frames.row.width)"
@@ -112,11 +115,13 @@ struct SwarmSheetWidthTests {
                 let row = list.visibleCells.first
             else { return nil }
             let outer = controller.presentationController?.presentedView ?? hosted
+            let header = SwarmHeaderTests.elements(in: window)
             return Frames(
                 window: window.bounds, outer: outer.convert(outer.bounds, to: window),
                 sheet: hosted.convert(hosted.bounds, to: window), control: control.convert(control.bounds, to: window),
                 list: list.convert(list.bounds, to: window), row: row.convert(row.bounds, to: window),
-                navigationBar: Self.find(UINavigationBar.self, in: hosted).map { $0.convert($0.bounds, to: window) },
+                navigationBar: Self.find(UINavigationBar.self, in: hosted).flatMap { $0.isHidden ? nil : $0.convert($0.bounds, to: window) },
+                close: header.first { $0.label == "Close" }?.frame, more: header.first { $0.label == "More" }?.frame,
                 safeArea: hosted.safeAreaInsets)
         }
 
@@ -163,6 +168,11 @@ struct SwarmSheetWidthTests {
         print("PERF swarm.sheet.width window=\(label) \(Self.environment(of: window)) \(Self.describe(frames))")
 
         let sheetEnd = frames.sheet.maxX
+        #expect(frames.navigationBar == nil, "the system navigation bar shows over the sheet's own header (\(label))")
+        let close = try #require(frames.close, "the header's Close button is missing (\(label))")
+        let more = try #require(frames.more, "the header's More menu is missing (\(label))")
+        #expect(close.minX <= frames.sheet.minX + Self.margin + Self.slack, "Close starts at \(close.minX) (\(label))")
+        #expect(more.maxX >= sheetEnd - Self.margin - Self.slack, "More ends at \(more.maxX) in a sheet ending at \(sheetEnd) (\(label))")
         #expect(
             frames.control.maxX >= sheetEnd - Self.margin - Self.slack,
             "the section control ends at \(frames.control.maxX) in a sheet ending at \(sheetEnd) (\(label))")
