@@ -84,6 +84,11 @@ final class TerminalByteFeed {
         onSinkAttached?()
     }
 
+    func detach(_ candidate: any TerminalByteSink) {
+        guard sink === candidate else { return }
+        sink = nil
+    }
+
     func updateDisplayFacts(_ change: (inout TerminalDisplayFacts) -> Void) {
         var facts = displayFacts ?? TerminalDisplayFacts()
         change(&facts)

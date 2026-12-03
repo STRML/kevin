@@ -210,6 +210,13 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
         refresh(text)
     }
 
+    func handlesTap(at point: CGPoint) -> Bool {
+        guard let view, !view.isTouchScrollMomentumRunning, !view.dialogSelectionActive else {
+            return false
+        }
+        return noticeAction(at: point) != nil || target(at: point) != nil
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard let view else { return false }
         if gestureRecognizer === outside {

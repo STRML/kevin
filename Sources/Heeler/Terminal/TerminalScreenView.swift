@@ -6,12 +6,220 @@ import UIKit
 /// Remote terminal output is untrusted. Only ordinary web links cross from
 /// Ghostty into the system URL opener; local files and executable schemes do not.
 enum TerminalLinkPolicy {
+    private static let trailingTrimmedCharacters = CharacterSet(charactersIn: ".,;:!?")
+
     static func url(for link: String) -> URL? {
-        guard let url = URL(string: link), let scheme = url.scheme?.lowercased() else {
+        guard let url = URL(string: link),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host,
+              !host.isEmpty
+        else {
             return nil
         }
-        guard scheme == "http" || scheme == "https", url.host != nil else { return nil }
         return url
+    }
+
+    static func url(
+        inViewportLines lines: [String],
+        atRow row: Int,
+        column: Int,
+        gridColumns: Int
+    ) -> URL? {
+        guard row >= 0, row < lines.count, column >= 0 else { return nil }
+        guard column < lines[row].count else { return nil }
+
+        var groupStart = row
+        while groupStart > 0,
+              canJoinWrappedLines(
+                  upper: lines[groupStart - 1],
+                  lower: lines[groupStart],
+                  gridColumns: gridColumns)
+        {
+            groupStart -= 1
+        }
+
+        var groupEnd = row
+        while groupEnd + 1 < lines.count,
+              canJoinWrappedLines(
+                  upper: lines[groupEnd],
+                  lower: lines[groupEnd + 1],
+                  gridColumns: gridColumns)
+        {
+            groupEnd += 1
+        }
+
+        var combined = ""
+        var targetOffset = column
+        for index in groupStart ... groupEnd {
+            let line = lines[index]
+            if index < row {
+                targetOffset += line.count
+            }
+            combined += line
+        }
+
+        return webURL(in: combined, atCharacterOffset: targetOffset)
+    }
+
+    private static func canJoinWrappedLines(upper: String, lower: String, gridColumns: Int) -> Bool {
+        guard gridColumns > 0,
+              upper.count >= gridColumns,
+              let upperLast = upper.last,
+              let lowerFirst = lower.first
+        else {
+            return false
+        }
+        return !upperLast.isWhitespace && !lowerFirst.isWhitespace
+    }
+
+    private static func webURL(in text: String, atCharacterOffset targetOffset: Int) -> URL? {
+        guard targetOffset >= 0, targetOffset < text.count else { return nil }
+        let targetIndex = text.index(text.startIndex, offsetBy: targetOffset)
+        var searchStart = text.startIndex
+
+        while searchStart < text.endIndex {
+            let httpRange = text.range(
+                of: "http://",
+                options: [.caseInsensitive],
+                range: searchStart ..< text.endIndex)
+            let httpsRange = text.range(
+                of: "https://",
+                options: [.caseInsensitive],
+                range: searchStart ..< text.endIndex)
+
+            let match: Range<String.Index>? = switch (httpRange, httpsRange) {
+            case let (lhs?, rhs?):
+                lhs.lowerBound <= rhs.lowerBound ? lhs : rhs
+            case let (lhs?, nil):
+                lhs
+            case let (nil, rhs?):
+                rhs
+            case (nil, nil):
+                nil
+            }
+
+            guard let match else { break }
+            searchStart = match.upperBound
+
+            guard hasValidSchemeBoundary(in: text, before: match.lowerBound) else {
+                continue
+            }
+
+            var rawEnd = match.upperBound
+            while rawEnd < text.endIndex, !isCandidateTerminator(text[rawEnd]) {
+                rawEnd = text.index(after: rawEnd)
+            }
+
+            let trimmedEnd = trimmedCandidateEnd(in: text, start: match.lowerBound, end: rawEnd)
+            guard trimmedEnd > match.upperBound else { continue }
+
+            if targetIndex >= match.lowerBound && targetIndex < trimmedEnd,
+               let parsed = url(for: String(text[match.lowerBound ..< trimmedEnd]))
+            {
+                return parsed
+            }
+        }
+
+        return nil
+    }
+
+    private static func hasValidSchemeBoundary(in text: String, before index: String.Index) -> Bool {
+        guard index > text.startIndex else { return true }
+        let previousIndex = text.index(before: index)
+        let previous = text[previousIndex]
+        if previous == "/" || previous.isASCII && (previous.isLetter || previous.isNumber) {
+            return false
+        }
+        if previous == ":" {
+            var cursor = previousIndex
+            var schemeLength = 0
+            while cursor > text.startIndex {
+                let candidateIndex = text.index(before: cursor)
+                let ch = text[candidateIndex]
+                if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "+" || ch == "-" || ch == ".") {
+                    cursor = candidateIndex
+                    schemeLength += 1
+                } else {
+                    break
+                }
+            }
+            if schemeLength > 0 {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func isCandidateTerminator(_ ch: Character) -> Bool {
+        if ch.isWhitespace { return true }
+        switch ch {
+        case "\"", "'", "<", ">", "`":
+            return true
+        default:
+            return ch.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+        }
+    }
+
+    private static func trimmedCandidateEnd(
+        in text: String,
+        start: String.Index,
+        end: String.Index
+    ) -> String.Index {
+        var currentEnd = end
+        while currentEnd > start {
+            let lastIndex = text.index(before: currentEnd)
+            let last = text[lastIndex]
+            if last.unicodeScalars.allSatisfy({ trailingTrimmedCharacters.contains($0) }) {
+                currentEnd = lastIndex
+                continue
+            }
+            if let opener = matchingOpener(for: last) {
+                let slice = text[start ..< currentEnd]
+                let openCount = slice.count { $0 == opener }
+                let closeCount = slice.count { $0 == last }
+                if closeCount > openCount {
+                    currentEnd = lastIndex
+                    continue
+                }
+            }
+            break
+        }
+        return currentEnd
+    }
+
+    private static func matchingOpener(for closer: Character) -> Character? {
+        switch closer {
+        case ")": return "("
+        case "]": return "["
+        case "}": return "{"
+        default: return nil
+        }
+    }
+}
+
+struct TerminalLinkConfirmation: Identifiable, Equatable {
+    let id = UUID()
+    let url: URL
+}
+
+@MainActor
+@Observable
+final class TerminalLinkPromptState {
+    var pending: TerminalLinkConfirmation?
+
+    func request(_ url: URL) {
+        pending = TerminalLinkConfirmation(url: url)
+    }
+
+    func confirm(using open: (URL) -> Void) {
+        guard let url = pending?.url else { return }
+        pending = nil
+        open(url)
+    }
+
+    func cancel() {
+        pending = nil
     }
 }
 
@@ -301,7 +509,10 @@ final class TerminalSurfaceRetention {
     func clear(keepingKeyboard: Bool = false) {
         markOnScreen()
         detachCallbacksOnly(keepingKeyboard: keepingKeyboard)
-        surface?.releaseOffscreenSurfaceBacking()
+        if let surface {
+            feed?.detach(surface)
+            surface.releaseOffscreenSurfaceBacking()
+        }
         surface = nil
         feed = nil
         releasedFeedID = nil
@@ -354,6 +565,7 @@ final class TerminalSurfaceRetention {
         let fallback = surface.captureBoundedViewportFallbackText()
         markOnScreen()
         detachCallbacksOnly(keepingKeyboard: false)
+        releasedFeed?.detach(surface)
         surface.releaseOffscreenSurfaceBacking()
         self.surface = nil
         self.feed = nil
@@ -365,7 +577,7 @@ final class TerminalSurfaceRetention {
     }
 }
 
-struct TerminalScreenView: UIViewRepresentable {
+struct TerminalScreenView: View {
     let feed: TerminalByteFeed
     var retention: TerminalSurfaceRetention?
     #if DEBUG
@@ -421,77 +633,67 @@ struct TerminalScreenView: UIViewRepresentable {
     /// screen forwards the new value so it lands in the global setting.
     var onFontSizeChanged: ((Float) -> Void)?
     @Environment(\.openURL) private var openURL
+    @State private var linkPrompt = TerminalLinkPromptState()
 
-    func makeUIView(context: Context) -> HeelerTerminalView {
-        let openURL = openURL
-        let onKeyboardHandoffEnded = onKeyboardHandoffEnded
-        let make = { Self.makeConfiguredTerminal(
+    init(feed: TerminalByteFeed) {
+        self.feed = feed
+    }
+
+    var body: some View {
+        TerminalScreenRepresentable(
+            feed: feed,
+            retention: retention,
             onSizeChanged: onSizeChanged,
             onViewportTextChanged: onViewportTextChanged,
             onSend: onSend,
             onScroll: onScroll,
+            onScrollDragBegan: onScrollDragBegan,
             onPaste: onPaste,
+            claimsKeyboard: claimsKeyboard,
+            keyboardHandoffID: keyboardHandoffID,
+            isKeyboardHandoffCurrent: isKeyboardHandoffCurrent,
+            onKeyboardHandoffResult: onKeyboardHandoffResult,
+            onKeyboardHandoffEnded: onKeyboardHandoffEnded,
+            keyboardControl: keyboardControl,
+            inputController: inputController,
+            dialogSource: dialogSource,
+            clickConfirmation: clickConfirmation,
+            scrollControl: scrollControl,
+            isLocalInputEnabled: isLocalInputEnabled,
+            isRemoteScrollEnabled: isRemoteScrollEnabled,
+            initialKeyboardMode: initialKeyboardMode,
+            textInputStyle: textInputStyle,
             theme: theme,
+            displayColors: displayColors,
             fontSize: fontSize,
-            fontFamily: fontFamily) }
-        var isKept = retention != nil
-        let view = retention?.surface(for: feed) {
-            isKept = false
-            return make()
-        } ?? make()
-        if !isKept, let fallback = retention?.takeViewportFallbackText(for: feed), !fallback.isEmpty {
-            view.seedFallbackViewportText(fallback)
-        }
-        view.updateCallbacks(
-            onSizeChanged: onSizeChanged, onViewportTextChanged: onViewportTextChanged,
-            onSend: onSend, onScroll: onScroll, onPaste: onPaste)
-        view.applyTheme(theme)
-        view.applyFontSize(fontSize)
-        view.applyHostColumnCap(hostColumnCap)
-        view.applyFontFamily(fontFamily)
-        view.onOpenLink = { url in openURL(url) }
-        view.onScrollDragBegan = onScrollDragBegan
-        // Only here, never in updateUIView: the intent belongs to this
-        // terminal's first appearance, not to every state change after it.
-        view.setKeyboardMode(initialKeyboardMode)
-        view.raisesKeyboardWhenReady = claimsKeyboard?() ?? false
-        keyboardControl?.terminal = view
-        scrollControl?.terminal = view
-        view.onKeyboardHandoffEnded = { [weak view, weak keyboardControl] id, outcome in
-            guard let view else { return }
-            if let keyboardControl, keyboardControl.terminal !== view { return }
-            onKeyboardHandoffEnded?(id, outcome)
-        }
-        view.setTextInputStyle(textInputStyle)
-        view.setLocalInputEnabled(isLocalInputEnabled)
-        view.setRemoteScrollEnabled(isRemoteScrollEnabled)
-        view.inputController = inputController
-        view.setDialogSource(dialogSource)
-        view.clickConfirmation = clickConfirmation
-        reportDisplayColors()
-        view.onCellPixelsChange = { [weak feed] width, height in
-            feed?.updateDisplayFacts { $0.cell = .init(width: width, height: height) }
-        }
-        // The feed holds the surface weakly so a replaced UIKit view cannot be
-        // kept alive by an obsolete terminal pipeline.
-        feed.attach(view)
-        // A kept surface comes back showing what it showed, and what it
-        // received while away reached no screen. This one hears it now, not
-        // at the next output, which a quiet terminal may never send.
-        if isKept { view.reportViewportTextSoon() }
-        #if DEBUG
-        onSurfaceAttached?()
-        #endif
-        return view
-    }
-
-    private func reportDisplayColors() {
-        guard let displayColors else { return }
-        feed.updateDisplayFacts {
-            $0.foreground = displayColors.foreground
-            $0.background = displayColors.background
-            $0.cursor = displayColors.cursor
-        }
+            hostColumnCap: hostColumnCap,
+            fontFamily: fontFamily,
+            onFontSizeChanged: onFontSizeChanged,
+            onPromptOpenLink: { url in linkPrompt.request(url) },
+            debugSurfaceAttached: {
+                #if DEBUG
+                return onSurfaceAttached
+                #else
+                return nil
+                #endif
+            }())
+            .alert(
+                "Open link?",
+                isPresented: Binding(
+                    get: { linkPrompt.pending != nil },
+                    set: { if !$0 { linkPrompt.cancel() } }
+                ),
+                presenting: linkPrompt.pending
+            ) { _ in
+                Button("Cancel", role: .cancel) {
+                    linkPrompt.cancel()
+                }
+                Button("Open") {
+                    linkPrompt.confirm { openURL($0) }
+                }
+            } message: { confirmation in
+                Text(confirmation.url.absoluteString)
+            }
     }
 
     @MainActor
@@ -524,10 +726,115 @@ struct TerminalScreenView: UIViewRepresentable {
         view.installKeyboardSwitcher(notificationCenter: notificationCenter)
         return view
     }
+}
+
+private struct TerminalScreenRepresentable: UIViewRepresentable {
+    let feed: TerminalByteFeed
+    let retention: TerminalSurfaceRetention?
+    let onSizeChanged: ((_ cols: Int, _ rows: Int) -> Void)?
+    let onViewportTextChanged: ((String) -> Void)?
+    let onSend: ((Data) -> Void)?
+    let onScroll: ((_ sequence: Data, _ rows: Int) -> Void)?
+    let onScrollDragBegan: (() -> Void)?
+    let onPaste: ((_ text: String, _ bracketed: Bool) -> Void)?
+    let claimsKeyboard: (@MainActor () -> Bool)?
+    let keyboardHandoffID: UUID?
+    let isKeyboardHandoffCurrent: (@MainActor (_ id: UUID) -> Bool)?
+    let onKeyboardHandoffResult: (@MainActor (_ id: UUID, _ succeeded: Bool) -> Void)?
+    let onKeyboardHandoffEnded: (@MainActor (
+        _ id: UUID, _ outcome: TerminalKeyboardHandoffOutcome
+    ) -> Void)?
+    let keyboardControl: TerminalKeyboardControl?
+    let inputController: TerminalInputController?
+    let dialogSource: TerminalDialogSource?
+    let clickConfirmation: TerminalClickConfirmation?
+    let scrollControl: TerminalScrollControl?
+    let isLocalInputEnabled: Bool
+    let isRemoteScrollEnabled: Bool
+    let initialKeyboardMode: TerminalKeyboardMode
+    let textInputStyle: TerminalTextInputStyle
+    let theme: TerminalTheme
+    let displayColors: TerminalThemeColors?
+    let fontSize: Float
+    let hostColumnCap: Int?
+    let fontFamily: String?
+    let onFontSizeChanged: ((Float) -> Void)?
+    let onPromptOpenLink: @MainActor (URL) -> Void
+    let debugSurfaceAttached: (() -> Void)?
+
+    func makeUIView(context: Context) -> HeelerTerminalView {
+        let onPromptOpenLink = onPromptOpenLink
+        let onKeyboardHandoffEnded = onKeyboardHandoffEnded
+        let make = { TerminalScreenView.makeConfiguredTerminal(
+            onSizeChanged: onSizeChanged,
+            onViewportTextChanged: onViewportTextChanged,
+            onSend: onSend,
+            onScroll: onScroll,
+            onPaste: onPaste,
+            theme: theme,
+            fontSize: fontSize,
+            fontFamily: fontFamily) }
+        var isKept = retention != nil
+        let view = retention?.surface(for: feed) {
+            isKept = false
+            return make()
+        } ?? make()
+        if !isKept, let fallback = retention?.takeViewportFallbackText(for: feed), !fallback.isEmpty {
+            view.seedFallbackViewportText(fallback)
+        }
+        view.updateCallbacks(
+            onSizeChanged: onSizeChanged, onViewportTextChanged: onViewportTextChanged,
+            onSend: onSend, onScroll: onScroll, onPaste: onPaste)
+        view.applyTheme(theme)
+        view.applyFontSize(fontSize)
+        view.applyHostColumnCap(hostColumnCap)
+        view.applyFontFamily(fontFamily)
+        view.onOpenLink = { url in onPromptOpenLink(url) }
+        view.onScrollDragBegan = onScrollDragBegan
+        // Only here, never in updateUIView: the intent belongs to this
+        // terminal's first appearance, not to every state change after it.
+        view.setKeyboardMode(initialKeyboardMode)
+        view.raisesKeyboardWhenReady = claimsKeyboard?() ?? false
+        keyboardControl?.terminal = view
+        scrollControl?.terminal = view
+        view.onKeyboardHandoffEnded = { [weak view, weak keyboardControl] id, outcome in
+            guard let view else { return }
+            if let keyboardControl, keyboardControl.terminal !== view { return }
+            onKeyboardHandoffEnded?(id, outcome)
+        }
+        view.setTextInputStyle(textInputStyle)
+        view.setLocalInputEnabled(isLocalInputEnabled)
+        view.setRemoteScrollEnabled(isRemoteScrollEnabled)
+        view.inputController = inputController
+        view.setDialogSource(dialogSource)
+        view.clickConfirmation = clickConfirmation
+        reportDisplayColors()
+        view.onCellPixelsChange = { [weak feed] width, height in
+            feed?.updateDisplayFacts { $0.cell = .init(width: width, height: height) }
+        }
+        // The feed holds the surface weakly so a replaced UIKit view cannot be
+        // kept alive by an obsolete terminal pipeline.
+        feed.attach(view)
+        // A kept surface comes back showing what it showed, and what it
+        // received while away reached no screen. This one hears it now, not
+        // at the next output, which a quiet terminal may never send.
+        if isKept { view.reportViewportTextSoon() }
+        debugSurfaceAttached?()
+        return view
+    }
+
+    private func reportDisplayColors() {
+        guard let displayColors else { return }
+        feed.updateDisplayFacts {
+            $0.foreground = displayColors.foreground
+            $0.background = displayColors.background
+            $0.cursor = displayColors.cursor
+        }
+    }
 
     func updateUIView(_ view: HeelerTerminalView, context: Context) {
         reportDisplayColors()
-        let openURL = openURL
+        let onPromptOpenLink = onPromptOpenLink
         let onKeyboardHandoffEnded = onKeyboardHandoffEnded
         view.updateCallbacks(
             onSizeChanged: onSizeChanged,
@@ -581,7 +888,7 @@ struct TerminalScreenView: UIViewRepresentable {
         // and the update loops on itself until the app is wedged. Terminal
         // output already schedules a snapshot in `receive`, and a grid change
         // in the engine schedules one too (`onEngineResize`).
-        view.onOpenLink = { url in openURL(url) }
+        view.onOpenLink = { url in onPromptOpenLink(url) }
     }
 }
 
@@ -1255,6 +1562,13 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private lazy var zoomGesture = UIPinchGestureRecognizer(
         target: self,
         action: #selector(handleHerdrZoomGesture(_:)))
+
+    private lazy var linkTapGesture: UITapGestureRecognizer = {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleLinkTap(_:)))
+        tap.numberOfTapsRequired = 1
+        tap.cancelsTouchesInView = false
+        return tap
+    }()
 
     private weak var inlineSelectionPan: UIPanGestureRecognizer?
     private weak var inlineSelectionTap: UITapGestureRecognizer?
@@ -2499,6 +2813,12 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         if gestureRecognizer === inlineSelectionPan {
             return hasInlineSelection || inlineSelectionPan?.numberOfTouches == 2
         }
+        if gestureRecognizer === linkTapGesture {
+            guard !touchStoppedMomentum, !hasInlineSelection else { return false }
+            let point = gestureRecognizer.location(in: self)
+            guard dialogInteraction?.handlesTap(at: point) != true else { return false }
+            return webURL(at: point) != nil
+        }
         if gestureRecognizer === touchScrollGesture {
             let velocity = touchScrollGesture.velocity(in: self)
             return !hasInlineSelection && abs(velocity.y) > abs(velocity.x)
@@ -2803,6 +3123,16 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         inlineSelectionTap = gestureRecognizers?
             .compactMap { $0 as? UITapGestureRecognizer }
             .first { $0.numberOfTapsRequired == 1 && $0.allowedTouchTypes.contains(directTouch) }
+
+        for case let tap as UITapGestureRecognizer in gestureRecognizers ?? []
+            where tap.numberOfTapsRequired > 1 && tap.allowedTouchTypes.contains(directTouch)
+        {
+            linkTapGesture.require(toFail: tap)
+        }
+        linkTapGesture.allowedTouchTypes = [directTouch]
+        linkTapGesture.delegate = self
+        addGestureRecognizer(linkTapGesture)
+        inlineSelectionTap?.require(toFail: linkTapGesture)
 
         touchScrollGesture.allowedTouchTypes = [directTouch]
         touchScrollGesture.maximumNumberOfTouches = 1
@@ -3607,6 +3937,36 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
         if dialogScrollbar != scrollbar { touchedCell = nil }
         dialogScrollbar = scrollbar
         dialogInteraction?.scrollbarChanged(scrollbar)
+    }
+
+    func webURL(at point: CGPoint) -> URL? {
+        guard hasTerminalGridMetrics else { return nil }
+        let mapper = gridPointMapper
+        let gridFrame = CGRect(
+            origin: mapper.gridOrigin,
+            size: CGSize(
+                width: CGFloat(mapper.columns) * mapper.cellSize.width,
+                height: CGFloat(mapper.rows) * mapper.cellSize.height))
+        guard gridFrame.contains(point),
+              let cell = mapper.cell(at: point),
+              let text = terminalSession.readViewportText()
+        else {
+            return nil
+        }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map {
+            String($0.last == "\r" ? $0.dropLast() : $0[...])
+        }
+        return TerminalLinkPolicy.url(
+            inViewportLines: lines,
+            atRow: cell.row - 1,
+            column: cell.column - 1,
+            gridColumns: mapper.columns)
+    }
+
+    @objc private func handleLinkTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        guard let url = webURL(at: gesture.location(in: self)) else { return }
+        onOpenLink?(url)
     }
 
     func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
