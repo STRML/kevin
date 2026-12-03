@@ -697,6 +697,7 @@
 		72448624659DCDD94EF81DE8 /* AgentNotificationBannerStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78F85C588963C3CE948AA9E4 /* AgentNotificationBannerStore.swift */; };
 		7254A265BB89A8DAB8176EC9 /* TerminalThemeSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90B11BF4D2B2C45635B5EFE /* TerminalThemeSettings.swift */; };
 		728636AA14DAF54406667F6B /* WorktreeRemovalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AC4D9448CE3E0CDBBF8F3C2 /* WorktreeRemovalTests.swift */; };
+		728F165B1513911FD320F226 /* ChatMemoryRetentionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDCEA1C2AD811DA3AA4E593A /* ChatMemoryRetentionTests.swift */; };
 		72A8E55DBF189B769BDB2FA7 /* HeelerPluginStatusStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2086C471788D2E7193FA9CBE /* HeelerPluginStatusStore.swift */; };
 		72A9243CA6BE664CCBB99EE4 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 86CF5F0136C3ED0B1F7F4EED /* AppIcon.icon */; };
 		72D15965666C4F2A4D6EEC3D /* tmux-input-v1.json in Resources */ = {isa = PBXBuildFile; fileRef = 5A105E8E30AD352943FA5589 /* tmux-input-v1.json */; };
@@ -3122,6 +3123,7 @@
 		FC1EBE30DF2957D7B22837CA /* CodexRolloutReducer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexRolloutReducer.swift; sourceTree = "<group>"; };
 		FC419DBC369D6C2D64DD4D14 /* RexDataLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexDataLink.swift; sourceTree = "<group>"; };
 		FDC98A5038CD109556BE903F /* NotificationSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationSettingsView.swift; sourceTree = "<group>"; };
+		FDCEA1C2AD811DA3AA4E593A /* ChatMemoryRetentionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMemoryRetentionTests.swift; sourceTree = "<group>"; };
 		FDE6E455422C2D8120A06FAD /* OMPDialogParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OMPDialogParser.swift; sourceTree = "<group>"; };
 		FE0B6961E10487A3AC3547E9 /* Preflight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Preflight.swift; sourceTree = "<group>"; };
 		FE302F516B139F4BADCEC6CB /* EventsSessionBufferingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventsSessionBufferingTests.swift; sourceTree = "<group>"; };
@@ -3326,6 +3328,7 @@
 				70329190BDE5019584E5CF51 /* ChatLineFramerTests.swift */,
 				25BD7FF49C5C56E50E588B94 /* ChatLinkPolicyTests.swift */,
 				B7F661B5D2153414B59FF899 /* ChatMarkdownTests.swift */,
+				FDCEA1C2AD811DA3AA4E593A /* ChatMemoryRetentionTests.swift */,
 				6EC308FA920897603DFB010D /* ChatOpenTimelineTests.swift */,
 				2E2CB10A5B8D0471048841E5 /* ChatParsersLocalizationTests.swift */,
 				CCB45E377996267FB77D405E /* ChatRowBuilderParallelTests.swift */,
@@ -6615,6 +6618,7 @@
 				79C46F7479FB413845C93247 /* ChatLineFramerTests.swift in Sources */,
 				93AB1BBA0D0F40F30C97311F /* ChatLinkPolicyTests.swift in Sources */,
 				4B9F81B5CFE0B356BBC2B200 /* ChatMarkdownTests.swift in Sources */,
+				728F165B1513911FD320F226 /* ChatMemoryRetentionTests.swift in Sources */,
 				95DEC7E08C316DE9C35BB4EE /* ChatOpenTimelineTests.swift in Sources */,
 				2278CFB8FB76A91F1A4C3BB5 /* ChatParsersLocalizationTests.swift in Sources */,
 				7B3ADBE6E299701CEAFD5621 /* ChatRowBuilderParallelTests.swift in Sources */,

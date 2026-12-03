@@ -293,6 +293,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
     var isFollowing: Bool { latch.isFollowing }
     /// What the Load Earlier row shows of a pull, for tests.
     var olderPullPhase: ChatOlderPull.Phase { olderPull.phase }
+    var projectionCacheCount: Int { projectionCache.count }
     var timeline: ChatCollectionView { collectionView }
     var geometry: ChatTimelineGeometry { layout.geometry }
     var canCollapseTrajectory: Bool { collapseTarget != nil }
@@ -471,9 +472,32 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
         gapTap.cancelsTouchesInView = false
         collectionView.addGestureRecognizer(gapTap)
         view = collectionView
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(didReceiveMemoryWarningNotification),
+            name: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil)
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self, ChatFontTrait.self, ChatPercentTrait.self, ChatDensityTrait.self, ChatReadingTrait.self]) {
             (self: Self, _: UITraitCollection) in
             self.layout.invalidateLayout()
+        }
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        shedRenderMemory()
+    }
+
+    @objc private func didReceiveMemoryWarningNotification() {
+        shedRenderMemory()
+    }
+
+    private func shedRenderMemory() {
+        projectionCache.removeAll()
+        if isViewLoaded {
+            let visibleIDs = Set(
+                collectionView.indexPathsForVisibleItems.compactMap { layout.id(at: $0.item) })
+            layout.forgetMeasurements(keeping: visibleIDs)
         }
     }
 
@@ -484,6 +508,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        projectionCache.removeAll()
         isHoldingTopJump = false
         cancelTopJumpHoldLoad()
         pendingTopJumpLoad = nil
@@ -861,6 +886,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
     ) -> NSDiffableDataSourceSnapshot<Int, ChatRowID> {
         rowsByID = Dictionary(output.rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         owners = output.owners
+        projectionCache.prune(keeping: Set(allRows.keys))
         trajectories = output.trajectories
         trajectoryByRow = [:]
         for (index, trajectory) in trajectories.enumerated() {
@@ -1568,11 +1594,26 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
         }
         if latch.isFollowing { return .end }
         let visibleTop = collectionView.contentOffset.y + collectionView.adjustedContentInset.top
-        let rows = layout.geometry.orderedAnchorCandidates(
+        var rows = layout.geometry.orderedAnchorCandidates(
             visibleTop: visibleTop,
             visibleBottom: visibleBottom,
             skipping: .olderHistory
         ) { layout.id(at: $0) }
+        // When the gap divider is on screen alongside the row immediately above
+        // it, pin that boundary row first so forward history paging cannot
+        // push the gap off-screen by forming headers or groups above it.
+        let gapRow = ChatRowID.entry(ChatEntryID("history-gap"))
+        if rows.contains(where: { $0.0 == gapRow }),
+            let gapIndex = layout.index(of: gapRow),
+            gapIndex > 0,
+            let aboveGap = layout.id(at: gapIndex - 1),
+            aboveGap != .olderHistory,
+            let aboveIndex = rows.firstIndex(where: { $0.0 == aboveGap }),
+            aboveIndex > 0
+        {
+            let pinned = rows.remove(at: aboveIndex)
+            rows.insert(pinned, at: 0)
+        }
         return rows.contains(where: { $0.0 != .olderHistory }) ? .rows(rows) : .end
     }
 

@@ -749,6 +749,7 @@ actor ChatConversationEngine {
         tail = nil
         browseRows = nil
         windowWasTrimmed = true
+        if !isCacheBacked { cached = nil }
         olderUnreadable = false
         olderSearch = nil
         needsProjection = true
@@ -915,8 +916,8 @@ actor ChatConversationEngine {
         }
         search.pageLength = min(search.pageLength * 2, source.olderPageLengths.maximum)
         olderSearch = search
-        projectIfNeeded()
         await evictNewestIfNeeded()
+        projectIfNeeded()
         // Reopened, the window starts over at the tail below the saved rows
         // it reads again. Those bring nothing new, so they spend no search.
         if let current = self.source, joinedCache(windowStart: current.windowStart ?? current.readOffset) != nil {
@@ -2060,7 +2061,7 @@ actor ChatConversationEngine {
 
     /// The most steps and bytes a window holds while the timeline follows the
     /// tail; it is let go of down to this once a quarter over.
-    private var windowLimit = (count: 2_000, bytes: 4 << 20)
+    private var windowLimit = (count: 1_500, bytes: 2 << 20)
     /// Set once the window let go of its top: the saved rows above it are
     /// read again by a request for older history, not joined back in.
     private var windowWasTrimmed = false
@@ -2091,9 +2092,8 @@ actor ChatConversationEngine {
     /// change is dropped.
     private var epoch = 0
     /// Whether a window paged back past its cap lets go of its newest end,
-    /// reading the tail on its own meanwhile. Off by default: it ships once it
-    /// passes the 52 MB gate on the Simulator.
-    private var evictsBrowseWindow = false
+    /// reading the tail on its own meanwhile.
+    private var evictsBrowseWindow = true
 
     func setBrowseEviction(_ enabled: Bool) {
         evictsBrowseWindow = enabled
@@ -2101,6 +2101,16 @@ actor ChatConversationEngine {
 
     func setWindowLimit(count: Int, bytes: Int) {
         windowLimit = (count, bytes)
+    }
+
+    /// Drops retained off-screen projections and stale cache documents under
+    /// memory pressure or when the Chat leaves the screen.
+    func shedInactiveMemory() {
+        browseRows = nil
+        agyWorkerPeek = nil
+        if windowWasTrimmed, !isCacheBacked {
+            cached = nil
+        }
     }
 
     private static func quarterOver(_ limit: Int) -> Int {
@@ -2149,6 +2159,7 @@ actor ChatConversationEngine {
         reducer = held
         guard trimmed else { return }
         windowWasTrimmed = true
+        if !isCacheBacked { cached = nil }
         update { $0.readsFromStart = false }
     }
 
