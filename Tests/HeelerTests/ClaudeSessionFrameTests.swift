@@ -250,19 +250,27 @@ struct ClaudeSessionFrameTests {
             else { return nil }
             return attributes.frame.minY - timeline.contentOffset.y
         }
-        while snapshot.newer == .available, forward < 400 {
-            // The reader sits at the gap: the row above it is the anchor, and it must stay on screen where it was
-            // across every page, the one that joins the live tail included.
-            var anchor: (id: ChatRowID, top: Double)?
-            let ids = rowLayout.itemIDs()
-            if let gap = ids.firstIndex(of: gapRow), gap > 0,
-                let gapAttributes = timeline.layoutAttributesForItem(at: IndexPath(item: gap, section: 0))
-            {
+        /// Centres the gap and returns the row above it with where it sits. Rows measure after the jump and move the
+        /// content, so it looks again after a frame, a few times, before it gives up.
+        func centeredAnchor() async -> (id: ChatRowID, top: Double)? {
+            for _ in 0..<5 {
+                let ids = rowLayout.itemIDs()
+                guard let gap = ids.firstIndex(of: gapRow), gap > 0,
+                    let gapAttributes = timeline.layoutAttributesForItem(at: IndexPath(item: gap, section: 0))
+                else { return nil }
                 let wanted = max(0, min(gapAttributes.frame.midY - timeline.bounds.height / 2, timeline.contentSize.height - timeline.bounds.height))
                 timeline.setContentOffset(CGPoint(x: 0, y: wanted), animated: false)
                 window.layoutIfNeeded()
-                if let shown = top(of: ids[gap - 1]) { anchor = (ids[gap - 1], shown) }
+                if let shown = top(of: ids[gap - 1]) { return (ids[gap - 1], shown) }
+                _ = await frames.next()
             }
+            return nil
+        }
+        while snapshot.newer == .available, forward < 400 {
+            // The reader sits at the gap: the row above it is the anchor, and it must stay on screen where it was
+            // across every page, the one that joins the live tail included.
+            let anchor = await centeredAnchor()
+            let ids = rowLayout.itemIDs()
             if anchor == nil {
                 if pagesWithoutAnchor == 0 {
                     let inSnapshot = snapshot.transcript.entries.firstIndex { $0.id.rawValue == "history-gap" }
@@ -270,7 +278,8 @@ struct ClaudeSessionFrameTests {
                     print(
                         "DIAG claude.session.gap snapshotEntries=\(snapshot.transcript.entries.count) gapInSnapshot=\(String(describing: inSnapshot)) "
                             + "rows=\(ids.count) gapInRows=\(String(describing: inRows)) visibleRows=\(visibleRows().count) "
-                            + "newer=\(snapshot.newer) contentPt=\(Int(timeline.contentSize.height))")
+                            + "newer=\(snapshot.newer) contentPt=\(Int(timeline.contentSize.height)) offsetY=\(Int(timeline.contentOffset.y)) "
+                            + "visibleItems=\(timeline.indexPathsForVisibleItems.map(\.item).sorted())")
                 }
                 pagesWithoutAnchor += 1
             }
