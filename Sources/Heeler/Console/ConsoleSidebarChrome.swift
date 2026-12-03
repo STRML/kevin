@@ -59,9 +59,18 @@ struct ConsoleListFilterChoices: View {
     var onMarkAllRead: (@MainActor () -> Void)? = nil
     let order: Binding<AgentSwitcherOrder>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var hostContentHeight: CGFloat = 220
     @State private var statusContentHeight: CGFloat = 220
     @State private var hostScrollHint = HostScrollHint.fits
+
+    static let minimumWidth: CGFloat = 220
+    static let compactWidth: CGFloat = 260
+    static let regularWidth: CGFloat = 280
+
+    static func preferredWidth(for horizontalSizeClass: UserInterfaceSizeClass?) -> CGFloat {
+        horizontalSizeClass == .regular ? regularWidth : compactWidth
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -186,7 +195,10 @@ struct ConsoleListFilterChoices: View {
             }
         }
         .padding(.vertical, 8)
-        .frame(width: 300)
+        .frame(
+            minWidth: Self.minimumWidth,
+            idealWidth: Self.preferredWidth(for: horizontalSizeClass),
+            maxWidth: Self.preferredWidth(for: horizontalSizeClass))
     }
 
     private func heading(_ title: LocalizedStringKey) -> some View {
