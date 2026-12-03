@@ -414,7 +414,7 @@ struct CmuxChatProjectionTests {
                 [
                     "id": pAgyPersonal, "title": "Resume Review README Markdown",
                     "agent_source": "antigravity", "agent_state": "idle", "foreground_pid": 101,
-                    "summary": ["k": "prompt", "at": now - 20_000, "text": "<USER_REQUEST>\nReview README\n</USER_REQUEST>"],
+                    "summary": ["k": "prompt", "at": now - 20_000, "text": "<USER_REQUEST> Review README </USER_REQUEST>"],
                 ],
                 [
                     "id": pClaudePersonal, "title": "health",

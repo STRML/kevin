@@ -784,6 +784,7 @@ struct AgentStatusBadge: View {
             }
             Text(status.displayTitle ?? "")
                 .font(.caption2.weight(.semibold))
+                .lineLimit(1)
         }
         .padding(.horizontal, isCompact ? 5 : 6)
         .padding(.vertical, isCompact ? 1 : 2)

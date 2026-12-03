@@ -1826,7 +1826,8 @@ struct AgentCardViewCompactLayoutTests {
         #expect(labels.contains(where: { $0.contains("Working") }), "Missing status badge: \(joined)")
         #expect(labels.contains(where: { $0.contains("You: Review README markdown") }), "Missing preview: \(joined)")
 
-        let threeLineSize = controller.sizeThatFits(in: CGSize(width: size.width, height: 300))
+        let threeLineSizing = UIHostingController(rootView: threeLineView.ignoresSafeArea())
+        let threeLineSize = threeLineSizing.sizeThatFits(in: CGSize(width: size.width, height: 300))
         #expect(threeLineSize.width <= size.width + 1)
         #expect(threeLineSize.height <= 76)
 
@@ -1839,7 +1840,7 @@ struct AgentCardViewCompactLayoutTests {
             messageMember: nil)
             .padding(.horizontal, 16)
             .frame(width: size.width, alignment: .leading)
-        let twoLineController = UIHostingController(rootView: twoLineView)
+        let twoLineController = UIHostingController(rootView: twoLineView.ignoresSafeArea())
         let twoLineSize = twoLineController.sizeThatFits(in: CGSize(width: size.width, height: 300))
         #expect(twoLineSize.height < threeLineSize.height)
     }
