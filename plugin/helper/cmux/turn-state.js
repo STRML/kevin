@@ -2,6 +2,7 @@
 // cmux notification and its latest signs of work. A Blocked or Error episode
 // lasts until the Agent is seen to move on, however often cmux notifies in it.
 
+import { statusOfEntry } from "./hook-sessions.js";
 import { holdsDialog, isDialog, isReadNotice } from "./signals.js";
 
 const ATTENTION = new Set(["blocked", "error"]);
@@ -9,6 +10,7 @@ const PHASES = new Set(["working", "blocked", "error", "done"]);
 const WHOLE_SECOND_SLACK_MS = 999;
 // cmux can say Completed twice of one turn, moments apart.
 const SAME_TURN_MS = 30_000;
+const STALE_AGY_ACTIVITY_MS = 2 * 60 * 1000;
 
 const wholeNumber = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
 const textOrNull = (value) => (typeof value === "string" ? value : null);
@@ -19,6 +21,7 @@ const precedes = (createdAt, since) =>
 
 const NOTICE_MOVES = {
   permission: (turns) => turns.enterAttention("blocked"),
+  question: (turns) => turns.enterAttention("blocked"),
   error: (turns) => turns.enterAttention("error"),
   completed: (turns, { createdAt }) => turns.finish(createdAt),
   // cmux also says Waiting as the idle reminder after a finished turn, where
@@ -45,6 +48,8 @@ export class CmuxTurnState {
   asked = 0;
   /** The episode a dialog the Agent reported belongs to. */
   dialog = 0;
+  /** Stuck antigravity "working" cleared without synthesizing a finished turn. */
+  #settledIdle = false;
 
   noteSample(sample) {
     const { notice = null, strongAt = 0, weakAt = 0, requestAt = 0 } = sample;
@@ -63,14 +68,52 @@ export class CmuxTurnState {
     if (isNew && !noticeFirst) this.#take(notice, since, requestAt);
     else if (!isNew && notice !== null && notice.createdAt > this.since) this.#revisit(notice, since, requestAt);
     if (sample.kind === "omp") this.#noteProgram(sample.programState, sample.programAt ?? 0, since);
-    if (notice === null && !held) this.#noteCleared();
+    if (sample.kind === "agy") this.#noteAgyState(sample, since);
+    if (notice === null && !held && !(sample.entry?.lifecycle === "needsInput" && sample.entry?.hookEvent !== "Stop")) {
+      this.#noteCleared();
+    }
     if (this.phase === "done" && (watched || isReadNotice(notice))) this.seen = this.turn;
+  }
+
+  #noteAgyState(sample, since) {
+    const { entry, programState, programAt = 0, strongAt = 0, weakAt = 0 } = sample;
+    const entryAt = entry?.updatedAt ?? 0;
+    const entryStatus = entry ? statusOfEntry(entry) : "unknown";
+    if (entryStatus === "blocked" && entryAt > this.since) {
+      if (this.phase !== "blocked") {
+        this.enterAttention("blocked");
+        this.since = Math.max(this.since, entryAt);
+        if (entryAt <= since) this.predating = this.#attentionKey;
+      }
+      return;
+    }
+    if (this.phase === "blocked" && this.noticeId === null && entry && entryStatus !== "blocked" && entryAt > this.since) {
+      this.phase = entryStatus === "working" ? "working" : null;
+      this.since = Math.max(this.since, entryAt);
+      return;
+    }
+    if (this.phase !== "working") return;
+    if ((programState === "done" || programState === "idle") && programAt > this.since) {
+      this.phase = null;
+      this.#settledIdle = true;
+      return;
+    }
+    if (entryStatus === "idle") {
+      if (entry.hookEvent === "Stop" && entryAt >= this.since) {
+        this.phase = null;
+        this.#settledIdle = true;
+      } else if (Math.max(strongAt, weakAt, programAt, this.since) < Date.now() - STALE_AGY_ACTIVITY_MS) {
+        this.phase = null;
+        this.#settledIdle = true;
+      }
+    }
   }
 
   #noteWork(strongAt, weakAt, isWaiting) {
     // A submitted prompt outdates every notice before it, even mid-work.
     if (strongAt > this.since) {
       this.phase = "working";
+      this.#settledIdle = false;
       this.since = strongAt;
     }
     if (weakAt <= Math.max(this.since, this.passedOver)) return;
@@ -135,7 +178,7 @@ export class CmuxTurnState {
   // A prompt answered away from the Mac can stay unread. Work since then and a
   // new question show that this notice is about another one.
   #isAnotherPrompt(notice, requestAt) {
-    const asksAgain = notice.class === "permission" || notice.class === "waiting";
+    const asksAgain = notice.class === "permission" || notice.class === "question" || notice.class === "waiting";
     return (
       asksAgain &&
       this.phase === "blocked" &&
@@ -154,18 +197,21 @@ export class CmuxTurnState {
   #move(phase, at) {
     if (this.phase === phase) return;
     this.phase = phase;
+    this.#settledIdle = false;
     this.since = Math.max(this.since, at);
   }
 
   enterAttention(phase) {
     if (this.phase === phase) return;
     this.phase = phase;
+    this.#settledIdle = false;
     this.episode += 1;
   }
 
   finish(at) {
     if (this.phase === "done" && at - this.since < SAME_TURN_MS) return;
     this.phase = "done";
+    this.#settledIdle = false;
     this.turn += 1;
   }
 
@@ -188,7 +234,7 @@ export class CmuxTurnState {
 
   get agentStatus() {
     if (this.phase === "done") return "idle";
-    return this.phase ?? "unknown";
+    return this.phase ?? (this.#settledIdle ? "idle" : "unknown");
   }
 
   get ended() {

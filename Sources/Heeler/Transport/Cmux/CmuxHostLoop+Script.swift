@@ -78,6 +78,12 @@ LIVE_SCREEN = {"anchor": "screen", "max_scrollback_rows": 240}
 # What the Helper writes about each pane for the app to show beside its name.
 SUMMARY_LIMIT = 256 * 1024
 SUMMARY_KINDS = ("ask", "said", "prompt", "error")
+HELPER_STATUSES = ("blocked", "error", "working", "idle")
+AGY_SOURCES = ("agy", "antigravity")
+CMUX_WORKING_WORDS = (
+    "running", "waiting", "reading", "editing", "writing", "searching", "search", "grep",
+    "fetching", "web", "working",
+)
 SUMMARY_BYTES = 700
 SUMMARY_FORBIDDEN = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200e\u200f\u061c")
 NAME = re.compile(r"[A-Za-z0-9-]{1,64}\Z")
@@ -417,7 +423,7 @@ def sound_summary(entry):
     return {"k": kind, "text": text, "at": at}
 
 
-def read_summaries(path, boot):
+def read_helper_panes(path, boot, parse_entry):
     """What the Helper wrote about each pane of this cmux boot, and when it last kept the file. It
     must be a file of this user that is no link, under its cap and of version 1, or nothing is
     taken from it."""
@@ -455,12 +461,42 @@ def read_summaries(path, boot):
         return {}, None
     found = {}
     for surface, entry in panes.items():
-        summary = sound_summary(entry)
-        if summary is None or not isinstance(surface, str) or not UUID.match(surface):
+        if not isinstance(surface, str) or not UUID.match(surface) or not isinstance(entry, dict):
+            continue
+        parsed = parse_entry(entry)
+        if parsed is None:
             continue
         session = entry.get("session")
-        found[surface.upper()] = (summary, session if isinstance(session, str) else None)
+        found[surface.upper()] = (parsed, session if isinstance(session, str) else None)
     return found, wrote
+
+
+def read_summaries(path, boot):
+    return read_helper_panes(path, boot, sound_summary)
+
+
+def sound_status(entry):
+    status = entry.get("status")
+    return status if isinstance(status, str) and status in HELPER_STATUSES else None
+
+
+def read_statuses(path, boot):
+    return read_helper_panes(path, boot, sound_status)
+
+
+def is_agy_terminal(terminal):
+    source = terminal.get("agent_source")
+    if isinstance(source, str) and source.lower() in AGY_SOURCES:
+        return True
+    exe = terminal.get("foreground_executable")
+    return isinstance(exe, str) and os.path.basename(exe).lower() in AGY_SOURCES
+
+
+def is_cmux_working_state(state):
+    if not isinstance(state, str):
+        return False
+    words = [w for w in re.split(r"[^a-z]+", state.lower()) if w]
+    return bool(words) and words[0] in CMUX_WORKING_WORDS
 
 
 def peek_boot(connect, timeout):
@@ -866,6 +902,11 @@ class Loop:
         # Per terminal: its foreground process and the line it had then, and whether it has since
         # changed under that line.
         self.occupants = {}
+        self.statuses = {}
+        self.statuses_stamp = None
+        self.statuses_checked_at = -math.inf
+        self.statuses_wrote = None
+        self.status_occupants = {}
         self.summary_sent_at = -math.inf
         self.processes = processes
         self.environments = environments
@@ -948,6 +989,8 @@ class Loop:
             self.boot, self.boot_retry_at = None, -math.inf
             self.summaries, self.summaries_stamp, self.summaries_checked_at = {}, None, -math.inf
             self.summaries_wrote, self.occupants = None, {}
+            self.statuses, self.statuses_stamp, self.statuses_checked_at = {}, None, -math.inf
+            self.statuses_wrote, self.status_occupants = None, {}
             self.event("connected", socket=path, now=host_now())
             self.publish(listing)
             # What an earlier link left sized.
@@ -1068,50 +1111,69 @@ class Loop:
                 self.boot_retry_at = time.monotonic() + self.timing["boot_retry"]
         return self.boot
 
-    def refresh_summaries(self):
-        """Reads the Helper's summaries when the file has changed, at most once a second."""
-        if self.helper_dir is None or time.monotonic() < self.summaries_checked_at + self.timing["summaries"]:
+    def refresh_helper_file(self, filename, reader, items_attr, stamp_attr, checked_attr, wrote_attr):
+        """Reads a Helper file when changed, at most once per `summaries` interval."""
+        if self.helper_dir is None or time.monotonic() < getattr(self, checked_attr) + self.timing["summaries"]:
             return
-        self.summaries_checked_at = time.monotonic()
-        path = os.path.join(self.helper_dir, "cmux", "summaries.json")
+        setattr(self, checked_attr, time.monotonic())
+        path = os.path.join(self.helper_dir, "cmux", filename)
         try:
             info = os.lstat(path)
         except OSError:
-            self.summaries, self.summaries_stamp = {}, None
+            setattr(self, items_attr, {})
+            setattr(self, stamp_attr, None)
             return
         boot = self.current_boot()
         stamp = (info.st_ino, info.st_mtime_ns, info.st_size, boot)
         if boot is None:
-            self.summaries, self.summaries_stamp = {}, None
-        elif stamp != self.summaries_stamp:
-            (self.summaries, self.summaries_wrote), self.summaries_stamp = read_summaries(path, boot), stamp
-        # The Helper keeps rewriting the file while it runs, so one it has stopped keeping, or killed,
-        # holds only its last words.
-        if self.summaries_wrote is None or not -5000 <= int(time.time() * 1000) - self.summaries_wrote <= int(
+            setattr(self, items_attr, {})
+            setattr(self, stamp_attr, None)
+        elif stamp != getattr(self, stamp_attr):
+            (items, wrote) = reader(path, boot)
+            setattr(self, items_attr, items)
+            setattr(self, wrote_attr, wrote)
+            setattr(self, stamp_attr, stamp)
+        wrote = getattr(self, wrote_attr)
+        if wrote is None or not -5000 <= int(time.time() * 1000) - wrote <= int(
                 self.timing["summary_age"] * 1000):
-            self.summaries = {}
+            setattr(self, items_attr, {})
 
-    def occupied(self, terminal):
-        """The line for a terminal, unless another program has taken over its pane since the Helper
-        wrote it: the Helper learns of that a moment later, and until its words change the old
-        line is not about the new program."""
+    def refresh_summaries(self):
+        """Reads the Helper's summaries and statuses when changed, at most once a second."""
+        self.refresh_helper_file(
+            "summaries.json", read_summaries, "summaries", "summaries_stamp",
+            "summaries_checked_at", "summaries_wrote")
+        self.refresh_helper_file(
+            "statuses.json", read_statuses, "statuses", "statuses_stamp",
+            "statuses_checked_at", "statuses_wrote")
+
+    def occupied_from(self, table, occupants, terminal, stamp_of):
         key = terminal["id"].upper()
-        found = self.summaries.get(key)
+        found = table.get(key)
         if found is None:
-            self.occupants.pop(key, None)
+            occupants.pop(key, None)
             return None
-        summary, session = found
-        content = (session, summary["at"])
+        value, session = found
+        content = stamp_of(value, session)
         pid = terminal.get("foreground_pid")
-        held = self.occupants.get(key)
+        held = occupants.get(key)
         if held is None or held[1] != content:
             held = (pid, content, False)
         elif pid is not None and held[0] is None:
             held = (pid, content, held[2])
         elif pid is not None and pid != held[0]:
             held = (pid, content, True)
-        self.occupants[key] = held
-        return None if held[2] else summary
+        occupants[key] = held
+        return None if held[2] else value
+
+    def occupied(self, terminal):
+        """The line for a terminal, unless another program has taken over its pane since the Helper
+        wrote it: the Helper learns of that a moment later, and until its words change the old
+        line is not about the new program."""
+        return self.occupied_from(self.summaries, self.occupants, terminal, lambda value, session: (session, value["at"]))
+
+    def occupied_status(self, terminal):
+        return self.occupied_from(self.statuses, self.status_occupants, terminal, lambda value, session: (session, value))
 
     def publish(self, listing):
         inventory = inventory_of(listing)
@@ -1131,6 +1193,15 @@ class Loop:
                     output_at = pane_output_at(terminal, born)
                     if output_at is not None:
                         terminal["output_at_ms"] = output_at
+                helper_status = self.occupied_status(terminal)
+                if helper_status in ("blocked", "error"):
+                    terminal["agent_state"] = helper_status
+                elif (helper_status == "idle" and is_agy_terminal(terminal)
+                      and is_cmux_working_state(terminal.get("agent_state"))):
+                    terminal["agent_state"] = "idle"
+                elif summary is not None and summary.get("k") == "ask" and terminal.get("agent_state") not in (
+                        "blocked", "error", "failed"):
+                    terminal["agent_state"] = "blocked"
         self.list_at = time.monotonic() + self.timing["list"]
         self.listed = surfaces_of(inventory)
         if inventory != self.inventory:

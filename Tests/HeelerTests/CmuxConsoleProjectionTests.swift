@@ -261,6 +261,50 @@ struct CmuxConsoleProjectionTests {
         }
     }
 
+    @Test func agyBlockedOrAskSummaryProjectsToBlockedAndClearsWhenIdleOrWorking() throws {
+        let workspaceID = UUID().uuidString
+        let blockedPane = UUID().uuidString
+        let idlePane = UUID().uuidString
+        let stamp = 1_796_308_000_000
+        let json: [String: Any] = [
+            "groups": [],
+            "workspaces": [[
+                "id": workspaceID,
+                "title": "snapshot-tool",
+                "current_directory": "/work/prune",
+                "is_selected": false,
+                "is_pinned": false,
+                "unread_count": 0,
+                "has_unread": false,
+                "terminals": [
+                    [
+                        "id": blockedPane,
+                        "title": "Antigravity",
+                        "agent_source": "antigravity",
+                        "agent_state": "Running",
+                        "summary": ["k": "ask", "text": "Which target?", "at": stamp],
+                    ],
+                    [
+                        "id": idlePane,
+                        "title": "Canvas Physics Engine",
+                        "agent_source": "antigravity",
+                        "agent_state": "idle",
+                        "summary": ["k": "said", "text": "Committed 7cf5073.", "at": stamp - 9 * 3600 * 1000],
+                    ],
+                ],
+            ]],
+        ]
+        let inventory = try JSONDecoder().decode(CmuxInventory.self, from: JSONSerialization.data(withJSONObject: json))
+        let builder = ConsolePaneRowBuilder(
+            host: Host(address: "mac", username: "dev", serverKind: .cmux),
+            inventory: CmuxOrganization.snapshot(inventory))
+        let agents = builder.agentRows(liveChange: { _ in nil })
+        #expect(agents[blockedPane]?.agent.status == .blocked)
+        #expect(agents[idlePane]?.agent.status == .idle)
+        #expect(ConsoleAgentStatusFilter(.blocked) == .blocked)
+        #expect(ConsoleAgentStatusFilter(.idle) == .idle)
+    }
+
     @Test func aStatusNoOneCouldReadStillLandsInTheIdleFilter() {
         #expect(ConsoleAgentStatusFilter(.unknown) == .idle)
         #expect(ConsoleAgentStatusFilter(AgentStatus(rawValue: "mystery")) == .idle)

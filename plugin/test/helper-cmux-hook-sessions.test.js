@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, utimesSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { hookSessions, withSeed } from "../helper/cmux/hook-sessions.js";
+import { hookSessions, statusOfEntry, withSeed } from "../helper/cmux/hook-sessions.js";
 
 const SURFACE = "D84DB764-1111-4222-8333-444455556666";
 const ID = "0199c1de-1111-7222-8333-444455556666";
@@ -218,6 +218,69 @@ suite("a pane's session from cmux's hook file", () => {
     store([entry({ sessionId: OTHER, pid: 999, pidStartSeconds: 1_796_100_050 }), entry({ updatedAt: 1_796_160_000 })]);
     clock += 1;
     assert.equal((await seen.read(wanted())).get(SURFACE).id, OTHER);
+  });
+});
+
+suite("Antigravity hook session status edge cases", () => {
+  test("treats Stop and stale running entries as idle and needsInput as blocked", async () => {
+    alive.set(4242, 1_796_100_000);
+    store(
+      [
+        entry({
+          agentLifecycle: "running",
+          hookEventName: "Stop",
+          activePromptDepth: 103,
+          turnSettled: false,
+          updatedAt: (clock - 5_000) / 1000,
+        }),
+      ],
+      "antigravity-hook-sessions.json",
+    );
+    const stopSeed = (await sessions().read(wanted())).get(SURFACE);
+    assert.equal(stopSeed.kind, "agy");
+    assert.equal(statusOfEntry(stopSeed, clock), "idle");
+
+    // Stale running entry (9h ago, even without Stop) -> idle
+    store(
+      [
+        entry({
+          agentLifecycle: "running",
+          hookEventName: "PreInvocation",
+          updatedAt: (clock - 9 * 3600 * 1000) / 1000,
+        }),
+      ],
+      "antigravity-hook-sessions.json",
+    );
+    const staleSeed = (await sessions().read(wanted())).get(SURFACE);
+    assert.equal(statusOfEntry(staleSeed, clock), "idle");
+
+    // Fresh running entry -> working
+    store(
+      [
+        entry({
+          agentLifecycle: "running",
+          hookEventName: "PreInvocation",
+          updatedAt: (clock - 10_000) / 1000,
+        }),
+      ],
+      "antigravity-hook-sessions.json",
+    );
+    const activeSeed = (await sessions().read(wanted())).get(SURFACE);
+    assert.equal(statusOfEntry(activeSeed, clock), "working");
+
+    // needsInput -> blocked
+    store(
+      [
+        entry({
+          agentLifecycle: "needsInput",
+          hookEventName: "Notification",
+          updatedAt: (clock - 2_000) / 1000,
+        }),
+      ],
+      "antigravity-hook-sessions.json",
+    );
+    const blockedSeed = (await sessions().read(wanted())).get(SURFACE);
+    assert.equal(statusOfEntry(blockedSeed, clock), "blocked");
   });
 });
 

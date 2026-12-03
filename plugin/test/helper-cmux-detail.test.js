@@ -438,4 +438,42 @@ suite("a finished turn's detail", () => {
       text: "API Error: overloaded",
     });
   });
+
+  test("reads an Antigravity ask_question and string options from transcript_full.jsonl", async () => {
+    const agyId = "7c1e5d0a-aaaa-4bbb-8ccc-ddddeeeeffff";
+    const transcriptDir = join(home, ".gemini", "antigravity-cli", "brain", agyId, ".system_generated", "logs");
+    mkdirSync(transcriptDir, { recursive: true });
+    writeFileSync(
+      join(transcriptDir, "transcript_full.jsonl"),
+      lines([
+        { type: "USER_INPUT", source: "USER_EXPLICIT", created_at: at(0), content: "<USER_REQUEST>\nDeploy now?\n</USER_REQUEST>" },
+        {
+          type: "PLANNER_RESPONSE",
+          source: "MODEL",
+          status: "DONE",
+          created_at: at(25),
+          tool_calls: [{ name: "ask_question", args: { questions: [{ question: "Which target?", options: ["Prod (Recommended)", "Staging"] }] } }],
+        },
+      ]),
+    );
+    const agyPane = pane({
+      kind: "agy",
+      session: { id: agyId, workstream: workstream(agyId, "antigravity"), cwd: "/work/api" },
+    });
+    assert.deepEqual(
+      await detail({ status: "blocked", pane: agyPane, notice: notice("question", 30, "Antigravity has a question for you") }),
+      { k: "question", head: undefined, text: "Which target?", opts: ["Prod (Recommended)", "Staging"] },
+    );
+  });
+
+  test("falls back to question notice body when Antigravity ask_question is already answered or absent", async () => {
+    const agyPane = pane({
+      kind: "agy",
+      session: { id: "7c1e5d0a-aaaa-4bbb-8ccc-ddddeeee9999", workstream: workstream(SESSION, "antigravity"), cwd: "/work/api" },
+    });
+    assert.deepEqual(
+      await detail({ status: "blocked", pane: agyPane, notice: notice("question", 30, "Approve migration?") }),
+      { k: "question", text: "Approve migration?" },
+    );
+  });
 });

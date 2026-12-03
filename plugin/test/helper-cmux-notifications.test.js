@@ -645,7 +645,10 @@ suite("cmux event stream drops", () => {
     assert.deepEqual([...params.names].sort(), [
       "agent.hook.AskUserQuestion",
       "agent.hook.ExitPlanMode",
+      "agent.hook.Notification",
       "agent.hook.PermissionRequest",
+      "agent.hook.PreInvocation",
+      "agent.hook.PreToolUse",
       "agent.hook.SessionStart",
       "agent.hook.Stop",
       "agent.hook.UserPromptSubmit",
@@ -1028,5 +1031,60 @@ suite("cmux connection", () => {
     const seen = cmux.requests.length;
     await sleep(60);
     assert.equal(cmux.requests.length, seen);
+  });
+});
+
+suite("antigravity attention and done notifications", () => {
+  test("pushes Question immediately right after Done, Approval with body, and Done completions", async () => {
+    cmux.addPane("a", { source: "antigravity" });
+    startHelper();
+    await settle();
+
+    // First turn completes with agy-cmux-notify "Done · Fix build"
+    cmux.hook("a", "PreInvocation", 100, "antigravity");
+    await settle();
+    cmux.notify("a", "Done · Fix build", { body: "All tests passed." });
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["done"]);
+    assert.equal(sent[0].payload.kind, "agy");
+
+    // Immediately after Done (without a new prompt), ask_question fires "Question (1/2)"
+    // Note: no requestAt hook precedes it; must NOT be suppressed as an idle reminder!
+    cmux.notify("a", "Question (1/2)", { body: "Which deployment target?" });
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["done", "blocked"]);
+    assert.deepEqual(sent[1].payload.detail, { k: "question", text: "Which deployment target?" });
+
+    // Next turn asks for Approval / Needs attention
+    cmux.hook("a", "UserPromptSubmit", 100, "antigravity");
+    await settle();
+    cmux.notify("a", "Needs attention", { body: "Approve rm -rf build?" });
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["done", "blocked", "blocked"]);
+    assert.deepEqual(sent[2].payload.detail, { k: "permission", text: "Approve rm -rf build?" });
+  });
+
+  test("does not leave agy stuck working when Stopped or programState becomes idle", async () => {
+    cmux.addPane("a", { source: "antigravity" });
+    startHelper();
+    await settle();
+
+    cmux.hook("a", "PreInvocation", 100, "antigravity");
+    await settle();
+    const statusesPath = join(directory, "cmux", "statuses.json");
+    assert.equal(JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")].status, "working");
+
+    cmux.notify("a", "Stopped", { body: "Stopped by hook" });
+    await settle();
+    assert.deepEqual(sent.map(({ payload }) => payload.status), ["done"]);
+    assert.equal(JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")].status, "idle");
+
+    // New turn where cmux reports programState "idle" without a Done notification
+    cmux.hook("a", "UserPromptSubmit", 100, "antigravity");
+    await settle();
+    assert.equal(JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")].status, "working");
+    cmux.program("a", "idle");
+    await settle();
+    assert.equal(JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("a")].status, "idle");
   });
 });
