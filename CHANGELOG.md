@@ -9,10 +9,15 @@ Entries reference the pull request that made the change.
 
 ### Fixed
 
+- Paste key in the quick-key bar stays visible with a dimmed clipboard icon when the clipboard is empty or holds an image, without prompting for paste access. (Kevin build 54)
+- Antigravity and cmux agents now carry real activity timestamps and sort strictly by recency across workspaces instead of sinking to the bottom. (Kevin build 54)
 - Opening an Antigravity Chat no longer runs the app out of memory within seconds while another screen waits for the Chat to load. (Kevin build 53)
 
 ### Changed
 
+- Chat bounds in-memory projection caches, enables browse-window eviction by default, prunes hidden chat stores proactively, prioritizes cold-open restores, and pairs with Host Helper 0.5.24's local SQLite transcript indexer to slash memory and wire traffic. (Kevin build 54)
+- Agents list uses a compact 3-line default row showing title and time, workspace, host, git diff and status, plus the last message preview while preserving vertical space. (Kevin build 54)
+- Agent detail header title pill keeps balanced horizontal breathing room on the Duo cover screen instead of squeezing short titles into a tight circle. (Kevin build 54)
 - Chat uses tighter text and lists, tints inline code, and can use your Terminal font from the More menu. (Kevin build 52)
 - Antigravity previews in Agents and collapsed workspaces show the words you typed. (Kevin build 52)
 - Chat keeps the session title visible while it refreshes and shows a small spinner beside it. (Kevin build 52)

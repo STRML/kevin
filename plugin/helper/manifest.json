@@ -1,5 +1,5 @@
 {
-  "version": "0.5.23",
+  "version": "0.5.24",
   "files": [
     {
       "path": "cmux/detail.js",
@@ -11,7 +11,7 @@
     },
     {
       "path": "cmux/hook-sessions.js",
-      "sha256": "c5fe6ea820d60e69c9608e4d79be45e1d8e38c2aac7835052c032466bc043798"
+      "sha256": "4ab2e01d1f39d800c34f516ecc8351e701eccfea3ea65c5e53b0b02254c1dd99"
     },
     {
       "path": "cmux/host.js",
@@ -35,7 +35,7 @@
     },
     {
       "path": "cmux/summaries.js",
-      "sha256": "1410a4e9c8d29cf2917c1022444d9a7615581ec5ffd030e8ac83a9aa9db95b37"
+      "sha256": "5406b049cdc949ac6d2bd138061770f2895e6dd5649abe84f5e56b72e09ef6b3"
     },
     {
       "path": "cmux/title.js",
@@ -43,7 +43,7 @@
     },
     {
       "path": "cmux/transcript.js",
-      "sha256": "82d87492700f68dd208f6d921438018cc85633cb0be2bd11950b3b358791bcbe"
+      "sha256": "e73d2390c6c49833e5d9586c730365e3aa5fdf9123f67b52379beed062301c88"
     },
     {
       "path": "cmux/turn-state.js",
@@ -107,7 +107,7 @@
     },
     {
       "path": "main.js",
-      "sha256": "dcc80ff915daaeb6bc17afb5d5af1c24d22dbb7fba37e1c089f9d926b2997397"
+      "sha256": "83fa575a809009debad881fe351141c6e74af4e3b235aeac6664b743dc1697ce"
     },
     {
       "path": "notifications/activity.js",
@@ -350,6 +350,34 @@
       "sha256": "aedf934871a23be7a5bf6d3ab5eaa169f58551996f7e491b806a1ba6a5f3ffa1"
     },
     {
+      "path": "transcript-index/blob.js",
+      "sha256": "c76dd406603faefdeb0feaae8f9c55f524cbf276099b02fdba5c5e326e0e2990"
+    },
+    {
+      "path": "transcript-index/compact.js",
+      "sha256": "23b0f8a4d4b550743b1c519fc6f840af35c8ff8801035f6c6fb48c7513f04e8f"
+    },
+    {
+      "path": "transcript-index/index.js",
+      "sha256": "343b866368cb78e659a6f14a7cfacef03b2b78272943f5509af021bb51f30d98"
+    },
+    {
+      "path": "transcript-index/paths.js",
+      "sha256": "bb86946518950574a7afdfe8ea07c8e6a697915d565001bedfb0c4a2301bc4ef"
+    },
+    {
+      "path": "transcript-index/server.js",
+      "sha256": "ccb419a4f0a5a028828ba810a778ba97fddd2894ef3b452929f42e2c8a111a9f"
+    },
+    {
+      "path": "transcript-index/store.js",
+      "sha256": "02b2d07fb5dc3e186bea8de821931938769186416dfbf528fa4dbb7a9d9f2d12"
+    },
+    {
+      "path": "transcript-index/swarm.js",
+      "sha256": "dabb439c0e266262b5512c233dc27257b717f391f7903e4522e9de66d4f31b39"
+    },
+    {
       "path": "usage-agy-reader.js",
       "sha256": "70105a7e43b4d48d165224aeb8020e40b389652f1851d0d5be75e23e6f62f916"
     },
@@ -383,7 +411,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "9594757cef5d62291658c42a33b9459bfcde85b6e1d691e5c2020a406ba055fa"
+      "sha256": "76e1963f0d16521f7657f7c4c6b5696b80b15a3bc2e14338b042bbebd2b227a8"
     }
   ]
 }
