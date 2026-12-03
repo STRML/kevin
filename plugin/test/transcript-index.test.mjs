@@ -226,7 +226,9 @@ suite("transcript-index HTTP + SQLite WAL server", () => {
 
       // Verify SQLite WAL table schema & stripped row_json directly.
       const cacheDir = join(helperDir, "transcript-index-cache");
-      const sqliteFiles = readdirSync(cacheDir).filter((name) => name.endsWith(".sqlite"));
+      const sqliteFiles = readdirSync(cacheDir).filter(
+        (name) => name.endsWith(".sqlite") && name !== "unread-watermarks.sqlite",
+      );
       assert.equal(sqliteFiles.length, 1);
       const inspectDb = new DatabaseSync(join(cacheDir, sqliteFiles[0]));
       try {

@@ -26,7 +26,14 @@ console.log(`Heeler Host Helper ${version} started`);
 // The registrations sit beside that folder.
 const directory = fileURLToPath(new URL("..", import.meta.url));
 const log = (line) => console.log(line);
-const transcriptIndex = process.platform !== "win32" ? startTranscriptIndexServer({ directory, log }) : null;
+let transcriptIndex = null;
+if (process.platform !== "win32") {
+  try {
+    transcriptIndex = startTranscriptIndexServer({ directory, log });
+  } catch (error) {
+    log(`transcript-index startup skipped: ${error?.message ?? error}`);
+  }
+}
 keepLogBounded(directory);
 keepApnsStatus({ directory, log });
 if (process.platform === "darwin") followCmux({ directory, log });

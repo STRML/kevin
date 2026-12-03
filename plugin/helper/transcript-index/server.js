@@ -3,6 +3,14 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
+import {
+  UnreadHttpError,
+  authorizeRequest,
+  createKevindRouter,
+  createSubscriptionManager,
+  createUnreadStore,
+  createWebSocketServer,
+} from "../kevind/index.js";
 import { BlobHttpError, readBlobSlice } from "./blob.js";
 import { createPathValidator } from "./paths.js";
 import { StoreHttpError, createTranscriptStore } from "./store.js";
@@ -11,6 +19,7 @@ import { SwarmHttpError, createSwarmSummarizer } from "./swarm.js";
 const PROTOCOL_VERSION = 1;
 const GZIP_THRESHOLD_BYTES = 1024;
 const GZIP_ACCEPT_RE = /\bgzip\b/i;
+const MAX_POST_BODY_BYTES = 256 * 1024;
 
 function parseOptionalInt(raw, name) {
   if (raw === null) return null;
@@ -51,6 +60,49 @@ function sendJson(req, res, status, valueOrJsonString) {
   sendPayload(req, res, status, "application/json; charset=utf-8", json);
 }
 
+function readJsonBody(req, maxBytes = MAX_POST_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    req.on("data", (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        req.destroy();
+        finishErr(new StoreHttpError(413, "request body too large"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      try {
+        const text = Buffer.concat(chunks, total).toString("utf8");
+        resolve(text.trim() === "" ? {} : JSON.parse(text));
+      } catch {
+        reject(new StoreHttpError(400, "invalid JSON request body"));
+      }
+    });
+    req.on("error", (err) => finishErr(new StoreHttpError(400, err?.message ?? "request body read error")));
+  });
+}
+
+function rejectUpgrade(socket, statusCode, statusText, body = "") {
+  const payload = body ? Buffer.from(body, "utf8") : Buffer.alloc(0);
+  socket.write(
+    `HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${payload.length}\r\n\r\n`,
+  );
+  if (payload.length > 0) socket.write(payload);
+  socket.destroy();
+}
+
 function unlinkQuiet(filePath) {
   if (!filePath) return;
   try {
@@ -61,13 +113,35 @@ function unlinkQuiet(filePath) {
 }
 
 export function createTranscriptIndexApp({
+  directory = null,
   cacheDir,
   allowRoots = null,
   home,
+  host = "127.0.0.1",
+  token = null,
+  heartbeatMs,
+  pongTimeoutMs,
+  highWaterBytes,
 } = {}) {
   const pathValidator = createPathValidator({ home, allowRoots });
   const store = createTranscriptStore({ cacheDir });
   const swarm = createSwarmSummarizer({ pathValidator });
+
+  let wsServer = null;
+  const unread = createUnreadStore({
+    cacheDir,
+    onDelta: (delta) => {
+      wsServer?.broadcastEvent("unread", "unread.delta", delta, "unread.delta");
+    },
+  });
+  const subscriptions = createSubscriptionManager({ directory, store, swarm, pathValidator });
+  const router = createKevindRouter({ store, swarm, unread, subscriptions, pathValidator });
+  wsServer = createWebSocketServer({
+    heartbeatMs,
+    pongTimeoutMs,
+    highWaterBytes,
+    onClient: (client) => router.attachWebSocketClient(client),
+  });
 
   function validatePathOrThrow(rawPath, label = "path") {
     const check = pathValidator.validate(rawPath);
@@ -77,12 +151,20 @@ export function createTranscriptIndexApp({
     return check.real;
   }
 
-  function handleRequest(req, res) {
-    if (req.method !== "GET") {
-      sendJson(req, res, 405, { error: "method not allowed" });
+  function handleError(req, res, error) {
+    if (
+      error instanceof StoreHttpError ||
+      error instanceof BlobHttpError ||
+      error instanceof SwarmHttpError ||
+      error instanceof UnreadHttpError
+    ) {
+      sendJson(req, res, error.status, { error: error.message });
       return;
     }
+    sendJson(req, res, 500, { error: error?.message ?? "internal server error" });
+  }
 
+  function handleRequest(req, res, { isUnixSocket = false } = {}) {
     let url;
     try {
       url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -91,14 +173,42 @@ export function createTranscriptIndexApp({
       return;
     }
 
+    const { pathname, searchParams } = url;
+
+    if (req.method === "GET" && pathname === "/v1/health") {
+      sendJson(req, res, 200, {
+        ok: true,
+        version: PROTOCOL_VERSION,
+        pid: process.pid,
+      });
+      return;
+    }
+
+    if (!authorizeRequest(req, { token, isUnixSocket, bindHost: host })) {
+      sendJson(req, res, 401, { error: "unauthorized" });
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/v1/unread") {
+      readJsonBody(req)
+        .then((body) => {
+          const result = unread.applyMutation(body);
+          sendJson(req, res, 200, {
+            revision: result.revision,
+            markAllReadAt: result.markAllReadAt,
+            watermarks: result.watermarks,
+          });
+        })
+        .catch((error) => handleError(req, res, error));
+      return;
+    }
+
+    if (req.method !== "GET") {
+      sendJson(req, res, 405, { error: "method not allowed" });
+      return;
+    }
+
     try {
-      const { pathname, searchParams } = url;
-
-      if (pathname === "/v1/health") {
-        sendJson(req, res, 200, { ok: true, version: PROTOCOL_VERSION, pid: process.pid });
-        return;
-      }
-
       if (pathname === "/v1/tail") {
         const canonical = validatePathOrThrow(searchParams.get("path"));
         const limit = parseOptionalInt(searchParams.get("limit"), "limit");
@@ -151,19 +261,51 @@ export function createTranscriptIndexApp({
         return;
       }
 
-      sendJson(req, res, 404, { error: "not found" });
-    } catch (error) {
-      if (error instanceof StoreHttpError || error instanceof BlobHttpError || error instanceof SwarmHttpError) {
-        sendJson(req, res, error.status, { error: error.message });
+      if (pathname === "/v1/unread") {
+        const agentId = searchParams.get("agentId");
+        sendJson(req, res, 200, unread.getState(agentId));
         return;
       }
-      sendJson(req, res, 500, { error: error?.message ?? "internal server error" });
+
+      sendJson(req, res, 404, { error: "not found" });
+    } catch (error) {
+      handleError(req, res, error);
     }
+  }
+
+  function handleUpgrade(req, socket, head, { isUnixSocket = false } = {}) {
+    let url;
+    try {
+      url = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      rejectUpgrade(socket, 400, "Bad Request", "invalid url");
+      return;
+    }
+
+    if (url.pathname !== "/v1/ws") {
+      rejectUpgrade(socket, 404, "Not Found", "unknown websocket endpoint");
+      return;
+    }
+
+    if (!authorizeRequest(req, { token, isUnixSocket, bindHost: host })) {
+      rejectUpgrade(socket, 401, "Unauthorized", "unauthorized");
+      return;
+    }
+
+    wsServer.handleUpgrade(req, socket, head);
   }
 
   return {
     handleRequest,
+    handleUpgrade,
+    unread,
+    get wsClientCount() {
+      return wsServer.clientCount;
+    },
     close() {
+      wsServer.closeAll();
+      subscriptions.closeAll();
+      unread.close();
       store.close();
     },
   };
@@ -193,7 +335,7 @@ function resolveConfiguredPort(rawPort) {
 }
 
 /**
- * Starts the HTTP + Unix-socket transcript index server.
+ * Starts the HTTP + Unix-socket + WebSocket transcript index server.
  * Calls listen synchronously for fast startup when invoked from main.js,
  * and exposes `ready` promise for tests awaiting bound socket/port.
  */
@@ -202,14 +344,29 @@ export function startTranscriptIndexServer({
   cacheDir = join(directory, "transcript-index-cache"),
   socketPath = join(directory, "transcript-index.sock"),
   port = resolveConfiguredPort(process.env.KEVIN_INDEX_PORT),
+  host = process.env.KEVIN_INDEX_HOST || "127.0.0.1",
+  token = process.env.KEVIN_INDEX_TOKEN || null,
   allowRoots = null,
   home,
+  heartbeatMs,
+  pongTimeoutMs,
+  highWaterBytes,
   log = () => {},
 } = {}) {
   mkdirSync(directory, { recursive: true });
   mkdirSync(cacheDir, { recursive: true });
 
-  const app = createTranscriptIndexApp({ cacheDir, allowRoots, home });
+  const app = createTranscriptIndexApp({
+    directory,
+    cacheDir,
+    allowRoots,
+    home,
+    host,
+    token,
+    heartbeatMs,
+    pongTimeoutMs,
+    highWaterBytes,
+  });
   const servers = [];
   let unixServer = null;
   let tcpServer = null;
@@ -226,7 +383,8 @@ export function startTranscriptIndexServer({
     } else {
       try {
         unlinkQuiet(socketPath);
-        unixServer = createServer(app.handleRequest);
+        unixServer = createServer((req, res) => app.handleRequest(req, res, { isUnixSocket: true }));
+        unixServer.on("upgrade", (req, socket, head) => app.handleUpgrade(req, socket, head, { isUnixSocket: true }));
         servers.push(unixServer);
         readyPromises.push(
           listenAsync(unixServer, socketPath)
@@ -250,10 +408,11 @@ export function startTranscriptIndexServer({
   }
 
   if (port !== null) {
-    tcpServer = createServer(app.handleRequest);
+    tcpServer = createServer((req, res) => app.handleRequest(req, res, { isUnixSocket: false }));
+    tcpServer.on("upgrade", (req, socket, head) => app.handleUpgrade(req, socket, head, { isUnixSocket: false }));
     servers.push(tcpServer);
     readyPromises.push(
-      listenAsync(tcpServer, port, "127.0.0.1")
+      listenAsync(tcpServer, port, host)
         .then(() => {
           if (closed) return;
           const addr = tcpServer.address();
@@ -273,6 +432,7 @@ export function startTranscriptIndexServer({
   function close() {
     if (closed) return;
     closed = true;
+    app.close();
     for (const server of servers) {
       try {
         server.closeAllConnections?.();
@@ -281,20 +441,13 @@ export function startTranscriptIndexServer({
         // Ignore close errors.
       }
     }
-    if (socketPath && boundSocketPath) {
-      try {
-        unlinkQuiet(socketPath);
-      } catch {
-        // Ignore unlink errors on shutdown.
-      }
-    } else if (socketPath && unixServer) {
+    if (socketPath && (boundSocketPath || unixServer)) {
       try {
         unlinkQuiet(socketPath);
       } catch {
         // Ignore unlink errors on shutdown.
       }
     }
-    app.close();
   }
 
   return {
@@ -305,6 +458,10 @@ export function startTranscriptIndexServer({
     get port() {
       return boundTcpPort;
     },
+    get wsClientCount() {
+      return app.wsClientCount;
+    },
+    unread: app.unread,
     close,
   };
 }

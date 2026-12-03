@@ -360,25 +360,62 @@ export function createTranscriptStore({ cacheDir, maxOpenDbs = DEFAULT_MAX_OPEN_
     }
   }
 
+  function tailResult(canonicalPath, rawLimit) {
+    const limit = clampLimit(rawLimit, 50);
+    const { entry, stat } = syncIndex(canonicalPath);
+    const totalRows = entry.state.totalRows;
+    const rawRows = limit === 0 ? [] : entry.stmts.tailDesc.all(limit).reverse();
+    const json =
+      '{"path":' +
+      JSON.stringify(canonicalPath) +
+      ',"fileSize":' +
+      stat.size +
+      ',"totalRows":' +
+      totalRows +
+      ',"nextSeq":' +
+      totalRows +
+      ',"rows":[' +
+      rawRows.map((row) => row.row_json).join(",") +
+      "]}";
+    return { json, fileSize: stat.size, totalRows, nextSeq: totalRows, rowCount: rawRows.length, reset: false };
+  }
+
+  function sinceResult(canonicalPath, rawAfter, rawLimit) {
+    const limit = clampLimit(rawLimit, 200);
+    const after = rawAfter == null ? -1 : Number(rawAfter);
+    const { entry, stat, reset } = syncIndex(canonicalPath);
+    const totalRows = entry.state.totalRows;
+    let rawRows;
+    if (limit === 0) {
+      rawRows = [];
+    } else if (reset) {
+      rawRows = entry.stmts.allAsc.all(limit);
+    } else {
+      rawRows = entry.stmts.sinceAsc.all(after, limit);
+    }
+    const json =
+      '{"path":' +
+      JSON.stringify(canonicalPath) +
+      ',"fileSize":' +
+      stat.size +
+      ',"totalRows":' +
+      totalRows +
+      ',"nextSeq":' +
+      totalRows +
+      ',"reset":' +
+      (reset ? "true" : "false") +
+      ',"rows":[' +
+      rawRows.map((row) => row.row_json).join(",") +
+      "]}";
+    return { json, fileSize: stat.size, totalRows, nextSeq: totalRows, rowCount: rawRows.length, reset };
+  }
+
   return {
+    tailResult,
+    sinceResult,
+
     tailJson(canonicalPath, rawLimit) {
-      const limit = clampLimit(rawLimit, 50);
-      const { entry, stat } = syncIndex(canonicalPath);
-      const totalRows = entry.state.totalRows;
-      const rawRows = limit === 0 ? [] : entry.stmts.tailDesc.all(limit).reverse();
-      return (
-        '{"path":' +
-        JSON.stringify(canonicalPath) +
-        ',"fileSize":' +
-        stat.size +
-        ',"totalRows":' +
-        totalRows +
-        ',"nextSeq":' +
-        totalRows +
-        ',"rows":[' +
-        rawRows.map((row) => row.row_json).join(",") +
-        "]}"
-      );
+      return tailResult(canonicalPath, rawLimit).json;
     },
 
     pageJson(canonicalPath, rawBefore, rawLimit) {
@@ -410,33 +447,7 @@ export function createTranscriptStore({ cacheDir, maxOpenDbs = DEFAULT_MAX_OPEN_
     },
 
     sinceJson(canonicalPath, rawAfter, rawLimit) {
-      const limit = clampLimit(rawLimit, 200);
-      const after = rawAfter == null ? -1 : Number(rawAfter);
-      const { entry, stat, reset } = syncIndex(canonicalPath);
-      const totalRows = entry.state.totalRows;
-      let rawRows;
-      if (limit === 0) {
-        rawRows = [];
-      } else if (reset) {
-        rawRows = entry.stmts.allAsc.all(limit);
-      } else {
-        rawRows = entry.stmts.sinceAsc.all(after, limit);
-      }
-      return (
-        '{"path":' +
-        JSON.stringify(canonicalPath) +
-        ',"fileSize":' +
-        stat.size +
-        ',"totalRows":' +
-        totalRows +
-        ',"nextSeq":' +
-        totalRows +
-        ',"reset":' +
-        (reset ? "true" : "false") +
-        ',"rows":[' +
-        rawRows.map((row) => row.row_json).join(",") +
-        "]}"
-      );
+      return sinceResult(canonicalPath, rawAfter, rawLimit).json;
     },
 
     close() {
