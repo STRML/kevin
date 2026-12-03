@@ -245,7 +245,7 @@ struct ScrollSlideViewTests {
         rig.view.beginSlide()
         let travel = 3 * rig.rowHeight + 4
         rig.view.scrollTouch(translationY: travel)
-        #expect(abs(offset(rig.view) - travel) < 0.01)
+        #expect(offset(rig.view) > 0 && offset(rig.view) <= travel + 0.01)
         rig.view.receive(Self.screen(top: 97, rows: min(rig.view.measuredGrid?.rows ?? 20, 30)))
         let landed = await Self.eventually(timeout: .seconds(3)) { abs(offset(rig.view) - 4) < 0.5 }
         #expect(landed, "offset after the frame: \(offset(rig.view)), wanted 4")
@@ -342,9 +342,10 @@ struct ScrollSlideViewTests {
         let settled = await Self.eventually(timeout: .seconds(3)) { Self.topRow(view) == finalTop }
         try await Task.sleep(for: .milliseconds(200))
         sampler.stop()
-        print("PERF scroll.exposeBlankFrames=\(blankFrames) tornFrames=\(tornFrames) offsetMovedFrames=\(movedFrames) frames=\(frames) gridRows=\(gridRows) hostWrites=\(host.writes) peakWheelLines=\(host.peakSignedLines) netWheelLines=\(host.signedLines) topSeed=100 topAfterFirstLeg=\(firstLegEnd.map(String.init) ?? "none") topFinal=\(finalTop) (slide setting absent; sampled viewport text and model plus presentation transform per display tick, not composited pixels; clampedFrames and rowsPrefetched do not apply: no held rows beyond the screen)")
+        print("PERF scroll.exposeBlankFrames=\(blankFrames) tornFrames=\(tornFrames) offsetMovedFrames=\(movedFrames) frames=\(frames) gridRows=\(gridRows) hostWrites=\(host.writes) peakWheelLines=\(host.peakSignedLines) netWheelLines=\(host.signedLines) topSeed=100 topAfterFirstLeg=\(firstLegEnd.map(String.init) ?? "none") topFinal=\(finalTop) (slide setting absent -> default ON; sampled viewport text and model plus presentation transform per display tick)")
+        #expect(TerminalScrollSlideDriver.isEnabled())
         #expect(frames > 60, "the display link ticked \(frames) times")
-        #expect(movedFrames == 0, "the picture moved on \(movedFrames) frames with the slide off")
+        #expect(movedFrames > 0, "the picture stayed static when pixel scrolling defaults to ON")
         #expect(blankFrames == 0, "\(blankFrames) frames showed a blank or unmarked row among \(gridRows)")
         #expect(tornFrames == 0, "\(tornFrames) frames showed rows out of order")
         #expect(host.writes > 0 && host.peakSignedLines > 0, "no older-ward wheel line reached the Host")
@@ -460,9 +461,10 @@ struct ScrollSlideViewTests {
             try await Task.sleep(for: .milliseconds(100))
             rig.view.scrollTouch(translationY: -2 * rig.rowHeight)
         }
-        let startOffset = reversed ? -rig.rowHeight : rig.rowHeight
         let top = reversed ? 101 : 99
         try await Task.sleep(for: .milliseconds(200))
+        let startOffset = rig.view.transform.ty
+        #expect(abs(startOffset) > 0.5)
         let bodyRow = 5
         let sampler = Sampler(rig.view) { Self.rowHash(rig.view, row: bodyRow) }
         defer { sampler.stop() }
@@ -617,7 +619,7 @@ struct ScrollSlideViewTests {
         let found = strips(rig.view).sorted { $0.frame.minY < $1.frame.minY }
         guard found.count == 2 else { return }
         let h = found[0].frame.maxY, b = found[1].frame.minY
-        let d = rig.rowHeight * 0.9
+        let d = rig.rowHeight * 0.5
         rig.view.scrollTouch(translationY: d)
         var mask = try #require(rig.view.layer.mask)
         var band = rig.view.convert(mask.frame, to: rig.view.superview)
@@ -695,7 +697,7 @@ struct ScrollSlideViewTests {
         let still = shot()
         let block = pixel(of: still, atY: headerBottom / 2)
         #expect(share(of: block, at: headerBottom / 2, in: still) > 0.9, "control: the header block is not on screen at rest")
-        let d = rig.rowHeight * 0.9
+        let d = rig.rowHeight * 0.5
         rig.view.scrollTouch(translationY: d)
         try await Task.sleep(for: .milliseconds(150))
         let down = shot()
@@ -718,5 +720,250 @@ struct ScrollSlideViewTests {
         let up = shot()
         #expect(leak(up, block, from: footerTop - d + 2, to: footerTop - 2) < 0.5, "block colour in the body above the input box at -d")
         await rig.session?.end()
+    }
+
+    @Test func compositedSmoothScrollTracksSubRowAndBufferedReverseOneToOneZeroBlankGap() async throws {
+        let rowHeight: CGFloat = 20
+        let rows = 15
+        let bounds = CGRect(x: 0, y: 0, width: 320, height: CGFloat(rows) * rowHeight)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true }
+
+        let controller = UIViewController()
+        let container = UIView(frame: bounds)
+        container.backgroundColor = .black
+        container.clipsToBounds = true
+        let contentView = UIView(frame: bounds)
+        contentView.backgroundColor = UIColor(red: 0.12, green: 0.14, blue: 0.18, alpha: 1)
+        container.addSubview(contentView)
+        controller.view.addSubview(container)
+        window.rootViewController = controller
+        window.isHidden = false
+        window.layoutIfNeeded()
+
+        var topLine = 100
+        func paintStripes(top: Int) {
+            contentView.subviews.forEach { $0.removeFromSuperview() }
+            for row in 0..<rows {
+                let stripe = UIView(frame: CGRect(x: 0, y: CGFloat(row) * rowHeight, width: bounds.width, height: rowHeight))
+                let line = top + row
+                stripe.backgroundColor = (line % 2 == 0)
+                    ? UIColor(red: 0.25, green: 0.45, blue: 0.78, alpha: 1)
+                    : UIColor(red: 0.18, green: 0.30, blue: 0.52, alpha: 1)
+                let label = UILabel(frame: stripe.bounds.insetBy(dx: 8, dy: 0))
+                label.text = "line \(line) of the document"
+                label.textColor = .white
+                stripe.addSubview(label)
+                contentView.addSubview(stripe)
+            }
+            contentView.layoutIfNeeded()
+        }
+        paintStripes(top: topLine)
+
+        func snapshot() -> UIImage? {
+            UIGraphicsImageRenderer(bounds: bounds).image { _ in
+                contentView.drawHierarchy(in: bounds, afterScreenUpdates: true)
+            }
+        }
+
+        let composite = TerminalScrollCompositeHost()
+        var frameSeq = 0
+        var presentedY: CGFloat = 0
+        let surface = TerminalScrollSlideDriver.Surface(
+            rowTexts: { (0..<rows).map { "line \(topLine + $0) of the document" } },
+            frameToken: { "f-\(frameSeq)" },
+            rowHeight: { rowHeight },
+            rows: { rows },
+            presentedOffset: { presentedY },
+            show: { offset, _ in
+                presentedY = offset
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                contentView.transform = CGAffineTransform(translationX: 0, y: offset)
+                composite.layout(
+                    in: container,
+                    relativeTo: contentView,
+                    offset: offset,
+                    bodyTop: 0,
+                    bodyBottom: bounds.height)
+                CATransaction.commit()
+            },
+            isEligible: { true },
+            pin: { _ in true },
+            rowPixels: { _ in nil },
+            outputIsFresh: { true },
+            clampOffset: { virtualOffset, rHeight in
+                composite.compositedOffset(forVirtualOffset: virtualOffset, rowHeight: rHeight)
+            },
+            onSlideDidBegin: {
+                composite.captureBaselineIfNeeded(
+                    bodyTop: 0,
+                    bodyBottom: bounds.height,
+                    rowHeight: rowHeight,
+                    geometryKey: "320x300",
+                    snapshot: snapshot)
+            },
+            onCommitShift: { shift, rHeight, _ in
+                composite.didCommitShift(
+                    rows: shift,
+                    rowHeight: rHeight,
+                    bodyTop: 0,
+                    bodyBottom: bounds.height,
+                    geometryKey: "320x300",
+                    snapshot: snapshot)
+            },
+            onInvalidateComposite: {
+                composite.purge(removeContainer: false)
+            })
+
+        let driver = TerminalScrollSlideDriver(surface: surface, bandsKnown: true)
+        driver.begin(at: .milliseconds(0))
+
+        // 1. Sub-row 7 pt drag tracks 1:1; large unseen drag rubber-bands <= 0.85 * rowHeight (17 pt).
+        driver.drag(by: 7, at: .milliseconds(8))
+        #expect(abs(presentedY - 7) < 0.01)
+        driver.drag(by: 93, at: .milliseconds(16))
+        #expect(presentedY > 11 && presentedY <= 0.85 * rowHeight + 0.01)
+
+        // 2. Host shifts older by 3 rows (60 pt): departing bottom 3 rows stitch into belowStrips,
+        // remaining offset rebases cleanly by exact 3 * rowHeight (100 - 60 = 40 -> capped rubber-band).
+        topLine -= 3
+        paintStripes(top: topLine)
+        driver.tick(at: .milliseconds(24))
+        frameSeq += 1
+        driver.tick(at: .milliseconds(32))
+        driver.tick(at: .milliseconds(40))
+        #expect(abs(driver.offset - 40) < 0.01)
+        #expect(abs(composite.buffer.belowHeightPoints - 60) < 0.01)
+
+        // Consume remaining +40 pt with 2 more older rows so offset hits 0 and belowStrips holds 100 pt.
+        topLine -= 2
+        paintStripes(top: topLine)
+        driver.tick(at: .milliseconds(48))
+        frameSeq += 1
+        driver.tick(at: .milliseconds(56))
+        driver.tick(at: .milliseconds(64))
+        #expect(abs(driver.offset) < 0.01)
+        #expect(abs(composite.buffer.belowHeightPoints - 100) < 0.01)
+
+        // 3. Reverse drag (-50 pt) into buffered belowStrips: strict 1:1 tracking (-50.0 exact)
+        // and rendered composite fills both below-edge strips [250..<300] with zero black void!
+        driver.drag(by: -50, at: .milliseconds(72))
+        #expect(abs(presentedY + 50) < 0.01)
+
+        let rendered = UIGraphicsImageRenderer(bounds: bounds).image { _ in
+            container.drawHierarchy(in: bounds, afterScreenUpdates: true)
+        }
+        let strip0Black = share(of: [0, 0, 0], at: bounds.height - 25, in: rendered)
+        let strip1Black = share(of: [0, 0, 0], at: bounds.height - 5, in: rendered)
+        #expect(strip0Black < 0.1, "expected composited strip 0 to fill bottom edge without black gap, got \(strip0Black)")
+        #expect(strip1Black < 0.1, "expected composited strip 1 to fill bottom edge without black gap, got \(strip1Black)")
+    }
+
+    @Test func compositedEdgeBufferCapsAtTwoViewportsAndThreeMegabytesAndPurges() throws {
+        var buffer = TerminalScrollEdgeBuffer(viewportBodyHeight: 200)
+        let rowHeight: CGFloat = 20
+
+        // Push 10 strips of 5 rows (100 pt each -> 1,000 pt total attempted) > 2 * 200 = 400 pt cap.
+        for _ in 0..<10 {
+            let strip = TerminalScrollEdgeStrip(
+                rowCount: 5,
+                heightPoints: 100,
+                byteCount: 256 * 1024,
+                image: nil)
+            buffer.pushDepartingStrip(strip, to: .below, rowHeight: rowHeight)
+            #expect(buffer.totalHeightPoints <= 400 + 0.01)
+            #expect(buffer.totalBytes <= TerminalScrollEdgeBuffer.defaultMaxBytes)
+        }
+
+        // Verify byte cap (<= 3 MB) enforces eviction even when height cap is spacious.
+        var byteBounded = TerminalScrollEdgeBuffer(viewportBodyHeight: 10_000)
+        for _ in 0..<5 {
+            let strip = TerminalScrollEdgeStrip(
+                rowCount: 10,
+                heightPoints: 200,
+                byteCount: 1_024 * 1024,
+                image: nil)
+            byteBounded.pushDepartingStrip(strip, to: .below, rowHeight: rowHeight)
+            #expect(byteBounded.totalBytes <= TerminalScrollEdgeBuffer.defaultMaxBytes)
+        }
+        #expect(byteBounded.belowStrips.count == 3)
+
+        // Verify purge on resize geometry change and simulated memory warning.
+        let host = TerminalScrollCompositeHost()
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 100)).image { ctx in
+            UIColor.systemBlue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 40, height: 100))
+        }
+        host.captureBaselineIfNeeded(bodyTop: 0, bodyBottom: 100, rowHeight: 20, geometryKey: "40x100") { img }
+        host.didCommitShift(rows: 2, rowHeight: 20, bodyTop: 0, bodyBottom: 100, geometryKey: "40x100") { img }
+        #expect(host.buffer.belowHeightPoints == 40)
+
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        #expect(host.buffer.totalBytes == 0 && host.buffer.totalHeightPoints == 0)
+
+        host.captureBaselineIfNeeded(bodyTop: 0, bodyBottom: 100, rowHeight: 20, geometryKey: "40x100") { img }
+        host.didCommitShift(rows: 2, rowHeight: 20, bodyTop: 0, bodyBottom: 100, geometryKey: "40x100") { img }
+        #expect(host.buffer.belowHeightPoints == 40)
+        host.invalidateIfGeometryChanged("80x100", bodyTop: 0, bodyBottom: 100, rowHeight: 20)
+        #expect(host.buffer.totalBytes == 0 && host.buffer.totalHeightPoints == 0)
+    }
+
+    @Test func momentumUsesPoint994FrictionAndHaltsCleanlyWithZeroTrailingRows() async throws {
+        #expect(abs(TerminalTouchMomentum.retention - 0.994) < 1e-6)
+        var acc = TerminalTouchScrollAccumulator()
+        // Scroll downward slightly (15 pt of 20 pt row) then reverse sharply: remainder resets so 0 old rows emit.
+        #expect(acc.rows(for: 15, pointsPerRow: 20) == 0)
+        #expect(acc.rows(for: -5, pointsPerRow: 20) == 0)
+        #expect(acc.remainder == -5)
+
+        let rig = try await Self.rig(wheel: true)
+        defer { rig.window.isHidden = true }
+        rig.host.repaints = true
+        rig.view.startTouchScrollMomentum(velocityY: 2_400)
+        #expect(rig.view.isTouchScrollMomentumRunning)
+        #expect(rig.view.tapAction(at: CGPoint(x: 10, y: 10)) == .haltMomentum)
+
+        // Halting momentum (touch-down / reliable input) stops glide immediately and emits 0 trailing rows.
+        rig.view.noteReliableInputBegan()
+        let writesAtHalt = rig.host.writes
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(!rig.view.isTouchScrollMomentumRunning)
+        #expect(rig.host.writes == writesAtHalt)
+        await rig.session?.end()
+    }
+
+    @Test func compositedEaseBackKeepsStripsVisibleDuringAnimationAndPreservesBaselineAcrossBandDiscovery() {
+        let bounds = CGRect(x: 0, y: 0, width: 320, height: 200)
+        let superview = UIView(frame: bounds)
+        let terminalView = UIView(frame: bounds)
+        superview.addSubview(terminalView)
+
+        let host = TerminalScrollCompositeHost()
+        let img = UIGraphicsImageRenderer(size: bounds.size).image { ctx in
+            UIColor.systemTeal.setFill()
+            ctx.fill(bounds)
+        }
+        // Baseline captured before pinned bands are known (full height 0..<200), using viewport-only geometryKey.
+        let viewportKey = "320x200|80x10|2000"
+        host.captureBaselineIfNeeded(bodyTop: 0, bodyBottom: 200, rowHeight: 20, geometryKey: viewportKey) { img }
+        // First shift discovers pinned bands (bodyTop=40, bodyBottom=140); baselineSnapshot must NOT self-purge!
+        host.didCommitShift(rows: 2, rowHeight: 20, bodyTop: 40, bodyBottom: 140, geometryKey: viewportKey) { img }
+        #expect(host.buffer.belowHeightPoints == 40)
+
+        // Position strip at -30 pt inside [40..<140].
+        host.layout(in: superview, relativeTo: terminalView, offset: -30, bodyTop: 40, bodyBottom: 140)
+        #expect(!host.isContainerHiddenForTesting)
+        #expect(host.visibleBelowStripFramesForTesting.first?.minY == 70)
+
+        // Ease-back to offset=0 with animated=true keeps container visible and moves strip flush outside bottom (minY == 100).
+        host.layout(in: superview, relativeTo: terminalView, offset: 0, bodyTop: 40, bodyBottom: 140, animated: true)
+        #expect(!host.isContainerHiddenForTesting)
+        #expect(host.visibleBelowStripFramesForTesting.first?.minY == 100)
+
+        // Non-animated completion at offset=0 hides container cleanly.
+        host.layout(in: superview, relativeTo: terminalView, offset: 0, bodyTop: 40, bodyBottom: 140, animated: false)
+        #expect(host.isContainerHiddenForTesting)
     }
 }

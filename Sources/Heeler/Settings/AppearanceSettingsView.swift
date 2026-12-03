@@ -77,7 +77,7 @@ private struct ThemeSection: View {
 private struct TerminalAppearanceSection: View {
     let terminal: TerminalSettings
     @AppStorage(TerminalClickConfirmation.defaultsKey) private var confirmsTaps = true
-    @AppStorage(TerminalScrollSlideDriver.defaultsKey) private var slidesPixels = false
+    @AppStorage(TerminalScrollSlideDriver.defaultsKey) private var slidesPixels = true
 
     var body: some View {
         Section {
@@ -94,14 +94,14 @@ private struct TerminalAppearanceSection: View {
             TerminalTextSizeControl(zoom: terminal.zoom)
             Toggle("Confirm taps in terminal", isOn: $confirmsTaps)
                 .accessibilityIdentifier("settings.terminal.confirmTaps")
-            Toggle("Pixel scrolling (experimental)", isOn: $slidesPixels)
+            Toggle("Smooth pixel scrolling", isOn: $slidesPixels)
                 .accessibilityIdentifier("settings.terminal.pixelScrolling")
         } header: {
             Text("Terminal")
         } footer: {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Pinching a terminal to zoom changes its text size too, and it sticks.")
-                Text("Pixel scrolling moves a full-screen program's picture with your finger. It can show blank rows until the Mac repaints, so it is off unless you turn it on.")
+                Text("Smooth pixel scrolling tracks your finger 1:1 with edge-composited row strips so continuous and reverse drags stay gap-free. Turn off to step in whole rows.")
             }
         }
     }
