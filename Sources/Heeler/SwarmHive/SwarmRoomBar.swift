@@ -35,17 +35,25 @@ struct SwarmRoomBar: View {
                     .accessibilityIdentifier("swarms.room.nativeToggle")
                 }
             }
-            Picker("View", selection: Binding(get: { mode }, set: setMode)) {
-                ForEach(SwarmViewMode.allCases, id: \.self) { mode in
-                    Text(mode.title).tag(mode)
+            if offersChoice {
+                Picker("View", selection: Binding(get: { mode }, set: setMode)) {
+                    ForEach(SwarmViewMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
                 }
+                .pickerStyle(.segmented)
+                .controlSize(.large)
+                .accessibilityIdentifier("swarms.room.mode")
             }
-            .pickerStyle(.segmented)
-            .controlSize(.large)
-            .accessibilityIdentifier("swarms.room.mode")
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
+    }
+
+    /// An archived room is only the CLI's board, so there is nothing to choose.
+    private var offersChoice: Bool {
+        if case .archived = source { return false }
+        return true
     }
 
     private var name: String {

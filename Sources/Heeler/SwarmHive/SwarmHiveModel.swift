@@ -48,6 +48,10 @@ struct SwarmHive: Sendable, Equatable {
 
     var isEmpty: Bool { queen == nil && groups.isEmpty }
 
+    var bees: [SwarmHiveBee] { (queen.map { [$0] } ?? []) + groups.flatMap(\.bees) }
+
+    func contains(_ member: String) -> Bool { bees.contains { $0.id == member } }
+
     init(members: [SwarmRoomMember]) {
         let shown = members.filter { $0.state != "retired" || $0.verified }
         let queenMember = shown.first { $0.role == "coordinator" }

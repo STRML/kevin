@@ -94,6 +94,20 @@ final class SwarmTabStore {
         return true
     }
 
+    /// How the open room is shown: the chosen mode, except that an archived room is read only through the
+    /// CLI's board, whatever mode was saved for live rooms.
+    func effectiveMode(for hostID: UUID) -> SwarmViewMode {
+        if case .archived? = opened[hostID] { return .board }
+        return mode
+    }
+
+    /// Whether the open room is drawn as the app's own cards, one for each member: a live room in
+    /// Cards mode. The CLI's cards are the same screen as its board, so the app draws these.
+    func showsNativeCards(for hostID: UUID) -> Bool {
+        guard mode == .cards, case .live? = opened[hostID] else { return false }
+        return true
+    }
+
     /// Starts the Host's board for this launch, or returns the one running: it stays through
     /// tab switches and through the Host being away, and is made again for a new connection or
     /// another launch. Nil for a Host that does not have the CLI.
@@ -149,15 +163,15 @@ final class SwarmTabStore {
         if let source = opened[hostID] { show(source, on: hostID) }
     }
 
-    /// Puts the room on screen the way the mode asks: the app's hive runs no terminal.
+    /// Puts the room on screen the way the mode asks: the app's hive and cards run no terminal.
     @discardableResult
     private func show(_ source: SwarmRoomSource, on hostID: UUID) -> SwarmTerminalStore? {
         opened[hostID] = source
-        guard !showsNativeHive(for: hostID) else {
+        guard !showsNativeHive(for: hostID), !showsNativeCards(for: hostID) else {
             sessions.removeValue(forKey: hostID)?.stop()
             return nil
         }
-        guard let launch = SwarmBoardLaunch(source: source, mode: mode) else { return nil }
+        guard let launch = SwarmBoardLaunch(source: source, mode: effectiveMode(for: hostID)) else { return nil }
         return startSession(for: hostID, launch: launch)
     }
 

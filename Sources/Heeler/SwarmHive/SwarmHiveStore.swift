@@ -9,9 +9,12 @@ final class SwarmHiveStore {
     let room: String
     private(set) var hive: SwarmHive?
     private(set) var error: String?
+    /// The latest post seen from each member: one that scrolls out of the recent posts stays, and a member who leaves the roster loses theirs.
+    private(set) var latestPosts: [String: SwarmRoomMessage] = [:]
 
     @ObservationIgnored private let client: @Sendable () async throws -> SwarmRoomsClient?
     @ObservationIgnored private var latest = 0
+    @ObservationIgnored private var latestPostsTicket = 0
 
     init(room: String, client: @escaping @Sendable () async throws -> SwarmRoomsClient?) {
         self.room = room
@@ -29,13 +32,28 @@ final class SwarmHiveStore {
             }
             let members = try await client.roster(room: room)
             guard ticket == latest, !Task.isCancelled else { return }
-            hive = SwarmHive(members: members)
+            let next = SwarmHive(members: members)
+            hive = next
+            latestPosts = latestPosts.filter { next.contains($0.key) }
             error = nil
         } catch {
             guard ticket == latest, !Task.isCancelled else { return }
             self.error = (error as? SwarmRoomsError)?.errorDescription
                 ?? String(localized: "Could not load the hive.")
         }
+    }
+
+    /// The cards' last posts. A read that fails keeps the ones it had, and a quiet member keeps the last one seen.
+    func refreshPosts() async {
+        latestPostsTicket += 1
+        let ticket = latestPostsTicket
+        guard let client = try? await client(), let posts = try? await client.recent(room: room),
+            ticket == latestPostsTicket, !Task.isCancelled
+        else { return }
+        var latest = latestPosts
+        for post in posts { latest[post.sender] = post }
+        if let hive { latest = latest.filter { hive.contains($0.key) } }
+        latestPosts = latest
     }
 
     /// The posts a member sent or was sent, oldest first.

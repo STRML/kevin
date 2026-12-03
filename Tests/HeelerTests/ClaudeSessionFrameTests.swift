@@ -45,9 +45,22 @@ struct ClaudeSessionFrameTests {
         func next() async -> CFTimeInterval { await withCheckedContinuation { waiters.append($0) } }
     }
 
+    /// What the process holds once the allocator hands back what it only caches, as the other soaks measure it.
     private static func footprintMB() -> Double {
         #if targetEnvironment(simulator)
-            guard let sample = try? ProcessMemorySample.current() else { return 0 }
+            malloc_zone_pressure_relief(nil, 0)
+            return rawFootprintMB()
+        #else
+            return 0
+        #endif
+    }
+
+    private static func rawFootprintMB() -> Double {
+        #if targetEnvironment(simulator)
+            guard let sample = try? ProcessMemorySample.current() else {
+                Issue.record("The process footprint could not be read, so no peak in this run is valid")
+                return 0
+            }
             return Double(sample.footprintBytes) / 1_048_576
         #else
             return 0
@@ -167,7 +180,8 @@ struct ClaudeSessionFrameTests {
         // loaded or it reaches the start, showing each page and timing it to the next frame.
         let newestAtOpen = snapshot.transcript.entries.last?.id
         var page = 0
-        var peak = 0.0
+        var rawPeak = 0.0
+        func samplePeaks() { rawPeak = max(rawPeak, Self.rawFootprintMB() - baseline) }
         var worstPage = (ms: 0.0, gap: 0.0, entries: 0)
         while snapshot.older != .reachedStart, page < 120 {
             frames.reset()
@@ -185,18 +199,19 @@ struct ClaudeSessionFrameTests {
             let toFrame = Self.ms(start, await frames.next())
             page += 1
             if frames.longestGapMs > worstPage.gap { worstPage = (toFrame, frames.longestGapMs, snapshot.transcript.entries.count) }
-            peak = max(peak, Self.footprintMB() - baseline)
+            samplePeaks()
             if page % 10 == 0 {
                 print(
                     "GROWTH claude.session.older page=\(page) entries=\(snapshot.transcript.entries.count) "
                         + "readOffsetMB=\(String(format: "%.1f", Double(snapshot.readOffset) / 1_048_576)) "
-                        + "contentPt=\(Int(timeline.contentSize.height)) footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
+                        + "contentPt=\(Int(timeline.contentSize.height)) rawMB=\(String(format: "%.1f", Self.rawFootprintMB() - baseline))")
             }
         }
+        let olderRaw = Self.rawFootprintMB() - baseline
         print(
             "PERF claude.session.older pages=\(page) entries=\(snapshot.transcript.entries.count) older=\(snapshot.older) "
                 + "worstPageToFrameMs=\(String(format: "%.1f", worstPage.ms)) worstPageGapMs=\(String(format: "%.1f", worstPage.gap)) "
-                + "atEntries=\(worstPage.entries) footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
+                + "atEntries=\(worstPage.entries) rawMB=\(String(format: "%.1f", olderRaw))")
         frames.reset()
         var olderStepWorst = 0.0
         let olderTravel = max(0, timeline.contentSize.height - timeline.bounds.height)
@@ -209,11 +224,11 @@ struct ClaudeSessionFrameTests {
         }
         print(
             "PERF claude.session.olderScroll contentPt=\(Int(timeline.contentSize.height)) worstStepMs=\(String(format: "%.1f", olderStepWorst)) "
-                + "longestGapMs=\(String(format: "%.1f", frames.longestGapMs)) footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
+                + "longestGapMs=\(String(format: "%.1f", frames.longestGapMs)) rawMB=\(String(format: "%.1f", Self.rawFootprintMB() - baseline))")
         let reachedStart = snapshot.older == .reachedStart && snapshot.windowStart == 0
         let olderReport = "the reader stopped at \(snapshot.older) after \(page) pages"
         let heldLiveTail = await engine.holdsLiveTail
-        peak = max(peak, Self.footprintMB() - baseline)
+        samplePeaks()
 
         // Scroll back down the way a reader does: the gap below the history shown reads page after page toward the
         // live tail, which joins it.
@@ -248,7 +263,17 @@ struct ClaudeSessionFrameTests {
                 window.layoutIfNeeded()
                 if let shown = top(of: ids[gap - 1]) { anchor = (ids[gap - 1], shown) }
             }
-            if anchor == nil { pagesWithoutAnchor += 1 }
+            if anchor == nil {
+                if pagesWithoutAnchor == 0 {
+                    let inSnapshot = snapshot.transcript.entries.firstIndex { $0.id.rawValue == "history-gap" }
+                    let inRows = ids.firstIndex(of: gapRow)
+                    print(
+                        "DIAG claude.session.gap snapshotEntries=\(snapshot.transcript.entries.count) gapInSnapshot=\(String(describing: inSnapshot)) "
+                            + "rows=\(ids.count) gapInRows=\(String(describing: inRows)) visibleRows=\(visibleRows().count) "
+                            + "newer=\(snapshot.newer) contentPt=\(Int(timeline.contentSize.height))")
+                }
+                pagesWithoutAnchor += 1
+            }
             frames.reset()
             let start = CACurrentMediaTime()
             snapshot = await engine.loadNewer(context: context)
@@ -264,14 +289,15 @@ struct ClaudeSessionFrameTests {
                 }
             }
             if frames.longestGapMs > worstForward.gap { worstForward = (toFrame, frames.longestGapMs) }
-            peak = max(peak, Self.footprintMB() - baseline)
+            samplePeaks()
         }
-        let grown = Self.footprintMB() - baseline
-        peak = max(peak, grown)
+        samplePeaks()
+        let grown = Self.rawFootprintMB() - baseline
+        let relievedEnd = Self.footprintMB() - baseline
         print(
             "PERF claude.session.newer pages=\(forward) newer=\(snapshot.newer) entries=\(snapshot.transcript.entries.count) "
                 + "worstPageToFrameMs=\(String(format: "%.1f", worstForward.ms)) worstPageGapMs=\(String(format: "%.1f", worstForward.gap)) "
-                + "peakMB=\(String(format: "%.1f", peak)) endMB=\(String(format: "%.1f", grown)) heldLiveTail=\(heldLiveTail) "
+                + "rawPeakMB=\(String(format: "%.1f", rawPeak)) endRawMB=\(String(format: "%.1f", grown)) endRelievedMB=\(String(format: "%.1f", relievedEnd)) heldLiveTail=\(heldLiveTail) "
                 + "anchorsChecked=\(anchorsChecked) anchorsLost=\(anchorsLost) pagesWithoutAnchor=\(pagesWithoutAnchor) "
                 + "worstAnchorShiftPt=\(String(format: "%.1f", worstAnchorShift))")
         #expect(reachedStart, "\(olderReport)")
@@ -283,7 +309,9 @@ struct ClaudeSessionFrameTests {
             anchorsLost == 0 && pagesWithoutAnchor == 0 && anchorsChecked == forward,
             "\(anchorsChecked) of \(forward) pages kept the row above the gap on screen; \(anchorsLost) lost it, \(pagesWithoutAnchor) had none to check")
         #expect(worstAnchorShift < 2, "the row above the gap moved \(worstAnchorShift) pt across a page toward the tail")
-        #expect(peak < 40, "browsing the file back and forth peaked \(peak) MB above the baseline; the bar is 40 MB")
+        #expect(
+            rawPeak < 40,
+            "browsing the file back and forth peaked \(rawPeak) MB above the baseline with no forced relief, and held \(relievedEnd) MB at the end after it; the bar is 40 MB")
         #expect(worstForward.gap < 250, "a page toward the tail blocked the main thread for \(worstForward.gap) ms")
         #expect((gaps.last ?? 0) < 250, "an append blocked the main thread for \(gaps.last ?? 0) ms")
         #expect(worstPage.gap < 250, "an older page blocked the main thread for \(worstPage.gap) ms")

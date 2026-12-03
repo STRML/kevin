@@ -23,7 +23,7 @@ struct SwarmsTabView: View {
             header
             if let hostID = store.selectedHostID, let source = store.openRoom(for: hostID) {
                 SwarmRoomBar(
-                    source: source, mode: store.mode, nativeHive: nativeHive(for: hostID),
+                    source: source, mode: store.effectiveMode(for: hostID), nativeHive: nativeHive(for: hostID),
                     back: { store.closeRoom(on: hostID) },
                     setMode: { store.setMode($0, on: hostID) },
                     setNativeHive: { store.setPrefersNativeHive($0, on: hostID) })
@@ -34,6 +34,11 @@ struct SwarmsTabView: View {
                     // starts with its own members and an unselected sheet.
                     SwarmNativeHiveView(
                         store: hive, showTerminalHive: { store.setPrefersNativeHive(false, on: hostID) })
+                        .id(ObjectIdentifier(hive))
+                } else if store.showsNativeCards(for: hostID), case .live(let room) = source,
+                    let hive = store.hiveStore(for: hostID, room: room)
+                {
+                    SwarmNativeCardsView(store: hive, showTerminalBoard: { store.setMode(.board, on: hostID) })
                         .id(ObjectIdentifier(hive))
                 } else if let session = store.session(for: hostID) {
                     SwarmBoardScreen(

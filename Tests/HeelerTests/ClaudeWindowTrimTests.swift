@@ -11,6 +11,7 @@ import Testing
 @Suite("Claude window trim", .serialized)
 struct ClaudeWindowTrimTests {
     private static let session = "00000000-0000-4000-8000-0000000000cc"
+    private static let hostID = UUID()
     private static let path = "/home/dev/.claude/projects/-home-dev-proj/\(session).jsonl"
 
     /// Turns of five records each: a prompt, a Bash call, its result, a reply and the turn's end.
@@ -296,7 +297,7 @@ struct ClaudeWindowTrimTests {
         if let pollBudget { adapter.limits.pollBudget = pollBudget }
         return ChatConversationEngine(
             reference: ConversationReference(program: .claude, sessionID: session),
-            cacheKey: ChatCacheKey(hostID: UUID(), herdrSession: "", program: .claude, conversationID: session),
+            cacheKey: ChatCacheKey(hostID: Self.hostID, herdrSession: "", program: .claude, conversationID: session),
             files: hostFiles ?? files.hostFiles(), cache: cache, adapter: adapter)
     }
 
@@ -384,8 +385,10 @@ struct ClaudeWindowTrimTests {
         await first.save(force: true)
 
         let reopened = try Self.engine(files, cache: cache)
-        await reopened.setWindowLimit(count: 1_000, bytes: 1 << 20)
+        await reopened.setWindowLimit(count: 400, bytes: 1 << 20)
         let following = ChatProjectionContext(activity: .idle, followsTail: true)
+        let restoredFromCache = await reopened.restore()
+        #expect(restoredFromCache.isFromCache, "the engine found no saved document under its cache key")
         var snapshot = await reopened.open(directories: ["/home/dev/proj"], context: following)
         let restored = snapshot.transcript.entries.count
         let openedAt = try #require(snapshot.windowStart ?? filled.windowStart)

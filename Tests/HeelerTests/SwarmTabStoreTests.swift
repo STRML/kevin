@@ -329,12 +329,10 @@ struct SwarmTabStoreTests {
         store.update([connection(one, "a", generation: 1)])
         await store.waitForProbes()
         let hive = store.open(.live(room: "alpha"), on: one)
-        store.setMode(.cards, on: one)
-        let cards = store.session(for: one)
-        #expect(cards !== hive)
-        #expect(cards?.launch.arguments == "--room=alpha view cards --bell")
         store.setMode(.board, on: one)
-        #expect(store.session(for: one)?.launch.arguments == "--room=alpha board --bell")
+        let board = store.session(for: one)
+        #expect(board !== hive)
+        #expect(board?.launch.arguments == "--room=alpha board --bell")
         let reopened = makeSessionStore(probe, defaults: defaults)
         #expect(reopened.mode == .board)
     }
@@ -346,9 +344,9 @@ struct SwarmTabStoreTests {
         #expect(store.mode == .hive)
         store.update([connection(one, "a", generation: 1)])
         await store.waitForProbes()
-        store.setMode(.cards, on: one)
+        store.setMode(.board, on: one)
         #expect(store.session(for: one) == nil)
-        #expect(store.open(.live(room: "alpha"), on: one)?.launch.mode == .cards)
+        #expect(store.open(.live(room: "alpha"), on: one)?.launch.mode == .board)
     }
 
     @Test func theAppsOwnHiveRunsNoTerminalAndOnlyForALiveRoomInHiveMode() async {
@@ -362,15 +360,57 @@ struct SwarmTabStoreTests {
         #expect(store.showsNativeHive(for: one))
         #expect(store.openRoom(for: one) == .live(room: "alpha"))
         #expect(store.session(for: one) == nil)
-        store.setMode(.cards, on: one)
+        store.setMode(.board, on: one)
         #expect(!store.showsNativeHive(for: one))
-        #expect(store.session(for: one)?.launch.arguments == "--room=alpha view cards --bell")
+        #expect(store.session(for: one)?.launch.arguments == "--room=alpha board --bell")
         store.setMode(.hive, on: one)
         #expect(store.showsNativeHive(for: one))
         #expect(store.session(for: one) == nil)
         store.open(.archived(id: "alpha:1796175854991"), on: one)
         #expect(!store.showsNativeHive(for: one))
-        #expect(store.session(for: one)?.launch.arguments == "view hive --archive=alpha:1796175854991 --bell")
+        #expect(store.session(for: one)?.launch.arguments == "board --archive=alpha:1796175854991 --bell")
+        #expect(store.mode == .hive)
+    }
+
+    @Test func cardsAreTheAppsOwnViewAndBoardIsTheCLIsSoTheTwoNeverShowTheSameScreen() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let store = makeSessionStore(probe, defaults: defaults)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        store.open(.live(room: "alpha"), on: one)
+
+        store.setMode(.cards, on: one)
+        #expect(store.showsNativeCards(for: one))
+        #expect(!store.showsNativeHive(for: one))
+        #expect(store.session(for: one) == nil)
+        #expect(store.hiveStore(for: one, room: "alpha") != nil)
+
+        store.setMode(.board, on: one)
+        #expect(!store.showsNativeCards(for: one))
+        #expect(store.session(for: one)?.launch.arguments == "--room=alpha board --bell")
+
+        store.setMode(.cards, on: one)
+        #expect(store.session(for: one) == nil)
+        #expect(makeSessionStore(probe, defaults: defaults).mode == .cards)
+    }
+
+    @Test func anArchivedRoomHasNoRosterToDrawSoCardsShowTheBoardAndTheLiveRoomKeepsCards() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let store = makeSessionStore(probe, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        store.setMode(.cards, on: one)
+        store.open(.archived(id: "alpha:1796175854991"), on: one)
+        #expect(!store.showsNativeCards(for: one))
+        #expect(store.effectiveMode(for: one) == .board)
+        #expect(store.mode == .cards)
+        #expect(store.session(for: one)?.launch.arguments == "board --archive=alpha:1796175854991 --bell")
+        store.open(.live(room: "alpha"), on: one)
+        #expect(store.effectiveMode(for: one) == .cards)
+        #expect(store.showsNativeCards(for: one))
     }
 
     @Test func askingForTheTerminalHiveStartsItForTheOpenRoomAndIsRemembered() async {
