@@ -197,7 +197,7 @@ struct SwarmCardsTests {
         #expect(seen.contains { $0.hasPrefix("coordinator") }, "the coordinator has a card: \(seen)")
     }
 
-    @Test func theMountedSwarmsTabShowsCardsThenTheCLIBoardThenCardsAgainAndRemembersTheChoice() async throws {
+    @Test func theMountedSwarmsTabShowsCardsThenTheNativeBoardThenTheTerminalBoardThenCardsAgainAndRemembersTheChoice() async throws {
         let host = Host(
             roster: """
                 [{"agent":"coordinator","present":true,"state":"working","role":"coordinator"},\
@@ -260,11 +260,28 @@ struct SwarmCardsTests {
         #expect(!cards.contains(where: isBoardKeyRow), "Cards has no terminal key row: \(cards)")
         #expect(store.session(for: hostID) == nil, "Cards runs no terminal")
 
+        func isNativePost(_ label: String) -> Bool {
+            label.contains("MARKER-LAST-POST") && !label.contains("MARKER-TASK-NOTIFY")
+        }
+
         store.setMode(.board, on: hostID)
+        let native = try await screen { $0.contains(where: isNativePost) }
+        #expect(native.contains(where: isNativePost), "Board lists the room's post: \(native)")
+        #expect(native.contains("Open in terminal"), "Board offers the terminal board: \(native)")
+        #expect(!native.contains(where: isBoardKeyRow), "the native Board has no terminal key row: \(native)")
+        #expect(!native.contains(where: isCard), "Board is not the member cards: \(native)")
+        #expect(store.session(for: hostID) == nil, "the native Board runs no terminal")
+
+        store.openTerminalBoard(on: hostID)
         let board = try await screen { $0.contains(where: isBoardKeyRow) }
-        #expect(board.contains(where: isBoardKeyRow), "Board shows the terminal's key row, which only the board screen has: \(board)")
-        #expect(!board.contains(where: isCard), "Board is not the member cards: \(board)")
+        #expect(board.contains(where: isBoardKeyRow), "Open in terminal shows the terminal's key row: \(board)")
+        #expect(!board.contains(where: isNativePost), "the terminal board replaced the native list: \(board)")
         #expect(store.session(for: hostID)?.launch.arguments == "--room=alpha board --bell")
+
+        store.closeTerminalBoard(on: hostID)
+        let backOnBoard = try await screen { $0.contains(where: isNativePost) }
+        #expect(backOnBoard.contains(where: isNativePost), "Back returns to the native Board: \(backOnBoard)")
+        #expect(store.session(for: hostID) == nil)
 
         store.setMode(.cards, on: hostID)
         let again = try await screen { $0.contains(where: isCard) }

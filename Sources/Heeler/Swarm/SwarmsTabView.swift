@@ -24,7 +24,14 @@ struct SwarmsTabView: View {
             if let hostID = store.selectedHostID, let source = store.openRoom(for: hostID) {
                 SwarmRoomBar(
                     source: source, mode: store.effectiveMode(for: hostID), nativeHive: nativeHive(for: hostID),
-                    back: { store.closeRoom(on: hostID) },
+                    backTitle: store.isTerminalBoardOpenedFromBoard(for: hostID) ? "Board" : "Rooms",
+                    back: {
+                        if store.isTerminalBoardOpenedFromBoard(for: hostID) {
+                            store.closeTerminalBoard(on: hostID)
+                        } else {
+                            store.closeRoom(on: hostID)
+                        }
+                    },
                     setMode: { store.setMode($0, on: hostID) },
                     setNativeHive: { store.setPrefersNativeHive($0, on: hostID) })
                 if store.showsNativeHive(for: hostID), case .live(let room) = source,
@@ -38,7 +45,17 @@ struct SwarmsTabView: View {
                 } else if store.showsNativeCards(for: hostID), case .live(let room) = source,
                     let hive = store.hiveStore(for: hostID, room: room)
                 {
-                    SwarmNativeCardsView(store: hive, showTerminalBoard: { store.setMode(.board, on: hostID) })
+                    SwarmNativeCardsView(
+                        store: hive,
+                        showTerminalBoard: {
+                            store.setMode(.board, on: hostID)
+                            store.openTerminalBoard(on: hostID)
+                        })
+                        .id(ObjectIdentifier(hive))
+                } else if store.showsNativeBoard(for: hostID), case .live(let room) = source,
+                    let hive = store.hiveStore(for: hostID, room: room)
+                {
+                    SwarmNativeBoardView(store: hive, openTerminal: { store.openTerminalBoard(on: hostID) })
                         .id(ObjectIdentifier(hive))
                 } else if let session = store.session(for: hostID) {
                     SwarmBoardScreen(

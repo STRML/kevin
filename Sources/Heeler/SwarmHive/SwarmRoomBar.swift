@@ -6,6 +6,8 @@ struct SwarmRoomBar: View {
     let mode: SwarmViewMode
     /// Whether the hive is the app's own; nil when the room is not shown as a hive the app can draw.
     let nativeHive: Bool?
+    /// What Back says: the picker's name, or the app's Board when the terminal board was opened from it.
+    var backTitle: LocalizedStringKey = "Rooms"
     let back: () -> Void
     let setMode: (SwarmViewMode) -> Void
     let setNativeHive: (Bool) -> Void
@@ -14,7 +16,7 @@ struct SwarmRoomBar: View {
         VStack(spacing: 6) {
             HStack(spacing: 8) {
                 Button(action: back) {
-                    Label("Rooms", systemImage: "chevron.backward")
+                    Label(backTitle, systemImage: "chevron.backward")
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }

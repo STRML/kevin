@@ -14,6 +14,8 @@ final class SwarmHiveStore {
 
     /// The room's posts for the native Board, merged from every tail read. A failed read keeps what it had.
     private(set) var board = SwarmRoomBoard()
+    /// Whether a tail read has succeeded yet, so an empty Board can tell no posts from not yet read.
+    private(set) var hasLoadedPosts = false
 
     @ObservationIgnored private let client: @Sendable () async throws -> SwarmRoomsClient?
     @ObservationIgnored private var latest = 0
@@ -59,6 +61,7 @@ final class SwarmHiveStore {
         if let present = hive?.memberIDs { latest = latest.filter { present.contains($0.key) } }
         latestPosts = latest
         board.merge(posts)
+        hasLoadedPosts = true
     }
 
     /// The posts a member sent or was sent, oldest first.
