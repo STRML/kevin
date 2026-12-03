@@ -311,7 +311,19 @@ final class ConsoleStore {
     @ObservationIgnored private var visibleClaudeDialogs: [ConsoleAgent.ID: UUID] = [:]
     @ObservationIgnored private var chatStoreRecency: [ConsoleAgent.ID: UInt64] = [:]
     @ObservationIgnored private var chatStoreAccessSequence: UInt64 = 0
-    private static let maximumHiddenChatStores = 8
+    static let defaultMaximumHiddenChatStores = 2
+    @ObservationIgnored private let maximumHiddenChatStores: Int
+    @ObservationIgnored private var prioritizedColdOpenAgentID: ConsoleAgent.ID?
+    @ObservationIgnored private var projectedTranscriptClients: [Host.ID: ProjectedTranscriptClient] = [:]
+    @ObservationIgnored private let makeProjectedTranscriptClient: (@Sendable (Host) -> ProjectedTranscriptClient?)?
+    @ObservationIgnored private var fastOpenTailCache: [ConsoleAgent.ID: ProjectedTailResponse] = [:]
+    @ObservationIgnored private var fastOpenTailOrder: [ConsoleAgent.ID] = []
+    private static let maximumFastOpenTailEntries = 16
+    #if DEBUG
+    var liveChatStoreCountForTesting: Int { chatStores.count }
+    var liveChatStoreIDsForTesting: Set<ConsoleAgent.ID> { Set(chatStores.keys) }
+    func existingChatStoreForTesting(_ id: ConsoleAgent.ID) -> AgentChatStore? { chatStores[id] }
+    #endif
     @ObservationIgnored private var foregroundChatLoadWaiters: [Host.ID: [UUID: CheckedContinuation<Void, Never>]] = [:]
     @ObservationIgnored private var foregroundChatLoadWatches: [Host.ID: ForegroundChatLoadWatch] = [:]
     @ObservationIgnored private var networkPausedHostIDs: Set<Host.ID> = []
@@ -400,8 +412,12 @@ final class ConsoleStore {
         chatDisplayClock: BlockedCardClock = .live,
         switcherDefaults: UserDefaults = .standard,
         chatTiming: AgentChatStore.Timing = AgentChatStore.Timing(),
-        chatNow: @escaping @Sendable () -> Date = { Date() }
+        chatNow: @escaping @Sendable () -> Date = { Date() },
+        maximumHiddenChatStores: Int = ConsoleStore.defaultMaximumHiddenChatStores,
+        makeProjectedTranscriptClient: (@Sendable (Host) -> ProjectedTranscriptClient?)? = nil
     ) {
+        self.maximumHiddenChatStores = max(0, maximumHiddenChatStores)
+        self.makeProjectedTranscriptClient = makeProjectedTranscriptClient
         self.coreLinuxChatPrograms = coreLinuxChatPrograms
         self.coreMacOSChatPrograms = coreMacOSChatPrograms
         self.coreWindowsChatPrograms = coreWindowsChatPrograms
@@ -497,6 +513,13 @@ final class ConsoleStore {
                 rex.adoptSocket(of: host)
             }
         }
+        if !catalogHosts.isEmpty {
+            hasSeenCatalogHosts = true
+        }
+        if let prioritizedHostID = prioritizedColdOpenAgentID?.hostID, incoming[prioritizedHostID] != nil {
+            cachedChats.prioritize(hostID: prioritizedHostID)
+        }
+        cachedChats.setHosts(hosts)
         if let hostsOutOfSight {
             let retained = hostsOutOfSight.union(hosts.lazy.filter { $0.serverKind == .herdrCore }.map(\.id))
             // A tmux or Rex Host's server instance is kept where a core Host's core id is.
@@ -511,19 +534,18 @@ final class ConsoleStore {
             // Chats or downloaded files.
             if !retainedHosts.isEmpty || hasSeenCatalogHosts {
                 dismissedLaunchNotices.retainHosts(retainedHosts)
-                chatCacheRetention = Task { [previous = chatCacheRetention, chatCache, hostFileCache] in
+                chatCacheRetention = Task(priority: .utility) { [previous = chatCacheRetention, cachedChats, chatCache, hostFileCache] in
                     await previous?.value
+                    await cachedChats.waitForPrioritizedRestores()
                     await chatCache.retainHosts(retainedHosts)
                     await hostFileCache.retainHosts(retainedHosts)
                 }
             }
         }
-        if !catalogHosts.isEmpty {
-            hasSeenCatalogHosts = true
-        }
-        cachedChats.setHosts(hosts)
         gitHub.setCatalog(catalogHosts, hostsOutOfSight: hostsOutOfSight)
         for id in projections.keys where incoming[id] != projections[id]?.host {
+            projectedTranscriptClients[id] = nil
+            clearFastOpenTailCache(for: id)
             chatPrefetchTasks[id]?.cancel()
             chatPrefetchTasks[id] = nil
             chatPrefetchActiveAgent[id] = nil
@@ -687,6 +709,8 @@ final class ConsoleStore {
         for store in chatStores.values where !store.isVisible {
             store.shedInactiveMemory()
         }
+        fastOpenTailCache.removeAll()
+        fastOpenTailOrder.removeAll()
         skillsCache.removeAll()
         agyModelsCache.removeAll()
         accountDirectoriesCache.removeAll()
@@ -1492,6 +1516,7 @@ final class ConsoleStore {
     /// Agent and its Host entry last. Nil when the Host is not in the
     /// catalog or the program has no transcript adapter.
     func chatStore(for agent: ConsoleAgent, program: ChatProgram) -> AgentChatStore? {
+        prioritizeColdOpen(for: agent.id)
         let capabilities = capabilities(for: agent.hostID)
         let savedChat = isSavedChat(agent.id)
         let checksAntigravity = program == .agy && capabilities.requiresBoundAntigravity
@@ -1499,6 +1524,7 @@ final class ConsoleStore {
            antigravityChat(for: agent.id) == .checking, let existing = chatStores[agent.id], existing.program == program
         {
             touchChatStore(agent.id)
+            pruneHiddenChatStores(limit: maximumHiddenChatStores)
             return existing
         }
         guard savedChat
@@ -1506,6 +1532,7 @@ final class ConsoleStore {
         else { return nil }
         if let existing = chatStores[agent.id], existing.program == program {
             touchChatStore(agent.id)
+            pruneHiddenChatStores(limit: maximumHiddenChatStores)
             return existing
         }
         guard let hostProjection = projections[agent.hostID], let adapter = chatAdapter(program) else {
@@ -1675,8 +1702,11 @@ final class ConsoleStore {
             }
         }
         source.onDidBecomeVisible = { [weak self] in
-            self?.touchChatStore(agent.id)
-            self?.preemptBackgroundPrefetchForVisibleChat(agent.id)
+            guard let self else { return }
+            self.prioritizeColdOpen(for: agent.id)
+            self.touchChatStore(agent.id)
+            self.pruneHiddenChatStores(limit: self.maximumHiddenChatStores)
+            self.preemptBackgroundPrefetchForVisibleChat(agent.id)
         }
         source.onWillPerformVisibleRead = { [weak self] in
             self?.preemptBackgroundPrefetchForVisibleChat(agent.id)
@@ -1706,7 +1736,7 @@ final class ConsoleStore {
         if !isActive { store.suspend() }
         chatStores[agent.id] = store
         touchChatStore(agent.id)
-        pruneHiddenChatStores(limit: Self.maximumHiddenChatStores)
+        pruneHiddenChatStores(limit: maximumHiddenChatStores)
         return store
     }
 
@@ -1715,18 +1745,34 @@ final class ConsoleStore {
         chatStoreRecency[id] = chatStoreAccessSequence
     }
 
+    private func hasInFlightSendOrPendingEcho(for id: ConsoleAgent.ID, store: AgentChatStore) -> Bool {
+        if store.sendStatuses.values.contains(where: { $0 == .awaiting }) {
+            return true
+        }
+        if let composer = composerSessions[id]?.composer {
+            if composer.messages.contains(where: { $0.state == .sending }) || composer.hasPendingImages {
+                return true
+            }
+        }
+        return false
+    }
+
     private func shedHiddenChatStore(_ id: ConsoleAgent.ID, store: AgentChatStore) {
         store.end()
+        store.shedInactiveMemory()
         chatStores[id] = nil
         chatStoreRecency[id] = nil
         chatSessionEventRevisions[id] = nil
     }
 
     private func pruneHiddenChatStores(limit: Int) {
+        let shownIDs = Set(agentViewers.values.map(\.agent))
         let eligible = chatStores.compactMap { id, store -> (id: ConsoleAgent.ID, store: AgentChatStore, recency: UInt64)? in
             guard !store.isVisible,
+                !shownIDs.contains(id),
                 chatPrefetchActiveAgent[id.hostID] != id,
-                !store.hasRunningBackgroundWork
+                !store.hasRunningBackgroundWork,
+                !hasInFlightSendOrPendingEcho(for: id, store: store)
             else { return nil }
             return (id, store, chatStoreRecency[id] ?? 0)
         }
@@ -1735,6 +1781,77 @@ final class ConsoleStore {
         for entry in ordered.prefix(eligible.count - limit) {
             shedHiddenChatStore(entry.id, store: entry.store)
         }
+    }
+
+    // MARK: - Cold-Open Prioritization & Fast-Open Tail Cache
+
+    /// Prioritizes restoring `agentID`'s Host directory and tail cache ahead of
+    /// background host restores so tapping a notification or row opens immediately.
+    func prioritizeColdOpen(for agentID: ConsoleAgent.ID) {
+        prioritizedColdOpenAgentID = agentID
+        cachedChats.prioritize(hostID: agentID.hostID)
+    }
+
+    func projectedTranscriptClient(for hostID: Host.ID) -> ProjectedTranscriptClient? {
+        if let existing = projectedTranscriptClients[hostID] {
+            return existing
+        }
+        guard let host = projections[hostID]?.host ?? catalogHost(hostID),
+              let created = makeProjectedTranscriptClient?(host)
+        else { return nil }
+        projectedTranscriptClients[hostID] = created
+        return created
+    }
+
+    func setProjectedTranscriptClient(_ client: ProjectedTranscriptClient?, for hostID: Host.ID) {
+        projectedTranscriptClients[hostID] = client
+    }
+
+    func projectedSwarmFetcher(
+        for hostID: Host.ID
+    ) -> (@Sendable (_ brainDir: String, _ afterRev: Int) async throws -> ProjectedSwarmResponse?)? {
+        guard let client = projectedTranscriptClient(for: hostID) else { return nil }
+        return AgySwarmFollower.projectedFetcher(using: client)
+    }
+
+    func fastOpenTailSnapshot(for agentID: ConsoleAgent.ID) -> ProjectedTailResponse? {
+        guard let hit = fastOpenTailCache[agentID] else { return nil }
+        fastOpenTailOrder.removeAll { $0 == agentID }
+        fastOpenTailOrder.append(agentID)
+        return hit
+    }
+
+    func recordFastOpenTailSnapshot(_ tail: ProjectedTailResponse, for agentID: ConsoleAgent.ID) {
+        fastOpenTailCache[agentID] = tail
+        fastOpenTailOrder.removeAll { $0 == agentID }
+        fastOpenTailOrder.append(agentID)
+        while fastOpenTailOrder.count > Self.maximumFastOpenTailEntries {
+            let evicted = fastOpenTailOrder.removeFirst()
+            fastOpenTailCache[evicted] = nil
+        }
+    }
+
+    func loadFastOpenTail(
+        for agentID: ConsoleAgent.ID,
+        transcriptPath: String,
+        limit: Int = 50
+    ) async -> ProjectedTailResponse? {
+        prioritizeColdOpen(for: agentID)
+        if let client = projectedTranscriptClient(for: agentID.hostID),
+           let tail = await client.tailIfAvailable(path: transcriptPath, limit: limit)
+        {
+            recordFastOpenTailSnapshot(tail, for: agentID)
+            return tail
+        }
+        return fastOpenTailSnapshot(for: agentID)
+    }
+
+    private func clearFastOpenTailCache(for hostID: Host.ID) {
+        let keys = fastOpenTailCache.keys.filter { $0.hostID == hostID }
+        for key in keys {
+            fastOpenTailCache[key] = nil
+        }
+        fastOpenTailOrder.removeAll { $0.hostID == hostID }
     }
 
     /// Chat's Stop for this Agent (ADR 0024). On a herdr-core Template's Terminal
@@ -2527,10 +2644,14 @@ final class ConsoleStore {
         let previous = agentViewers[viewer]?.agent
         guard previous != shown else { return }
         agentViewers[viewer] = shown.map { AgentViewer(agent: $0, scene: scene) }
-        if let shown { unread.opened(shown) }
+        if let shown {
+            unread.opened(shown)
+            prioritizeColdOpen(for: shown)
+        }
         for hostID in Set([previous?.hostID, shown?.hostID].compactMap(\.self)) {
             projections[hostID]?.setShownAgents(shownAgents(on: hostID))
         }
+        pruneHiddenChatStores(limit: maximumHiddenChatStores)
         flushScheduledRebuild()
     }
 
@@ -4836,7 +4957,7 @@ final class ConsoleStore {
                             needsRetry = true
                         }
                     }
-                    pruneHiddenChatStores(limit: Self.maximumHiddenChatStores)
+                    pruneHiddenChatStores(limit: maximumHiddenChatStores)
                 }
                 if needsRetry { try? await Task.sleep(for: chatPrefetchRetryDelay) }
                 guard !Task.isCancelled, projections[host.id] === projection else { return }

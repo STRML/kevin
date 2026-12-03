@@ -20,6 +20,10 @@ final class ConsoleChatCache {
     @ObservationIgnored private let writeDebounce: Duration
     @ObservationIgnored private var hosts: [Host.ID: Host] = [:]
     @ObservationIgnored private var loads: [Host.ID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var prioritizedHostIDs: [Host.ID] = []
+    @ObservationIgnored private var activePrioritizedLoadHostIDs: Set<Host.ID> = []
+    @ObservationIgnored private var pendingRestoreHosts: [Host] = []
+    @ObservationIgnored private var backgroundRestoreTask: Task<Void, Never>?
     @ObservationIgnored private var writes: [Host.ID: Task<Void, Never>] = [:]
     @ObservationIgnored private var debounceTasks: [Host.ID: Task<Void, Never>] = [:]
     @ObservationIgnored private var pendingDirectoryContents:
@@ -29,6 +33,9 @@ final class ConsoleChatCache {
     /// Live updates must merge with the disk directory, not cancel its
     /// restore before a missing session field can reuse a known binding.
     @ObservationIgnored private var pendingUpdates: [Host.ID: [Update]] = [:]
+    #if DEBUG
+    @ObservationIgnored private(set) var restoredHostOrderForTesting: [Host.ID] = []
+    #endif
 
     private enum Update {
         case snapshot(
@@ -57,12 +64,43 @@ final class ConsoleChatCache {
         self.writeDebounce = writeDebounce
     }
 
+    /// Promotes `hostID` ahead of any queued background directory restores so
+    /// cold-opening an agent from a notification or the Agents list does not
+    /// wait behind other hosts' cache directories.
+    func prioritize(hostID: Host.ID) {
+        prioritizedHostIDs.removeAll { $0 == hostID }
+        prioritizedHostIDs.insert(hostID, at: 0)
+        if prioritizedHostIDs.count > 4 {
+            prioritizedHostIDs.removeLast(prioritizedHostIDs.count - 4)
+        }
+        guard let queuedIndex = pendingRestoreHosts.firstIndex(where: { $0.id == hostID }) else {
+            return
+        }
+        let host = pendingRestoreHosts.remove(at: queuedIndex)
+        guard hosts[host.id] == host, loads[host.id] == nil else { return }
+        startHostDirectoryLoad(host, prioritized: true, priority: .userInitiated)
+    }
+
+    /// Waits for any currently prioritized host directory restores to finish so
+    /// low-priority cache retention sweeps don't contend with a tapped cold open.
+    func waitForPrioritizedRestores() async {
+        while !activePrioritizedLoadHostIDs.isEmpty {
+            let activeTasks = activePrioritizedLoadHostIDs.compactMap { loads[$0] }
+            guard !activeTasks.isEmpty else { break }
+            for task in activeTasks {
+                await task.value
+            }
+        }
+    }
+
     func setHosts(_ next: [Host]) {
         let incoming = Dictionary(next.map { ($0.id, $0) }) { _, last in last }
         var removedAny = false
         for id in hosts.keys where hosts[id] != incoming[id] {
             loads[id]?.cancel()
             loads[id] = nil
+            activePrioritizedLoadHostIDs.remove(id)
+            pendingRestoreHosts.removeAll { $0.id == id }
             restoringHosts.remove(id)
             flushPendingDirectoryWrite(for: id)
             if records[id] != nil || structures[id] != nil || sidebarSnapshots[id] != nil {
@@ -80,25 +118,105 @@ final class ConsoleChatCache {
         if removedAny {
             onChange?(nil)
         }
+        guard !changed.isEmpty else { return }
+
         for host in changed {
-            let revision = revisions[host.id, default: 0]
             restoringHosts.insert(host.id)
-            loads[host.id] = Task { [weak self, cache] in
-                let saved = await cache.loadAgentDirectory(for: host)
-                guard !Task.isCancelled, let self, hosts[host.id] == host,
-                    revisions[host.id, default: 0] == revision else { return }
-                let changedLoaded =
-                    records[host.id] != saved.agents || structures[host.id] != saved.workspaces
-                    || sidebarSnapshots[host.id] != saved.sidebarSnapshot
-                records[host.id] = saved.agents
-                structures[host.id] = saved.workspaces
-                sidebarSnapshots[host.id] = saved.sidebarSnapshot
-                loads[host.id] = nil
-                applyPendingUpdates(on: host)
-                if changedLoaded {
-                    onChange?(host.id)
+        }
+
+        let priorityRanks = Dictionary(
+            prioritizedHostIDs.enumerated().map { ($0.element, $0.offset) }
+        ) { first, _ in first }
+        let sortedChanged = changed.sorted { lhs, rhs in
+            let lhsRank = priorityRanks[lhs.id] ?? .max
+            let rhsRank = priorityRanks[rhs.id] ?? .max
+            if lhsRank != rhsRank { return lhsRank < rhsRank }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+
+        var deferred: [Host] = []
+        for host in sortedChanged {
+            if priorityRanks[host.id] != nil {
+                startHostDirectoryLoad(host, prioritized: true, priority: .userInitiated)
+            } else {
+                deferred.append(host)
+            }
+        }
+
+        if deferred.count == 1, activePrioritizedLoadHostIDs.isEmpty, pendingRestoreHosts.isEmpty,
+           let single = deferred.first
+        {
+            startHostDirectoryLoad(single, prioritized: false, priority: nil)
+        } else if !deferred.isEmpty {
+            let deferredIDs = Set(deferred.map(\.id))
+            pendingRestoreHosts.removeAll { deferredIDs.contains($0.id) }
+            pendingRestoreHosts.append(contentsOf: deferred)
+            scheduleBackgroundRestores()
+        }
+    }
+
+    private func isRestorePending(for hostID: Host.ID) -> Bool {
+        loads[hostID] != nil || pendingRestoreHosts.contains { $0.id == hostID }
+    }
+
+    @discardableResult
+    private func startHostDirectoryLoad(
+        _ host: Host,
+        prioritized: Bool,
+        priority: TaskPriority?
+    ) -> Task<Void, Never> {
+        let revision = revisions[host.id, default: 0]
+        restoringHosts.insert(host.id)
+        if prioritized {
+            activePrioritizedLoadHostIDs.insert(host.id)
+        }
+        let task = Task(priority: priority) { [weak self, cache] in
+            let saved = await cache.loadAgentDirectory(for: host)
+            guard let self else { return }
+            if prioritized {
+                self.activePrioritizedLoadHostIDs.remove(host.id)
+            }
+            guard !Task.isCancelled, self.hosts[host.id] == host,
+                self.revisions[host.id, default: 0] == revision else { return }
+            #if DEBUG
+            self.restoredHostOrderForTesting.append(host.id)
+            #endif
+            let changedLoaded =
+                self.records[host.id] != saved.agents || self.structures[host.id] != saved.workspaces
+                || self.sidebarSnapshots[host.id] != saved.sidebarSnapshot
+            self.records[host.id] = saved.agents
+            self.structures[host.id] = saved.workspaces
+            self.sidebarSnapshots[host.id] = saved.sidebarSnapshot
+            self.loads[host.id] = nil
+            self.applyPendingUpdates(on: host)
+            if changedLoaded {
+                self.onChange?(host.id)
+            }
+            self.restoringHosts.remove(host.id)
+        }
+        loads[host.id] = task
+        return task
+    }
+
+    private func scheduleBackgroundRestores() {
+        guard backgroundRestoreTask == nil, !pendingRestoreHosts.isEmpty else { return }
+        backgroundRestoreTask = Task(priority: .utility) { [weak self] in
+            while !Task.isCancelled, let strongSelf = self {
+                await strongSelf.waitForPrioritizedRestores()
+                guard !Task.isCancelled, !strongSelf.pendingRestoreHosts.isEmpty else { break }
+                let nextHost = strongSelf.pendingRestoreHosts.removeFirst()
+                guard strongSelf.hosts[nextHost.id] == nextHost, strongSelf.loads[nextHost.id] == nil else {
+                    continue
                 }
-                restoringHosts.remove(host.id)
+                let task = strongSelf.startHostDirectoryLoad(nextHost, prioritized: false, priority: .utility)
+                await task.value
+                await Task.yield()
+            }
+            if let strongSelf = self {
+                strongSelf.backgroundRestoreTask = nil
+                if !Task.isCancelled, !strongSelf.pendingRestoreHosts.isEmpty {
+                    strongSelf.scheduleBackgroundRestores()
+                }
             }
         }
     }
@@ -109,7 +227,7 @@ final class ConsoleChatCache {
     /// still belongs to the Host, live updates queue as during the initial
     /// restore. A load already in flight reads the current trust itself.
     func revalidate(on host: Host) {
-        guard hosts[host.id] == host, loads[host.id] == nil else { return }
+        guard hosts[host.id] == host, !isRestorePending(for: host.id) else { return }
         debounceTasks.removeValue(forKey: host.id)?.cancel()
         let pendingWrite = pendingDirectoryContents.removeValue(forKey: host.id)
         let revision = revisions[host.id, default: 0]
@@ -168,7 +286,7 @@ final class ConsoleChatCache {
         on host: Host
     ) {
         guard hosts[host.id] == host else { return }
-        if loads[host.id] != nil {
+        if isRestorePending(for: host.id) {
             pendingUpdates[host.id, default: []].append(
                 .snapshot(
                     agents, conversationTitles: conversationTitles, coreScope: coreScope,
@@ -235,7 +353,7 @@ final class ConsoleChatCache {
         guard hosts[host.id] == host, fresh.paneID == snapshot.agent.paneID,
             fresh.terminalID == snapshot.agent.terminalID, fresh.workspaceID == snapshot.agent.workspaceID,
             fresh.tabID == snapshot.agent.tabID, fresh.kind == snapshot.agent.kind else { return }
-        if loads[host.id] != nil {
+        if isRestorePending(for: host.id) {
             pendingUpdates[host.id, default: []].append(
                 .confirmation(fresh, snapshot, conversationTitle: conversationTitle, coreScope: coreScope))
             return
@@ -266,7 +384,7 @@ final class ConsoleChatCache {
     /// checkout of the saved structure keeps it.
     func record(_ branch: CheckoutHead.Branch, atCheckoutPath path: String, on host: Host) {
         guard hosts[host.id] == host else { return }
-        if loads[host.id] != nil {
+        if isRestorePending(for: host.id) {
             pendingUpdates[host.id, default: []].append(.branch(branch, checkoutPath: path))
             return
         }
@@ -287,7 +405,7 @@ final class ConsoleChatCache {
     /// the plugin file was absent).
     func record(sidebarSnapshot: AgentRowLayoutSnapshot?, on host: Host) {
         guard hosts[host.id] == host else { return }
-        if loads[host.id] != nil {
+        if isRestorePending(for: host.id) {
             pendingUpdates[host.id, default: []].append(.sidebarSnapshot(sidebarSnapshot))
             return
         }
@@ -303,7 +421,7 @@ final class ConsoleChatCache {
     /// later snapshot still lists the Agent if it is running on the Host.
     func remove(paneID: String, on host: Host) {
         guard hosts[host.id] == host else { return }
-        if loads[host.id] != nil {
+        if isRestorePending(for: host.id) {
             pendingUpdates[host.id, default: []].append(.removal(paneID: paneID))
             return
         }
@@ -357,6 +475,7 @@ final class ConsoleChatCache {
     }
 
     func cachedSession(for agent: Agent, on host: Host, coreScope: String? = nil) async -> AgentSessionInfo? {
+        prioritize(hostID: host.id)
         await loads[host.id]?.value
         guard !Task.isCancelled, hosts[host.id] == host else { return nil }
         return records[host.id]?.first {
@@ -377,7 +496,17 @@ final class ConsoleChatCache {
     }
 
     func settled() async {
-        for task in Array(loads.values) { await task.value }
+        while backgroundRestoreTask != nil || !loads.isEmpty || !pendingRestoreHosts.isEmpty {
+            if !pendingRestoreHosts.isEmpty, backgroundRestoreTask == nil {
+                scheduleBackgroundRestores()
+            }
+            if let backgroundRestoreTask {
+                await backgroundRestoreTask.value
+            }
+            for task in Array(loads.values) {
+                await task.value
+            }
+        }
         for id in Array(pendingDirectoryContents.keys) {
             flushPendingDirectoryWrite(for: id)
         }
@@ -434,6 +563,9 @@ final class ConsoleChatCache {
         revisions[host.id, default: 0] += 1
         loads[host.id]?.cancel()
         loads[host.id] = nil
+        activePrioritizedLoadHostIDs.remove(host.id)
+        pendingRestoreHosts.removeAll { $0.id == host.id }
+        restoringHosts.remove(host.id)
         guard
             records[host.id] != next || structures[host.id] != structure
                 || sidebarSnapshots[host.id] != sidebarSnapshot
