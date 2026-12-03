@@ -54,11 +54,22 @@ extension ConsoleView {
                 ContentUnavailableView {
                     Label("No Results for \u{201C}\(agentSearchText)\u{201D}", systemImage: "magnifyingglass")
                 } description: {
-                    Text("The status filter is on.")
+                    Text(
+                        listPresentation.statusFilter.isEmpty
+                            ? String(localized: "The unread filter is on.")
+                            : listPresentation.showsUnreadOnly
+                                ? String(localized: "The status and unread filters are on.")
+                                : String(localized: "The status filter is on."))
                 } actions: {
-                    Button("Show All Statuses") { listPresentation.clearAgentFilters() }
-                        .hoverEffect(.highlight)
-                        .accessibilityIdentifier("agents.status-filter.clear-search")
+                    Button(
+                        listPresentation.statusFilter.isEmpty
+                            ? String(localized: "Show All")
+                            : String(localized: "Show All Statuses")
+                    ) {
+                        listPresentation.clearAgentFilters()
+                    }
+                    .hoverEffect(.highlight)
+                    .accessibilityIdentifier("agents.status-filter.clear-search")
                 }
             } else {
                 ContentUnavailableView.search(text: agentSearchText)
