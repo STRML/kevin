@@ -67,7 +67,19 @@ struct AgentCardView: View {
     /// has no capsule.
     private var showsStatusBadge: Bool { saved == nil && agent.agent.status.displayTitle != nil }
 
-    private var isCompactDefaultLayout: Bool { lead == .row && layout == .consoleDefault }
+    private var isCompactDefaultLayout: Bool {
+        guard lead == .row else { return false }
+        if layout == .consoleDefault { return true }
+        return Self.trimmingEmptyTrailingRows(layout.rows) == AgentRowLayout.consoleDefault.rows
+            && Self.trimmingEmptyTrailingRows(layout.effectiveTrailing)
+                == Self.trimmingEmptyTrailingRows(AgentRowLayout.defaultTrailing)
+            && layout.rowGap == 0
+            && layout.rowsByAgent.isEmpty
+    }
+
+    private static func trimmingEmptyTrailingRows(_ rows: [AgentRow]) -> [AgentRow] {
+        Array(rows.reversed().drop(while: \.isEmpty).reversed())
+    }
 
     private var showsCompactStatusBadge: Bool {
         guard saved == nil else { return false }
@@ -284,8 +296,15 @@ struct AgentCardView: View {
                     .lineLimit(1)
                     .layoutPriority(0.9)
             }
-            if let visibleFolder, segments.repo != nil || segments.workspace != nil {
-                Text(verbatim: "/\(visibleFolder)")
+            if let visibleFolder {
+                let prefix = if segments.repo != nil || (segments.workspace != nil && agent.repositoryCheckout != nil) {
+                    "/"
+                } else if segments.workspace != nil {
+                    RenderedToken.separator.text
+                } else {
+                    ""
+                }
+                Text(verbatim: "\(prefix)\(visibleFolder)")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
@@ -993,7 +1012,7 @@ struct AgentCardMetadataSegments: Equatable, Sendable {
         } else {
             rawRepo
         }
-        let folder = resolvedFolder(for: agent, repoName: rawRepo)
+        let folder = resolvedFolder(for: agent, repoName: rawRepo, workspace: workspace)
         let host = showsHost && !hiddenTokens.contains(.host) ? nonemptyTrimmed(agent.hostName) : nil
         return AgentCardMetadataSegments(workspace: workspace, repo: repo, folder: folder, host: host)
     }
@@ -1004,13 +1023,27 @@ struct AgentCardMetadataSegments: Equatable, Sendable {
         return nonemptyTrimmed(RemoteHostPath.lastComponent(of: dir))
     }
 
-    private static func resolvedFolder(for agent: ConsoleAgent, repoName: String?) -> String? {
-        guard let checkout = agent.repositoryCheckout,
-              let repo = repoName ?? nonemptyTrimmed(checkout.repoName),
-              let rawDir = nonemptyTrimmed(agent.directory) ?? nonemptyTrimmed(agent.agent.cwd)
-        else { return nil }
+    private static func resolvedFolder(
+        for agent: ConsoleAgent,
+        repoName: String?,
+        workspace: String?
+    ) -> String? {
+        guard let rawDir = nonemptyTrimmed(agent.directory) ?? nonemptyTrimmed(agent.agent.cwd) else {
+            return nil
+        }
         let cleanDir = strippingTrailingSeparators(rawDir)
         guard !cleanDir.isEmpty else { return nil }
+        guard let checkout = agent.repositoryCheckout,
+              let repo = repoName ?? nonemptyTrimmed(checkout.repoName) else {
+            // Non-git or pre-checkout fallback: derive leaf folder when meaningful and distinct from workspace.
+            guard cleanDir != "/", cleanDir != "~" else { return nil }
+            guard let leaf = nonemptyTrimmed(RemoteHostPath.lastComponent(of: cleanDir)),
+                  leaf != "/", leaf != "\\" else { return nil }
+            if let workspace, workspace.caseInsensitiveCompare(leaf) == .orderedSame {
+                return nil
+            }
+            return leaf
+        }
         if let checkoutPath = nonemptyTrimmed(checkout.checkoutPath) {
             let cleanCheckout = strippingTrailingSeparators(checkoutPath)
             if cleanDir == cleanCheckout { return nil }

@@ -303,8 +303,28 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
                 if updateSummaryCells(inventory) { onActivityChange() }
                 return
             }
+            let terminals = inventory.uniqueTerminals
             let rows = ConsolePaneRowBuilder(host: host, inventory: CmuxOrganization.snapshot(inventory))
-            let agents = rows.agentRows(liveChange: { _ in nil })
+            var agents = rows.agentRows(liveChange: { _ in nil })
+            for (pane, row) in agents {
+                guard let checkout = terminals[pane]?.consoleCheckout else { continue }
+                var updated = ConsoleAgent(
+                    hostID: row.hostID,
+                    hostName: row.hostName,
+                    agent: row.agent,
+                    workspaceLabel: row.workspaceLabel,
+                    repositoryCheckout: checkout,
+                    backend: row.backend,
+                    hostUsername: row.hostUsername,
+                    tabLabel: row.tabLabel,
+                    tabPosition: row.tabPosition,
+                    workspaceTabCount: row.workspaceTabCount,
+                    tabPaneCount: row.tabPaneCount,
+                    snapshotOrder: row.snapshotOrder,
+                    paneLabel: row.paneLabel)
+                updated.startsTerminalsInWindowsDirectories = row.startsTerminalsInWindowsDirectories
+                agents[pane] = updated
+            }
             terminalsByPane = rows.terminalRows(agents: agents, liveChange: { _ in nil })
             agentsByPane = agents
             updateSummaryCells(inventory)
@@ -799,6 +819,21 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     func paneExists(_ paneID: String) async throws -> Bool {
         guard !isAwaitingSnapshot else { throw CmuxFailure.notConnected }
         return terminalsByPane[paneID] != nil
+    }
+}
+
+private extension CmuxInventory.Terminal {
+    var consoleCheckout: RepositoryCheckout? {
+        guard let repoName = repoName?.trimmingCharacters(in: .whitespacesAndNewlines), !repoName.isEmpty,
+              let repoRoot = repoRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !repoRoot.isEmpty,
+              let checkoutPath = checkoutPath?.trimmingCharacters(in: .whitespacesAndNewlines), !checkoutPath.isEmpty
+        else { return nil }
+        return RepositoryCheckout(
+            repoKey: repoRoot,
+            repoName: repoName,
+            repoRoot: repoRoot,
+            checkoutPath: checkoutPath,
+            isLinkedWorktree: isLinkedWorktree)
     }
 }
 

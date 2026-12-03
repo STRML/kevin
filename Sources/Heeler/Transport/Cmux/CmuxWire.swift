@@ -350,6 +350,10 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
         /// surviving member, and the command `ps` names it by.
         let foregroundPID: Int?
         let foregroundExecutable: String?
+        let repoName: String?
+        let repoRoot: String?
+        let checkoutPath: String?
+        let isLinkedWorktree: Bool
         fileprivate(set) var summary: CmuxAgentSummary?
         fileprivate(set) var outputAt: Int?
 
@@ -363,6 +367,10 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
             case isReady = "is_ready"
             case agentSource = "agent_source"
             case agentState = "agent_state"
+            case repoName = "repo_name"
+            case repoRoot = "repo_root"
+            case checkoutPath = "checkout_path"
+            case isLinkedWorktree = "is_linked_worktree"
         }
 
         init(from decoder: any Decoder) throws {
@@ -377,6 +385,10 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
             tty = try values.decodeIfPresent(String.self, forKey: .tty)
             foregroundPID = try values.decodeIfPresent(Int.self, forKey: .foregroundPID)
             foregroundExecutable = try values.decodeIfPresent(String.self, forKey: .foregroundExecutable)
+            repoName = try values.decodeIfPresent(String.self, forKey: .repoName)
+            repoRoot = try values.decodeIfPresent(String.self, forKey: .repoRoot)
+            checkoutPath = try values.decodeIfPresent(String.self, forKey: .checkoutPath)
+            isLinkedWorktree = try values.decodeIfPresent(Bool.self, forKey: .isLinkedWorktree) ?? false
             summary = try? values.decode(CmuxAgentSummary.self, forKey: .summary)
             if let stamp = try? values.decode(Int.self, forKey: .outputAt), (1...253_402_300_799_999).contains(stamp) {
                 outputAt = stamp

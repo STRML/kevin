@@ -670,6 +670,50 @@ class InventoryTests(unittest.TestCase):
         self.assertGreater(painted.count("grid"), 20)
         self.assertGreaterEqual(painted.count("alive"), 3)
 
+    def test_inventory_resolves_git_repo_subfolder_worktree_and_nongit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "widget-api"
+            sub = repo / "Sources" / "Server"
+            wt_dir = root / "widget-api-wt"
+            wt_sub = wt_dir / "Sources"
+            plain = root / "scratch-notes"
+            for path in (sub, wt_sub, plain, repo / ".git" / "worktrees" / "wt1"):
+                path.mkdir(parents=True)
+            (repo / ".git" / "worktrees" / "wt1" / "commondir").write_text("../..\n")
+            (wt_dir / ".git").write_text(f"gitdir: {repo / '.git' / 'worktrees' / 'wt1'}\n")
+
+            fake = FakeCmux()
+            t_repo_root = dict(fake.workspaces[0]["terminals"][0], id=ONE, current_directory=str(repo))
+            t_repo_sub = dict(fake.workspaces[0]["terminals"][1], id=TWO, current_directory=str(sub))
+            t_wt = dict(fake.workspaces[0]["terminals"][0], id=NEW, current_directory=str(wt_sub))
+            t_plain = dict(fake.workspaces[0]["terminals"][1], id="55555555-5555-4555-8555-555555555555",
+                           current_directory=str(plain))
+            fake.workspaces[0]["terminals"] = [t_repo_root, t_repo_sub, t_wt, t_plain]
+
+            loop = Loop(self, fake=fake)
+            inventory = loop.expect("inventory")
+            by_id = {t["id"]: t for t in inventory["workspaces"][0]["terminals"]}
+
+            self.assertEqual(by_id[ONE]["repo_name"], "widget-api")
+            self.assertEqual(by_id[ONE]["repo_root"], str(repo))
+            self.assertEqual(by_id[ONE]["checkout_path"], str(repo))
+            self.assertFalse(by_id[ONE]["is_linked_worktree"])
+
+            self.assertEqual(by_id[TWO]["repo_name"], "widget-api")
+            self.assertEqual(by_id[TWO]["repo_root"], str(repo))
+            self.assertEqual(by_id[TWO]["checkout_path"], str(repo))
+            self.assertFalse(by_id[TWO]["is_linked_worktree"])
+
+            self.assertEqual(by_id[NEW]["repo_name"], "widget-api")
+            self.assertEqual(by_id[NEW]["repo_root"], str(repo))
+            self.assertEqual(by_id[NEW]["checkout_path"], str(wt_dir))
+            self.assertTrue(by_id[NEW]["is_linked_worktree"])
+
+            nongit = by_id["55555555-5555-4555-8555-555555555555"]
+            for key in ("repo_name", "repo_root", "checkout_path", "is_linked_worktree"):
+                self.assertNotIn(key, nongit)
+
 
 class ForegroundTests(unittest.TestCase):
     def foreground(self, event, surface=ONE):

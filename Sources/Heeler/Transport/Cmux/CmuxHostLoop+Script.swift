@@ -42,6 +42,8 @@ TIMING = {
     # How long to wait before asking cmux for its boot again, and how long it has to answer.
     "boot_retry": 30.0,
     "boot_call": 1.0,
+    # How often to re-walk git repository metadata for unchanged working directories.
+    "git_cache": 5.0,
     # How old the summaries file may be: the Helper keeps writing it while it runs.
     "summary_age": 90.0,
     # Raw wheel events, one SGR event a command, stay off until cmux is known not to queue them.
@@ -863,6 +865,82 @@ def launch_of(command, state):
     return fields, path
 
 
+def resolve_git_repo(cwd):
+    """Walk up from cwd to find the enclosing git checkout or linked worktree."""
+    if not cwd:
+        return None
+    expanded = os.path.expanduser(cwd)
+    if not os.path.isabs(expanded):
+        return None
+    cur = os.path.abspath(expanded)
+    for _ in range(64):
+        dotgit = os.path.join(cur, ".git")
+        try:
+            st = os.lstat(dotgit)
+        except OSError:
+            st = None
+        if st is not None:
+            if stat.S_ISDIR(st.st_mode):
+                return {
+                    "repo_name": os.path.basename(cur) or cur,
+                    "repo_root": cur,
+                    "checkout_path": cur,
+                    "is_linked_worktree": False,
+                }
+            if stat.S_ISREG(st.st_mode):
+                return parse_gitdir_file(dotgit, cur)
+            return None
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return None
+
+
+def parse_gitdir_file(dotgit_path, checkout_path):
+    try:
+        with open(dotgit_path, "rb") as handle:
+            raw = handle.read(4096)
+    except OSError:
+        return None
+    lines = raw.splitlines()
+    first = lines[0].decode("utf-8", errors="replace").strip() if lines else ""
+    if not first.lower().startswith("gitdir:"):
+        return None
+    target = first[len("gitdir:"):].strip()
+    if not target:
+        return None
+    if not os.path.isabs(target):
+        target = os.path.normpath(os.path.join(checkout_path, target))
+    else:
+        target = os.path.normpath(target)
+    repo_root = None
+    is_worktree = False
+    try:
+        with open(os.path.join(target, "commondir"), "rb") as handle:
+            rel = handle.read(4096).decode("utf-8", errors="replace").strip()
+        if rel:
+            common_git = rel if os.path.isabs(rel) else os.path.normpath(os.path.join(target, rel))
+            if os.path.basename(common_git) == ".git":
+                repo_root = os.path.dirname(common_git)
+                is_worktree = repo_root != checkout_path
+    except OSError:
+        pass
+    if repo_root is None:
+        marker = os.sep + ".git" + os.sep + "worktrees" + os.sep
+        if marker in target:
+            repo_root = target.split(marker, 1)[0] or "/"
+            is_worktree = True
+        else:
+            repo_root = checkout_path
+    return {
+        "repo_name": os.path.basename(repo_root) or repo_root,
+        "repo_root": repo_root,
+        "checkout_path": checkout_path,
+        "is_linked_worktree": is_worktree,
+    }
+
+
 def pick(value, keys):
     return {key: value.get(key) for key in keys}
 
@@ -907,6 +985,7 @@ class Loop:
         self.statuses_checked_at = -math.inf
         self.statuses_wrote = None
         self.status_occupants = {}
+        self.git_repos = {}
         self.summary_sent_at = -math.inf
         self.processes = processes
         self.environments = environments
@@ -1175,6 +1254,43 @@ class Loop:
     def occupied_status(self, terminal):
         return self.occupied_from(self.statuses, self.status_occupants, terminal, lambda value, session: (session, value))
 
+    def git_repo_for(self, cwd):
+        if not cwd:
+            return None
+        expanded = os.path.expanduser(cwd)
+        if not os.path.isabs(expanded):
+            return None
+        start = os.path.abspath(expanded)
+        try:
+            start_mtime = os.stat(start).st_mtime_ns
+        except OSError:
+            self.git_repos.pop(cwd, None)
+            return None
+        now = time.monotonic()
+        cached = self.git_repos.get(cwd)
+        if cached is not None:
+            expires_at, cached_start_mtime, cached_dotgit_mtime, info = cached
+            if now < expires_at and cached_start_mtime == start_mtime:
+                if info is None:
+                    return None
+                try:
+                    dotgit_mtime = os.lstat(os.path.join(info["checkout_path"], ".git")).st_mtime_ns
+                except OSError:
+                    dotgit_mtime = None
+                if dotgit_mtime is not None and dotgit_mtime == cached_dotgit_mtime:
+                    return info
+        info = resolve_git_repo(start)
+        dotgit_mtime = None
+        if info is not None:
+            try:
+                dotgit_mtime = os.lstat(os.path.join(info["checkout_path"], ".git")).st_mtime_ns
+            except OSError:
+                dotgit_mtime = None
+        if len(self.git_repos) >= 256:
+            self.git_repos.clear()
+        self.git_repos[cwd] = (now + self.timing.get("git_cache", 5.0), start_mtime, dotgit_mtime, info)
+        return info
+
     def publish(self, listing):
         inventory = inventory_of(listing)
         started = [t["id"] for w in inventory["workspaces"] for t in w["terminals"] if t["is_ready"]]
@@ -1183,9 +1299,13 @@ class Loop:
             return
         self.refresh_summaries()
         for workspace in inventory["workspaces"]:
+            workspace_dir = workspace.get("current_directory")
             for terminal in workspace["terminals"]:
                 tty, pid, command, born = found.get(terminal["id"], (None, None, None, None))
                 terminal.update(tty=tty, foreground_pid=pid, foreground_executable=command)
+                repo_info = self.git_repo_for(terminal.get("current_directory") or workspace_dir)
+                if repo_info is not None:
+                    terminal.update(repo_info)
                 summary = self.occupied(terminal)
                 if summary is not None:
                     terminal["summary"] = summary

@@ -2166,4 +2166,138 @@ struct AgentCardViewCompactLayoutTests {
         let sizing = UIHostingController(rootView: view.ignoresSafeArea()).sizeThatFits(in: CGSize(width: size.width, height: 300))
         #expect(sizing.height <= 76)
     }
+
+    @Test(.timeLimit(.minutes(1))) func cmuxInventoryPopulatesRepositoryCheckoutAndRendersLine2RepoFolderAndNonGitFallback() async throws {
+        let workspaceID = UUID().uuidString
+        let repoPane = UUID().uuidString
+        let nonGitPane = UUID().uuidString
+        let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+        let json: [String: Any] = [
+            "groups": [],
+            "workspaces": [[
+                "id": workspaceID,
+                "window_id": UUID().uuidString,
+                "title": "Backend",
+                "current_directory": "/work/widget-api",
+                "is_selected": true,
+                "is_pinned": false,
+                "unread_count": 0,
+                "has_unread": false,
+                "terminals": [
+                    [
+                        "id": repoPane,
+                        "title": "Fix API handler",
+                        "current_directory": "/work/widget-api/Sources/Server",
+                        "is_focused": true,
+                        "is_ready": true,
+                        "agent_source": "claude_code",
+                        "agent_state": "Running",
+                        "repo_name": "widget-api",
+                        "repo_root": "/work/widget-api",
+                        "checkout_path": "/work/widget-api",
+                        "is_linked_worktree": false,
+                        "summary": ["k": "said", "text": "Patched handler.", "at": nowMs],
+                    ],
+                    [
+                        "id": nonGitPane,
+                        "title": "Draft notes",
+                        "current_directory": "/work/scratch/drafts",
+                        "is_focused": false,
+                        "is_ready": true,
+                        "agent_source": "codex",
+                        "agent_state": "Idle",
+                        "summary": ["k": "said", "text": "Waiting for input.", "at": nowMs - 10_000],
+                    ],
+                ],
+            ]],
+        ]
+        let inventory = try JSONDecoder().decode(CmuxInventory.self, from: JSONSerialization.data(withJSONObject: json))
+        let host = Host(address: "MacBook", username: "dev", serverKind: .cmux)
+        let link = RecordingCmuxTransport()
+        let projection = CmuxConsoleProjection(host: host, connect: { link }, onChange: {})
+        let store = ConsoleStore(makeProjection: { _ in projection })
+        store.setHosts([host])
+        defer {
+            store.setHosts([])
+            projection.end()
+        }
+        projection.start(isActive: true)
+        link.eventsPipe.continuation.yield(.connected(generation: 1, socket: "fixture"))
+        while projection.generation != 1 { try await Task.sleep(for: .milliseconds(5)) }
+        link.eventsPipe.continuation.yield(.inventory(generation: 1, inventory))
+        while projection.isAwaitingSnapshot { try await Task.sleep(for: .milliseconds(5)) }
+
+        let repoAgent = try #require(projection.agentsByPane[repoPane])
+        #expect(repoAgent.repositoryCheckout == RepositoryCheckout(
+            repoKey: "/work/widget-api",
+            repoName: "widget-api",
+            repoRoot: "/work/widget-api",
+            checkoutPath: "/work/widget-api",
+            isLinkedWorktree: false))
+
+        let repoSegments = AgentCardMetadataSegments.resolve(for: repoAgent)
+        #expect(repoSegments == AgentCardMetadataSegments(
+            workspace: "Backend", repo: "widget-api", folder: "Server", host: "MacBook"))
+
+        let nonGitAgent = try #require(projection.agentsByPane[nonGitPane])
+        #expect(nonGitAgent.repositoryCheckout == nil)
+        let nonGitSegments = AgentCardMetadataSegments.resolve(for: nonGitAgent)
+        #expect(nonGitSegments == AgentCardMetadataSegments(
+            workspace: "Backend", repo: nil, folder: "drafts", host: "MacBook"))
+
+        // Duplicate workspace == folder name still omits folder in non-git directories.
+        let dupNonGit = ConsoleAgent(
+            hostID: UUID(), hostName: "MacBook",
+            agent: Agent(
+                terminalID: "dup", kind: "codex", title: "Dup", status: .idle,
+                workspaceID: "w1", tabID: "t1", paneID: "p_dup", cwd: "/work/Backend", revision: 1),
+            workspaceLabel: "Backend", repositoryCheckout: nil)
+        #expect(AgentCardMetadataSegments.resolve(for: dupNonGit) == AgentCardMetadataSegments(
+            workspace: "Backend", repo: nil, folder: nil, host: "MacBook"))
+
+        // Saved equivalent default layout (e.g. from withHeelerRow([])) still shows compact line 2 alongside summary.
+        let savedEquivalentDefault = AgentRowLayout.consoleDefault.withHeelerRow([])
+        let size = CGSize(width: 466, height: 678)
+        let view = VStack(alignment: .leading, spacing: 8) {
+            AgentCardView(
+                agent: repoAgent, layout: savedEquivalentDefault, lead: .row,
+                messageMember: store.listMessageMember(for: repoAgent))
+            AgentCardView(
+                agent: nonGitAgent, layout: .consoleDefault, lead: .row,
+                messageMember: store.listMessageMember(for: nonGitAgent))
+        }
+        .padding(.horizontal, 16)
+        .frame(width: size.width, alignment: .leading)
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKey = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(origin: .zero, size: size)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKey?.makeKey()
+        }
+
+        var labels: [String] = []
+        for _ in 0..<100 {
+            window.layoutIfNeeded()
+            let current = collectLabels(in: window)
+            if current.contains(where: { $0.contains("widget-api") })
+                && current.contains(where: { $0.contains("drafts") }) {
+                labels = current
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let joined = labels.joined(separator: " | ")
+        #expect(labels.contains(where: { $0.contains("Backend") }), "Missing workspace: \(joined)")
+        #expect(labels.contains(where: { $0.contains("widget-api") }), "Missing repo: \(joined)")
+        #expect(labels.contains(where: { $0.contains("Server") }), "Missing repo folder: \(joined)")
+        #expect(labels.contains(where: { $0.contains("drafts") }), "Missing non-git folder: \(joined)")
+        #expect(labels.contains(where: { $0.contains("MacBook") }), "Missing host: \(joined)")
+        #expect(labels.contains(where: { $0.contains("Patched handler.") }), "Missing summary line 3: \(joined)")
+    }
 }
