@@ -93,9 +93,10 @@ struct InputShortcutStripPresentationTests {
             window.layoutIfNeeded()
             #expect(abs(scroll.contentOffset.x - offset) <= 1)
             let edges = try paintedEdges(of: host.view)
-            // 4 pt outer inset + 2 pt from the 44 pt target to its 40 pt face.
-            #expect(abs(edges.leading - 6) <= 1)
-            #expect(abs(edges.trailing - 6) <= 1)
+            // 4 pt outer inset + 2 pt from the 44 pt target to its 40 pt face. A scrolled row
+            // clips a key at the edge it is not at, so each end is read only where the row rests on it.
+            if offset <= 1 { #expect(abs(edges.leading - 6) <= 1) }
+            if abs(offset - lastOffset) <= 1 { #expect(abs(edges.trailing - 6) <= 1) }
         }
     }
 
@@ -548,6 +549,11 @@ struct InputShortcutStripPresentationTests {
                 let frame = try #require(frames[label])
                 let center = CGPoint(x: frame.midX, y: frame.midY)
                 let receiver = try #require(window.hitTest(center, with: nil))
+                if label == "Control" {
+                    // The first key scrolls with the row, so a touch on it lands on the row's scroll view.
+                    #expect(sequence(first: receiver, next: \.superview).contains { $0 is UIScrollView }, "\(evidence)")
+                    continue
+                }
                 let point = window.convert(center, to: window.screen.coordinateSpace)
                 Self.expectReceiver(receiver, at: point, label: label, frame: frame, in: window)
             }
