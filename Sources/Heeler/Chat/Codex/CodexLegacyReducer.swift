@@ -86,7 +86,9 @@ struct CodexLegacyBuilder {
             if var turn = current, var last = turn.items.last,
                 case .item(.reasoning(let existing, let duration)) = last.entry.content
             {
-                last.entry.content = .item(.reasoning(existing + "\n\n" + text, durationMilliseconds: duration))
+                let combined = CodexRecordDecoder.capUTF8(
+                    existing + "\n\n" + text, bytes: CodexRecordDecoder.reasoningContentCap)
+                last.entry.content = .item(.reasoning(combined, durationMilliseconds: duration))
                 turn.items[turn.items.count - 1] = last
                 current = turn
             } else {

@@ -254,13 +254,15 @@ struct CodexRolloutReducer: ChatTranscriptReducer {
     }
 
     private static func decode(_ line: ChatLine, context: CodexRecordDecoder.Context) -> CodexStoredLine {
-        var classification = CodexLineClassifier.classify(line.data)
-        if classification.kind == .unclassified, line.data.count > CodexLineClassifier.prefixLimit {
-            classification = CodexLineClassifier.classify(line.data, limit: line.data.count)
+        autoreleasepool {
+            var classification = CodexLineClassifier.classify(line.data)
+            if classification.kind == .unclassified, line.data.count > CodexLineClassifier.prefixLimit {
+                classification = CodexLineClassifier.classify(line.data, limit: line.data.count)
+            }
+            return CodexStoredLine(
+                offset: line.offset, length: line.length, ordinal: classification.ordinal,
+                outcome: CodexRecordDecoder.decode(line, as: classification, in: context))
         }
-        return CodexStoredLine(
-            offset: line.offset, length: line.length, ordinal: classification.ordinal,
-            outcome: CodexRecordDecoder.decode(line, as: classification, in: context))
     }
 
     /// The dialect line 1 declares (docs/research/codex-rollout-format.md,

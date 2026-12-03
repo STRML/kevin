@@ -110,7 +110,7 @@ struct ChatMemoryRetentionTests {
         var lines: [String] = []
         var leaf: String?
         let output = String(repeating: "output ", count: 200)
-        for index in 1...250 {
+        for index in 1...1_000 {
             let parent = leaf.map { "\"\($0)\"" } ?? "null"
             lines.append(#"{"type":"user","uuid":"p\#(index)","parentUuid":\#(parent),"message":{"role":"user","content":"Run step \#(index)"},"promptSource":"typed","origin":{"kind":"human"}}"#)
             lines.append(#"{"type":"assistant","uuid":"a\#(index)","parentUuid":"p\#(index)","message":{"id":"m\#(index)","role":"assistant","content":[{"type":"tool_use","id":"toolu_\#(index)","name":"Bash","input":{"command":"echo \#(index)","description":"Run \#(index)"}}]},"apiBlockIndex":0}"#)
@@ -141,7 +141,7 @@ struct ChatMemoryRetentionTests {
         }
         let holdsTail = await engine.holdsLiveTail
         #expect(holdsTail, "browse eviction should be enabled by default")
-        #expect(snapshot.transcript.entries.count <= 260)
+        #expect(snapshot.transcript.entries.count <= 320)
         await engine.shedInactiveMemory()
     }
 
@@ -183,7 +183,11 @@ struct ChatMemoryRetentionTests {
             content: .assistant(ChatAssistantMessage(text: "Anchor answer right above gap"))))
         entries.append(ChatEntry(id: gapID, sourceOffset: 403, content: .divider(ChatDivider(kind: .skippedHistory))))
         entries.append(ChatEntry(id: trailingUserID, sourceOffset: 404, content: .user(ChatUserMessage(text: "Live tail prompt"))))
-        entries.append(ChatEntry(id: ChatEntryID("tail-a"), sourceOffset: 405, content: .assistant(ChatAssistantMessage(text: "Live tail answer"))))
+        for idx in 0..<8 {
+            entries.append(ChatEntry(
+                id: ChatEntryID("tail-a-\(idx)"), sourceOffset: UInt64(405 + idx),
+                content: .assistant(ChatAssistantMessage(text: "Live tail answer \(idx)\nLine 2\nLine 3"))))
+        }
         turns.append(ChatTurn(firstEntryID: openUserID, ending: nil))
         turns.append(ChatTurn(firstEntryID: trailingUserID, ending: nil))
 
@@ -196,7 +200,7 @@ struct ChatMemoryRetentionTests {
         await model.settled()
         controller.apply(model.state)
         window.layoutIfNeeded()
-        #expect(controller.projectionCacheCount == 30)
+        #expect(controller.projectionCacheCount == 32)
 
         // Scroll so `aboveGapID` and `history-gap` sit in the middle of the viewport.
         let timeline = controller.timeline
@@ -238,7 +242,7 @@ struct ChatMemoryRetentionTests {
         controller.apply(model.state)
         window.layoutIfNeeded()
 
-        #expect(controller.projectionCacheCount == 28, "evicted turns should be pruned from projectionCache")
+        #expect(controller.projectionCacheCount == 30, "evicted turns should be pruned from projectionCache")
         let aboveIdxAfter = try #require(rowLayout.itemIDs().firstIndex(of: aboveGapRowID))
         let aboveTopAfter = try #require(timeline.layoutAttributesForItem(at: IndexPath(item: aboveIdxAfter, section: 0))).frame.minY - timeline.contentOffset.y
         #expect(abs(aboveTopAfter - aboveTopBefore) < 2, "aboveGap shifted by \(aboveTopAfter - aboveTopBefore) pt")
@@ -249,7 +253,7 @@ struct ChatMemoryRetentionTests {
 
         model.updateIfNeeded(
             conversation: 1,
-            input: ChatTimelineInput(entries: nextEntries, pending: [], older: .available, entriesRevision: 3),
+            input: ChatTimelineInput(entries: nextEntries, pending: [], older: .reachedStart, entriesRevision: 3),
             turns: nextTurns, precedingTurnEnd: nil, signals: signals, isReady: true)
         await model.settled()
         controller.apply(model.state)
@@ -257,5 +261,133 @@ struct ChatMemoryRetentionTests {
 
         controller.viewDidDisappear(false)
         #expect(controller.projectionCacheCount == 0)
+    }
+
+    @Test func agyStepDecodeBoundsPayloadsAndSkipsUnusedCalls() throws {
+        let giantThinking = String(repeating: "t", count: 80_000)
+        let giantScript = String(repeating: "s", count: 80_000)
+        let giantPrompt = String(repeating: "p", count: 80_000)
+        let giantContent = String(repeating: "a\n", count: 50_000)
+        let giantOutput = String(repeating: "o", count: 120_000)
+
+        let ephemeralJSON = #"{"step_index":0,"type":"EPHEMERAL_MESSAGE","status":"DONE","content":"\#(giantOutput)","thinking":"\#(giantThinking)"}"#
+        let plannerJSON = #"{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","thinking":"\#(giantThinking)","tool_calls":[{"name":"run_workflow","args":{"Description":"Audit","ScriptPath":"/tmp/audit.py","Script":"\#(giantScript)"}},{"name":"invoke_subagent","args":{"Role":"Reviewer","TypeName":"research","Prompt":"\#(giantPrompt)"}},{"name":"send_message","args":{"Recipient":"sub-1","Message":"\#(giantPrompt)"}},{"name":"swarm","args":{"action":"add","name":"worker-1","brief":"Own module X\n\#(giantPrompt)","tasks":["a","b"]}},{"name":"write_file","args":{"TargetFile":"/tmp/new.swift","Overwrite":true,"Content":"\#(giantContent)"}}]}"#
+        let resultJSON = #"{"step_index":2,"type":"GENERIC","status":"DONE","content":"Command exited with code 0.\nCommand output:\n\#(giantOutput)"}"#
+
+        let ephemeral = try #require(AgyStep.decode(ChatLine(offset: 0, data: Data(ephemeralJSON.utf8))))
+        #expect(ephemeral.kind == .ephemeral)
+        #expect(ephemeral.content == nil)
+        #expect(ephemeral.thinking == nil)
+        #expect(ephemeral.calls.isEmpty)
+
+        let planner = try #require(AgyStep.decode(ChatLine(offset: 100, data: Data(plannerJSON.utf8))))
+        #expect(planner.thinking?.utf8.count == AgyStep.thinkingContentCap)
+        #expect(planner.calls.count == 5)
+        #expect(planner.calls[0].args?["Description"]?.stringValue == "Audit")
+        #expect(planner.calls[0].args?["Script"] == nil)
+        #expect(planner.calls[1].args?["Role"]?.stringValue == "Reviewer")
+        #expect(planner.calls[1].args?["Prompt"] == nil)
+        #expect(planner.calls[2].args?["Recipient"]?.stringValue == "sub-1")
+        #expect(planner.calls[2].args?["Message"] == nil)
+        #expect(planner.calls[3].args?["name"]?.stringValue == "worker-1")
+        #expect(planner.calls[3].args?["tasks"] == nil)
+        #expect((planner.calls[3].args?["brief"]?.stringValue?.utf8.count ?? .max) <= AgyStep.toolSnippetCap)
+        #expect(planner.calls[4].args?["TargetFile"]?.stringValue == "/tmp/new.swift")
+        #expect(planner.calls[4].args?["Content"]?.stringValue?.utf8.count == AgyStep.toolFilePayloadCap)
+
+        let result = try #require(AgyStep.decode(ChatLine(offset: 200, data: Data(resultJSON.utf8))))
+        #expect(result.content?.utf8.count == AgyStep.toolResultContentCap)
+    }
+
+    @Test func agySwarmMemberTranscriptSummarizesWithoutRetainingHeavyPayloads() {
+        var member = AgySwarmMemberTranscript()
+        let bigThinking = "**Inspecting tests**\n\n" + String(repeating: "reasoning ", count: 6_000)
+        let bigWrite = String(repeating: "code ", count: 10_000)
+        let lines: [ChatLine] = [
+            ChatLine(offset: 0, data: Data(#"{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nFix bug\n</USER_REQUEST>"}"#.utf8)),
+            ChatLine(offset: 1, data: Data(#"{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","thinking":"\#(bigThinking)"}"#.utf8)),
+            ChatLine(offset: 2, data: Data(#"{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"write_file","args":{"Path":"/repo/Foo.swift","Content":"\#(bigWrite)"}}]}"#.utf8)),
+            ChatLine(offset: 3, data: Data(#"{"step_index":3,"type":"GENERIC","status":"DONE","content":"Written"}"#.utf8)),
+            // Duplicate step index 2 must be skipped by the contiguous watermark.
+            ChatLine(offset: 4, data: Data(#"{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"swarm_wait"}]}"#.utf8)),
+        ]
+        member.apply(lines)
+        #expect(member.steps == 4)
+        #expect(member.activity == "Write Foo.swift")
+        #expect(!member.isTurnEnded)
+
+        member.apply([
+            ChatLine(offset: 5, data: Data(#"{"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","thinking":"\#(bigThinking)"}"#.utf8)),
+        ])
+        #expect(member.activity == "Inspecting tests")
+        #expect(member.isTurnEnded)
+
+        let cleanSingle = "All unit tests passed"
+        #expect(AgySwarmSnapshot.BoardMessage.singleLine(cleanSingle, limit: 600) == cleanSingle)
+    }
+
+    @Test func codexDecodeSkipsUnusedBlobsAndBoundsReasoningAndCommandTitles() {
+        let giantReasoning = String(repeating: "r", count: 50_000)
+        let giantCmd = String(repeating: "x", count: 20_000)
+        let giantDiff = (0..<10).map { "+\($0) added line" }.joined(separator: "\n")
+
+        let reasoningLine = ChatLine(
+            offset: 100,
+            data: Data(#"{"ordinal":1,"type":"event_msg","payload":{"type":"item_completed","turn_id":"t1","item":{"type":"Reasoning","id":"rs1","summary_text":["\#(giantReasoning)"],"encrypted_content":"\#(giantReasoning)"}}}"#.utf8))
+        let normalExec = ChatLine(
+            offset: 200,
+            data: Data(#"{"ordinal":2,"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"echo hi\"}","call_id":"c1","internal_chat_message_metadata_passthrough":{"turn_id":"t1"}}}"#.utf8))
+        let escalatedExec = ChatLine(
+            offset: 300,
+            data: Data(#"{"ordinal":3,"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"\#(giantCmd)\",\"sandbox_permissions\":\"require_escalated\"}","call_id":"c2","internal_chat_message_metadata_passthrough":{"turn_id":"t1"}}}"#.utf8))
+        let fileChangeLine = ChatLine(
+            offset: 400,
+            data: Data(#"{"ordinal":4,"type":"event_msg","payload":{"type":"item_completed","turn_id":"t1","item":{"type":"FileChange","id":"fc1","status":"completed","changes":{"a.swift":{"type":"add","content":"\#(giantDiff)"}}}}}"#.utf8))
+
+        let ctx = CodexRecordDecoder.Context(dialect: .paginated, cwd: "/repo")
+        let reasoningOutcome = CodexRecordDecoder.decode(
+            reasoningLine, as: CodexLineClassifier.classify(reasoningLine.data), in: ctx)
+        guard case .item("t1", let item) = reasoningOutcome.record,
+            case .reasoning(let cappedReasoning, _) = item.content
+        else {
+            Issue.record("expected bounded reasoning item")
+            return
+        }
+        #expect(cappedReasoning.utf8.count == CodexRecordDecoder.reasoningContentCap)
+
+        let normalExecOutcome = CodexRecordDecoder.decode(
+            normalExec, as: CodexLineClassifier.classify(normalExec.data), in: ctx)
+        #expect(normalExecOutcome == .accepted)
+
+        let escalatedOutcome = CodexRecordDecoder.decode(
+            escalatedExec, as: CodexLineClassifier.classify(escalatedExec.data), in: ctx)
+        guard case .execApproval("t1", "c2", let cmd) = escalatedOutcome.record else {
+            Issue.record("expected execApproval record")
+            return
+        }
+        #expect(cmd.utf8.count == CodexRecordDecoder.commandTitleCap)
+
+        let fileOutcome = CodexRecordDecoder.decode(
+            fileChangeLine, as: CodexLineClassifier.classify(fileChangeLine.data), in: ctx)
+        guard case .item("t1", let fcItem) = fileOutcome.record,
+            case .tool(let snapshot) = fcItem.content
+        else {
+            Issue.record("expected file change snapshot")
+            return
+        }
+        #expect(snapshot.kind == .fileWrite)
+        #expect(snapshot.diff?.added == 10)
+
+        let legacyCtx = CodexRecordDecoder.Context(dialect: .legacy, cwd: "/repo")
+        let legacyReasoning = ChatLine(
+            offset: 500,
+            data: Data(#"{"type":"event_msg","payload":{"type":"agent_reasoning","text":"\#(giantReasoning)"}}"#.utf8))
+        let legacyOutcome = CodexRecordDecoder.decode(
+            legacyReasoning, as: CodexLineClassifier.classify(legacyReasoning.data), in: legacyCtx)
+        guard case .reasoning(let legacyText) = legacyOutcome.record else {
+            Issue.record("expected bounded legacy reasoning")
+            return
+        }
+        #expect(legacyText.utf8.count == CodexRecordDecoder.reasoningContentCap)
     }
 }

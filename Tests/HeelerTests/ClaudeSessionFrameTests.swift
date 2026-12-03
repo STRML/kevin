@@ -67,18 +67,60 @@ struct ClaudeSessionFrameTests {
         #endif
     }
 
-    private static func ms(_ start: CFTimeInterval, _ end: CFTimeInterval = CACurrentMediaTime()) -> Double { (end - start) * 1000 }
+    private static func residentMB() -> Double {
+        #if targetEnvironment(simulator)
+            guard let sample = try? ProcessMemorySample.current() else { return 0 }
+            return Double(sample.residentBytes) / 1_048_576
+        #else
+            return 0
+        #endif
+    }
 
-    @Test func thisClaudeSessionAppendsEveryRealRecordToADrawnFrame() async throws {
-        guard let source = ProcessInfo.processInfo.environment["HEELER_CLAUDE_TRANSCRIPT"] else { return }
+    private static func entryPayloadBytes(in entries: [ChatEntry]) -> Int {
+        var total = 0
+        for entry in entries {
+            switch entry.content {
+            case .user(let message):
+                total += message.text.utf8.count
+            case .assistant(let message):
+                total += message.text.utf8.count
+            case .reasoning(let reasoning):
+                total += reasoning.text.utf8.count
+            case .tool(let tool):
+                total += tool.title.utf8.count + (tool.subtitle?.utf8.count ?? 0) + (tool.note?.utf8.count ?? 0)
+                    + (tool.preview?.text.utf8.count ?? 0)
+            case .notice(let notice):
+                total += notice.title.utf8.count + (notice.detail?.utf8.count ?? 0)
+                    + (notice.rawDetail?.utf8.count ?? 0)
+            case .questions, .plan, .divider:
+                break
+            }
+        }
+        return total
+    }
+
+    private static func prepareFixture(from source: String) async throws -> (
+        files: VirtualHostFiles, held: [Data], totalBytes: Int
+    ) {
         let data = try Data(contentsOf: URL(fileURLWithPath: source))
         var lines = data.split(separator: 0x0A, omittingEmptySubsequences: false).map { Data($0) + Data([0x0A]) }
         if lines.last == Data([0x0A]) { lines.removeLast() }
         let held = Array(lines.suffix(Self.heldBack))
-        let initial = lines.dropLast(Self.heldBack).reduce(into: Data()) { $0.append($1) }
-
+        var initial = Data()
+        initial.reserveCapacity(data.count)
+        for line in lines.dropLast(Self.heldBack) {
+            initial.append(line)
+        }
         let files = VirtualHostFiles()
         await files.write(initial, at: Self.path)
+        return (files, held, data.count)
+    }
+
+    private static func ms(_ start: CFTimeInterval, _ end: CFTimeInterval = CACurrentMediaTime()) -> Double { (end - start) * 1000 }
+
+    @Test func thisClaudeSessionAppendsEveryRealRecordToADrawnFrame() async throws {
+        guard let source = ProcessInfo.processInfo.environment["HEELER_CLAUDE_TRANSCRIPT"] else { return }
+        let (files, held, totalBytes) = try await Self.prepareFixture(from: source)
         let baseline = Self.footprintMB()
         let engine = ChatConversationEngine(
             reference: ConversationReference(program: .claude, sessionID: Self.session),
@@ -126,11 +168,26 @@ struct ClaudeSessionFrameTests {
         var snapshot = await engine.open(directories: ["/home/dev/proj"], context: context)
         let openApply = await show(snapshot)
         let openFrame = Self.ms(openStart, await frames.next())
+        func logMem(_ phase: String, _ snap: ChatConversationSnapshot) async {
+            let raw = Self.rawFootprintMB() - baseline
+            let relieved = Self.footprintMB() - baseline
+            let resident = Self.residentMB()
+            let payloadKB = Self.entryPayloadBytes(in: snap.transcript.entries) / 1_024
+            let fileMB = Double((try? await files.fileStatus(atPath: Self.path))?.size ?? 0) / 1_048_576
+            let layoutRows = (controller.timeline.collectionViewLayout as? ChatTimelineLayout)?.itemIDs().count ?? 0
+            print(
+                "DIAG claude.session.mem phase=\(phase) rawDeltaMB=\(String(format: "%.1f", raw)) "
+                    + "relievedDeltaMB=\(String(format: "%.1f", relieved)) residentMB=\(String(format: "%.1f", resident)) "
+                    + "entries=\(snap.transcript.entries.count) entryPayloadKB=\(payloadKB) "
+                    + "projCache=\(controller.projectionCacheCount) layoutRows=\(layoutRows) "
+                    + "modelHeights=\(model.measuredHeights.count) hostFileMB=\(String(format: "%.1f", fileMB))")
+        }
         print(
-            "PERF claude.session open fileMB=\(String(format: "%.1f", Double(data.count) / 1_048_576)) "
+            "PERF claude.session open fileMB=\(String(format: "%.1f", Double(totalBytes) / 1_048_576)) "
                 + "phase=\(snapshot.phase) entries=\(snapshot.transcript.entries.count) toFrameMs=\(String(format: "%.1f", openFrame)) "
                 + "applyMs=\(String(format: "%.1f", openApply)) longestGapMs=\(String(format: "%.1f", frames.longestGapMs)) "
                 + "footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
+        await logMem("open", snapshot)
 
         var worst: [(ms: Double, gap: Double, bytes: Int, index: Int)] = []
         var total = 0.0
@@ -161,6 +218,7 @@ struct ClaudeSessionFrameTests {
             "PERF claude.session follow appends=\(held.count) toFrameMeanMs=\(String(format: "%.1f", total / Double(max(held.count, 1)))) "
                 + "gapP95Ms=\(String(format: "%.1f", p95)) gapWorstMs=\(String(format: "%.1f", gaps.last ?? 0)) "
                 + "footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
+        await logMem("appends", snapshot)
 
         let timeline = controller.timeline
         func dragScroll(to y: CGFloat) {
@@ -217,6 +275,7 @@ struct ClaudeSessionFrameTests {
             "PERF claude.session.older pages=\(page) entries=\(snapshot.transcript.entries.count) older=\(snapshot.older) "
                 + "worstPageToFrameMs=\(String(format: "%.1f", worstPage.ms)) worstPageGapMs=\(String(format: "%.1f", worstPage.gap)) "
                 + "atEntries=\(worstPage.entries) rawMB=\(String(format: "%.1f", olderRaw))")
+        await logMem("older", snapshot)
         frames.reset()
         var olderStepWorst = 0.0
         let olderTravel = max(0, timeline.contentSize.height - timeline.bounds.height)
@@ -299,6 +358,15 @@ struct ClaudeSessionFrameTests {
                     anchorsChecked += 1
                     worstAnchorShift = max(worstAnchorShift, abs(after - anchor.top))
                 } else {
+                    if anchorsLost < 5 {
+                        let afterIDs = rowLayout.itemIDs()
+                        let afterGap = afterIDs.firstIndex(of: gapRow)
+                        let afterGapPrev = afterGap.flatMap { $0 > 0 ? afterIDs[$0 - 1] : nil }
+                        print(
+                            "DIAG claude.session.lostAnchor page=\(forward) anchorID=\(anchor.id) "
+                                + "inRows=\(afterIDs.contains(anchor.id)) visible=\(visibleRows().count) "
+                                + "afterGapPrev=\(String(describing: afterGapPrev)) offsetY=\(Int(timeline.contentOffset.y))")
+                    }
                     anchorsLost += 1
                 }
             }
@@ -306,6 +374,7 @@ struct ClaudeSessionFrameTests {
             samplePeaks()
         }
         samplePeaks()
+        await logMem("end", snapshot)
         let grown = Self.rawFootprintMB() - baseline
         let relievedEnd = Self.footprintMB() - baseline
         print(

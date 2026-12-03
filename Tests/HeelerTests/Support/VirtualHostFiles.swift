@@ -73,11 +73,13 @@ actor VirtualHostFiles {
     }
 
     func append(_ data: Data, to path: String) {
-        guard case .file(let existing) = nodes[path] else {
+        guard case .file(var existing) = nodes[path] else {
             write(data, at: path)
             return
         }
-        nodes[path] = .file(existing + data)
+        nodes[path] = .directory
+        existing.append(data)
+        nodes[path] = .file(existing)
         touch(path)
     }
 

@@ -71,32 +71,448 @@ struct AgyStep: Sendable {
     let error: String?
     let media: [Media]
 
+    static let thinkingContentCap = 16 * 1_024
+    static let toolResultContentCap = 64 * 1_024
+    static let systemMessageHeadCap = 64 * 1_024
+    static let systemMessageTailCap = 4 * 1_024
+    static let noticeContentCap = 64 * 1_024
+    static let toolFilePayloadCap = 64 * 1_024
+    static let toolCommandCap = 32 * 1_024
+    static let toolFieldCap = 8 * 1_024
+    static let toolSnippetCap = 1 * 1_024
+    static let unknownToolStringCap = 512
+
+    struct MemberStepSummary: Sendable {
+        let stepIndex: Int?
+        let kind: Kind
+        let status: Status
+        let error: String?
+        let toolNames: [String]
+        let toolActivityLabel: String?
+        let thinkingHeading: String?
+    }
+
     static func decode(_ line: ChatLine) -> AgyStep? {
-        // A cut line still parses up to its last complete value, which keeps
-        // the step's index, type and status ahead of any long field.
-        let data = line.isTruncated ? CodexJSONPrefix.repaired(line.data) : line.data
-        guard let data, let value = try? JSONDecoder().decode(JSONValue.self, from: data),
-            let type = value["type"]?.stringValue
-        else { return nil }
-        var calls: [Call] = []
-        if case .array(let items)? = value["tool_calls"] {
-            for item in items {
-                guard let name = item["name"]?.stringValue else { continue }
-                calls.append(Call(name: name, args: item["args"]))
+        decode(line, maxToolResultBytes: toolResultContentCap)
+    }
+
+    static func decode(_ line: ChatLine, maxToolResultBytes: Int) -> AgyStep? {
+        autoreleasepool {
+            // A cut line still parses up to its last complete value, which keeps
+            // the step's index, type and status ahead of any long field.
+            let data = line.isTruncated ? CodexJSONPrefix.repaired(line.data) : line.data
+            guard let data, let raw = try? JSONDecoder().decode(RawStep.self, from: data),
+                let type = raw.type
+            else { return nil }
+            let kind = Self.kind(type)
+            var calls: [Call] = []
+            if let rawCalls = raw.toolCalls, !rawCalls.isEmpty {
+                calls.reserveCapacity(rawCalls.count)
+                for item in rawCalls {
+                    guard let name = item.name else { continue }
+                    calls.append(Call(name: name, args: compactArgs(item.args, forToolNamed: name)))
+                }
+            }
+            var media: [Media] = []
+            if let rawMedia = raw.media, !rawMedia.isEmpty {
+                media.reserveCapacity(rawMedia.count)
+                for item in rawMedia {
+                    media.append(Media(mimeType: item.mimeType, uri: item.uri))
+                }
+            }
+            let content: String? =
+                switch kind {
+                case .toolResult:
+                    raw.content.map { capUTF8($0, bytes: maxToolResultBytes) }
+                case .systemMessage:
+                    raw.content.map {
+                        capUTF8WithTail($0, headBytes: systemMessageHeadCap, tailBytes: systemMessageTailCap)
+                    }
+                case .checkpoint, .errorMessage:
+                    raw.content.map { capUTF8($0, bytes: noticeContentCap) }
+                case .ephemeral, .unknown:
+                    nil
+                case .userInput, .plannerResponse:
+                    raw.content
+                }
+            let thinking = raw.thinking.map { capUTF8($0, bytes: thinkingContentCap) }
+            return AgyStep(
+                offset: line.offset, length: line.length, isTruncated: line.isTruncated,
+                stepIndex: raw.stepIndex, kind: kind, status: Self.status(raw.status),
+                createdAt: raw.createdAt.flatMap(Self.date), model: raw.model,
+                content: content, thinking: thinking, calls: calls,
+                error: raw.error, media: media)
+        }
+    }
+
+    static func decodeMemberSummary(_ line: ChatLine) -> MemberStepSummary? {
+        autoreleasepool {
+            let data = line.isTruncated ? CodexJSONPrefix.repaired(line.data) : line.data
+            guard let data, let raw = try? JSONDecoder().decode(RawMemberStep.self, from: data),
+                let type = raw.type
+            else { return nil }
+            return MemberStepSummary(
+                stepIndex: raw.stepIndex,
+                kind: kind(type),
+                status: status(raw.status),
+                error: raw.error,
+                toolNames: raw.toolNames,
+                toolActivityLabel: raw.toolActivityLabel,
+                thinkingHeading: raw.thinkingHeading)
+        }
+    }
+
+    static func capUTF8(_ text: String, bytes limit: Int) -> String {
+        guard limit >= 0 else { return "" }
+        let utf8 = text.utf8
+        guard utf8.count > limit else { return text }
+        var index = utf8.index(utf8.startIndex, offsetBy: limit)
+        while index > text.startIndex, index.samePosition(in: text) == nil {
+            utf8.formIndex(before: &index)
+        }
+        return String(text[..<index])
+    }
+
+    private static func capUTF8WithTail(_ text: String, headBytes: Int, tailBytes: Int) -> String {
+        guard text.utf8.count > headBytes + tailBytes else { return text }
+        let head = capUTF8(text, bytes: headBytes)
+        let utf8 = text.utf8
+        var tailStart = utf8.index(utf8.endIndex, offsetBy: -tailBytes)
+        while tailStart < text.endIndex, tailStart.samePosition(in: text) == nil {
+            utf8.formIndex(after: &tailStart)
+        }
+        return head + "\n" + String(text[tailStart...])
+    }
+
+    private static func compactArgs(_ args: JSONValue?, forToolNamed name: String) -> JSONValue? {
+        guard case .object(let fields)? = args else { return nil }
+        var kept: [String: JSONValue] = [:]
+
+        func keepRaw(_ key: String, maxStringBytes: Int? = nil) {
+            guard let value = fields[key] else { return }
+            if let limit = maxStringBytes, case .string(let text) = value {
+                kept[key] = .string(capUTF8(text, bytes: limit))
+            } else {
+                kept[key] = value
             }
         }
-        var media: [Media] = []
-        if case .array(let items)? = value["media"] {
-            for item in items {
-                media.append(Media(mimeType: item["mime_type"]?.stringValue, uri: item["uri"]?.stringValue))
+
+        keepRaw("toolSummary", maxStringBytes: toolSnippetCap)
+        keepRaw("toolAction", maxStringBytes: toolSnippetCap)
+        keepRaw("IsDaemon")
+
+        switch name {
+        case "run_command":
+            keepRaw("CommandLine", maxStringBytes: toolCommandCap)
+        case "grep_search", "codebase_search", "code_search":
+            keepRaw("Query", maxStringBytes: toolFieldCap)
+            keepRaw("SearchPath", maxStringBytes: toolFieldCap)
+        case "find_by_name":
+            keepRaw("Pattern", maxStringBytes: toolFieldCap)
+            keepRaw("SearchDirectory", maxStringBytes: toolFieldCap)
+        case "list_dir":
+            keepRaw("DirectoryPath", maxStringBytes: toolFieldCap)
+        case "search_web":
+            keepRaw("query", maxStringBytes: toolFieldCap)
+            keepRaw("domain", maxStringBytes: toolSnippetCap)
+        case "read_url_content", "read_url":
+            keepRaw("Url", maxStringBytes: toolFieldCap)
+            keepRaw("url", maxStringBytes: toolFieldCap)
+        case "invoke_subagent":
+            keepRaw("Role", maxStringBytes: toolSnippetCap)
+            keepRaw("TypeName", maxStringBytes: toolSnippetCap)
+        case "run_workflow":
+            keepRaw("Description", maxStringBytes: toolFieldCap)
+            keepRaw("ScriptPath", maxStringBytes: toolFieldCap)
+        case "send_message":
+            keepRaw("Recipient", maxStringBytes: toolSnippetCap)
+        case "manage_subagents":
+            keepRaw("Action", maxStringBytes: toolSnippetCap)
+            keepRaw("ConversationIds")
+        case "manage_task":
+            keepRaw("Action", maxStringBytes: toolSnippetCap)
+            keepRaw("TaskId", maxStringBytes: toolSnippetCap)
+        case "swarm":
+            keepRaw("action", maxStringBytes: toolSnippetCap)
+            keepRaw("title", maxStringBytes: toolSnippetCap)
+            keepRaw("name", maxStringBytes: toolSnippetCap)
+            keepRaw("brief", maxStringBytes: toolSnippetCap)
+            keepRaw("model", maxStringBytes: toolSnippetCap)
+            keepRaw("channel", maxStringBytes: toolSnippetCap)
+            keepRaw("op", maxStringBytes: toolSnippetCap)
+            keepRaw("topic", maxStringBytes: toolSnippetCap)
+        case "post_message":
+            keepRaw("channel", maxStringBytes: toolSnippetCap)
+            keepRaw("text", maxStringBytes: toolSnippetCap)
+        case "read_board", "swarm_wait":
+            keepRaw("since")
+            keepRaw("channel", maxStringBytes: toolSnippetCap)
+        case "schedule":
+            keepRaw("DurationSeconds")
+            keepRaw("CronExpression", maxStringBytes: toolSnippetCap)
+            keepRaw("MaxIterations")
+            keepRaw("TimerCondition", maxStringBytes: toolSnippetCap)
+            keepRaw("Prompt", maxStringBytes: toolSnippetCap)
+        case "ask_question":
+            keepRaw("questions")
+        case "generate_image":
+            keepRaw("Prompt", maxStringBytes: toolFieldCap)
+        case "view_file", "read_file":
+            keepRaw("AbsolutePath", maxStringBytes: toolFieldCap)
+            keepRaw("Path", maxStringBytes: toolFieldCap)
+            keepRaw("TargetFile", maxStringBytes: toolFieldCap)
+        case "write_file", "write_to_file":
+            keepRaw("AbsolutePath", maxStringBytes: toolFieldCap)
+            keepRaw("Path", maxStringBytes: toolFieldCap)
+            keepRaw("TargetFile", maxStringBytes: toolFieldCap)
+            keepRaw("Overwrite")
+            keepRaw("Content", maxStringBytes: toolFilePayloadCap)
+            keepRaw("CodeContent", maxStringBytes: toolFilePayloadCap)
+        case "edit_file", "replace_file_content", "multi_replace_file_content":
+            keepRaw("AbsolutePath", maxStringBytes: toolFieldCap)
+            keepRaw("Path", maxStringBytes: toolFieldCap)
+            keepRaw("TargetFile", maxStringBytes: toolFieldCap)
+            keepRaw("StartLine")
+            keepRaw("Target", maxStringBytes: toolFilePayloadCap)
+            keepRaw("TargetContent", maxStringBytes: toolFilePayloadCap)
+            keepRaw("Replacement", maxStringBytes: toolFilePayloadCap)
+            keepRaw("ReplacementContent", maxStringBytes: toolFilePayloadCap)
+        default:
+            keepRaw("AbsolutePath", maxStringBytes: toolFieldCap)
+            keepRaw("Path", maxStringBytes: toolFieldCap)
+            keepRaw("TargetFile", maxStringBytes: toolFieldCap)
+            for (key, value) in fields where kept[key] == nil {
+                if case .string(let text) = value, !text.contains("\n"), text.utf8.count <= unknownToolStringCap {
+                    kept[key] = value
+                }
             }
         }
-        return AgyStep(
-            offset: line.offset, length: line.length, isTruncated: line.isTruncated,
-            stepIndex: integer(value["step_index"]), kind: kind(type), status: status(value["status"]?.stringValue),
-            createdAt: value["created_at"]?.stringValue.flatMap(date), model: value["model"]?.stringValue,
-            content: value["content"]?.stringValue, thinking: value["thinking"]?.stringValue, calls: calls,
-            error: value["error"]?.stringValue, media: media)
+        return kept.isEmpty ? nil : .object(kept)
+    }
+
+    private struct RawCall: Decodable {
+        var name: String?
+        var args: JSONValue?
+
+        private enum CodingKeys: String, CodingKey { case name, args }
+
+        init(from decoder: any Decoder) throws {
+            guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+            name = try? c.decodeIfPresent(String.self, forKey: .name)
+            args = try? c.decodeIfPresent(JSONValue.self, forKey: .args)
+        }
+    }
+
+    private struct RawMedia: Decodable {
+        var mimeType: String?
+        var uri: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case mimeType = "mime_type"
+            case uri
+        }
+
+        init(from decoder: any Decoder) throws {
+            guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+            mimeType = try? c.decodeIfPresent(String.self, forKey: .mimeType)
+            uri = try? c.decodeIfPresent(String.self, forKey: .uri)
+        }
+    }
+
+    private struct RawStep: Decodable {
+        var stepIndex: Int?
+        var type: String?
+        var status: String?
+        var createdAt: String?
+        var model: String?
+        var content: String?
+        var thinking: String?
+        var toolCalls: [RawCall]?
+        var error: String?
+        var media: [RawMedia]?
+
+        private enum CodingKeys: String, CodingKey {
+            case stepIndex = "step_index"
+            case type, status
+            case createdAt = "created_at"
+            case model, content, thinking
+            case toolCalls = "tool_calls"
+            case error, media
+        }
+
+        init(from decoder: any Decoder) throws {
+            guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+            guard let decodedType = try? c.decodeIfPresent(String.self, forKey: .type) else { return }
+            type = decodedType
+            if let intIndex = try? c.decodeIfPresent(Int.self, forKey: .stepIndex) {
+                stepIndex = intIndex
+            } else if let doubleIndex = try? c.decodeIfPresent(Double.self, forKey: .stepIndex) {
+                stepIndex = Int(exactly: doubleIndex)
+            }
+            status = try? c.decodeIfPresent(String.self, forKey: .status)
+            createdAt = try? c.decodeIfPresent(String.self, forKey: .createdAt)
+
+            switch decodedType {
+            case "USER_INPUT":
+                content = try? c.decodeIfPresent(String.self, forKey: .content)
+                media = (try? c.decodeIfPresent(CodexLossyArray<RawMedia>.self, forKey: .media))?.elements
+            case "PLANNER_RESPONSE":
+                model = try? c.decodeIfPresent(String.self, forKey: .model)
+                content = try? c.decodeIfPresent(String.self, forKey: .content)
+                thinking = try? c.decodeIfPresent(String.self, forKey: .thinking)
+                toolCalls = (try? c.decodeIfPresent(CodexLossyArray<RawCall>.self, forKey: .toolCalls))?.elements
+            case "GENERIC":
+                error = try? c.decodeIfPresent(String.self, forKey: .error)
+                content = try? c.decodeIfPresent(String.self, forKey: .content)
+                media = (try? c.decodeIfPresent(CodexLossyArray<RawMedia>.self, forKey: .media))?.elements
+            case "SYSTEM_MESSAGE", "ERROR_MESSAGE":
+                error = try? c.decodeIfPresent(String.self, forKey: .error)
+                content = try? c.decodeIfPresent(String.self, forKey: .content)
+            case "CHECKPOINT":
+                content = try? c.decodeIfPresent(String.self, forKey: .content)
+            default:
+                // EPHEMERAL_MESSAGE and unknown step types keep metadata only.
+                break
+            }
+        }
+    }
+
+    private struct RawMemberArgs: Decodable {
+        var toolSummary: String?
+        var toolAction: String?
+        var path: String?
+        var absolutePath: String?
+        var targetFile: String?
+        var query: String?
+        var action: String?
+        var name: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case toolSummary, toolAction
+            case path = "Path"
+            case absolutePath = "AbsolutePath"
+            case targetFile = "TargetFile"
+            case query = "Query"
+            case action, name
+        }
+
+        init(from decoder: any Decoder) throws {
+            guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+            toolSummary = try? c.decodeIfPresent(String.self, forKey: .toolSummary)
+            toolAction = try? c.decodeIfPresent(String.self, forKey: .toolAction)
+            path = try? c.decodeIfPresent(String.self, forKey: .path)
+            absolutePath = try? c.decodeIfPresent(String.self, forKey: .absolutePath)
+            targetFile = try? c.decodeIfPresent(String.self, forKey: .targetFile)
+            query = try? c.decodeIfPresent(String.self, forKey: .query)
+            action = try? c.decodeIfPresent(String.self, forKey: .action)
+            name = try? c.decodeIfPresent(String.self, forKey: .name)
+        }
+    }
+
+    private struct RawMemberCall: Decodable {
+        var name: String?
+        var args: RawMemberArgs?
+
+        private enum CodingKeys: String, CodingKey { case name, args }
+
+        init(from decoder: any Decoder) throws {
+            guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+            name = try? c.decodeIfPresent(String.self, forKey: .name)
+            args = try? c.decodeIfPresent(RawMemberArgs.self, forKey: .args)
+        }
+
+        var activityLabel: String? {
+            guard let name else { return nil }
+            switch name {
+            case "": return nil
+            case "swarm_wait": return String(localized: "Waiting for posts")
+            case "read_board": return String(localized: "Reading the board")
+            case "post_message": return String(localized: "Posting to the board")
+            default: break
+            }
+            if let summary = cleanArg(args?.toolSummary) ?? cleanArg(args?.toolAction), !summary.isEmpty {
+                return AgySwarmMemberTranscript.oneLine(summary)
+            }
+            if let path = cleanArg(args?.path) ?? cleanArg(args?.absolutePath) ?? cleanArg(args?.targetFile),
+                !path.isEmpty
+            {
+                let base = URL(fileURLWithPath: path).lastPathComponent
+                switch name {
+                case "read_file", "view_file": return "Read \(base)"
+                case "write_file", "write_to_file": return "Write \(base)"
+                case "edit_file", "replace_file_content", "multi_replace_file_content": return "Edit \(base)"
+                default: break
+                }
+            }
+            if name == "grep_search" || name == "codebase_search" || name == "code_search",
+                let query = cleanArg(args?.query), !query.isEmpty
+            {
+                return AgySwarmMemberTranscript.oneLine("Search \(query)")
+            }
+            if name == "swarm", let action = cleanArg(args?.action) {
+                let target = cleanArg(args?.name) ?? ""
+                return AgySwarmMemberTranscript.oneLine("swarm \(action) \(target)")
+            }
+            return name
+        }
+
+        private func cleanArg(_ raw: String?) -> String? {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            if trimmed.count >= 2, trimmed.first == "\"", trimmed.last == "\"",
+                let data = trimmed.data(using: .utf8),
+                let decoded = try? JSONDecoder().decode(String.self, from: data)
+            {
+                return decoded
+            }
+            return trimmed
+        }
+    }
+
+    private struct RawMemberStep: Decodable {
+        var stepIndex: Int?
+        var type: String?
+        var status: String?
+        var error: String?
+        var toolNames: [String] = []
+        var toolActivityLabel: String?
+        var thinkingHeading: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case stepIndex = "step_index"
+            case type, status, error, thinking
+            case toolCalls = "tool_calls"
+        }
+
+        init(from decoder: any Decoder) throws {
+            guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+            guard let decodedType = try? c.decodeIfPresent(String.self, forKey: .type) else { return }
+            type = decodedType
+            if let intIndex = try? c.decodeIfPresent(Int.self, forKey: .stepIndex) {
+                stepIndex = intIndex
+            } else if let doubleIndex = try? c.decodeIfPresent(Double.self, forKey: .stepIndex) {
+                stepIndex = Int(exactly: doubleIndex)
+            }
+            status = try? c.decodeIfPresent(String.self, forKey: .status)
+            if decodedType == "ERROR_MESSAGE" || status == "ERROR" {
+                error = (try? c.decodeIfPresent(String.self, forKey: .error)).map {
+                    AgyStep.capUTF8($0, bytes: 1_024)
+                }
+            }
+            guard decodedType == "PLANNER_RESPONSE" else { return }
+            if let calls = (try? c.decodeIfPresent(CodexLossyArray<RawMemberCall>.self, forKey: .toolCalls))?.elements,
+                !calls.isEmpty
+            {
+                let named = calls.compactMap(\.name)
+                toolNames = named
+                if !named.contains("swarm_wait") {
+                    toolActivityLabel = calls.compactMap(\.activityLabel).last
+                }
+            } else if let thinking = try? c.decodeIfPresent(String.self, forKey: .thinking) {
+                thinkingHeading = AgySwarmMemberTranscript.thinkingHeading(in: thinking)
+            }
+        }
     }
 
     private static func kind(_ type: String) -> Kind {
@@ -119,11 +535,6 @@ struct AgyStep: Sendable {
         case "ERROR": .error
         default: .other(text ?? "")
         }
-    }
-
-    private static func integer(_ value: JSONValue?) -> Int? {
-        guard case .number(let number)? = value else { return nil }
-        return Int(exactly: number)
     }
 
     /// `2026-11-07T15:52:19Z`, UTC to the second.

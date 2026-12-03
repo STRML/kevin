@@ -167,8 +167,45 @@ struct AgySwarmSnapshot: Equatable, Sendable {
         /// The first `limit` characters of `text` split on whitespace and joined by single spaces,
         /// reading no further than it must.
         static func singleLine(_ text: String, limit: Int) -> String {
-            var preview = ""
             var count = 0
+            var previousWasWhitespace = false
+            var needsNormalization = false
+            var trimmedLead = false
+            for character in text {
+                if character.isWhitespace {
+                    if !trimmedLead {
+                        needsNormalization = true
+                        continue
+                    }
+                    if character != " " || previousWasWhitespace {
+                        needsNormalization = true
+                    }
+                    previousWasWhitespace = true
+                } else {
+                    trimmedLead = true
+                    if previousWasWhitespace {
+                        count += 1
+                        if count >= limit {
+                            needsNormalization = true
+                            break
+                        }
+                        previousWasWhitespace = false
+                    }
+                    count += 1
+                    if count > limit {
+                        needsNormalization = true
+                        break
+                    }
+                }
+            }
+            if previousWasWhitespace {
+                needsNormalization = true
+            }
+            if !needsNormalization {
+                return text
+            }
+            var preview = ""
+            count = 0
             var pendingSpace = false
             for character in text {
                 if character.isWhitespace {
@@ -604,72 +641,165 @@ enum AgySwarmParser {
         return storedRole.isEmpty ? "worker" : storedRole
     }
 
-    static func parseRoster(_ data: Data) -> RawRoster? {
-        guard let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-            case .object(let top) = root
-        else { return nil }
-        let title = top["title"]?.stringValue ?? ""
-        var members: [String: RawMember] = [:]
-        if case .object(let rawMembers)? = top["members"] {
-            for (name, value) in rawMembers {
-                guard case .object(let fields) = value else { continue }
-                let conv = fields["conversation_id"]?.stringValue ?? ""
-                let role = fields["role"]?.stringValue ?? ""
-                let model =
-                    fields["model"]?.stringValue
-                    ?? fields["applied_model"]?.stringValue
-                    ?? fields["desired_model"]?.stringValue
-                    ?? ""
-                let ws = fields["workspace_mode"]?.stringValue ?? "inherit"
-                let wake = fields["wake_mode"]?.stringValue ?? ""
-                let waitSince = intValue(fields["wait_since"]) ?? 0
-                let lastRead = intValue(fields["last_read_seq"]) ?? 0
-                let killed =
-                    fields["killed"] == .bool(true)
-                    || fields["desired_state"]?.stringValue == "KILLED"
-                    || fields["phase"]?.stringValue == "KILLED"
-                var chans: [String]?
-                if case .array(let items)? = fields["channels"] {
-                    chans = items.compactMap(\.stringValue)
-                }
-                members[name] = RawMember(
-                    conversationID: conv, role: role, model: model, workspaceMode: ws, wakeMode: wake,
-                    waitSince: waitSince, lastReadSeq: lastRead, isKilled: killed, channels: chans)
+    private struct LenientInt: Decodable {
+        let value: Int?
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.singleValueContainer()
+            if let i = try? c.decode(Int.self) {
+                value = i
+            } else if let d = try? c.decode(Double.self) {
+                value = Int(exactly: d)
+            } else if let s = try? c.decode(String.self) {
+                value = Int(s)
+            } else {
+                value = nil
             }
         }
-        return RawRoster(title: title, members: members)
+    }
+
+    private struct RawRosterMemberJSON: Decodable {
+        var conversationID: String
+        var role: String
+        var model: String
+        var workspaceMode: String
+        var wakeMode: String
+        var waitSince: Int
+        var lastReadSeq: Int
+        var isKilled: Bool
+        var channels: [String]?
+
+        private enum CodingKeys: String, CodingKey {
+            case conversationID = "conversation_id"
+            case role, model
+            case appliedModel = "applied_model"
+            case desiredModel = "desired_model"
+            case workspaceMode = "workspace_mode"
+            case wakeMode = "wake_mode"
+            case waitSince = "wait_since"
+            case lastReadSeq = "last_read_seq"
+            case killed
+            case desiredState = "desired_state"
+            case phase, channels
+        }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            conversationID = (try? c.decodeIfPresent(String.self, forKey: .conversationID)) ?? ""
+            role = (try? c.decodeIfPresent(String.self, forKey: .role)) ?? ""
+            model =
+                (try? c.decodeIfPresent(String.self, forKey: .model))
+                ?? (try? c.decodeIfPresent(String.self, forKey: .appliedModel))
+                ?? (try? c.decodeIfPresent(String.self, forKey: .desiredModel))
+                ?? ""
+            workspaceMode = (try? c.decodeIfPresent(String.self, forKey: .workspaceMode)) ?? "inherit"
+            wakeMode = (try? c.decodeIfPresent(String.self, forKey: .wakeMode)) ?? ""
+            waitSince = (try? c.decodeIfPresent(LenientInt.self, forKey: .waitSince))?.value ?? 0
+            lastReadSeq = (try? c.decodeIfPresent(LenientInt.self, forKey: .lastReadSeq))?.value ?? 0
+            let killedFlag = (try? c.decodeIfPresent(Bool.self, forKey: .killed)) == true
+            let desired = try? c.decodeIfPresent(String.self, forKey: .desiredState)
+            let phase = try? c.decodeIfPresent(String.self, forKey: .phase)
+            isKilled = killedFlag || desired == "KILLED" || phase == "KILLED"
+            channels = (try? c.decodeIfPresent(CodexLossyArray<String>.self, forKey: .channels))?.elements
+        }
+    }
+
+    private struct RawRosterJSON: Decodable {
+        var title: String
+        var members: [String: RawRosterMemberJSON]
+
+        private enum CodingKeys: String, CodingKey { case title, members }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+            members =
+                (try? c.decodeIfPresent(CodexLossyDictionary<RawRosterMemberJSON>.self, forKey: .members))?
+                .entries ?? [:]
+        }
+    }
+
+    private struct RawControlJSON: Decodable {
+        var op: String
+        var channel: String
+        var topic: String
+        var members: [String]
+
+        private enum CodingKeys: String, CodingKey { case op, channel, topic, members }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            op = (try? c.decodeIfPresent(String.self, forKey: .op)) ?? ""
+            channel = (try? c.decodeIfPresent(String.self, forKey: .channel)) ?? ""
+            topic = (try? c.decodeIfPresent(String.self, forKey: .topic)) ?? ""
+            members = (try? c.decodeIfPresent(CodexLossyArray<String>.self, forKey: .members))?.elements ?? []
+        }
+    }
+
+    private struct RawBoardJSON: Decodable {
+        var seq: Int
+        var agent: String
+        var text: String
+        var time: String
+        var kind: String?
+        var channel: String
+        var control: RawControlJSON?
+
+        private enum CodingKeys: String, CodingKey { case seq, agent, text, time, kind, channel, control }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            seq = (try? c.decodeIfPresent(LenientInt.self, forKey: .seq))?.value ?? 0
+            agent = (try? c.decodeIfPresent(String.self, forKey: .agent)) ?? ""
+            text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
+            time = (try? c.decodeIfPresent(String.self, forKey: .time)) ?? ""
+            kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+            channel = (try? c.decodeIfPresent(String.self, forKey: .channel)) ?? ""
+            control = try? c.decodeIfPresent(RawControlJSON.self, forKey: .control)
+        }
+    }
+
+    static func parseRoster(_ data: Data) -> RawRoster? {
+        autoreleasepool {
+            guard let raw = try? JSONDecoder().decode(RawRosterJSON.self, from: data) else { return nil }
+            let members = raw.members.mapValues { member in
+                RawMember(
+                    conversationID: member.conversationID,
+                    role: member.role,
+                    model: member.model,
+                    workspaceMode: member.workspaceMode,
+                    wakeMode: member.wakeMode,
+                    waitSince: member.waitSince,
+                    lastReadSeq: member.lastReadSeq,
+                    isKilled: member.isKilled,
+                    channels: member.channels)
+            }
+            return RawRoster(title: raw.title, members: members)
+        }
     }
 
     static func parseBoardLine(_ line: ChatLine) -> RawBoardLine? {
-        guard !line.isTruncated,
-            let json = try? JSONDecoder().decode(JSONValue.self, from: line.data),
-            case .object(let fields) = json
-        else { return nil }
-        let seq = intValue(fields["seq"]) ?? 0
-        let agent = fields["agent"]?.stringValue ?? ""
-        let text = fields["text"]?.stringValue ?? ""
-        let time = fields["time"]?.stringValue ?? ""
-        let kind = fields["kind"]?.stringValue
-        let rawChannel = fields["channel"]?.stringValue ?? ""
-        let channel = rawChannel.isEmpty ? mainChannel : rawChannel
-        var control: RawControl?
-        if case .object(let ctrl)? = fields["control"] {
-            let op = ctrl["op"]?.stringValue ?? ""
-            let ctrlChannel = ctrl["channel"]?.stringValue ?? ""
-            let topic = ctrl["topic"]?.stringValue ?? ""
-            let ctrlMembers: [String]
-            if case .array(let arr)? = ctrl["members"] {
-                ctrlMembers = arr.compactMap(\.stringValue)
-            } else {
-                ctrlMembers = []
+        autoreleasepool {
+            guard !line.isTruncated,
+                let raw = try? JSONDecoder().decode(RawBoardJSON.self, from: line.data)
+            else { return nil }
+            let channel = raw.channel.isEmpty ? mainChannel : raw.channel
+            let control = raw.control.map {
+                RawControl(op: $0.op, channel: $0.channel, topic: $0.topic, members: $0.members)
             }
-            control = RawControl(op: op, channel: ctrlChannel, topic: topic, members: ctrlMembers)
+            return RawBoardLine(
+                seq: raw.seq, agent: raw.agent, text: raw.text, time: raw.time, kind: raw.kind,
+                channel: channel, control: control)
         }
-        return RawBoardLine(
-            seq: seq, agent: agent, text: text, time: time, kind: kind, channel: channel, control: control)
     }
 
     static func parseOverview(_ data: Data) -> AgySwarmSnapshot.NarratorOverview? {
+        autoreleasepool {
+            parseOverviewBody(data)
+        }
+    }
+
+    private static func parseOverviewBody(_ data: Data) -> AgySwarmSnapshot.NarratorOverview? {
         guard data.count <= viewMaxBytes,
             let root = try? JSONDecoder().decode(JSONValue.self, from: data),
             case .object(let fields) = root
@@ -1287,10 +1417,12 @@ enum AgySwarmParser {
 /// its current turn has stopped, its current tool/thinking activity, and any
 /// settled error or quota failure), mirroring `swarm_board/main.mjs`.
 struct AgySwarmMemberTranscript: Sendable {
-    private var seenSteps: Set<Int> = []
+    private var highestContiguousStep: Int?
+    private var outOfOrderSteps: Set<Int> = []
     private var lineCount = 0
     private var highestStepIndex = -1
-    private var latestPlannerCalls: [AgyStep.Call] = []
+    private var latestPlannerCallCount = 0
+    private var latestPlannerWaitIndex: Int?
     private var resultsSinceLatestPlanner: [AgyStep.Status] = []
     private var hasSeenPlannerInCurrentTurn = false
     private var latestStepKind: AgyStep.Kind?
@@ -1314,20 +1446,39 @@ struct AgySwarmMemberTranscript: Sendable {
             return false
         }
         guard hasSeenPlannerInCurrentTurn else { return false }
-        if latestPlannerCalls.isEmpty {
+        if latestPlannerCallCount == 0 {
             return resultsSinceLatestPlanner.isEmpty && latestStepKind == .plannerResponse
         }
-        guard let waitIndex = latestPlannerCalls.firstIndex(where: { $0.name == "swarm_wait" }),
-            resultsSinceLatestPlanner.count >= latestPlannerCalls.count
+        guard let waitIndex = latestPlannerWaitIndex,
+            resultsSinceLatestPlanner.count >= latestPlannerCallCount
         else { return false }
         return resultsSinceLatestPlanner[waitIndex] == .done
     }
 
+    private mutating func recordStepIndex(_ index: Int) -> Bool {
+        guard let contiguous = highestContiguousStep else {
+            highestContiguousStep = index
+            return true
+        }
+        if index <= contiguous {
+            return false
+        }
+        if index == contiguous + 1 {
+            var next = index
+            while outOfOrderSteps.remove(next + 1) != nil {
+                next += 1
+            }
+            highestContiguousStep = next
+            return true
+        }
+        return outOfOrderSteps.insert(index).inserted
+    }
+
     mutating func apply(_ lines: [ChatLine]) {
         for line in lines {
-            guard let step = AgyStep.decode(line) else { continue }
+            guard let step = AgyStep.decodeMemberSummary(line) else { continue }
             if let index = step.stepIndex {
-                guard seenSteps.insert(index).inserted else { continue }
+                guard recordStepIndex(index) else { continue }
                 highestStepIndex = max(highestStepIndex, index)
             }
             lineCount += 1
@@ -1338,20 +1489,22 @@ struct AgySwarmMemberTranscript: Sendable {
             switch step.kind {
             case .userInput:
                 hasSeenPlannerInCurrentTurn = false
-                latestPlannerCalls = []
+                latestPlannerCallCount = 0
+                latestPlannerWaitIndex = nil
                 resultsSinceLatestPlanner = []
                 activity = nil
             case .plannerResponse:
                 hasSeenPlannerInCurrentTurn = true
-                latestPlannerCalls = step.calls
+                latestPlannerCallCount = step.toolNames.count
+                latestPlannerWaitIndex = step.toolNames.firstIndex(of: "swarm_wait")
                 resultsSinceLatestPlanner = []
-                if step.calls.contains(where: { $0.name == "swarm_wait" }) {
+                if latestPlannerWaitIndex != nil {
                     activity = nil
-                } else if let toolLabel = step.calls.compactMap(Self.describeToolCall).last {
+                } else if let toolLabel = step.toolActivityLabel {
                     activity = toolLabel
-                } else if let heading = Self.thinkingHeading(in: step.thinking) {
+                } else if let heading = step.thinkingHeading {
                     activity = heading
-                } else if step.calls.isEmpty {
+                } else if step.toolNames.isEmpty {
                     activity = nil
                 }
             case .toolResult:
@@ -1362,7 +1515,8 @@ struct AgySwarmMemberTranscript: Sendable {
             case .systemMessage:
                 if isTurnEnded {
                     hasSeenPlannerInCurrentTurn = false
-                    latestPlannerCalls = []
+                    latestPlannerCallCount = 0
+                    latestPlannerWaitIndex = nil
                     resultsSinceLatestPlanner = []
                     activity = nil
                 }
@@ -1390,60 +1544,7 @@ struct AgySwarmMemberTranscript: Sendable {
         return AgySwarmSnapshot.Failure(kind: isQuota ? .quota : .error, detail: detail)
     }
 
-    private static func describeToolCall(_ call: AgyStep.Call) -> String? {
-        switch call.name {
-        case "": return nil
-        case "swarm_wait": return String(localized: "Waiting for posts")
-        case "read_board": return String(localized: "Reading the board")
-        case "post_message": return String(localized: "Posting to the board")
-        default: break
-        }
-        if let summary = stringArg("toolSummary", in: call.args) ?? stringArg("toolAction", in: call.args),
-            !summary.isEmpty
-        {
-            return oneLine(summary)
-        }
-        if let path = stringArg("Path", in: call.args)
-            ?? stringArg("AbsolutePath", in: call.args)
-            ?? stringArg("TargetFile", in: call.args),
-            !path.isEmpty
-        {
-            let base = URL(fileURLWithPath: path).lastPathComponent
-            switch call.name {
-            case "read_file", "view_file": return "Read \(base)"
-            case "write_file", "write_to_file": return "Write \(base)"
-            case "edit_file", "replace_file_content", "multi_replace_file_content": return "Edit \(base)"
-            default: break
-            }
-        }
-        if (call.name == "grep_search" || call.name == "codebase_search" || call.name == "code_search"),
-            let query = stringArg("Query", in: call.args), !query.isEmpty
-        {
-            return oneLine("Search \(query)")
-        }
-        if call.name == "swarm", let action = stringArg("action", in: call.args) {
-            let target = stringArg("name", in: call.args) ?? ""
-            return oneLine("swarm \(action) \(target)")
-        }
-        return call.name
-    }
-
-    /// Reads an argument from either `transcript_full.jsonl` (decoded JSON string)
-    /// or `transcript.jsonl` (JSON-quoted string value).
-    private static func stringArg(_ key: String, in args: JSONValue?) -> String? {
-        guard let raw = args?[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !raw.isEmpty
-        else { return nil }
-        if raw.count >= 2, raw.first == "\"", raw.last == "\"",
-            let data = raw.data(using: .utf8),
-            let decoded = try? JSONDecoder().decode(String.self, from: data)
-        {
-            return decoded
-        }
-        return raw
-    }
-
-    private static func thinkingHeading(in thinking: String?) -> String? {
+    static func thinkingHeading(in thinking: String?) -> String? {
         guard let thinking, !thinking.isEmpty else { return nil }
         var latest: String?
         for rawLine in thinking.split(separator: "\n") {
@@ -1458,7 +1559,7 @@ struct AgySwarmMemberTranscript: Sendable {
         return latest
     }
 
-    private static func oneLine(_ text: String, maxLength: Int = 96) -> String {
+    static func oneLine(_ text: String, maxLength: Int = 96) -> String {
         let cleaned = text
             .replacingOccurrences(of: "`", with: "")
             .replacingOccurrences(of: "**", with: "")

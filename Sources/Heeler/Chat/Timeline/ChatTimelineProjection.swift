@@ -280,9 +280,14 @@ enum ChatTimelineProjection {
                 }
             }
             for id in anchoredIDs where previouslyShown.contains(id) && !shownIDs.contains(id) {
-                guard let owner = output.owners[id], !previouslyShown.contains(owner) else { continue }
+                guard let owner = output.owners[id] else { continue }
                 switch owner {
                 case .turn, .group:
+                    guard !previouslyShown.contains(owner) else { continue }
+                    if open.insert(owner).inserted {
+                        openedAny = true
+                    }
+                case .liveGroup:
                     if open.insert(owner).inserted {
                         openedAny = true
                     }
