@@ -10,6 +10,8 @@ Entries reference the pull request that made the change.
 ### Changed
 
 - Chat uses tighter text and lists, tints inline code, and can use your Terminal font from the More menu. (Kevin build 52)
+- Chat keeps the session title visible while it refreshes and shows a small spinner beside it. (Kevin build 52)
+- Keep the agent switcher above the keyboard while typing in Chat or Terminal. Open console navigation from the top left of the Agents list. (Kevin build 52)
 
 - Choose Recent Activity, Workspace, Host, or Name in the Agents filter. The list and switcher share that order and keep pins first. Recent Activity uses the age shown on each row, including the last pane output for cmux Pi and Oh My Pi agents. (Kevin build 51)
 - Scrolling a full-screen program (Claude Code, Antigravity) goes back to whole rows, so the screen never shows blank space while it waits for the Mac. The pixel-smooth slide is behind **Settings › Terminal › Pixel scrolling (experimental)**, off by default. (Kevin build 50)
@@ -67,6 +69,8 @@ Entries reference the pull request that made the change.
 - Show a Codex subagent in Chat as one line like the Agent's other steps, with its name, latest event and event count, where it was a card. Tap the line to see its path and events. Its robot icon, also shown on other Agents' subagent calls, is now as large as the icons beside it. (PR #869)
 
 ### Fixed
+
+- Keep the rightmost Host column visible when a terminal fits its text to the screen. Late cell measurements no longer trigger a second zoom from stale dimensions. (Kevin build 52)
 
 - Fixed a crash when Ghostty reported a new cell size while the Terminal was fitting a Host’s column limit. This could also happen while viewing Chat. (Kevin build 51)
 - On the folded iPhone Duo, Chat and Terminal share the clock’s row. The title shortens to leave room for the buttons. (Kevin build 51)

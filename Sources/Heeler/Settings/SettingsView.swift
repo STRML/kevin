@@ -438,10 +438,16 @@ struct TerminalKeysSettingsView: View {
     var body: some View {
         List {
             Section("Quick row") {
+                Picker("Quick keys", selection: $keys.placement) {
+                    ForEach(QuickKeyPlacement.allCases, id: \.self) { @Sendable placement in
+                        Text(verbatim: placement.title).tag(placement)
+                    }
+                }
+                .accessibilityIdentifier("settings.keys.placement")
                 Toggle("Show key row with native keyboard", isOn: $keys.showsNativeRow)
                     .accessibilityIdentifier("settings.keys.native-row")
                 Toggle("Show key row with custom keyboard", isOn: $keys.showsCustomRow)
-                Toggle("Navigation at top while typing", isOn: $keys.navigationAtTopWhileTyping)
+                Toggle("Hide the console tab bar while typing", isOn: $keys.navigationAtTopWhileTyping)
                     .accessibilityIdentifier("settings.keys.top-navigation")
             }
             Section("Custom keyboard") {

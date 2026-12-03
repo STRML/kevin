@@ -76,11 +76,18 @@ struct TerminalGridPointMapper {
     /// (5px at 2x, 8px at 3x; see ghostty's Surface.zig `scaledPadding`).
     /// Derived empirically from the IME caret in TerminalMouseReportingTests;
     /// a libghostty update that changes the padding fails that suite.
+    private var paddingPixels: Int {
+        Int((2 * 96 / 72 * scale).rounded(.down))
+    }
+
     var gridOrigin: CGPoint {
         guard scale > 0 else { return .zero }
-        let paddingPixels = (2 * 96 / 72 * scale).rounded(.down)
-        let padding = paddingPixels / scale
+        let padding = CGFloat(paddingPixels) / scale
         return CGPoint(x: padding, y: padding)
+    }
+
+    var drawableWidthPixels: Int {
+        max(0, Int((viewSize.width * scale).rounded(.down)) - 2 * paddingPixels)
     }
 
     /// Returns the cell under `point`, clamped to the grid so a touch in the

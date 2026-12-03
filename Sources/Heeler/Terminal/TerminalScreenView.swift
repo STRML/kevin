@@ -937,7 +937,13 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private var recentFits: [ContinuousClock.Instant] = []
     private var rateLimitRetry: Task<Void, Never>?
     private var isAwaitingFitMetrics = false
-    private var fitAttempt = (key: [Int](), steps: 0)
+    private struct FitAttempt {
+        var key: [Int] = []
+        var steps = 0
+        var lastCell: Int?
+        var holdsBase = false
+    }
+    private var fitAttempt = FitAttempt()
     private static let fitStepLimit = 6
     private var fitRecheck: Task<Void, Never>?
     private static let fitRecheckDelay: Duration = .milliseconds(300)
@@ -1442,21 +1448,29 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         }
     }
 
-    /// Grows the cell until the Host's columns fill the width, and goes back
-    /// to the text size once there is no such limit. Reads the cell the surface
-    /// measured, so it waits for the measurement after each change.
+    /// Fits the Host's full row inside the drawable width. The user's font is
+    /// the floor; when it cannot fit, the engine reports its own grid to the Host.
     private func fitToHostColumns() {
         guard !isApplyingFont, !isAwaitingFitMetrics, let cellPixels, bounds.width > 0 else { return }
-        let scale = window?.screen.nativeScale ?? traitCollection.displayScale
-        guard scale > 0 else { return }
+        let viewPixels = gridPointMapper.drawableWidthPixels
+        guard viewPixels > 0 else { return }
         let current = fittedFontSize ?? appliedFontSize
-        let viewPixels = Int(bounds.width * scale)
         let key = [viewPixels, hostColumnCap ?? 0, Int(appliedFontSize * 100)]
-        if fitAttempt.key != key { fitAttempt = (key, 0) }
-        let next = TerminalWidthFit.fontSize(
+        if fitAttempt.key != key { fitAttempt = FitAttempt(key: key) }
+        guard !fitAttempt.holdsBase, fitAttempt.steps < Self.fitStepLimit else { return }
+        var next = TerminalWidthFit.fontSize(
             base: appliedFontSize, current: current, cellPixels: cellPixels.width,
             viewPixels: viewPixels, cap: hostColumnCap)
-        guard abs(next - current) >= Self.fontTolerance, fitAttempt.steps < Self.fitStepLimit else { return }
+        guard abs(next - current) >= Self.fontTolerance else { return }
+        // Never compound a zoom using the measurement from before its write.
+        // If a shrink still reports an oversized cell, the font may rasterize
+        // both sizes to the same pitch. Return to the base and let the Host
+        // receive the engine's local grid. Keep the last step for that return.
+        let holdBase = fitAttempt.lastCell == cellPixels.width || fitAttempt.steps == Self.fitStepLimit - 1
+        if holdBase {
+            guard next < current else { return }
+            next = appliedFontSize
+        }
         let now = ContinuousClock.now
         recentFits.removeAll { $0.duration(to: now) >= .seconds(1) }
         if recentFits.count >= Self.fitStepLimit, let oldest = recentFits.first {
@@ -1474,6 +1488,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         recentFits.append(now)
         guard setFont(size: next, family: appliedFontFamily) else { return }
         fitAttempt.steps += 1
+        fitAttempt.holdsBase = holdBase
+        fitAttempt.lastCell = self.cellPixels?.width == cellPixels.width ? cellPixels.width : nil
         if fitAttempt.steps == Self.fitStepLimit { RecentSpans.note("terminal.widthFit.stepLimit") }
         fittedFontSize = next == appliedFontSize ? nil : next
     }
@@ -1492,6 +1508,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private func finishFitMetrics() {
         guard !isApplyingFont else { return }
         if isAwaitingFitMetrics, cellPixels?.width == widthBeforeFontChange { return }
+        if cellPixels?.width != fitAttempt.lastCell { fitAttempt.lastCell = nil }
         fitRecheck?.cancel()
         fitRecheck = nil
         isAwaitingFitMetrics = false
@@ -1506,7 +1523,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             return false
         }
         appliedFontFamily = family
-        fitAttempt.steps = 0
+        fitAttempt = FitAttempt()
         return true
     }
 

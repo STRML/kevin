@@ -427,25 +427,9 @@ struct AgentChatSurfaceView: View {
         chat != nil && isBoundAntigravity && console.awaitsAntigravityCheck(agent.id)
     }
 
-    private var headerStatusTitle: String? {
-        if case .reconnecting(let seconds) = catchUpPresentation {
-            return String(localized: "Reconnecting to \(agent.hostName)… \(seconds) s")
-        }
-        if let recovery = console.connectionRecoveryTitle(for: agent.hostID) { return recovery }
-        if isCheckingAntigravityConversation { return String(localized: "Checking conversation…") }
-        switch catchUpPresentation {
-        case .updating: return String(localized: "Updating…")
-        case .upToDate: return String(localized: "Up to date")
-        case .reconnecting, .none: return nil
-        }
-    }
-
-    private var catchUpPresentation: ChatCatchUp.Presentation {
-        chat?.catchUpPresentation ?? ChatCatchUp.Presentation.none
-    }
-
-    private var isHeaderStatusSettled: Bool {
-        catchUpPresentation == .upToDate
+    private var headerStatus: ChatCatchUp.Header {
+        console.chatHeaderStatus(for: agent.hostID, hostName: agent.hostName,
+            catchUp: chat?.catchUpPresentation ?? .none, checkingConversation: isCheckingAntigravityConversation)
     }
 
     private var showsChatInput: Bool {
@@ -537,7 +521,7 @@ struct AgentChatSurfaceView: View {
             }
         }
         .padding(.top, topInset)
-        .typingNavigationHeader(headerTop: backHeaderTop, contentTop: topInset + headerObstruction, background: themeColors.background) {
+        .overlay(alignment: .top) {
             AgentDetailHeaderBackdrop(color: themeColors.background, top: backHeaderTop)
             KeyedContent(key: headerChromeKey) {
                 AgentDetailHeader(
@@ -547,8 +531,8 @@ struct AgentChatSurfaceView: View {
                     actions: backHeaderActions,
                     surfaceSwitch: terminalSurfaceSwitch,
                     title: AgentDetailHeaderTitle(agent),
-                    statusTitle: headerStatusTitle,
-                    statusIsSettled: isHeaderStatusSettled,
+                    connectionStatusTitle: headerStatus.recoveryTitle,
+                    catchUp: headerStatus.catchUp,
                     sessionSettings: sessionSettings,
                     sessionControls: sessionControls,
                     attentionCount: console.attentionCount(excluding: agent.id),
@@ -1252,6 +1236,7 @@ struct AgentChatSurfaceView: View {
     private var isSessionControlsEnabled: Bool {
         let status = agent.agent.status
         return (status == .idle || status == .done)
+            && console.isHostReadyForInput(agent.hostID) && !isCheckingAntigravityConversation
             && !isSwitchingSetting && !isComposerSending && !session.agentKeys.isRunningQueuedWork
     }
 
@@ -1271,7 +1256,7 @@ struct AgentChatSurfaceView: View {
             headerSharesBar: headerSharesBar,
             backHeaderTop: backHeaderTop,
             attentionCount: console.attentionCount(excluding: agent.id),
-            statusTitle: headerStatusTitle,
+            headerStatus: headerStatus,
             sessionSettings: sessionSettings,
             isSessionControlsEnabled: isSessionControlsEnabled,
             switchingSettingRaw: switchingSetting?.rawValue,
@@ -1448,9 +1433,7 @@ struct AgentChatSurfaceView: View {
 
     /// Session settings switched from Chat's header or status line.
     private var sessionControls: AgentSessionControls? {
-        let status = agent.agent.status
-        let isEnabled = (status == .idle || status == .done)
-            && !isSwitchingSetting && !isComposerSending && !session.agentKeys.isRunningQueuedWork
+        let isEnabled = isSessionControlsEnabled
         switch program {
         case .claude:
             return AgentSessionControls(
@@ -2436,7 +2419,7 @@ private struct HeaderChromeKey: Equatable, Sendable {
     var headerSharesBar: Bool
     var backHeaderTop: CGFloat
     var attentionCount: Int
-    var statusTitle: String?
+    var headerStatus: ChatCatchUp.Header
     var sessionSettings: AgentSessionSettings?
     var isSessionControlsEnabled: Bool
     var switchingSettingRaw: Int?
