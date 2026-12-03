@@ -12,8 +12,8 @@ import UIKit
 @MainActor
 @Suite("Swarm sheet width", .serialized)
 struct SwarmSheetWidthTests {
-    private static let margin: CGFloat = 16
-    private static let slack: CGFloat = 2
+    static let margin: CGFloat = 16
+    static let slack: CGFloat = 2
 
     private struct Presenter: View {
         let chat: AgentChatStore
@@ -51,7 +51,32 @@ struct SwarmSheetWidthTests {
         return nil
     }
 
-    private struct Frames: Equatable {
+    /// Accessibility frames are in screen space; these are in the window's.
+    static func elements(in window: UIWindow) -> [(label: String, frame: CGRect)] {
+        var found: [(String, CGRect)] = []
+        var visited = Set<ObjectIdentifier>()
+        func visit(_ element: NSObject) {
+            guard visited.insert(ObjectIdentifier(element)).inserted else { return }
+            if element.isAccessibilityElement, let label = element.accessibilityLabel, !label.isEmpty {
+                found.append((label, window.convert(element.accessibilityFrame, from: window.screen.coordinateSpace)))
+            }
+            if let children = element.accessibilityElements {
+                for case let child as NSObject in children { visit(child) }
+            } else {
+                let count = element.accessibilityElementCount()
+                if count > 0, count != NSNotFound {
+                    for index in 0..<count {
+                        if let child = element.accessibilityElement(at: index) as? NSObject { visit(child) }
+                    }
+                }
+            }
+            (element as? UIView)?.subviews.forEach(visit)
+        }
+        visit(window)
+        return found
+    }
+
+    struct Frames: Equatable {
         var window: CGRect
         var outer: CGRect
         var sheet: CGRect
@@ -80,7 +105,8 @@ struct SwarmSheetWidthTests {
             + "rowX=\(frames.row.minX) rowW=\(frames.row.width)"
     }
 
-    private func measure(width: CGFloat, height: CGFloat, thenResizeTo resized: CGSize? = nil) async throws {
+    @discardableResult
+    func measure(width: CGFloat, height: CGFloat, thenResizeTo resized: CGSize? = nil) async throws -> Frames {
         let hostID = UUID()
         let agent = Agent(
             terminalID: "swarm", kind: ChatProgram.agy.rawValue, title: "", status: .idle,
@@ -115,7 +141,7 @@ struct SwarmSheetWidthTests {
                 let row = list.visibleCells.first
             else { return nil }
             let outer = controller.presentationController?.presentedView ?? hosted
-            let header = SwarmHeaderTests.elements(in: window)
+            let header = Self.elements(in: window)
             return Frames(
                 window: window.bounds, outer: outer.convert(outer.bounds, to: window),
                 sheet: hosted.convert(hosted.bounds, to: window), control: control.convert(control.bounds, to: window),
@@ -168,11 +194,6 @@ struct SwarmSheetWidthTests {
         print("PERF swarm.sheet.width window=\(label) \(Self.environment(of: window)) \(Self.describe(frames))")
 
         let sheetEnd = frames.sheet.maxX
-        #expect(frames.navigationBar == nil, "the system navigation bar shows over the sheet's own header (\(label))")
-        let close = try #require(frames.close, "the header's Close button is missing (\(label))")
-        let more = try #require(frames.more, "the header's More menu is missing (\(label))")
-        #expect(close.minX <= frames.sheet.minX + Self.margin + Self.slack, "Close starts at \(close.minX) (\(label))")
-        #expect(more.maxX >= sheetEnd - Self.margin - Self.slack, "More ends at \(more.maxX) in a sheet ending at \(sheetEnd) (\(label))")
         #expect(
             frames.control.maxX >= sheetEnd - Self.margin - Self.slack,
             "the section control ends at \(frames.control.maxX) in a sheet ending at \(sheetEnd) (\(label))")
@@ -191,6 +212,7 @@ struct SwarmSheetWidthTests {
         #expect(
             frames.list.width >= frames.sheet.width - 2 * Self.margin - Self.slack,
             "the board list is \(frames.list.width) wide in a sheet \(frames.sheet.width) wide (\(label))")
+        return frames
     }
 
     @Test func onTheDuoOuterScreenTheSheetsTabsAndBoardSpanTheSheet() async throws {

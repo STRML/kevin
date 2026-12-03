@@ -64,7 +64,7 @@ Ids are scoped to their source: agy links use a numeric `seq`, CLI posts use Red
 
 ## Header
 
-Reuse `AgentDetailHeader` and its generic pieces: `AgentDetailHeaderBackButton`, `headerGlass`, `AgentDetailHeaderBackdrop`, `AgentDetailHeaderAction`, `AgentDetailHeaderTrailingControls`. `MissingAgentProgressView` already uses the header without session controls, so its tie to an agent is optional. One addition: a text-only `AgentDetailHeaderTitle`, because today it needs a kind, directory and connection, or an agent. The sheet keeps a visible Close and the tab keeps a visible Back. The ... menu holds the Host picker, the room picker and Open in terminal. There is no system nav bar and no blue tint.
+Reuse `AgentDetailHeader` and its generic pieces: `AgentDetailHeaderBackButton`, `headerGlass`, `AgentDetailHeaderBackdrop`, `AgentDetailHeaderAction`, `AgentDetailHeaderTrailingControls`. `MissingAgentProgressView` already uses the header without session controls, so its tie to an agent is optional. One addition: a text-only `AgentDetailHeaderTitle`, because today it needs a kind, directory and connection, or an agent. The sheet keeps a visible Close. The tab keeps the Console Tabs picker on the Rooms list when the tab bar is unavailable, Back inside a room goes to Rooms, and Back inside the full-screen terminal board returns to the room (taps's decision). Every destination stays reachable with the keyboard up. The ... menu holds the Host picker, the room picker and Open in terminal. There is no system nav bar and no blue tint.
 
 ## Width
 

@@ -20,31 +20,6 @@ struct SwarmHeaderTests {
         var menu: CGRect
     }
 
-    /// Accessibility frames are in screen space; these are in the window's.
-    static func elements(in window: UIWindow) -> [(label: String, frame: CGRect)] {
-        var found: [(String, CGRect)] = []
-        var visited = Set<ObjectIdentifier>()
-        func visit(_ element: NSObject) {
-            guard visited.insert(ObjectIdentifier(element)).inserted else { return }
-            if element.isAccessibilityElement, let label = element.accessibilityLabel, !label.isEmpty {
-                found.append((label, window.convert(element.accessibilityFrame, from: window.screen.coordinateSpace)))
-            }
-            if let children = element.accessibilityElements {
-                for case let child as NSObject in children { visit(child) }
-            } else {
-                let count = element.accessibilityElementCount()
-                if count > 0, count != NSNotFound {
-                    for index in 0..<count {
-                        if let child = element.accessibilityElement(at: index) as? NSObject { visit(child) }
-                    }
-                }
-            }
-            (element as? UIView)?.subviews.forEach(visit)
-        }
-        visit(window)
-        return found
-    }
-
     private func measure(width: CGFloat, leading: SwarmHeaderLeading, leadingLabel: String, title: String) async throws -> Frames {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousKeyWindow = scene.keyWindow
@@ -68,7 +43,7 @@ struct SwarmHeaderTests {
         var previous: [String]?
         for _ in 0..<200 {
             window.layoutIfNeeded()
-            let found = Self.elements(in: window)
+            let found = SwarmSheetWidthTests.elements(in: window)
             let labels = found.map(\.label)
             if labels.contains(leadingLabel), labels.contains(title), labels.contains("More"), labels == previous {
                 func frame(_ label: String) -> CGRect { found.first { $0.label == label }?.frame ?? .zero }
@@ -108,6 +83,24 @@ struct SwarmHeaderTests {
     @Test func backTakesTheLeadingPlaceOnTheTab() async throws {
         let frames = try await measure(width: 466, leading: .back, leadingLabel: "Back", title: "heeler-cmux")
         check(frames, width: 466)
+    }
+}
+
+/// What only a sheet that draws `SwarmHeader` shows. The matched baseline run leaves these out: the width test itself
+/// holds no reference to the header and logs the same frames on both heads.
+extension SwarmSheetWidthTests {
+    @Test(arguments: [CGSize(width: 466, height: 678), CGSize(width: 390, height: 844)])
+    func theSheetsHeaderSitsInsideItsMarginsAndNoSystemBarShowsOverIt(size: CGSize) async throws {
+        let frames = try await measure(width: size.width, height: size.height)
+        let label = "\(Int(size.width))x\(Int(size.height))"
+
+        #expect(frames.navigationBar == nil, "the system navigation bar shows over the sheet's own header (\(label))")
+        let close = try #require(frames.close, "the header's Close button is missing (\(label))")
+        let more = try #require(frames.more, "the header's More menu is missing (\(label))")
+        #expect(close.minX <= frames.sheet.minX + Self.margin + Self.slack, "Close starts at \(close.minX) (\(label))")
+        #expect(
+            more.maxX >= frames.sheet.maxX - Self.margin - Self.slack,
+            "More ends at \(more.maxX) in a sheet ending at \(frames.sheet.maxX) (\(label))")
     }
 }
 #endif
