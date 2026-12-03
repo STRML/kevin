@@ -2315,7 +2315,7 @@ struct AgentCardViewCompactLayoutTests {
                 paneID: "p_card",
                 cwd: "/work/storefront/checkout",
                 revision: 1),
-            workspaceLabel: "Storefront",
+            workspaceLabel: "Commerce",
             repositoryCheckout: RepositoryCheckout(
                 repoKey: "/work/storefront/.git",
                 repoName: "storefront",
@@ -2354,9 +2354,9 @@ struct AgentCardViewCompactLayoutTests {
         for _ in 0..<100 {
             window.layoutIfNeeded()
             let current = collectLabels(in: window)
+            labels = current
             if current.filter({ $0.contains("storefront") }).count >= 2
                 && current.filter({ $0.contains("checkout") }).count >= 2 {
-                labels = current
                 break
             }
             try await Task.sleep(for: .milliseconds(20))
