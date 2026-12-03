@@ -343,14 +343,16 @@ struct TerminalWidthFitTests {
     @MainActor private final class EdgeFrames: NSObject {
         let view: HeelerTerminalView
         var samples: [(width: Int, right: Int)] = []
+        var lastScan = ""
         init(view: HeelerTerminalView) { self.view = view }
 
         @objc func tick() {
             let format = UIGraphicsImageRendererFormat()
             format.scale = view.gridPointMapper.scale
             format.opaque = true
-            let stripe = CGRect(x: 0, y: view.gridPointMapper.gridOrigin.y + 2, width: view.bounds.width, height: 1)
-            let image = UIGraphicsImageRenderer(bounds: stripe, format: format).image { _ in
+            let stripe = CGSize(width: view.bounds.width, height: 1)
+            let image = UIGraphicsImageRenderer(size: stripe, format: format).image { context in
+                context.cgContext.translateBy(x: 0, y: -view.gridPointMapper.gridOrigin.y - 3)
                 _ = view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
             }
             guard let cg = image.cgImage else { samples.append((0, 0)); return }
@@ -358,17 +360,19 @@ struct TerminalWidthFitTests {
             var cyan = 0, magenta = 0, lastCyan = -1, lastMagenta = -1
             bytes.withUnsafeMutableBytes { raw in
                 guard let context = CGContext(data: raw.baseAddress, width: cg.width, height: 1,
-                    bitsPerComponent: 8, bytesPerRow: cg.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitsPerComponent: 8, bytesPerRow: cg.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return }
                 context.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: 1))
             }
-            for x in 0..<cg.width where bytes[x * 4 + 2] > 180 {
-                if bytes[x * 4] < 70 && bytes[x * 4 + 1] > 180 { cyan += 1; lastCyan = x }
-                if bytes[x * 4] > 180 && bytes[x * 4 + 1] < 70 { magenta += 1; lastMagenta = x }
+            for x in 0..<cg.width {
+                let r = Int(bytes[x * 4]), g = Int(bytes[x * 4 + 1]), b = Int(bytes[x * 4 + 2])
+                if min(g, b) - r > 90 { cyan += 1; lastCyan = x }
+                if min(r, b) - g > 90 { magenta += 1; lastMagenta = x }
             }
             let pad = Int((view.gridPointMapper.gridOrigin.x * format.scale).rounded())
             let fullPair = cyan > 0 && cyan == magenta && lastMagenta - lastCyan == magenta
                 && abs(lastMagenta + 1 - (pad + 60 * magenta)) <= 1 && lastMagenta < cg.width - pad
+            lastScan = "cyan=\(cyan)@\(lastCyan) magenta=\(magenta)@\(lastMagenta) pad=\(pad) width=\(cg.width)"
             samples.append((fullPair ? magenta : 0, lastMagenta + 1))
         }
     }
@@ -380,10 +384,13 @@ struct TerminalWidthFitTests {
         let view = TerminalScreenView.makeConfiguredTerminal(fontSize: 7)
         view.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
         controller.view.addSubview(view)
+        let previousWindow = scene.keyWindow
         window.rootViewController = controller
-        window.isHidden = false
-        defer { window.isHidden = true }
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previousWindow?.makeKeyAndVisible() }
         window.layoutIfNeeded()
+        view.frame.origin.y = window.safeAreaInsets.top
+        view.layoutIfNeeded()
         let deadline = ContinuousClock.now + .seconds(5)
         while view.measuredGrid == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         try #require(view.measuredGrid != nil)
@@ -397,6 +404,11 @@ struct TerminalWidthFitTests {
         defer { link.invalidate() }
         while frames.samples.last?.width ?? 0 == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         let before = try #require(frames.samples.last?.width)
+        if before == 0 {
+            let evidence = FileManager.default.temporaryDirectory.appendingPathComponent("widthclip-initial.png")
+            try view.snapshotImage()?.pngData()?.write(to: evidence)
+            print("WIDTH_PAINT_SETUP \(frames.lastScan) grid=\(String(describing: view.measuredGrid)) pitch=\(view.gridPointMapper.cellSize) file=\(evidence.path)")
+        }
         try #require(before > 0, "Both last Host cells must be independently visible before fitting")
         frames.samples.removeAll()
         let write = view.writeTerminalFont
