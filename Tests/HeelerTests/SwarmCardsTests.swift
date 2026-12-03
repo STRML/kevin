@@ -1,6 +1,8 @@
 import Foundation
 import HeelerSSH
+import SwiftUI
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -106,6 +108,59 @@ struct SwarmCardsTests {
         await store.refreshPosts()
 
         #expect(store.latestPosts["a"]?.body == "kept")
+    }
+
+    /// Every (identifier, label) the mounted view's accessibility tree holds, as a test reads a screen.
+    private static func elements(in window: UIWindow) -> [(id: String, label: String)] {
+        var found: [(id: String, label: String)] = []
+        func visit(_ element: NSObject) {
+            if let id = (element as? UIAccessibilityIdentification)?.accessibilityIdentifier, !id.isEmpty {
+                found.append((id, element.accessibilityLabel ?? ""))
+            }
+            for child in element.accessibilityElements ?? [] {
+                if let child = child as? NSObject { visit(child) }
+            }
+            (element as? UIView)?.subviews.forEach(visit)
+        }
+        visit(window)
+        return found
+    }
+
+    @Test func theMountedCardsListEveryMemberWithItsTaskAndLastPostAndIncludeOnesThatNeverPosted() async throws {
+        let host = Host(
+            roster: """
+                [{"agent":"coordinator","present":true,"state":"working","role":"coordinator","model":"opus"},\
+                {"agent":"notify","present":true,"state":"working","role":"worker","track":"agy","doing":"MARKER-TASK-NOTIFY","model":"sonnet"},\
+                {"agent":"sol","present":true,"state":"waiting","role":"verifier","doing":"MARKER-TASK-SOL"}]
+                """,
+            tail: [
+                #"{"id":"1-0","from":"notify","to":"coordinator","body":"MARKER-OLD-POST"}"#,
+                #"{"id":"2-0","from":"notify","to":"coordinator","body":"MARKER-LAST-POST"}"#,
+            ].joined(separator: "\n") + "\n")
+        let store = SwarmHiveStore(room: "alpha", client: { host.client })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(
+            rootView: SwarmNativeCardsView(store: store, showTerminalBoard: {}).transaction { $0.animation = nil })
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        var seen: [(id: String, label: String)] = []
+        for _ in 0..<200 {
+            window.layoutIfNeeded()
+            seen = Self.elements(in: window)
+            if seen.contains(where: { $0.label.contains("MARKER-LAST-POST") }) { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        let ids = seen.map(\.id).filter { $0.hasPrefix("swarms.cards.member.") }
+        #expect(Set(ids) == ["swarms.cards.member.coordinator", "swarms.cards.member.notify", "swarms.cards.member.sol"])
+        let notify = seen.first { $0.id == "swarms.cards.member.notify" }?.label ?? ""
+        #expect(notify.contains("MARKER-TASK-NOTIFY"), "the card shows the member's task: \(notify)")
+        #expect(notify.contains("MARKER-LAST-POST"), "the card shows the member's last post: \(notify)")
+        #expect(!notify.contains("MARKER-OLD-POST"), "an older post is not the last")
+        let sol = seen.first { $0.id == "swarms.cards.member.sol" }?.label ?? ""
+        #expect(sol.contains("MARKER-TASK-SOL") && !sol.contains("MARKER-LAST-POST"), "a member who never posted has a card with no post: \(sol)")
+        #expect(!seen.contains { $0.id == "swarms.hive" || $0.id.hasPrefix("swarms.hive.bee.") }, "the hive's hexagons are not the cards")
     }
 
     private final class FailingSwitch: @unchecked Sendable {
