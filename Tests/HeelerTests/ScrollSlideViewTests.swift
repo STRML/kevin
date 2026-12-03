@@ -46,6 +46,10 @@ struct ScrollSlideViewTests {
         private(set) var peakSignedLines = 0
         private(set) var writes = 0
         weak var view: HeelerTerminalView?
+        /// The pane the wheel lines go through. Set, each repaint also reaches it as a grid, which is how the pane
+        /// learns the lines landed and lets the next one go.
+        weak var pane: CmuxPaneAttach?
+        private var sequence = 1
         /// Off, the Host only counts what it is sent: the tests that script their own repaints keep them.
         var repaints = false
 
@@ -60,7 +64,20 @@ struct ScrollSlideViewTests {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(120))
                 self?.view?.receive(ScrollSlideViewTests.screen(top: top, rows: rows))
+                self?.paintPane(top: top, rows: rows)
             }
+        }
+
+        func paintPane(top: Int, rows: Int) {
+            sequence += 1
+            pane?.receive(Self.grid(top: top, rows: rows), sequence: sequence)
+        }
+
+        static func grid(top: Int, rows: Int) -> CmuxGrid {
+            CmuxGrid(
+                surfaceID: "P", columns: 80, rows: rows, activeScreen: .alternate,
+                modes: [.init(code: 1000, on: true)],
+                rowSpans: (0..<rows).map { .init(row: $0, column: 0, text: "line \(top + $0) of the document") })
         }
     }
 
@@ -75,7 +92,11 @@ struct ScrollSlideViewTests {
         let rowHeight: CGFloat
     }
 
-    private static func rig(cmux: Bool = true, pinned: Bool = false, slide: Bool? = true) async throws -> Rig {
+    /// `wheel` routes the view's touch scrolling through the pane to the fake Host, as the screens do. Left off, the
+    /// pane only counts what its write closure is sent and the view's scroll callback goes nowhere.
+    private static func rig(
+        cmux: Bool = true, pinned: Bool = false, slide: Bool? = true, wheel: Bool = false
+    ) async throws -> Rig {
         let setting = SlideSetting(slide)
         let host = FakeHost()
         let view = TerminalScreenView.makeConfiguredTerminal()
@@ -91,9 +112,19 @@ struct ScrollSlideViewTests {
                 release: {})
             let opened = pane.open()
             let controller = TerminalInputController()
-            let generation = controller.beginSession(writer: { opened.send($0) }, cmuxPane: pane)
+            let generation = controller.beginSession(
+                writer: { opened.send($0) }, scroller: wheel ? { opened.scroll($0, rows: $1) } : nil, cmuxPane: pane)
             controller.sessionDidBecomeLive(generation)
             view.inputController = controller
+            if wheel {
+                host.pane = pane
+                pane.receive(FakeHost.grid(top: 100, rows: 30), sequence: 1)
+                var output = opened.output.makeAsyncIterator()
+                _ = try await output.next()
+                view.updateCallbacks(
+                    onSizeChanged: nil, onViewportTextChanged: nil, onSend: nil,
+                    onScroll: { controller.scroll($0, rows: $1) }, onPaste: nil)
+            }
             session = opened
             input = controller
         }
@@ -262,12 +293,13 @@ struct ScrollSlideViewTests {
     /// not composited pixels. Prints `PERF scroll.exposeBlankFrames`; clamping to held rows and prefetching are not
     /// built, since the alternate screen holds no row beyond the one it shows.
     @Test func withTheSettingAbsentADragAndItsReversalNeverShowABlankOrTornFrame() async throws {
-        let rig = try await Self.rig(slide: nil)
+        let rig = try await Self.rig(slide: nil, wheel: true)
         defer { rig.window.isHidden = true }
         let view = rig.view
         let host = rig.host
         let gridRows = try #require(view.measuredGrid?.rows, "the terminal measured no grid")
         host.rows = gridRows
+        host.paintPane(top: 100, rows: gridRows)
         host.repaints = true
         view.receive(Self.screen(top: 100, rows: gridRows))
         let seeded = await Self.eventually { Self.topRow(view) == 100 && Self.numbers(view, rows: gridRows) != nil }
