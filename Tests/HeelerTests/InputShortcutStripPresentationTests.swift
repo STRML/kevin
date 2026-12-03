@@ -166,18 +166,16 @@ struct InputShortcutStripPresentationTests {
         #expect(system.contentInset == 300)
     }
 
-    @MainActor @Test func hidingTheRowAndMovingNavigationReleaseTheirExactHeights() {
-        func bottomHeight(row: Bool, top: Bool) -> CGFloat {
+    @MainActor @Test func hidingTheQuickKeysReleasesOnlyTheirHeight() {
+        func height(shown: Bool) -> CGFloat {
             let chrome = VStack(spacing: 0) {
-                TerminalQuickRowSlot(shown: row) { Color.clear.frame(height: 48) }
-                TypingNavigationSlot(atTop: top) { Color.clear.frame(height: 44) }
+                TerminalQuickRowSlot(shown: shown) { Color.clear.frame(height: 48) }
+                Color.clear.frame(height: 44)
             }
-            return UIHostingController(rootView: chrome.environment(\.hostsTypingNavigation, true)).sizeThatFits(in: CGSize(width: 390, height: 400)).height
+            return UIHostingController(rootView: chrome).sizeThatFits(in: CGSize(width: 390, height: 400)).height
         }
-        let original = bottomHeight(row: true, top: false)
-        #expect(original - bottomHeight(row: false, top: false) == 48)
-        #expect(original - bottomHeight(row: true, top: true) == 44)
-        #expect(bottomHeight(row: false, top: true) == 0)
+        #expect(height(shown: true) == 92)
+        #expect(height(shown: false) == 44)
     }
 
     @MainActor @Suite(.serialized)
@@ -249,76 +247,6 @@ struct InputShortcutStripPresentationTests {
             }
         }
 
-        @Test func movedSwitcherShowsTheHeaderColorBehindItsChips() async throws {
-            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-            let previous = scene.keyWindow
-            let window = UIWindow(windowScene: scene)
-            let item = TerminalAgentSwitcherItem(id: .init(hostID: UUID(), paneID: "kevin"),
-                title: "Kevin", status: .idle, isPinned: false)
-            let headerColor = Color(.sRGB, red: 1, green: 0, blue: 0)
-            let root = VStack(spacing: 0) {
-                Color(.sRGB, red: 0, green: 0, blue: 1)
-                TypingNavigationSlot(atTop: true) {
-                    TerminalAgentSwitcherRow(switcher: .init(items: [item], selectedID: item.id, onSelect: { _ in },
-                        onTogglePin: { _ in }), isKeyboardUp: true, toggleKeyboard: {})
-                }
-            }
-            .typingNavigationHeader(headerTop: 0, contentTop: 0, background: headerColor) {
-                headerColor.frame(height: AgentDetailHeader.controlSize)
-            }
-            let host = UIHostingController(rootView: root)
-            host.safeAreaRegions = []
-            window.rootViewController = host
-            window.makeKeyAndVisible()
-            defer {
-                window.isHidden = true
-                previous?.makeKey()
-            }
-            let deadline = ContinuousClock.now + .seconds(3)
-            var row = CGRect.zero
-            var chip = CGRect.zero
-            while ContinuousClock.now < deadline {
-                window.layoutIfNeeded()
-                if let bar = Self.descendant(TerminalAgentSwitcherBar.self, in: host.view),
-                   let first = bar.chips.first {
-                    row = bar.convert(bar.bounds, to: host.view)
-                    chip = first.convert(first.bounds, to: host.view)
-                    if !chip.isEmpty && row.contains(chip) && chip.maxX + 2 < row.maxX
-                        && abs(row.minY - AgentDetailHeader.controlSize) <= 1 { break }
-                }
-                try await Task.sleep(for: .milliseconds(15))
-            }
-            let geometry = "host \(host.view.bounds), row \(row), chip \(chip)"
-            try #require(!chip.isEmpty && row.contains(chip) && chip.maxX + 2 < row.maxX, "\(geometry)")
-            try #require(abs(row.minY - AgentDetailHeader.controlSize) <= 1 && row.maxY + 4 < host.view.bounds.maxY,
-                         "\(geometry)")
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            let image = UIGraphicsImageRenderer(bounds: host.view.bounds, format: format).image { _ in
-                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
-            }
-            let bitmap = try #require(image.cgImage)
-            func rgb(_ y: CGFloat) throws -> [UInt8] {
-                let x = floor((chip.maxX + row.maxX) / 2)
-                let sample = try #require(bitmap.cropping(to: CGRect(x: x, y: floor(y), width: 1, height: 1)))
-                let pixel = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
-                    bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-                pixel.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-                let data = try #require(pixel.data).assumingMemoryBound(to: UInt8.self)
-                return [data[0], data[1], data[2]]
-            }
-            let header = try rgb(row.minY / 2)
-            let strip = try rgb(row.midY)
-            let canvas = try rgb(row.maxY + 4)
-            let evidence = "\(geometry), header \(header), strip \(strip), canvas \(canvas)"
-            print("HEADER_SWITCHER_COLOR \(evidence)")
-            #expect(header[0] >= 253 && header[1] <= 2 && header[2] <= 2, "\(evidence)")
-            #expect(strip == header, "\(evidence)")
-            #expect(canvas[0] <= 2 && canvas[1] <= 2 && canvas[2] >= 253, "\(evidence)")
-        }
-
-        #if DEBUG && targetEnvironment(simulator) && compiler(>=6.4)
-        @available(iOS 27.1, *)
         @Test(.enabled(if: ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4"))
         func foldedDuoTerminalAndBothInputRowsReachTheWindowSafeEdges() async throws {
             try await checkTerminalLayout(onDuoCover: true)
@@ -392,16 +320,16 @@ struct InputShortcutStripPresentationTests {
 
             var frames: [String: CGRect] = [:]
             var previousFrames: [String: CGRect] = [:]
-            let headerLabels = onDuoCover ? ["Back", "Show Chat", "More"] : []
-            let labels = headerLabels + ["Toggle Keyboard", "Hide quick key row", "Show keyboard"]
+            let keyLabels = ["Toggle Keyboard", "Hide quick key row", "Show keyboard"]
+            let labels = keyLabels + (onDuoCover ? ["Back", "Show Chat", "More"] : [])
             let deadline = ContinuousClock.now + .seconds(5)
             repeat {
                 window.layoutIfNeeded()
                 frames.removeAll(keepingCapacity: true)
-                let controls = Self.controls(in: window)
+                let controls = Self.controls(in: window, visibleIn: window)
                 for label in labels {
-                    let key = label == "More" ? "agent.header.more" : label
-                    if let control = controls[key] {
+                    let control = label == "More" ? controls["agent.header.more"] ?? controls[label] : controls[label]
+                    if let control {
                         frames[label] = window.convert(control.accessibilityFrame, from: window.screen.coordinateSpace)
                     }
                 }
@@ -459,19 +387,57 @@ struct InputShortcutStripPresentationTests {
                 let frame = try #require(frames[label])
                 let center = CGPoint(x: frame.midX, y: frame.midY)
                 let receiver = try #require(window.hitTest(center, with: nil))
-                let point = window.convert(center, to: window.screen.coordinateSpace)
-                Self.expectReceiver(receiver, at: point, label: label, frame: frame, in: window)
+                if label == "More" {
+                    // SwiftUI labels the AX element. Its UIKit menu button receives touches.
+                    let button = try #require(receiver as? UIButton, "More center hit \(type(of: receiver))")
+                    let buttonFrame = button.convert(button.bounds, to: window)
+                    #expect(frame.insetBy(dx: -0.5, dy: -0.5).contains(buttonFrame))
+                    #expect(buttonFrame.insetBy(dx: -0.5, dy: -0.5).contains(frame))
+                    try await Self.expectDetailMenu(from: button, in: scene)
+                } else {
+                    let point = window.convert(center, to: window.screen.coordinateSpace)
+                    Self.expectReceiver(receiver, at: point, label: label, frame: frame, in: window)
+                }
             }
+        }
+
+        private static func expectDetailMenu(from button: UIButton, in scene: UIWindowScene) async throws {
+            func hasDetailAction(_ element: UIMenuElement) -> Bool {
+                if let menu = element as? UIMenu { return menu.children.contains(where: hasDetailAction) }
+                return ["Expand", "Collapse"].contains(element.title)
+            }
+            try #require(button.isEnabled && button.isUserInteractionEnabled)
+            if let menu = button.menu, hasDetailAction(menu) { return }
+
+            // SwiftUI can defer the menu contents until UIKit presents the button.
+            func visibleDetailActions() -> Set<ObjectIdentifier> {
+                var result: Set<ObjectIdentifier> = []
+                for window in scene.windows where !window.isHidden {
+                    let controls = Self.controls(in: window, visibleIn: window)
+                    for title in ["Expand", "Collapse", "Display"] {
+                        if let action = controls[title] { result.insert(ObjectIdentifier(action)) }
+                    }
+                }
+                return result
+            }
+            let previous = visibleDetailActions()
+            button.performPrimaryAction()
+            let deadline = ContinuousClock.now + .seconds(4)
+            repeat {
+                if !visibleDetailActions().subtracting(previous).isEmpty { return }
+                try await Task.sleep(for: .milliseconds(30))
+            } while ContinuousClock.now < deadline
+            Issue.record("The button at the More center did not offer a detail menu. menu=\(String(describing: button.menu)) primary=\(button.showsMenuAsPrimaryAction)")
         }
         #endif
 
-        @Test(arguments: [390, 430, 744])
-        func switcherControlsKeepTheirBottomLayoutAndReceiveHitsUnderTheHeader(width: Int) async throws {
+        @Test(arguments: [390, 430, 466, 669, 744, 951])
+        func switcherStaysInItsBottomContainerAcrossKeyboardChanges(width: Int) async throws {
             let suite = "typing-navigation-" + UUID().uuidString
             let defaults = try #require(UserDefaults(suiteName: suite))
             defer { defaults.removePersistentDomain(forName: suite) }
             var settings = TerminalKeyConfiguration()
-            settings.navigationAtTopWhileTyping = false
+            settings.navigationAtTopWhileTyping = true
             defaults.set(settings.rawValue, forKey: TerminalKeyConfiguration.defaultsKey)
             let names = ["Kevin", "MLX", "Swarm", "Sin", "Tests", "Docs", "Shell", "Tasks", "UI", "Agent"]
             let hostID = UUID()
@@ -491,7 +457,7 @@ struct InputShortcutStripPresentationTests {
                 MountedDetail(keyboardUp: keyboardUp, interactions: interactions, measurement: measurement)
                     .environment(\.movesConsoleTabsForTyping, keyboardUp)
                     .environment(\.consoleTabs, ConsoleTabsControl(tabs: [.agents, .settings], selection: .agents, select: { _ in }))
-                    .environment(\.horizontalSizeClass, width == 744 ? .regular : .compact)
+                    .environment(\.horizontalSizeClass, width >= 669 ? .regular : .compact)
                     .transaction { $0.disablesAnimations = true }
                     .dynamicTypeSize(.large)
                     .defaultAppStorage(defaults)
@@ -500,9 +466,9 @@ struct InputShortcutStripPresentationTests {
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             let previous = scene.keyWindow
             let window = UIWindow(windowScene: scene)
-            let host = UIHostingController(rootView: content(keyboardUp: true))
+            let host = UIHostingController(rootView: content(keyboardUp: false))
             host.safeAreaRegions = []
-            host.traitOverrides.horizontalSizeClass = width == 744 ? .regular : .compact
+            host.traitOverrides.horizontalSizeClass = width >= 669 ? .regular : .compact
             window.rootViewController = host
             window.makeKeyAndVisible()
             defer {
@@ -513,7 +479,7 @@ struct InputShortcutStripPresentationTests {
             let bounds = window.bounds
             #expect(bounds.width == CGFloat(width))
 
-            func switcher(atTop: Bool, restingTop: CGFloat? = nil) async throws -> TerminalAgentSwitcherBar {
+            func switcher(keyboardUp: Bool, restingTop: CGFloat? = nil) async throws -> TerminalAgentSwitcherBar {
                 let deadline = ContinuousClock.now + .seconds(5)
                 var actualBand = CGRect.null
                 var switcherFrame = CGRect.null
@@ -530,46 +496,49 @@ struct InputShortcutStripPresentationTests {
                         canvasTop = canvasY
                         if let measured = measurement.band, actualBand.height >= AgentDetailHeader.controlSize,
                            abs(measured.bottom - actualBand.maxY) <= 1, bar.chips.count == items.count {
-                            if atTop, switcherFrame.maxY < bounds.midY { return bar }
-                            if !atTop, abs(switcherFrame.maxY - bounds.maxY) <= 1,
+                            let keyboardTop = bounds.maxY - (keyboardUp ? MountedDetail.keyboardHeight : 0)
+                            if abs(switcherFrame.maxY - keyboardTop) <= 1,
                                restingTop.map({ abs(canvasY - $0) <= 1 }) ?? true { return bar }
                         }
                     }
                     try await Task.sleep(for: .milliseconds(10))
                 } while ContinuousClock.now < deadline
-                throw LayoutError(atTop: atTop, measured: measurement.band, native: actualBand,
+                throw LayoutError(keyboardUp: keyboardUp, measured: measurement.band, native: actualBand,
                     switcher: switcherFrame, canvasTop: canvasTop)
             }
             func visibleChips(_ bar: TerminalAgentSwitcherBar) -> [TerminalAgentChip] {
                 bar.chips.filter { bar.bounds.contains($0.convert($0.bounds, to: bar)) }
             }
 
-            let bottom = try await switcher(atTop: false)
+            let bottom = try await switcher(keyboardUp: false)
             let restingCanvas = try #require(host.view.viewWithTag(70301))
             let restingCanvasTop = restingCanvas.convert(restingCanvas.bounds, to: window).minY
             let bottomSize = bottom.bounds.size
             let bottomChips = visibleChips(bottom).map(\.id)
             try #require(bottomChips.count >= 2)
-            settings.navigationAtTopWhileTyping = true
-            defaults.set(settings.rawValue, forKey: TerminalKeyConfiguration.defaultsKey)
-            let top = try await switcher(atTop: true)
-            let row = top.convert(top.bounds, to: window)
+            let container = try #require(bottom.superview)
+            host.rootView = content(keyboardUp: true)
+            let raised = try await switcher(keyboardUp: true)
+            #expect(raised === bottom && raised.superview === container)
+            let row = raised.convert(raised.bounds, to: window)
             let nativeBar = try #require(Self.descendant(UINavigationBar.self, in: window))
             let band = nativeBar.convert(nativeBar.bounds, to: window)
-            #expect(nativeBar.traitCollection.horizontalSizeClass == (width == 744 ? .regular : .compact))
+            #expect(nativeBar.traitCollection.horizontalSizeClass == (width >= 669 ? .regular : .compact))
             try #require(!nativeBar.isHidden && nativeBar.alpha > 0 && band.height >= AgentDetailHeader.controlSize)
-            #expect(abs(row.minY - band.maxY) <= 1, "Switcher \(row) must sit directly below native navigation bar \(band)")
+            #expect(row.minY > band.maxY)
             #expect(abs(row.minX) <= 1)
             #expect(abs(row.width - bottomSize.width) <= 1 && abs(row.height - bottomSize.height) <= 1)
-            let chips = visibleChips(top)
+            let chips = visibleChips(raised)
             #expect(chips.map(\.id) == bottomChips)
             let canvas = try #require(host.view.viewWithTag(70301))
-            #expect(canvas.convert(canvas.bounds, to: window).minY >= row.maxY - 1)
+            #expect(abs(canvas.convert(canvas.bounds, to: window).minY - restingCanvasTop) <= 1)
+            #expect(canvas.convert(canvas.bounds, to: window).maxY <= row.minY + 1)
 
-            let headerLabels = ["Show Sidebar", "Tabs", "Show Chat", "More"]
+            let headerLabels = ["Show Sidebar", "Show Chat", "More"]
             let switcherLabels = ["Show Composer", "Show tools keyboard", "Dismiss keyboard"]
             let controls = Self.controls(in: window)
             let nativeControls = Self.controls(in: nativeBar)
+            #expect(nativeControls["Tabs"] == nil)
             var frames: [(String, CGRect)] = []
             for label in headerLabels + switcherLabels {
                 let isHeaderControl = headerLabels.contains(label)
@@ -601,7 +570,8 @@ struct InputShortcutStripPresentationTests {
                 }
             }
             host.rootView = content(keyboardUp: false)
-            _ = try await switcher(atTop: false, restingTop: restingCanvasTop)
+            let restored = try await switcher(keyboardUp: false, restingTop: restingCanvasTop)
+            #expect(restored === bottom && restored.superview === container)
         }
 
         private static func expectReceiver(_ receiver: UIView, at point: CGPoint, label: String, frame: CGRect, in window: UIWindow) {
@@ -623,6 +593,7 @@ struct InputShortcutStripPresentationTests {
         }
 
         private struct MountedDetail: View {
+            static let keyboardHeight: CGFloat = 110
             let keyboardUp: Bool
             let interactions: AgentDirectInputChromeContext.Interactions
             let measurement: BarMeasurement
@@ -668,12 +639,12 @@ struct InputShortcutStripPresentationTests {
                     KeyboardLayoutProbe(tag: 70301)
                     AgentDirectInputChrome(context: .init(
                         presentation: .init(textPercent: 100, status: .idle, hostTelemetry: nil, changes: nil,
-                            chromeColorScheme: .light, isKeyboardUp: keyboardUp, isToolsKeyboardPresented: false,
-                            placesKeyboardNavigationAtTop: keyboardUp),
+                            chromeColorScheme: .light, isKeyboardUp: keyboardUp, isToolsKeyboardPresented: false),
                         interactions: interactions))
                 }
                 .padding(.top, contentTop)
-                .typingNavigationHeader(headerTop: headerTop, contentTop: contentTop) {
+                .padding(.bottom, keyboardUp ? Self.keyboardHeight : 0)
+                .overlay(alignment: .top) {
                     AgentDetailHeader(palette: .system, isExpanded: .constant(false), onBack: nil,
                         surfaceSwitch: surface, controlPlacement: placement)
                         .padding(.horizontal, 12)
@@ -684,7 +655,7 @@ struct InputShortcutStripPresentationTests {
         }
 
         private struct LayoutError: Error {
-            let atTop: Bool
+            let keyboardUp: Bool
             let measured: NavigationBarBand?
             let native: CGRect
             let switcher: CGRect
@@ -699,18 +670,29 @@ struct InputShortcutStripPresentationTests {
             return nil
         }
 
-        private static func controls(in root: UIView) -> [String: NSObject] {
+        private static func controls(in root: UIView, visibleIn window: UIWindow? = nil) -> [String: NSObject] {
             var result: [String: NSObject] = [:]
             var visited = Set<ObjectIdentifier>()
             func visit(_ object: NSObject) {
                 guard visited.insert(ObjectIdentifier(object)).inserted else { return }
-                if object.isAccessibilityElement {
-                    if let label = object.accessibilityLabel { result[label] = object }
+                let frame = object.accessibilityFrame
+                let visible = window.map { $0.bounds.intersects($0.convert(frame, from: $0.screen.coordinateSpace)) } ?? true
+                if visible {
+                    if object.isAccessibilityElement, let label = object.accessibilityLabel { result[label] = object }
                     if let id = (object as? UIAccessibilityIdentification)?.accessibilityIdentifier, !id.isEmpty {
                         result[id] = object
                     }
                 }
-                for case let child as NSObject in object.accessibilityElements ?? [] { visit(child) }
+                if let elements = object.accessibilityElements {
+                    for case let child as NSObject in elements { visit(child) }
+                } else if window != nil {
+                    let count = object.accessibilityElementCount()
+                    if count > 0, count != NSNotFound {
+                        for index in 0..<count {
+                            if let child = object.accessibilityElement(at: index) as? NSObject { visit(child) }
+                        }
+                    }
+                }
                 (object as? UIView)?.subviews.forEach(visit)
             }
             visit(root)

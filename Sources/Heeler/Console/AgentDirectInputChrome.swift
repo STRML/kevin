@@ -15,7 +15,6 @@ struct AgentDirectInputChromeContext {
         /// Ghostty first-responder / tools intent for the switcher toggle glyph.
         let isKeyboardUp: Bool
         let isToolsKeyboardPresented: Bool
-        var placesKeyboardNavigationAtTop = false
     }
 
     struct Interactions {
@@ -71,18 +70,16 @@ struct AgentDirectInputChrome: View {
                 paste: interactions.paste, customKeyboard: presentation.isToolsKeyboardPresented,
                 restoresInParent: true) { moreMenu }
                 .modifier(AgentCompactStatusGesture(density: density, revealed: $revealsStatus))
-            TypingNavigationSlot(atTop: keys.navigationAtTopWhileTyping && presentation.placesKeyboardNavigationAtTop) {
-                HStack(spacing: 0) {
-                    if !keys.showsKeyRow(custom: presentation.isToolsKeyboardPresented) {
-                        TerminalQuickRowButton(custom: presentation.isToolsKeyboardPresented, shows: true)
-                    }
-                    TerminalAgentSwitcherRow(
-                        switcher: interactions.switcher, isKeyboardUp: presentation.isKeyboardUp,
-                        toggleKeyboard: interactions.toggleKeyboard,
-                        isToolsKeyboardPresented: presentation.isToolsKeyboardPresented,
-                        switchKeyboard: interactions.switchKeyboard, modeControl: modeControl,
-                        minimumHeight: AgentDisplayDensity.controlHeight)
+            HStack(spacing: 0) {
+                if !keys.showsKeyRow(custom: presentation.isToolsKeyboardPresented) {
+                    TerminalQuickRowButton(custom: presentation.isToolsKeyboardPresented, shows: true)
                 }
+                TerminalAgentSwitcherRow(
+                    switcher: interactions.switcher, isKeyboardUp: presentation.isKeyboardUp,
+                    toggleKeyboard: interactions.toggleKeyboard,
+                    isToolsKeyboardPresented: presentation.isToolsKeyboardPresented,
+                    switchKeyboard: interactions.switchKeyboard, modeControl: modeControl,
+                    minimumHeight: AgentDisplayDensity.controlHeight)
             }
         }
         .background(themeColors.background.ignoresSafeArea(edges: .bottom))

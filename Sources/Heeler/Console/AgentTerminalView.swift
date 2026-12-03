@@ -1167,7 +1167,7 @@ struct AgentTerminalView: View {
                 palette: themePalette)
         }
         .padding(.top, terminalTopInset)
-        .typingNavigationHeader(headerTop: backHeaderTop, contentTop: terminalTopInset, background: themePalette.background) {
+        .overlay(alignment: .top) {
             ZStack(alignment: .top) {
                 if headerControlPlacement == .floating || isBackHeaderExpanded || connectionRecoveryTitle != nil {
                     AgentDetailHeaderBackdrop(color: themePalette.background, top: backHeaderTop)
@@ -1389,8 +1389,7 @@ struct AgentTerminalView: View {
                     chromeColorScheme: terminal.themes.selection(for: themeAppearance)
                         .chromeColorScheme(for: themeAppearance),
                     isKeyboardUp: directSwitcherKeyboardIsUp,
-                    isToolsKeyboardPresented: usesDirectToolsKeyboard,
-                    placesKeyboardNavigationAtTop: activeKeyboardPresentation == .tools || keyboardInset.height > 0),
+                    isToolsKeyboardPresented: usesDirectToolsKeyboard),
                 interactions: .init(
                     switcher: agentSwitcher,
                     actions: composerActions(anchorsClose: true),

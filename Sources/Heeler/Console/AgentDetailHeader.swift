@@ -117,8 +117,6 @@ struct AgentDetailHeader: View {
     var controlPlacement = AgentDetailHeaderControlPlacement.floating
     var holdsControlRoom = false
 
-    @Environment(\.consoleTabs) private var consoleTabs
-    @Environment(\.movesConsoleTabsForTyping) private var movesConsoleTabsForTyping
     @Environment(\.portraitCoverHeaderFrame) private var coverFrame
     @State private var trailingWidth: CGFloat = 0
     @State private var trailingSafeInset: CGFloat = 0
@@ -179,12 +177,6 @@ struct AgentDetailHeader: View {
     private var standardRow: some View {
         HStack(alignment: .top, spacing: Self.rowSpacing) {
             leadingSlot
-            if movesConsoleTabsForTyping, controlPlacement != .horizontalToolbar, let consoleTabs {
-                ConsoleTabsMenu(control: consoleTabs)
-                    .labelStyle(.iconOnly)
-                    .frame(width: Self.controlSize, height: Self.controlSize)
-                    .background(ThemeVeil.strip, in: Capsule())
-            }
             if showsTitle, let title {
                 titlePill(title)
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
@@ -210,36 +202,32 @@ struct AgentDetailHeader: View {
     }
 
     enum CoverContents {
-        case title, controls, moreInTabs, navigationMenu
+        case title, controls, navigationMenu
     }
 
-    static func coverContents(width: CGFloat, backWidth: CGFloat, hasTabs: Bool, hasSwitch: Bool) -> CoverContents {
-        let groupWidth = hasSwitch ? sharedCapsuleWidth : controlSize
-        let tabsWidth = hasTabs ? controlSize : 0
-        let gapCount = (backWidth > 0 ? 1 : 0) + (hasTabs ? 1 : 0)
-        let controlsWidth = backWidth + tabsWidth + groupWidth + CGFloat(gapCount) * 4
+    static func coverContents(width: CGFloat, backWidth: CGFloat, hasSwitch: Bool) -> CoverContents {
+        let actionsWidth = hasSwitch ? sharedCapsuleWidth : controlSize
+        let controlsWidth = backWidth + (backWidth > 0 ? 4 : 0) + actionsWidth
         if width >= controlsWidth + 4 + 32 { return .title }
-        if width >= controlsWidth { return .controls }
-        let remaining = [backWidth, tabsWidth, hasSwitch ? controlSize : 0].filter { $0 > 0 }
-        let remainingWidth = remaining.reduce(0, +) + CGFloat(max(0, remaining.count - 1)) * 4
-        return hasTabs && width >= remainingWidth ? .moreInTabs : .navigationMenu
+        return width >= controlsWidth ? .controls : .navigationMenu
     }
 
     private func coverRow(width: CGFloat) -> some View {
         let backWidth = onBack == nil ? 0 : AgentDetailHeaderBackButton.width(count: attentionCount)
-        let contents = Self.coverContents(width: width, backWidth: backWidth, hasTabs: consoleTabs != nil,
-                                          hasSwitch: surfaceSwitch != nil)
+        let contents = Self.coverContents(width: width, backWidth: backWidth, hasSwitch: surfaceSwitch != nil)
         return HStack(spacing: 4) {
             if contents == .navigationMenu {
-                ConsoleTabsMenu(control: consoleTabs, buttonSize: Self.controlSize) {
+                Menu {
                     if let onBack { Button("Back", systemImage: "chevron.left", action: onBack) }
                     if let surfaceSwitch { AgentDetailSurfaceButton(control: surfaceSwitch) }
                     Menu("More", systemImage: "ellipsis") { coverMoreItems }
+                } label: {
+                    Label("Agent actions", systemImage: "ellipsis")
+                        .frame(width: Self.controlSize, height: Self.controlSize)
                 }
                 .labelStyle(.iconOnly)
                 .menuOrder(.fixed)
                 .background(ThemeVeil.strip, in: Capsule())
-                .accessibilityLabel("Navigation")
                 .accessibilityIdentifier("agent.header.navigation")
             } else {
                 coverControls(contents)
@@ -256,32 +244,12 @@ struct AgentDetailHeader: View {
         if let onBack {
             AgentDetailHeaderBackButton(attentionCount: attentionCount, action: onBack)
         }
-        if let consoleTabs {
-            ConsoleTabsMenu(control: consoleTabs, buttonSize: Self.controlSize) {
-                if contents == .moreInTabs {
-                    Menu("More", systemImage: "ellipsis") { coverMoreItems }
-                }
-            }
-            .menuOrder(.fixed)
-            .labelStyle(.iconOnly)
-            .frame(width: Self.controlSize, height: Self.controlSize)
-            .background(ThemeVeil.strip, in: Capsule())
-        }
         if contents == .title, showsTitle, let title {
             titlePill(title)
         }
-        if contents == .moreInTabs {
-            if let surfaceSwitch {
-                AgentDetailSurfaceButton(control: surfaceSwitch)
-                    .buttonStyle(.plain)
-                    .frame(width: Self.controlSize, height: Self.controlSize)
-                    .headerGlass(in: .circle)
-            }
-        } else {
-            AgentDetailHeaderTrailingControls(palette: palette, isExpanded: $isExpanded, actions: actions,
-                                              surfaceSwitch: surfaceSwitch, details: details,
-                                              modelMenu: contents == .title && showsTitle ? nil : hiddenTitleMenu)
-        }
+        AgentDetailHeaderTrailingControls(palette: palette, isExpanded: $isExpanded, actions: actions,
+                                          surfaceSwitch: surfaceSwitch, details: details,
+                                          modelMenu: contents == .title && showsTitle ? nil : hiddenTitleMenu)
     }
 
     @ViewBuilder
@@ -424,8 +392,6 @@ struct AgentDetailHeaderBarControls: ToolbarContent {
     var onBack: (() -> Void)?
     var attentionCount = 0
     var showsTrailingControls = true
-    @Environment(\.consoleTabs) private var consoleTabs
-    @Environment(\.movesConsoleTabsForTyping) private var movesConsoleTabsForTyping
 
     var body: some ToolbarContent {
         if let onBack {
@@ -433,11 +399,6 @@ struct AgentDetailHeaderBarControls: ToolbarContent {
                 AgentDetailHeaderBackButton(attentionCount: attentionCount, action: onBack)
             }
             .toolbarItemBackground(.hidden)
-        }
-        if movesConsoleTabsForTyping, let consoleTabs {
-            ToolbarItem(placement: .topBarLeading) {
-                ConsoleTabsMenu(control: consoleTabs)
-            }
         }
         if showsTrailingControls {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -1149,80 +1110,9 @@ struct AgentDetailHeaderBackdrop: View {
     }
 }
 
-/// Pass the existing switcher and its responder-handoff actions from the
-/// composer to the header without polling the editor or copying its focus state.
-private struct TypingNavigationPreference: PreferenceKey {
-    static var defaultValue: AnyView? { nil }
-
-    static func reduce(value: inout AnyView?, nextValue: () -> AnyView?) {
-        if let next = nextValue() { value = next }
-    }
-}
-
 extension EnvironmentValues {
     @Entry var movesConsoleTabsForTyping = false
     @Entry var consoleKeyboardNavigation: ConsoleKeyboardNavigation? = nil
-    @Entry var hostsTypingNavigation = false
-    @Entry var isInTypingHeader = false
-}
-
-struct TypingNavigationSlot<Bar: View>: View {
-    let atTop: Bool
-    @ViewBuilder let bar: () -> Bar
-    @Environment(\.hostsTypingNavigation) private var hasHeader
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let usesHeader = hasHeader && atTop
-        VStack(spacing: 0) {
-            if !usesHeader { bar().transition(.opacity) }
-        }
-        .animation(reduceMotion ? nil : .spring(KeyboardRideMotion.spring), value: usesHeader)
-        .preference(key: TypingNavigationPreference.self, value: usesHeader ? AnyView(bar()) : nil)
-    }
-}
-
-private struct TypingNavigationHeader<Header: View>: ViewModifier {
-    let headerTop: CGFloat
-    let contentTop: CGFloat
-    let background: Color
-    @ViewBuilder let header: () -> Header
-    @Environment(\.detailBarRow) private var nativeBar
-    @State private var rowHeight: CGFloat = 0
-
-    func body(content: Content) -> some View {
-        let rowTop = max(headerTop + AgentDetailHeader.controlSize, nativeBar?.bottom ?? 0, contentTop)
-        content
-            .padding(.top, rowHeight > 0 ? rowTop - contentTop + rowHeight : 0)
-            .overlayPreferenceValue(TypingNavigationPreference.self) { switcher in
-                ZStack(alignment: .top) {
-                    if switcher != nil {
-                        background
-                            .frame(height: rowTop + rowHeight)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                    header()
-                    VStack(spacing: 0) {
-                        if let switcher { switcher.environment(\.isInTypingHeader, true) }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeight = $0 }
-                    .padding(.top, rowTop)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            }
-            .environment(\.hostsTypingNavigation, true)
-    }
-}
-
-extension View {
-    func typingNavigationHeader<Header: View>(
-        headerTop: CGFloat, contentTop: CGFloat, background: Color = .clear, @ViewBuilder _ header: @escaping () -> Header
-    ) -> some View {
-        modifier(TypingNavigationHeader(headerTop: headerTop, contentTop: contentTop, background: background, header: header))
-    }
 }
 
 /// Each app-drawn keyboard registers for its own visible lifetime in this window.

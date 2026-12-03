@@ -331,9 +331,7 @@ struct ShellTerminalView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
                     shortcutRowSlot
-                    TypingNavigationSlot(atTop: keySettings.navigationAtTopWhileTyping && (isKeysDockPresented || keyboardInset.height > 0)) {
-                        inputRow
-                    }
+                    inputRow
                 }
                     // On the keyboard while it opens and closes, as Agent
                     // detail's Composer; the Keys dock is not a keyboard that
@@ -369,7 +367,7 @@ struct ShellTerminalView: View {
             // only as the owner of the status bar appearance, and this inset
             // keeps terminal output below the system clock.
             .padding(.top, terminalTopInset)
-            .typingNavigationHeader(headerTop: backHeaderTop, contentTop: terminalTopInset) {
+            .overlay(alignment: .top) {
                 AgentDetailHeader(
                     palette: themePalette,
                     isExpanded: $isBackHeaderExpanded,

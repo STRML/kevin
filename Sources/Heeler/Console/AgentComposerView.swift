@@ -351,14 +351,12 @@ struct AgentComposerView: View {
                 .padding(.vertical, density.rowInset)
                 .padding(.horizontal, density.horizontalInset)
                 .modifier(AgentCompactStatusGesture(density: density, revealed: $revealsStatus))
-            TypingNavigationSlot(atTop: keySettings.navigationAtTopWhileTyping && (hasSoftwareKeyboard || isToolsKeyboardPresented)) {
-                ComposerSwitcherSlot(
-                    fallback: switcher, provider: switcherProvider,
-                    isInputFocused: isInputFocused, keyboardHandoff: keyboardHandoff,
-                    isKeyboardUp: isKeyboardPresented, toggleKeyboard: dismissOrPresentKeyboard,
-                    isToolsKeyboardPresented: isToolsKeyboardPresented, switchKeyboard: keyboardSwitchAction,
-                    modeControl: modeControl, minimumHeight: AgentDisplayDensity.controlHeight)
-            }
+            ComposerSwitcherSlot(
+                fallback: switcher, provider: switcherProvider,
+                isInputFocused: isInputFocused, keyboardHandoff: keyboardHandoff,
+                isKeyboardUp: isKeyboardPresented, toggleKeyboard: dismissOrPresentKeyboard,
+                isToolsKeyboardPresented: isToolsKeyboardPresented, switchKeyboard: keyboardSwitchAction,
+                modeControl: modeControl, minimumHeight: AgentDisplayDensity.controlHeight)
         }
         .padding(.top, density.outerInset)
         .padding(.bottom, density.cardBottomInset(keyboardVisible: canPullKeyboard))
