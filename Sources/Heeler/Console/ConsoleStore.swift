@@ -1820,7 +1820,9 @@ final class ConsoleStore {
         store.hostConnectionChanged(hostStatuses[hostID] == .connected)
         if !isActive { store.suspend() }
         chatStores[agent.id] = store
-        lastRebuildSignatures[hostID] = nil
+        if projections[hostID]?.usesProcessBoundChat == true {
+            lastRebuildSignatures[hostID] = nil
+        }
         touchChatStore(agent.id)
         pruneHiddenChatStores(limit: maximumHiddenChatStores, excluding: agent.id)
         return store
@@ -1845,7 +1847,9 @@ final class ConsoleStore {
 
     private func shedHiddenChatStore(_ id: ConsoleAgent.ID, store: AgentChatStore) {
         chatStores[id] = nil
-        lastRebuildSignatures[id.hostID] = nil
+        if projections[id.hostID]?.usesProcessBoundChat == true {
+            lastRebuildSignatures[id.hostID] = nil
+        }
         chatStoreRecency[id] = nil
         chatSessionEventRevisions[id] = nil
         store.end()
