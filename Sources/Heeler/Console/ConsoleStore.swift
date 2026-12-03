@@ -1781,11 +1781,11 @@ final class ConsoleStore {
     }
 
     private func shedHiddenChatStore(_ id: ConsoleAgent.ID, store: AgentChatStore) {
-        store.end()
-        store.shedInactiveMemory()
         chatStores[id] = nil
         chatStoreRecency[id] = nil
         chatSessionEventRevisions[id] = nil
+        store.end()
+        store.shedInactiveMemory()
     }
 
     private func pruneHiddenChatStores(limit: Int, excluding excludedID: ConsoleAgent.ID? = nil) {

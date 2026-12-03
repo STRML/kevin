@@ -1068,7 +1068,6 @@ final class AgentChatStore {
         Task { [engine] in
             await engine?.shedInactiveMemory()
         }
-        source.onDidBecomeHidden?()
     }
 
     private func warmTimelineFromPrefetch() async {
