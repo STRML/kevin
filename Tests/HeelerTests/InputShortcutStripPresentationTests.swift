@@ -596,17 +596,27 @@ struct InputShortcutStripPresentationTests {
             let host = UIHostingController(rootView: content(keyboardUp: false))
             host.safeAreaRegions = []
             host.traitOverrides.horizontalSizeClass = width >= 669 && width != 678 ? .regular : .compact
-            window.rootViewController = host
+            let heights = [390: 844, 430: 932, 466: 678, 669: 951, 678: 466, 744: 1133, 951: 669]
+            let height = try #require(heights[width])
+            let viewport = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
+            // UIKit normalizes a 678×466 window back to portrait on a folded portrait
+            // scene. Host the exact viewport as a child so the scene need not rotate.
+            let owner = UIViewController()
+            window.rootViewController = owner
             window.makeKeyAndVisible()
             defer {
                 window.isHidden = true
                 previous?.makeKeyAndVisible()
             }
-            let heights = [390: 844, 430: 932, 466: 678, 669: 951, 678: 466, 744: 1133, 951: 669]
-            let height = try #require(heights[width])
-            window.frame = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
-            let bounds = window.bounds
-            #expect(bounds.width == CGFloat(width))
+            window.frame = CGRect(origin: .zero, size: CGSize(
+                width: viewport.width, height: max(viewport.height, scene.coordinateSpace.bounds.height)))
+            owner.addChild(host)
+            owner.view.addSubview(host.view)
+            host.view.frame = viewport
+            host.didMove(toParent: owner)
+            window.layoutIfNeeded()
+            let bounds = host.view.convert(host.view.bounds, to: window)
+            try #require(bounds == viewport && window.bounds.contains(bounds), "Viewport \(bounds), window \(window.bounds)")
 
             func switcher(keyboardUp: Bool, restingTop: CGFloat? = nil) async throws -> TerminalAgentSwitcherBar {
                 let deadline = ContinuousClock.now + .seconds(5)
