@@ -40,7 +40,7 @@ struct GitHubTransientFailureTests {
         func isNativeWindows(_ recordID: Host.ID) -> Bool { false }
         func forgetGitHubRoutes(_ recordIDs: [Host.ID]) { forgotten += 1 }
         func runGitHubSeamScript(_ script: Data, on recordID: Host.ID) async throws -> GitExecResult {
-            throw TransportError.hostFeatureUnavailable
+            throw TransportError.hostFeatureUnavailable(feature: "GitHub")
         }
 
         func runGitHub(_ request: GitHubCLIRequest, on recordID: Host.ID) async throws -> GitHubCLIOutcome {
