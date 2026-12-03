@@ -114,10 +114,19 @@ struct SwarmCardsTests {
     /// all declare the identification protocol, so cards are told apart by what their combined label says.
     private static func labels(in window: UIWindow) -> [String] {
         var found: [String] = []
+        var visited = Set<ObjectIdentifier>()
         func visit(_ element: NSObject) {
+            guard visited.insert(ObjectIdentifier(element)).inserted else { return }
             if element.isAccessibilityElement, let label = element.accessibilityLabel, !label.isEmpty { found.append(label) }
-            for child in element.accessibilityElements ?? [] {
-                if let child = child as? NSObject { visit(child) }
+            if let children = element.accessibilityElements {
+                for case let child as NSObject in children { visit(child) }
+            } else {
+                let count = element.accessibilityElementCount()
+                if count > 0, count != NSNotFound {
+                    for index in 0..<count {
+                        if let child = element.accessibilityElement(at: index) as? NSObject { visit(child) }
+                    }
+                }
             }
             (element as? UIView)?.subviews.forEach(visit)
         }
@@ -137,7 +146,9 @@ struct SwarmCardsTests {
                 #"{"id":"2-0","from":"notify","to":"coordinator","body":"MARKER-LAST-POST"}"#,
             ].joined(separator: "\n") + "\n")
         let store = SwarmHiveStore(room: "alpha", client: { host.client })
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         window.rootViewController = UIHostingController(
             rootView: SwarmNativeCardsView(store: store, showTerminalBoard: {}).transaction { $0.animation = nil })
         window.makeKeyAndVisible()
