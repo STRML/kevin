@@ -155,9 +155,9 @@ struct TerminalLinkTapTests {
         var prompted: [URL] = []
         view.onOpenLink = { prompted.append($0) }
 
-        view.terminalDidRequestOpenURL("javascript:alert(1)", kind: .osc8)
-        view.terminalDidRequestOpenURL("file:///Users/test", kind: .osc8)
-        view.terminalDidRequestOpenURL("https://herdr.dev/docs", kind: .osc8)
+        view.terminalDidRequestOpenURL("javascript:alert(1)", kind: .text)
+        view.terminalDidRequestOpenURL("file:///Users/test", kind: .text)
+        view.terminalDidRequestOpenURL("https://herdr.dev/docs", kind: .text)
 
         #expect(prompted == [URL(string: "https://herdr.dev/docs")!])
     }

@@ -520,7 +520,7 @@ struct CmuxChatProjectionTests {
         try emitState("Running", summary: ["k": "prompt", "text": "Fix bug", "at": now - 5_000])
         await store.reactivate()
         try await waitForProjection("initial working agy row") {
-            store.agentsByID[id]?.agent.status == .working
+            store.agents.first { $0.id == id }?.agent.status == .working
         }
         #expect(!store.attentionAgentIDs.contains(id))
         #expect(!store.unread.isUnread(id))
@@ -528,15 +528,15 @@ struct CmuxChatProjectionTests {
         // Transition to blocked with ask summary -> Needs attention / Blocked badge, unread dot, and attention count
         try emitState("blocked", summary: ["k": "ask", "text": "Which database?", "at": now])
         try await waitForProjection("agy row becomes blocked with ask summary") {
-            store.agentsByID[id]?.agent.status == .blocked && store.unread.isUnread(id)
+            store.agents.first { $0.id == id }?.agent.status == .blocked && store.unread.isUnread(id)
         }
         #expect(store.attentionAgentIDs.contains(id))
-        #expect(store.listMessageMember(for: try #require(store.agentsByID[id]))?.message?.text == "Which database?")
+        #expect(store.listMessageMember(for: try #require(store.agents.first { $0.id == id }))?.message?.text == "Which database?")
 
         // User answers / agy resumes working -> attention and blocked status clear
         try emitState("Running", summary: ["k": "said", "text": "Continuing.", "at": now + 2_000])
         try await waitForProjection("agy row clears blocked back to working") {
-            store.agentsByID[id]?.agent.status == .working && !store.attentionAgentIDs.contains(id)
+            store.agents.first { $0.id == id }?.agent.status == .working && !store.attentionAgentIDs.contains(id)
         }
         #expect(!store.unread.isUnread(id))
     }
