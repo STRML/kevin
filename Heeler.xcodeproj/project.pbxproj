@@ -1266,6 +1266,7 @@
 		D2A53140B018CAECE30758B8 /* CmuxGridEncoder+Width.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BA98550F2AF18664FE6E2CD /* CmuxGridEncoder+Width.swift */; };
 		D2A88ABAF9B288C577236B7A /* HerdrCoreComposerSend.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78C87715683760CC51A10FF4 /* HerdrCoreComposerSend.swift */; };
 		D2FBE2A4C9483631847545F2 /* CmuxConsoleProjection+Chat.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE46B384161089918230B902 /* CmuxConsoleProjection+Chat.swift */; };
+		D30011F2C04DF8AA35C24C42 /* FilterPopoverLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3B33571E08F92D061B20234 /* FilterPopoverLayoutTests.swift */; };
 		D3373034F3B20022C0886AD6 /* TerminalKeyboardHolder.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAAA775A929F4FA4C419DE4A /* TerminalKeyboardHolder.swift */; };
 		D3390BD2D86580C8ACC72968 /* RexRecoveryLiveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91080B554ACBC123EE42B211 /* RexRecoveryLiveTests.swift */; };
 		D33AB87E0BCEB58D9F07DF70 /* ChatTranscript.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89CECDD19118EEA250C34DCC /* ChatTranscript.swift */; };
@@ -2693,6 +2694,7 @@
 		B331A90B5593BFB3CD7FFA72 /* PortPreviewPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortPreviewPage.swift; sourceTree = "<group>"; };
 		B39CBCF8D249D054DC71463E /* AgentActivityPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentActivityPresentationTests.swift; sourceTree = "<group>"; };
 		B3A0D34CD58BD9C168178A23 /* AgentSessionConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSessionConfig.swift; sourceTree = "<group>"; };
+		B3B33571E08F92D061B20234 /* FilterPopoverLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterPopoverLayoutTests.swift; sourceTree = "<group>"; };
 		B3C07C559CE07CF1378BEEA4 /* HeelerSSHTransportBehaviorE2ETests+FilePatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HeelerSSHTransportBehaviorE2ETests+FilePatch.swift"; sourceTree = "<group>"; };
 		B3E17194D0C97AABDB6FCF13 /* RexServerKindDetectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RexServerKindDetectionTests.swift; sourceTree = "<group>"; };
 		B3E78BE586883E1F94B0BD70 /* QuestionFormCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionFormCardView.swift; sourceTree = "<group>"; };
@@ -3443,6 +3445,7 @@
 				6EB7F8E3CF7CB7532CD1D60B /* FileDiffViewTests.swift */,
 				3413A0AA0CA38E695DAA75C6 /* FilePatchTransportSeamTests.swift */,
 				0C833B5BA50276247A54258B /* FilePreparerTests.swift */,
+				B3B33571E08F92D061B20234 /* FilterPopoverLayoutTests.swift */,
 				3741560B183BB1F4D960804D /* ForegroundChatLoadWatchTests.swift */,
 				D5C058D102046A707547A0FD /* GeneratedWireTypesTests.swift */,
 				233075006FC2C8907BBFF40F /* GitBranchNameTests.swift */,
@@ -6751,6 +6754,7 @@
 				6B0254A3C15DA584B8DA6B1B /* FileDiffViewTests.swift in Sources */,
 				FE5088A56B1C9684CB1F548F /* FilePatchTransportSeamTests.swift in Sources */,
 				5789049E3BA965EB057C4577 /* FilePreparerTests.swift in Sources */,
+				D30011F2C04DF8AA35C24C42 /* FilterPopoverLayoutTests.swift in Sources */,
 				BD35FAB94CA5D94397EE18E4 /* ForegroundChatLoadWatchTests.swift in Sources */,
 				297F2EB19960A01651FDA05C /* GeneratedWireTypesTests.swift in Sources */,
 				745597578F4E92FCC065823A /* GitBranchNameTests.swift in Sources */,

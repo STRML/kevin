@@ -330,10 +330,12 @@ struct TerminalQuickRowSlot<Keys: View>: View {
     }
 }
 
-/// The quick keys toggle: Command, filled while the keys are shown. The Composer keeps it beside the
-/// message box in both states; the Shell and Direct Input show it only while the keys are hidden, since
-/// a swipe on the keys hides them there.
+/// The quick keys toggle: `squares.below.rectangle`, filled while the keys are shown. The Composer
+/// keeps it beside the message box in both states; the Shell and Direct Input show it only while the
+/// keys are hidden, since a swipe on the keys hides them there.
 struct TerminalQuickRowButton: View {
+    static let symbolName = "squares.below.rectangle"
+
     let custom: Bool
     @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keys = TerminalKeyConfiguration()
 
@@ -343,7 +345,7 @@ struct TerminalQuickRowButton: View {
         Button {
             keys.setKeyRow(!isShown, custom: custom)
         } label: {
-            Image(systemName: "command")
+            Image(systemName: Self.symbolName)
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(isShown ? Color.white : .primary)
                 .frame(width: 36, height: 36)

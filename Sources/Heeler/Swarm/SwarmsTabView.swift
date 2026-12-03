@@ -165,10 +165,10 @@ struct SwarmsTabView: View {
     private var keyboardMenu: some View {
         Menu {
             Button("Keyboard", systemImage: "keyboard") { keyboard.showSystemKeyboard() }
-            Button("Keys", systemImage: "command") { keyboard.setMode(.controls) }
+            Button("Keys", systemImage: TerminalQuickRowButton.symbolName) { keyboard.setMode(.controls) }
             Button("Hide Keyboard", systemImage: "keyboard.chevron.compact.down") { keyboard.hide() }
         } label: {
-            Image(systemName: keyboard.isExpanded ? "command" : "keyboard")
+            Image(systemName: keyboard.isExpanded ? TerminalQuickRowButton.symbolName : "keyboard")
         }
         .accessibilityLabel("Keyboard")
         .accessibilityIdentifier("swarms.keyboard")

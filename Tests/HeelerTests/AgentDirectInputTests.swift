@@ -63,7 +63,8 @@ struct AgentDirectInputTests {
         #expect(AgentDirectInputPresentation.messageBoxLabel == "Message box")
         #expect(AgentDirectInputPresentation.typingIntoTerminalHint.contains("draft"))
         #expect(AgentDirectInputPresentation.messageBoxHint.contains("iOS keyboard"))
-        let quickKeysGlyph = "command"
+        let quickKeysGlyph = TerminalQuickRowButton.symbolName
+        #expect(quickKeysGlyph == "squares.below.rectangle")
         #expect(![AgentDirectInputPresentation.typingIntoTerminalSymbol,
             AgentDirectInputPresentation.messageBoxSymbol].contains(quickKeysGlyph))
     }
