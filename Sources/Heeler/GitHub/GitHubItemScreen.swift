@@ -127,7 +127,8 @@ struct GitHubItemScreen: View {
     private static func words(for failure: GitHubReadFailure) -> String? {
         switch failure {
         case .offline, .rateLimited: nil
-        case .failed, .timedOut, .notInstalled, .notSignedIn, .unsupported: GitHubBannerText.message(for: failure)
+        case .failed, .timedOut, .serviceTrouble, .notInstalled, .notSignedIn, .unsupported:
+            GitHubBannerText.message(for: failure)
         }
     }
 }
