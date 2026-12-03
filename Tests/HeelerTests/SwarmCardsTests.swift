@@ -216,30 +216,37 @@ struct SwarmCardsTests {
             store.closeRoom(on: hostID)
         }
 
-        func screen(containing marker: String?) async throws -> [String] {
+        func isCard(_ label: String) -> Bool {
+            label.contains("MARKER-TASK-NOTIFY") && label.contains("MARKER-LAST-POST")
+        }
+        func isBoardKeyRow(_ label: String) -> Bool { label == "Show full keyboard" || label == "Hide full keyboard" }
+
+        func screen(until done: ([String]) -> Bool) async throws -> [String] {
             var seen: [String] = []
             for _ in 0..<200 {
                 window.layoutIfNeeded()
                 seen = Self.labels(in: window)
-                let has = seen.contains { $0.contains("MARKER-TASK-NOTIFY") }
-                if marker == nil ? !has && !seen.isEmpty : has { break }
+                if done(seen) { break }
                 try await Task.sleep(for: .milliseconds(50))
             }
             return seen
         }
 
-        let cards = try await screen(containing: "MARKER-TASK-NOTIFY")
-        #expect(cards.contains { $0.contains("MARKER-TASK-NOTIFY") && $0.contains("MARKER-LAST-POST") }, "Cards shows the member and the post: \(cards)")
+        let cards = try await screen { $0.contains(where: isCard) }
+        #expect(cards.contains(where: isCard), "Cards shows the member's task and last post on one card: \(cards)")
+        #expect(!cards.contains(where: isBoardKeyRow), "Cards has no terminal key row: \(cards)")
         #expect(store.session(for: hostID) == nil, "Cards runs no terminal")
 
         store.setMode(.board, on: hostID)
-        let board = try await screen(containing: nil)
-        #expect(!board.contains { $0.contains("MARKER-TASK-NOTIFY") }, "Board is not the member cards: \(board)")
+        let board = try await screen { $0.contains(where: isBoardKeyRow) }
+        #expect(board.contains(where: isBoardKeyRow), "Board shows the terminal's key row, which only the board screen has: \(board)")
+        #expect(!board.contains(where: isCard), "Board is not the member cards: \(board)")
         #expect(store.session(for: hostID)?.launch.arguments == "--room=alpha board --bell")
 
         store.setMode(.cards, on: hostID)
-        let again = try await screen(containing: "MARKER-TASK-NOTIFY")
-        #expect(again.contains { $0.contains("MARKER-TASK-NOTIFY") }, "Cards come back: \(again)")
+        let again = try await screen { $0.contains(where: isCard) }
+        #expect(again.contains(where: isCard), "Cards come back: \(again)")
+        #expect(!again.contains(where: isBoardKeyRow), "the board's key row is gone: \(again)")
         #expect(store.session(for: hostID) == nil)
         let reopened = SwarmTabStore(probe: { _ in true }, defaults: defaults, sleep: { _ in })
         #expect(reopened.mode == .cards, "the choice is remembered")
