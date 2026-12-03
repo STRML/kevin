@@ -211,7 +211,7 @@ struct ChatTextSettingsTests {
     }
 
     @MainActor @Test func aFreshTimelineInstallsItsReadingTraitBeforeInspectingIt() throws {
-        let controller = ChatTimelineController()
+        let controller = ChatTimelineController(actions: ChatTimelineActions())
         #expect(!controller.traitOverrides.contains(ChatReadingTrait.self))
         controller.setTypography(size: .large, font: .rounded, reading: .proportional)
         let window = try makeWindow(hosting: controller)
