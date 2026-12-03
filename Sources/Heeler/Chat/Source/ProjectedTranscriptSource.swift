@@ -692,21 +692,15 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
     ) -> [ChatLine] {
         var lines: [ChatLine] = []
         lines.reserveCapacity(rows.count)
-        var batchToolUseIDs: [String] = []
+        var toolQueue: [String] = updatesTailToolQueue ? state.pendingClaudeToolUseIDs : []
         for row in rows {
             state.rowsBySeq[row.seq] = row
             state.rawByteLengthsByOffset[row.byteOff] = row.byteLen
             switch program {
             case .claude:
-                let line: ChatLine?
-                if updatesTailToolQueue {
-                    line = synthesizeClaudeLine(
-                        for: row, state: &state, pendingToolUseIDs: &state.pendingClaudeToolUseIDs)
-                } else {
-                    line = synthesizeClaudeLine(
-                        for: row, state: &state, pendingToolUseIDs: &batchToolUseIDs)
-                }
-                if let line {
+                if let line = synthesizeClaudeLine(
+                    for: row, state: &state, pendingToolUseIDs: &toolQueue)
+                {
                     lines.append(line)
                 }
             case .agy:
@@ -714,18 +708,15 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     lines.append(line)
                 }
             default:
-                let line: ChatLine?
-                if updatesTailToolQueue {
-                    line = synthesizeClaudeLine(
-                        for: row, state: &state, pendingToolUseIDs: &state.pendingClaudeToolUseIDs)
-                } else {
-                    line = synthesizeClaudeLine(
-                        for: row, state: &state, pendingToolUseIDs: &batchToolUseIDs)
-                }
-                if let line {
+                if let line = synthesizeClaudeLine(
+                    for: row, state: &state, pendingToolUseIDs: &toolQueue)
+                {
                     lines.append(line)
                 }
             }
+        }
+        if updatesTailToolQueue {
+            state.pendingClaudeToolUseIDs = toolQueue
         }
         return lines
     }
