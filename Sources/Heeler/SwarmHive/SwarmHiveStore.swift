@@ -34,7 +34,8 @@ final class SwarmHiveStore {
             guard ticket == latest, !Task.isCancelled else { return }
             let next = SwarmHive(members: members)
             hive = next
-            latestPosts = latestPosts.filter { next.contains($0.key) }
+            let present = next.memberIDs
+            latestPosts = latestPosts.filter { present.contains($0.key) }
             error = nil
         } catch {
             guard ticket == latest, !Task.isCancelled else { return }
@@ -52,7 +53,7 @@ final class SwarmHiveStore {
         else { return }
         var latest = latestPosts
         for post in posts { latest[post.sender] = post }
-        if let hive { latest = latest.filter { hive.contains($0.key) } }
+        if let present = hive?.memberIDs { latest = latest.filter { present.contains($0.key) } }
         latestPosts = latest
     }
 

@@ -191,7 +191,7 @@ struct SwarmCardsTests {
         #expect(store.latestPosts["b"]?.body == "b-new")
     }
 
-    @Test func aRosterThatDropsAMemberPrunesTheirPostEvenWhenTheRecentPostsReadFails() async {
+    @Test func aRosterRefreshThatDropsAMemberPrunesTheirPostWithoutAPostsRead() async {
         let roster = #"[{"agent":"a","present":true,"state":"working","role":"worker"},{"agent":"b","present":true,"state":"working","role":"worker"}]"#
         let serving = CurrentHost(Host(roster: roster, tail: #"{"id":"1-0","from":"a","to":"b","body":"a-post"}"# + "\n"))
         let store = SwarmHiveStore(room: "alpha", client: { serving.host.client })
