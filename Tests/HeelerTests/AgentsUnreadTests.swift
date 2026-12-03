@@ -403,17 +403,23 @@ struct AgentsUnreadTests {
             return collected
         }
 
-        func findElement(id: String) -> NSObject? {
-            collectAccessibilityElements(in: window).first {
+        func findElement(id: String, label: String) -> NSObject? {
+            let elements = collectAccessibilityElements(in: window)
+            if let byID = elements.first(where: {
                 ($0 as? UIAccessibilityIdentification)?.accessibilityIdentifier == id
+            }) {
+                return byID
             }
+            return elements.first(where: {
+                $0.isAccessibilityElement && $0.accessibilityLabel == label
+            })
         }
 
         var unreadElement: NSObject?
         for _ in 0..<100 {
             window.layoutIfNeeded()
-            if let found = findElement(id: "agents.status-filter.unread"),
-               findElement(id: "agents.filter.mark-all-read") != nil
+            if let found = findElement(id: "agents.status-filter.unread", label: "Unread (2)"),
+               findElement(id: "agents.filter.mark-all-read", label: "Mark All Read") != nil
             {
                 unreadElement = found
                 break
@@ -425,39 +431,47 @@ struct AgentsUnreadTests {
         #expect(unreadRow.accessibilityLabel?.contains("Unread (2)") == true)
         #expect(!unreadRow.accessibilityTraits.contains(.selected))
 
-        let markAllRow = try #require(findElement(id: "agents.filter.mark-all-read"))
+        let markAllRow = try #require(findElement(id: "agents.filter.mark-all-read", label: "Mark All Read"))
         #expect(!markAllRow.accessibilityTraits.contains(.notEnabled))
 
         // Activating Unread filter toggles showsUnreadOnly and marks it selected.
-        _ = unreadRow.accessibilityActivate()
-        try await Task.sleep(for: .milliseconds(50))
-        window.layoutIfNeeded()
+        #expect(unreadRow.accessibilityActivate())
+        for _ in 0..<50 {
+            window.layoutIfNeeded()
+            if presentation.showsUnreadOnly { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(presentation.showsUnreadOnly)
 
         // Updating unreadCount to 0 disables Mark All Read.
         model.unreadCount = 0
         for _ in 0..<50 {
             window.layoutIfNeeded()
-            if let updated = findElement(id: "agents.filter.mark-all-read"),
+            if let updated = findElement(id: "agents.filter.mark-all-read", label: "Mark All Read"),
                updated.accessibilityTraits.contains(.notEnabled)
             {
                 break
             }
             try await Task.sleep(for: .milliseconds(20))
         }
-        let disabledMarkAll = try #require(findElement(id: "agents.filter.mark-all-read"))
+        let disabledMarkAll = try #require(findElement(id: "agents.filter.mark-all-read", label: "Mark All Read"))
         #expect(disabledMarkAll.accessibilityTraits.contains(.notEnabled))
 
         // Activating Mark All Read when enabled invokes callback.
         model.unreadCount = 2
         for _ in 0..<50 {
             window.layoutIfNeeded()
-            if let enabled = findElement(id: "agents.filter.mark-all-read"),
+            if let enabled = findElement(id: "agents.filter.mark-all-read", label: "Mark All Read"),
                !enabled.accessibilityTraits.contains(.notEnabled)
             {
-                _ = enabled.accessibilityActivate()
+                #expect(enabled.accessibilityActivate())
                 break
             }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        for _ in 0..<50 {
+            window.layoutIfNeeded()
+            if model.markAllReadCount == 1 { break }
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(model.markAllReadCount == 1)
