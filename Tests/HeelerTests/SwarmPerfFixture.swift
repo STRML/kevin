@@ -2,7 +2,7 @@ import Foundation
 
 @testable import Heeler
 
-/// Synthetic swarm rooms shaped like the ones that hung the user's phone: long bodies with paragraphs, code
+/// Synthetic swarm rooms shaped like the ones that hung a phone: long bodies with paragraphs, code
 /// blocks, tables and bullet lists. Never real room text.
 enum SwarmPerfFixture {
     struct Generator {

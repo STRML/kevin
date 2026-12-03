@@ -7,7 +7,7 @@ import UIKit
 
 @testable import Heeler
 
-/// the user's phone got slow and was then killed with the Chat swarm board sheet open. This mounts the real sheet
+/// The phone got slow and was then killed with the Chat swarm board sheet open. This mounts the real sheet
 /// in a window over a 285-post room and publishes 300 snapshots into the Chat the way its poll does (a worker
 /// step changes every time, a post arrives every tenth), reading what one publish costs the main thread and what
 /// the process and the board's caches hold as it goes. It fails when a late publish costs more than an early

@@ -2,8 +2,8 @@ import Foundation
 
 @testable import Heeler
 
-/// An Antigravity `transcript_full.jsonl` of the shape of the user's longest one: prompts, calls and results whose
-/// records run from a few hundred bytes to about 200 KB. Synthetic text, never his.
+/// An Antigravity `transcript_full.jsonl` shaped like a long coordinator run: prompts, calls and results whose
+/// records run from a few hundred bytes to about 200 KB. Synthetic text throughout.
 struct AgySyntheticTranscript {
     var rng = SwarmPerfFixture.Generator(state: 0xA6)
     var index = 0

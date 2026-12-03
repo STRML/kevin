@@ -5,8 +5,8 @@ import Testing
 
 @testable import Heeler
 
-/// The Antigravity transcript behind the user's crashing tab has 13,565 steps in 32 MB, with records up to 196 KB. This
-/// builds a synthetic one of that shape (never his text) at a quarter, half, one and two times that length, opens it
+/// A long Antigravity transcript has 13,565 steps in 32 MB, with records up to 196 KB. This
+/// builds a synthetic one of that shape at a quarter, half, one and two times that length, opens it
 /// through the real engine, and appends 50 steps. It prints what each phase read, cost and held, and fails when any
 /// of them grows with the file: the Chat of a long conversation may only cost what its window costs.
 @MainActor

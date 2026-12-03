@@ -7,7 +7,7 @@ import UIKit
 
 @testable import Heeler
 
-/// the user's Kevin crashes in Chat mode on one Claude Code session (52 MB, records up to 1.3 MB with screenshots), never
+/// Kevin crashed in Chat mode on a 52 MB Claude Code session (records up to 1.3 MB with screenshots), never
 /// in its terminal. HEELER_CLAUDE_TRANSCRIPT names a copy of that transcript outside the repo (never committed). This
 /// opens it with its last records held back, mounts the timeline controller, then appends the held records one at a
 /// time, as the live session does, timing each from the write to the next display-link frame, with footprint samples.

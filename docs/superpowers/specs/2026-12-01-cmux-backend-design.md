@@ -7,7 +7,7 @@ Status: draft, spike-backed. Base: upstream Heeler 70f33a855 (Apache-2.0).
 
 ## Why
 
-Sam runs about 22 agents (Claude Code, Codex, OMP, Antigravity) in cmux panes. Sam wants them on a phone without
+A user runs about 22 agents (Claude Code, Codex, OMP, Antigravity) in cmux panes. Wants them on a phone without
 wrapping every launch in herdr-core and without a third-party push relay.
 
 ## Goals
@@ -16,7 +16,7 @@ wrapping every launch in herdr-core and without a third-party push relay.
 2. Show structured Chat for agents in those panes.
 3. Open a new terminal and a new agent.
 4. Send Blocked, Error and Done pushes to APNs from the Mac with the user's own key.
-5. Ship to TestFlight internal testers under the user's team and bundle ID. The name is neither Heeler nor cmux.
+5. Ship to TestFlight internal testers under the configured team and bundle ID. The name is neither Heeler nor cmux.
 
 Later: swarm rooms over `swarm --json rooms`, `roster` and `watch`.
 
@@ -39,7 +39,7 @@ Non-goals: Windows or Linux hosts, App Store release, Android, and surviving a c
 
 | Approach | Trade-off | Verdict |
 |---|---|---|
-| A. Poll replay on the Mac and send only changed grids over one SSH exec | No cmux patch; latency is the poll interval | Picked by Claude; Sam asked for direct mirroring |
+| A. Poll replay on the Mac and send only changed grids over one SSH exec | No cmux patch; latency is the poll interval | Picked by Claude; direct mirroring requested |
 | B. Patch cmux to serve `mobile.events.subscribe` on the socket | True stream; needs a cmux fork or an upstream merge | Later, same wire format |
 | C. Use an attach ticket and cmux's paired-phone listener | True stream; may depend on cmux sign-in | Rejected |
 

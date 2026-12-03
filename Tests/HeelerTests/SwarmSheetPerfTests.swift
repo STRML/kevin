@@ -3,7 +3,7 @@ import Testing
 
 @testable import Heeler
 
-/// the user's crash: the Chat swarm board sheet for a long room, a main thread the watchdog killed. The
+/// Regression: the Chat swarm board sheet for a long room, a main thread the watchdog killed. The
 /// board's rows are rebuilt on every change of the chat, so what they cost must not follow the
 /// length of the posts. Every case prints one `TIMING` line; the growth checks are ratios, so they hold
 /// on any machine, with a small floor against clock noise.

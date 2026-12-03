@@ -153,7 +153,7 @@ enum CmuxWireVectors {
         #expect(workspace.terminals.count == 2)
         let line = try #require(workspace.terminals.first?.summary)
         #expect(line.kind == .said)
-        #expect(line.text == "Screened 2% slower on build-host-1, reverting")
+        #expect(line.text == "Screened 2% slower on build-host, reverting")
         #expect(line.at == 1_796_100_000_500)
         #expect(workspace.terminals.last?.summary == nil)
     }

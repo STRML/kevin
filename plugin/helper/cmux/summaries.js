@@ -23,7 +23,7 @@ import {
   textOf,
 } from "./detail.js";
 import { includesText, wantsCmuxFollower } from "./notifier.js";
-import { DEEPEST_TAIL_BYTES, agyTail, claudeTail, codexTail } from "./transcript.js";
+import { DEEPEST_TAIL_BYTES, agyBrainHomes, agyTail, claudeTail, codexTail } from "./transcript.js";
 
 const FILE = join("cmux", "summaries.json");
 // Under the 256 KB the loop reads at most, which it drops whole when over.
@@ -183,15 +183,17 @@ const READERS = {
   // Antigravity's step log is small, so a working pane's is read back as an idle one's is.
   agy: {
     stepsBackWhenWorking: true,
-    tail: (pane, home, known, bytes) =>
-      agyTail({
-        agyHome: join(home, ".gemini", "antigravity-cli", "brain"),
-        extraHomes: [join(home, ".agy-work", ".gemini", "antigravity-cli", "brain")],
+    tail: (pane, home, known, bytes) => {
+      const [agyHome, ...extraHomes] = agyBrainHomes(home);
+      return agyTail({
+        agyHome,
+        extraHomes,
         transcriptPath: pane.entry?.transcript ?? null,
         sessionId: pane.session.id,
         known,
         bytes,
-      }),
+      });
+    },
     words: agyWords,
   },
   claude: { tail: (pane, home, known, bytes) => claudeTail({ configDir: pane.homes?.claude || join(home, ".claude"), sessionId: pane.session.id, cwd: pane.session.cwd, known, bytes }), words: claudeWords },

@@ -253,14 +253,14 @@ struct SwarmRoomsClientTests {
     @Test func archivedRoomsAreListedByTheirArchiveIdAndSortedNewestFirst() async throws {
         let ssh = ScriptedSSH(stdout: """
             [{"archive_id":"widget-api:100","room":"widget-api","archived_ms":100,"title":"","messages":1},
-             {"archive_id":"stq:300","room":"stq","archived_ms":300,"title":"STQ run","messages":979}]
+             {"archive_id":"bench:300","room":"bench","archived_ms":300,"title":"bench run","messages":979}]
             """)
 
         let archived = SwarmArchivedRoom.byRecentArchive(try await ssh.client.archivedRooms())
 
-        #expect(archived.map(\.id) == ["stq:300", "widget-api:100"])
-        #expect(archived.map(\.displayName) == ["STQ run", "widget-api"])
-        #expect(archived[0].room == "stq" && archived[0].messages == 979)
+        #expect(archived.map(\.id) == ["bench:300", "widget-api:100"])
+        #expect(archived.map(\.displayName) == ["bench run", "widget-api"])
+        #expect(archived[0].room == "bench" && archived[0].messages == 979)
         #expect(await ssh.calls.first?.command.hasSuffix("swarm --json rooms --archived") == true)
     }
 

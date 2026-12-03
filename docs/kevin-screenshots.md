@@ -1,6 +1,6 @@
 # Kevin screenshot capture
 
-Dark-mode screenshots for `README.md` live under `docs/screenshots/` and are captured on Build Host 3 from `HeelerLayoutUITests` (`DemoScreenshotMode`), plus an optional unfolded iPhone Duo inner-panel capture. Do not run `xcodebuild` or `simctl` on a laptop worktree.
+Dark-mode screenshots for `README.md` live under `docs/screenshots/` and are captured on a build host from `HeelerLayoutUITests` (`DemoScreenshotMode`), plus an optional unfolded iPhone Duo inner-panel capture. Do not run `xcodebuild` or `simctl` on a laptop worktree.
 
 ## Curated shots
 
@@ -14,13 +14,13 @@ Dark-mode screenshots for `README.md` live under `docs/screenshots/` and are cap
 | `docs/screenshots/wide-split-agents.png` | `agents-ipad-landscape.png` | iPad landscape | Split-view Agent Console + Chat/Terminal |
 | `docs/screenshots/duo-inner-wide.png` | Manual `--display=primary-1` or device shot | iPhone Duo unfolded (`2853x2007`) | Inner display split-view layout |
 
-## Capture on Build Host 3
+## Capture on build host
 
-1. Sync the worktree to the same absolute path on Build Host 3 (`scripts/kevin-studio/README.md`).
-2. Run the automated capture and extraction inside the Build Host 3 borrow:
+1. Sync the worktree to the same absolute path on the build host (`scripts/kevin-studio/README.md`).
+2. Run the automated capture and extraction inside the build-host borrow:
 
 ```sh
-KEVIN_TREE=/path/to/Heeler KEVIN_SIM_ID=<build-host-3-sim-udid> \
+KEVIN_TREE=/path/to/Heeler KEVIN_SIM_ID=<sim-udid> \
   bash scripts/kevin-studio/capture-readme-screenshots.sh
 ```
 

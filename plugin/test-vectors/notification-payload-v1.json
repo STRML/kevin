@@ -234,7 +234,7 @@
       "name": "cmux pane name authenticated by the helper",
       "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
       "keyId": "Yw3NKWbEM2Y",
-      "envelope": "{\"v\":1,\"kid\":\"Yw3NKWbEM2Y\",\"n\":\"g4ODg4ODg4ODg4OD\",\"ct\":\"Efu2VXm8NwPAVbvSxWPh5Eb_qFtJEFwlfUb1p8ngc0jm7e-eXo4Hw6BNC_Qmst3Ff_tvG3XJHOXQ0XrhF_3P2iSKwPd2Zg58vcTwjkUlmrxeA4LNKnJW9OKnqRGW31rCXmrGqS09pvnCwT4weLaIlDuNO47GqCRTOhH0VDbSDgDpcTOzko33Iqy8D9IzqVeQTGOcqHfl3Usq_h3yOrfJxHNE--WQ\"}",
+      "envelope": "{\"v\":1,\"kid\":\"Yw3NKWbEM2Y\",\"n\":\"g4ODg4ODg4ODg4OD\",\"ct\":\"Efu2VXm8NwPAVbvSxWPh5Eb_qFtJEFwlfUb1p8ngc0jm7e-eXo4Hw6BNC_Qmst3Ff_tvG3XJHOXQ0XrhF_3P2iSKwPd2Zg58vcTwjkUlmrxeA4LNKnJW9OKnqRGW31rCXmrGqS09pvnCwT4weL6CmjXMZIfaqiRTOhH0VDbSDgDpcTOzko33Iqy8D9IzqVeQTGOcqHdOnEgM8NtNzEsdZAnsfP_L\"}",
       "payload": {
         "paneId": "65dabc19-32a5-40a1-a76d-dde9ae434420",
         "agentKind": "claude",
@@ -249,7 +249,7 @@
       "name": "legacy cmux notice title without a name marker",
       "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
       "keyId": "Yw3NKWbEM2Y",
-      "envelope": "{\"v\":1,\"kid\":\"Yw3NKWbEM2Y\",\"n\":\"hISEhISEhISEhISE\",\"ct\":\"hUIpLBYCWi15PVgmUMz1PQpaZX_4nsPxDRxJblBnTXoaoF78cy4iDOtjTyUvmexbYRd3NcskPtS4F7I-SW47m8nnHr-HV4jUxMrgRxdnzBBCEdbYJek8Suen2pBns5KkFeKE-exNUTfX_ype8v1q33xjdssuL8oSHHMVcuL5yjRZS_EQzUhwQ1J1Y5xxdGdDhCcKH4klMjlv0xoa5imei4Vm\"}",
+      "envelope": "{\"v\":1,\"kid\":\"Yw3NKWbEM2Y\",\"n\":\"hISEhISEhISEhISE\",\"ct\":\"hUIpLBYCWi15PVgmUMz1PQpaZX_4nsPxDRxJblBnTXoaoF78cy4iDOtjTyUvmexbYRd3NcskPtS4F7I-SW47m8nnHr-HV4jUxMrgRxdnzBBCEdbYJek8Suen2pBns5KkFeKE-exNUTfX_ype8vVg0XIiKcIyLcoSHHMVcuL5yjRZS_EQzUhwQ1J1Y5xxdGdDhCehXooDPP_QJebORlM2DJ89\"}",
       "payload": {
         "paneId": "65dabc19-32a5-40a1-a76d-dde9ae434420",
         "agentKind": "claude",

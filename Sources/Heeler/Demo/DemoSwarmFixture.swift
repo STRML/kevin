@@ -76,7 +76,7 @@
         private static func posts() -> [[String: Any]] {
             [
                 ["id": "1-0", "from": "coordinator", "to": "notify,hostloop", "topic": "", "reply_to": "",
-                 "kind": "msg", "body": "Build 48 base is the unified head. Run the seven suites on build-host-1."],
+                 "kind": "msg", "body": "Build 48 base is the unified head. Run the seven suites on build-host."],
                 ["id": "2-0", "from": "notify", "to": "coordinator", "topic": "", "reply_to": "", "kind": "msg",
                  "body": "Picker and hive are committed. Waiting on the Studio run and a look on a screen."],
             ]

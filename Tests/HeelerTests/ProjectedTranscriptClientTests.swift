@@ -29,7 +29,7 @@ struct ProjectedTranscriptClientTests {
                 case "/v1/tail":
                     let json = """
                     {
-                      "path": "/Users/sam/.claude/projects/demo/session.jsonl",
+                      "path": "/Users/dev/.claude/projects/demo/session.jsonl",
                       "fileSize": 52428800,
                       "totalRows": 120,
                       "nextSeq": 120,
@@ -78,7 +78,7 @@ struct ProjectedTranscriptClientTests {
                 case "/v1/page":
                     let json = """
                     {
-                      "path": "/Users/sam/.claude/projects/demo/session.jsonl",
+                      "path": "/Users/dev/.claude/projects/demo/session.jsonl",
                       "fileSize": 52428800,
                       "totalRows": 120,
                       "before": 118,
@@ -100,7 +100,7 @@ struct ProjectedTranscriptClientTests {
                 case "/v1/since":
                     let json = """
                     {
-                      "path": "/Users/sam/.claude/projects/demo/session.jsonl",
+                      "path": "/Users/dev/.claude/projects/demo/session.jsonl",
                       "fileSize": 52429200,
                       "totalRows": 121,
                       "nextSeq": 121,
@@ -136,7 +136,7 @@ struct ProjectedTranscriptClientTests {
         let health = try #require(await client.health())
         #expect(health == ProjectedIndexHealth(ok: true, version: 1, pid: 4242))
 
-        let tail = try await client.tail(path: "/Users/sam/.claude/projects/demo/session.jsonl", limit: 50)
+        let tail = try await client.tail(path: "/Users/dev/.claude/projects/demo/session.jsonl", limit: 50)
         #expect(tail.totalRows == 120)
         #expect(tail.nextSeq == 120)
         #expect(tail.hasMore == true)
@@ -144,18 +144,18 @@ struct ProjectedTranscriptClientTests {
         #expect(tail.rows[1].tools?.first?.blob == ProjectedBlobRef(offset: 50001000, length: 8192, bytes: 8192))
         #expect(tail.rows[1].images?.first?.blob == ProjectedBlobRef(offset: 50009192, length: 1300000, bytes: 1300000))
 
-        let page = try await client.page(path: "/Users/sam/.claude/projects/demo/session.jsonl", before: 118, limit: 50)
+        let page = try await client.page(path: "/Users/dev/.claude/projects/demo/session.jsonl", before: 118, limit: 50)
         #expect(page.hasMore == true)
         #expect(page.before == 118)
         #expect(page.rows.map(\.seq) == [117])
 
-        let since = try await client.since(path: "/Users/sam/.claude/projects/demo/session.jsonl", after: 119, limit: 200)
+        let since = try await client.since(path: "/Users/dev/.claude/projects/demo/session.jsonl", after: 119, limit: 200)
         #expect(since.reset == false)
         #expect(since.nextSeq == 121)
         #expect(since.rows.map(\.seq) == [120])
 
         let blob = try await client.blob(
-            path: "/Users/sam/.claude/projects/demo/session.jsonl",
+            path: "/Users/dev/.claude/projects/demo/session.jsonl",
             offset: 50001000,
             length: 8192
         )
@@ -243,7 +243,7 @@ struct ProjectedTranscriptClientTests {
         let baseURL = try #require(URL(string: "http://127.0.0.1:49152"))
         let client = ProjectedTranscriptClient(baseURL: baseURL, session: session, bearerToken: "secret")
 
-        let since = try await client.since(path: "/Users/sam/.claude/a.jsonl", after: 5, limit: 100)
+        let since = try await client.since(path: "/Users/dev/.claude/a.jsonl", after: 5, limit: 100)
         #expect(since.reset == true)
         #expect(since.nextSeq == 0)
 

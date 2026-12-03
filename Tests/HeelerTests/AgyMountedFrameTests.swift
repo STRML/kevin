@@ -8,7 +8,7 @@ import UIKit
 
 @testable import Heeler
 
-/// The whole path Sam sees for an Antigravity Chat: a transcript step lands on the Host, the engine reads it, the
+/// The whole path seen in an Antigravity Chat: a transcript step lands on the Host, the engine reads it, the
 /// timeline model builds and folds rows, the mounted controller applies and lays them out, and the next display-link
 /// frame comes. A display link runs throughout and records the longest gap between frames, which is the longest the
 /// main thread was busy. Runs the synthetic 13.5k-step shape at 1x and 10x, and the real copy when
@@ -682,7 +682,7 @@ struct AgyMountedFrameTests {
         let initialPosts = 285 * scale
         await files.write((1...initialPosts).map { Soak.post($0, bytes: postBytes) }.joined(), at: Soak.swarm + "/board.jsonl")
         if scale >= 10 {
-            // the user's coordinator has a 24 MB compact transcript of its own: over the member follower's first-sight limit.
+            // The coordinator has a 24 MB compact transcript of its own: over the member follower's first-sight limit.
             var own = AgySyntheticTranscript()
             await files.write(own.conversation(steps: 10_000), at: Soak.coordinatorCompact)
         }

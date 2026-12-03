@@ -2796,7 +2796,7 @@ class BackpressureTests(unittest.TestCase):
             list(range(1000, 1000 + total)))
 
 
-SAID = {"k": "said", "text": "Screened 2% slower on build-host-1, reverting", "at": 1796100000500}
+SAID = {"k": "said", "text": "Screened 2% slower on build-host, reverting", "at": 1796100000500}
 
 
 def write_summaries(fake, panes, boot="boot-1", v=1, raw=None, wrote="now"):
