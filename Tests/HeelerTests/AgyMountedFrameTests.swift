@@ -841,6 +841,7 @@ struct AgyMountedFrameTests {
         var samples: [(raw: Double, relieved: Double)] = []
         var worstStall = 0.0
         var memberBytes: [String: Int] = [:]
+        var stattedPaths = Set<String>()
         for sample in 1...(seconds / 10) {
             try await Task.sleep(for: .seconds(10))
             let raw = Self.rawFootprintMB()
@@ -853,6 +854,7 @@ struct AgyMountedFrameTests {
                 if Soak.category(path) == "member" { memberBytes[path, default: 0] += bytes }
             }
             let returned = kinds.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value / 1_024)KB" }.joined(separator: ",")
+            stattedPaths.formUnion(await files.statuses)
             await files.clearRecords()
             let steps = await producer.coordinatorSteps
             let posts = await producer.posts
@@ -933,7 +935,7 @@ struct AgyMountedFrameTests {
         #expect(runningAtEnd == 1, "\(runningAtEnd) background commands running at the end, one was launched and never ended (\(label))")
         #expect(stalledMembers.isEmpty, "\(stalledMembers.count) written members were never read again (\(label))")
         if scale >= 10 {
-            let considered = await files.statuses.contains(Soak.coordinatorCompact)
+            let considered = stattedPaths.contains(Soak.coordinatorCompact)
             let ownRead = await files.returnedEnd(of: Soak.coordinatorCompact)
             let ownSize = (try await files.fileStatus(atPath: Soak.coordinatorCompact))?.size ?? 0
             print(

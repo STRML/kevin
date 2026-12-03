@@ -10,6 +10,28 @@ func sleepOnTheMainThreadForTheStallTest() {
     Thread.sleep(forTimeInterval: 1.5)
 }
 
+@_silgen_name("swift_demangle")
+private func swiftDemangle(
+    _ name: UnsafePointer<CChar>?, _ length: UInt, _ output: UnsafeMutablePointer<CChar>?,
+    _ outputSize: UnsafeMutablePointer<UInt>?, _ flags: UInt32
+) -> UnsafeMutablePointer<CChar>?
+
+/// A report frame line (`image symbol+offset`) with its symbol demangled. The compiler shortens a
+/// repeated word of a name in the mangled form, so `sleepOnTheMainThreadForTheStallTest` reads
+/// `sleepOnTheMainThreadForC9StallTest` there.
+private func demangledFrame(_ line: String) -> String {
+    line.split(separator: " ").map { word -> String in
+        let symbol = word.split(separator: "+").first.map(String.init) ?? String(word)
+        return symbol.withCString { name in
+            guard symbol.hasPrefix("$s"), let result = swiftDemangle(name, UInt(strlen(name)), nil, nil, 0) else {
+                return String(word)
+            }
+            defer { free(result) }
+            return String(cString: result)
+        }
+    }.joined(separator: " ")
+}
+
 @Suite("Stall capture")
 struct StallCaptureTests {
     private func diagnosticJSON(of report: DiagnosticReport) throws -> [String: Any] {
@@ -38,7 +60,10 @@ struct StallCaptureTests {
         #expect(Set(all.map(\.report.id)).count == 1)
         let report = try #require(DiagnosticReport(file: last.report.file))
         #expect(report.id == last.report.id)
-        #expect(report.frames.contains { $0.contains("sleepOnTheMainThreadForTheStallTest") })
+        let named = report.frames.map(demangledFrame)
+        #expect(
+            named.contains { $0.contains("sleepOnTheMainThreadForTheStallTest") },
+            "frames the report held: \(report.frames)")
 
         let diagnostic = try diagnosticJSON(of: last.report)
         #expect((diagnostic["stalledSeconds"] as? Double ?? 0) >= 1.3)
