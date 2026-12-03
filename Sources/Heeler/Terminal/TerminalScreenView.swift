@@ -937,7 +937,13 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private var recentFits: [ContinuousClock.Instant] = []
     private var rateLimitRetry: Task<Void, Never>?
     private var isAwaitingFitMetrics = false
-    private var fitAttempt = (key: [Int](), steps: 0, lastCell: Optional<Int>.none)
+    private struct FitAttempt {
+        var key: [Int] = []
+        var steps = 0
+        var lastCell: Int?
+        var holdsBase = false
+    }
+    private var fitAttempt = FitAttempt()
     private static let fitStepLimit = 6
     private var fitRecheck: Task<Void, Never>?
     private static let fitRecheckDelay: Duration = .milliseconds(300)
@@ -1451,17 +1457,18 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         guard viewPixels > 0 else { return }
         let current = fittedFontSize ?? appliedFontSize
         let key = [viewPixels, hostColumnCap ?? 0, Int(appliedFontSize * 100)]
-        if fitAttempt.key != key { fitAttempt = (key, 0, nil) }
-        // A timer or duplicate metrics callback can still describe the cell
-        // from before our last write. Scaling it twice compounds the zoom.
-        guard fitAttempt.lastCell != cellPixels.width else { return }
+        if fitAttempt.key != key { fitAttempt = FitAttempt(key: key) }
+        guard !fitAttempt.holdsBase, fitAttempt.steps < Self.fitStepLimit else { return }
         var next = TerminalWidthFit.fontSize(
             base: appliedFontSize, current: current, cellPixels: cellPixels.width,
             viewPixels: viewPixels, cap: hostColumnCap)
-        guard abs(next - current) >= Self.fontTolerance, fitAttempt.steps < Self.fitStepLimit else { return }
-        // Keep the final write for returning to the user's size if real cell
-        // measurements keep overshooting. The engine reports that local grid.
-        if fitAttempt.steps == Self.fitStepLimit - 1 {
+        guard abs(next - current) >= Self.fontTolerance else { return }
+        // Never compound a zoom using the measurement from before its write.
+        // If a shrink still reports an oversized cell, the font may rasterize
+        // both sizes to the same pitch. Return to the base and let the Host
+        // receive the engine's local grid. Keep the last step for that return.
+        let holdBase = fitAttempt.lastCell == cellPixels.width || fitAttempt.steps == Self.fitStepLimit - 1
+        if holdBase {
             guard next < current else { return }
             next = appliedFontSize
         }
@@ -1482,6 +1489,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         recentFits.append(now)
         guard setFont(size: next, family: appliedFontFamily) else { return }
         fitAttempt.steps += 1
+        fitAttempt.holdsBase = holdBase
         fitAttempt.lastCell = self.cellPixels?.width == cellPixels.width ? cellPixels.width : nil
         if fitAttempt.steps == Self.fitStepLimit { RecentSpans.note("terminal.widthFit.stepLimit") }
         fittedFontSize = next == appliedFontSize ? nil : next
@@ -1516,7 +1524,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             return false
         }
         appliedFontFamily = family
-        fitAttempt = ([], 0, nil)
+        fitAttempt = FitAttempt()
         return true
     }
 
