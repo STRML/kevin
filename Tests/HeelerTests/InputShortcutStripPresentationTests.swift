@@ -364,6 +364,123 @@ struct InputShortcutStripPresentationTests {
             }
         }
 
+        @Test(arguments: [false, true])
+        func pasteRendersAVisibleGlyphForEmptyAndNonEmptyClipboards(dark: Bool) throws {
+            let pasteboard = UIPasteboard.withUniqueName()
+            defer { UIPasteboard.remove(withName: pasteboard.name) }
+            pasteboard.items = []
+            try #require(!pasteboard.hasStrings)
+
+            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let previous = scene.keyWindow
+            let window = UIWindow(windowScene: scene)
+            let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+            window.overrideUserInterfaceStyle = dark ? .dark : .light
+
+            let metrics = TerminalKeyMetrics(percent: 100)
+            let slot = PinnedPasteView(
+                backgroundColor: PinnedPasteControl.keyCapFill.resolvedColor(with: traits),
+                foregroundColor: UIColor.label.resolvedColor(with: traits),
+                keyMetrics: metrics,
+                hasPasteableText: { pasteboard.hasStrings },
+                paste: { _ in })
+            let container = UIView(frame: CGRect(x: 0, y: 0, width: metrics.target, height: metrics.target))
+            container.backgroundColor = UIColor.secondarySystemBackground.resolvedColor(with: traits)
+            slot.frame = container.bounds
+            container.addSubview(slot)
+
+            let controller = UIViewController()
+            controller.view.addSubview(container)
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; previous?.makeKey() }
+            window.layoutIfNeeded()
+
+            let native = try #require(Self.descendant(UIPasteControl.self, in: slot))
+            #expect(slot.isShowingFallbackGlyphForTesting)
+            #expect(native.isHidden)
+            #expect(slot.disabledGlyphImageForTesting != nil)
+
+            func hasVisibleGlyph(in host: UIView) throws -> Bool {
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                let image = UIGraphicsImageRenderer(bounds: host.bounds, format: format).image { _ in
+                    host.drawHierarchy(in: host.bounds, afterScreenUpdates: true)
+                }
+                let bitmap = try #require(image.cgImage)
+                let pixel = try #require(CGContext(
+                    data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+                let bytes = try #require(pixel.data).assumingMemoryBound(to: UInt8.self)
+                func rgb(x: CGFloat, y: CGFloat) -> [Int]? {
+                    guard let sample = bitmap.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)) else { return nil }
+                    pixel.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                    return [Int(bytes[0]), Int(bytes[1]), Int(bytes[2])]
+                }
+                let center = CGPoint(x: floor(host.bounds.midX), y: floor(host.bounds.midY))
+                let bg = try #require(rgb(x: center.x + 13, y: center.y))
+                for dy in -8...8 {
+                    for dx in -8...8 {
+                        guard let sample = rgb(x: center.x + CGFloat(dx), y: center.y + CGFloat(dy)) else { continue }
+                        let delta = max(
+                            abs(sample[0] - bg[0]),
+                            abs(sample[1] - bg[1]),
+                            abs(sample[2] - bg[2]))
+                        if delta >= 15 { return true }
+                    }
+                }
+                return false
+            }
+
+            #expect(try hasVisibleGlyph(in: container))
+
+            // Non-text pasteboard contents (e.g. an image) still keep the dimmed fallback glyph visible.
+            let sampleImage = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { ctx in
+                UIColor.systemBlue.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+            }
+            pasteboard.image = sampleImage
+            NotificationCenter.default.post(name: UIPasteboard.changedNotification, object: pasteboard)
+            #expect(!pasteboard.hasStrings)
+            #expect(slot.isShowingFallbackGlyphForTesting)
+            #expect(native.isHidden)
+
+            // Non-empty text on the pasteboard reveals UIPasteControl at full label opacity.
+            pasteboard.string = "hello"
+            NotificationCenter.default.post(name: UIPasteboard.changedNotification, object: pasteboard)
+            #expect(pasteboard.hasStrings)
+            #expect(!slot.isShowingFallbackGlyphForTesting)
+            #expect(!native.isHidden)
+            #expect(native.configuration.displayMode == .iconOnly)
+            #expect(native.configuration.baseForegroundColor == UIColor.label.resolvedColor(with: traits))
+
+            // Clearing the pasteboard restores the dimmed fallback glyph immediately.
+            pasteboard.items = []
+            NotificationCenter.default.post(name: UIPasteboard.removedNotification, object: pasteboard)
+            #expect(!pasteboard.hasStrings)
+            #expect(slot.isShowingFallbackGlyphForTesting)
+            #expect(native.isHidden)
+
+            // Shell Terminal capsule paste button (`keyMetrics == nil`) also keeps a visible glyph when empty.
+            let shellBg = UIColor.secondarySystemBackground.resolvedColor(with: traits)
+            let shellSlot = PinnedPasteView(
+                backgroundColor: shellBg,
+                foregroundColor: UIColor.label.resolvedColor(with: traits),
+                keyMetrics: nil,
+                hasPasteableText: { pasteboard.hasStrings },
+                paste: { _ in })
+            let shellContainer = UIView(frame: CGRect(
+                x: 0, y: 50, width: InputChromeLayout.pasteControlSide, height: InputChromeLayout.pasteControlSide))
+            shellContainer.backgroundColor = shellBg
+            shellSlot.frame = shellContainer.bounds
+            shellContainer.addSubview(shellSlot)
+            controller.view.addSubview(shellContainer)
+            window.layoutIfNeeded()
+            #expect(shellSlot.isShowingFallbackGlyphForTesting)
+            #expect(shellSlot.disabledGlyphImageForTesting != nil)
+            #expect(try hasVisibleGlyph(in: shellContainer))
+        }
+
         #if DEBUG && targetEnvironment(simulator) && compiler(>=6.4)
         @available(iOS 27.1, *)
         @Test(.enabled(if: ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4"))
