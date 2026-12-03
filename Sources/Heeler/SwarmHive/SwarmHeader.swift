@@ -12,6 +12,7 @@ struct SwarmHeader<MenuItems: View>: View {
     let title: String
     let leading: SwarmHeaderLeading
     let onLeading: () -> Void
+    var leadingIdentifier = "swarm.header.leading"
     @ViewBuilder let menuItems: () -> MenuItems
 
     private static var controlSize: CGFloat { AgentDetailHeader.controlSize }
@@ -19,6 +20,7 @@ struct SwarmHeader<MenuItems: View>: View {
     var body: some View {
         HStack(spacing: AgentDetailHeader.rowSpacing) {
             leadingButton
+                .accessibilityIdentifier(leadingIdentifier)
             Text(verbatim: title)
                 .font(.system(size: 17, weight: .semibold))
                 .lineLimit(1)

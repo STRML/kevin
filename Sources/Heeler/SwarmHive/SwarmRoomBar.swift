@@ -1,42 +1,31 @@
 import SwiftUI
 
-/// The open room's header: a way back to the picker, the room's name, and the three ways to see it.
-struct SwarmRoomBar: View {
+/// The open room's header: the shared capsule with a way back, the room's name and a ··· menu, and under it the three
+/// ways to see the room.
+struct SwarmRoomBar<MenuItems: View>: View {
     let source: SwarmRoomSource
     let mode: SwarmViewMode
     /// Whether the hive is the app's own; nil when the room is not shown as a hive the app can draw.
     let nativeHive: Bool?
-    /// What Back says: the picker's name, or the app's Board when the terminal board was opened from it.
-    var backTitle: LocalizedStringKey = "Rooms"
     let back: () -> Void
     let setMode: (SwarmViewMode) -> Void
     let setNativeHive: (Bool) -> Void
+    /// What the ··· menu holds besides the hive toggle: the tab's Host choice.
+    @ViewBuilder let menuItems: () -> MenuItems
 
     var body: some View {
         VStack(spacing: 6) {
-            HStack(spacing: 8) {
-                Button(action: back) {
-                    Label(backTitle, systemImage: "chevron.backward")
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityIdentifier("swarms.room.back")
-                Text(verbatim: name)
-                    .font(.headline)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+            SwarmHeader(title: name, leading: .back, onLeading: back, leadingIdentifier: "swarms.room.back") {
+                menuItems()
                 if let nativeHive {
-                    Button {
-                        setNativeHive(!nativeHive)
-                    } label: {
-                        Image(systemName: nativeHive ? "terminal" : "hexagon")
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel(nativeHive ? Text("Show the terminal hive") : Text("Show the app hive"))
+                    Button(
+                        nativeHive ? "Show the terminal hive" : "Show the app hive",
+                        systemImage: nativeHive ? "terminal" : "hexagon"
+                    ) { setNativeHive(!nativeHive) }
                     .accessibilityIdentifier("swarms.room.nativeToggle")
                 }
             }
+            .accessibilityIdentifier("swarms.room.header")
             if offersChoice {
                 Picker("View", selection: Binding(get: { mode }, set: setMode)) {
                     ForEach(SwarmViewMode.allCases, id: \.self) { mode in
@@ -48,7 +37,8 @@ struct SwarmRoomBar: View {
                 .accessibilityIdentifier("swarms.room.mode")
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
         .padding(.bottom, 6)
     }
 

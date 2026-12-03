@@ -400,6 +400,8 @@ struct SwarmCardsTests {
         let cards = try await screen { $0.contains(where: isCard) }
         #expect(cards.contains(where: isCard), "Cards shows the member's task and last post on one card: \(cards)")
         #expect(!cards.contains(where: isBoardKeyRow), "Cards has no terminal key row: \(cards)")
+        #expect(cards.contains("Back") && cards.contains("More"), "an open room shows the shared header's Back and More: \(cards)")
+        #expect(cards.contains("alpha"), "the header names the room: \(cards)")
         #expect(store.session(for: hostID) == nil, "Cards runs no terminal")
 
         func isNativePost(_ label: String) -> Bool {

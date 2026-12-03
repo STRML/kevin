@@ -20,11 +20,9 @@ struct SwarmsTabView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
             if let hostID = store.selectedHostID, let source = store.openRoom(for: hostID) {
                 SwarmRoomBar(
                     source: source, mode: store.effectiveMode(for: hostID), nativeHive: nativeHive(for: hostID),
-                    backTitle: store.isTerminalBoardOpenedFromBoard(for: hostID) ? "Board" : "Rooms",
                     back: {
                         if store.isTerminalBoardOpenedFromBoard(for: hostID) {
                             store.closeTerminalBoard(on: hostID)
@@ -33,7 +31,10 @@ struct SwarmsTabView: View {
                         }
                     },
                     setMode: { store.setMode($0, on: hostID) },
-                    setNativeHive: { store.setPrefersNativeHive($0, on: hostID) })
+                    setNativeHive: { store.setPrefersNativeHive($0, on: hostID) },
+                    menuItems: { hostMenu })
+                // Only a room that runs in a terminal has a keyboard to control, and a board that ended offers Restart.
+                if let session = store.session(for: hostID) { terminalControls(session) }
                 if store.showsNativeHive(for: hostID), case .live(let room) = source,
                     let hive = store.hiveStore(for: hostID, room: room)
                 {
@@ -66,9 +67,11 @@ struct SwarmsTabView: View {
                     Color.clear.overlay { ProgressView() }
                 }
             } else if let hostID = store.selectedHostID, let picker = store.picker(for: hostID) {
+                header
                 SwarmRoomPickerView(store: picker) { store.open($0, on: hostID) }
                     .id(hostID)
             } else {
+                header
                 Color.clear.overlay { ProgressView() }
             }
         }
@@ -95,21 +98,12 @@ struct SwarmsTabView: View {
         store.clearAllBells()
     }
 
+    /// The Rooms list's header: the Console's tab menu and the Host to read rooms from.
     private var header: some View {
         HStack(spacing: 8) {
             if let tabMenu { tabMenu }
             Menu {
-                ForEach(store.hosts, id: \.hostID) { host in
-                    Button {
-                        store.select(host.hostID)
-                    } label: {
-                        if host.hostID == store.selectedHostID {
-                            Label(host.name, systemImage: "checkmark")
-                        } else {
-                            Text(verbatim: host.name)
-                        }
-                    }
-                }
+                hostChoices
             } label: {
                 Label {
                     Text(verbatim: selectedName)
@@ -120,17 +114,48 @@ struct SwarmsTabView: View {
             .disabled(store.hosts.count < 2)
             .accessibilityIdentifier("swarms.host")
             Spacer(minLength: 0)
-            // Only a room that runs in a terminal has a keyboard to control: the picker and the
-            // app's own hive have none.
-            if let hostID = store.selectedHostID, store.session(for: hostID) != nil { keyboardMenu }
-            if let hostID = store.selectedHostID, let session = store.session(for: hostID), session.hasEnded {
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    /// The Host choice inside an open room's ··· menu.
+    private var hostMenu: some View {
+        Menu {
+            hostChoices
+        } label: {
+            Label(selectedName, systemImage: "person.3")
+        }
+        .disabled(store.hosts.count < 2)
+        .accessibilityIdentifier("swarms.host")
+    }
+
+    @ViewBuilder
+    private var hostChoices: some View {
+        ForEach(store.hosts, id: \.hostID) { host in
+            Button {
+                store.select(host.hostID)
+            } label: {
+                if host.hostID == store.selectedHostID {
+                    Label(host.name, systemImage: "checkmark")
+                } else {
+                    Text(verbatim: host.name)
+                }
+            }
+        }
+    }
+
+    private func terminalControls(_ session: SwarmTerminalStore) -> some View {
+        HStack(spacing: 8) {
+            keyboardMenu
+            Spacer(minLength: 0)
+            if session.hasEnded {
                 Button("Restart", systemImage: "arrow.clockwise") { session.restart() }
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("swarms.restart")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 16)
     }
 
     /// The soft keyboard, or the Keys dock with the keys a board needs and a phone keyboard has not
