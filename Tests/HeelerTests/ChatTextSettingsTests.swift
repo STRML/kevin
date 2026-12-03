@@ -210,6 +210,21 @@ struct ChatTextSettingsTests {
         return window
     }
 
+    @MainActor @Test func aFreshTimelineInstallsItsReadingTraitBeforeInspectingIt() throws {
+        let controller = ChatTimelineController()
+        #expect(!controller.traitOverrides.contains(ChatReadingTrait.self))
+        controller.setTypography(size: .large, font: .rounded, reading: .proportional)
+        let window = try makeWindow(hosting: controller)
+        defer { window.isHidden = true }
+        window.updateTraitsIfNeeded()
+        #expect(controller.timeline.traitCollection[ChatReadingTrait.self] == .proportional)
+        let terminal = ChatReadingStyle.terminal(.menlo, points: 12)
+        controller.setTypography(size: .large, font: .rounded, reading: terminal)
+        window.updateTraitsIfNeeded()
+        #expect(controller.timeline.traitCollection[ChatReadingTrait.self] == terminal)
+        #expect(controller.timeline.traitCollection.chatFont == .rounded)
+    }
+
     @MainActor @Test func changingChatPercentResizesAnUnmeasuredRowEstimate() throws {
         let owner = UIViewController()
         let window = try makeWindow(hosting: owner)
@@ -657,7 +672,7 @@ final class ChatReadingCaptureTests: XCTestCase {
                 let (proseWindow, _, blocks) = try mount(paragraph, size: size, reading: style)
                 defer { proseWindow.isHidden = true }
                 let lines = try XCTUnwrap(blocks.max { $0.count < $1.count })
-                XCTAssertGreaterThan(lines.count, 2)
+                guard lines.count > 2 else { XCTFail("Missing multi-line geometry for \(name) at \(size)"); continue }
                 let counts = lines.dropLast().map { $0.end - $0.start }.sorted()
                 let median = counts[counts.count / 2]
                 let pitch = abs(lines[1].y - lines[0].y)

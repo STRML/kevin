@@ -359,7 +359,9 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
     /// once set: reading an unset one throws.
     func setTypography(size: DynamicTypeSize?, font: ChatFontOption, percent: Int = 100,
                        density: AgentDisplayDensity = .defaultValue, reading: ChatReadingStyle = .proportional) {
-        if traitOverrides[ChatReadingTrait.self] != reading { traitOverrides[ChatReadingTrait.self] = reading }
+        let readingChanged = !traitOverrides.contains(ChatReadingTrait.self) || traitOverrides[ChatReadingTrait.self] != reading
+        let anchor = readingChanged && isViewLoaded && !rowsByID.isEmpty ? captureAnchor() : nil
+        if readingChanged { traitOverrides[ChatReadingTrait.self] = reading }
         if !traitOverrides.contains(ChatDensityTrait.self) || traitOverrides[ChatDensityTrait.self] != density {
             traitOverrides[ChatDensityTrait.self] = density
         }
@@ -377,6 +379,12 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
         }
         if !traitOverrides.contains(ChatFontTrait.self) || traitOverrides.chatFont != font {
             traitOverrides.chatFont = font
+        }
+        if let anchor {
+            collectionView.updateTraitsIfNeeded()
+            layout.invalidateLayout()
+            collectionView.layoutIfNeeded()
+            restore(anchor)
         }
     }
 
