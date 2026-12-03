@@ -200,55 +200,112 @@ struct AgentCardView: View {
         }
     }
 
-    private var compactWorkspaceText: String? {
-        if let label = agent.workspaceLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
-            return label
-        }
-        if let dir = agent.directory?.trimmingCharacters(in: .whitespacesAndNewlines), !dir.isEmpty {
-            return RemoteHostPath.lastComponent(of: dir)
-        }
-        return nil
-    }
-
-    /// Line 2 of the compact default row: workspace + subtle host, trailing git changes + status badge.
+    /// Line 2 of the compact default row: `<workspace> · <repo>/<folder> · <host>` + `<lines> <status>`,
+    /// trimming `<folder>` then `<lines>` cleanly before truncating `<workspace>` / `<repo>` / `<host>`.
     @ViewBuilder
     private var compactMetadataLine: some View {
-        let workspace = hiddenTokens.contains(.workspace) ? nil : compactWorkspaceText
-        let showsHostOnRow = showsHostText && !hiddenTokens.contains(.host) && !agent.hostName.isEmpty
-        let hasTrailing = totalsSource != nil || showsCompactStatusBadge
-        if workspace != nil || showsHostOnRow || hasTrailing {
-            HStack(alignment: .center, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    if let workspace {
-                        Text(verbatim: workspace)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    if workspace != nil, showsHostOnRow {
-                        Text(verbatim: RenderedToken.separator.text)
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                    if showsHostOnRow {
-                        compactHostText
-                    }
+        let segments = AgentCardMetadataSegments.resolve(
+            for: agent, showsHost: showsHostText, hiding: hiddenTokens)
+        let hasLines = showsTotals
+        let hasTrailing = hasLines || showsCompactStatusBadge
+        if segments.hasLeftContent || hasTrailing {
+            ViewThatFits(in: .horizontal) {
+                if segments.folder != nil, hasLines {
+                    compactMetadataVariant(segments: segments, showsFolder: true, showsLines: true, truncatesLeft: false)
                 }
-                .lineLimit(1)
-                Spacer(minLength: 4)
-                if hasTrailing {
-                    HStack(alignment: .center, spacing: 5) {
-                        if let totalsSource {
-                            ChangesRowTotals(source: totalsSource, font: .caption2)
-                        }
-                        if showsCompactStatusBadge {
-                            AgentStatusBadge(status: agent.agent.status, isCompact: true)
-                                .fixedSize()
-                        }
-                    }
-                    .layoutPriority(1)
+                if hasLines {
+                    compactMetadataVariant(segments: segments, showsFolder: false, showsLines: true, truncatesLeft: false)
                 }
+                if segments.folder != nil {
+                    compactMetadataVariant(segments: segments, showsFolder: true, showsLines: false, truncatesLeft: false)
+                }
+                compactMetadataVariant(segments: segments, showsFolder: false, showsLines: false, truncatesLeft: false)
+                compactMetadataVariant(segments: segments, showsFolder: false, showsLines: false, truncatesLeft: true)
             }
+            .lineLimit(1)
+        }
+    }
+
+    private func compactMetadataVariant(
+        segments: AgentCardMetadataSegments,
+        showsFolder: Bool,
+        showsLines: Bool,
+        truncatesLeft: Bool
+    ) -> some View {
+        let visibleFolder = showsFolder ? segments.folder : nil
+        let hasRepoBlock = segments.repo != nil || visibleFolder != nil
+        let hasTrailing = (showsLines && showsTotals) || showsCompactStatusBadge
+        return HStack(alignment: .center, spacing: 6) {
+            if segments.hasLeftContent {
+                compactMetadataLeftCluster(
+                    segments: segments, visibleFolder: visibleFolder, hasRepoBlock: hasRepoBlock, truncatesLeft: truncatesLeft)
+            }
+            Spacer(minLength: 4)
+            if hasTrailing {
+                HStack(alignment: .center, spacing: 5) {
+                    if showsLines, let totalsSource {
+                        ChangesRowTotals(source: totalsSource, font: .caption2)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    if showsCompactStatusBadge {
+                        AgentStatusBadge(status: agent.agent.status, isCompact: true)
+                            .fixedSize()
+                    }
+                }
+                .layoutPriority(1)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func compactMetadataLeftCluster(
+        segments: AgentCardMetadataSegments,
+        visibleFolder: String?,
+        hasRepoBlock: Bool,
+        truncatesLeft: Bool
+    ) -> some View {
+        let cluster = HStack(alignment: .firstTextBaseline, spacing: 0) {
+            if let workspace = segments.workspace {
+                Text(verbatim: workspace)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .layoutPriority(0.8)
+            }
+            if segments.workspace != nil, segments.repo != nil {
+                Text(verbatim: RenderedToken.separator.text)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            if let repo = segments.repo {
+                Text(verbatim: repo)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .layoutPriority(0.9)
+            }
+            if let visibleFolder, segments.repo != nil || segments.workspace != nil {
+                Text(verbatim: "/\(visibleFolder)")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .layoutPriority(0.3)
+            }
+            if let host = segments.host, segments.workspace != nil || hasRepoBlock {
+                Text(verbatim: RenderedToken.separator.text)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            if segments.host != nil {
+                compactHostText
+                    .layoutPriority(0.5)
+            }
+        }
+        .lineLimit(1)
+        if truncatesLeft {
+            cluster
+        } else {
+            cluster.fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -906,5 +963,91 @@ struct AgentPreviewAge: DiscreteFormatStyle {
         if seconds >= 86_400 { return 86_400 }
         if seconds >= 3_600 { return 3_600 }
         return 60
+    }
+}
+
+/// Line 2 metadata tokens for compact `AgentCardView` rows: `<workspace>`, `<repo>`,
+/// optional relative `<folder>`, and `<host>`.
+struct AgentCardMetadataSegments: Equatable, Sendable {
+    let workspace: String?
+    let repo: String?
+    let folder: String?
+    let host: String?
+
+    var hasLeftContent: Bool {
+        workspace != nil || repo != nil || folder != nil || host != nil
+    }
+
+    static func resolve(
+        for agent: ConsoleAgent,
+        showsHost: Bool = true,
+        hiding hiddenTokens: Set<AgentRowToken> = []
+    ) -> AgentCardMetadataSegments {
+        let rawRepo = nonemptyTrimmed(agent.repositoryCheckout?.repoName)
+        let workspace = hiddenTokens.contains(.workspace)
+            ? nil
+            : resolvedWorkspace(for: agent, hasRepo: rawRepo != nil)
+        let repo: String? = if let rawRepo, let workspace,
+            workspace.caseInsensitiveCompare(rawRepo) == .orderedSame {
+            nil
+        } else {
+            rawRepo
+        }
+        let folder = resolvedFolder(for: agent, repoName: rawRepo)
+        let host = showsHost && !hiddenTokens.contains(.host) ? nonemptyTrimmed(agent.hostName) : nil
+        return AgentCardMetadataSegments(workspace: workspace, repo: repo, folder: folder, host: host)
+    }
+
+    private static func resolvedWorkspace(for agent: ConsoleAgent, hasRepo: Bool) -> String? {
+        if let label = nonemptyTrimmed(agent.workspaceLabel) { return label }
+        guard !hasRepo, let dir = nonemptyTrimmed(agent.directory) else { return nil }
+        return nonemptyTrimmed(RemoteHostPath.lastComponent(of: dir))
+    }
+
+    private static func resolvedFolder(for agent: ConsoleAgent, repoName: String?) -> String? {
+        guard let checkout = agent.repositoryCheckout,
+              let repo = repoName ?? nonemptyTrimmed(checkout.repoName),
+              let dir = nonemptyTrimmed(agent.directory) ?? nonemptyTrimmed(agent.agent.cwd)
+        else { return nil }
+        let roots = [nonemptyTrimmed(checkout.checkoutPath), nonemptyTrimmed(checkout.repoRoot)].compactMap { $0 }
+        for root in roots {
+            if let folder = relativeFolder(of: dir, under: root, repoName: repo) {
+                return folder
+            }
+        }
+        return nil
+    }
+
+    private static func relativeFolder(of directory: String, under root: String, repoName: String) -> String? {
+        let cleanDir = strippingTrailingSeparators(directory)
+        let cleanRoot = strippingTrailingSeparators(root)
+        guard !cleanDir.isEmpty, !cleanRoot.isEmpty, cleanDir != cleanRoot else { return nil }
+        let prefix = cleanRoot.hasSuffix("/") || cleanRoot.hasSuffix("\\") ? cleanRoot : cleanRoot + "/"
+        let altPrefix = cleanRoot.contains("\\") ? cleanRoot + "\\" : prefix
+        let matchedPrefix: String? =
+            cleanDir.hasPrefix(prefix) ? prefix : (cleanDir.hasPrefix(altPrefix) ? altPrefix : nil)
+        guard let matchedPrefix else { return nil }
+        let relative = strippingTrailingSeparators(String(cleanDir.dropFirst(matchedPrefix.count)))
+        guard !relative.isEmpty else { return nil }
+        let leaf = RemoteHostPath.lastComponent(of: relative)
+        if leaf.caseInsensitiveCompare(repoName) == .orderedSame {
+            return relative.count <= 28 ? relative : nil
+        }
+        return relative.count <= 20 ? relative : leaf
+    }
+
+    private static func strippingTrailingSeparators(_ path: String) -> String {
+        var result = path
+        while result.count > 1, let last = result.last, last == "/" || last == "\\" {
+            result.removeLast()
+        }
+        return result
+    }
+
+    private static func nonemptyTrimmed(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 }
