@@ -47,13 +47,15 @@ struct AgySwarmFollower: Sendable {
         var title: String = ""
         var head: Int = 0
         var rawPostsBySeq: [Int: AgySwarmParser.RawBoardLine] = [:]
-        var orderedRawLines: [AgySwarmParser.RawBoardLine] = []
+        var maxCompiledSeq: Int = Int.min
         var compiledBoard: AgySwarmParser.CompiledBoardHistory?
         var compiledRosterNames: [String] = []
         var boardRevision: Int = 0
         var explicitChannels: [AgySwarmSnapshot.Channel] = []
         var members: [ProjectedSwarmMember] = []
+        var lastRawOverview: JSONValue?
         var overview: AgySwarmSnapshot.NarratorOverview?
+        var cachedLiveSnapshot: AgySwarmSnapshot?
     }
 
     private var trackedRoot: String?
@@ -589,31 +591,46 @@ struct AgySwarmFollower: Sendable {
         }
 
         state.revision = response.rev
-        if let title = response.title {
+        var invalidatedSnapshot = response.reset || state.cachedLiveSnapshot == nil
+        if let title = response.title, title != state.title {
             state.title = title
+            invalidatedSnapshot = true
         }
-        state.members = response.members
-        if let rawOverview = response.overview,
-            let encoded = try? JSONEncoder().encode(rawOverview)
-        {
-            state.overview = AgySwarmParser.parseOverview(encoded)
-        } else if response.reset {
+        if state.members != response.members {
+            state.members = response.members
+            invalidatedSnapshot = true
+        }
+        if let rawOverview = response.overview {
+            if state.lastRawOverview != rawOverview {
+                state.lastRawOverview = rawOverview
+                state.overview = AgySwarmParser.parseOverview(rawOverview)
+                invalidatedSnapshot = true
+            }
+        } else if response.reset, state.overview != nil || state.lastRawOverview != nil {
+            state.lastRawOverview = nil
             state.overview = nil
+            invalidatedSnapshot = true
         }
 
         if let channels = response.channels {
-            state.explicitChannels = channels.map {
+            let mapped = channels.map {
                 AgySwarmSnapshot.Channel(
                     name: $0.name,
                     topic: $0.topic ?? "",
                     createdBy: $0.createdBy ?? "",
                     isArchived: $0.isArchived ?? false)
             }
+            if state.explicitChannels != mapped {
+                state.explicitChannels = mapped
+                invalidatedSnapshot = true
+            }
         }
 
-        var didMutatePosts = response.reset || state.compiledBoard == nil
         let sortedRosterNames = state.members.map(\.name).sorted()
         let rosterNamesChanged = state.compiledRosterNames != sortedRosterNames
+        var mutatedSeqs: [AgySwarmParser.RawBoardLine] = []
+        var canAppendIncrementally = !response.reset && state.compiledBoard != nil && !rosterNamesChanged
+        var pendingMaxSeq = state.maxCompiledSeq
 
         for post in response.posts {
             let rawControl: AgySwarmParser.RawControl? = post.control.map {
@@ -640,27 +657,66 @@ struct AgySwarmFollower: Sendable {
                 kind: post.kind,
                 channel: (post.channel?.isEmpty == false ? post.channel : nil) ?? AgySwarmParser.mainChannel,
                 control: effectiveControl)
-            if state.rawPostsBySeq[post.seq] != rawLine {
+            let previous = state.rawPostsBySeq[post.seq]
+            if previous != rawLine {
+                if previous != nil || effectiveControl != nil || rawLine.seq <= 0 || rawLine.seq <= pendingMaxSeq {
+                    canAppendIncrementally = false
+                } else {
+                    pendingMaxSeq = rawLine.seq
+                }
                 state.rawPostsBySeq[post.seq] = rawLine
-                didMutatePosts = true
+                mutatedSeqs.append(rawLine)
             }
         }
 
+        let didMutatePosts = response.reset || state.compiledBoard == nil || !mutatedSeqs.isEmpty
         if didMutatePosts || rosterNamesChanged {
-            state.orderedRawLines = state.rawPostsBySeq.keys.sorted().compactMap { state.rawPostsBySeq[$0] }
-            state.compiledBoard = AgySwarmParser.compileBoardHistory(
-                rawLines: state.orderedRawLines,
-                rosterNames: sortedRosterNames)
-            state.compiledRosterNames = sortedRosterNames
-            if didMutatePosts {
+            invalidatedSnapshot = true
+            if canAppendIncrementally, var updated = state.compiledBoard, !mutatedSeqs.isEmpty {
+                var lastSeq = updated.boardPosts.last?.seq ?? Int.min
+                for rawLine in mutatedSeqs {
+                    let msg = AgySwarmParser.buildBoardMessage(
+                        from: rawLine,
+                        at: updated.messages.count,
+                        rosterNames: sortedRosterNames,
+                        activeChannelNames: updated.activeChannelNames,
+                        postCounts: &updated.postCounts)
+                    updated.messages.append(msg)
+                    if !msg.isControl {
+                        if msg.seq <= lastSeq {
+                            updated.postsAreMonotonic = false
+                        }
+                        lastSeq = msg.seq
+                        updated.boardPosts.append(msg)
+                        updated.knownPostSeqs.insert(msg.seq)
+                    }
+                    state.maxCompiledSeq = max(state.maxCompiledSeq, rawLine.seq)
+                }
+                state.compiledBoard = updated
                 state.boardRevision &+= 1
+            } else {
+                let ordered = state.rawPostsBySeq.keys.sorted().compactMap { state.rawPostsBySeq[$0] }
+                state.compiledBoard = AgySwarmParser.compileBoardHistory(
+                    rawLines: ordered,
+                    rosterNames: sortedRosterNames)
+                state.compiledRosterNames = sortedRosterNames
+                state.maxCompiledSeq = ordered.last?.seq ?? Int.min
+                if didMutatePosts {
+                    state.boardRevision &+= 1
+                }
             }
         }
 
-        if let head = response.head {
-            state.head = head
-        } else {
-            state.head = state.compiledBoard?.messages.last?.seq ?? 0
+        let nextHead = response.head ?? state.compiledBoard?.messages.last?.seq ?? 0
+        if state.head != nextHead {
+            state.head = nextHead
+            invalidatedSnapshot = true
+        }
+        if invalidatedSnapshot {
+            state.cachedLiveSnapshot = nil
+        }
+        if state.cachedLiveSnapshot == nil {
+            state.cachedLiveSnapshot = Self.buildProjectedSnapshot(from: state, isLive: true)
         }
 
         projectedState = state
@@ -668,6 +724,15 @@ struct AgySwarmFollower: Sendable {
 
     private func buildProjectedSnapshot(isLive: Bool) -> AgySwarmSnapshot? {
         guard let state = projectedState else { return nil }
+        if isLive, let cached = state.cachedLiveSnapshot {
+            return cached
+        }
+        return Self.buildProjectedSnapshot(from: state, isLive: isLive)
+    }
+
+    private static func buildProjectedSnapshot(
+        from state: ProjectedSwarmState, isLive: Bool
+    ) -> AgySwarmSnapshot {
         let compiled = state.compiledBoard
             ?? AgySwarmParser.compileBoardHistory(rawLines: [], rosterNames: state.members.map(\.name).sorted())
         let channels = state.explicitChannels.isEmpty ? compiled.channels : state.explicitChannels

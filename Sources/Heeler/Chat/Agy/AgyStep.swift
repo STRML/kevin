@@ -136,12 +136,13 @@ struct AgyStep: Sendable {
                     raw.content
                 }
             let thinking = raw.thinking.map { capUTF8($0, bytes: thinkingContentCap) }
+            let error = raw.error.map { capUTF8($0, bytes: noticeContentCap) }
             return AgyStep(
                 offset: line.offset, length: line.length, isTruncated: line.isTruncated,
                 stepIndex: raw.stepIndex, kind: kind, status: Self.status(raw.status),
                 createdAt: raw.createdAt.flatMap(Self.date), model: raw.model,
                 content: content, thinking: thinking, calls: calls,
-                error: raw.error, media: media)
+                error: error, media: media)
         }
     }
 

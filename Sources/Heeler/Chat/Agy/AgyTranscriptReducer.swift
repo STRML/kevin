@@ -110,6 +110,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         carriedSchedules = checkpoint.schedulesLaunched(before: offset)
         ownCaches()
         toolCache.removeAll()
+        checkpoint.clear()
         let dropped = orderedSteps.firstIndex { $0.offset >= offset } ?? orderedSteps.count
         guard dropped > 0 || invalid.contains(where: { $0 < offset }) || oversized.contains(where: { $0 < offset })
         else { return }
@@ -454,6 +455,12 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
             saved = Saved(
                 lineage: lineage, activity: activity, windowStart: windowStart, count: steps.count,
                 lastOffset: last.offset, projection: projection)
+            lock.unlock()
+        }
+
+        func clear() {
+            lock.lock()
+            saved = nil
             lock.unlock()
         }
     }
