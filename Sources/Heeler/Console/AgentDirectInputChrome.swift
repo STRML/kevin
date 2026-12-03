@@ -145,6 +145,11 @@ struct AgentTerminalKeyStrip<More: View>: View {
 
     private var metrics: TerminalKeyMetrics { TerminalKeyMetrics(percent: percent) }
 
+    /// A surface that owns its keys (the Swarms board) has no right-edge column, so its row stays at the bottom.
+    private var showsRow: Bool {
+        fixedKeys == nil ? keys.showsBottomRow(custom: customKeyboard) : keys.showsKeyRow(custom: customKeyboard)
+    }
+
     private var shownItems: [InputShortcutStripItem] {
         fixedKeys ?? (InputShortcutStripPresentation(surface: surface, keys: keys).leadingItems)
     }
@@ -154,7 +159,7 @@ struct AgentTerminalKeyStrip<More: View>: View {
             switch placement {
             case .bottom:
                 VStack(spacing: 0) {
-                    TerminalQuickRowSlot(shown: keys.showsBottomRow(custom: customKeyboard)) { keyRow }
+                    TerminalQuickRowSlot(shown: showsRow) { keyRow }
                     if !restoresInParent, !keys.showsKeyRow(custom: customKeyboard) {
                         TerminalQuickRowButton(custom: customKeyboard)
                     }

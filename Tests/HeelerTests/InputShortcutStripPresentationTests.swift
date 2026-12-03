@@ -483,7 +483,7 @@ struct InputShortcutStripPresentationTests {
             var frames: [String: CGRect] = [:]
             var previousFrames: [String: CGRect] = [:]
             let headerLabels = onDuoCover ? ["Back", "Show Chat", "More"] : []
-            let labels = headerLabels + ["Toggle Keyboard", "Hide quick key row", "Show keyboard"]
+            let labels = headerLabels + ["Control", "Show keyboard"]
             let deadline = ContinuousClock.now + .seconds(5)
             repeat {
                 window.layoutIfNeeded()
@@ -510,8 +510,7 @@ struct InputShortcutStripPresentationTests {
             print("AGENT_DETAIL_GEOMETRY \(evidence)")
             let grid = try #require(frames["Ghostty"], "\(evidence)")
             let chips = try #require(frames["Chips"], "\(evidence)")
-            let first = try #require(frames["Toggle Keyboard"], "\(evidence)")
-            let last = try #require(frames["Hide quick key row"], "\(evidence)")
+            let first = try #require(frames["Control"], "\(evidence)")
             let keyboard = try #require(frames["Show keyboard"], "\(evidence)")
             if onDuoCover {
                 let back = try #require(frames["Back"], "\(evidence)")
@@ -542,7 +541,7 @@ struct InputShortcutStripPresentationTests {
             let expected = onDuoCover ? safe : hostSafe
             #expect(abs(grid.minX - expected.minX) <= 1 && abs(grid.maxX - expected.maxX) <= 1, "\(evidence)")
             let margin = AgentDisplayDensity.compact.horizontalInset
-            #expect(abs(first.minX - margin - expected.minX) <= 1 && abs(last.maxX + margin - expected.maxX) <= 1, "\(evidence)")
+            #expect(abs(first.minX - margin - expected.minX) <= 1, "\(evidence)")
             #expect(abs(chips.minX - expected.minX) <= 1 && abs(keyboard.maxX + 8 - expected.maxX) <= 1, "\(evidence)")
             #expect(abs(chips.maxY - expected.maxY) <= 1, "\(evidence)")
             for label in labels {
@@ -657,7 +656,7 @@ struct InputShortcutStripPresentationTests {
             #expect(canvas.convert(canvas.bounds, to: window).minY >= row.maxY - 1)
 
             let headerLabels = ["Show Sidebar", "Tabs", "Show Chat", "More"]
-            let switcherLabels = ["Show Composer", "Show tools keyboard", "Dismiss keyboard"]
+            let switcherLabels = ["Type into terminal", "Show tools keyboard", "Dismiss keyboard"]
             let controls = Self.controls(in: window)
             let nativeControls = Self.controls(in: nativeBar)
             var frames: [(String, CGRect)] = []

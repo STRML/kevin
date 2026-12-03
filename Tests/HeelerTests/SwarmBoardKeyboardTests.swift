@@ -54,9 +54,10 @@ struct SwarmBoardKeyboardTests {
         try await Self.withBoard { rig in
             let expansion = try await rig.element("Show full keyboard")
             _ = try await rig.element("Left Arrow")
-            _ = try await rig.element("Hide quick key row")
+            try await rig.absence(of: "Hide quick key row")
+            try await rig.absence(of: "Toggle Keyboard")
             try await rig.absence(of: Self.dockLabel)
-            // Page one of the row, not a later page: the button is on screen at its trailing end.
+            // The button is pinned beside the scroll, on screen at the row's trailing end whatever the offset.
             let frame = expansion.accessibilityFrame
             #expect(frame.minX >= 0 && frame.maxX <= BoardRig.width, "\(frame)")
             #expect(frame.midX > BoardRig.width / 2, "\(frame)")
@@ -78,23 +79,14 @@ struct SwarmBoardKeyboardTests {
         }
     }
 
-    @Test func theRowHidesAndRestoresBySharedSetting() async throws {
-        try await Self.withBoard { rig in
-            let hide = try await rig.element("Hide quick key row")
-            #expect(hide.accessibilityActivate())
+    @Test func aRowSavedHiddenStartsHiddenWithItsRestoreButton() async throws {
+        try await Self.withBoard(keys: { $0.showsNativeRow = false }) { rig in
             try await rig.absence(of: "Show full keyboard")
             let restore = try await rig.element("Show quick key row")
             #expect(rig.savedKeys.showsNativeRow == false)
             #expect(restore.accessibilityActivate())
             _ = try await rig.element("Show full keyboard")
             #expect(rig.savedKeys.showsNativeRow == true)
-        }
-    }
-
-    @Test func aRowSavedHiddenStartsHiddenWithItsRestoreButton() async throws {
-        try await Self.withBoard(keys: { $0.showsNativeRow = false }) { rig in
-            try await rig.absence(of: "Show full keyboard")
-            _ = try await rig.element("Show quick key row")
         }
     }
 
