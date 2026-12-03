@@ -7,12 +7,12 @@ import Testing
 @MainActor
 @Suite("Projected transcript source & live wiring")
 struct ProjectedTranscriptSourceTests {
-    private static let hostID = UUID(uuidString: "A1111111-2222-3333-4444-555555555555")!
-    private static let claudeSessionID = "e951205e-24af-4a5e-baa7-3ccbebd2de2c"
-    private static let agyCoordinatorID = "48193a76-cd29-4463-9c08-1cf07508f016"
-    private static let claudePath = "/home/dev/.claude/projects/-home-dev-proj/e951205e-24af-4a5e-baa7-3ccbebd2de2c.jsonl"
-    private static let agyPath = "/home/dev/.gemini/antigravity-cli/conversations/48193a76-cd29-4463-9c08-1cf07508f016/transcript_full.jsonl"
-    private static let nowDate = Date(timeIntervalSince1970: 1_791_500_000)
+    nonisolated private static let hostID = UUID(uuidString: "A1111111-2222-3333-4444-555555555555")!
+    nonisolated private static let claudeSessionID = "e951205e-24af-4a5e-baa7-3ccbebd2de2c"
+    nonisolated private static let agyCoordinatorID = "48193a76-cd29-4463-9c08-1cf07508f016"
+    nonisolated private static let claudePath = "/home/dev/.claude/projects/-home-dev-proj/e951205e-24af-4a5e-baa7-3ccbebd2de2c.jsonl"
+    nonisolated private static let agyPath = "/home/dev/.gemini/antigravity-cli/brain/48193a76-cd29-4463-9c08-1cf07508f016/.system_generated/logs/transcript_full.jsonl"
+    nonisolated private static let nowDate = Date(timeIntervalSince1970: 1_791_500_000)
 
     private actor FakeSFTPFiles {
         var dataByPath: [String: Data] = [:]
@@ -78,8 +78,8 @@ struct ProjectedTranscriptSourceTests {
             guard let data = dataByPath[range.path] else {
                 throw TransportError.hostFileUnreadable(status: 2)
             }
-            let start = min(Int(range.offset), data.count)
-            let end = min(start + range.maxBytes, data.count)
+            let start = range.offset >= UInt64(data.count) ? data.count : Int(range.offset)
+            let end = min(start + max(0, range.maxBytes), data.count)
             return RemoteFileSlice(data: Data(data[start..<end]), length: UInt64(data.count))
         }
     }
@@ -171,7 +171,7 @@ struct ProjectedTranscriptSourceTests {
         let reference = ConversationReference(program: .claude, sessionID: Self.claudeSessionID)
         let engine = ChatConversationEngine(
             reference: reference,
-            cacheKey: ChatCacheKey(hostID: Self.hostID, socketLocation: .default, reference: reference),
+            cacheKey: ChatCacheKey(hostID: Self.hostID, socketLocation: .defaultSession, reference: reference),
             files: await sftp.hostFiles(),
             cache: VolatileChatTranscriptCache(),
             adapter: adapter,
@@ -277,7 +277,7 @@ struct ProjectedTranscriptSourceTests {
         let reference = ConversationReference(program: .agy, sessionID: Self.agyCoordinatorID)
         let engine = ChatConversationEngine(
             reference: reference,
-            cacheKey: ChatCacheKey(hostID: Self.hostID, socketLocation: .default, reference: reference),
+            cacheKey: ChatCacheKey(hostID: Self.hostID, socketLocation: .defaultSession, reference: reference),
             files: await sftp.hostFiles(),
             cache: VolatileChatTranscriptCache(),
             adapter: adapter,
@@ -380,7 +380,7 @@ struct ProjectedTranscriptSourceTests {
         let reference = ConversationReference(program: .claude, sessionID: Self.claudeSessionID)
         let engine = ChatConversationEngine(
             reference: reference,
-            cacheKey: ChatCacheKey(hostID: Self.hostID, socketLocation: .default, reference: reference),
+            cacheKey: ChatCacheKey(hostID: Self.hostID, socketLocation: .defaultSession, reference: reference),
             files: await sftp.hostFiles(),
             cache: VolatileChatTranscriptCache(),
             adapter: adapter,
@@ -413,7 +413,7 @@ struct ProjectedTranscriptSourceTests {
         )
         _ = try await directSource.open(await sftp.hostFiles())
         let hydratedImage = try await directSource.hydrateBlob(
-            ProjectedBlobRef(offset: 4000, length: UInt64(imageBytes.count), bytes: UInt64(imageBytes.count)),
+            ProjectedBlobRef(offset: 4000, length: UInt64(imageBytes.count), bytes: imageBytes.count),
             files: await sftp.hostFiles()
         )
         #expect(hydratedImage == imageBytes)
@@ -710,19 +710,37 @@ struct ProjectedTranscriptSourceTests {
             revision: 1,
             agentSession: AgentSessionInfo(
                 agent: ChatProgram.agy.sessionNaming.agent,
-                kind: .path,
+                kind: .id,
                 source: ChatProgram.agy.sessionNaming.source,
-                value: Self.agyPath
+                value: Self.agyCoordinatorID
+            )
+        )
+
+        let adapter = try #require(ChatTranscriptAdapter.standard(for: .agy))
+        let cache = VolatileChatTranscriptCache()
+        let reference = ConversationReference(program: .agy, sessionID: Self.agyCoordinatorID)
+        await cache.save(
+            ChatCacheDocument(
+                key: ChatCacheKey(hostID: Self.hostID, socketLocation: .defaultSession, reference: reference),
+                adapterRevision: adapter.revision,
+                transcriptPath: Self.agyPath,
+                head: Data(),
+                coverageStart: 0,
+                coverageEnd: 0,
+                reachedStart: true,
+                title: nil,
+                entries: [],
+                savedAt: Self.nowDate
             )
         )
 
         var source = AgentChatSource(
             hostID: Self.hostID,
-            socketLocation: .default,
+            socketLocation: .defaultSession,
             files: await sftp.hostFiles(),
             agentInfo: { agent },
-            cache: VolatileChatTranscriptCache(),
-            adapter: try #require(ChatTranscriptAdapter.standard(for: .agy))
+            cache: cache,
+            adapter: adapter
         )
         source.resolveProjectedTranscriptClient = { client }
         source.projectedSwarm = AgySwarmFollower.projectedFetcher(using: client)
@@ -894,7 +912,7 @@ struct ProjectedTranscriptSourceTests {
         let reference = ConversationReference(program: .claude, sessionID: Self.claudeSessionID)
         let engine = ChatConversationEngine(
             reference: reference,
-            cacheKey: ChatCacheKey(hostID: Self.hostID, socketLocation: .default, reference: reference),
+            cacheKey: ChatCacheKey(hostID: Self.hostID, socketLocation: .defaultSession, reference: reference),
             files: files,
             cache: VolatileChatTranscriptCache(),
             adapter: adapter,

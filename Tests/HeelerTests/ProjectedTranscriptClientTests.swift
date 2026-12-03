@@ -537,8 +537,14 @@ struct ProjectedTranscriptClientTests {
             totalRows: 10,
             nextSeq: 10,
             rows: [
-                ProjectedTranscriptRow(seq: 8, byteOff: 1000, byteLen: 100, text: "a"),
-                ProjectedTranscriptRow(seq: 9, byteOff: 1100, byteLen: 100, text: "b")
+                ProjectedTranscriptRow(
+                    seq: 8, byteOff: 1000, byteLen: 100,
+                    type: "user", role: "user", ts: nil, text: "a", tools: nil, images: nil
+                ),
+                ProjectedTranscriptRow(
+                    seq: 9, byteOff: 1100, byteLen: 100,
+                    type: "assistant", role: "assistant", ts: nil, text: "b", tools: nil, images: nil
+                )
             ]
         )
         #expect(tailWithRows.nextAfterCursor == 9)
