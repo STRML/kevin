@@ -124,20 +124,14 @@ struct GitHubListScreen: View {
         let filter: GitHubListFilter
     }
 
+    private var presentation: GitHubListPresentation? {
+        store.selectedHost.map { GitHubListPresentation.resolve(store: store, host: $0, kind: kind) }
+    }
+
     /// What stopped the selected Host's last read, which the title bar
     /// shows rather than the list.
     private var status: GitHubHostStatus? {
-        guard let host = store.selectedHost else { return nil }
-        let state = store.state(of: host)
-        if state.list != nil, let failure = state.failure, !failure.isOutage, store.isConnected(host) {
-            switch failure {
-            case .notInstalled, .notSignedIn: return GitHubHostStatus(kind: .failed(failure))
-            default: break
-            }
-        }
-        return GitHubHostStatus(
-            failure: state.failure, isConnected: store.isConnected(host),
-            retryAt: store.retry(showing: kind, on: host)?.at)
+        presentation?.status
     }
 
     /// The line under the title whenever the list area shows, from its
@@ -145,29 +139,7 @@ struct GitHubListScreen: View {
     /// Host drops or a read fails. Nil over a screen that takes the list's
     /// place, and going to or from one replaces the whole content anyway.
     private var subtitle: GitHubSubtitle? {
-        guard let host = store.selectedHost, case .list = screen(for: host) else { return nil }
-        let isConnected = store.isConnected(host)
-        let content = content(on: host, isOffline: !isConnected || store.state(of: host).failure == .offline)
-        // A read runs over what shows, or will fill the placeholder rows.
-        // Offline, nothing reads.
-        let isReading =
-            switch content {
-            case .reading: true
-            case .rows(let shown): shown.isReading
-            case .offline, .failed: false
-            }
-        if isConnected, isReading { return .reading }
-        switch content {
-        case .rows(let shown):
-            // Dated by the rows on screen: a filter's results by their own read.
-            return status.map { .status($0, readAt: shown.readAt) } ?? .read(shown.readAt)
-        case .reading, .offline:
-            // Only while the Host is offline: the status alone.
-            return .status(status ?? GitHubHostStatus(kind: .offline), readAt: nil)
-        case .failed(let failure):
-            let status = GitHubHostStatus(failure: failure, isConnected: isConnected)
-            return .status(status ?? GitHubHostStatus(kind: .failed(failure)), readAt: nil)
-        }
+        presentation?.subtitle
     }
 
     /// With more than one Host to pick; with one, while it has a status,
@@ -180,44 +152,15 @@ struct GitHubListScreen: View {
     /// The list area shows, so the title is the kind shown; over a screen
     /// in its place, GitHub.
     private var showsList: Bool {
-        guard let host = store.selectedHost, case .list = screen(for: host) else { return false }
+        guard case .list = presentation?.screen else { return false }
         return true
-    }
-
-    /// What takes the tab for the selected Host: the list area under the
-    /// filters, or a screen in its place.
-    private enum Screen {
-        case setup(GitHubSetupView.Step)
-        case list
-        /// Offline with nothing read.
-        case offline
-        /// A read failed with nothing read.
-        case failed
-    }
-
-    private func screen(for host: GitHubHost) -> Screen {
-        let state = store.state(of: host)
-        let isConnected = store.isConnected(host)
-        // With a list read earlier, gh missing or signed out leaves the rows
-        // and says so in the title bar, with Check Again in the Host menu.
-        switch state.failure {
-        case .notInstalled(let isMac) where state.list == nil: return .setup(.install(isMac: isMac))
-        case .notSignedIn where state.list == nil: return .setup(.signIn)
-        default:
-            // A changed filter keeps its row, whatever its read found.
-            if !store.filter(for: kind).isDefault || state.list != nil || state.isReading
-                || (state.failure == nil && isConnected) || state.failure?.isOutage == true
-            {
-                return .list
-            }
-            return !isConnected || state.failure == .offline ? .offline : .failed
-        }
     }
 
     @ViewBuilder
     private func content(for host: GitHubHost) -> some View {
         let state = store.state(of: host)
-        switch screen(for: host) {
+        let resolved = GitHubListPresentation.resolve(store: store, host: host, kind: kind)
+        switch resolved.screen {
         case .setup(let step):
             fullScreen {
                 GitHubSetupView(
@@ -225,7 +168,7 @@ struct GitHubListScreen: View {
                 ) { Task { await store.checkAgain(showing: kind) } }
             }
         case .list:
-            listView(host: host, state: state, isConnected: store.isConnected(host))
+            listView(host: host, state: state, resolved: resolved, isConnected: store.isConnected(host))
         case .offline:
             fullScreen {
                 ContentUnavailableView {
@@ -236,7 +179,9 @@ struct GitHubListScreen: View {
             }
         case .failed:
             fullScreen {
-                GitHubReadFailureView(failure: state.failure) { Task { await store.checkAgain(showing: kind) } }
+                GitHubReadFailureView(failure: state.failure, isReading: state.isReading) {
+                    Task { await store.checkAgain(showing: kind) }
+                }
             }
         }
     }
@@ -264,16 +209,18 @@ struct GitHubListScreen: View {
         }
     }
 
-    private func listView(host: GitHubHost, state: GitHubStore.HostState, isConnected: Bool) -> some View {
+    private func listView(
+        host: GitHubHost, state: GitHubStore.HostState, resolved: GitHubListPresentation, isConnected: Bool
+    ) -> some View {
         let isOffline = !isConnected || state.failure == .offline
         return Group {
             if let selection {
                 List(selection: selection) {
-                    listRows(host: host, state: state, isOffline: isOffline)
+                    listRows(host: host, resolved: resolved, isOffline: isOffline)
                 }
             } else {
                 List {
-                    listRows(host: host, state: state, isOffline: isOffline)
+                    listRows(host: host, resolved: resolved, isOffline: isOffline)
                 }
             }
         }
@@ -281,35 +228,8 @@ struct GitHubListScreen: View {
         .refreshable { await store.refresh(showing: kind) }
     }
 
-    /// What the list area shows under the filters.
-    private enum Content {
-        case rows(GitHubStore.Shown)
-        /// The placeholder rows, while a read finds something to show.
-        case reading
-        /// A changed filter while the Host is offline: only the list at the
-        /// defaults is kept.
-        case offline
-        /// A changed filter's search failed. Its earlier rows are not shown:
-        /// a filter's results are never kept as a list read earlier.
-        case failed(GitHubReadFailure)
-    }
-
-    private func content(on host: GitHubHost, isOffline: Bool) -> Content {
-        let filter = store.filter(for: kind)
-        if filter.isDefault {
-            return store.shown(kind, on: host).map(Content.rows) ?? .reading
-        }
-        if isOffline { return .offline }
-        if let results = store.results(kind, on: host), !results.isReading, let failure = results.failure,
-            !failure.isOutage
-        {
-            return .failed(failure)
-        }
-        return store.shown(kind, on: host).map(Content.rows) ?? .reading
-    }
-
     @ViewBuilder
-    private func listRows(host: GitHubHost, state: GitHubStore.HostState, isOffline: Bool) -> some View {
+    private func listRows(host: GitHubHost, resolved: GitHubListPresentation, isOffline: Bool) -> some View {
         let filter = store.filter(for: kind)
         let filters = GitHubFilterBar(
             kind: kind, filter: filter, options: GitHubFilterOptions(store: store, host: host, kind: kind),
@@ -330,11 +250,11 @@ struct GitHubListScreen: View {
             }
             .listSectionSpacing(.custom(0))
         } else {
-            GitHubListHeader(kind: $kind, subtitle: subtitle, barBottom: barBottom, isUnderBar: $titleIsUnderBar) {
+            GitHubListHeader(kind: $kind, subtitle: resolved.subtitle, barBottom: barBottom, isUnderBar: $titleIsUnderBar) {
                 filters
             }
         }
-        switch content(on: host, isOffline: isOffline) {
+        switch resolved.content ?? .reading {
         case .rows(let shown):
             rows(shown, filter: filter, host: host, isOffline: isOffline)
         case .reading:
@@ -354,7 +274,11 @@ struct GitHubListScreen: View {
             }
         case .failed(let failure):
             unavailable {
-                GitHubReadFailureView(failure: failure, clearFilters: { store.setFilter(GitHubListFilter(), for: kind) }) {
+                GitHubReadFailureView(
+                    failure: failure,
+                    isReading: resolved.isReading,
+                    clearFilters: filter.isDefault ? nil : { store.setFilter(GitHubListFilter(), for: kind) }
+                ) {
                     Task { await store.checkAgain(showing: kind) }
                 }
             }
@@ -867,9 +791,10 @@ private struct GitHubShowMoreFailureRow: View {
 }
 
 /// A read that failed with nothing to show for it, for a reason waiting does
-/// not clear: gh's own words, and Check Again.
+/// not clear or while waiting for a retry: gh's own words, and Check Again.
 private struct GitHubReadFailureView: View {
     let failure: GitHubReadFailure?
+    var isReading = false
     /// For a changed filter's search, which GitHub may refuse however often
     /// it is asked, such as one naming an account that does not exist.
     var clearFilters: (() -> Void)?
@@ -887,19 +812,141 @@ private struct GitHubReadFailureView: View {
 
     @ViewBuilder
     private var actions: some View {
-        Button("Check Again", action: checkAgain)
+        Button(action: checkAgain) {
+            HStack(spacing: 8) {
+                if isReading { ProgressView() }
+                Text("Check Again")
+            }
+        }
+        .disabled(isReading)
         if let clearFilters {
             GitHubClearFiltersButton(action: clearFilters)
         }
     }
 }
 
+enum GitHubSetupStep: Equatable {
+    case install(isMac: Bool)
+    case signIn
+}
+
+/// Pure presentation state for `GitHubListScreen`, keeping subtitle,
+/// skeleton-row visibility, offline, and retryable failure views in sync.
+@MainActor
+struct GitHubListPresentation: Equatable {
+    enum Screen: Equatable {
+        case setup(GitHubSetupStep)
+        case list
+        case offline
+        case failed
+    }
+
+    enum Content: Equatable {
+        case rows(GitHubStore.Shown)
+        case reading
+        case offline
+        case failed(GitHubReadFailure)
+    }
+
+    let screen: Screen
+    let content: Content?
+    let subtitle: GitHubSubtitle?
+    let status: GitHubHostStatus?
+    let isReading: Bool
+
+    static func resolve(store: GitHubStore, host: GitHubHost, kind: GitHubItem.Kind) -> GitHubListPresentation {
+        let state = store.state(of: host)
+        let isConnected = store.isConnected(host)
+        let filter = store.filter(for: kind)
+        let retry = store.retry(showing: kind, on: host)
+
+        let status: GitHubHostStatus?
+        if state.list != nil, let failure = state.failure, !failure.isOutage, isConnected {
+            switch failure {
+            case .notInstalled, .notSignedIn:
+                status = GitHubHostStatus(kind: .failed(failure))
+            default:
+                status = GitHubHostStatus(failure: state.failure, isConnected: isConnected, retryAt: retry?.at)
+            }
+        } else {
+            status = GitHubHostStatus(failure: state.failure, isConnected: isConnected, retryAt: retry?.at)
+        }
+
+        let isReading = filter.isDefault
+            ? state.isReading
+            : (store.results(kind, on: host)?.isReading ?? false)
+
+        let screen: Screen
+        switch state.failure {
+        case .notInstalled(let isMac) where state.list == nil:
+            screen = .setup(.install(isMac: isMac))
+        case .notSignedIn where state.list == nil:
+            screen = .setup(.signIn)
+        default:
+            if !filter.isDefault || state.list != nil {
+                screen = .list
+            } else if !isConnected || (state.failure == .offline && !state.isReading) {
+                screen = .offline
+            } else if state.failure != nil, !state.isReading {
+                screen = retry != nil ? .list : .failed
+            } else {
+                screen = .list
+            }
+        }
+
+        guard screen == .list else {
+            return GitHubListPresentation(
+                screen: screen, content: nil, subtitle: nil, status: status, isReading: isReading)
+        }
+
+        let isOffline = !isConnected || state.failure == .offline
+        let content: Content
+        if filter.isDefault {
+            if let shown = store.shown(kind, on: host) {
+                content = .rows(shown)
+            } else if isOffline {
+                content = .offline
+            } else if let failure = state.failure {
+                content = .failed(failure)
+            } else {
+                content = .reading
+            }
+        } else if isOffline {
+            content = .offline
+        } else if let shown = store.shown(kind, on: host) {
+            content = .rows(shown)
+        } else if let results = store.results(kind, on: host), let failure = results.failure {
+            content = .failed(failure)
+        } else if let failure = state.failure, !isReading {
+            content = .failed(failure)
+        } else {
+            content = .reading
+        }
+
+        let subtitle: GitHubSubtitle
+        if isConnected && isReading {
+            subtitle = .reading
+        } else {
+            switch content {
+            case .rows(let shown):
+                subtitle = status.map { .status($0, readAt: shown.readAt) } ?? .read(shown.readAt)
+            case .reading, .offline:
+                subtitle = .status(status ?? GitHubHostStatus(kind: .offline), readAt: nil)
+            case .failed(let failure):
+                let resolved = status ?? GitHubHostStatus(
+                    failure: failure, isConnected: isConnected, retryAt: retry?.at)
+                subtitle = .status(resolved ?? GitHubHostStatus(kind: .failed(failure)), readAt: nil)
+            }
+        }
+
+        return GitHubListPresentation(
+            screen: screen, content: content, subtitle: subtitle, status: status, isReading: isReading)
+    }
+}
+
 /// gh is missing on the Host, or not signed in there.
 private struct GitHubSetupView: View {
-    enum Step: Equatable {
-        case install(isMac: Bool)
-        case signIn
-    }
+    typealias Step = GitHubSetupStep
 
     static let linuxInstallURL = URL(string: "https://github.com/cli/cli/blob/trunk/docs/install_linux.md")
 

@@ -3438,6 +3438,12 @@ final class ConsoleStore {
         where nextStatuses[id] == .connected && previousStatuses[id] != .connected {
             store.connectionBecameUsable()
         }
+        for (id, status) in nextStatuses where (status == .connected) != (previousStatuses[id] == .connected) {
+            gitHub.hostConnectionChanged(for: id, isConnected: status == .connected)
+        }
+        for id in previousStatuses.keys where nextStatuses[id] == nil && previousStatuses[id] == .connected {
+            gitHub.hostConnectionChanged(for: id, isConnected: false)
+        }
         // A Host the widgets have no figures for names why: connected or not.
         if nextStatuses.mapValues({ $0 == .connected }) != previousStatuses.mapValues({ $0 == .connected }) {
             publishUsageWidgets()
