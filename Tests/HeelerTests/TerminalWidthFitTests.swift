@@ -89,6 +89,17 @@ struct TerminalWidthFitTests {
         #expect(phone.columns == 61)
     }
 
+    @Test(arguments: percents)
+    func hostColumnsNeverExceedTheDrawableWidth(percent: Int) {
+        for pixels in [1170, 1206, 1290, 1398, 2007, 2853, 3072] {
+            let drawable = pixels - 16
+            for cap in 40...200 where cap < drawable / Self.cellPixels(Self.baseSize(percent)) {
+                let settled = Self.settle(percent: percent, viewPixels: drawable, cap: cap)
+                #expect(cap * settled.cellPixels <= drawable, "\(pixels) px at \(percent)%, Host \(cap)")
+            }
+        }
+    }
+
     @Test("the Host's 300 column limit on an iPad at 50% fills the width")
     func theHostLimitOnAnIPad() {
         let settled = Self.settle(percent: 50, viewPixels: 3072, cap: 300)
