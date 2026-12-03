@@ -9,6 +9,29 @@ import Testing
 
 @MainActor
 struct CmuxConsoleProjectionTests {
+    @Test(.timeLimit(.minutes(1))) func build51HelperFileShowsOnlyTheUserPromptInAgents() async throws {
+        let fixture = try #require(CmuxWireVectors.root()["build51AgyPreviews"] as? [String: Any])
+        // The host-loop test reads the released helper's complete file and checks these inventory fields.
+        let wire = try #require(fixture["inventory"] as? [String: Any])
+        let inventory = try JSONDecoder().decode(CmuxInventory.self, from: JSONSerialization.data(withJSONObject: wire))
+        let host = Host(address: "MacBook", username: "dev", serverKind: .cmux)
+        let link = RecordingCmuxTransport()
+        let projection = CmuxConsoleProjection(host: host, connect: { link }, onChange: {})
+        let store = ConsoleStore(makeProjection: { _ in projection })
+        store.setHosts([host])
+        defer {
+            store.setHosts([])
+            projection.end()
+        }
+        projection.start(isActive: true)
+        try await reconnect(link, projection, generation: 1, inventory: inventory)
+        let short = try #require(projection.agentsByPane["11111111-1111-4111-8111-111111111111"])
+        let clipped = try #require(projection.agentsByPane["22222222-2222-4222-8222-222222222222"])
+        #expect(store.listMessageMember(for: short)?.message?.displayText == "You: Yes build it all")
+        let originalWords = "Yes build it all " + String(repeating: "x", count: 203)
+        #expect(store.listMessageMember(for: clipped)?.message?.displayText == "You: " + originalWords + "…")
+    }
+
     @Test func oldHostHelperClipsInsideTheClosingDelimiter() throws {
         let cases = try #require(CmuxWireVectors.root()["legacyAgyPreviewCuts"] as? [[String: Any]])
         for row in cases {
