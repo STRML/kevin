@@ -322,7 +322,7 @@ struct ScrollSlideViewTests {
         }
         defer { sampler.stop() }
         view.beginSlide()
-        let steps = 25
+        let steps = 32
         let perStep = 600.0 / Double(steps)
         for _ in 1...steps {
             view.scrollTouch(translationY: CGFloat(perStep))
@@ -332,7 +332,7 @@ struct ScrollSlideViewTests {
         let outwardTop = host.top
         let movedOlder = await Self.eventually(timeout: .seconds(3)) { Self.topRow(view) == outwardTop }
         let firstLegEnd = Self.topRow(view)
-        for _ in 0..<(steps / 2) {
+        for _ in 0..<(steps / 3) {
             view.scrollTouch(translationY: CGFloat(-perStep))
             try await Task.sleep(for: .milliseconds(16))
         }

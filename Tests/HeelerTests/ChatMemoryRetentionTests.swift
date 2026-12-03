@@ -469,6 +469,7 @@ struct ChatMemoryRetentionTests {
         let transport = ScriptedTransport(snapshot: snapshot)
         let store = ConsoleStore(
             snapshotRetryDelay: .milliseconds(10),
+            prefetchesProcessBoundChats: false,
             makeSession: { _, subscriptions in
                 EventsSession(
                     subscriptions: subscriptions,
