@@ -493,6 +493,10 @@ struct SwarmTabStoreTests {
         #expect(store.showsNativeBoard(for: one), "beta opens as the native Board, not alpha's terminal override")
         #expect(!store.isTerminalBoardOpenedFromBoard(for: one))
         #expect(store.session(for: one) == nil)
+
+        store.open(.live(room: "alpha"), on: one)
+        #expect(store.showsNativeBoard(for: one), "alpha opened again without closing the room does not revive its old override")
+        #expect(store.session(for: one) == nil)
     }
 
     @Test func aModeChangeOnOneHostEndsEveryHostsTerminalBoardBecauseTheModeIsShared() async {
@@ -508,7 +512,9 @@ struct SwarmTabStoreTests {
         store.openTerminalBoard(on: one)
         store.openTerminalBoard(on: two)
 
+        #expect(store.session(for: two) != nil)
         store.setMode(.cards, on: one)
+        #expect(store.session(for: two) == nil, "the other Host's overridden terminal stopped with the mode change")
         store.setMode(.board, on: one)
 
         #expect(store.showsNativeBoard(for: one))

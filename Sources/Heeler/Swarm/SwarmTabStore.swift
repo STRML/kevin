@@ -185,6 +185,9 @@ final class SwarmTabStore {
 
     /// Switches how the open room is shown, and what the next one opens in.
     func setMode(_ next: SwarmViewMode, on hostID: UUID) {
+        // The mode is shared, so every Host's opened terminal board ends, and a Host that is not shown stops its
+        // terminal now rather than at the next time it is selected.
+        for other in terminalBoards.keys where other != hostID { sessions.removeValue(forKey: other)?.stop() }
         terminalBoards = [:]
         mode = next
         defaults.set(next.rawValue, forKey: Self.modeKey)
@@ -202,6 +205,7 @@ final class SwarmTabStore {
     @discardableResult
     private func show(_ source: SwarmRoomSource, on hostID: UUID) -> SwarmTerminalStore? {
         opened[hostID] = source
+        if terminalBoards[hostID] != source { terminalBoards[hostID] = nil }
         guard !showsNativeHive(for: hostID), !showsNativeCards(for: hostID), !showsNativeBoard(for: hostID) else {
             sessions.removeValue(forKey: hostID)?.stop()
             return nil
