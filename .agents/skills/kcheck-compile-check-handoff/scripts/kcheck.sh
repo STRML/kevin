@@ -2,7 +2,7 @@
 # Send the current HEAD to the kcheck seat and wait for its verdict.
 # Usage: kcheck.sh <seat> [room] [doing label]
 # Env: KCHECK_TIMEOUT  seconds to wait (default 1500)
-# Exit: 0 PASS, 1 FAIL, 2 nothing usable sent, 3 sent but no verdict seen
+# Exit: 0 PASS, 1 FAIL, 2 nothing usable sent, 3 sent but no verdict seen, 4 swarm wait keeps failing
 set -u -o pipefail
 
 if [ $# -lt 1 ] || [ -z "$1" ]; then
@@ -42,10 +42,23 @@ fi
 echo "waiting up to ${limit}s for kcheck on $sha (message $id)"
 
 deadline=$((SECONDS + limit))
+fast_failures=0
 while [ "$SECONDS" -lt "$deadline" ]; do
   left=$((deadline - SECONDS))
+  started=$SECONDS
   reply=$(swarm --room "$room" wait --as "$seat" --timeout "$left" 2>&1)
+  wait_status=$?
   [ -n "$reply" ] && printf '%s\n' "$reply"
+  if [ "$wait_status" -ne 0 ] && [ $((SECONDS - started)) -lt 2 ]; then
+    fast_failures=$((fast_failures + 1))
+    if [ "$fast_failures" -ge 3 ]; then
+      echo "swarm wait failed $fast_failures times in a row; kcheck may still answer, check room $room (message $id)" >&2
+      exit 4
+    fi
+    sleep 2
+    continue
+  fi
+  fast_failures=0
   verdict=$(printf '%s\n' "$reply" | grep -Eo "compile-check $sha: (PASS|FAIL)" | tail -n 1)
   case "$verdict" in
     *PASS) echo "VERDICT PASS $sha"; exit 0 ;;

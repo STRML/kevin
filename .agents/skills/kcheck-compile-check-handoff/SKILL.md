@@ -36,6 +36,7 @@ description: Use in the Heeler repo when a committed head needs a remote compile
 | 1 | FAIL for this SHA | read the diagnostics, see below |
 | 2 | nothing usable was sent | fix the stated cause, run again |
 | 3 | sent, no verdict seen | check the room before sending again |
+| 4 | sent, but `swarm wait` failed 3 times in a row (Redis down, seat not joined) | fix swarm, then check the room before sending again |
 
 ## Manual form
 
