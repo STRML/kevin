@@ -6,7 +6,9 @@ import Foundation
 /// floor the cell never goes under.
 enum TerminalWidthFit {
     static let largestSize: Float = 72
-    private static let smallestStep: Float = 0.1
+    /// A newly rasterized cell can measure 3% wider than the current pitch predicts.
+    /// Budget that uncertainty before changing the visible surface.
+    private static let growthPitchRatio = 1.03
 
     /// The columns the Host keeps when it answers with fewer than the view
     /// asked for and the size is this view's to set; nil otherwise. A size
@@ -18,21 +20,19 @@ enum TerminalWidthFit {
         return server.columns
     }
 
-    /// The font size that makes `cap` columns fill `viewPixels`, given the size
-    /// the surface has now and the cell it measured there. It is `base` while
-    /// there is no cap or the cap is as wide as the base cell would need, and
-    /// `current` once the cell is exactly as wide as the cap needs, so measuring
-    /// again changes nothing. Otherwise it aims at that narrowest cell, whole
-    /// pixels wide, from either side, so the Host keeps every column it can
-    /// supply, after a narrower view as after a wider cap.
+    /// `viewPixels` is the drawable grid width after padding. Host output still
+    /// uses its last acknowledged column count while a resize is in flight.
+    /// An already measured cell can use the full limit. A new size leaves room
+    /// for the measured pitch to land above the estimate.
     static func fontSize(base: Float, current: Float, cellPixels: Int, viewPixels: Int, cap: Int?) -> Float {
         guard let cap, cap > 0, cellPixels > 0, current > 0, viewPixels > 0 else { return base }
         let baseCell = Double(cellPixels) * Double(base) / Double(current)
         guard Int(Double(viewPixels) / baseCell) > cap else { return base }
-        let wanted = (viewPixels + cap - 1) / cap
-        guard cellPixels != wanted else { return current }
-        let aimed = Float(Double(current) * Double(wanted) / Double(cellPixels))
-        guard cellPixels < wanted else { return min(max(aimed, base), current) }
-        return min(max(aimed, current + smallestStep), largestSize)
+        let limit = viewPixels / cap
+        let target = Int(Double(limit) / growthPitchRatio)
+        guard target > 0 else { return base }
+        if (target...limit).contains(cellPixels) { return current }
+        let aimed = Float(Double(current) * Double(target) / Double(cellPixels))
+        return min(max(aimed, base), largestSize)
     }
 }

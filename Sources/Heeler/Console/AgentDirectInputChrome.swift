@@ -15,7 +15,6 @@ struct AgentDirectInputChromeContext {
         /// Ghostty first-responder / tools intent for the switcher toggle glyph.
         let isKeyboardUp: Bool
         let isToolsKeyboardPresented: Bool
-        var placesKeyboardNavigationAtTop = false
     }
 
     struct Interactions {
@@ -67,22 +66,20 @@ struct AgentDirectInputChrome: View {
             }
             AgentTerminalKeyStrip(
                 surface: .directInput, percent: presentation.textPercent, keyboardControl: interactions.keyboardControl,
-                toggleKeyboard: interactions.toggleKeyboard, sendKey: interactions.sendQuickKey,
+                sendKey: interactions.sendQuickKey,
                 paste: interactions.paste, customKeyboard: presentation.isToolsKeyboardPresented,
                 restoresInParent: true) { moreMenu }
                 .modifier(AgentCompactStatusGesture(density: density, revealed: $revealsStatus))
-            TypingNavigationSlot(atTop: keys.navigationAtTopWhileTyping && presentation.placesKeyboardNavigationAtTop) {
-                HStack(spacing: 0) {
-                    if !keys.showsKeyRow(custom: presentation.isToolsKeyboardPresented) {
-                        TerminalQuickRowButton(custom: presentation.isToolsKeyboardPresented, shows: true)
-                    }
-                    TerminalAgentSwitcherRow(
-                        switcher: interactions.switcher, isKeyboardUp: presentation.isKeyboardUp,
-                        toggleKeyboard: interactions.toggleKeyboard,
-                        isToolsKeyboardPresented: presentation.isToolsKeyboardPresented,
-                        switchKeyboard: interactions.switchKeyboard, modeControl: modeControl,
-                        minimumHeight: AgentDisplayDensity.controlHeight)
+            HStack(spacing: 0) {
+                if !keys.showsKeyRow(custom: presentation.isToolsKeyboardPresented) {
+                    TerminalQuickRowButton(custom: presentation.isToolsKeyboardPresented)
                 }
+                TerminalAgentSwitcherRow(
+                    switcher: interactions.switcher, isKeyboardUp: presentation.isKeyboardUp,
+                    toggleKeyboard: interactions.toggleKeyboard,
+                    isToolsKeyboardPresented: presentation.isToolsKeyboardPresented,
+                    switchKeyboard: interactions.switchKeyboard, modeControl: modeControl,
+                    minimumHeight: AgentDisplayDensity.controlHeight)
             }
         }
         .background(themeColors.background.ignoresSafeArea(edges: .bottom))
@@ -90,41 +87,52 @@ struct AgentDirectInputChrome: View {
 
     private var modeControl: TerminalAgentSwitcherModeControl {
         .button(
-            systemImage: "square.and.pencil",
-            accessibilityLabel: AgentDirectInputPresentation.showComposerAccessibilityLabel,
-            accessibilityHint: AgentDirectInputPresentation.showComposerAccessibilityHint,
+            systemImage: AgentDirectInputPresentation.typingIntoTerminalSymbol,
+            accessibilityLabel: AgentDirectInputPresentation.typingIntoTerminalLabel,
+            accessibilityHint: AgentDirectInputPresentation.typingIntoTerminalHint,
             action: interactions.showComposer)
     }
 
     private var moreMenu: some View {
+        AgentDirectInputMoreMenu(
+            actions: interactions.actions, restoreComposerThen: interactions.restoreComposerThen)
+    }
+}
+
+/// The ellipsis of the Direct Input key row, wherever the keys sit.
+struct AgentDirectInputMoreMenu: View {
+    let actions: AgentComposerActions
+    let restoreComposerThen: (@escaping () -> Void) -> Void
+
+    var body: some View {
         Menu {
             AgentActionMenuContent(
-                actions: interactions.actions,
+                actions: actions,
                 sections: AgentActionMenuPolicy.directInputMoreSections,
-                restoreComposerThen: interactions.restoreComposerThen)
+                restoreComposerThen: restoreComposerThen)
         } label: {
             Image(systemName: "ellipsis")
         }
         .accessibilityLabel("More")
         .accessibilityHint("Opens Agent actions")
-        .agentCloseConfirmation(interactions.actions.closeConfirmation)
+        .agentCloseConfirmation(actions.closeConfirmation)
     }
 }
 
-/// The keyboard toggle stays at the leading edge. Other shortcuts scroll in pages
-/// of whole keys, including after rotation or a change in terminal text size.
+/// The keyboard toggle stays at the leading edge of the bottom row. The other shortcuts scroll with
+/// the finger, one for one, with no paging or snapping. At the right edge the same keys stand in one
+/// column and scroll vertically in the same way.
 struct AgentTerminalKeyStrip<More: View>: View {
     let surface: InputShortcutStripPresentation.Surface
     let percent: Int
     let keyboardControl: TerminalKeyboardControl
-    let toggleKeyboard: () -> Void
     let sendKey: (AgentQuickKey) -> Void
     let paste: (String) -> Void
     var customKeyboard = false
     var restoresInParent = false
+    var placement = QuickKeyPlacement.bottom
     /// Replaces the configured keys with a list the surface owns (the Swarms board's). `more`
-    /// then sits pinned beside the hide button, on every page, where a configured row ends its
-    /// last page with Edit Keys.
+    /// then sits pinned beside the hide button, where a configured row ends with Edit Keys.
     var fixedKeys: [InputShortcutStripItem]?
     @ViewBuilder let more: () -> More
     @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keys = TerminalKeyConfiguration()
@@ -134,11 +142,37 @@ struct AgentTerminalKeyStrip<More: View>: View {
 
     private var metrics: TerminalKeyMetrics { TerminalKeyMetrics(percent: percent) }
 
+    /// A surface that owns its keys (the Swarms board) has no right-edge column, so its row stays at the bottom.
+    private var showsRow: Bool {
+        fixedKeys == nil ? keys.showsBottomRow(custom: customKeyboard) : keys.showsKeyRow(custom: customKeyboard)
+    }
+
+    private var shownItems: [InputShortcutStripItem] {
+        fixedKeys ?? (InputShortcutStripPresentation(surface: surface, keys: keys).leadingItems)
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            TerminalQuickRowSlot(shown: keys.showsKeyRow(custom: customKeyboard)) { keyRow }
-            if !restoresInParent, !keys.showsKeyRow(custom: customKeyboard) {
-                TerminalQuickRowButton(custom: customKeyboard, shows: true)
+        Group {
+            switch placement {
+            case .bottom:
+                VStack(spacing: 0) {
+                    TerminalQuickRowSlot(shown: showsRow) { keyRow }
+                    if !restoresInParent, !keys.showsKeyRow(custom: customKeyboard) {
+                        TerminalQuickRowButton(custom: customKeyboard)
+                    }
+                }
+            case .rightEdge:
+                if keys.showsEdgeColumn(custom: customKeyboard) { keyColumn }
+            }
+        }
+        .sheet(isPresented: $editsKeys) {
+            NavigationStack {
+                TerminalKeysSettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { editsKeys = false }
+                        }
+                    }
             }
         }
         .onChange(of: keys) { previous, current in
@@ -151,42 +185,23 @@ struct AgentTerminalKeyStrip<More: View>: View {
 
     private var keyRow: some View {
         HStack(spacing: TerminalKeyMetrics.gap) {
-            keyControl(.keyboard)
             GeometryReader { proxy in
-                let strip = InputShortcutStripPresentation(surface: surface, keys: keys)
-                let items = fixedKeys ?? Array(strip.leadingItems.dropFirst())
-                let width = proxy.size.width
-                let target = metrics.target
-                let capacity = metrics.pageCapacity(width: width)
-                let spacing = metrics.pageSpacing(width: width)
-                // A configured row reserves the final slot for Edit Keys, even when it needs a page of its own.
-                let pages = fixedKeys == nil ? items.count / capacity + 1 : (items.count + capacity - 1) / capacity
                 ScrollView(.horizontal) {
-                    HStack(spacing: 0) {
-                        ForEach(0..<pages, id: \.self) { @Sendable page in
-                            let start = page * capacity
-                            let end = min(start + capacity, items.count)
-                            HStack(spacing: spacing) {
-                                ForEach(items[start..<end], id: \.self) { @Sendable item in
-                                    MainActorContent { keyControl(item) }
-                                }
-                            }
-                            .frame(width: width, height: target, alignment: .leading)
-                            .overlay(alignment: .trailing) {
-                                if fixedKeys == nil, page == pages - 1 {
-                                    MainActorContent { keyControl(.edit) }
-                                }
-                            }
+                    HStack(spacing: TerminalKeyMetrics.gap) {
+                        ForEach(shownItems, id: \.self) { @Sendable item in
+                            MainActorContent { keyControl(item) }
+                        }
+                        if fixedKeys == nil {
+                            Spacer(minLength: 0)
+                            MainActorContent { keyControl(.edit) }
                         }
                     }
-                    .scrollTargetLayout()
+                    .frame(minWidth: proxy.size.width, alignment: .leading)
+                    .frame(height: metrics.target)
                 }
-                .scrollTargetBehavior(.paging)
-                .defaultScrollAnchor(.leading)
                 .scrollIndicators(.hidden)
             }
             if fixedKeys != nil { keyControl(.more) }
-            TerminalQuickRowButton(custom: customKeyboard, shows: false, face: metrics.face)
         }
         .padding(.horizontal, density.horizontalInset)
         .frame(height: metrics.target)
@@ -194,16 +209,34 @@ struct AgentTerminalKeyStrip<More: View>: View {
         .simultaneousGesture(DragGesture(minimumDistance: 22).onEnded { value in
             keys.hideKeyRow(after: value.translation, custom: customKeyboard)
         })
-        .sheet(isPresented: $editsKeys) {
-            NavigationStack {
-                TerminalKeysSettingsView()
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { editsKeys = false }
+    }
+
+    private var keyColumn: some View {
+        VStack(spacing: TerminalKeyMetrics.gap) {
+            GeometryReader { proxy in
+                ScrollView(.vertical) {
+                    VStack(spacing: TerminalKeyMetrics.gap) {
+                        ForEach(shownItems, id: \.self) { @Sendable item in
+                            MainActorContent { keyControl(item) }
+                        }
+                        if fixedKeys == nil {
+                            Spacer(minLength: 0)
+                            MainActorContent { keyControl(.edit) }
                         }
                     }
+                    .frame(minHeight: proxy.size.height, alignment: .top)
+                    .frame(width: metrics.target)
+                }
+                .scrollIndicators(.hidden)
             }
+            if fixedKeys != nil { keyControl(.more) }
         }
+        .padding(.vertical, TerminalKeyMetrics.gap)
+        .frame(width: metrics.target)
+        .background(Color(uiColor: .secondarySystemBackground))
+        .simultaneousGesture(DragGesture(minimumDistance: 22).onEnded { value in
+            keys.hideKeyColumn(after: value.translation, custom: customKeyboard)
+        })
     }
 
     func keyControl(_ item: InputShortcutStripItem) -> some View {
@@ -236,8 +269,6 @@ struct AgentTerminalKeyStrip<More: View>: View {
 
     @ViewBuilder private func control(_ item: InputShortcutStripItem) -> some View {
         switch item {
-        case .keyboard:
-            Button(action: toggleKeyboard) { item.legend }.accessibilityLabel(item.name)
         case .modifier(let modifier):
             let locked = keyboardControl.lockedModifiers.contains(modifier)
             let lockTitle = locked ? String(localized: "Unlock modifier") : String(localized: "Lock modifier")
@@ -299,29 +330,32 @@ struct TerminalQuickRowSlot<Keys: View>: View {
     }
 }
 
+/// The quick keys toggle: Command, filled while the keys are shown. The Composer keeps it beside the
+/// message box in both states; the Shell and Direct Input show it only while the keys are hidden, since
+/// a swipe on the keys hides them there.
 struct TerminalQuickRowButton: View {
     let custom: Bool
-    let shows: Bool
-    var face: CGFloat? = nil
     @AppStorage(TerminalKeyConfiguration.defaultsKey) private var keys = TerminalKeyConfiguration()
+
+    private var isShown: Bool { keys.showsKeyRow(custom: custom) }
 
     var body: some View {
         Button {
-            keys.setKeyRow(shows, custom: custom)
+            keys.setKeyRow(!isShown, custom: custom)
         } label: {
-            Image(systemName: shows ? "rectangle.bottomthird.inset.filled" : "chevron.down")
-                .font(.system(size: (face ?? 40) * 0.42, weight: .medium))
-                .frame(width: face, height: face)
+            Image(systemName: "command")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(isShown ? Color.white : .primary)
+                .frame(width: 36, height: 36)
                 .background {
-                    if let face {
-                        RoundedRectangle(cornerRadius: face * 0.2).fill(Color(uiColor: PinnedPasteControl.keyCapFill))
-                    }
+                    RoundedRectangle(cornerRadius: 8).fill(isShown ? Color.accentColor : .clear)
                 }
-                .frame(width: max(44, face ?? 0), height: max(44, face ?? 0))
+                .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(shows ? String(localized: "Show quick key row") : String(localized: "Hide quick key row"))
+        .accessibilityLabel(isShown ? String(localized: "Hide quick key row") : String(localized: "Show quick key row"))
+        .accessibilityAddTraits(isShown ? .isSelected : [])
         .keyboardShortcut("k", modifiers: [.control, .shift, .command])
     }
 }
