@@ -580,10 +580,11 @@ struct InputShortcutStripPresentationTests {
                 toggleKeyboard: {}, switchKeyboard: {}, keyboardControl: TerminalKeyboardControl(),
                 sendQuickKey: { _ in }, paste: { _ in }, showComposer: {}, restoreComposerThen: { $0() })
             let measurement = BarMeasurement()
-            // A test window exactly matching the folded scene rotated by 90° is
-            // normalized to portrait by UIKit. Keep the navigation stack in its
-            // root controller and reserve the extra backing space outside it.
-            let backingInset: CGFloat = width == 678 ? 100 : 0
+            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let previous = scene.keyWindow
+            let window = UIWindow(windowScene: scene)
+            let rotatesCover = width == 678 && window.isDuoOuterDisplay
+            let backingInset: CGFloat = width == 678 && !rotatesCover ? 100 : 0
             func content(keyboardUp: Bool) -> some View {
                 VStack(spacing: 0) {
                     MountedDetail(keyboardUp: keyboardUp, interactions: interactions, measurement: measurement)
@@ -600,9 +601,6 @@ struct InputShortcutStripPresentationTests {
                 .padding(.bottom, backingInset)
             }
 
-            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-            let previous = scene.keyWindow
-            let window = UIWindow(windowScene: scene)
             let host = UIHostingController(rootView: content(keyboardUp: false))
             host.safeAreaRegions = []
             host.traitOverrides.horizontalSizeClass = width >= 669 && width != 678 ? .regular : .compact
@@ -611,6 +609,18 @@ struct InputShortcutStripPresentationTests {
             defer {
                 window.isHidden = true
                 previous?.makeKeyAndVisible()
+                if rotatesCover { scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) }
+            }
+            if rotatesCover {
+                var refusal: String?
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { refusal = $0.localizedDescription }
+                let deadline = ContinuousClock.now + .seconds(5)
+                while window.bounds.size != CGSize(width: 678, height: 466), refusal == nil, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(30))
+                }
+                try #require(window.bounds.size == CGSize(width: 678, height: 466),
+                             "Folded landscape request: \(refusal ?? "no error"), actual \(window.bounds)")
+                print("BOTTOM_SWITCHER_SCENE foldedLandscape=\(window.bounds) safe=\(window.safeAreaInsets)")
             }
             let heights = [390: 844, 430: 932, 466: 678, 669: 951, 678: 466, 744: 1133, 951: 669]
             let height = try #require(heights[width])
