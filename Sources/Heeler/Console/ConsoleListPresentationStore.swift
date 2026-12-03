@@ -494,6 +494,8 @@ final class ConsoleListPresentationStore {
         let filteredHostIDs: Set<Host.ID>
         let trimmedSearch: String
         let statusFilter: Set<ConsoleAgentStatusFilter>
+        let showsUnreadOnly: Bool
+        let unreadAgentIDs: Set<ConsoleAgent.ID>
     }
 
     private struct ConsoleSectionsCacheKey: Equatable {
@@ -510,6 +512,8 @@ final class ConsoleListPresentationStore {
         let filteredHostIDs: Set<Host.ID>
         let trimmedSearch: String
         let statusFilter: Set<ConsoleAgentStatusFilter>
+        let showsUnreadOnly: Bool
+        let unreadAgentIDs: Set<ConsoleAgent.ID>
         let collapsedHostIDs: Set<Host.ID>
     }
 
@@ -525,6 +529,8 @@ final class ConsoleListPresentationStore {
         let filteredHostIDs: Set<Host.ID>
         let trimmedSearch: String
         let statusFilter: Set<ConsoleAgentStatusFilter>
+        let showsUnreadOnly: Bool
+        let unreadAgentIDs: Set<ConsoleAgent.ID>
         let collapsedWorkspaceIDs: Set<ConsoleWorkspaceSection.ID>
     }
 
@@ -744,7 +750,11 @@ final class ConsoleListPresentationStore {
     ) -> FilteredAgentSlice {
         let freezeGen = orderFreezeGeneration
         let statusFilter = self.statusFilter
+        let showsUnreadOnly = self.showsUnreadOnly
         let rawAgents = rows(in: console)
+        let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
+            ? Set(rawAgents.lazy.map(\.id).filter { console.unread.isUnread($0) })
+            : []
         let pinsRevision = console.pins.revision
         let trimmedSearch = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = FilteredAgentSliceKey(
@@ -756,7 +766,9 @@ final class ConsoleListPresentationStore {
             rawAgents: rawAgents,
             filteredHostIDs: filteredHostIDs,
             trimmedSearch: trimmedSearch,
-            statusFilter: statusFilter)
+            statusFilter: statusFilter,
+            showsUnreadOnly: showsUnreadOnly,
+            unreadAgentIDs: unreadAgentIDs)
         if let cached = cachedFilteredSlice, cached.key == key {
             return cached.value
         }
@@ -771,9 +783,11 @@ final class ConsoleListPresentationStore {
                 ? hostFiltered
                 : hostFiltered.filter { $0.matchesAgentSearch(trimmedSearch) }
             let filtered =
-                statusFilter.isEmpty
+                (statusFilter.isEmpty && !showsUnreadOnly)
                 ? searched
-                : searched.filter { statusFilter.admits($0) }
+                : searched.filter {
+                    statusFilter.admits($0) && (!showsUnreadOnly || unreadAgentIDs.contains($0.id))
+                }
             let slice = FilteredAgentSlice(
                 hostFiltered: hostFiltered,
                 searched: searched,
@@ -904,13 +918,14 @@ final class ConsoleListPresentationStore {
     func workspaceSections(
         hosts: [Host], agents: [ConsoleAgent],
         savedStructures: [Host.ID: [ChatCachedWorkspace]] = [:],
-        filteredHostIDs: Set<Host.ID> = [], searchQuery: String = ""
+        filteredHostIDs: Set<Host.ID> = [], searchQuery: String = "",
+        unreadAgentIDs: Set<ConsoleAgent.ID> = []
     ) -> [ConsoleWorkspaceSection] {
         let isSearching = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !statusFilter.isEmpty
+            || hasAgentFilter
         let effectiveAgents = orderedAgents(agents, searchQuery: searchQuery)
         let collapsedIDs = collapsedWorkspaceIDs
-        let searched = searchedAgents(effectiveAgents, searchQuery: searchQuery)
+        let searched = searchedAgents(effectiveAgents, searchQuery: searchQuery, unreadAgentIDs: unreadAgentIDs)
         let groups = ConsoleHostSectionGroup.grouping(
             hosts.filter { filteredHostIDs.isEmpty || filteredHostIDs.contains($0.id) })
         let freezeSections = isOrderFrozen && !isSearching
@@ -1138,6 +1153,7 @@ final class ConsoleListPresentationStore {
     private static let collapsedWorkspacesDefaultsKey = "console-list.collapsed-workspaces"
     private static let hostFilterDefaultsKey = "console-list.host-filter"
     private static let statusFilterDefaultsKey = "console-list.status-filter"
+    private static let unreadFilterDefaultsKey = "console-list.unread-filter"
 
     /// The Hosts both lists show, held as the records of their Servers: a
     /// record's id outlasts an edit of its Host, and any one of them selects
@@ -1191,6 +1207,14 @@ final class ConsoleListPresentationStore {
 
     /// The statuses the Agents list shows; empty shows every Agent.
     private(set) var statusFilter: Set<ConsoleAgentStatusFilter>
+    /// Whether the Agents list narrows to unread Agents only.
+    private(set) var showsUnreadOnly: Bool
+
+    var hasAgentFilter: Bool { !statusFilter.isEmpty || showsUnreadOnly }
+
+    static func unreadFilterTitle(count: Int) -> String {
+        String(localized: "Unread (\(count))")
+    }
 
     func toggleStatusFilter(_ filter: ConsoleAgentStatusFilter) {
         clearFrozenRanks()
@@ -1202,10 +1226,30 @@ final class ConsoleListPresentationStore {
         }
     }
 
+    func toggleUnreadFilter() {
+        setUnreadFilter(!showsUnreadOnly)
+    }
+
+    func setUnreadFilter(_ enabled: Bool) {
+        guard showsUnreadOnly != enabled else { return }
+        clearFrozenRanks()
+        showsUnreadOnly = enabled
+        if enabled {
+            defaults.set(true, forKey: Self.unreadFilterDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: Self.unreadFilterDefaultsKey)
+        }
+    }
+
     func clearStatusFilter() {
         clearFrozenRanks()
         statusFilter = []
         defaults.removeObject(forKey: Self.statusFilterDefaultsKey)
+    }
+
+    func clearAgentFilters() {
+        clearStatusFilter()
+        setUnreadFilter(false)
     }
 
     private(set) var mode: ConsoleListPresentationMode
@@ -1231,6 +1275,7 @@ final class ConsoleListPresentationStore {
         statusFilter = Set(
             (defaults.stringArray(forKey: Self.statusFilterDefaultsKey) ?? [])
                 .compactMap(ConsoleAgentStatusFilter.init(rawValue:)))
+        showsUnreadOnly = defaults.bool(forKey: Self.unreadFilterDefaultsKey)
     }
 
     func select(_ mode: ConsoleListPresentationMode) {
@@ -1298,8 +1343,12 @@ final class ConsoleListPresentationStore {
     ) -> (sections: [ConsoleHostSection], visibleAgentIDs: [ConsoleAgent.ID]) {
         let freezeGen = orderFreezeGeneration
         let statusFilter = self.statusFilter
+        let showsUnreadOnly = self.showsUnreadOnly
         let collapsedHosts = self.collapsedHostIDs
         let rawAgents = rows(in: console)
+        let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
+            ? Set(rawAgents.lazy.map(\.id).filter { console.unread.isUnread($0) })
+            : []
         let pinsRevision = console.pins.revision
         let hostStatuses = console.hostStatuses
         let awaitingSnapshot = console.hostsAwaitingSnapshot
@@ -1319,6 +1368,8 @@ final class ConsoleListPresentationStore {
             filteredHostIDs: filteredHostIDs,
             trimmedSearch: trimmedSearch,
             statusFilter: statusFilter,
+            showsUnreadOnly: showsUnreadOnly,
+            unreadAgentIDs: unreadAgentIDs,
             collapsedHostIDs: collapsedHosts)
         if let cached = cachedConsoleSections, cached.key == key {
             return (cached.sections, cached.visibleAgentIDs)
@@ -1334,7 +1385,8 @@ final class ConsoleListPresentationStore {
                 hostsAwaitingSnapshot: awaitingSnapshot,
                 statusPresentations: issuesByHost,
                 filteredHostIDs: filteredHostIDs,
-                searchQuery: trimmedSearch)
+                searchQuery: trimmedSearch,
+                unreadAgentIDs: unreadAgentIDs)
             let visibleIDs = built.filter { !$0.isCollapsed }.flatMap { $0.agents.map(\.id) }
             cachedConsoleSections = (key, built, visibleIDs)
             return (built, visibleIDs)
@@ -1349,11 +1401,16 @@ final class ConsoleListPresentationStore {
         filteredHostIDs: Set<Host.ID> = [],
         searchQuery: String = ""
     ) -> [ConsoleWorkspaceSection] {
-        workspaceSections(
+        let agents = orderedAgents(in: console, searchQuery: searchQuery)
+        let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
+            ? Set(agents.lazy.map(\.id).filter { console.unread.isUnread($0) })
+            : []
+        return workspaceSections(
             hosts: hosts,
-            agents: orderedAgents(in: console, searchQuery: searchQuery),
+            agents: agents,
             savedStructures: console.savedWorkspaceStructures,
-            filteredHostIDs: filteredHostIDs, searchQuery: searchQuery)
+            filteredHostIDs: filteredHostIDs, searchQuery: searchQuery,
+            unreadAgentIDs: unreadAgentIDs)
     }
 
     func workspaceCardsWithVisibleIDs(
@@ -1364,8 +1421,12 @@ final class ConsoleListPresentationStore {
     ) -> (cards: [ConsoleWorkspaceCard], visibleAgentIDs: [ConsoleAgent.ID]) {
         let freezeGen = orderFreezeGeneration
         let statusFilter = self.statusFilter
+        let showsUnreadOnly = self.showsUnreadOnly
         let collapsedWorkspaces = self.collapsedWorkspaceIDs
         let rawAgents = rows(in: console)
+        let unreadAgentIDs: Set<ConsoleAgent.ID> = showsUnreadOnly
+            ? Set(rawAgents.lazy.map(\.id).filter { console.unread.isUnread($0) })
+            : []
         let pinsRevision = console.pins.revision
         let savedStructures = console.savedWorkspaceStructures
         let trimmedSearch = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1381,6 +1442,8 @@ final class ConsoleListPresentationStore {
             filteredHostIDs: filteredHostIDs,
             trimmedSearch: trimmedSearch,
             statusFilter: statusFilter,
+            showsUnreadOnly: showsUnreadOnly,
+            unreadAgentIDs: unreadAgentIDs,
             collapsedWorkspaceIDs: collapsedWorkspaces)
         if let cached = cachedConsoleWorkspaceCards, cached.key == key {
             return (cached.cards, cached.visibleAgentIDs)
@@ -1392,7 +1455,8 @@ final class ConsoleListPresentationStore {
                     agents: orderedAgents(in: console, searchQuery: trimmedSearch),
                     savedStructures: savedStructures,
                     filteredHostIDs: filteredHostIDs,
-                    searchQuery: trimmedSearch))
+                    searchQuery: trimmedSearch,
+                    unreadAgentIDs: unreadAgentIDs))
             let visibleIDs = cards.flatMap(\.visibleAgentIDs)
             cachedConsoleWorkspaceCards = (key, cards, visibleIDs)
             return (cards, visibleIDs)
@@ -1412,13 +1476,14 @@ final class ConsoleListPresentationStore {
         hostSyncErrors: [Host.ID: String] = [:],
         statusPresentations: [Host.ID: ConsoleHostStatusPresentation]? = nil,
         filteredHostIDs: Set<Host.ID> = [],
-        searchQuery: String = ""
+        searchQuery: String = "",
+        unreadAgentIDs: Set<ConsoleAgent.ID> = []
     ) -> [ConsoleHostSection] {
         // A status filter narrows like a query: only matches, never folded away.
         let isNarrowed = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !statusFilter.isEmpty
+            || hasAgentFilter
         let effectiveAgents = orderedAgents(agents, searchQuery: searchQuery)
-        let searched = searchedAgents(effectiveAgents, searchQuery: searchQuery)
+        let searched = searchedAgents(effectiveAgents, searchQuery: searchQuery, unreadAgentIDs: unreadAgentIDs)
         let agentsByHost = Dictionary(grouping: searched, by: \.hostID)
         let visible = hosts.filter { filteredHostIDs.isEmpty || filteredHostIDs.contains($0.id) }
 
@@ -1470,11 +1535,15 @@ final class ConsoleListPresentationStore {
         }
     }
 
-    /// `agents` that the search and the status filter keep, in order.
-    private func searchedAgents(_ agents: [ConsoleAgent], searchQuery: String) -> [ConsoleAgent] {
+    /// `agents` that the search, status, and unread filters keep, in order.
+    private func searchedAgents(
+        _ agents: [ConsoleAgent], searchQuery: String, unreadAgentIDs: Set<ConsoleAgent.ID>
+    ) -> [ConsoleAgent] {
         let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return agents.filter {
-            (trimmedQuery.isEmpty || $0.matchesAgentSearch(trimmedQuery)) && statusFilter.admits($0)
+            (trimmedQuery.isEmpty || $0.matchesAgentSearch(trimmedQuery))
+                && statusFilter.admits($0)
+                && (!showsUnreadOnly || unreadAgentIDs.contains($0.id))
         }
     }
 

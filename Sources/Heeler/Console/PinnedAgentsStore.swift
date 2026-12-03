@@ -158,11 +158,13 @@ final class PinnedAgentsStore {
 }
 
 /// Which Agents have finished, blocked or failed since the user last opened
-/// them. An Agent is unread while its status needs attention and the user has
-/// not opened it at that status. Opening it records the status; a later status
-/// that needs attention is another entry, and leaving attention clears the
-/// record so the next entry is unread. An Agent missing from an observation
-/// keeps its record, so a Host that is away does not unread what it listed.
+/// them, or were manually marked unread. An Agent is unread while manually
+/// marked unread, or while its status needs attention and the user has not
+/// opened or marked it read at that status. Opening or marking read clears any
+/// manual flag and records the status; a later status that needs attention is
+/// another entry, and leaving attention clears the record so the next entry is
+/// unread. An Agent missing from an observation keeps its record, so a Host
+/// that is away does not unread what it listed.
 @MainActor
 @Observable
 final class UnreadAgentsStore {
@@ -173,6 +175,7 @@ final class UnreadAgentsStore {
     private struct PersistedBlob: Codable {
         let version: Int
         let entries: [Entry]
+        let manualUnread: [ManualEntry]?
     }
 
     private struct Entry: Codable, Equatable {
@@ -181,8 +184,15 @@ final class UnreadAgentsStore {
         let status: String
     }
 
+    private struct ManualEntry: Codable, Equatable {
+        let hostID: UUID
+        let paneID: String
+    }
+
     private var acknowledged: [ConsoleAgent.ID: String]
+    private var manualUnread: Set<ConsoleAgent.ID>
     private var statuses: [ConsoleAgent.ID: String] = [:]
+    private(set) var revision: UInt64 = 0
     @ObservationIgnored private nonisolated(unsafe) let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
@@ -192,21 +202,27 @@ final class UnreadAgentsStore {
             blob.version == Self.blobVersion
         else {
             acknowledged = [:]
+            manualUnread = []
             return
         }
         acknowledged = Dictionary(
             blob.entries.map { (ConsoleAgent.ID(hostID: $0.hostID, paneID: $0.paneID), $0.status) },
             uniquingKeysWith: { first, _ in first })
+        manualUnread = Set(
+            (blob.manualUnread ?? []).map { ConsoleAgent.ID(hostID: $0.hostID, paneID: $0.paneID) })
     }
 
     func isUnread(_ id: ConsoleAgent.ID) -> Bool {
+        _ = revision
+        if manualUnread.contains(id) { return true }
         guard let status = statuses[id], Self.attention.contains(status) else { return false }
         return acknowledged[id] != status
     }
 
-    /// The statuses the live list shows now. Only these Agents are unread, and
-    /// only their records change: one that is absent keeps its record, with no
-    /// dot until it is live again.
+    /// The statuses the live list shows now. Only these Agents are auto-unread,
+    /// and only their records change: one that is absent keeps its record, with
+    /// no auto-dot until it is live again. Manual unread marks always persist
+    /// across polls until cleared by opening, Mark Read, or Mark All Read.
     func observe(_ now: [ConsoleAgent.ID: AgentStatus]) {
         let nextStatuses = now.mapValues(\.rawValue)
         var nextAcknowledged = acknowledged
@@ -215,23 +231,86 @@ final class UnreadAgentsStore {
             // to the opened one later is a new entry too.
             if !Self.attention.contains(status) || nextAcknowledged[id] != status { nextAcknowledged[id] = nil }
         }
-        if nextStatuses != statuses { statuses = nextStatuses }
-        if nextAcknowledged != acknowledged {
+        let statusesChanged = nextStatuses != statuses
+        let acknowledgedChanged = nextAcknowledged != acknowledged
+        if statusesChanged { statuses = nextStatuses }
+        if acknowledgedChanged {
             acknowledged = nextAcknowledged
             persist()
         }
+        if statusesChanged || acknowledgedChanged {
+            revision += 1
+        }
     }
 
-    /// The user opened this Agent: what it shows now is read.
+    /// The user opened this Agent: clears any manual unread flag and marks its
+    /// current attention status as read.
     func opened(_ id: ConsoleAgent.ID) {
-        guard let status = statuses[id], Self.attention.contains(status), acknowledged[id] != status else { return }
-        acknowledged[id] = status
+        markRead(id)
+    }
+
+    /// A viewer already showing this Agent absorbs incoming attention statuses
+    /// on inventory refreshes without clearing an explicit Mark Unread.
+    func acknowledgeObservedViewer(_ id: ConsoleAgent.ID) {
+        guard acknowledgeAttentionStatus(id) else { return }
         persist()
+        revision += 1
+    }
+
+    /// Marks one Agent read immediately and advances the seen watermark so the
+    /// current attention status does not re-mark it unread on subsequent polls.
+    func markRead(_ id: ConsoleAgent.ID) {
+        let removedManual = manualUnread.remove(id) != nil
+        let acknowledgedStatus = acknowledgeAttentionStatus(id)
+        guard removedManual || acknowledgedStatus else { return }
+        persist()
+        revision += 1
+    }
+
+    /// Marks one Agent unread manually; persists across subsequent polls until
+    /// opened, marked read, or cleared by Mark All Read.
+    func markUnread(_ id: ConsoleAgent.ID) {
+        let inserted = manualUnread.insert(id).inserted
+        let clearedWatermark = acknowledged.removeValue(forKey: id) != nil
+        guard inserted || clearedWatermark else { return }
+        persist()
+        revision += 1
+    }
+
+    /// Marks every unread Agent read, updating watermarks for all live
+    /// attention statuses and clearing all manual unread flags.
+    func markAllRead() {
+        var changed = !manualUnread.isEmpty
+        if changed {
+            manualUnread.removeAll()
+        }
+        for (id, status) in statuses where Self.attention.contains(status) {
+            if acknowledged[id] != status {
+                acknowledged[id] = status
+                changed = true
+            }
+        }
+        guard changed else { return }
+        persist()
+        revision += 1
+    }
+
+    private func acknowledgeAttentionStatus(_ id: ConsoleAgent.ID) -> Bool {
+        guard let status = statuses[id], Self.attention.contains(status), acknowledged[id] != status else {
+            return false
+        }
+        acknowledged[id] = status
+        return true
     }
 
     private func persist() {
         let entries = acknowledged.map { Entry(hostID: $0.key.hostID, paneID: $0.key.paneID, status: $0.value) }
-        guard let data = try? JSONEncoder().encode(PersistedBlob(version: Self.blobVersion, entries: entries))
+        let manual = manualUnread.map { ManualEntry(hostID: $0.hostID, paneID: $0.paneID) }
+        guard let data = try? JSONEncoder().encode(
+            PersistedBlob(
+                version: Self.blobVersion,
+                entries: entries,
+                manualUnread: manual.isEmpty ? nil : manual))
         else { return }
         defaults.set(data, forKey: Self.defaultsKey)
     }

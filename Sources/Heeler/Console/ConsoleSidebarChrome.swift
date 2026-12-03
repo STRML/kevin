@@ -55,6 +55,8 @@ struct ConsoleListFilterChoices: View {
     @Binding var hostFilter: Set<Host.ID>
     let agentStatuses: ConsoleListPresentationStore?
     let counts: [ConsoleAgentStatusFilter: Int]
+    var unreadCount: Int = 0
+    var onMarkAllRead: (@MainActor () -> Void)? = nil
     let order: Binding<AgentSwitcherOrder>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hostContentHeight: CGFloat = 220
@@ -126,10 +128,20 @@ struct ConsoleListFilterChoices: View {
                 heading("Agent Status")
                 ScrollView {
                     VStack(spacing: 0) {
-                        choice(String(localized: "All Status"), selected: agentStatuses.statusFilter.isEmpty) {
-                            agentStatuses.clearStatusFilter()
+                        choice(
+                            String(localized: "All Status"),
+                            selected: agentStatuses.statusFilter.isEmpty && !agentStatuses.showsUnreadOnly
+                        ) {
+                            agentStatuses.clearAgentFilters()
                         }
                         .accessibilityIdentifier("agents.status-filter.all")
+                        choice(
+                            ConsoleListPresentationStore.unreadFilterTitle(count: unreadCount),
+                            selected: agentStatuses.showsUnreadOnly
+                        ) {
+                            agentStatuses.toggleUnreadFilter()
+                        }
+                        .accessibilityIdentifier("agents.status-filter.unread")
                         ForEach(ConsoleAgentStatusFilter.allCases) { @Sendable filter in
                             MainActorContent {
                                 choice(
@@ -146,6 +158,31 @@ struct ConsoleListFilterChoices: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(minHeight: 44, idealHeight: min(statusContentHeight, 400), maxHeight: min(statusContentHeight, 400))
+                if let onMarkAllRead {
+                    Divider().padding(.vertical, 6)
+                    Button {
+                        withAnimation(reduceMotion ? nil : .snappy) { onMarkAllRead() }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark.circle")
+                                .font(.body)
+                                .frame(width: 16)
+                                .accessibilityHidden(true)
+                            Text("Mark All Read")
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(unreadCount > 0 ? Color.accentColor : Color.secondary)
+                    .disabled(unreadCount == 0)
+                    .hoverEffect(.highlight)
+                    .accessibilityIdentifier("agents.filter.mark-all-read")
+                }
             }
         }
         .padding(.vertical, 8)

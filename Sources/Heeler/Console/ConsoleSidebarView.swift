@@ -456,12 +456,14 @@ extension ConsoleView {
             hosts: Self.hostFilterChoices(in: hosts), hostFilter: hostFilterBinding,
             agentStatuses: tab == .agents ? listPresentation : nil,
             counts: statusFilterCounts,
+            unreadCount: tab == .agents ? unreadFilterCount : 0,
+            onMarkAllRead: tab == .agents ? { markAllAgentsRead() } : nil,
             order: tab == .agents ? Binding(get: { console.switcherOrder }, set: { console.setSwitcherOrder($0) }) : nil)
             .presentationCompactAdaptation(.popover)
     }
 
     func filterButton(for tab: ConsoleTab) -> some View {
-        let isFiltered = !hostFilter.isEmpty || (tab == .agents && !listPresentation.statusFilter.isEmpty)
+        let isFiltered = !hostFilter.isEmpty || (tab == .agents && listPresentation.hasAgentFilter)
         return Button {
             filterPopoverTab = tab
         } label: {
@@ -507,6 +509,13 @@ extension ConsoleView {
                     ForEach(ConsoleListPresentationMode.allCases) { @Sendable mode in
                         Label(mode.title, systemImage: mode.systemImage).tag(mode)
                     }
+                }
+                Section {
+                    Button("Mark All Read", systemImage: "checkmark.circle") {
+                        markAllAgentsRead()
+                    }
+                    .disabled(!hasUnreadAgents)
+                    .accessibilityIdentifier("agents.menu.mark-all-read")
                 }
                 if foldsListFilters, offersFilters(for: tab) {
                     Section {

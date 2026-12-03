@@ -4016,7 +4016,7 @@ final class ConsoleStore {
             }
         })
         unread.observe(Dictionary(displayedLive.map { ($0.id, $0.agent.status) }) { first, _ in first })
-        for viewer in agentViewers.values { unread.opened(viewer.agent) }
+        for viewer in agentViewers.values { unread.acknowledgeObservedViewer(viewer.agent) }
         let displayChanged = chatDisplayAgents != nextDisplay
         let switcherChanged = switcherAgents != line
         if displayChanged || switcherChanged || attentionAgentIDs != attention {

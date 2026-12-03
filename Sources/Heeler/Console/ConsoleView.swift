@@ -115,7 +115,8 @@ struct ConsoleView: View {
         notificationRouter: AgentNotificationRouter,
         bannerStore: AgentNotificationBannerStore,
         liveActivities: HostLiveActivityCoordinator,
-        activity: AppActivityCoordinator
+        activity: AppActivityCoordinator,
+        listPresentation: ConsoleListPresentationStore = ConsoleListPresentationStore()
     ) {
         self.hosts = hosts
         self.console = console
@@ -129,6 +130,7 @@ struct ConsoleView: View {
         self.bannerStore = bannerStore
         self.liveActivities = liveActivities
         self.activity = activity
+        self._listPresentation = State(initialValue: listPresentation)
     }
 
     var hostFilter: Set<Host.ID> { listPresentation.hostFilter }
@@ -721,6 +723,7 @@ struct ConsoleView: View {
     }
 
     func selectAgent(_ id: ConsoleAgent.ID) {
+        console.unread.opened(id)
         changeSelection {
             openAnew(.agent(id))
             showAgentsList(parking: parkedSelection)

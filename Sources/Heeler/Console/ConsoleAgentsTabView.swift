@@ -46,17 +46,17 @@ extension ConsoleView {
                 ContentUnavailableView {
                     Label("No Matching Agents", systemImage: "line.3.horizontal.decrease.circle")
                 } actions: {
-                    Button("Show All") { listPresentation.clearStatusFilter() }
+                    Button("Show All") { listPresentation.clearAgentFilters() }
                         .hoverEffect(.highlight)
                         .accessibilityIdentifier("agents.status-filter.clear-empty")
                 }
-            } else if !listPresentation.statusFilter.isEmpty {
+            } else if listPresentation.hasAgentFilter {
                 ContentUnavailableView {
                     Label("No Results for \u{201C}\(agentSearchText)\u{201D}", systemImage: "magnifyingglass")
                 } description: {
                     Text("The status filter is on.")
                 } actions: {
-                    Button("Show All Statuses") { listPresentation.clearStatusFilter() }
+                    Button("Show All Statuses") { listPresentation.clearAgentFilters() }
                         .hoverEffect(.highlight)
                         .accessibilityIdentifier("agents.status-filter.clear-search")
                 }
@@ -451,6 +451,7 @@ extension ConsoleView {
                 agent,
                 isSaved: key.saved != nil,
                 isPinned: key.isPinned,
+                isUnread: key.isUnread,
                 isShownInWindow: key.isShownInWindow,
                 renamesTitle: key.renamesTitle,
                 offers: offers,
@@ -635,6 +636,7 @@ extension ConsoleView {
             key.agent,
             isSaved: key.saved != nil,
             isPinned: key.isPinned,
+            isUnread: key.isUnread,
             isShownInWindow: key.isShownInWindow,
             renamesTitle: key.renamesTitle,
             offers: key.offers,
@@ -658,7 +660,8 @@ extension ConsoleView {
                 qualifier: key.qualifier,
                 saved: key.saved,
                 precomputedPresentation: key.display.presentation,
-                messageMember: key.messageMember)
+                messageMember: key.messageMember,
+                isUnread: key.isUnread)
         }
         .listRowSeparator(.hidden)
         .modifier(ListRowVerticalInsets(4))
@@ -669,7 +672,7 @@ extension ConsoleView {
     }
 
     func agentLink<RowContent: View, Background: ViewModifier, Preview: View>(
-        _ agent: ConsoleAgent, isSaved: Bool, isPinned: Bool,
+        _ agent: ConsoleAgent, isSaved: Bool, isPinned: Bool, isUnread: Bool,
         isShownInWindow: Bool, renamesTitle: Bool, offers: ConsoleAgentRowOffers,
         newAgentOrigin: StartAgentStore.LaunchOrigin? = nil,
         background: Background,
@@ -698,6 +701,13 @@ extension ConsoleView {
                     console.togglePin(
                         hostID: agent.hostID, paneID: agent.agent.paneID)
                 }
+                Button(
+                    isUnread ? "Mark Read" : "Mark Unread",
+                    systemImage: isUnread ? "envelope.open" : "envelope.badge"
+                ) {
+                    toggleUnread(agent.id, wasUnread: isUnread)
+                }
+                .accessibilityIdentifier("agents.row.context.toggle-unread")
                 if renamesTitle {
                     Button("Rename", systemImage: "pencil") {
                         titleRename = console.titleRenameStore(for: currentAgent(agent))
@@ -767,6 +777,15 @@ extension ConsoleView {
                     systemImage: isPinned ? "pin.slash.fill" : "pin.fill")
             }
             .tint(.orange)
+            Button {
+                toggleUnread(agent.id, wasUnread: isUnread)
+            } label: {
+                Label(
+                    isUnread ? "Mark Read" : "Mark Unread",
+                    systemImage: isUnread ? "envelope.open.fill" : "envelope.badge.fill")
+            }
+            .tint(.blue)
+            .accessibilityIdentifier("agents.row.swipe.toggle-unread")
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             if isSaved || offers.closes {
@@ -794,6 +813,22 @@ extension ConsoleView {
         }
     }
 
+    func toggleUnread(_ id: ConsoleAgent.ID, wasUnread: Bool) {
+        withAnimation(reduceMotion ? nil : .snappy) {
+            if wasUnread {
+                console.unread.markRead(id)
+            } else {
+                console.unread.markUnread(id)
+            }
+        }
+    }
+
+    func markAllAgentsRead() {
+        withAnimation(reduceMotion ? nil : .snappy) {
+            console.unread.markAllRead()
+        }
+    }
+
     func agentsSurface(
         mode: ConsoleListPresentationMode,
         filteredCount: Int,
@@ -808,7 +843,7 @@ extension ConsoleView {
             presentationMode: mode,
             projectedSectionCount: projectedSectionCount,
             searchQuery: agentSearchText,
-            isStatusFiltered: !listPresentation.statusFilter.isEmpty)
+            isStatusFiltered: listPresentation.hasAgentFilter)
     }
 
     var hostSections: [ConsoleHostSection] {
@@ -900,6 +935,14 @@ extension ConsoleView {
     var statusFilterCounts: [ConsoleAgentStatusFilter: Int] {
         Dictionary(grouping: searchedAgents.map { ConsoleAgentStatusFilter($0.agent.status) }) { $0 }
             .mapValues(\.count)
+    }
+
+    var unreadFilterCount: Int {
+        searchedAgents.count { console.unread.isUnread($0.id) }
+    }
+
+    var hasUnreadAgents: Bool {
+        hostFilteredAgents.contains { console.unread.isUnread($0.id) }
     }
 
     var agentTitleQualifiers: [ConsoleAgent.ID: String] {
