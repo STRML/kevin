@@ -7,12 +7,16 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 
 ## [Unreleased]
 
-## [Kevin 0.1.18 (Build 57)]
+## [Kevin 0.1.18 (Builds 57-58)]
 
 ### Changed
 
 - Unified the Swarms room picker with the rest of Kevin: native `NavigationStack` with large `"Swarms"` title, leading tab menu, trailing host switcher and archived-rooms toolbar toggle, plain list chrome, `.primary`/`.secondary` typography, status rings, and disclosure chevrons matching the Agents tab.
 - Agents compact line 2 (`<workspace> · <repo>/<folder> · <host>   <lines> <status>`) now renders across By Workspace cards (`lead: .card`) and standard Herdr plugin layouts as well as flat and By Host lists.
+
+### Fixed
+
+- Fixed the `Stalled` badge in the Swarms room list stretching vertically inside SwiftUI `List` rows. (Kevin build 58)
 
 ## [Kevin 0.1.18 (Build 56)]
 
