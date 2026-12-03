@@ -1475,8 +1475,10 @@ struct AgySwarmMemberTranscript: Sendable {
     }
 
     mutating func apply(_ lines: [ChatLine]) {
+        guard !lines.isEmpty else { return }
+        let decoder = JSONDecoder()
         for line in lines {
-            guard let step = AgyStep.decodeMemberSummary(line) else { continue }
+            guard let step = AgyStep.decodeMemberSummary(line, using: decoder) else { continue }
             if let index = step.stepIndex {
                 guard recordStepIndex(index) else { continue }
                 highestStepIndex = max(highestStepIndex, index)
