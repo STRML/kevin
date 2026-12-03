@@ -1,5 +1,5 @@
 {
-  "version": "0.5.22",
+  "version": "0.5.23",
   "files": [
     {
       "path": "cmux/detail.js",
@@ -383,7 +383,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "ff620f62d24b0f44bf61b491dbcdf7f66ce5447c5157e29224afbe22dcdfe506"
+      "sha256": "9594757cef5d62291658c42a33b9459bfcde85b6e1d691e5c2020a406ba055fa"
     }
   ]
 }
