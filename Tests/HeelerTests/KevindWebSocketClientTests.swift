@@ -226,8 +226,8 @@ struct KevindWebSocketClientTests {
         #expect(tail.totalRows == 1)
 
         let conn = try #require(factory.connections.first)
-        await conn.enqueueText(#"{"ch":"chat.rows","ev":"delta","data":{"path":"/tmp/a.jsonl","nextSeq":2,"rows":[{"seq":1,"byteOff":100,"byteLen":50,"role":"assistant","text":"live ws"}]}}"#)
-        await conn.enqueueText(#"{"ch":"swarm.delta","ev":"delta","data":{"rev":4,"reset":false,"members":[],"posts":[]}}"#)
+        await conn.enqueueText(#"{"ch":"chat","ev":"chat.rows","data":{"path":"/tmp/a.jsonl","nextSeq":2,"rows":[{"seq":1,"byteOff":100,"byteLen":50,"role":"assistant","text":"live ws"}]}}"#)
+        await conn.enqueueText(#"{"ch":"swarm","ev":"swarm.delta","data":{"rev":4,"reset":false,"members":[],"posts":[]}}"#)
 
         var chatIter = chatStream.makeAsyncIterator()
         let firstChat = try #require(await chatIter.next())
@@ -263,7 +263,7 @@ struct KevindWebSocketClientTests {
         let client = KevindWebSocketClient(
             configuration: .init(
                 url: Self.wsURL,
-                pingInterval: .seconds(60),
+                pingInterval: nil,
                 reconnectBaseDelay: .milliseconds(250),
                 reconnectMaxDelay: .seconds(2)
             ),

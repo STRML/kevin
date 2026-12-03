@@ -184,7 +184,7 @@ actor KevindWebSocketClient {
         var bearerToken: String?
         var additionalHeaders: [String: String]
         var requestTimeout: Duration
-        var pingInterval: Duration
+        var pingInterval: Duration?
         var reconnectBaseDelay: Duration
         var reconnectMaxDelay: Duration
 
@@ -193,7 +193,7 @@ actor KevindWebSocketClient {
             bearerToken: String? = nil,
             additionalHeaders: [String: String] = [:],
             requestTimeout: Duration = .seconds(10),
-            pingInterval: Duration = .seconds(20),
+            pingInterval: Duration? = .seconds(20),
             reconnectBaseDelay: Duration = .milliseconds(250),
             reconnectMaxDelay: Duration = .seconds(15)
         ) {
@@ -583,8 +583,7 @@ actor KevindWebSocketClient {
             }
         }
 
-        if config.pingInterval > .zero {
-            let interval = config.pingInterval
+        if let interval = config.pingInterval, interval > .zero {
             let sleep = self.sleep
             pingTask = Task { [weak self] in
                 while !Task.isCancelled {
@@ -620,7 +619,10 @@ actor KevindWebSocketClient {
         }
         reconnectAttempt = 0
 
-        if let requestID = frame.id, let pending = pendingRequests.removeValue(forKey: requestID) {
+        if let requestID = frame.id {
+            guard let pending = pendingRequests.removeValue(forKey: requestID) else {
+                return
+            }
             pending.timeoutTask?.cancel()
             if frame.ok == false || frame.error != nil {
                 let err = KevindClientError.serverError(

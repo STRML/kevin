@@ -129,10 +129,10 @@ struct GitHubListReadTests {
         let access = RecordingGitHubAccess { req in
             let q = Self.variable("q0", in: req) ?? ""
             let after = Self.variable("a0", in: req)
-            if q.contains("author:@me"), after == nil {
+            if !q.contains("-author:@me"), q.contains("author:@me"), after == nil {
                 return Self.searchOutcome(items: firstBatch, totalCount: 20, hasNextPage: true, endCursor: "CUR_PR_15")
             }
-            if q.contains("author:@me"), after == "CUR_PR_15" {
+            if !q.contains("-author:@me"), q.contains("author:@me"), after == "CUR_PR_15" {
                 return Self.searchOutcome(items: secondBatch, totalCount: 20, hasNextPage: false, endCursor: nil)
             }
             return Self.searchOutcome(items: [], totalCount: 0, hasNextPage: false, endCursor: nil)
@@ -161,10 +161,10 @@ struct GitHubListReadTests {
         let access = RecordingGitHubAccess { req in
             let q = Self.variable("q0", in: req) ?? ""
             let doc = Self.queryText(of: req)
-            if q.contains("is:pr"), q.contains("author:@me"), doc.contains("first: 15") {
+            if q.contains("is:pr"), !q.contains("-author:@me"), q.contains("author:@me"), doc.contains("first: 15") {
                 return Self.frames(1, out: "", err: "gh: HTTP 502")
             }
-            if q.contains("is:pr"), q.contains("author:@me"), doc.contains("first: 8") {
+            if q.contains("is:pr"), !q.contains("-author:@me"), q.contains("author:@me"), doc.contains("first: 8") {
                 return Self.searchOutcome(items: fallbackItems, totalCount: 127, hasNextPage: true, endCursor: "CUR_8")
             }
             return Self.searchOutcome()
@@ -180,7 +180,8 @@ struct GitHubListReadTests {
         #expect(shown.list.items.count == 8)
 
         let authorRequests = access.recordedRequests.filter {
-            (Self.variable("q0", in: $0) ?? "").contains("author:@me") && (Self.variable("q0", in: $0) ?? "").contains("is:pr")
+            let q = Self.variable("q0", in: $0) ?? ""
+            return q.contains("is:pr") && !q.contains("-author:@me") && q.contains("author:@me")
         }
         #expect(authorRequests.count == 2)
         #expect(Self.queryText(of: authorRequests[0]).contains("first: 15"))

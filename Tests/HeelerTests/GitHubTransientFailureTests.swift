@@ -304,7 +304,7 @@ struct GitHubTransientFailureTests {
     }
 
     @Test func aFailureWhileTheTabIsOutOfSightSchedulesNothingUntilItReturns() async {
-        let rig = rig([Self.failing("gh: HTTP 502")])
+        let rig = rig([Self.failing("gh: HTTP 502")], visible: false)
         await rig.store.appear(showing: .pullRequest)
         #expect(await rig.sleeper.delays.isEmpty)
         let runsBeforeReturn = rig.gh.runs
