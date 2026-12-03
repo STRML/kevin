@@ -2673,7 +2673,9 @@ final class AgentChatStore {
             let sourceCopy = source
             let directoriesBox = latestDirectoriesForSource
             let resolveClient: @Sendable () async -> ProjectedTranscriptClient? = {
-                if let sync = await sourceCopy.projectedTranscriptClient?() {
+                if let getSync = sourceCopy.projectedTranscriptClient,
+                    let sync = await getSync()
+                {
                     return sync
                 }
                 return await sourceCopy.resolveProjectedTranscriptClient?()

@@ -1868,15 +1868,17 @@ final class ConsoleStore {
             }
 
             let socketPath = layout.file(named: "transcript-index.sock")
-            let client = ProjectedTranscriptClient.unixSocketBridge { [weak self] requestData in
-                guard let self,
-                    let bridge = await self.liveTranscriptIndexSocketHost(for: hostID)
-                else {
-                    throw ProjectedTranscriptClientError.transportUnavailable
+            let client = ProjectedTranscriptClient(
+                transport: .httpOverSocketBridge { [weak self] requestData in
+                    guard let self,
+                        let bridge = await self.liveTranscriptIndexSocketHost(for: hostID)
+                    else {
+                        throw ProjectedTranscriptClientError.unavailable
+                    }
+                    return try await Self.performTranscriptIndexSocketRequest(
+                        requestData, socketPath: socketPath, over: bridge)
                 }
-                return try await Self.performTranscriptIndexSocketRequest(
-                    requestData, socketPath: socketPath, over: bridge)
-            }
+            )
             guard await client.isAvailable() else { return nil }
             if !Task.isCancelled, self.projections[hostID]?.host == host || self.catalogHost(hostID) == host {
                 self.projectedTranscriptClients[hostID] = client

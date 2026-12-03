@@ -260,7 +260,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             }
         }
 
-        let locatedPath: String?
+        let locatedPath: String
         if let known = explicitPath ?? resolvedPath {
             locatedPath = known
         } else {

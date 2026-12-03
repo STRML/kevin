@@ -109,7 +109,7 @@ struct ProjectedTranscriptSourceTests {
                     """
                     return .init(statusCode: 200, body: Data(json.utf8))
                 case "/v1/page":
-                    let before = req.query["before"] ?? ""
+                    let before = req.queryItems.first(where: { $0.name == "before" })?.value ?? ""
                     let json: String
                     if before == "5" {
                         json = """
@@ -210,7 +210,9 @@ struct ProjectedTranscriptSourceTests {
         #expect(await sftp.totalCalls == 0)
         let seenPaths = requests.withLock { $0.map(\.path) }
         #expect(seenPaths == ["/v1/health", "/v1/tail", "/v1/page", "/v1/since"])
-        let sinceAfter = requests.withLock { $0.last?.query["after"] }
+        let sinceAfter = requests.withLock {
+            $0.last?.queryItems.first(where: { $0.name == "after" })?.value
+        }
         #expect(sinceAfter == "6")
     }
 
@@ -350,10 +352,11 @@ struct ProjectedTranscriptSourceTests {
                     return .init(statusCode: 200, body: Data(json.utf8))
                 case "/v1/blob":
                     blobRequests.withLock { $0.append(req) }
-                    if req.query["offset"] == "500" {
+                    let offsetQuery = req.queryItems.first(where: { $0.name == "offset" })?.value
+                    if offsetQuery == "500" {
                         return .init(statusCode: 200, body: fullToolResultLine)
                     }
-                    if req.query["offset"] == "4000" {
+                    if offsetQuery == "4000" {
                         return .init(statusCode: 200, body: imageBytes)
                     }
                     return .init(statusCode: 404, body: Data())
@@ -415,7 +418,9 @@ struct ProjectedTranscriptSourceTests {
         )
         #expect(hydratedImage == imageBytes)
 
-        let seenBlobs = blobRequests.withLock { $0.compactMap { $0.query["offset"] } }
+        let seenBlobs = blobRequests.withLock {
+            $0.compactMap { $0.queryItems.first(where: { $0.name == "offset" })?.value }
+        }
         #expect(seenBlobs == ["500", "4000"])
         #expect(await sftp.totalCalls == 0)
     }
@@ -456,7 +461,7 @@ struct ProjectedTranscriptSourceTests {
         // 2) /v1/health throws connection refused -> open falls back to SFTP cleanly.
         let refusedClient = ProjectedTranscriptClient(
             transport: .bridge { _ in
-                throw ProjectedTranscriptClientError.transportUnavailable
+                throw ProjectedTranscriptClientError.unavailable
             }
         )
         var refusedSource = ProjectedTranscriptSource(
@@ -551,7 +556,7 @@ struct ProjectedTranscriptSourceTests {
                         return .init(statusCode: 200, body: Data(json.utf8))
                     }
                 case "/v1/since":
-                    if let after = req.query["after"] {
+                    if let after = req.queryItems.first(where: { $0.name == "after" })?.value {
                         recordedAfters.withLock { $0.append(after) }
                     }
                     let step = phase.withLock { count -> Int in count += 1; return count }
