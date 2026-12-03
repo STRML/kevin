@@ -110,7 +110,7 @@ struct ChatMemoryRetentionTests {
         var lines: [String] = []
         var leaf: String?
         let output = String(repeating: "output ", count: 200)
-        for index in 1...250 {
+        for index in 1...1_000 {
             let parent = leaf.map { "\"\($0)\"" } ?? "null"
             lines.append(#"{"type":"user","uuid":"p\#(index)","parentUuid":\#(parent),"message":{"role":"user","content":"Run step \#(index)"},"promptSource":"typed","origin":{"kind":"human"}}"#)
             lines.append(#"{"type":"assistant","uuid":"a\#(index)","parentUuid":"p\#(index)","message":{"id":"m\#(index)","role":"assistant","content":[{"type":"tool_use","id":"toolu_\#(index)","name":"Bash","input":{"command":"echo \#(index)","description":"Run \#(index)"}}]},"apiBlockIndex":0}"#)
@@ -141,7 +141,7 @@ struct ChatMemoryRetentionTests {
         }
         let holdsTail = await engine.holdsLiveTail
         #expect(holdsTail, "browse eviction should be enabled by default")
-        #expect(snapshot.transcript.entries.count <= 260)
+        #expect(snapshot.transcript.entries.count <= 320)
         await engine.shedInactiveMemory()
     }
 
@@ -183,7 +183,11 @@ struct ChatMemoryRetentionTests {
             content: .assistant(ChatAssistantMessage(text: "Anchor answer right above gap"))))
         entries.append(ChatEntry(id: gapID, sourceOffset: 403, content: .divider(ChatDivider(kind: .skippedHistory))))
         entries.append(ChatEntry(id: trailingUserID, sourceOffset: 404, content: .user(ChatUserMessage(text: "Live tail prompt"))))
-        entries.append(ChatEntry(id: ChatEntryID("tail-a"), sourceOffset: 405, content: .assistant(ChatAssistantMessage(text: "Live tail answer"))))
+        for idx in 0..<8 {
+            entries.append(ChatEntry(
+                id: ChatEntryID("tail-a-\(idx)"), sourceOffset: UInt64(405 + idx),
+                content: .assistant(ChatAssistantMessage(text: "Live tail answer \(idx)\nLine 2\nLine 3"))))
+        }
         turns.append(ChatTurn(firstEntryID: openUserID, ending: nil))
         turns.append(ChatTurn(firstEntryID: trailingUserID, ending: nil))
 
@@ -196,7 +200,7 @@ struct ChatMemoryRetentionTests {
         await model.settled()
         controller.apply(model.state)
         window.layoutIfNeeded()
-        #expect(controller.projectionCacheCount == 30)
+        #expect(controller.projectionCacheCount == 32)
 
         // Scroll so `aboveGapID` and `history-gap` sit in the middle of the viewport.
         let timeline = controller.timeline
@@ -238,7 +242,7 @@ struct ChatMemoryRetentionTests {
         controller.apply(model.state)
         window.layoutIfNeeded()
 
-        #expect(controller.projectionCacheCount == 28, "evicted turns should be pruned from projectionCache")
+        #expect(controller.projectionCacheCount == 30, "evicted turns should be pruned from projectionCache")
         let aboveIdxAfter = try #require(rowLayout.itemIDs().firstIndex(of: aboveGapRowID))
         let aboveTopAfter = try #require(timeline.layoutAttributesForItem(at: IndexPath(item: aboveIdxAfter, section: 0))).frame.minY - timeline.contentOffset.y
         #expect(abs(aboveTopAfter - aboveTopBefore) < 2, "aboveGap shifted by \(aboveTopAfter - aboveTopBefore) pt")
@@ -249,7 +253,7 @@ struct ChatMemoryRetentionTests {
 
         model.updateIfNeeded(
             conversation: 1,
-            input: ChatTimelineInput(entries: nextEntries, pending: [], older: .available, entriesRevision: 3),
+            input: ChatTimelineInput(entries: nextEntries, pending: [], older: .reachedStart, entriesRevision: 3),
             turns: nextTurns, precedingTurnEnd: nil, signals: signals, isReady: true)
         await model.settled()
         controller.apply(model.state)
