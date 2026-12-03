@@ -110,13 +110,12 @@ struct SwarmCardsTests {
         #expect(store.latestPosts["a"]?.body == "kept")
     }
 
-    /// Every (identifier, label) the mounted view's accessibility tree holds, as a test reads a screen.
-    private static func elements(in window: UIWindow) -> [(id: String, label: String)] {
-        var found: [(id: String, label: String)] = []
+    /// Every accessibility label the mounted view's tree holds, as a test reads a screen. SwiftUI's elements do not
+    /// all declare the identification protocol, so cards are told apart by what their combined label says.
+    private static func labels(in window: UIWindow) -> [String] {
+        var found: [String] = []
         func visit(_ element: NSObject) {
-            if let id = (element as? UIAccessibilityIdentification)?.accessibilityIdentifier, !id.isEmpty {
-                found.append((id, element.accessibilityLabel ?? ""))
-            }
+            if element.isAccessibilityElement, let label = element.accessibilityLabel, !label.isEmpty { found.append(label) }
             for child in element.accessibilityElements ?? [] {
                 if let child = child as? NSObject { visit(child) }
             }
@@ -144,23 +143,24 @@ struct SwarmCardsTests {
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
 
-        var seen: [(id: String, label: String)] = []
+        var seen: [String] = []
         for _ in 0..<200 {
             window.layoutIfNeeded()
-            seen = Self.elements(in: window)
-            if seen.contains(where: { $0.label.contains("MARKER-LAST-POST") }) { break }
+            seen = Self.labels(in: window)
+            if store.hive != nil, !store.latestPosts.isEmpty, seen.contains(where: { $0.contains("MARKER-LAST-POST") }) { break }
             try await Task.sleep(for: .milliseconds(50))
         }
 
-        let ids = seen.map(\.id).filter { $0.hasPrefix("swarms.cards.member.") }
-        #expect(Set(ids) == ["swarms.cards.member.coordinator", "swarms.cards.member.notify", "swarms.cards.member.sol"])
-        let notify = seen.first { $0.id == "swarms.cards.member.notify" }?.label ?? ""
-        #expect(notify.contains("MARKER-TASK-NOTIFY"), "the card shows the member's task: \(notify)")
-        #expect(notify.contains("MARKER-LAST-POST"), "the card shows the member's last post: \(notify)")
-        #expect(!notify.contains("MARKER-OLD-POST"), "an older post is not the last")
-        let sol = seen.first { $0.id == "swarms.cards.member.sol" }?.label ?? ""
-        #expect(sol.contains("MARKER-TASK-SOL") && !sol.contains("MARKER-LAST-POST"), "a member who never posted has a card with no post: \(sol)")
-        #expect(!seen.contains { $0.id == "swarms.hive" || $0.id.hasPrefix("swarms.hive.bee.") }, "the hive's hexagons are not the cards")
+        #expect(store.hive?.bees.map(\.id).sorted() == ["coordinator", "notify", "sol"], "the mounted view refreshed the roster into its store")
+        #expect(store.latestPosts["notify"]?.body == "MARKER-LAST-POST", "the mounted view refreshed the room's posts into its store")
+        #expect(!seen.isEmpty, "the mounted view exposed no accessibility elements at all, so no label below can be read")
+        let notify = seen.first { $0.contains("MARKER-TASK-NOTIFY") } ?? ""
+        #expect(notify.contains("notify"), "the card names the member: \(seen)")
+        #expect(notify.contains("MARKER-LAST-POST"), "the card shows the member's last post: \(seen)")
+        #expect(!seen.contains { $0.contains("MARKER-OLD-POST") }, "an older post is not the last")
+        let sol = seen.first { $0.contains("MARKER-TASK-SOL") } ?? ""
+        #expect(sol.contains("sol") && !sol.contains("MARKER-LAST-POST"), "a member who never posted has a card with no post: \(seen)")
+        #expect(seen.contains { $0.hasPrefix("coordinator") }, "the coordinator has a card: \(seen)")
     }
 
     @Test func aQuietMembersLastPostSurvivesItsLeavingTheRecentPostsAndADepartedMemberLosesIt() async {

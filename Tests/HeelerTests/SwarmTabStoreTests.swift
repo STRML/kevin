@@ -228,6 +228,7 @@ struct SwarmTabStoreTests {
     ) -> SwarmTabStore {
         SwarmTabStore(
             probe: { try await probe.ask($0) }, defaults: defaults, sleep: { _ in },
+            roomsClient: { _ in nil },
             makeSession: { id, generation, launch in
                 made(id, generation)
                 return SwarmTerminalStore(

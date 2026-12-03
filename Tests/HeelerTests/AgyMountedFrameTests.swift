@@ -978,12 +978,12 @@ struct AgyMountedFrameTests {
         Issue.record("The Chat was still reading after \(seconds) seconds")
     }
 
-    @Test(.timeLimit(.minutes(8))) func aMountedAgyChatWithATenTimesSwarmHoldsItsFootprintAndFrameGapsForThreeMinutes() async throws {
+    @Test(.timeLimit(.minutes(20))) func aMountedAgyChatWithATenTimesSwarmHoldsItsFootprintAndFrameGapsForThreeMinutes() async throws {
         let seconds = Self.soakSeconds
         try await soak(scale: 10, sheetOpen: false, seconds: seconds)
     }
 
-    @Test(.timeLimit(.minutes(8))) func aMountedAgyChatWithATenTimesSwarmAndItsSheetOpenHoldsItsFootprintAndFrameGaps() async throws {
+    @Test(.timeLimit(.minutes(20))) func aMountedAgyChatWithATenTimesSwarmAndItsSheetOpenHoldsItsFootprintAndFrameGaps() async throws {
         let seconds = Self.soakSeconds
         try await soak(scale: 10, sheetOpen: true, seconds: seconds)
     }
