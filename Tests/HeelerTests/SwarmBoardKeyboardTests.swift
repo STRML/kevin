@@ -79,6 +79,13 @@ struct SwarmBoardKeyboardTests {
         }
     }
 
+    @Test func theRowStaysOnTheBoardWhenQuickKeysAreSavedAtTheRightEdge() async throws {
+        try await Self.withBoard(keys: { $0.placement = .rightEdge }) { rig in
+            _ = try await rig.element("Left Arrow")
+            _ = try await rig.element("Show full keyboard")
+        }
+    }
+
     @Test func aRowSavedHiddenStartsHiddenWithItsRestoreButton() async throws {
         try await Self.withBoard(keys: { $0.showsNativeRow = false }) { rig in
             try await rig.absence(of: "Show full keyboard")
