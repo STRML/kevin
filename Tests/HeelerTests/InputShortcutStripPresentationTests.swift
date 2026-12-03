@@ -1108,6 +1108,7 @@ struct InputShortcutStripPresentationTests {
         #expect(!keys.showsCustomRow)
     }
 
+    @MainActor
     @Test("Quick-key row toggle stays visible and dismisses across composer, custom keyboard, and no keyboard")
     func quickKeyToggleIsAccessibleAndDismissesAcrossAllInputStates() async throws {
         let suite = "quick-key-dismiss-\(UUID().uuidString)"

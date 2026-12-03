@@ -3814,12 +3814,15 @@ struct OffscreenTerminalSurfaceRetentionTests {
             target: .terminal("surf-duo"),
             settleSizeNotice: { try await Task.sleep(for: .milliseconds(50)) },
             runTerminal: { request, handler in
-                pane.receive(
-                    CmuxGrid(surfaceID: "surf-duo", columns: request.cols, rows: request.rows, rowSpans: []),
-                    sequence: 1)
-                let session = pane.open(
-                    columns: request.cols, rows: request.rows, fitting: handler.takesSizeOnOpen())
-                log.session = session
+                let session = await MainActor.run {
+                    pane.receive(
+                        CmuxGrid(surfaceID: "surf-duo", columns: request.cols, rows: request.rows, rowSpans: []),
+                        sequence: 1)
+                    let opened = pane.open(
+                        columns: request.cols, rows: request.rows, fitting: handler.takesSizeOnOpen())
+                    log.session = opened
+                    return opened
+                }
                 try await handler.runEndingSession(session)
             })
 
