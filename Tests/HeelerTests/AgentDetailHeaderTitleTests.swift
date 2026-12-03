@@ -46,21 +46,29 @@ struct AgentDetailHeaderTitleTests {
         host.didMove(toParent: root)
 
         func spokenTitle() -> String? {
+            var values: [String] = []
             var visited = Set<ObjectIdentifier>()
-            func find(_ object: NSObject) -> String? {
-                guard visited.insert(ObjectIdentifier(object)).inserted else { return nil }
-                if let item = object as? UIAccessibilityIdentification,
-                   item.accessibilityIdentifier == "agent-header-model", let value = object.accessibilityValue {
-                    return value
+            func visit(_ object: NSObject) {
+                guard visited.insert(ObjectIdentifier(object)).inserted else { return }
+                let id = (object as? UIAccessibilityIdentification)?.accessibilityIdentifier
+                if let value = object.accessibilityValue,
+                   id == "agent-header-model" || object.accessibilityLabel == "Agent details" {
+                    values.append(value)
                 }
-                let children = (object.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-                    + ((object as? UIView)?.subviews ?? [])
-                for child in children {
-                    if let value = find(child) { return value }
+                if let elements = object.accessibilityElements {
+                    for case let child as NSObject in elements { visit(child) }
+                } else {
+                    let count = object.accessibilityElementCount()
+                    if count > 0, count != NSNotFound {
+                        for index in 0..<count {
+                            if let child = object.accessibilityElement(at: index) as? NSObject { visit(child) }
+                        }
+                    }
                 }
-                return nil
+                (object as? UIView)?.subviews.forEach(visit)
             }
-            return find(host.view)
+            visit(window)
+            return values.first
         }
 
         func read(_ state: ChatCatchUp.Presentation, recovery: String? = nil) async throws -> [(String, CGFloat)] {
