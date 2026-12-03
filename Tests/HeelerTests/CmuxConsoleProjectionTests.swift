@@ -1667,13 +1667,28 @@ final class AgentPromptPreviewCaptureTests: XCTestCase {
         let agent = ConsoleAgent(hostID: UUID(), hostName: "MacBook", agent: Agent(
             terminalID: "preview", kind: "agy", title: "Canvas Physics Engine", status: .working,
             workspaceID: "w", tabID: "t", paneID: "p", cwd: "/work/Canvas", revision: 1),
-            workspaceLabel: nil, repositoryCheckout: nil)
+            workspaceLabel: "Canvas Physics Engine", repositoryCheckout: nil)
         let view = AgentCardView(agent: agent, messageMember: member)
             .padding(16).frame(width: 466).background(Color(uiColor: .systemBackground))
             .environment(\.colorScheme, .dark)
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 3
-        let attachment = XCTAttachment(image: try XCTUnwrap(renderer.uiImage))
+        let host = UIHostingController(rootView: view)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let size = host.sizeThatFits(in: CGSize(width: 466, height: 300))
+        let bounds = CGRect(origin: .zero, size: size)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = .dark
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.frame = bounds
+        window.layoutIfNeeded()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            XCTAssertTrue(host.view.drawHierarchy(in: bounds, afterScreenUpdates: true))
+        }
+        let attachment = XCTAttachment(image: image)
         attachment.name = "agents-prompt-preview"
         attachment.lifetime = .keepAlways
         add(attachment)
