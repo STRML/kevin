@@ -48,7 +48,7 @@ struct SwarmSheetWidthTests {
         return nil
     }
 
-    private func measure(width: CGFloat, height: CGFloat) async throws {
+    private func measure(width: CGFloat, height: CGFloat, thenResizeTo resized: CGSize? = nil) async throws {
         let hostID = UUID()
         let agent = Agent(
             terminalID: "swarm", kind: ChatProgram.agy.rawValue, title: "", status: .idle,
@@ -75,23 +75,39 @@ struct SwarmSheetWidthTests {
         }
         presentation.open = true
 
-        var measured: (sheet: CGRect, control: CGRect, list: CGRect)?
-        for _ in 0..<400 {
+        func read() -> (sheet: CGRect, control: CGRect, list: CGRect)? {
             window.layoutIfNeeded()
-            if let sheet = host.presentedViewController?.view,
+            guard let sheet = host.presentedViewController?.view,
                 let control = Self.find(UISegmentedControl.self, in: sheet),
                 let list = Self.find(UICollectionView.self, in: sheet, where: { $0.accessibilityIdentifier == "chat.swarm.board.list" }),
                 !list.visibleCells.isEmpty
-            {
-                measured = (
-                    sheet.convert(sheet.bounds, to: window), control.convert(control.bounds, to: window),
-                    list.convert(list.bounds, to: window))
-                break
-            }
+            else { return nil }
+            return (
+                sheet.convert(sheet.bounds, to: window), control.convert(control.bounds, to: window),
+                list.convert(list.bounds, to: window))
+        }
+
+        var measured: (sheet: CGRect, control: CGRect, list: CGRect)?
+        for _ in 0..<400 {
+            measured = read()
+            if measured != nil { break }
             try await Task.sleep(for: .milliseconds(20))
         }
-        let frames = try #require(measured, "the real sheet never showed its section control and board list at \(Int(width))x\(Int(height))")
-        let label = "\(Int(width))x\(Int(height))"
+        var label = "\(Int(width))x\(Int(height))"
+        var frames = try #require(measured, "the real sheet never showed its section control and board list at \(label)")
+        if let resized {
+            let opened = frames.sheet.width
+            window.frame = CGRect(origin: .zero, size: resized)
+            window.layoutIfNeeded()
+            label += " then \(Int(resized.width))x\(Int(resized.height))"
+            for _ in 0..<200 {
+                try await Task.sleep(for: .milliseconds(20))
+                if let now = read() { frames = now }
+                if abs(frames.sheet.width - opened) > 1 { break }
+            }
+            try await Task.sleep(for: .milliseconds(300))
+            frames = try #require(read(), "the sheet disappeared after the window resized (\(label))")
+        }
         print(
             "PERF swarm.sheet.width window=\(label) sheetW=\(frames.sheet.width) sheetX=\(frames.sheet.minX) "
                 + "controlX=\(frames.control.minX) controlW=\(frames.control.width) listX=\(frames.list.minX) listW=\(frames.list.width)")
@@ -121,6 +137,15 @@ struct SwarmSheetWidthTests {
 
     @Test func onAWidePhoneTheSheetsTabsAndBoardSpanTheSheet() async throws {
         try await measure(width: 440, height: 956)
+    }
+
+    /// The theory the screenshot fits: the sheet's frame follows a window that changed size, its hosted content does not.
+    @Test func aSheetOpenedNarrowThenInAWiderWindowStillSpansTheSheet() async throws {
+        try await measure(width: 374, height: 678, thenResizeTo: CGSize(width: 466, height: 678))
+    }
+
+    @Test func aSheetOpenedWideThenInANarrowerWindowStillSpansTheSheet() async throws {
+        try await measure(width: 466, height: 678, thenResizeTo: CGSize(width: 390, height: 844))
     }
 }
 #endif
