@@ -856,14 +856,68 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.shown.last?.offset == 11)
     }
 
-    @Test func theSlideIsOffOnAFreshInstallAndOnlyTheSettingTurnsItOn() throws {
+    @Test func theSlideIsOnOnAFreshInstallAndCanBeDisabled() throws {
         let suite = "slide-setting-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        #expect(!TerminalScrollSlideDriver.isEnabled(in: defaults))
-        defaults.set(true, forKey: TerminalScrollSlideDriver.defaultsKey)
         #expect(TerminalScrollSlideDriver.isEnabled(in: defaults))
         defaults.set(false, forKey: TerminalScrollSlideDriver.defaultsKey)
         #expect(!TerminalScrollSlideDriver.isEnabled(in: defaults))
+        defaults.set(true, forKey: TerminalScrollSlideDriver.defaultsKey)
+        #expect(TerminalScrollSlideDriver.isEnabled(in: defaults))
+    }
+
+    @Test func compositingHooksClampOffsetStitchShiftsAndInvalidateOnRedraw() {
+        let fake = Fake()
+        var bufferedBelow: CGFloat = 0
+        var commits: [(shift: Int, rowHeight: CGFloat)] = []
+        var begins = 0
+        var invalidations = 0
+        var surface = fake.surface
+        surface.clampOffset = { virtual, rowHeight in
+            TerminalScrollCompositeMath.compositedOffset(
+                virtualOffset: virtual,
+                rowHeight: rowHeight,
+                bufferedAbove: 0,
+                bufferedBelow: bufferedBelow)
+        }
+        surface.onSlideDidBegin = { begins += 1 }
+        surface.onCommitShift = { shift, rowHeight, _ in
+            commits.append((shift, rowHeight))
+            if shift > 0 { bufferedBelow += CGFloat(shift) * rowHeight }
+        }
+        surface.onInvalidateComposite = {
+            invalidations += 1
+            bufferedBelow = 0
+        }
+
+        let driver = TerminalScrollSlideDriver(surface: surface, bandsKnown: true)
+        driver.begin(at: ms(0))
+        #expect(begins == 1)
+
+        // Sub-row 7 pt drag stays 1:1; 70 pt unseen over-drag clamps <= 0.85 * rowHeight (17 pt).
+        driver.drag(by: 7, at: ms(8))
+        #expect(fake.shown.last?.offset == 7)
+        driver.drag(by: 63, at: ms(16))
+        let clamped = fake.shown.last?.offset ?? 0
+        #expect(clamped > 11 && clamped <= 0.85 * fake.rowHeight + 1e-6)
+
+        // Host commits +3 rows (60 pt); remaining offset is 10 pt (exact 1:1 <= 0.55 * 20).
+        fake.hostScrolls(3)
+        driver.tick(at: ms(24))
+        fake.present()
+        driver.tick(at: ms(32))
+        driver.tick(at: ms(40))
+        #expect(commits.count == 1 && commits[0].shift == 3)
+        #expect(fake.shown.last?.offset == 10)
+
+        // Reverse drag into newly buffered 60 pt below-edge strips stays strict 1:1 (-45 pt).
+        driver.drag(by: -55, at: ms(48))
+        #expect(fake.shown.last?.offset == -45)
+
+        // Full-screen redraw invalidates cached strips cleanly.
+        fake.redraw()
+        driver.tick(at: ms(56))
+        #expect(invalidations == 1)
     }
 }

@@ -50,6 +50,22 @@ struct TerminalScrollSlide: Equatable {
         offset = clamped(points)
     }
 
+    /// Returns the edge-composited layer offset for this slide: 1:1 wherever
+    /// cached edge strips cover the exposed gap, and rubber-banded smoothly ahead
+    /// of buffered pixels (max `0.85 * rowHeight`).
+    func compositedOffset(
+        bufferedAbove: CGFloat,
+        bufferedBelow: CGFloat,
+        maxOverdragRows: CGFloat = TerminalScrollCompositeMath.defaultMaxOverdragRows
+    ) -> CGFloat {
+        TerminalScrollCompositeMath.compositedOffset(
+            virtualOffset: offset,
+            rowHeight: rowHeight,
+            bufferedAbove: bufferedAbove,
+            bufferedBelow: bufferedBelow,
+            maxOverdragRows: maxOverdragRows)
+    }
+
     private func clamped(_ value: CGFloat) -> CGFloat {
         min(max(value, -limit), limit)
     }
@@ -62,8 +78,8 @@ struct TerminalTouchMomentum: Equatable {
     static let maximumSpeed: CGFloat = 4_000
     static let stopBelow: CGFloat = 20
     static let longestFrame = 1.0 / 30.0
-    /// Speed kept per millisecond.
-    static let retention = 0.998
+    /// Speed kept per millisecond (`UIScrollView`-like crisp deceleration).
+    static let retention = 0.994
 
     private(set) var velocity: CGFloat
 
