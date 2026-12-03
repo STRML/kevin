@@ -66,6 +66,8 @@ Entries reference the pull request that made the change.
 
 ### Fixed
 
+- Keep the rightmost Host column visible when a terminal fits its text to the screen. Late cell measurements no longer trigger a second zoom from stale dimensions. (Kevin build 52)
+
 - Fixed a crash when Ghostty reported a new cell size while the Terminal was fitting a Host’s column limit. This could also happen while viewing Chat. (Kevin build 51)
 - On the folded iPhone Duo, Chat and Terminal share the clock’s row. The title shortens to leave room for the buttons. (Kevin build 51)
 
