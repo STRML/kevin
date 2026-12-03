@@ -3559,3 +3559,221 @@ struct TerminalByteFeedTests {
         #expect(delivered == ["second"])
     }
 }
+
+@MainActor
+@Suite("Offscreen terminal surface retention", .serialized)
+struct OffscreenTerminalSurfaceRetentionTests {
+    private static let emptyClipboard = TerminalClipboard(string: { nil }, hasStrings: { false })
+
+    private func makeLiveStore(target: String) async throws -> (AttachTerminalStore, ScriptedTransport) {
+        let transport = ScriptedTransport()
+        let store = AttachTerminalStore(target: target) { request, handler in
+            let session = try await transport.attachTerminal(request)
+            try await handler.runEndingSession(session)
+        }
+        store.viewDidResize(cols: 80, rows: 24)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if await transport.hasLiveAttachSession { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await transport.hasLiveAttachSession)
+        #expect(await transport.emitAttachOutput(Data("\u{1B}[2Jprompt$ ".utf8)))
+        while ContinuousClock.now < deadline {
+            if store.status == .live { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.status == .live)
+        return (store, transport)
+    }
+
+    private func mountSurface(in retention: TerminalSurfaceRetention, feed: TerminalByteFeed) -> HeelerTerminalView {
+        let view = retention.surface(for: feed) {
+            TerminalScreenView.makeConfiguredTerminal(clipboard: Self.emptyClipboard)
+        }
+        feed.attach(view)
+        return view
+    }
+
+    @Test func offscreenTerminalSurfacePoolCapsWarmSurfacesAndNudgesRepaintOnReturn() async throws {
+        TerminalSurfaceRetention.releaseAllOffscreenSurfaces()
+        TerminalSurfaceRetention.setMaximumWarmOffscreenSurfacesForTesting(2)
+        defer {
+            TerminalSurfaceRetention.releaseAllOffscreenSurfaces()
+            TerminalSurfaceRetention.resetWarmOffscreenLimitForTesting()
+        }
+
+        var items: [(store: AttachTerminalStore, transport: ScriptedTransport, retention: TerminalSurfaceRetention)] = []
+        for idx in 0..<4 {
+            let (store, transport) = try await makeLiveStore(target: "w1:p\(idx)")
+            let retention = TerminalSurfaceRetention()
+            _ = mountSurface(in: retention, feed: store.feed)
+            items.append((store, transport, retention))
+        }
+        defer {
+            for item in items { item.retention.clear() }
+        }
+
+        // Move surfaces 0, 1, 2 offscreen while surface 3 remains on screen.
+        items[0].store.setViewed(false)
+        items[0].retention.detachCallbacks()
+        #expect(TerminalSurfaceRetention.warmOffscreenSurfaceCount == 1)
+        #expect(items[0].retention.hasSurface)
+
+        items[1].store.setViewed(false)
+        items[1].retention.detachCallbacks()
+        #expect(TerminalSurfaceRetention.warmOffscreenSurfaceCount == 2)
+        #expect(items[1].retention.hasSurface)
+
+        items[2].store.setViewed(false)
+        items[2].retention.detachCallbacks()
+        // Cap is 2 warm offscreen surfaces: oldest offscreen (0) must be released.
+        #expect(TerminalSurfaceRetention.warmOffscreenSurfaceCount == 2)
+        #expect(!items[0].retention.hasSurface)
+        #expect(items[0].store.didReleaseOffscreenSurface)
+        #expect(items[0].store.status == .live)
+        #expect(items[1].retention.hasSurface)
+        #expect(items[2].retention.hasSurface)
+        #expect(items[3].retention.hasSurface)
+
+        // Returning to 0 (`setViewed(true)` before SwiftUI remounts the view) must defer
+        // the repaint nudge until `mountSurface` attaches the replacement sink to `feed`,
+        // so synchronous or immediate redraw bytes never drop into an unattached feed.
+        items[0].store.setViewed(true)
+        #expect(items[0].store.didReleaseOffscreenSurface)
+        #expect(await items[0].transport.attachRequests.count == 1)
+        #expect(await items[0].transport.attachInputs.isEmpty)
+
+        let remounted = mountSurface(in: items[0].retention, feed: items[0].store.feed)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let hostVC = UIViewController()
+        remounted.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        hostVC.view.addSubview(remounted)
+        window.rootViewController = hostVC
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        #expect(items[0].retention.hasSurface)
+        #expect(!items[0].store.didReleaseOffscreenSurface)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if await items[0].transport.attachInputs == [.resize(cols: 79, rows: 24), .resize(cols: 80, rows: 24)] {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await items[0].transport.attachInputs == [.resize(cols: 79, rows: 24), .resize(cols: 80, rows: 24)])
+
+        #expect(await items[0].transport.emitAttachOutput(Data("\u{1B}[2Jredrawn-surface".utf8)))
+        while ContinuousClock.now < deadline {
+            if remounted.terminalSession.readViewportText()?.contains("redrawn-surface") == true {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(remounted.terminalSession.readViewportText()?.contains("redrawn-surface") == true)
+
+        for item in items {
+            item.retention.clear()
+            await item.store.stop()
+        }
+    }
+
+    @Test func synchronousRedrawOnRemountReachesAttachedSinkEvenWhenSetViewedPrecedesAttach() async throws {
+        final class RecordingSink: TerminalByteSink {
+            var chunks: [Data] = []
+            var text: String { String(decoding: chunks.reduce(Data(), +), as: UTF8.self) }
+            func receive(_ data: Data) { chunks.append(data) }
+        }
+
+        let (stream, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
+        let inputQueue = TerminalAttachInputQueue()
+        let store = AttachTerminalStore(target: "cmux:p1") { _, handler in
+            let session = TerminalAttachSession(output: { stream }, input: inputQueue) {
+                inputQueue.finish()
+                continuation.finish()
+            }
+            let inputReader = Task {
+                while let input = await inputQueue.next() {
+                    if case .resize = input {
+                        continuation.yield(Data("\u{1B}[2Jcmux-grid".utf8))
+                    }
+                }
+            }
+            try await handler.runEndingSession(session)
+            inputReader.cancel()
+        }
+
+        var initialSink: RecordingSink? = RecordingSink()
+        if let initialSink { store.feed.attach(initialSink) }
+        store.viewDidResize(cols: 80, rows: 24)
+        continuation.yield(Data("\u{1B}[2Jinitial".utf8))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if store.status == .live { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.status == .live)
+
+        // Simulate offscreen surface release while session stays live, then `setViewed(true)` before remount.
+        initialSink = nil
+        store.setViewed(false)
+        store.noteOffscreenSurfaceReleased()
+        store.setViewed(true)
+        #expect(store.didReleaseOffscreenSurface)
+
+        let replacement = RecordingSink()
+        store.feed.attach(replacement)
+        #expect(!store.didReleaseOffscreenSurface)
+        while ContinuousClock.now < deadline {
+            if replacement.text.contains("cmux-grid") { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(replacement.text.contains("cmux-grid"))
+
+        await store.stop()
+    }
+
+    @Test func memoryWarningReleasesOffscreenSurfacesWithoutDroppingActiveSurface() async throws {
+        TerminalSurfaceRetention.releaseAllOffscreenSurfaces()
+        TerminalSurfaceRetention.setMaximumWarmOffscreenSurfacesForTesting(2)
+        defer {
+            TerminalSurfaceRetention.releaseAllOffscreenSurfaces()
+            TerminalSurfaceRetention.resetWarmOffscreenLimitForTesting()
+        }
+
+        let (activeStore, _) = try await makeLiveStore(target: "w1:active")
+        let activeRetention = TerminalSurfaceRetention()
+        _ = mountSurface(in: activeRetention, feed: activeStore.feed)
+
+        let (hiddenStore, _) = try await makeLiveStore(target: "w1:hidden")
+        let hiddenRetention = TerminalSurfaceRetention()
+        _ = mountSurface(in: hiddenRetention, feed: hiddenStore.feed)
+
+        hiddenStore.setViewed(false)
+        hiddenRetention.detachCallbacks()
+        #expect(TerminalSurfaceRetention.warmOffscreenSurfaceCount == 1)
+        #expect(hiddenRetention.hasSurface)
+        #expect(activeRetention.hasSurface)
+
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if TerminalSurfaceRetention.warmOffscreenSurfaceCount == 0 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(TerminalSurfaceRetention.warmOffscreenSurfaceCount == 0)
+        #expect(!hiddenRetention.hasSurface)
+        #expect(hiddenStore.didReleaseOffscreenSurface)
+        #expect(hiddenStore.status == .live)
+        #expect(activeRetention.hasSurface)
+        #expect(!activeStore.didReleaseOffscreenSurface)
+
+        activeRetention.clear()
+        hiddenRetention.clear()
+        await activeStore.stop()
+        await hiddenStore.stop()
+    }
+}

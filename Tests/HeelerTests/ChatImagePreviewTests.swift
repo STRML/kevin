@@ -447,6 +447,56 @@ struct ChatImageThumbnailsTests {
         #expect(try #require(thumbnails.image(of: path)).size == CGSize(width: 10, height: 20))
         #expect(await host.calls.count == asked)
     }
+
+    @Test func cacheDefaultsToBoundedLimitsAndEvictsByCostCountAndMemoryWarning() throws {
+        #expect(ChatImageThumbnailCache.shared.totalCostLimit == 24 * 1024 * 1024)
+        #expect(ChatImageThumbnailCache.shared.countLimit == 64)
+
+        func decodedImage(width: Int, height: Int, scale: CGFloat = 1) throws -> UIImage {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = scale
+            let data = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).pngData {
+                UIColor.systemBlue.setFill()
+                $0.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            }
+            let cg = try #require(UIImage(data: data)?.cgImage)
+            return UIImage(cgImage: cg, scale: scale, orientation: .up)
+        }
+
+        let scope = UUID()
+        let stamp = ChatImageStamp(size: 128, modificationTime: 1)
+        let keyA = ChatImageThumbnailCache.Key(scope: scope, path: "/tmp/a.png", stamp: stamp)
+        let keyB = ChatImageThumbnailCache.Key(scope: scope, path: "/tmp/b.png", stamp: stamp)
+        let keyC = ChatImageThumbnailCache.Key(scope: scope, path: "/tmp/c.png", stamp: stamp)
+
+        let img3x = try decodedImage(width: 10, height: 10, scale: 3)
+        #expect(ChatImageThumbnailCache.bitmapCost(of: img3x) >= 30 * 30 * 4)
+
+        let center = NotificationCenter()
+        // Cost limit allows one 10x10 1x RGBA bitmap (400 bytes); inserting a second evicts the first.
+        let costBounded = ChatImageThumbnailCache(costLimit: 10 * 10 * 4, countLimit: 64, notificationCenter: center)
+        let first = try decodedImage(width: 10, height: 10)
+        let second = try decodedImage(width: 10, height: 10)
+        costBounded.insert(first, for: keyA)
+        #expect(costBounded.image(for: keyA) === first)
+        costBounded.insert(second, for: keyB)
+        #expect(costBounded.image(for: keyA) == nil)
+        #expect(costBounded.image(for: keyB) === second)
+
+        // Count limit caps cached items even when total pixel bytes fit under costLimit.
+        let countBounded = ChatImageThumbnailCache(costLimit: 1 << 20, countLimit: 2, notificationCenter: center)
+        countBounded.insert(try decodedImage(width: 2, height: 2), for: keyA)
+        countBounded.insert(try decodedImage(width: 2, height: 2), for: keyB)
+        countBounded.insert(try decodedImage(width: 2, height: 2), for: keyC)
+        let surviving = [keyA, keyB, keyC].compactMap { countBounded.image(for: $0) }
+        #expect(surviving.count <= 2)
+        #expect(countBounded.image(for: keyC) != nil)
+
+        // Memory warning empties all cached bitmaps.
+        center.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        #expect(costBounded.image(for: keyB) == nil)
+        #expect(countBounded.image(for: keyC) == nil)
+    }
 }
 
 /// Image files on a test Host, as thumbnails reach them.

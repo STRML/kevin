@@ -465,6 +465,12 @@ final class AttachTerminalStore {
             guard let self, self.isViewed else { return }
             self.session?.setPresence(.factsChanged(facts))
         }
+        feed.onSinkAttached = { [weak self] in
+            self?.sinkDidAttach()
+        }
+        TerminalSurfaceRetention.registerReleaseHandler(for: feed) { [weak self] in
+            self?.noteOffscreenSurfaceReleased()
+        }
     }
 
     convenience init(
@@ -548,6 +554,20 @@ final class AttachTerminalStore {
         start()
     }
 
+    /// Whether an offscreen `TerminalSurfaceRetention` released this store's
+    /// terminal surface while the attach session remained live.
+    private(set) var didReleaseOffscreenSurface = false
+
+    func noteOffscreenSurfaceReleased() {
+        didReleaseOffscreenSurface = true
+    }
+
+    private func sinkDidAttach() {
+        guard isViewed, didReleaseOffscreenSurface else { return }
+        didReleaseOffscreenSurface = false
+        repaintReleasedSurfaceIfLive()
+    }
+
     /// The surface came on or off screen while its session stays attached.
     /// Going off gives back a size the view took; coming back in a foreground
     /// scene begins a showing, which takes it again (ADR 0053).
@@ -556,8 +576,23 @@ final class AttachTerminalStore {
         let wasShowing = isShowing
         isViewed = viewed
         session?.setPresence(viewed ? .viewed(feed.displayFacts) : .hidden)
+        if viewed, didReleaseOffscreenSurface, feed.hasAttachedSink {
+            didReleaseOffscreenSurface = false
+            repaintReleasedSurfaceIfLive()
+        }
         if !viewed { session?.sizeOwnership?.viewerLeft() }
         if !wasShowing, isShowing { beginShowing() }
+    }
+
+    private func repaintReleasedSurfaceIfLive() {
+        guard status == .live, let session else { return }
+        if session.isCoreViewer {
+            session.setPresence(.viewed(feed.displayFacts))
+            return
+        }
+        guard session.sizeOwnership == nil, let cols, let rows, cols > 1 else { return }
+        session.resize(cols: cols - 1, rows: rows)
+        session.resize(cols: cols, rows: rows)
     }
 
     /// The scene went to the background, the surface still on its screen: a
@@ -864,6 +899,7 @@ final class AttachTerminalStore {
     func stop(preservingPendingPaste: Bool = false) async {
         stopRequested = true
         preservesPendingPasteOnStop = preservingPendingPaste
+        didReleaseOffscreenSurface = false
         if let session {
             await session.end()
         }

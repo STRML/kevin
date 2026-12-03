@@ -241,4 +241,36 @@ struct HistoryRowStoreTests {
         #expect(store.observed == 20)
         #expect(store.isCurrent)
     }
+
+    @Test("capacity is capped at maximumCapacity and trim/clear release scrollback rows cleanly")
+    func capacityCapTrimAndClear() {
+        var store = Store(capacity: 50_000)
+        #expect(store.capacity == Store.maximumCapacity)
+
+        let total = Store.maximumCapacity + 500
+        _ = store.apply(key: key(), historyRows: UInt64(total), rows: lines(0..<total), bulk: true)
+        #expect(store.count == Store.maximumCapacity)
+        #expect(store.oldest == 500)
+        #expect(store.newest == UInt64(total))
+        #expect(store.row(at: 499) == nil)
+        #expect(store.row(at: 500) == "row 500")
+
+        store.trim(to: 100)
+        #expect(store.count == 100)
+        #expect(store.oldest == UInt64(total - 100))
+        #expect(store.newest == UInt64(total))
+        #expect(store.row(at: UInt64(total - 101)) == nil)
+        #expect(store.row(at: UInt64(total - 100)) == "row \(total - 100)")
+
+        store.clear()
+        #expect(store.count == 0)
+        #expect(store.oldest == UInt64(total))
+        #expect(store.newest == UInt64(total))
+        #expect(store.isCurrent)
+
+        let nextTotal = total + 2
+        #expect(store.apply(key: key(), historyRows: UInt64(nextTotal), rows: lines(total..<nextTotal), bulk: false) == .merged(added: 2))
+        #expect(store.count == 2)
+        #expect(store.row(at: UInt64(total + 1)) == "row \(total + 1)")
+    }
 }
