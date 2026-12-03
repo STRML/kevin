@@ -416,12 +416,19 @@ final class TerminalDialogInteraction: NSObject, UIGestureRecognizerDelegate {
             newLayout: newLayout,
             attachment: next.attachment,
             tracksMouse: grid.tracksMouse)
+        let writeInFocusHandler: (@MainActor (TerminalWriteInTarget) async -> Bool)?
+        if tracker.writeInState.hasBlockedDialog {
+            writeInFocusHandler = { [weak self] (target: TerminalWriteInTarget) async -> Bool in
+                guard let self else { return false }
+                return await self.focusWriteInTarget(target)
+            }
+        } else {
+            writeInFocusHandler = nil
+        }
         TerminalWriteInBridge.update(
             state: tracker.writeInState,
             for: view.inputController,
-            focusHandler: tracker.writeInState.hasBlockedDialog
-                ? { [weak self] target in await self?.focusWriteInTarget(target) ?? false }
-                : nil)
+            focusHandler: writeInFocusHandler)
         if update.dialogOrLayoutChanged {
             let hadArmNotice = update.armedNotice
             if update.tracksMouseChangedToTrue {
