@@ -174,6 +174,77 @@ struct SwarmCardsTests {
         #expect(seen.contains { $0.hasPrefix("coordinator") }, "the coordinator has a card: \(seen)")
     }
 
+    @Test func theMountedSwarmsTabShowsCardsThenTheCLIBoardThenCardsAgainAndRemembersTheChoice() async throws {
+        let host = Host(
+            roster: """
+                [{"agent":"coordinator","present":true,"state":"working","role":"coordinator"},\
+                {"agent":"notify","present":true,"state":"working","role":"worker","doing":"MARKER-TASK-NOTIFY"}]
+                """,
+            tail: #"{"id":"1-0","from":"notify","to":"coordinator","body":"MARKER-LAST-POST"}"# + "\n")
+        let suite = "swarm-tab-mounted-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let hostID = UUID()
+        let console = ConsoleStore()
+        let store = SwarmTabStore(
+            probe: { _ in true }, defaults: defaults, sleep: { _ in }, roomsClient: { _ in host.client },
+            makeSession: { id, generation, launch in
+                SwarmTerminalStore(hostID: id, generation: generation, launch: launch, runTerminal: { _, _ in })
+            })
+        console.swarmTab = store
+        store.update([SwarmTabStore.Connection(hostID: hostID, name: "studio", generation: 1)])
+        await store.waitForProbes()
+        store.select(hostID)
+        store.setMode(.cards, on: hostID)
+        store.open(.live(room: "alpha"), on: hostID)
+
+        let toolSuite = "swarm-tab-terminal-\(UUID())"
+        let toolDefaults = try #require(UserDefaults(suiteName: toolSuite))
+        defer { toolDefaults.removePersistentDomain(forName: toolSuite) }
+        let terminal = TerminalSettings(
+            themes: .init(defaults: toolDefaults), zoom: .init(defaults: toolDefaults), fonts: .init(defaults: toolDefaults),
+            snippets: .init(defaults: toolDefaults))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = UIHostingController(
+            rootView: SwarmsTabView(console: console, terminal: terminal, isSelected: true)
+                .transaction { $0.animation = nil })
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            store.closeRoom(on: hostID)
+        }
+
+        func screen(containing marker: String?) async throws -> [String] {
+            var seen: [String] = []
+            for _ in 0..<200 {
+                window.layoutIfNeeded()
+                seen = Self.labels(in: window)
+                let has = seen.contains { $0.contains("MARKER-TASK-NOTIFY") }
+                if marker == nil ? !has && !seen.isEmpty : has { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            return seen
+        }
+
+        let cards = try await screen(containing: "MARKER-TASK-NOTIFY")
+        #expect(cards.contains { $0.contains("MARKER-TASK-NOTIFY") && $0.contains("MARKER-LAST-POST") }, "Cards shows the member and the post: \(cards)")
+        #expect(store.session(for: hostID) == nil, "Cards runs no terminal")
+
+        store.setMode(.board, on: hostID)
+        let board = try await screen(containing: nil)
+        #expect(!board.contains { $0.contains("MARKER-TASK-NOTIFY") }, "Board is not the member cards: \(board)")
+        #expect(store.session(for: hostID)?.launch.arguments == "--room=alpha board --bell")
+
+        store.setMode(.cards, on: hostID)
+        let again = try await screen(containing: "MARKER-TASK-NOTIFY")
+        #expect(again.contains { $0.contains("MARKER-TASK-NOTIFY") }, "Cards come back: \(again)")
+        #expect(store.session(for: hostID) == nil)
+        let reopened = SwarmTabStore(probe: { _ in true }, defaults: defaults, sleep: { _ in })
+        #expect(reopened.mode == .cards, "the choice is remembered")
+    }
+
     @Test func aQuietMembersLastPostSurvivesItsLeavingTheRecentPostsAndADepartedMemberLosesIt() async {
         let first = Host(
             roster: #"[{"agent":"a","present":true,"state":"working","role":"worker"},{"agent":"b","present":true,"state":"working","role":"worker"}]"#,
