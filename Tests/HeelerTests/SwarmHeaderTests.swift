@@ -80,6 +80,31 @@ struct SwarmHeaderTests {
         check(frames, width: 390)
     }
 
+    @Test func aHeaderWithNothingInItsMenuDrawsNoMenuAndKeepsTheTitleCentred() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 300)
+        window.rootViewController = UIHostingController(
+            rootView: VStack {
+                SwarmHeader(title: "archive", leading: .back, onLeading: {}, showsMenu: false) { EmptyView() }
+                    .padding(.horizontal, Self.margin)
+                Spacer()
+            })
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        var found: [(label: String, frame: CGRect)] = []
+        for _ in 0..<100 {
+            window.layoutIfNeeded()
+            found = SwarmSheetWidthTests.elements(in: window)
+            if found.contains(where: { $0.label == "archive" }) { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        let title = try #require(found.first { $0.label == "archive" })
+        #expect(!found.contains { $0.label == "More" }, "a menu with nothing to do is drawn: \(found.map(\.label))")
+        #expect(abs(title.frame.midX - 195) <= Self.slack, "the title is at \(title.frame.midX)")
+    }
+
     @Test func backTakesTheLeadingPlaceOnTheTab() async throws {
         let frames = try await measure(width: 466, leading: .back, leadingLabel: "Back", title: "heeler-cmux")
         check(frames, width: 466)

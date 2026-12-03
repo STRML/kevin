@@ -1,10 +1,9 @@
 import SwiftUI
 
 /// A live room's posts as a list, newest first: the newest posts the tail read and the live ones merged in. The
-/// interactive terminal board is one tap away.
+/// interactive terminal board is in the header's menu.
 struct SwarmNativeBoardView: View {
     let store: SwarmHiveStore
-    let openTerminal: () -> Void
     /// Whether the tab is on screen: the board reads its room only while it is.
     let isActive: Bool
 
@@ -13,10 +12,6 @@ struct SwarmNativeBoardView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
-                Button("Open in terminal", systemImage: "terminal", action: openTerminal)
-                    .buttonStyle(.bordered)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("swarms.board.openTerminal")
                 content
             }
             .padding(16)

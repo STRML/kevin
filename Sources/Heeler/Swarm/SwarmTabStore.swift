@@ -117,6 +117,18 @@ final class SwarmTabStore {
         return !hasTerminalBoard(on: hostID)
     }
 
+    /// Whether Open in terminal has somewhere to go: a live room not already on the terminal board.
+    func canOpenTerminalBoard(for hostID: UUID) -> Bool {
+        guard case .live? = opened[hostID] else { return false }
+        return mode != .board || showsNativeBoard(for: hostID)
+    }
+
+    /// Open in terminal from whatever the room shows: the Board, then its terminal.
+    func openTerminalBoardFromAnyMode(on hostID: UUID) {
+        if mode != .board { setMode(.board, on: hostID) }
+        openTerminalBoard(on: hostID)
+    }
+
     /// Whether the room's terminal board is open from the app's own Board, which Back then returns to.
     func isTerminalBoardOpenedFromBoard(for hostID: UUID) -> Bool {
         guard mode == .board, case .live? = opened[hostID] else { return false }

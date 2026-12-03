@@ -13,6 +13,8 @@ struct SwarmHeader<MenuItems: View>: View {
     let leading: SwarmHeaderLeading
     let onLeading: () -> Void
     var leadingIdentifier = "swarm.header.leading"
+    /// False where the menu would hold nothing to do, so no dead button is drawn.
+    var showsMenu = true
     @ViewBuilder let menuItems: () -> MenuItems
 
     private static var controlSize: CGFloat { AgentDetailHeader.controlSize }
@@ -29,7 +31,11 @@ struct SwarmHeader<MenuItems: View>: View {
                 .headerGlass(in: .capsule)
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)
-            moreMenu
+            if showsMenu {
+                moreMenu
+            } else {
+                Color.clear.frame(width: Self.controlSize, height: Self.controlSize)
+            }
         }
     }
 

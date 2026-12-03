@@ -32,6 +32,9 @@ struct SwarmsTabView: View {
                     },
                     setMode: { store.setMode($0, on: hostID) },
                     setNativeHive: { store.setPrefersNativeHive($0, on: hostID) },
+                    openTerminal: store.canOpenTerminalBoard(for: hostID)
+                        ? { store.openTerminalBoardFromAnyMode(on: hostID) } : nil,
+                    hasHostChoice: store.hosts.count > 1,
                     menuItems: { hostMenu })
                 // Only a room that runs in a terminal has a keyboard to control, and a board that ended offers Restart.
                 if let session = store.session(for: hostID) { terminalControls(session) }
@@ -48,16 +51,13 @@ struct SwarmsTabView: View {
                 {
                     SwarmNativeCardsView(
                         store: hive,
-                        showTerminalBoard: {
-                            store.setMode(.board, on: hostID)
-                            store.openTerminalBoard(on: hostID)
-                        },
+                        showTerminalBoard: { store.openTerminalBoardFromAnyMode(on: hostID) },
                         isActive: isSelected)
                         .id(ObjectIdentifier(hive))
                 } else if store.showsNativeBoard(for: hostID), case .live(let room) = source,
                     let hive = store.hiveStore(for: hostID, room: room)
                 {
-                    SwarmNativeBoardView(store: hive, openTerminal: { store.openTerminalBoard(on: hostID) }, isActive: isSelected)
+                    SwarmNativeBoardView(store: hive, isActive: isSelected)
                         .id(ObjectIdentifier(hive))
                 } else if let session = store.session(for: hostID) {
                     SwarmBoardScreen(
@@ -126,7 +126,6 @@ struct SwarmsTabView: View {
         } label: {
             Label(selectedName, systemImage: "person.3")
         }
-        .disabled(store.hosts.count < 2)
         .accessibilityIdentifier("swarms.host")
     }
 

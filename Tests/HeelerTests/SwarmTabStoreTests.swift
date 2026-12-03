@@ -521,6 +521,30 @@ struct SwarmTabStoreTests {
         #expect(store.showsNativeBoard(for: two), "the other Host's terminal board did not come back with the mode")
     }
 
+    @Test func openInTerminalIsOfferedForALiveRoomNotAlreadyOnTheTerminalBoardAndGoesToBoardFromAnyMode() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let store = makeSessionStore(probe, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        #expect(!store.canOpenTerminalBoard(for: one), "no room is open")
+
+        store.setMode(.cards, on: one)
+        store.open(.live(room: "alpha"), on: one)
+        #expect(store.canOpenTerminalBoard(for: one))
+        store.openTerminalBoardFromAnyMode(on: one)
+        #expect(store.mode == .board)
+        #expect(store.isTerminalBoardOpenedFromBoard(for: one))
+        #expect(store.session(for: one)?.launch.arguments == "--room=alpha board --bell")
+        #expect(!store.canOpenTerminalBoard(for: one), "already on the terminal board")
+
+        store.closeTerminalBoard(on: one)
+        #expect(store.canOpenTerminalBoard(for: one))
+
+        store.open(.archived(id: "alpha:1796175854991"), on: one)
+        #expect(!store.canOpenTerminalBoard(for: one), "an archive only has the terminal board")
+    }
+
     @Test func anArchivedRoomIsNeverTheNativeBoardAndKeepsTheTerminalBoard() async {
         let probe = Probe()
         probe.answer(one, .success(true))

@@ -10,13 +10,24 @@ struct SwarmRoomBar<MenuItems: View>: View {
     let back: () -> Void
     let setMode: (SwarmViewMode) -> Void
     let setNativeHive: (Bool) -> Void
-    /// What the ··· menu holds besides the hive toggle: the tab's Host choice.
+    /// Open in terminal: the CLI's board for this room. Nil where the terminal board is already the screen, or the
+    /// room is an archive, which only the terminal board reads.
+    let openTerminal: (() -> Void)?
+    /// Whether the tab has another Host to choose, which `menuItems` then draws.
+    let hasHostChoice: Bool
+    /// The tab's Host choice, drawn only when there is one.
     @ViewBuilder let menuItems: () -> MenuItems
 
     var body: some View {
         VStack(spacing: 6) {
-            SwarmHeader(title: name, leading: .back, onLeading: back, leadingIdentifier: "swarms.room.back") {
-                menuItems()
+            SwarmHeader(
+                title: name, leading: .back, onLeading: back, leadingIdentifier: "swarms.room.back", showsMenu: hasMenu
+            ) {
+                if hasHostChoice { menuItems() }
+                if let openTerminal {
+                    Button("Open in terminal", systemImage: "terminal", action: openTerminal)
+                        .accessibilityIdentifier("swarms.board.openTerminal")
+                }
                 if let nativeHive {
                     Button(
                         nativeHive ? "Show the terminal hive" : "Show the app hive",
@@ -41,6 +52,8 @@ struct SwarmRoomBar<MenuItems: View>: View {
         .padding(.top, 8)
         .padding(.bottom, 6)
     }
+
+    private var hasMenu: Bool { hasHostChoice || openTerminal != nil || nativeHive != nil }
 
     /// An archived room is only the CLI's board, so there is nothing to choose.
     private var offersChoice: Bool {

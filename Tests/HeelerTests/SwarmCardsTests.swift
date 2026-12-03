@@ -239,7 +239,7 @@ struct SwarmCardsTests {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let hosting = UIHostingController(rootView: SwarmNativeBoardView(store: store, openTerminal: {}, isActive: false))
+        let hosting = UIHostingController(rootView: SwarmNativeBoardView(store: store, isActive: false))
         window.rootViewController = hosting
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
@@ -247,7 +247,7 @@ struct SwarmCardsTests {
         try await Task.sleep(for: .milliseconds(400))
         #expect(!host.asked.contains("tail"), "a board in a tab that is not shown read its room")
 
-        hosting.rootView = SwarmNativeBoardView(store: store, openTerminal: {}, isActive: true)
+        hosting.rootView = SwarmNativeBoardView(store: store, isActive: true)
         var seen: [String] = []
         for _ in 0..<100 {
             window.layoutIfNeeded()
@@ -258,7 +258,7 @@ struct SwarmCardsTests {
         #expect(seen.contains { $0.contains("MARKER-BOARD-POST") }, "the shown board lists the post: \(seen)")
 
         let reads = host.asked.count
-        hosting.rootView = SwarmNativeBoardView(store: store, openTerminal: {}, isActive: false)
+        hosting.rootView = SwarmNativeBoardView(store: store, isActive: false)
         try await Task.sleep(for: .milliseconds(6_000))
         #expect(host.asked.count == reads, "the board kept reading after the tab was left")
     }
@@ -411,7 +411,7 @@ struct SwarmCardsTests {
         store.setMode(.board, on: hostID)
         let native = try await screen { $0.contains(where: isNativePost) }
         #expect(native.contains(where: isNativePost), "Board lists the room's post: \(native)")
-        #expect(native.contains("Open in terminal"), "Board offers the terminal board: \(native)")
+        #expect(native.contains("More"), "Board offers the terminal board through the header menu: \(native)")
         #expect(!native.contains(where: isBoardKeyRow), "the native Board has no terminal key row: \(native)")
         #expect(!native.contains(where: isCard), "Board is not the member cards: \(native)")
         #expect(store.session(for: hostID) == nil, "the native Board runs no terminal")
