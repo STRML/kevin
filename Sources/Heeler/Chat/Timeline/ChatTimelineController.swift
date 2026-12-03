@@ -358,7 +358,10 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
     /// A nil size leaves the system's in place. Overrides are read only
     /// once set: reading an unset one throws.
     func setTypography(size: DynamicTypeSize?, font: ChatFontOption, percent: Int = 100,
-                       density: AgentDisplayDensity = .defaultValue) {
+                       density: AgentDisplayDensity = .defaultValue, reading: ChatReadingStyle = .proportional) {
+        let readingChanged = !traitOverrides.contains(ChatReadingTrait.self) || traitOverrides[ChatReadingTrait.self] != reading
+        let anchor = readingChanged && isViewLoaded && !rowsByID.isEmpty ? captureAnchor() : nil
+        if readingChanged { traitOverrides[ChatReadingTrait.self] = reading }
         if !traitOverrides.contains(ChatDensityTrait.self) || traitOverrides[ChatDensityTrait.self] != density {
             traitOverrides[ChatDensityTrait.self] = density
         }
@@ -376,6 +379,12 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
         }
         if !traitOverrides.contains(ChatFontTrait.self) || traitOverrides.chatFont != font {
             traitOverrides.chatFont = font
+        }
+        if let anchor {
+            collectionView.updateTraitsIfNeeded()
+            layout.invalidateLayout()
+            collectionView.layoutIfNeeded()
+            restore(anchor)
         }
     }
 
@@ -462,7 +471,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
         gapTap.cancelsTouchesInView = false
         collectionView.addGestureRecognizer(gapTap)
         view = collectionView
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, ChatFontTrait.self, ChatPercentTrait.self, ChatDensityTrait.self]) {
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, ChatFontTrait.self, ChatPercentTrait.self, ChatDensityTrait.self, ChatReadingTrait.self]) {
             (self: Self, _: UITraitCollection) in
             self.layout.invalidateLayout()
         }

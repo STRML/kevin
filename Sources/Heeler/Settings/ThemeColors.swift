@@ -16,6 +16,7 @@ struct ThemeColors: Equatable, Sendable {
     /// of the foreground in it.
     let raised: Color
     let diffSurface: DiffSurface
+    let inlineCode: Color
 
     /// Surfaces the theme does not reach.
     static let system = ThemeColors(
@@ -27,12 +28,14 @@ struct ThemeColors: Equatable, Sendable {
     private static let raisedShare: CGFloat = 0.06
 
     init(
-        colorScheme: ColorScheme?, background: Color, raised: Color, diffSurface: DiffSurface
+        colorScheme: ColorScheme?, background: Color, raised: Color, diffSurface: DiffSurface,
+        inlineCode: Color = Color(uiColor: .link)
     ) {
         self.colorScheme = colorScheme
         self.background = background
         self.raised = raised
         self.diffSurface = diffSurface
+        self.inlineCode = inlineCode
     }
 
     /// `option`'s theme for `appearance`, the system's light or dark.
@@ -47,7 +50,8 @@ struct ThemeColors: Equatable, Sendable {
             colorScheme: colorScheme,
             background: palette.background,
             raised: Color(uiColor: raised),
-            diffSurface: .theme(background: background, hunkBand: raised, style: style))
+            diffSurface: .theme(background: background, hunkBand: raised, style: style),
+            inlineCode: palette.accent)
     }
 
     /// The terminal theme the user picked for `appearance`.

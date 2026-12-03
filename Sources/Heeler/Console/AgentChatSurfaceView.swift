@@ -102,6 +102,7 @@ struct AgentChatSurfaceView: View {
     @AppStorage(ChatBackgroundWorkStyle.foldedDefaultsKey) private var foldsBackgroundWork = true
     @AppStorage(ChatTextSettings.sizeOffsetKey) private var storedChatSize = ChatTextSettings.defaultPercent
     @AppStorage(AgentDisplayDensity.key) private var density = AgentDisplayDensity.defaultValue
+    @AppStorage(ChatTextSettings.useTerminalFontKey) private var useTerminalFont = false
     @AppStorage(ChatTextSettings.fontKey) private var chatFont = ChatFontOption.system
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.themeAppearance) private var themeAppearance
@@ -630,6 +631,7 @@ struct AgentChatSurfaceView: View {
                 textPercent: ChatTextSettings.percent(stored: storedChatSize),
                 density: density,
                 font: chatFont,
+                reading: useTerminalFont ? .terminal(terminal.fonts.selection, points: Int(terminal.zoom.fontSize)) : .proportional,
                 hidesFromAccessibility: presentation != .timeline,
                 actions: timelineActions)
             .padding(.top, -topInset)
@@ -1248,6 +1250,7 @@ struct AgentChatSurfaceView: View {
             paletteAccent: palette.accent,
             paletteSuccess: palette.success,
             isExpanded: isBackHeaderExpanded,
+            useTerminalFont: useTerminalFont,
             showsBackButton: showsBackButton,
             usesVerticalToolbar: usesVerticalToolbar,
             headerSharesBar: headerSharesBar,
@@ -2269,7 +2272,10 @@ struct AgentChatSurfaceView: View {
     @Environment(\.openAgentDisplay) private var openAgentDisplay
 
     private var backHeaderActions: [AgentDetailHeaderAction] {
-        var actions: [AgentDetailHeaderAction] = []
+        var actions = [AgentDetailHeaderAction(id: "terminal-font", title: "Terminal font",
+                                               systemImage: useTerminalFont ? "checkmark" : "textformat") {
+            useTerminalFont.toggle()
+        }]
         if let openAgentDisplay {
             actions.append(AgentDetailHeaderAction(id: "display", title: "Display", systemImage: "textformat.size",
                                                    perform: { openAgentDisplay() }))
@@ -2407,6 +2413,7 @@ private struct HeaderChromeKey: Equatable, Sendable {
     var paletteAccent: Color
     var paletteSuccess: Color
     var isExpanded: Bool
+    var useTerminalFont: Bool
     var showsBackButton: Bool
     var usesVerticalToolbar: Bool
     var headerSharesBar: Bool

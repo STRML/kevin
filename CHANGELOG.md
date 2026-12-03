@@ -9,6 +9,7 @@ Entries reference the pull request that made the change.
 
 ### Changed
 
+- Chat uses tighter text and lists, tints inline code, and can use your Terminal font from the More menu. (Kevin build 52)
 - Chat keeps the session title visible while it refreshes and shows a small spinner beside it. (Kevin build 52)
 - Keep the agent switcher above the keyboard while typing in Chat or Terminal. Open console navigation from the top left of the Agents list. (Kevin build 52)
 

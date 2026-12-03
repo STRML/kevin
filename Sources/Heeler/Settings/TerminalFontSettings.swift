@@ -54,6 +54,8 @@ enum TerminalFontOption: String, CaseIterable, Identifiable, Sendable {
 /// cannot express an array.
 enum TerminalFontCatalog {
     private static let bundledFaces = [
+        "JetBrainsMono-Regular",
+        "JetBrainsMono-Bold",
         "IBMPlexMono-Regular",
         "IBMPlexMono-Bold",
     ]
