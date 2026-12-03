@@ -153,25 +153,30 @@ struct ChatMarkdownView: View {
         return displayed
     }
 
-    nonisolated static func readingText(_ content: AttributedString, font: Font, code: Font,
+    nonisolated static func readingText(_ content: AttributedString, font: Font, code: Font, tint: Color,
                                         opensImages: Bool) -> AttributedString {
-        let decorated = styled(content, in: font, opensImages: opensImages)
-        guard content.runs.contains(where: { $0.inlinePresentationIntent?.contains(.code) == true }) else { return decorated }
+        guard content.runs.contains(where: { $0.inlinePresentationIntent?.contains(.code) == true }) else {
+            return styled(content, in: font, opensImages: opensImages)
+        }
         var result = AttributedString()
-        for run in decorated.runs {
-            guard run.inlinePresentationIntent?.contains(.code) == true else {
-                result.append(decorated[run.range])
-                continue
-            }
-            let original = String(decorated[run.range].characters)
-            var piece = AttributedString(wrappingInlineCode(original), attributes: run.attributes)
-            piece.backgroundColor = nil
-            if piece.link == nil { piece.foregroundColor = Color(uiColor: .link) }
-            let isBold = run[AttributeScopes.SwiftUIAttributes.FontAttribute.self] == font.weight(.bold).monospaced()
-            piece.font = isBold ? code.weight(.bold) : code
+        for run in content.runs {
             var intent = run.inlinePresentationIntent ?? []
-            intent.remove(.code)
+            let isCode = intent.contains(.code)
+            let isStrong = intent.contains(.stronglyEmphasized)
+            var piece = AttributedString(content[run.range])
+            if isCode {
+                piece = AttributedString(wrappingInlineCode(String(piece.characters)), attributes: run.attributes)
+                piece.font = isStrong ? code.weight(.bold) : code
+                intent.remove(.code)
+            } else if isStrong {
+                piece.font = font.weight(.bold)
+            }
+            intent.remove(.stronglyEmphasized)
             piece.inlinePresentationIntent = intent.isEmpty ? nil : intent
+            if opensImages, let path = run[ChatImageLink.PathAttribute.self] {
+                piece.link = ChatImageLink.url(for: path, title: run[ChatImageLink.TitleAttribute.self])
+            }
+            if isCode && piece.link == nil { piece.foregroundColor = tint }
             result.append(piece)
         }
         return result
@@ -196,10 +201,11 @@ struct ChatMarkdownView: View {
     /// The content as a text block draws it in `font`: `styled`, with a
     /// photo symbol before each path that opens an image, so the link reads
     /// as a picture rather than as code or a web page.
-    static func text(_ content: AttributedString, in font: Font, opensImages: Bool, inlineCode: Font? = nil) -> Text {
+    static func text(_ content: AttributedString, in font: Font, opensImages: Bool, inlineCode: Font? = nil,
+                     tint: Color = Color(uiColor: .link)) -> Text {
         let span = PerfTrace.begin("chat.markdown.text")
         defer { PerfTrace.end(span) }
-        let styled = inlineCode.map { readingText(content, font: font, code: $0, opensImages: opensImages) }
+        let styled = inlineCode.map { readingText(content, font: font, code: $0, tint: tint, opensImages: opensImages) }
             ?? Self.styled(content, in: font, opensImages: opensImages)
         guard opensImages, styled.runs.contains(where: { $0[ChatImageLink.PathAttribute.self] != nil }) else {
             return Text(styled)
@@ -403,7 +409,7 @@ private struct ChatMarkdownBlockView: View {
             let baseContent = fileOpener != nil && block.hasFileLinks
                 ? ChatFileLink.enabling(in: block.content, enabled: true) : block.content
             ChatMarkdownView.text(baseContent, in: font, opensImages: imageOpener != nil,
-                                  inlineCode: chatFonts.reading == .inherited ? nil : chatFonts.inlineCode)
+                                  inlineCode: chatFonts.reading == .inherited ? nil : chatFonts.inlineCode, tint: themeColors.inlineCode)
                 .font(font)
         } else {
             Text(fileOpener != nil && block.hasFileLinks ? block.styledContentWithFileLinks : block.styledContent)
@@ -477,7 +483,7 @@ struct ChatMarkdownTableView: View {
                 ? ChatFileLink.enabling(in: table.rows[row][column], enabled: true)
                 : table.rows[row][column]
             return ChatMarkdownView.text(cell, in: chatFonts.subheadline, opensImages: imageOpener != nil,
-                                         inlineCode: chatFonts.reading == .inherited ? nil : chatFonts.inlineCode)
+                                         inlineCode: chatFonts.reading == .inherited ? nil : chatFonts.inlineCode, tint: themeColors.inlineCode)
         }
         let rows = fileOpener != nil && table.hasFileLinks ? table.styledRowsWithFileLinks : table.styledRows
         return Text(rows[row][column])

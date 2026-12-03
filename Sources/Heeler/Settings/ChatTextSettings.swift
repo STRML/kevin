@@ -291,8 +291,10 @@ extension EnvironmentValues {
 struct ChatFontDesign: ViewModifier {
     var isCode = false
     @Environment(\.chatFont) private var font
+    @Environment(\.chatReadingStyle) private var reading
 
-    func body(content: Content) -> some View {
-        content.fontDesign(isCode ? .monospaced : font.design)
+    @ViewBuilder func body(content: Content) -> some View {
+        if case .terminal = reading { content }
+        else { content.fontDesign(isCode ? .monospaced : font.design) }
     }
 }
