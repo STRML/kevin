@@ -39,6 +39,8 @@ final class SwarmTabStore {
     private(set) var mode: SwarmViewMode
     /// The app's own hive for Hive mode, kept until the terminal one is asked for.
     private(set) var prefersNativeHive: Bool
+    /// The Hosts whose open live room shows the CLI's board in a terminal instead of the app's own Board.
+    private var terminalBoards: [UUID: SwarmRoomSource] = [:]
     /// The room each Host has open, whether a terminal runs it or the app's hive draws it.
     private var opened: [UUID: SwarmRoomSource] = [:]
     @ObservationIgnored private let roomsClient: (@Sendable (UUID) async throws -> SwarmRoomsClient?)?
@@ -108,6 +110,37 @@ final class SwarmTabStore {
         return true
     }
 
+    /// Whether the open room is drawn as the app's own Board, the room's posts as a list: a live room in Board mode,
+    /// unless its terminal board was opened. An archived room is read only through the CLI's board.
+    func showsNativeBoard(for hostID: UUID) -> Bool {
+        guard mode == .board, case .live? = opened[hostID] else { return false }
+        return !hasTerminalBoard(on: hostID)
+    }
+
+    /// Whether Open in terminal has somewhere to go: a live room not already on the terminal board.
+    func canOpenTerminalBoard(for hostID: UUID) -> Bool {
+        guard case .live? = opened[hostID] else { return false }
+        return mode != .board || showsNativeBoard(for: hostID)
+    }
+
+    /// Open in terminal from whatever the room shows: the Board, then its terminal.
+    func openTerminalBoardFromAnyMode(on hostID: UUID) {
+        if mode != .board { setMode(.board, on: hostID) }
+        openTerminalBoard(on: hostID)
+    }
+
+    /// Whether the room's terminal board is open from the app's own Board, which Back then returns to.
+    func isTerminalBoardOpenedFromBoard(for hostID: UUID) -> Bool {
+        guard mode == .board, case .live? = opened[hostID] else { return false }
+        return hasTerminalBoard(on: hostID)
+    }
+
+    /// The terminal board was asked for this very room, not an earlier one on the Host.
+    private func hasTerminalBoard(on hostID: UUID) -> Bool {
+        guard let asked = terminalBoards[hostID] else { return false }
+        return asked == opened[hostID]
+    }
+
     /// Starts the Host's board for this launch, or returns the one running: it stays through
     /// tab switches and through the Host being away, and is made again for a new connection or
     /// another launch. Nil for a Host that does not have the CLI.
@@ -142,8 +175,21 @@ final class SwarmTabStore {
         return show(source, on: hostID)
     }
 
+    /// Open in terminal: the CLI's board in place of the app's own Board.
+    func openTerminalBoard(on hostID: UUID) {
+        terminalBoards[hostID] = opened[hostID]
+        if let source = opened[hostID] { show(source, on: hostID) }
+    }
+
+    /// Back from the terminal board to the app's own Board.
+    func closeTerminalBoard(on hostID: UUID) {
+        terminalBoards[hostID] = nil
+        if let source = opened[hostID] { show(source, on: hostID) }
+    }
+
     /// Back to the picker: the room's board ends.
     func closeRoom(on hostID: UUID) {
+        terminalBoards[hostID] = nil
         opened[hostID] = nil
         for key in hives.keys where key.hostID == hostID { hives[key] = nil }
         sessions.removeValue(forKey: hostID)?.stop()
@@ -151,6 +197,10 @@ final class SwarmTabStore {
 
     /// Switches how the open room is shown, and what the next one opens in.
     func setMode(_ next: SwarmViewMode, on hostID: UUID) {
+        // The mode is shared, so every Host's opened terminal board ends, and a Host that is not shown stops its
+        // terminal now rather than at the next time it is selected.
+        for other in terminalBoards.keys where other != hostID { sessions.removeValue(forKey: other)?.stop() }
+        terminalBoards = [:]
         mode = next
         defaults.set(next.rawValue, forKey: Self.modeKey)
         if let source = opened[hostID] { show(source, on: hostID) }
@@ -167,7 +217,8 @@ final class SwarmTabStore {
     @discardableResult
     private func show(_ source: SwarmRoomSource, on hostID: UUID) -> SwarmTerminalStore? {
         opened[hostID] = source
-        guard !showsNativeHive(for: hostID), !showsNativeCards(for: hostID) else {
+        if terminalBoards[hostID] != source { terminalBoards[hostID] = nil }
+        guard !showsNativeHive(for: hostID), !showsNativeCards(for: hostID), !showsNativeBoard(for: hostID) else {
             sessions.removeValue(forKey: hostID)?.stop()
             return nil
         }
@@ -220,6 +271,7 @@ final class SwarmTabStore {
         for id in Array(sessions.keys) where !known.contains(id) { sessions.removeValue(forKey: id)?.stop() }
         for id in Array(pickers.keys) where !known.contains(id) { pickers[id] = nil }
         for id in Array(opened.keys) where !known.contains(id) { opened[id] = nil }
+        terminalBoards = terminalBoards.filter { known.contains($0.key) }
         for key in Array(hives.keys) where !known.contains(key.hostID) { hives[key] = nil }
 
         for id in Array(tasks.keys) where !known.contains(id) { tasks.removeValue(forKey: id)?.cancel() }

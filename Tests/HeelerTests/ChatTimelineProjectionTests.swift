@@ -177,6 +177,102 @@ struct ChatTimelineProjectionTests {
         #expect(output.rows.first { $0.id == .liveTurn }?.isExpandable == false)
     }
 
+    @Test(arguments: [(20_600, true), (1_000, true), (999, false), (0, false)])
+    func reasoningWithNoTextShowsWhenItRecordsHowLongTheAgentThought(milliseconds: Int, shows: Bool) {
+        let silent = Self.row("r1", .reasoning(ChatReasoning(text: "", durationMilliseconds: milliseconds)))
+        let rows = [Self.user("u1"), silent, Self.tool("c1", status: .running)]
+        let output = Self.project(rows, turns: [Self.turn("u1", ended: false)], signals: Self.working)
+        #expect(Self.ids(output).contains("r1") == shows, "\(milliseconds) ms: \(Self.ids(output))")
+        #expect(Self.ids(output).contains("c1"))
+    }
+
+    @Test func reasoningWithNoTextAndNoDurationStaysHidden() {
+        let silent = Self.row("r1", .reasoning(ChatReasoning(text: "")))
+        let rows = [Self.user("u1"), silent, Self.tool("c1", status: .running)]
+        let output = Self.project(rows, turns: [Self.turn("u1", ended: false)], signals: Self.working)
+        #expect(!Self.ids(output).contains("r1"))
+    }
+
+    private static func todo(
+        _ id: String, _ list: [ChatTodoItem], status: ChatToolActivity.Status = .succeeded
+    ) -> ChatRow {
+        var tool = ChatToolActivity(kind: .todo, name: "TodoWrite", title: id, status: status)
+        tool.todoList = list
+        return row(id, .tool(tool))
+    }
+
+    private static func item(_ title: String, done: Bool = false, current: Bool = false) -> ChatTodoItem {
+        ChatTodoItem(title: title, isDone: done, isCurrent: current)
+    }
+
+    private static func liveHeader(_ rows: [ChatRow]) -> ChatTurnHeader? {
+        let output = project(rows, turns: [turn("u1", ended: false)], signals: working)
+        return turnHeader(output, .liveTurn)
+    }
+
+    @Test func theRunningHeaderNamesTheCallThatRunsNow() {
+        let rows = [Self.user("u1"), Self.tool("c1", title: "Read the Makefile"), Self.tool("c2", title: "Run the patcher", status: .running)]
+        let header = Self.liveHeader(rows)
+        #expect(header?.liveStep == "Run the patcher")
+        #expect(header?.todoProgress == nil)
+    }
+
+    @Test func theRunningHeaderNamesTheListedItemWhenNoCallRuns() {
+        let list = [
+            Self.item("Inspect the build", done: true), Self.item("Run the patcher", current: true),
+            Self.item("Write the checklist"),
+        ]
+        let header = Self.liveHeader([Self.user("u1"), Self.todo("t1", list)])
+        #expect(header?.liveStep == "Run the patcher")
+        #expect(header?.todoProgress == ChatTodoProgress(done: 1, total: 3))
+    }
+
+    @Test func aNewListReplacesTheOneBeforeIt() {
+        let first = [Self.item("A", done: true)]
+        let second = [Self.item("B", current: true), Self.item("C")]
+        let header = Self.liveHeader([Self.user("u1"), Self.todo("t1", first), Self.todo("t2", second)])
+        #expect(header?.todoProgress == ChatTodoProgress(done: 0, total: 2))
+    }
+
+    @Test func anEmptyListClearsTheProgressAndTheStepItNamed() {
+        let list = [Self.item("A", current: true), Self.item("B")]
+        let header = Self.liveHeader([Self.user("u1"), Self.todo("t1", list), Self.todo("t2", [])])
+        #expect(header?.todoProgress == nil)
+        #expect(header?.liveStep == nil)
+    }
+
+    @Test(arguments: [ChatToolActivity.Status.failed, .declined, .interrupted, .notCompleted])
+    func aListACallFailedToWriteChangesNothing(status: ChatToolActivity.Status) {
+        let kept = [Self.item("A", done: true), Self.item("B", current: true)]
+        let header = Self.liveHeader([
+            Self.user("u1"), Self.todo("t1", kept), Self.todo("t2", [Self.item("Z")], status: status),
+        ])
+        #expect(header?.todoProgress == ChatTodoProgress(done: 1, total: 2))
+        #expect(header?.liveStep == "B")
+    }
+
+    @Test func theSpokenDetailNamesTheStepAndTheProgress() {
+        var header = ChatTurnHeader(state: .working(since: Self.start), isOpen: false, stepCount: 0)
+        #expect(header.spokenDetail == nil)
+        header.liveStep = "Inspecting the build"
+        header.todoProgress = ChatTodoProgress(done: 1, total: 5)
+        #expect(header.spokenDetail == "Inspecting the build, 1 of 5 tasks done")
+    }
+
+    @Test func aRunningTurnWithNothingToSayHasAPlainHeader() {
+        let header = Self.liveHeader([Self.user("u1"), Self.tool("c1")])
+        #expect(header?.liveStep == nil)
+        #expect(header?.todoProgress == nil)
+    }
+
+    @Test func theWorkingLineJoinsTheClockTheStepAndTheProgress() {
+        var header = ChatTurnHeader(state: .working(since: Self.start), isOpen: false, stepCount: 0)
+        #expect(header.workingLine(elapsed: "0:58") == "Working for 0:58")
+        header.liveStep = "Inspecting the build"
+        header.todoProgress = ChatTodoProgress(done: 1, total: 5)
+        #expect(header.workingLine(elapsed: "0:58") == "Working for 0:58 · Inspecting the build · 1/5")
+    }
+
     @Test func aRunningTurnWithNoKnownStartHasNoHeader() {
         let rows = [Self.user("u1"), Self.tool("c1"), Self.text("a1")]
         let output = Self.project(rows, turns: [ChatTurn(firstEntryID: ChatEntryID("u1"))], signals: Self.working)
