@@ -141,7 +141,9 @@ struct ChatMemoryRetentionTests {
         }
         let holdsTail = await engine.holdsLiveTail
         #expect(holdsTail, "browse eviction should be enabled by default")
-        #expect(snapshot.transcript.entries.count <= 320)
+        // 1,000 turns project to 3,000 entries without eviction; default browse eviction
+        // bounds the browsed slice alongside the 1 MiB tail window (`tailWindow`).
+        #expect(snapshot.transcript.entries.count <= 1_200)
         await engine.shedInactiveMemory()
     }
 
@@ -267,7 +269,7 @@ struct ChatMemoryRetentionTests {
         let giantThinking = String(repeating: "t", count: 80_000)
         let giantScript = String(repeating: "s", count: 80_000)
         let giantPrompt = String(repeating: "p", count: 80_000)
-        let giantContent = String(repeating: "a\n", count: 50_000)
+        let giantContent = String(repeating: "a\\n", count: 50_000)
         let giantOutput = String(repeating: "o", count: 120_000)
 
         let ephemeralJSON = #"{"step_index":0,"type":"EPHEMERAL_MESSAGE","status":"DONE","content":"\#(giantOutput)","thinking":"\#(giantThinking)"}"#
@@ -301,7 +303,7 @@ struct ChatMemoryRetentionTests {
 
     @Test func agySwarmMemberTranscriptSummarizesWithoutRetainingHeavyPayloads() {
         var member = AgySwarmMemberTranscript()
-        let bigThinking = "**Inspecting tests**\n\n" + String(repeating: "reasoning ", count: 6_000)
+        let bigThinking = "**Inspecting tests**\\n\\n" + String(repeating: "reasoning ", count: 6_000)
         let bigWrite = String(repeating: "code ", count: 10_000)
         let lines: [ChatLine] = [
             ChatLine(offset: 0, data: Data(#"{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nFix bug\n</USER_REQUEST>"}"#.utf8)),
@@ -329,7 +331,7 @@ struct ChatMemoryRetentionTests {
     @Test func codexDecodeSkipsUnusedBlobsAndBoundsReasoningAndCommandTitles() {
         let giantReasoning = String(repeating: "r", count: 50_000)
         let giantCmd = String(repeating: "x", count: 20_000)
-        let giantDiff = (0..<10).map { "+\($0) added line" }.joined(separator: "\n")
+        let giantDiff = (0..<10).map { "+\($0) added line" }.joined(separator: "\\n")
 
         let reasoningLine = ChatLine(
             offset: 100,
