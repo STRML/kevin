@@ -3636,10 +3636,27 @@ struct OffscreenTerminalSurfaceRetentionTests {
         #expect(items[2].retention.hasSurface)
         #expect(items[3].retention.hasSurface)
 
-        // Returning to 0 keeps the existing attach session and triggers a repaint nudge.
+        // Returning to 0 (`setViewed(true)` before SwiftUI remounts the view) must defer
+        // the repaint nudge until `mountSurface` attaches the replacement sink to `feed`,
+        // so synchronous or immediate redraw bytes never drop into an unattached feed.
         items[0].store.setViewed(true)
-        #expect(!items[0].store.didReleaseOffscreenSurface)
+        #expect(items[0].store.didReleaseOffscreenSurface)
         #expect(await items[0].transport.attachRequests.count == 1)
+        #expect(await items[0].transport.attachInputs.isEmpty)
+
+        let remounted = mountSurface(in: items[0].retention, feed: items[0].store.feed)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let hostVC = UIViewController()
+        remounted.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        hostVC.view.addSubview(remounted)
+        window.rootViewController = hostVC
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        #expect(items[0].retention.hasSurface)
+        #expect(!items[0].store.didReleaseOffscreenSurface)
         let deadline = ContinuousClock.now + .seconds(2)
         while ContinuousClock.now < deadline {
             if await items[0].transport.attachInputs == [.resize(cols: 79, rows: 24), .resize(cols: 80, rows: 24)] {
@@ -3649,13 +3666,73 @@ struct OffscreenTerminalSurfaceRetentionTests {
         }
         #expect(await items[0].transport.attachInputs == [.resize(cols: 79, rows: 24), .resize(cols: 80, rows: 24)])
 
-        _ = mountSurface(in: items[0].retention, feed: items[0].store.feed)
-        #expect(items[0].retention.hasSurface)
+        #expect(await items[0].transport.emitAttachOutput(Data("\u{1B}[2Jredrawn-surface".utf8)))
+        while ContinuousClock.now < deadline {
+            if remounted.terminalSession.readViewportText()?.contains("redrawn-surface") == true {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(remounted.terminalSession.readViewportText()?.contains("redrawn-surface") == true)
 
         for item in items {
             item.retention.clear()
             await item.store.stop()
         }
+    }
+
+    @Test func synchronousRedrawOnRemountReachesAttachedSinkEvenWhenSetViewedPrecedesAttach() async throws {
+        final class RecordingSink: TerminalByteSink {
+            var chunks: [Data] = []
+            var text: String { String(decoding: chunks.reduce(Data(), +), as: UTF8.self) }
+            func receive(_ data: Data) { chunks.append(data) }
+        }
+
+        let (stream, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
+        let inputQueue = TerminalAttachInputQueue()
+        let store = AttachTerminalStore(target: "cmux:p1") { _, handler in
+            let session = TerminalAttachSession(output: { stream }, input: inputQueue) {
+                continuation.finish()
+            }
+            let inputReader = Task {
+                for await input in inputQueue.events {
+                    if case .resize = input {
+                        continuation.yield(Data("\u{1B}[2Jcmux-grid".utf8))
+                    }
+                }
+            }
+            try await handler.runEndingSession(session)
+            inputReader.cancel()
+        }
+
+        var initialSink: RecordingSink? = RecordingSink()
+        if let initialSink { store.feed.attach(initialSink) }
+        store.viewDidResize(cols: 80, rows: 24)
+        continuation.yield(Data("\u{1B}[2Jinitial".utf8))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if store.status == .live { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.status == .live)
+
+        // Simulate offscreen surface release while session stays live, then `setViewed(true)` before remount.
+        initialSink = nil
+        store.setViewed(false)
+        store.noteOffscreenSurfaceReleased()
+        store.setViewed(true)
+        #expect(store.didReleaseOffscreenSurface)
+
+        let replacement = RecordingSink()
+        store.feed.attach(replacement)
+        #expect(!store.didReleaseOffscreenSurface)
+        while ContinuousClock.now < deadline {
+            if replacement.text.contains("cmux-grid") { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(replacement.text.contains("cmux-grid"))
+
+        await store.stop()
     }
 
     @Test func memoryWarningReleasesOffscreenSurfacesWithoutDroppingActiveSurface() async throws {
