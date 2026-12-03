@@ -267,6 +267,8 @@ private final class WeakCompositeRef: @unchecked Sendable {
 final class TerminalScrollCompositeHost {
     private(set) var buffer: TerminalScrollEdgeBuffer
     private var baselineSnapshot: UIImage?
+    private var baselineShiftRows = 0
+    private(set) var needsBaselineRefresh = false
     private var baselineGeometryKey: String?
     private weak var containerView: UIView?
     private var aboveStripViews: [UIImageView] = []
@@ -334,6 +336,8 @@ final class TerminalScrollCompositeHost {
     ) {
         invalidateIfGeometryChanged(geometryKey, bodyTop: bodyTop, bodyBottom: bodyBottom, rowHeight: rowHeight)
         baselineSnapshot = snapshot()
+        baselineShiftRows = 0
+        needsBaselineRefresh = false
     }
 
     func didCommitShift(
@@ -342,25 +346,47 @@ final class TerminalScrollCompositeHost {
         bodyTop: CGFloat,
         bodyBottom: CGFloat,
         geometryKey: String,
-        snapshot: () -> UIImage?
+        snapshot: (() -> UIImage?)? = nil,
+        refreshBaseline: Bool = false
     ) {
         invalidateIfGeometryChanged(geometryKey, bodyTop: bodyTop, bodyBottom: bodyBottom, rowHeight: rowHeight)
         guard shift != 0, rowHeight > 0 else {
-            baselineSnapshot = snapshot()
+            if refreshBaseline, let fresh = snapshot?() {
+                baselineSnapshot = fresh
+                baselineShiftRows = 0
+                needsBaselineRefresh = false
+            }
             return
         }
+        let bodyHeight = max(0, bodyBottom - bodyTop)
+        let bodyRows = max(1, Int((bodyHeight / rowHeight).rounded()))
+        let departingSide: TerminalScrollEdgeSide = shift > 0 ? .below : .above
+        var croppedRows = 0
         if let previous = baselineSnapshot,
            let strip = Self.cropDepartingStrip(
                from: previous,
                shift: shift,
+               baselineShiftRows: baselineShiftRows,
                rowHeight: rowHeight,
                bodyTop: bodyTop,
                bodyBottom: bodyBottom)
         {
+            croppedRows = strip.rowCount
             // Positive shift reveals older rows at top, so the bottom rows departed below live body.
-            buffer.pushDepartingStrip(strip, to: shift > 0 ? .below : .above, rowHeight: rowHeight)
+            buffer.pushDepartingStrip(strip, to: departingSide, rowHeight: rowHeight)
         }
-        baselineSnapshot = snapshot()
+        let uncroppedRows = abs(shift) - croppedRows
+        if uncroppedRows > 0 {
+            buffer.consume(rows: uncroppedRows, from: departingSide.opposite, rowHeight: rowHeight)
+        }
+        baselineShiftRows += shift
+        if refreshBaseline, let fresh = snapshot?() {
+            baselineSnapshot = fresh
+            baselineShiftRows = 0
+            needsBaselineRefresh = false
+        } else {
+            needsBaselineRefresh = uncroppedRows > 0 || abs(baselineShiftRows) >= max(4, bodyRows / 2)
+        }
     }
 
     func invalidateIfGeometryChanged(
@@ -463,6 +489,8 @@ final class TerminalScrollCompositeHost {
     func purge(removeContainer: Bool = false) {
         buffer.purge()
         baselineSnapshot = nil
+        baselineShiftRows = 0
+        needsBaselineRefresh = false
         baselineGeometryKey = nil
         if removeContainer {
             containerView?.removeFromSuperview()
@@ -479,18 +507,32 @@ final class TerminalScrollCompositeHost {
     static func cropDepartingStrip(
         from snapshot: UIImage,
         shift: Int,
+        baselineShiftRows: Int = 0,
         rowHeight: CGFloat,
         bodyTop: CGFloat,
         bodyBottom: CGFloat
     ) -> TerminalScrollEdgeStrip? {
         guard shift != 0, rowHeight > 0, let cg = snapshot.cgImage else { return nil }
         let bodyHeight = max(0, bodyBottom - bodyTop)
-        let count = abs(shift)
-        let stripHeight = min(bodyHeight, CGFloat(count) * rowHeight)
+        let bodyRows = max(1, Int((bodyHeight / rowHeight).rounded()))
+        let startRow: Int
+        let endRow: Int
+        if shift > 0 {
+            startRow = bodyRows - shift - baselineShiftRows
+            endRow = bodyRows - baselineShiftRows
+        } else {
+            startRow = -baselineShiftRows
+            endRow = -shift - baselineShiftRows
+        }
+        let clampedStart = max(0, startRow)
+        let clampedEnd = min(bodyRows, endRow)
+        let count = clampedEnd - clampedStart
+        guard count > 0 else { return nil }
+        let topPt = bodyTop + CGFloat(clampedStart) * rowHeight
+        let stripHeight = min(max(0, bodyBottom - topPt), CGFloat(count) * rowHeight)
         guard stripHeight > 0 else { return nil }
 
         let scale = max(1, snapshot.scale)
-        let topPt = shift > 0 ? (bodyBottom - stripHeight) : bodyTop
         let pxY = max(0, min(CGFloat(cg.height), topPt * scale))
         let pxH = min(CGFloat(cg.height) - pxY, stripHeight * scale)
         guard pxH >= 1 else { return nil }

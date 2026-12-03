@@ -557,7 +557,7 @@ struct InputShortcutStripPresentationTests {
             var frames: [String: CGRect] = [:]
             var previousFrames: [String: CGRect] = [:]
             let headerLabels = onDuoCover ? ["Back", "Show Chat", "More"] : []
-            let labels = headerLabels + ["Control", "Show keyboard"]
+            let labels = headerLabels + ["Control", "Hide quick key row", "Show keyboard"]
             let deadline = ContinuousClock.now + .seconds(5)
             repeat {
                 window.layoutIfNeeded()
@@ -585,6 +585,7 @@ struct InputShortcutStripPresentationTests {
             let grid = try #require(frames["Ghostty"], "\(evidence)")
             let chips = try #require(frames["Chips"], "\(evidence)")
             let first = try #require(frames["Control"], "\(evidence)")
+            let quickToggle = try #require(frames["Hide quick key row"], "\(evidence)")
             let keyboard = try #require(frames["Show keyboard"], "\(evidence)")
             if onDuoCover {
                 let back = try #require(frames["Back"], "\(evidence)")
@@ -616,7 +617,7 @@ struct InputShortcutStripPresentationTests {
             #expect(abs(grid.minX - expected.minX) <= 1 && abs(grid.maxX - expected.maxX) <= 1, "\(evidence)")
             let margin = AgentDisplayDensity.compact.horizontalInset
             #expect(abs(first.minX - margin - expected.minX) <= 1, "\(evidence)")
-            #expect(abs(chips.minX - expected.minX) <= 1 && abs(keyboard.maxX + 8 - expected.maxX) <= 1, "\(evidence)")
+            #expect(abs(quickToggle.minX - expected.minX) <= 1 && abs(chips.minX - quickToggle.maxX) <= 1 && abs(keyboard.maxX + 8 - expected.maxX) <= 1, "\(evidence)")
             #expect(abs(chips.maxY - expected.maxY) <= 1, "\(evidence)")
             for label in labels {
                 let frame = try #require(frames[label])
@@ -853,7 +854,8 @@ struct InputShortcutStripPresentationTests {
             #expect(nativeBar.traitCollection.horizontalSizeClass == (width >= 669 && width != 678 ? .regular : .compact))
             try #require(!nativeBar.isHidden && nativeBar.alpha > 0 && band.height >= AgentDetailHeader.controlSize)
             #expect(row.minY > band.maxY)
-            #expect(abs(row.minX) <= 1)
+            let quickToggle = try keyboardButtonFrame("Hide quick key row")
+            #expect(abs(quickToggle.minX) <= 1 && abs(row.minX - quickToggle.maxX) <= 1)
             let raisedKeyboard = try keyboardButtonFrame("Dismiss keyboard")
             #expect(abs(row.minX - bottomFrame.minX) <= 1 && abs(row.height - bottomFrame.height) <= 1)
             #expect(abs(raisedKeyboard.maxX - bottomKeyboard.maxX) <= 1)

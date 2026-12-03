@@ -324,16 +324,16 @@ struct ScrollSlideViewTests {
         view.beginSlide()
         let steps = 25
         let perStep = 600.0 / Double(steps)
-        for step in 1...steps {
-            view.scrollTouch(translationY: CGFloat(perStep * Double(step)))
+        for _ in 1...steps {
+            view.scrollTouch(translationY: CGFloat(perStep))
             try await Task.sleep(for: .milliseconds(16))
         }
         await Self.waitForQuiet(host)
         let outwardTop = host.top
         let movedOlder = await Self.eventually(timeout: .seconds(3)) { Self.topRow(view) == outwardTop }
         let firstLegEnd = Self.topRow(view)
-        for step in (steps / 2..<steps).reversed() {
-            view.scrollTouch(translationY: CGFloat(perStep * Double(step)))
+        for _ in 0..<(steps / 2) {
+            view.scrollTouch(translationY: CGFloat(-perStep))
             try await Task.sleep(for: .milliseconds(16))
         }
         view.liftSlide(gliding: false)

@@ -3778,9 +3778,15 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                     bodyTop: band.top,
                     bodyBottom: band.bottom,
                     geometryKey: self.compositeGeometryKey(),
-                    snapshot: { [weak self] in self?.snapshotImageUnmasked() })
+                    snapshot: nil,
+                    refreshBaseline: false)
+                if self.scrollComposite.needsBaselineRefresh {
+                    self.scheduleCompositeBaselineRefresh(band: band, rowHeight: rowHeight)
+                }
             },
             onInvalidateComposite: { [weak self] in
+                self?.compositeBaselineRefreshTask?.cancel()
+                self?.compositeBaselineRefreshTask = nil
                 self?.scrollComposite.purge(removeContainer: false)
             })
     }
@@ -3797,8 +3803,33 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         "\(Int(bounds.width.rounded()))x\(Int(bounds.height.rounded()))|\(terminalGridSize.columns)x\(terminalGridSize.rows)|\(Int((terminalCellSize.height * 100).rounded()))"
     }
 
+    private var compositeBaselineRefreshTask: Task<Void, Never>?
+
+    private func scheduleCompositeBaselineRefresh(band: (top: CGFloat, bottom: CGFloat), rowHeight: CGFloat) {
+        guard compositeBaselineRefreshTask == nil else { return }
+        compositeBaselineRefreshTask = Task { @MainActor [weak self] in
+            defer { self?.compositeBaselineRefreshTask = nil }
+            try? await Task.sleep(for: .milliseconds(32))
+            guard let self, self.window != nil, self.scrollComposite.needsBaselineRefresh else { return }
+            self.scrollComposite.captureBaselineIfNeeded(
+                bodyTop: band.top,
+                bodyBottom: band.bottom,
+                rowHeight: rowHeight,
+                geometryKey: self.compositeGeometryKey(),
+                snapshot: { [weak self] in self?.snapshotImageUnmasked() })
+        }
+    }
+
     private func snapshotImageUnmasked() -> UIImage? {
-        TerminalScrollCompositeHost.unmaskedSnapshot(of: self) { snapshotImage() }
+        TerminalScrollCompositeHost.unmaskedSnapshot(of: self) {
+            guard window != nil, bounds.width > 0, bounds.height > 0 else { return nil }
+            let format = UIGraphicsImageRendererFormat()
+            format.opaque = true
+            let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
+            return renderer.image { _ in
+                drawHierarchy(in: bounds, afterScreenUpdates: false)
+            }
+        }
     }
 
     func beginSlide() {
@@ -3969,6 +4000,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// a retained surface moves offscreen.
     func pauseOffscreenResources() {
         removePinnedStrips()
+        compositeBaselineRefreshTask?.cancel()
+        compositeBaselineRefreshTask = nil
         scrollComposite.purge(removeContainer: true)
         stopTouchScrollMomentum()
         touchScrollAccumulator.reset()

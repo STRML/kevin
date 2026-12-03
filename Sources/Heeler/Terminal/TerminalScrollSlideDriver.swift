@@ -396,6 +396,7 @@ final class TerminalScrollSlideDriver {
         if fingerDown, now - lastMovement >= Self.fingerStale { fingerDown = false }
         guard !fingerDown, !gliding, pending == nil, now - lastMovement >= Self.settleAfter else { return }
         settledRows = baseline
+        learnedRows = baseline
         if !observing { easeBack() }
         slide = nil
     }

@@ -2212,7 +2212,7 @@ struct AgentCardViewCompactLayoutTests {
             ]],
         ]
         let inventory = try JSONDecoder().decode(CmuxInventory.self, from: JSONSerialization.data(withJSONObject: json))
-        let host = Host(address: "MacBook", username: "dev", serverKind: .cmux)
+        let host = Host(name: "MacBook", address: "MacBook", username: "dev", serverKind: .cmux)
         let link = RecordingCmuxTransport()
         let projection = CmuxConsoleProjection(host: host, connect: { link }, onChange: {})
         let store = ConsoleStore(makeProjection: { _ in projection })

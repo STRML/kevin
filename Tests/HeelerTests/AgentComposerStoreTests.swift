@@ -1948,15 +1948,15 @@ struct AgentComposerStoreTests {
         #expect(store.activeWriteInPrompt?.optionNumber == 3)
         #expect(store.writeInPlaceholder == "Answer option 3…")
 
-        store.replaceDraft(with: "Yes")
+        store.replaceDraft(with: "Yes, run it")
         let result = await store.send(policy: .terminal)
 
         #expect(result == .submittedViaAttach)
         #expect(checkedSend.calls == 0)
         #expect(store.notice == nil)
         #expect(store.draft.isEmpty)
-        #expect(writes == [Data("Yes".utf8), Data([0x0D])])
-        #expect(input.userMessageIndex.entries.map(\.rawText) == ["Yes"])
+        #expect(writes == [Data("Yes, run it".utf8), Data([0x0D])])
+        #expect(input.userMessageIndex.entries.map(\.rawText) == ["Yes, run it"])
         #expect(await transport.agentPromptParams.isEmpty)
     }
 
