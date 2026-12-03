@@ -62,6 +62,7 @@ struct SwarmContentTests {
         let byName = Dictionary(uniqueKeysWithValues: content.members.map { ($0.name, $0) })
 
         #expect(byName["coordinator"]?.isCoordinator == true)
+        #expect(byName["worker"]?.id == "conv-worker", "the card keeps the stable conversation id apart from the name")
         #expect(byName["coordinator"]?.status == .waiting)
         #expect(byName["worker"]?.status == .working)
         #expect(byName["worker"]?.task == "Reading the log")
@@ -88,10 +89,10 @@ struct SwarmContentTests {
     @Test func theHiveIsBuiltFromTheCardsWithTheCoordinatorAsQueen() {
         let hive = SwarmContent(agy: snapshot()).hive
 
-        #expect(hive.queen?.id == "conv-coordinator")
-        #expect(hive.groups.flatMap(\.bees).map(\.id).sorted() == ["conv-broken", "conv-done", "conv-worker"])
-        #expect(hive.groups.flatMap(\.bees).first { $0.id == "conv-done" }?.status == .gone)
-        #expect(hive.groups.flatMap(\.bees).first { $0.id == "conv-broken" }?.status == .blocked)
+        #expect(hive.queen?.id == "coordinator", "the hive shows and speaks the member name, not the conversation id")
+        #expect(hive.groups.flatMap(\.bees).map(\.id).sorted() == ["broken", "done", "worker"])
+        #expect(hive.groups.flatMap(\.bees).first { $0.id == "done" }?.status == .gone)
+        #expect(hive.groups.flatMap(\.bees).first { $0.id == "broken" }?.status == .blocked)
     }
 
     @Test func postIdsFromDifferentSourcesNeverCompareEqual() {

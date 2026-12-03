@@ -14,6 +14,7 @@ struct SwarmPost: Identifiable, Equatable, Sendable {
     let text: String
     let time: String?
     let channel: String?
+    let isBrief: Bool
     let isDone: Bool
     let isStall: Bool
     let cited: [SwarmPostID]
@@ -24,12 +25,17 @@ struct SwarmMemberFact: Equatable, Sendable {
     let value: String
 }
 
+/// `id` is the source's stable key for the member (Antigravity's conversation id); `name` is what a view shows and
+/// speaks, and what the hive carries as the member's id.
 struct SwarmMemberCard: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
     let status: SwarmHiveStatus
     let isCoordinator: Bool
+    let isStuck: Bool
     let role: String?
+    let track: String?
+    let verified: Bool
     let model: String?
     let task: String?
     let lastPost: String?
@@ -51,7 +57,8 @@ struct SwarmCapabilities: OptionSet, Sendable {
     static let terminal = SwarmCapabilities(rawValue: 1 << 7)
 }
 
-/// A room as one view draws it, whichever source it came from.
+/// A room as one view draws it, whichever source it came from. A source's own extras stay with the source: the
+/// Antigravity narrator overview and system alerts are read from its snapshot by the Overview page.
 struct SwarmContent: Equatable, Sendable {
     let title: String
     let posts: [SwarmPost]
@@ -64,8 +71,8 @@ struct SwarmContent: Equatable, Sendable {
 extension SwarmMemberCard {
     fileprivate var roomMember: SwarmRoomMember {
         SwarmRoomMember(
-            id: id, present: status != .gone, state: status.roomState, doing: task,
-            role: isCoordinator ? "coordinator" : role, model: model)
+            id: name, present: status != .gone, state: status.roomState, doing: task,
+            role: isCoordinator ? "coordinator" : role, track: track, model: model, verified: verified)
     }
 }
 
@@ -91,13 +98,15 @@ extension SwarmContent {
             posts: posts.map { post in
                 SwarmPost(
                     id: .seq(post.seq), author: post.agent, recipients: post.recipientSummary, text: post.text,
-                    time: post.displayTime, channel: post.channel.isEmpty ? nil : post.channel, isDone: post.isMarkedDone,
+                    time: post.displayTime, channel: post.channel.isEmpty ? nil : post.channel, isBrief: post.isBrief,
+                    isDone: post.isMarkedDone,
                     isStall: post.isMarkedStall, cited: post.rawCitedSeqs.map { .seq($0) })
             },
             members: swarm.members.map { member in
                 SwarmMemberCard(
                     id: member.conversationID, name: member.name, status: member.hiveStatus,
-                    isCoordinator: member.isCoordinator, role: member.role.isEmpty ? nil : member.role,
+                    isCoordinator: member.isCoordinator, isStuck: member.isStuck,
+                    role: member.role.isEmpty ? nil : member.role, track: nil, verified: false,
                     model: member.model.isEmpty ? nil : member.model, task: member.activity,
                     lastPost: bySeq[member.lastPostSeq]?.singleLinePreview,
                     facts: member.facts)
