@@ -698,7 +698,7 @@ final class GitHubStore {
         states[host.id, default: HostState()].isReading = true
         if states[host.id]?.failure == .offline { states[host.id]?.failure = nil }
         let searches = GitHubListRead.defaultSearches
-        let answer = await runSearches(searches, preferring: shownKind, on: host)
+        let answer = await runSearches(searches, preferring: shownKind ?? .pullRequest, on: host)
         guard generation == self.generation, machines.contains(where: { $0.id == host.id }), !Task.isCancelled,
             connectionEpochs[host.id, default: 0] == epoch
         else { return }

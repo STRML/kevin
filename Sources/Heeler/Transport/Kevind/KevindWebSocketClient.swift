@@ -270,6 +270,7 @@ actor KevindWebSocketClient {
             try await self.performConnect()
         }
         connectTask = task
+        defer { connectTask = nil }
         do {
             try await task.value
             if state == .connected {
@@ -281,7 +282,6 @@ actor KevindWebSocketClient {
             }
             throw error
         }
-        connectTask = nil
     }
 
     private func performConnect() async throws {
@@ -306,7 +306,6 @@ actor KevindWebSocketClient {
         connection = conn
         state = .connected
         connectCount += 1
-        reconnectAttempt = 0
         startLoops(for: conn)
     }
 
@@ -314,6 +313,7 @@ actor KevindWebSocketClient {
         guard state != .closed else { return }
         reconnectTask?.cancel()
         reconnectTask = nil
+        reconnectAttempt = 0
         connectTask?.cancel()
         connectTask = nil
         receiveTask?.cancel()
@@ -359,8 +359,13 @@ actor KevindWebSocketClient {
         let payloadText = String(decoding: encoded, as: UTF8.self)
         let effectiveTimeout = timeout ?? config.requestTimeout
 
+        try Task.checkCancellation()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 let sleep = self.sleep
                 let timeoutTask: Task<Void, Never>?
                 if effectiveTimeout > .zero {
@@ -548,6 +553,7 @@ actor KevindWebSocketClient {
 
     private func recordPingSent() {
         pingsSent += 1
+        reconnectAttempt = 0
     }
 
     private func handleMessage(_ message: KevindWebSocketMessage) {
@@ -559,6 +565,7 @@ actor KevindWebSocketClient {
         guard let frame = try? decoder.decode(KevindInboundEnvelope.self, from: payloadData) else {
             return
         }
+        reconnectAttempt = 0
 
         if let requestID = frame.id, let pending = pendingRequests.removeValue(forKey: requestID) {
             pending.timeoutTask?.cancel()
