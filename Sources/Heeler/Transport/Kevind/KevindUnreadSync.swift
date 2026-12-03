@@ -95,10 +95,10 @@ private struct KevindRawWatermark: Decodable {
         let ts: Int64
         if let updatedAtMs {
             ts = updatedAtMs
-        } else if let updatedAt {
-            ts = updatedAt > 1e12 || updatedAt >= 10_000_000_000 ? Int64(updatedAt) : Int64(updatedAt * 1000.0)
-        } else if let at {
-            ts = at > 1e12 || at >= 10_000_000_000 ? Int64(at) : Int64(at * 1000.0)
+        } else if let updatedAt, updatedAt.isFinite {
+            ts = Int64(updatedAt)
+        } else if let at, at.isFinite {
+            ts = Int64(at)
         } else {
             ts = 0
         }
