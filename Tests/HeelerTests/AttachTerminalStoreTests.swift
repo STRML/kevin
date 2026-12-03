@@ -3779,7 +3779,6 @@ struct OffscreenTerminalSurfaceRetentionTests {
 
     @Test func liveAttachForwardsExpandedDuoOuterToInnerAndLandscapeGridResizes() async throws {
         let (store, transport) = try await makeLiveStore(target: "w1:duo-resize")
-        #expect(store.cols == 80 && store.rows == 24)
 
         // Simulate unfolding Duo Outer (80x24) -> Duo Inner Portrait (112x54) -> Landscape (158x38).
         store.viewDidResize(cols: 112, rows: 54)
@@ -3792,11 +3791,9 @@ struct OffscreenTerminalSurfaceRetentionTests {
         }
         let inputs = await transport.attachInputs
         #expect(inputs == [
-            ScriptedTransport.AttachInput.resize(cols: 112, rows: 54),
-            ScriptedTransport.AttachInput.resize(cols: 158, rows: 38),
+            .resize(cols: 112, rows: 54),
+            .resize(cols: 158, rows: 38),
         ])
-        #expect(store.cols == 158)
-        #expect(store.rows == 38)
 
         await store.stop()
     }

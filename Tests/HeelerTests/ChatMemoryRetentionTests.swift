@@ -528,11 +528,14 @@ struct ChatMemoryRetentionTests {
         let members: [ProjectedSwarmMember] = [
             ProjectedSwarmMember(
                 name: "coordinator", conversationId: coordinatorID, role: "coordinator",
-                model: "opus", workspaceMode: "inherit", wakeMode: "anything", status: "waiting"),
+                model: "opus", workspaceMode: "inherit", wakeMode: "anything", status: "waiting",
+                isKilled: nil, isStuck: nil, steps: nil, posts: nil, unread: nil,
+                lastReadSeq: nil, lastPostSeq: nil, activity: nil, failure: nil, channels: nil, updatedAt: nil),
             ProjectedSwarmMember(
                 name: "worker-1", conversationId: workerID, role: "worker",
                 model: "flash", workspaceMode: "share", wakeMode: "mentions", status: "working",
-                activity: "Running checks"),
+                isKilled: nil, isStuck: nil, steps: nil, posts: nil, unread: nil,
+                lastReadSeq: nil, lastPostSeq: nil, activity: "Running checks", failure: nil, channels: nil, updatedAt: nil),
         ]
         let overviewJSON: JSONValue = .object([
             "as_of_seq": .number(2),
@@ -543,14 +546,14 @@ struct ChatMemoryRetentionTests {
             ProjectedSwarmResponse(
                 title: "Perf Swarm", rev: 1, reset: true, head: 2, members: members,
                 posts: [
-                    ProjectedSwarmPost(seq: 1, agent: "coordinator", text: "@worker-1 start", time: "2026-12-03 10:00:00", kind: "brief", channel: "main"),
-                    ProjectedSwarmPost(seq: 2, agent: "worker-1", text: "@coordinator working", time: "2026-12-03 10:00:05", kind: nil, channel: "main"),
+                    ProjectedSwarmPost(seq: 1, rev: 1, agent: "coordinator", text: "@worker-1 start", time: "2026-12-03 10:00:00", kind: "brief", channel: "main", isControl: nil, control: nil),
+                    ProjectedSwarmPost(seq: 2, rev: 1, agent: "worker-1", text: "@coordinator working", time: "2026-12-03 10:00:05", kind: nil, channel: "main", isControl: nil, control: nil),
                 ],
                 overview: overviewJSON),
             ProjectedSwarmResponse(
                 title: "Perf Swarm", rev: 2, reset: false, head: 3, members: members,
                 posts: [
-                    ProjectedSwarmPost(seq: 3, agent: "worker-1", text: "@coordinator [done] finished", time: "2026-12-03 10:00:10", kind: nil, channel: "main"),
+                    ProjectedSwarmPost(seq: 3, rev: 2, agent: "worker-1", text: "@coordinator [done] finished", time: "2026-12-03 10:00:10", kind: nil, channel: "main", isControl: nil, control: nil),
                 ],
                 overview: overviewJSON),
             ProjectedSwarmResponse(

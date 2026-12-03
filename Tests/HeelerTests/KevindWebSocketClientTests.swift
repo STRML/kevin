@@ -379,7 +379,7 @@ struct KevindWebSocketClientTests {
         let store = UnreadAgentsStore(defaults: UserDefaults(suiteName: "kevind-ws-unread-\(UUID())")!)
         let agentA = ConsoleAgent.ID(hostID: Self.hostID, paneID: "w1:p1")
         let agentB = ConsoleAgent.ID(hostID: Self.hostID, paneID: "w1:p2")
-        let sentMessages = Mutex<[(ch: String, op: String, data: [String: Any])] >([])
+        let sentMessages = Mutex<[(ch: String, op: String, opField: String?, unread: Bool?, agentId: String?)]>([])
 
         let factory = ScriptedWebSocketFactory { _, _, _ in
             FakeWebSocketConnection { text, conn in
@@ -390,7 +390,14 @@ struct KevindWebSocketClientTests {
                     let op = obj["op"] as? String
                 else { return }
                 let data = obj["data"] as? [String: Any] ?? [:]
-                sentMessages.withLock { $0.append((ch, op, data)) }
+                let entry = (
+                    ch: ch,
+                    op: op,
+                    opField: data["op"] as? String,
+                    unread: data["unread"] as? Bool,
+                    agentId: data["agentId"] as? String
+                )
+                sentMessages.withLock { $0.append(entry) }
 
                 if ch == "unread", op == "get" {
                     let reply = """
@@ -438,8 +445,8 @@ struct KevindWebSocketClientTests {
         let sent = sentMessages.withLock { $0 }
         #expect(!sent.contains { $0.op == "subscribe" && $0.ch == "unread" })
         let setCall = try #require(sent.last { $0.ch == "unread" && $0.op == "set" })
-        #expect(setCall.data["op"] as? String == "markRead")
-        #expect(setCall.data["unread"] as? Bool == false)
-        #expect(setCall.data["agentId"] as? String == KevindUnreadWatermark.wireID(for: agentA))
+        #expect(setCall.opField == "markRead")
+        #expect(setCall.unread == false)
+        #expect(setCall.agentId == KevindUnreadWatermark.wireID(for: agentA))
     }
 }
