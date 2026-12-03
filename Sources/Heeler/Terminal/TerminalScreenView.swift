@@ -1448,9 +1448,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         }
     }
 
-    /// Grows the cell until the Host's columns fill the width, and goes back
-    /// to the text size once there is no such limit. Reads the cell the surface
-    /// measured, so it waits for the measurement after each change.
+    /// Fits the Host's full row inside the drawable width. The user's font is
+    /// the floor; when it cannot fit, the engine reports its own grid to the Host.
     private func fitToHostColumns() {
         guard !isApplyingFont, !isAwaitingFitMetrics, let cellPixels, bounds.width > 0 else { return }
         let viewPixels = gridPointMapper.drawableWidthPixels
