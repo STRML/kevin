@@ -366,8 +366,8 @@ struct TerminalWidthFitTests {
             }
             for x in 0..<cg.width {
                 let r = Int(bytes[x * 4]), g = Int(bytes[x * 4 + 1]), b = Int(bytes[x * 4 + 2])
-                if min(g, b) - r > 90 { cyan += 1; lastCyan = x }
-                if min(r, b) - g > 90 { magenta += 1; lastMagenta = x }
+                if min(g, b) > 180 && min(g, b) - r > 90 && abs(g - b) < 50 { cyan += 1; lastCyan = x }
+                if min(r, b) > 180 && min(r, b) - g > 90 && abs(r - b) < 50 { magenta += 1; lastMagenta = x }
             }
             let pad = Int((view.gridPointMapper.gridOrigin.x * format.scale).rounded())
             let fullPair = cyan > 0 && cyan == magenta && lastMagenta - lastCyan == magenta
@@ -395,14 +395,21 @@ struct TerminalWidthFitTests {
         while view.measuredGrid == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         try #require(view.measuredGrid != nil)
         let esc = "\u{1b}["
-        let cells = esc + "?1049h" + esc + "1;59H" + esc + "38;2;0;255;255;48;2;0;255;255mX"
+        view.receive(Data((esc + "?1049h" + esc + "?25l").utf8))
+        let cells = esc + "2J" + esc + "1;59H" + esc + "38;2;0;255;255;48;2;0;255;255mX"
             + esc + "38;2;255;0;255;48;2;255;0;255mX" + esc + "0m" + esc + "H"
         view.receive(Data(cells.utf8))
         let frames = EdgeFrames(view: view)
         let link = CADisplayLink(target: frames, selector: #selector(EdgeFrames.tick))
         link.add(to: .main, forMode: .common)
         defer { link.invalidate() }
-        while frames.samples.last?.width ?? 0 == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        // The renderer can announce the new pitch before the terminal has resized
+        // its character grid. Place the markers after the initial grid accepts
+        // column 59. Once calibrated, observe the same cells through the resize.
+        while frames.samples.last?.width ?? 0 == 0, ContinuousClock.now < deadline {
+            view.receive(Data(cells.utf8))
+            try await Task.sleep(for: .milliseconds(40))
+        }
         let before = try #require(frames.samples.last?.width)
         if before == 0 {
             let evidence = FileManager.default.temporaryDirectory.appendingPathComponent("widthclip-initial.png")
