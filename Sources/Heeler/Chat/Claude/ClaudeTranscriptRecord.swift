@@ -19,25 +19,27 @@ enum ClaudeLine: Sendable, Equatable {
     static let chainTypes: Set<String> = ["user", "assistant", "system", "attachment", "progress"]
 
     static func decode(_ line: ChatLine) -> ClaudeLine {
-        guard !line.isTruncated,
-            let raw = try? JSONDecoder().decode(RawLine.self, from: line.data),
-            let type = raw.type
-        else { return .invalid }
-        if chainTypes.contains(type) {
-            guard let uuid = raw.uuid else { return .invalid }
-            return .record(ClaudeRecord(raw, type: type, uuid: uuid, line: line))
+        autoreleasepool {
+            guard !line.isTruncated,
+                let raw = try? JSONDecoder().decode(RawLine.self, from: line.data),
+                let type = raw.type
+            else { return .invalid }
+            if chainTypes.contains(type) {
+                guard let uuid = raw.uuid else { return .invalid }
+                return .record(ClaudeRecord(raw, type: type, uuid: uuid, line: line))
+            }
+            // A type this adapter has never seen that still sits on the tree is
+            // kept as an opaque link, so the records below it stay reachable.
+            if let uuid = raw.uuid, raw.hasParentKey, !ClaudeMetadata.knownTypes.contains(type) {
+                return .record(
+                    ClaudeRecord(
+                        uuid: uuid, parentUUID: raw.parentUUID, kind: .unknown(type),
+                        byteOffset: line.offset, byteLength: line.length,
+                        isSidechain: raw.isSidechain ?? false, agentID: raw.agentID,
+                        sessionID: raw.sessionID))
+            }
+            return .metadata(ClaudeMetadata(raw, type: type))
         }
-        // A type this adapter has never seen that still sits on the tree is
-        // kept as an opaque link, so the records below it stay reachable.
-        if let uuid = raw.uuid, raw.hasParentKey, !ClaudeMetadata.knownTypes.contains(type) {
-            return .record(
-                ClaudeRecord(
-                    uuid: uuid, parentUUID: raw.parentUUID, kind: .unknown(type),
-                    byteOffset: line.offset, byteLength: line.length,
-                    isSidechain: raw.isSidechain ?? false, agentID: raw.agentID,
-                    sessionID: raw.sessionID))
-        }
-        return .metadata(ClaudeMetadata(raw, type: type))
     }
 }
 
@@ -383,6 +385,22 @@ extension ClaudeRecord {
     /// The most `content` a system record keeps. Local command output can be
     /// long; a notice shows a capped part of it.
     static let systemContentCap = 16 * 1_024
+    static let thinkingContentCap = 16 * 1_024
+    static let queuedCommandTextCap = 32 * 1_024
+    static let toolCommandCap = 32 * 1_024
+    static let toolFieldCap = 8 * 1_024
+    static let toolPromptCap = 4 * 1_024
+    static let toolPlanCap = 64 * 1_024
+
+    static func capUTF8(_ text: String, bytes limit: Int) -> String {
+        let utf8 = text.utf8
+        guard utf8.count > limit else { return text }
+        var index = utf8.index(utf8.startIndex, offsetBy: limit)
+        while index > text.startIndex, index.samePosition(in: text) == nil {
+            utf8.formIndex(before: &index)
+        }
+        return String(text[..<index])
+    }
 
     fileprivate init(_ raw: RawLine, type: String, uuid: String, line: ChatLine) {
         let kind: Kind =
@@ -400,7 +418,7 @@ extension ClaudeRecord {
             teamName: raw.teamName, agentID: raw.agentID, sessionID: raw.sessionID, timestamp: raw.timestamp)
         switch kind {
         case .user, .assistant:
-            blocks = raw.message?.content.map(ClaudeContentBlock.init) ?? []
+            var decodedBlocks = raw.message?.content.map(ClaudeContentBlock.init) ?? []
             messageID = raw.message?.id
             model = raw.message?.model
             effort = raw.effort
@@ -413,6 +431,17 @@ extension ClaudeRecord {
             isCompactSummary = (raw.isCompactSummary ?? false) || (raw.isVisibleInTranscriptOnly ?? false)
             interruptedMessageID = raw.interruptedMessageId
             cwd = raw.cwd
+            if kind == .user, !isCompactSummary {
+                if sourceToolUseID != nil {
+                    decodedBlocks.removeAll { if case .text = $0 { true } else { false } }
+                } else if isMeta, !ClaudeTranscriptProjection.visibleMetaOrigins.contains(originKind ?? "") {
+                    decodedBlocks.removeAll { block in
+                        guard case .text(let text) = block else { return false }
+                        return ClaudeTranscriptProjection.imageSourcePath(in: text) == nil
+                    }
+                }
+            }
+            blocks = decodedBlocks
             if blocks.contains(where: { if case .toolResult = $0 { true } else { false } }) {
                 toolResult = ClaudeToolResultDetails(
                     denialKind: raw.toolDenialKind, userFeedback: raw.userFeedback,
@@ -421,7 +450,7 @@ extension ClaudeRecord {
             }
         case .system:
             system = ClaudeSystemDetails(
-                content: raw.content.map { String($0.prefix(Self.systemContentCap)) },
+                content: raw.content.map { Self.capUTF8($0, bytes: Self.systemContentCap) },
                 logicalParentUUID: raw.logicalParentUUID,
                 compaction: raw.compactMetadata.map(ClaudeCompaction.init),
                 retractedMessageUUIDs: raw.retractedMessageUuids ?? [],
@@ -432,7 +461,7 @@ extension ClaudeRecord {
                             name: $0.hasPrefix("/") ? String($0.dropFirst()) : $0, arguments: run.args ?? "")
                     }
                 },
-                scheduledPrompt: raw.prompt.map { String($0.prefix(Self.systemContentCap)) },
+                scheduledPrompt: raw.prompt.map { Self.capUTF8($0, bytes: Self.systemContentCap) },
                 hasTurnMessageCount: raw.hasTurnMessageCount,
                 pendingWorkflowCount: raw.pendingWorkflowCount,
                 pendingBackgroundAgentCount: raw.pendingBackgroundAgentCount)
@@ -441,8 +470,9 @@ extension ClaudeRecord {
             var details = ClaudeAttachmentDetails(planFilePath: rawAttachment.planFilePath)
             if attachmentType == "queued_command" {
                 let blocks = rawAttachment.prompt ?? []
+                let joined = blocks.compactMap { $0.type == "text" ? $0.text : nil }.joined(separator: "\n")
                 details.queuedCommand = ClaudeQueuedCommand(
-                    text: blocks.compactMap { $0.type == "text" ? $0.text : nil }.joined(separator: "\n"),
+                    text: Self.capUTF8(joined, bytes: Self.queuedCommandTextCap),
                     imageCount: blocks.filter { $0.type == "image" }.count,
                     imagePaths: (rawAttachment.inlinedImagePaths ?? []).filter { !$0.isEmpty },
                     sourceUUID: rawAttachment.sourceUUID.flatMap { $0.isEmpty ? nil : $0 },
@@ -467,14 +497,16 @@ extension ClaudeContentBlock {
         case "text":
             self = .text(raw.text ?? "")
         case "thinking":
-            self = .thinking(raw.thinking ?? "")
+            self = .thinking(
+                ClaudeRecord.capUTF8(raw.thinking ?? "", bytes: ClaudeRecord.thinkingContentCap))
         case "redacted_thinking":
             self = .redactedThinking
         case "tool_use", "server_tool_use":
+            let toolName = raw.name ?? ""
             self = .toolUse(
                 ClaudeToolUse(
-                    id: raw.id ?? "", name: raw.name ?? "",
-                    input: raw.input.map(ClaudeToolInput.init) ?? ClaudeToolInput()))
+                    id: raw.id ?? "", name: toolName,
+                    input: raw.input.map { ClaudeToolInput($0, toolName: toolName) } ?? ClaudeToolInput()))
         case "tool_result":
             let parts = raw.content ?? []
             let text = parts.compactMap { $0.type == "text" ? $0.text : nil }.joined(separator: "\n")
@@ -494,12 +526,24 @@ extension ClaudeContentBlock {
 }
 
 extension ClaudeToolInput {
-    fileprivate init(_ raw: RawToolInput) {
+    fileprivate init(_ raw: RawToolInput, toolName: String) {
+        let prompt: String? =
+            switch toolName {
+            case "Agent", "Task":
+                nil
+            default:
+                raw.prompt.map { ClaudeRecord.capUTF8($0, bytes: ClaudeRecord.toolPromptCap) }
+            }
         self.init(
-            command: raw.command, description: raw.description,
-            filePath: raw.filePath ?? raw.notebookPath, path: raw.path, pattern: raw.pattern,
-            url: raw.url, query: raw.query, prompt: raw.prompt, subagentType: raw.subagentType,
-            plan: raw.plan, planFilePath: raw.planFilePath,
+            command: raw.command.map { ClaudeRecord.capUTF8($0, bytes: ClaudeRecord.toolCommandCap) },
+            description: raw.description.map { ClaudeRecord.capUTF8($0, bytes: ClaudeRecord.toolFieldCap) },
+            filePath: raw.filePath ?? raw.notebookPath, path: raw.path,
+            pattern: raw.pattern.map { ClaudeRecord.capUTF8($0, bytes: ClaudeRecord.toolFieldCap) },
+            url: raw.url.map { ClaudeRecord.capUTF8($0, bytes: ClaudeRecord.toolFieldCap) },
+            query: raw.query.map { ClaudeRecord.capUTF8($0, bytes: ClaudeRecord.toolFieldCap) },
+            prompt: prompt, subagentType: raw.subagentType,
+            plan: raw.plan.map { ClaudeRecord.capUTF8($0, bytes: ClaudeRecord.toolPlanCap) },
+            planFilePath: raw.planFilePath,
             questions: (raw.questions ?? []).compactMap { question in
                 guard let text = question.question else { return nil }
                 return ChatQuestion(
@@ -511,8 +555,10 @@ extension ClaudeToolInput {
                     },
                     isMultiSelect: question.multiSelect ?? false)
             },
-            todos: raw.todos?.compactMap(ClaudeTodo.init), skill: raw.skill, arguments: raw.args,
-            teammateName: raw.name, subject: raw.subject, taskID: raw.taskId, status: raw.status, planContent: raw.planContent,
+            todos: raw.todos?.compactMap(ClaudeTodo.init), skill: raw.skill,
+            arguments: raw.args.map { ClaudeRecord.capUTF8($0, bytes: ClaudeRecord.toolFieldCap) },
+            teammateName: raw.name, subject: raw.subject, taskID: raw.taskId, status: raw.status,
+            planContent: raw.planContent.map { ClaudeRecord.capUTF8($0, bytes: ClaudeRecord.toolPlanCap) },
             messageRecipient: raw.messageRecipient)
     }
 }
@@ -563,8 +609,10 @@ extension ClaudeToolUseResult {
         if let report = raw.contentBlocks?.compactMap({ $0.type == "text" ? $0.text : nil }), !report.isEmpty {
             agentReport = ChatToolPreview(capping: report.joined(separator: "\n"))
         }
-        answers = raw.answers ?? [:]
-        plan = raw.plan
+        answers = (raw.answers ?? [:]).mapValues {
+            ClaudeRecord.capUTF8($0, bytes: ClaudeRecord.toolFieldCap)
+        }
+        plan = raw.plan.map { ClaudeRecord.capUTF8($0, bytes: ClaudeRecord.toolPlanCap) }
         todos = raw.newTodos?.compactMap(ClaudeTodo.init)
     }
 
@@ -679,60 +727,91 @@ private struct RawLine: Decodable {
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        type = c.lenient(String.self, .type)
-        subtype = c.lenient(String.self, .subtype)
+        guard let decodedType = c.lenient(String.self, .type) else { return }
+        type = decodedType
+        if ClaudeMetadata.knownTypes.contains(decodedType) {
+            switch decodedType {
+            case "custom-title":
+                customTitle = c.lenient(String.self, .customTitle)
+            case "ai-title":
+                aiTitle = c.lenient(String.self, .aiTitle)
+            case "summary":
+                summary = c.lenient(String.self, .summary)
+            case "permission-mode":
+                permissionMode = c.lenient(String.self, .permissionMode)
+            case "relocated":
+                relocatedCwd = c.lenient(String.self, .relocatedCwd)
+            case "continued-in":
+                continuedInSessionID = c.lenient(String.self, .continuedInSessionId)
+            case "queue-operation":
+                operation = c.lenient(String.self, .operation)
+                timestamp = c.lenient(String.self, .timestamp)
+                if let stringContent = c.lenient(String.self, .content) {
+                    content = stringContent
+                } else if let blocks = RawBlock.blocks(in: c, .content) {
+                    let joined = blocks.compactMap { $0.type == "text" ? $0.text : nil }.joined(separator: "\n")
+                    content = joined.isEmpty ? nil : joined
+                }
+            default:
+                break
+            }
+            return
+        }
+
         uuid = c.lenient(String.self, .uuid)
         parentUUID = c.lenient(String.self, .parentUuid)
         hasParentKey = c.contains(.parentUuid)
-        logicalParentUUID = c.lenient(String.self, .logicalParentUuid)
         isSidechain = c.lenient(Bool.self, .isSidechain)
-        isMeta = c.lenient(Bool.self, .isMeta)
         teamName = c.lenient(String.self, .teamName)
         agentID = c.lenient(String.self, .agentId)
         sessionID = c.lenient(String.self, .sessionId)
-        message = c.lenient(RawMessage.self, .message)
-        apiBlockIndex = c.lenient(Int.self, .apiBlockIndex)
-        thinkingDurationMs = c.lenient(Int.self, .thinkingDurationMs)
-        effort = c.lenient(String.self, .effort)
-        isApiErrorMessage = c.lenient(Bool.self, .isApiErrorMessage)
-        promptSource = c.lenient(String.self, .promptSource)
-        origin = c.lenient(RawOrigin.self, .origin)
-        sourceToolUseID = c.lenient(String.self, .sourceToolUseID)
-        isCompactSummary = c.lenient(Bool.self, .isCompactSummary)
-        isVisibleInTranscriptOnly = c.lenient(Bool.self, .isVisibleInTranscriptOnly)
-        interruptedMessageId = c.lenient(String.self, .interruptedMessageId)
-        toolUseResult = c.lenient(RawToolUseResult.self, .toolUseResult)
-        toolDenialKind = c.lenient(String.self, .toolDenialKind)
-        userFeedback = c.lenient(String.self, .userFeedback)
-        // A reason string in 2.1.291 (`stream-closed`); a flag is accepted too.
-        toolDenialUnanswered =
-            c.lenient(Bool.self, .toolDenialUnanswered)
-            ?? c.lenient(String.self, .toolDenialUnanswered).map { !$0.isEmpty } ?? false
-        if let stringContent = c.lenient(String.self, .content) {
-            content = stringContent
-        } else if type == "queue-operation", let blocks = RawBlock.blocks(in: c, .content) {
-            let joined = blocks.compactMap { $0.type == "text" ? $0.text : nil }.joined(separator: "\n")
-            content = joined.isEmpty ? nil : joined
-        }
-        compactMetadata = c.lenient(RawCompactMetadata.self, .compactMetadata)
-        retractedMessageUuids = c.lenient([String].self, .retractedMessageUuids)
-        originalModel = c.lenient(String.self, .originalModel)
-        fallbackModel = c.lenient(String.self, .fallbackModel)
-        prompt = c.lenient(String.self, .prompt)
-        commandRun = c.lenient(RawCommandRun.self, .commandRun)
-        attachment = c.lenient(RawAttachment.self, .attachment)
-        customTitle = c.lenient(String.self, .customTitle)
-        aiTitle = c.lenient(String.self, .aiTitle)
-        summary = c.lenient(String.self, .summary)
-        permissionMode = c.lenient(String.self, .permissionMode)
-        relocatedCwd = c.lenient(String.self, .relocatedCwd)
-        continuedInSessionID = c.lenient(String.self, .continuedInSessionId)
-        operation = c.lenient(String.self, .operation)
-        cwd = c.lenient(String.self, .cwd)
+        guard ClaudeLine.chainTypes.contains(decodedType) else { return }
+
+        isMeta = c.lenient(Bool.self, .isMeta)
         timestamp = c.lenient(String.self, .timestamp)
-        hasTurnMessageCount = c.lenient(Int.self, .messageCount) != nil
-        pendingWorkflowCount = c.lenient(Int.self, .pendingWorkflowCount)
-        pendingBackgroundAgentCount = c.lenient(Int.self, .pendingBackgroundAgentCount)
+        switch decodedType {
+        case "progress":
+            return
+        case "system":
+            subtype = c.lenient(String.self, .subtype)
+            content = c.lenient(String.self, .content)
+            logicalParentUUID = c.lenient(String.self, .logicalParentUuid)
+            compactMetadata = c.lenient(RawCompactMetadata.self, .compactMetadata)
+            retractedMessageUuids = c.lenient([String].self, .retractedMessageUuids)
+            originalModel = c.lenient(String.self, .originalModel)
+            fallbackModel = c.lenient(String.self, .fallbackModel)
+            prompt = c.lenient(String.self, .prompt)
+            commandRun = c.lenient(RawCommandRun.self, .commandRun)
+            hasTurnMessageCount = c.lenient(Int.self, .messageCount) != nil
+            pendingWorkflowCount = c.lenient(Int.self, .pendingWorkflowCount)
+            pendingBackgroundAgentCount = c.lenient(Int.self, .pendingBackgroundAgentCount)
+        case "attachment":
+            attachment = c.lenient(RawAttachment.self, .attachment)
+        case "user", "assistant":
+            message = c.lenient(RawMessage.self, .message)
+            apiBlockIndex = c.lenient(Int.self, .apiBlockIndex)
+            thinkingDurationMs = c.lenient(Int.self, .thinkingDurationMs)
+            effort = c.lenient(String.self, .effort)
+            isApiErrorMessage = c.lenient(Bool.self, .isApiErrorMessage)
+            promptSource = c.lenient(String.self, .promptSource)
+            origin = c.lenient(RawOrigin.self, .origin)
+            sourceToolUseID = c.lenient(String.self, .sourceToolUseID)
+            isCompactSummary = c.lenient(Bool.self, .isCompactSummary)
+            isVisibleInTranscriptOnly = c.lenient(Bool.self, .isVisibleInTranscriptOnly)
+            interruptedMessageId = c.lenient(String.self, .interruptedMessageId)
+            toolDenialKind = c.lenient(String.self, .toolDenialKind)
+            userFeedback = c.lenient(String.self, .userFeedback)
+            // A reason string in 2.1.291 (`stream-closed`); a flag is accepted too.
+            toolDenialUnanswered =
+                c.lenient(Bool.self, .toolDenialUnanswered)
+                ?? c.lenient(String.self, .toolDenialUnanswered).map { !$0.isEmpty } ?? false
+            cwd = c.lenient(String.self, .cwd)
+            if message?.content.contains(where: { $0.type == "tool_result" }) == true {
+                toolUseResult = c.lenient(RawToolUseResult.self, .toolUseResult)
+            }
+        default:
+            break
+        }
     }
 }
 
@@ -796,16 +875,25 @@ private struct RawBlock: Decodable {
     init(from decoder: any Decoder) throws {
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
         type = c.lenient(String.self, .type)
-        text = c.lenient(String.self, .text)
-        thinking = c.lenient(String.self, .thinking)
-        id = c.lenient(String.self, .id)
-        name = c.lenient(String.self, .name)
-        input = c.lenient(RawToolInput.self, .input)
-        toolUseID = c.lenient(String.self, .toolUseID)
-        content = Self.blocks(in: c, .content)
-        isError = c.lenient(Bool.self, .isError)
-        from = c.lenient(Model.self, .from)
-        to = c.lenient(Model.self, .to)
+        switch type {
+        case "text":
+            text = c.lenient(String.self, .text)
+        case "thinking":
+            thinking = c.lenient(String.self, .thinking)
+        case "tool_use", "server_tool_use":
+            id = c.lenient(String.self, .id)
+            name = c.lenient(String.self, .name)
+            input = c.lenient(RawToolInput.self, .input)
+        case "tool_result":
+            toolUseID = c.lenient(String.self, .toolUseID)
+            content = Self.blocks(in: c, .content)
+            isError = c.lenient(Bool.self, .isError)
+        case "fallback":
+            from = c.lenient(Model.self, .from)
+            to = c.lenient(Model.self, .to)
+        default:
+            break
+        }
     }
 
     /// A string reads as one text block.
@@ -989,8 +1077,9 @@ private struct RawToolUseResult: Decodable {
         persistedOutputPath = c.lenient(String.self, .persistedOutputPath)
         type = c.lenient(String.self, .type)
         filePath = c.lenient(String.self, .filePath)
-        contentText = c.lenient(String.self, .content)
-        if contentText == nil {
+        if type == "create" {
+            contentText = c.lenient(String.self, .content)
+        } else {
             contentBlocks = c.lenient([RawBlock].self, .content)
         }
         structuredPatch = c.lenient([Hunk].self, .structuredPatch)

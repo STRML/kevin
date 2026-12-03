@@ -54,18 +54,49 @@ enum ChatTimelineProjection {
         }
 
         private var entries: [ChatRowID: (key: Key, entry: Entry)] = [:]
+        private var accessOrder: [ChatRowID] = []
+        private let maximumEntries: Int
+
+        init(maximumEntries: Int = 160) {
+            self.maximumEntries = max(1, maximumEntries)
+        }
+
+        var count: Int { entries.count }
 
         func lookup(id: ChatRowID, key: Key) -> Entry? {
             guard let cached = entries[id], cached.key == key else { return nil }
+            touch(id)
             return cached.entry
         }
 
         func store(id: ChatRowID, key: Key, entry: Entry) {
             entries[id] = (key, entry)
+            touch(id)
+            evictIfNeeded()
+        }
+
+        func prune(keeping activeIDs: Set<ChatRowID>) {
+            guard !entries.isEmpty else { return }
+            entries = entries.filter { activeIDs.contains($0.key) }
+            accessOrder.removeAll { entries[$0] == nil }
         }
 
         func removeAll() {
             entries.removeAll()
+            accessOrder.removeAll()
+        }
+
+        private func touch(_ id: ChatRowID) {
+            if accessOrder.last == id { return }
+            accessOrder.removeAll { $0 == id }
+            accessOrder.append(id)
+        }
+
+        private func evictIfNeeded() {
+            while entries.count > maximumEntries, let oldest = accessOrder.first {
+                accessOrder.removeFirst()
+                entries.removeValue(forKey: oldest)
+            }
         }
     }
 

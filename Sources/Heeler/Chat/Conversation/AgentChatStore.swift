@@ -954,6 +954,9 @@ final class AgentChatStore {
         stopLoop()
         startLoop(afterPause: true)
         blocked.hide()
+        Task { [engine] in
+            await engine?.shedInactiveMemory()
+        }
     }
 
     /// Tells a stall report what this Chat holds while it is on screen.
@@ -1042,6 +1045,9 @@ final class AgentChatStore {
         swarmBoard?.reset()
         if !outputs.isEmpty {
             outputs = ChatToolOutputs()
+        }
+        Task { [engine] in
+            await engine?.shedInactiveMemory()
         }
     }
 

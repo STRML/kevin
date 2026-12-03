@@ -184,7 +184,9 @@ actor ChatRowBuilder {
             guard let base = buffer.baseAddress else { return }
             let slots = ParseSlots(base: base)
             DispatchQueue.concurrentPerform(iterations: texts.count) { index in
-                slots.base[index] = ChatMarkdown.blocks(from: texts[index])
+                slots.base[index] = autoreleasepool {
+                    ChatMarkdown.blocks(from: texts[index])
+                }
             }
         }
         var parsed: [ChatEntryID: [ChatMarkdownBlock]] = [:]
