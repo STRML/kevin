@@ -388,9 +388,13 @@ struct CodexRawFileChange: Decodable {
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodexKey.self)
         type = container.lenient("type")
-        content = container.lenient("content")
-        unifiedDiff = container.lenient("unified_diff")
         movePath = container.lenient("move_path")
+        switch type {
+        case "add", "delete":
+            content = container.lenient("content")
+        default:
+            unifiedDiff = container.lenient("unified_diff")
+        }
     }
 }
 
@@ -518,46 +522,94 @@ struct CodexRawItem: Decodable {
         let container = try decoder.container(keyedBy: CodexKey.self)
         type = container.lenient("type")
         id = container.lenient("id")
-        kind = container.lenient("kind")
-        content = container.lenient("content", as: CodexLossyArray<CodexRawPart>.self)?.elements
-        phase = container.lenient("phase")
-        delivery = container.lenient("delivery")
-        questions = container.lenient("questions", as: CodexLossyArray<CodexRawAsyncQuestion>.self)?.elements
-        summaryText = container.lenient("summary_text", as: CodexLossyArray<String>.self)?.elements
-        text = container.lenient("text")
-        fragments = container.lenient("fragments", as: CodexLossyArray<CodexRawHookFragment>.self)?.elements
-        command = container.lenient("command", as: CodexLossyArray<String>.self)?.elements
-        cwd = container.lenient("cwd")
-        parsedCommands = container.lenient("parsed_cmd", as: CodexLossyArray<CodexRawParsedCommand>.self)?.elements
-        source = container.lenient("source")
-        status = container.lenient("status")
-        aggregatedOutput = container.lenient("aggregated_output")
-        exitCode = container.lenient("exit_code")
-        changes = container.lenient("changes", as: CodexLossyDictionary<CodexRawFileChange>.self)?.entries
-        stdout = container.lenient("stdout")
-        stderr = container.lenient("stderr")
-        server = container.lenient("server")
-        tool = container.lenient("tool")
-        namespace = container.lenient("namespace")
-        result = container.lenient("result")
-        // McpToolCall's error is `{message}`; DynamicToolCall's is a string.
-        errorMessage =
-            container.lenient("error", as: CodexRawError.self)?.message ?? container.lenient("error")
-        contentItems = container.lenient("content_items", as: CodexLossyArray<CodexRawPart>.self)?.elements
-        success = container.lenient("success")
-        prompt = container.lenient("prompt")
-        query = container.lenient("query")
-        action = container.lenient("action")
-        path = container.lenient("path")
-        revisedPrompt = container.lenient("revised_prompt") ?? container.lenient("revisedPrompt")
-        savedPath = container.lenient("saved_path") ?? container.lenient("savedPath")
-        durationMilliseconds = container.lenient("durationMs")
-            ?? container.lenient("duration", as: CodexRawDuration.self)?.milliseconds
-        agentPath = container.lenient("agent_path")
-        userFacingHint = container.lenient("user_facing_hint") ?? container.lenient("review")
-        reviewExplanation = container.lenient("review_output", as: CodexRawReviewOutput.self)?.explanation
-        name = container.lenient("name")
-        output = container.lenient("output")
+        guard let itemType = type else { return }
+        switch itemType {
+        case .userMessage:
+            content = container.lenient("content", as: CodexLossyArray<CodexRawPart>.self)?.elements
+        case .agentMessage:
+            content = container.lenient("content", as: CodexLossyArray<CodexRawPart>.self)?.elements
+            phase = container.lenient("phase")
+            delivery = container.lenient("delivery")
+            questions = container.lenient("questions", as: CodexLossyArray<CodexRawAsyncQuestion>.self)?.elements
+        case .reasoning:
+            summaryText = container.lenient("summary_text", as: CodexLossyArray<String>.self)?.elements
+        case .plan:
+            text = container.lenient("text")
+        case .contextCompaction:
+            break
+        case .hookPrompt:
+            fragments = container.lenient("fragments", as: CodexLossyArray<CodexRawHookFragment>.self)?.elements
+        case .commandExecution:
+            command = container.lenient("command", as: CodexLossyArray<String>.self)?.elements
+            cwd = container.lenient("cwd")
+            parsedCommands = container.lenient("parsed_cmd", as: CodexLossyArray<CodexRawParsedCommand>.self)?.elements
+            source = container.lenient("source")
+            status = container.lenient("status")
+            aggregatedOutput = container.lenient("aggregated_output")
+            exitCode = container.lenient("exit_code")
+        case .fileChange:
+            changes = container.lenient("changes", as: CodexLossyDictionary<CodexRawFileChange>.self)?.entries
+            status = container.lenient("status")
+            stdout = container.lenient("stdout")
+            stderr = container.lenient("stderr")
+        case .mcpToolCall:
+            status = container.lenient("status")
+            server = container.lenient("server")
+            tool = container.lenient("tool")
+            result = container.lenient("result")
+            errorMessage =
+                container.lenient("error", as: CodexRawError.self)?.message ?? container.lenient("error")
+        case .webSearch:
+            query = container.lenient("query")
+            action = container.lenient("action")
+        case .extension:
+            kind = container.lenient("kind")
+            switch kind {
+            case "image_gen.generation":
+                status = container.lenient("status")
+                revisedPrompt = container.lenient("revised_prompt") ?? container.lenient("revisedPrompt")
+                savedPath = container.lenient("saved_path") ?? container.lenient("savedPath")
+            case "clock.sleep":
+                durationMilliseconds = container.lenient("durationMs")
+                    ?? container.lenient("duration", as: CodexRawDuration.self)?.milliseconds
+            case "web.search":
+                query = container.lenient("query")
+                action = container.lenient("action")
+            default:
+                break
+            }
+        case .dynamicToolCall:
+            namespace = container.lenient("namespace")
+            tool = container.lenient("tool")
+            contentItems = container.lenient("content_items", as: CodexLossyArray<CodexRawPart>.self)?.elements
+            status = container.lenient("status")
+            success = container.lenient("success")
+            errorMessage =
+                container.lenient("error", as: CodexRawError.self)?.message ?? container.lenient("error")
+        case .functionCallOutput:
+            namespace = container.lenient("namespace")
+            name = container.lenient("name")
+            output = container.lenient("output")
+        case .imageView:
+            path = container.lenient("path")
+        case .imageGeneration:
+            status = container.lenient("status")
+            revisedPrompt = container.lenient("revised_prompt") ?? container.lenient("revisedPrompt")
+            savedPath = container.lenient("saved_path") ?? container.lenient("savedPath")
+        case .collabAgentToolCall:
+            tool = container.lenient("tool")
+            status = container.lenient("status")
+            prompt = container.lenient("prompt")
+        case .subAgentActivity:
+            agentPath = container.lenient("agent_path")
+            kind = container.lenient("kind")
+        case .enteredReviewMode:
+            userFacingHint = container.lenient("user_facing_hint") ?? container.lenient("review")
+        case .exitedReviewMode:
+            reviewExplanation = container.lenient("review_output", as: CodexRawReviewOutput.self)?.explanation
+        default:
+            break
+        }
     }
 }
 
@@ -629,49 +681,86 @@ struct CodexRawEvent: Decodable {
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodexKey.self)
         type = container.lenient("type")
-        turnID = container.lenient("turn_id")
-        rootTurnID = container.lenient("root_turn_id")
-        reason = container.lenient("reason")
-        errorMessage = container.lenient("error", as: CodexRawError.self)?.message
-        item = container.lenient("item")
-        startedAtMilliseconds = container.lenient("started_at_ms")
-        completedAtMilliseconds = container.lenient("completed_at_ms")
-        turnStartedAt = container.lenient("started_at")
-        turnCompletedAt = container.lenient("completed_at")
-        message = container.lenient("message")
-        kind = container.lenient("kind")
-        imageCount =
-            (container.lenient("images", as: CodexCount.self)?.count ?? 0)
-            + (container.lenient("file_ids", as: CodexCount.self)?.count ?? 0)
-        localImages = container.lenient("local_images", as: CodexLossyArray<String>.self)?.elements ?? []
-        audioCount =
-            (container.lenient("audio", as: CodexCount.self)?.count ?? 0)
-            + (container.lenient("local_audio", as: CodexCount.self)?.count ?? 0)
-        phase = container.lenient("phase")
-        delivery = container.lenient("delivery")
-        questions = container.lenient("questions", as: CodexLossyArray<CodexRawAsyncQuestion>.self)?.elements
-        text = container.lenient("text")
-        numTurns = container.lenient("num_turns")
-        callID = container.lenient("call_id")
-        stdout = container.lenient("stdout")
-        stderr = container.lenient("stderr")
-        success = container.lenient("success")
-        status = container.lenient("status")
-        changes = container.lenient("changes", as: CodexLossyDictionary<CodexRawFileChange>.self)?.entries
-        let invocation = container.lenient("invocation", as: CodexRawInvocation.self)
-        server = invocation?.server
-        tool = invocation?.tool
-        mcpResult = container.lenient("result")
-        query = container.lenient("query")
-        action = container.lenient("action")
-        revisedPrompt = container.lenient("revised_prompt")
-        savedPath = container.lenient("saved_path")
-        eventID = container.lenient("event_id")
-        agentPath = container.lenient("agent_path")
-        itemID = container.lenient("item_id")
-        userFacingHint = container.lenient("user_facing_hint")
-        reviewExplanation = container.lenient("review_output", as: CodexRawReviewOutput.self)?.explanation
-        threadSettings = container.lenient("thread_settings")
+        switch type {
+        case "task_started", "turn_started":
+            turnID = container.lenient("turn_id")
+            rootTurnID = container.lenient("root_turn_id")
+            turnStartedAt = container.lenient("started_at")
+            turnCompletedAt = container.lenient("completed_at")
+        case "task_complete", "turn_complete":
+            turnID = container.lenient("turn_id")
+            errorMessage = container.lenient("error", as: CodexRawError.self)?.message
+            turnStartedAt = container.lenient("started_at")
+            turnCompletedAt = container.lenient("completed_at")
+        case "turn_aborted":
+            turnID = container.lenient("turn_id")
+            reason = container.lenient("reason")
+            errorMessage = container.lenient("error", as: CodexRawError.self)?.message
+            turnStartedAt = container.lenient("started_at")
+            turnCompletedAt = container.lenient("completed_at")
+        case "thread_settings_applied":
+            threadSettings = container.lenient("thread_settings")
+        case "item_completed":
+            turnID = container.lenient("turn_id")
+            item = container.lenient("item")
+            startedAtMilliseconds = container.lenient("started_at_ms")
+            completedAtMilliseconds = container.lenient("completed_at_ms")
+        case "user_message":
+            message = container.lenient("message")
+            kind = container.lenient("kind")
+            imageCount =
+                (container.lenient("images", as: CodexCount.self)?.count ?? 0)
+                + (container.lenient("file_ids", as: CodexCount.self)?.count ?? 0)
+            localImages = container.lenient("local_images", as: CodexLossyArray<String>.self)?.elements ?? []
+            audioCount =
+                (container.lenient("audio", as: CodexCount.self)?.count ?? 0)
+                + (container.lenient("local_audio", as: CodexCount.self)?.count ?? 0)
+        case "agent_message":
+            message = container.lenient("message")
+            phase = container.lenient("phase")
+            delivery = container.lenient("delivery")
+            questions = container.lenient("questions", as: CodexLossyArray<CodexRawAsyncQuestion>.self)?.elements
+        case "agent_reasoning":
+            text = container.lenient("text")
+        case "thread_rolled_back":
+            numTurns = container.lenient("num_turns")
+        case "patch_apply_end":
+            turnID = container.lenient("turn_id")
+            callID = container.lenient("call_id")
+            stdout = container.lenient("stdout")
+            stderr = container.lenient("stderr")
+            success = container.lenient("success")
+            status = container.lenient("status")
+            changes = container.lenient("changes", as: CodexLossyDictionary<CodexRawFileChange>.self)?.entries
+        case "mcp_tool_call_end":
+            turnID = container.lenient("turn_id")
+            callID = container.lenient("call_id")
+            let invocation = container.lenient("invocation", as: CodexRawInvocation.self)
+            server = invocation?.server
+            tool = invocation?.tool
+            mcpResult = container.lenient("result")
+        case "web_search_end":
+            callID = container.lenient("call_id")
+            query = container.lenient("query")
+            action = container.lenient("action")
+        case "image_generation_end":
+            callID = container.lenient("call_id")
+            status = container.lenient("status")
+            revisedPrompt = container.lenient("revised_prompt")
+            savedPath = container.lenient("saved_path")
+        case "sub_agent_activity":
+            eventID = container.lenient("event_id")
+            agentPath = container.lenient("agent_path")
+            kind = container.lenient("kind")
+        case "entered_review_mode", "exited_review_mode":
+            turnID = container.lenient("turn_id")
+            itemID = container.lenient("item_id")
+            userFacingHint = container.lenient("user_facing_hint")
+            reviewExplanation = container.lenient("review_output", as: CodexRawReviewOutput.self)?.explanation
+        default:
+            // context_compacted and ignorable events carry no payload fields Chat uses.
+            break
+        }
     }
 }
 
@@ -728,18 +817,35 @@ struct CodexRawResponse: Decodable {
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodexKey.self)
         type = container.lenient("type")
-        id = container.lenient("id")
-        role = container.lenient("role")
-        name = container.lenient("name")
-        namespace = container.lenient("namespace")
-        arguments = container.lenient("arguments")
-        input = container.lenient("input")
-        callID = container.lenient("call_id")
-        output = container.lenient("output")
-        command = container.lenient("action", as: CodexRawShellAction.self)?.command
-        content = container.lenient("content", as: CodexLossyArray<CodexRawPart>.self)?.elements
-        turnID = container.lenient("internal_chat_message_metadata_passthrough", as: CodexRawPassthrough.self)?
-            .turnID
+        switch type {
+        case "function_call":
+            name = container.lenient("name")
+            namespace = container.lenient("namespace")
+            arguments = container.lenient("arguments")
+            callID = container.lenient("call_id")
+            turnID = container.lenient("internal_chat_message_metadata_passthrough", as: CodexRawPassthrough.self)?
+                .turnID
+        case "custom_tool_call":
+            name = container.lenient("name")
+            namespace = container.lenient("namespace")
+            input = container.lenient("input")
+            callID = container.lenient("call_id")
+            turnID = container.lenient("internal_chat_message_metadata_passthrough", as: CodexRawPassthrough.self)?
+                .turnID
+        case "local_shell_call":
+            name = container.lenient("name")
+            callID = container.lenient("call_id")
+            command = container.lenient("action", as: CodexRawShellAction.self)?.command
+        case "function_call_output", "custom_tool_call_output":
+            callID = container.lenient("call_id")
+            output = container.lenient("output")
+        case "message":
+            id = container.lenient("id")
+            role = container.lenient("role")
+            content = container.lenient("content", as: CodexLossyArray<CodexRawPart>.self)?.elements
+        default:
+            break
+        }
     }
 }
 

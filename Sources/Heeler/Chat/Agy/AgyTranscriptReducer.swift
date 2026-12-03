@@ -19,7 +19,7 @@ import Foundation
 struct AgyTranscriptReducer: ChatTranscriptReducer {
     static let revision = 9
 
-    private var steps: [UInt64: AgyStep] = [:]
+    private var stepOffsets: Set<UInt64> = []
     private var orderedSteps: [AgyStep] = []
     private var invalid: Set<UInt64> = []
     private var oversized: Set<UInt64> = []
@@ -50,7 +50,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
                 invalid.insert(line.offset)
                 continue
             }
-            let existed = steps.updateValue(step, forKey: line.offset) != nil
+            let existed = !stepOffsets.insert(line.offset).inserted
             upsertOrdered(step, existed: existed)
         }
     }
@@ -114,7 +114,7 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
         guard dropped > 0 || invalid.contains(where: { $0 < offset }) || oversized.contains(where: { $0 < offset })
         else { return }
         orderedSteps.removeFirst(dropped)
-        steps = steps.filter { $0.key >= offset }
+        stepOffsets = stepOffsets.filter { $0 >= offset }
         invalid = invalid.filter { $0 >= offset }
         oversized = oversized.filter { $0 >= offset }
         lineage = UUID()
@@ -152,7 +152,9 @@ struct AgyTranscriptReducer: ChatTranscriptReducer {
     }
 
     func output(of line: ChatLine, for tool: ChatToolActivity) -> ChatToolOutput? {
-        guard !line.isTruncated, let step = AgyStep.decode(line) else { return nil }
+        guard !line.isTruncated,
+            let step = AgyStep.decode(line, maxToolResultBytes: ChatToolPreview.expandedLimits.bytes)
+        else { return nil }
         switch step.kind {
         case .toolResult:
             // A result sent to the background tells the model how to follow

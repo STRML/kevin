@@ -75,6 +75,20 @@ enum CodexRecordDecoder {
     /// Tool outputs up to this size are decoded while following: question
     /// answers and legacy previews. Larger ones only resolve their call.
     static let outputDecodeLimit = 256 * 1_024
+    static let reasoningContentCap = 16 * 1_024
+    static let hookContentCap = 32 * 1_024
+    static let commandTitleCap = 8 * 1_024
+
+    static func capUTF8(_ text: String, bytes limit: Int) -> String {
+        guard limit >= 0 else { return "" }
+        let utf8 = text.utf8
+        guard utf8.count > limit else { return text }
+        var index = utf8.index(utf8.startIndex, offsetBy: limit)
+        while index > text.startIndex, index.samePosition(in: text) == nil {
+            utf8.formIndex(before: &index)
+        }
+        return String(text[..<index])
+    }
 
     /// The text Codex records when a question closes unanswered.
     static let cancelledQuestionOutput = "request_user_input was cancelled before receiving a response"
@@ -82,27 +96,29 @@ enum CodexRecordDecoder {
     static func decode(
         _ line: ChatLine, as classification: CodexLineClassification, in context: Context
     ) -> CodexLineOutcome {
-        switch classification.kind {
-        case .sessionMeta, .ignorable:
-            return shapeChecked(line)
-        case .compacted:
-            let outcome = shapeChecked(line)
-            guard outcome.isAccepted, context.dialect == .legacy else { return outcome }
-            return CodexLineOutcome(record: .compacted)
-        case .unknown(let type):
-            return .unknown(type)
-        case .unclassified:
-            return .invalid
-        case .event(let type):
-            return decodeEvent(type, line, context)
-        case .item(let type):
-            return decodeItem(CodexItemType(rawValue: type), line, context)
-        case .response(let type):
-            return decodeResponse(type, line, classification, context)
-        case .retainedContext(let type):
-            return decodeRetained(type, line)
-        case .turnContext:
-            return decodeTurnContext(line)
+        autoreleasepool {
+            switch classification.kind {
+            case .sessionMeta, .ignorable:
+                return shapeChecked(line)
+            case .compacted:
+                let outcome = shapeChecked(line)
+                guard outcome.isAccepted, context.dialect == .legacy else { return outcome }
+                return CodexLineOutcome(record: .compacted)
+            case .unknown(let type):
+                return .unknown(type)
+            case .unclassified:
+                return .invalid
+            case .event(let type):
+                return decodeEvent(type, line, context)
+            case .item(let type):
+                return decodeItem(CodexItemType(rawValue: type), line, context)
+            case .response(let type):
+                return decodeResponse(type, line, classification, context)
+            case .retainedContext(let type):
+                return decodeRetained(type, line)
+            case .turnContext:
+                return decodeTurnContext(line)
+            }
         }
     }
 
@@ -246,7 +262,7 @@ enum CodexRecordDecoder {
                         text: event.message ?? "", phase: event.phase, delivery: event.delivery,
                         questions: event.questions)))
         case "agent_reasoning":
-            return .record(.reasoning(event.text ?? ""))
+            return .record(.reasoning(capUTF8(event.text ?? "", bytes: reasoningContentCap)))
         case "context_compacted":
             return .record(.contextCompacted)
         case "thread_rolled_back":
@@ -359,7 +375,7 @@ enum CodexRecordDecoder {
             if let start = event.startedAtMilliseconds, let end = event.completedAtMilliseconds, end >= start {
                 duration = Int(end - start)
             }
-            return .reasoning(text, durationMilliseconds: duration)
+            return .reasoning(capUTF8(text, bytes: reasoningContentCap), durationMilliseconds: duration)
         case .plan:
             guard let text = raw.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 return nil
@@ -369,7 +385,7 @@ enum CodexRecordDecoder {
             return .compaction
         case .hookPrompt:
             let text = (raw.fragments ?? []).compactMap(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
-            return .hook(text)
+            return .hook(capUTF8(text, bytes: hookContentCap))
         case .commandExecution:
             let argv = raw.command ?? []
             let (kind, subtitle) = CodexToolSummary.commandKind(raw.parsedCommands ?? [])
@@ -377,10 +393,13 @@ enum CodexRecordDecoder {
             if status == .succeeded, let code = raw.exitCode, code != 0 {
                 status = .failed
             }
+            let rawTitle =
+                argv.isEmpty || (!complete && raw.cwd == nil)
+                ? String(localized: "Command") : CodexToolSummary.commandTitle(argv)
             return .tool(
                 CodexToolSnapshot(
                     kind: kind, name: raw.source == "user_shell" ? "user_shell" : "CommandExecution",
-                    title: argv.isEmpty || (!complete && raw.cwd == nil) ? String(localized: "Command") : CodexToolSummary.commandTitle(argv),
+                    title: capUTF8(rawTitle, bytes: commandTitleCap),
                     subtitle: subtitle,
                     status: status, exitCode: raw.exitCode, callID: raw.id,
                     preview: complete ? CodexToolSummary.preview(raw.aggregatedOutput) : nil,
@@ -517,6 +536,9 @@ enum CodexRecordDecoder {
                 return decodeQuestionCall(line, context)
             }
             if !legacy, classification.name == "exec_command", !line.isTruncated {
+                guard line.data.range(of: Data("require_escalated".utf8)) != nil else {
+                    return shapeChecked(line)
+                }
                 guard let response = envelope(line, CodexRawResponse.self)?.payload else { return .invalid }
                 if response.type == "function_call", response.name == "exec_command",
                    let turnID = response.turnID, !turnID.isEmpty, let callID = response.callID, !callID.isEmpty,
@@ -524,7 +546,9 @@ enum CodexRecordDecoder {
                    let args = try? JSONDecoder().decode(CodexRawCallArguments.self, from: body),
                    args.sandboxPermissions == "require_escalated", let command = args.cmd, !command.isEmpty
                 {
-                    return CodexLineOutcome(record: .execApproval(turnID: turnID, callID: callID, command: command))
+                    return CodexLineOutcome(
+                        record: .execApproval(
+                            turnID: turnID, callID: callID, command: capUTF8(command, bytes: commandTitleCap)))
                 }
                 return .accepted
             }
@@ -549,7 +573,8 @@ enum CodexRecordDecoder {
             guard let response = envelope(line, CodexRawResponse.self)?.payload else { return .invalid }
             guard let hook = hookPrompt(response.content ?? []) else { return .accepted }
             let id = response.id ?? "hook@\(line.offset)"
-            return CodexLineOutcome(record: .legacyItem(CodexItem(id: id, content: .hook(hook)), .current))
+            return CodexLineOutcome(
+                record: .legacyItem(CodexItem(id: id, content: .hook(capUTF8(hook, bytes: hookContentCap))), .current))
         default:
             return shapeChecked(line)
         }
@@ -697,10 +722,11 @@ enum CodexRecordDecoder {
         switch name {
         case "shell", "container.exec", "local_shell":
             snapshot.kind = .command
-            snapshot.title = CodexToolSummary.commandTitle(arguments?.command ?? [])
+            snapshot.title = capUTF8(
+                CodexToolSummary.commandTitle(arguments?.command ?? []), bytes: commandTitleCap)
         case "exec_command":
             snapshot.kind = .command
-            snapshot.title = arguments?.cmd ?? name
+            snapshot.title = capUTF8(arguments?.cmd ?? name, bytes: commandTitleCap)
         case "apply_patch":
             let patch = type == "custom_tool_call" ? response.input : arguments?.input
             if let summary = patch.flatMap({ CodexToolSummary.patchSummary($0, cwd: context.cwd) }) {
