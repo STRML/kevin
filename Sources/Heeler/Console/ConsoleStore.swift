@@ -1711,6 +1711,10 @@ final class ConsoleStore {
             self.pruneHiddenChatStores(limit: self.maximumHiddenChatStores)
             self.preemptBackgroundPrefetchForVisibleChat(agent.id)
         }
+        source.onDidBecomeHidden = { [weak self] in
+            guard let self else { return }
+            self.pruneHiddenChatStores(limit: self.maximumHiddenChatStores)
+        }
         source.onWillPerformVisibleRead = { [weak self] in
             self?.preemptBackgroundPrefetchForVisibleChat(agent.id)
         }
@@ -1777,11 +1781,11 @@ final class ConsoleStore {
     }
 
     private func shedHiddenChatStore(_ id: ConsoleAgent.ID, store: AgentChatStore) {
-        store.end()
-        store.shedInactiveMemory()
         chatStores[id] = nil
         chatStoreRecency[id] = nil
         chatSessionEventRevisions[id] = nil
+        store.end()
+        store.shedInactiveMemory()
     }
 
     private func pruneHiddenChatStores(limit: Int, excluding excludedID: ConsoleAgent.ID? = nil) {

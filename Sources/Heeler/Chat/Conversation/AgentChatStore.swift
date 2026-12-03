@@ -50,6 +50,8 @@ struct AgentChatSource: Sendable {
     /// Notifies listeners when a Chat becomes visible so in-flight background
     /// prefetches of other Agents on the same Host can yield the SFTP channel.
     var onDidBecomeVisible: (@MainActor @Sendable () -> Void)? = nil
+    /// Notifies listeners when a Chat loses all viewers so hidden stores can be pruned.
+    var onDidBecomeHidden: (@MainActor @Sendable () -> Void)? = nil
     /// Notifies listeners when a visible Chat begins a network poll/open step so
     /// in-flight background prefetches yield SFTP immediately.
     var onWillPerformVisibleRead: (@MainActor @Sendable () -> Void)? = nil
@@ -972,6 +974,7 @@ final class AgentChatStore {
         Task { [engine] in
             await engine?.shedInactiveMemory()
         }
+        source.onDidBecomeHidden?()
     }
 
     /// Tells a stall report what this Chat holds while it is on screen.

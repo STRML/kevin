@@ -579,19 +579,7 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
         let tail = try await client.tail(path: filePath, limit: tailLimit)
         resolvedPath = tail.path.isEmpty ? filePath : tail.path
         let canonicalPath = resolvedPath ?? filePath
-
-        let headData: Data
-        if tail.fileSize > 0,
-           let slice = await client.blobIfAvailable(
-               path: canonicalPath,
-               offset: 0,
-               length: min(UInt64(fallbackLimits.headLength), tail.fileSize)
-           ), !slice.isEmpty
-        {
-            headData = slice
-        } else {
-            headData = Data("projected:\(sessionID)".utf8)
-        }
+        let headData = Data("projected:\(sessionID)".utf8)
 
         let orderedRows = tail.rows.sorted { $0.seq < $1.seq }
         let lastRowEnd = orderedRows.last.map { $0.byteOff + $0.byteLen + 1 } ?? 0
