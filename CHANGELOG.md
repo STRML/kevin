@@ -7,6 +7,10 @@ Entries reference the pull request that made the change.
 
 ## [Unreleased]
 
+### Fixed
+
+- Opening an Antigravity Chat no longer runs the app out of memory within seconds while another screen waits for the Chat to load. (Kevin build 53)
+
 ### Changed
 
 - Chat uses tighter text and lists, tints inline code, and can use your Terminal font from the More menu. (Kevin build 52)

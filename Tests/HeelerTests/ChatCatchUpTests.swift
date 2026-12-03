@@ -68,6 +68,28 @@ struct ChatCatchUpTests {
         #expect(catchUp.presentation(at: start.addingTimeInterval(60)) == .updating)
     }
 
+    @Test func savedRowsThatLandAfterTheChatWasShownStartTheCatchUp() {
+        var catchUp = ChatCatchUp()
+        catchUp.shown(hasSavedCopy: false, at: start)
+        catchUp.savedCopyAppeared()
+        #expect(catchUp.presentation(at: start.addingTimeInterval(0.2)) == .updating)
+        catchUp.readSucceeded(at: start.addingTimeInterval(0.6))
+        #expect(catchUp.presentation(at: start.addingTimeInterval(0.7)) == .upToDate)
+    }
+
+    @Test func savedRowsDoNotRestartACatchUpThatAlreadyFinishedOrIsReconnecting() {
+        var finished = ChatCatchUp()
+        finished.shown(hasSavedCopy: true, at: start)
+        finished.readSucceeded(at: start.addingTimeInterval(0.4))
+        finished.savedCopyAppeared()
+        #expect(finished.presentation(at: start.addingTimeInterval(5)) == .none)
+
+        var down = ChatCatchUp()
+        down.linkDown(at: start)
+        down.savedCopyAppeared()
+        #expect(down.presentation(at: start.addingTimeInterval(3)) == .reconnecting(seconds: 3))
+    }
+
     @Test func noSavedCopyShowsNoBar() {
         var catchUp = ChatCatchUp()
         catchUp.shown(hasSavedCopy: false, at: start)

@@ -28,5 +28,6 @@ Saved rows already come from disk before any network read (`restoreIfNeeded`). T
 | 8 | Leave the Chat during catch-up | The loop stops | The bar is still on at the next visit | The bar state clears on hide |
 | 9 | No saved copy | The first read has nothing to show | A bar over an empty list | Only the existing loading placeholder |
 | 10 | Second tap while an open runs | The trace restarts for the new Agent | Marks from the first leak into the second | The timeline resets (`ChatOpenTimelineTests`) |
+| 11 | A tap makes the Chat's store on the spot, over saved rows | `show` runs with no rows, so it sees no saved copy, and the rows land from disk in the first step | The rows are on screen and nothing says the Chat is catching up | `restoreIfNeeded` calls `ChatCatchUp.savedCopyAppeared` when it applies rows to a shown Chat; `AgentChatStoreTests` covers a Chat with and without a saved copy |
 
 Rows 1 to 3, 8 and 9 become `ChatCatchUpTests`. Rows 4 and 5 become `ForegroundProbePolicyTests`. Rows 6 and 7 become `AgentChatStoreTests` cases.

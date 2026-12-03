@@ -1828,6 +1828,7 @@ final class AgentChatStore {
             guard engine === self.engine else { continue }
             restored = true
             apply(snapshot, from: engine)
+            if isVisible, !conversation.transcript.entries.isEmpty { updateCatchUp { $0.savedCopyAppeared() } }
             matchSends()
             refreshBackgroundWork()
         }

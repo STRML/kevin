@@ -913,6 +913,52 @@ struct AgentChatStoreTests {
         #expect(fixture.store.conversationGeneration == generation)
     }
 
+    /// A notification tap makes the Chat's store on the spot: it is shown holding no rows, and the
+    /// saved copy lands from disk while the Host has yet to answer.
+    @Test func aChatMadeByATapShowsSavedRowsWithUpdatingBeforeTheHostAnswersThenUpToDate() async throws {
+        let fixture = Fixture(session: Self.first)
+        try await Self.seedCache(fixture, session: Self.first, numbers: 0..<3)
+        await fixture.server.suspendNextRead()
+        let viewer = UUID()
+        fixture.store.show(viewer)
+        defer {
+            fixture.store.hide(viewer)
+            fixture.store.end()
+        }
+        try await Self.waitUntil { await fixture.server.reads == 1 }
+
+        #expect(Self.ids(fixture.store) == NumberedChatReducer.ids(0..<3))
+        #expect(fixture.store.conversation.isFromCache)
+        #expect(fixture.store.catchUpPresentation == .updating)
+        #expect(await fixture.files.reads.isEmpty)
+
+        await fixture.files.write(NumberedChatReducer.lines(0..<4), at: Self.path(Self.first))
+        await fixture.server.releaseRead()
+        try await Self.waitUntil { fixture.store.catchUpPresentation == .upToDate }
+
+        #expect(Self.ids(fixture.store) == NumberedChatReducer.ids(0..<4))
+        #expect(!fixture.store.conversation.isFromCache)
+    }
+
+    @Test func aChatMadeByATapWithNoSavedCopyShowsNoUpdatingBar() async throws {
+        let fixture = Fixture(session: Self.first)
+        await fixture.files.write(NumberedChatReducer.lines(0..<2), at: Self.path(Self.first))
+        await fixture.server.suspendNextRead()
+        let viewer = UUID()
+        fixture.store.show(viewer)
+        defer {
+            fixture.store.hide(viewer)
+            fixture.store.end()
+        }
+        try await Self.waitUntil { await fixture.server.reads == 1 }
+
+        #expect(Self.ids(fixture.store).isEmpty)
+        #expect(fixture.store.catchUpPresentation == .none)
+        await fixture.server.releaseRead()
+        try await Self.waitUntil { Self.ids(fixture.store) == NumberedChatReducer.ids(0..<2) }
+        #expect(fixture.store.catchUpPresentation == .none)
+    }
+
     @Test func anInitiallyMissingLiveSessionRestoresTheLocalBindingBeforeTheHostAnswers() async throws {
         let binding = Self.agent(session: Self.first).agentSession
         let fixture = Fixture(session: nil, cachedSession: { _ in binding })

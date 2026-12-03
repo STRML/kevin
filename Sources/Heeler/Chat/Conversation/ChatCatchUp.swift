@@ -33,6 +33,13 @@ struct ChatCatchUp: Equatable {
         state = hasSavedCopy ? .updating : .idle
     }
 
+    /// A Chat the tap just made holds no rows when it is shown: its saved copy lands from disk a
+    /// moment later, and from then on it is catching up like one shown over them. A Chat that
+    /// already caught up, or is reconnecting, keeps the state it has.
+    mutating func savedCopyAppeared() {
+        if case .idle = state { state = .updating }
+    }
+
     mutating func hidden() {
         state = .idle
     }
