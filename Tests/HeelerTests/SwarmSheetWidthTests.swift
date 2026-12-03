@@ -67,11 +67,11 @@ struct SwarmSheetWidthTests {
     private static func environment(of window: UIWindow) -> String {
         let native = window.windowScene?.screen.nativeBounds.size ?? .zero
         return "native=\(Int(native.width))x\(Int(native.height)) idiom=\(window.traitCollection.userInterfaceIdiom.rawValue) "
-            + "duoOuter=\(window.isDuoOuterDisplay) horizontalSizeClass=\(window.traitCollection.horizontalSizeClass.rawValue)"
+            + "horizontalSizeClass=\(window.traitCollection.horizontalSizeClass.rawValue)"
     }
 
     private static func describe(_ frames: Frames) -> String {
-        let bar = frames.navigationBar.map { "barX=\($0.minX) barW=\($0.width)" } ?? "bar=none"
+        let bar = frames.navigationBar.map { "barX=\($0.minX) barY=\($0.minY) barW=\($0.width) barH=\($0.height)" } ?? "bar=none"
         let header = "closeX=\(frames.close?.minX ?? -1) moreMaxX=\(frames.more?.maxX ?? -1)"
         return "windowW=\(frames.window.width) outerX=\(frames.outer.minX) outerW=\(frames.outer.width) "
             + "hostedX=\(frames.sheet.minX) hostedW=\(frames.sheet.width) \(bar) \(header) "

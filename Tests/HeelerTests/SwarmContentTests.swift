@@ -19,11 +19,11 @@ struct SwarmContentTests {
 
     private func member(
         _ name: String, role: String, status: AgySwarmSnapshot.MemberStatus, killed: Bool = false,
-        lastPostSeq: Int = 0, activity: String? = nil, unread: Int = 0,
+        lastPostSeq: Int = 0, activity: String? = nil, unread: Int = 0, conversationID: String? = nil,
         failure: AgySwarmSnapshot.Failure? = nil
     ) -> AgySwarmSnapshot.Member {
         AgySwarmSnapshot.Member(
-            name: name, conversationID: "conv-\(name)", role: role, model: name == "worker" ? "sonnet" : "", workspaceMode: "share",
+            name: name, conversationID: conversationID ?? "conv-\(name)", role: role, model: name == "worker" ? "sonnet" : "", workspaceMode: "share",
             wakeMode: "mentions", status: status, isKilled: killed, isStuck: false, steps: 7, posts: 0, unread: unread,
             lastReadSeq: 0, lastPostSeq: lastPostSeq, activity: activity, failure: failure, channels: ["main"])
     }
@@ -62,7 +62,8 @@ struct SwarmContentTests {
         let byName = Dictionary(uniqueKeysWithValues: content.members.map { ($0.name, $0) })
 
         #expect(byName["coordinator"]?.isCoordinator == true)
-        #expect(byName["worker"]?.id == "conv-worker", "the card keeps the stable conversation id apart from the name")
+        #expect(byName["worker"]?.id == "worker")
+        #expect(byName["worker"]?.conversationID == "conv-worker", "the conversation id stays apart from the roster key")
         #expect(byName["coordinator"]?.status == .waiting)
         #expect(byName["worker"]?.status == .working)
         #expect(byName["worker"]?.task == "Reading the log")
@@ -93,6 +94,19 @@ struct SwarmContentTests {
         #expect(hive.groups.flatMap(\.bees).map(\.id).sorted() == ["broken", "done", "worker"])
         #expect(hive.groups.flatMap(\.bees).first { $0.id == "done" }?.status == .gone)
         #expect(hive.groups.flatMap(\.bees).first { $0.id == "broken" }?.status == .blocked)
+    }
+
+    @Test func membersWithoutAConversationYetKeepUniqueIdsAndNoConversation() {
+        func blank(_ name: String) -> AgySwarmSnapshot.Member {
+            member(name, role: "worker", status: .waiting, conversationID: "")
+        }
+        var late = snapshot()
+        late.members = [blank("late-a"), blank("late-b")]
+        let content = SwarmContent(agy: late)
+
+        #expect(content.members.map(\.id) == ["late-a", "late-b"])
+        #expect(content.members.allSatisfy { $0.conversationID == nil })
+        #expect(content.hive.bees.map(\.id) == ["late-a", "late-b"])
     }
 
     @Test func postIdsFromDifferentSourcesNeverCompareEqual() {

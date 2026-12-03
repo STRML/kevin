@@ -1,16 +1,16 @@
 import SwiftUI
 
+enum SwarmHeaderLeading {
+    case close
+    case back
+}
+
 /// The capsule header the swarm sheet and the Swarms tab share, in place of a system navigation bar: Close or Back at
 /// the leading edge, the room's title between, and a ··· menu at the trailing edge. Both side buttons are one control
 /// wide, so the title sits at the centre.
 struct SwarmHeader<MenuItems: View>: View {
-    enum Leading {
-        case close
-        case back
-    }
-
     let title: String
-    let leading: Leading
+    let leading: SwarmHeaderLeading
     let onLeading: () -> Void
     @ViewBuilder let menuItems: () -> MenuItems
 

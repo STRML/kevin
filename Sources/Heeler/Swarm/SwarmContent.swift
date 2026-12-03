@@ -25,11 +25,12 @@ struct SwarmMemberFact: Equatable, Sendable {
     let value: String
 }
 
-/// `id` is the source's stable key for the member (Antigravity's conversation id); `name` is what a view shows and
-/// speaks, and what the hive carries as the member's id.
+/// `id` is the member's key in its room's roster, and what the hive carries; it is unique even when a member has no
+/// conversation yet. `conversationID` is Antigravity's, for opening the worker's sub-conversation.
 struct SwarmMemberCard: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
+    let conversationID: String?
     let status: SwarmHiveStatus
     let isCoordinator: Bool
     let isStuck: Bool
@@ -104,7 +105,8 @@ extension SwarmContent {
             },
             members: swarm.members.map { member in
                 SwarmMemberCard(
-                    id: member.conversationID, name: member.name, status: member.hiveStatus,
+                    id: member.id, name: member.name, conversationID: member.conversationID.isEmpty ? nil : member.conversationID,
+                    status: member.hiveStatus,
                     isCoordinator: member.isCoordinator, isStuck: member.isStuck,
                     role: member.role.isEmpty ? nil : member.role, track: nil, verified: false,
                     model: member.model.isEmpty ? nil : member.model, task: member.activity,

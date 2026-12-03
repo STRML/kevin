@@ -20,13 +20,14 @@ struct SwarmHeaderTests {
         var menu: CGRect
     }
 
+    /// Accessibility frames are in screen space; these are in the window's.
     static func elements(in window: UIWindow) -> [(label: String, frame: CGRect)] {
         var found: [(String, CGRect)] = []
         var visited = Set<ObjectIdentifier>()
         func visit(_ element: NSObject) {
             guard visited.insert(ObjectIdentifier(element)).inserted else { return }
             if element.isAccessibilityElement, let label = element.accessibilityLabel, !label.isEmpty {
-                found.append((label, element.accessibilityFrame))
+                found.append((label, window.convert(element.accessibilityFrame, from: window.screen.coordinateSpace)))
             }
             if let children = element.accessibilityElements {
                 for case let child as NSObject in children { visit(child) }
@@ -44,7 +45,7 @@ struct SwarmHeaderTests {
         return found
     }
 
-    private func measure(width: CGFloat, leading: SwarmHeader<EmptyView>.Leading, leadingLabel: String, title: String) async throws -> Frames {
+    private func measure(width: CGFloat, leading: SwarmHeaderLeading, leadingLabel: String, title: String) async throws -> Frames {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousKeyWindow = scene.keyWindow
         let window = UIWindow(windowScene: scene)
@@ -56,6 +57,8 @@ struct SwarmHeaderTests {
                 Spacer()
             })
         window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        #expect(window.bounds.width == width, "the window is \(window.bounds.width) wide, not \(width)")
         defer {
             window.isHidden = true
             window.rootViewController = nil
@@ -94,6 +97,12 @@ struct SwarmHeaderTests {
     func closeTitleAndMenuSpanTheWidthAndTheTitleIsCentred(width: CGFloat) async throws {
         let frames = try await measure(width: width, leading: .close, leadingLabel: "Close", title: "Round 5")
         check(frames, width: width)
+    }
+
+    @Test func aTitleTooLongForTheRowTruncatesBetweenTheButtons() async throws {
+        let title = "A swarm room named for a very long task that would run past both buttons"
+        let frames = try await measure(width: 390, leading: .close, leadingLabel: "Close", title: title)
+        check(frames, width: 390)
     }
 
     @Test func backTakesTheLeadingPlaceOnTheTab() async throws {
