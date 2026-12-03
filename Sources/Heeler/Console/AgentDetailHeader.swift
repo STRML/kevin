@@ -119,6 +119,7 @@ struct AgentDetailHeader: View {
 
     @Environment(\.consoleTabs) private var consoleTabs
     @Environment(\.movesConsoleTabsForTyping) private var movesConsoleTabsForTyping
+    @Environment(\.portraitCoverHeaderFrame) private var coverFrame
     @State private var trailingWidth: CGFloat = 0
     @State private var trailingSafeInset: CGFloat = 0
     @State private var frame = CGRect.zero
@@ -163,6 +164,19 @@ struct AgentDetailHeader: View {
 
     var body: some View {
         let _ = PerfTrace.count("AgentDetailHeader.body")
+        if let coverFrame {
+            GeometryReader { proxy in
+                coverRow(width: coverFrame.width)
+                    .foregroundStyle(palette.foreground)
+                    .position(x: coverFrame.midX - proxy.frame(in: .global).minX, y: Self.controlSize / 2)
+            }
+            .frame(height: Self.controlSize)
+        } else {
+            standardRow
+        }
+    }
+
+    private var standardRow: some View {
         HStack(alignment: .top, spacing: Self.rowSpacing) {
             leadingSlot
             if movesConsoleTabsForTyping, controlPlacement != .horizontalToolbar, let consoleTabs {
@@ -188,6 +202,86 @@ struct AgentDetailHeader: View {
         }
         .padding(.leading, trailingSafeInset)
         .foregroundStyle(palette.foreground)
+    }
+
+    private var hiddenTitleMenu: AgentHeaderModelMenu? {
+        guard let controls = sessionControls, !controls.modelChoices.isEmpty else { return nil }
+        return AgentHeaderModelMenu(controls: controls, settings: sessionSettings, isRecovering: statusTitle != nil)
+    }
+
+    enum CoverContents {
+        case title, controls, moreInTabs, navigationMenu
+    }
+
+    static func coverContents(width: CGFloat, backWidth: CGFloat, hasTabs: Bool, hasSwitch: Bool) -> CoverContents {
+        let groupWidth = hasSwitch ? sharedCapsuleWidth : controlSize
+        let tabsWidth = hasTabs ? controlSize : 0
+        let gapCount = (backWidth > 0 ? 1 : 0) + (hasTabs ? 1 : 0)
+        let controlsWidth = backWidth + tabsWidth + groupWidth + CGFloat(gapCount) * 4
+        if width >= controlsWidth + 4 + 32 { return .title }
+        if width >= controlsWidth { return .controls }
+        let remaining = [backWidth, tabsWidth, hasSwitch ? controlSize : 0].filter { $0 > 0 }
+        let remainingWidth = remaining.reduce(0, +) + CGFloat(max(0, remaining.count - 1)) * 4
+        return hasTabs && width >= remainingWidth ? .moreInTabs : .navigationMenu
+    }
+
+    private func coverRow(width: CGFloat) -> some View {
+        let backWidth = onBack == nil ? 0 : AgentDetailHeaderBackButton.width(count: attentionCount)
+        let contents = Self.coverContents(width: width, backWidth: backWidth, hasTabs: consoleTabs != nil,
+                                          hasSwitch: surfaceSwitch != nil)
+        return HStack(spacing: 4) {
+            if contents == .navigationMenu {
+                ConsoleTabsMenu(control: consoleTabs, buttonSize: Self.controlSize) {
+                    if let onBack { Button("Back", systemImage: "chevron.left", action: onBack) }
+                    if let surfaceSwitch { AgentDetailSurfaceButton(control: surfaceSwitch) }
+                    Menu("More", systemImage: "ellipsis") { coverMoreItems }
+                }
+                .labelStyle(.iconOnly)
+                .menuOrder(.fixed)
+                .background(ThemeVeil.strip, in: Capsule())
+                .accessibilityLabel("Navigation")
+                .accessibilityIdentifier("agent.header.navigation")
+            } else {
+                coverControls(contents)
+            }
+        }
+        .frame(width: width, height: Self.controlSize, alignment: .leading)
+    }
+
+    private var coverMoreItems: some View {
+        AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details, modelMenu: hiddenTitleMenu)
+    }
+
+    @ViewBuilder private func coverControls(_ contents: CoverContents) -> some View {
+        if let onBack {
+            AgentDetailHeaderBackButton(attentionCount: attentionCount, action: onBack)
+        }
+        if let consoleTabs {
+            ConsoleTabsMenu(control: consoleTabs, buttonSize: Self.controlSize) {
+                if contents == .moreInTabs {
+                    Menu("More", systemImage: "ellipsis") { coverMoreItems }
+                }
+            }
+            .menuOrder(.fixed)
+            .labelStyle(.iconOnly)
+            .frame(width: Self.controlSize, height: Self.controlSize)
+            .background(ThemeVeil.strip, in: Capsule())
+        }
+        if contents == .title, showsTitle, let title {
+            titlePill(title)
+        }
+        if contents == .moreInTabs {
+            if let surfaceSwitch {
+                AgentDetailSurfaceButton(control: surfaceSwitch)
+                    .buttonStyle(.plain)
+                    .frame(width: Self.controlSize, height: Self.controlSize)
+                    .headerGlass(in: .circle)
+            }
+        } else {
+            AgentDetailHeaderTrailingControls(palette: palette, isExpanded: $isExpanded, actions: actions,
+                                              surfaceSwitch: surfaceSwitch, details: details,
+                                              modelMenu: contents == .title && showsTitle ? nil : hiddenTitleMenu)
+        }
     }
 
     @ViewBuilder
@@ -252,33 +346,7 @@ struct AgentDetailHeader: View {
                 Menu {
                     AgentDetailHeaderDetailItems(lines: lines)
                     if let controls {
-                        Menu("Model", systemImage: "cpu") {
-                            Section("Model") {
-                                Picker("Model", selection: Binding(
-                                    get: { controls.modelChoices.first { controls.modelMatches(sessionSettings?.model, $0.id) }?.id ?? "" },
-                                    set: { controls.setModel($0) })
-                                ) {
-                                    ForEach(controls.modelChoices, id: \.id) { choice in
-                                        Text(choice.title).tag(choice.id)
-                                    }
-                                }
-                                .labelsHidden()
-                                .disabled(!controls.isEnabled || statusTitle != nil)
-                            }
-                            if !controls.effortChoices.isEmpty {
-                                Section("Effort") {
-                                    Picker("Effort", selection: Binding(
-                                        get: { sessionSettings?.effort ?? "" }, set: { controls.setEffort($0) })
-                                    ) {
-                                        ForEach(controls.effortChoices, id: \.self) { level in
-                                            Text(level).tag(level)
-                                        }
-                                    }
-                                    .labelsHidden()
-                                    .disabled(!controls.isEnabled || statusTitle != nil)
-                                }
-                            }
-                        }
+                        AgentHeaderModelMenu(controls: controls, settings: sessionSettings, isRecovering: statusTitle != nil)
                     }
                 } label: {
                     titleLabel(title)
@@ -316,7 +384,7 @@ struct AgentDetailHeader: View {
                 .foregroundStyle(palette.foreground)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, coverFrame == nil ? 20 : 4)
         .frame(minHeight: Self.controlSize, maxHeight: Self.controlSize)
         .headerGlass(in: .capsule)
         .accessibilityElement(children: .combine)
@@ -399,6 +467,8 @@ struct AgentDetailHeaderTrailingControls: View {
     /// What the menu's header says of the Agent.
     var details: [AgentDetailHeaderDetails.Line] = []
 
+    var modelMenu: AgentHeaderModelMenu? = nil
+
     /// A bar button's glyph size and weight, as Show Sidebar beside these
     /// draws it, so the symbols keep the balance SF Symbols gives them.
     static let glyphFont = Font.system(size: 17)
@@ -428,7 +498,7 @@ struct AgentDetailHeaderTrailingControls: View {
     /// item that folds or unfolds the header.
     private func moreMenu(width: CGFloat) -> some View {
         Menu {
-            AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details)
+            AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details, modelMenu: modelMenu)
         } label: {
             Image(systemName: "ellipsis")
                 .font(Self.glyphFont)
@@ -487,6 +557,42 @@ private struct AgentDetailSurfaceGlyph: View {
     }
 }
 
+struct AgentHeaderModelMenu: View {
+    let controls: AgentSessionControls
+    let settings: AgentSessionSettings?
+    let isRecovering: Bool
+
+    var body: some View {
+        Menu("Model", systemImage: "cpu") {
+            Section("Model") {
+                Picker("Model", selection: Binding(
+                    get: { controls.modelChoices.first { controls.modelMatches(settings?.model, $0.id) }?.id ?? "" },
+                    set: { controls.setModel($0) })
+                ) {
+                    ForEach(controls.modelChoices, id: \.id) { choice in
+                        Text(choice.title).tag(choice.id)
+                    }
+                }
+                .labelsHidden()
+                .disabled(!controls.isEnabled || isRecovering)
+            }
+            if !controls.effortChoices.isEmpty {
+                Section("Effort") {
+                    Picker("Effort", selection: Binding(
+                        get: { settings?.effort ?? "" }, set: { controls.setEffort($0) })
+                    ) {
+                        ForEach(controls.effortChoices, id: \.self) { level in
+                            Text(level).tag(level)
+                        }
+                    }
+                    .labelsHidden()
+                    .disabled(!controls.isEnabled || isRecovering)
+                }
+            }
+        }
+    }
+}
+
 /// The More menu's items: the screen's actions, then the item that folds
 /// or unfolds the header.
 private struct AgentDetailHeaderMenuItems: View {
@@ -495,9 +601,12 @@ private struct AgentDetailHeaderMenuItems: View {
     /// Heads the menu: what the title pill leaves out.
     var details: [AgentDetailHeaderDetails.Line] = []
 
+    var modelMenu: AgentHeaderModelMenu? = nil
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        if let modelMenu { modelMenu }
         if !details.isEmpty {
             Section {
                 AgentDetailHeaderDetailItems(lines: details)
@@ -892,7 +1001,7 @@ extension EnvironmentValues {
     /// from its floating header into the bar.
     @Entry var usesVerticalToolbar = false
     @Entry var fitsAgentDetailToWindow = false
-    @Entry var portraitCoverHeaderTop: CGFloat? = nil
+    @Entry var portraitCoverHeaderFrame: CGRect? = nil
 }
 
 extension View {
@@ -918,7 +1027,7 @@ private struct AgentDetailToolbar: ViewModifier {
     @Environment(\.detailTopChromeInset) private var parentTop
     @State private var mounted = WindowReference()
     @State private var outerDisplay = false
-    @State private var portraitHeaderTop: CGFloat?
+    @State private var portraitHeaderFrame: CGRect?
     @State private var band: NavigationBarBand?
 
     func body(content: Content) -> some View {
@@ -927,9 +1036,9 @@ private struct AgentDetailToolbar: ViewModifier {
         content
             .environment(\.usesVerticalToolbar, !outerDisplay && verticalToolbar)
             .environment(\.fitsAgentDetailToWindow, outerDisplay)
-            .environment(\.portraitCoverHeaderTop, portraitHeaderTop)
-            .environment(\.detailBarRow, portraitHeaderTop == nil ? nativeBand : nil)
-            .environment(\.detailTopChromeInset, portraitHeaderTop.map(AgentDetailHeader.contentClearance(top:)) ?? nativeInset)
+            .environment(\.portraitCoverHeaderFrame, portraitHeaderFrame)
+            .environment(\.detailBarRow, portraitHeaderFrame == nil ? nativeBand : nil)
+            .environment(\.detailTopChromeInset, portraitHeaderFrame.map { AgentDetailHeader.contentClearance(top: $0.minY) } ?? nativeInset)
             .toolbarVerticalBehavior(outerDisplay ? .disabled : .automatic)
             .background {
                 WindowReader(onWindow: mounted.attach, onLayout: {
@@ -939,23 +1048,28 @@ private struct AgentDetailToolbar: ViewModifier {
                     let coverPanel = min(size.width, size.height) == 1398 && max(size.width, size.height) == 2034
                     let outer = window.traitCollection.userInterfaceIdiom == .phone && coverPanel
                     if outerDisplay != outer { outerDisplay = outer }
-                    var headerTop: CGFloat?
-                    if outer && window.bounds.height > window.bounds.width {
-                        // The folded portrait bar puts the clock beside native buttons. Lay out
-                        // all detail controls together below the scene's status region.
-                        let status = window.convert(scene.statusBarManager?.statusBarFrame ?? .zero,
-                                                    from: scene.coordinateSpace).intersection(window.bounds)
-                        let statusBottom = status.isEmpty || status.height >= window.bounds.height
-                            ? 0 : status.maxY - window.bounds.minY
-                        headerTop = AgentDetailHeader.top(outputTop: max(window.safeAreaInsets.top, statusBottom),
-                                                          barRow: nil)
-                    }
-                    if portraitHeaderTop != headerTop { portraitHeaderTop = headerTop }
+                    let frame = outer && window.bounds.height > window.bounds.width ? Self.statusBandRow(in: window) : nil
+                    if portraitHeaderFrame != frame { portraitHeaderFrame = frame }
                 })
-                if outerDisplay && portraitHeaderTop == nil {
+                if outerDisplay && portraitHeaderFrame == nil {
                     NavigationBarTopReader { band = $0 }
                 }
             }
+    }
+
+    /// UIKit's bar region leaves room for the live status items on the cover display.
+    private static func statusBandRow(in window: UIWindow) -> CGRect? {
+        let windowFrame = window.bounds
+        let safe = window.safeAreaInsets
+        let band = CGRect(x: windowFrame.minX + safe.left, y: windowFrame.minY,
+                          width: windowFrame.width - safe.left - safe.right, height: safe.top)
+        guard band.height >= AgentDetailHeader.controlSize else { return nil }
+        let region = UIView.LayoutRegion.bar(onEdge: UIRectEdge.top, extent: AgentDetailHeader.controlSize)
+        let bar = windowFrame.inset(by: window.edgeInsets(for: region))
+        guard bar.height >= AgentDetailHeader.controlSize - 0.01, bar.width >= AgentDetailHeader.controlSize,
+              band.insetBy(dx: -0.01, dy: -0.01).contains(bar) else { return nil }
+        let margin = min(4, (bar.width - AgentDetailHeader.controlSize) / 2)
+        return bar.insetBy(dx: margin, dy: 0)
     }
 }
 #endif

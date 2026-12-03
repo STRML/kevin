@@ -315,7 +315,7 @@ struct AgentTerminalView: View {
     @State private var mountedWindow = WindowReference()
     @Environment(\.detailTopChromeInset) private var topChromeInset
     @Environment(\.detailBarRow) private var barRow
-    @Environment(\.portraitCoverHeaderTop) private var portraitCoverHeaderTop
+    @Environment(\.portraitCoverHeaderFrame) private var portraitCoverHeaderFrame
     @Environment(\.detailSurfaceEdges) private var surfaceEdges
     /// The window's own controls over this screen's top-leading corner, on
     /// a windowed iPad; see `onWindowControlsHeightChange`.
@@ -1185,7 +1185,7 @@ struct AgentTerminalView: View {
                 .environment(
                     \.colorScheme,
                     terminal.themes.selection(for: themeAppearance).chromeColorScheme(for: themeAppearance))
-                .padding(.horizontal, 12)
+                .padding(.horizontal, portraitCoverHeaderFrame == nil ? 12 : 0)
                 .padding(.top, backHeaderTop)
                 .onChange(of: isBackHeaderExpanded) { _, expanded in
                     if !expanded { isHeaderDrawerOpen = false }
@@ -1232,7 +1232,7 @@ struct AgentTerminalView: View {
         // and the terminal unobscured while still applying status-bar contrast.
         .toolbarBackground(Color.clear, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbar(portraitCoverHeaderTop == nil ? .visible : .hidden, for: .navigationBar)
+        .toolbar(portraitCoverHeaderFrame == nil ? .visible : .hidden, for: .navigationBar)
         .detailHeaderBarControls(
             headerControlPlacement,
             palette: themePalette,
@@ -1257,7 +1257,7 @@ struct AgentTerminalView: View {
     }
 
     private var backHeaderTop: CGFloat {
-        portraitCoverHeaderTop ?? AgentDetailHeader.top(outputTop: terminalTopInset, barRow: barRow)
+        portraitCoverHeaderFrame?.minY ?? AgentDetailHeader.top(outputTop: terminalTopInset, barRow: barRow)
     }
 
     @Environment(\.openAgentDisplay) private var openAgentDisplay

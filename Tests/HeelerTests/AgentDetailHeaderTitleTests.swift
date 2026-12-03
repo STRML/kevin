@@ -73,6 +73,19 @@ struct AgentDetailHeaderControlPlacementTests {
 struct AgentDetailHeaderLayoutTests {
     private static let frame = CGRect(x: 12, y: 59, width: 645, height: 44)
 
+    @MainActor @Test func theCoverTruncatesItsTitleThenFoldsItBeforeMovingMoreToTabs() {
+        func contents(at width: CGFloat) -> AgentDetailHeader.CoverContents {
+            AgentDetailHeader.coverContents(width: width, backWidth: 68, hasTabs: true, hasSwitch: true)
+        }
+        #expect(contents(at: 255) == .title)
+        #expect(contents(at: 210) == .controls)
+        #expect(contents(at: 185) == .moreInTabs)
+        #expect(contents(at: 130) == .navigationMenu)
+        #expect(contents(at: 44) == .navigationMenu)
+        #expect(AgentDetailHeader.coverContents(width: 140, backWidth: 68, hasTabs: false, hasSwitch: true) == .navigationMenu)
+        #expect(AgentDetailHeader.coverContents(width: 160, backWidth: 68, hasTabs: false, hasSwitch: true) == .controls)
+    }
+
     @Test func theTitleFitsBetweenTheBarsLeadingAndTrailingControls() {
         let band = NavigationBarBand(top: 59, bottom: 103, leadingMaxX: 68, trailingMinX: 445)
 

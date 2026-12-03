@@ -400,7 +400,8 @@ struct InputShortcutStripPresentationTests {
                 frames.removeAll(keepingCapacity: true)
                 let controls = Self.controls(in: window)
                 for label in labels {
-                    if let control = controls[label] {
+                    let key = label == "More" ? "agent.header.more" : label
+                    if let control = controls[key] {
                         frames[label] = window.convert(control.accessibilityFrame, from: window.screen.coordinateSpace)
                     }
                 }
@@ -433,8 +434,16 @@ struct InputShortcutStripPresentationTests {
                 let status = window.convert(statusFrame, from: scene.coordinateSpace)
                 #expect(status.width > status.height && grid.minY >= status.maxY - 1, "Status \(status). \(evidence)")
                 if window.bounds.height > window.bounds.width {
-                    let firstControlY = min(back.minY, chat.minY, more.minY)
-                    #expect(firstControlY >= max(safe.minY, status.maxY), "Status \(status). \(evidence)")
+                    #if compiler(>=6.4)
+                    if #available(iOS 27.1, *) {
+                        let region = UIView.LayoutRegion.bar(onEdge: UIRectEdge.top, extent: 44)
+                        let allowed = window.bounds.inset(by: window.edgeInsets(for: region))
+                        for control in [back, chat, more] {
+                            #expect(allowed.insetBy(dx: -0.5, dy: -0.5).contains(control), "Free status band \(allowed). \(evidence)")
+                        }
+                        #expect(allowed.maxY <= safe.minY + 1, "Header must share the status band. \(evidence)")
+                    }
+                    #endif
                     #expect(safe.width > window.bounds.width * 0.9, "\(evidence)")
                 }
             } else {
@@ -624,7 +633,19 @@ struct InputShortcutStripPresentationTests {
             }
 
             private let surface = AgentDetailSurfaceSwitch(current: .terminal, select: { _ in })
-            var body: some View {
+            @ViewBuilder var body: some View {
+                #if compiler(>=6.4)
+                if #available(iOS 27.1, *) {
+                    // This fixture exercises the horizontal native bar at three widths,
+                    // including when the host simulator defaults to a vertical toolbar.
+                    navigation.toolbarVerticalBehavior(.disabled)
+                } else { navigation }
+                #else
+                navigation
+                #endif
+            }
+
+            private var navigation: some View {
                 NavigationStack {
                     detail
                         .ignoresSafeArea(.container, edges: .vertical)
@@ -683,8 +704,11 @@ struct InputShortcutStripPresentationTests {
             var visited = Set<ObjectIdentifier>()
             func visit(_ object: NSObject) {
                 guard visited.insert(ObjectIdentifier(object)).inserted else { return }
-                if object.isAccessibilityElement, let label = object.accessibilityLabel {
-                    result[label] = object
+                if object.isAccessibilityElement {
+                    if let label = object.accessibilityLabel { result[label] = object }
+                    if let id = (object as? UIAccessibilityIdentification)?.accessibilityIdentifier, !id.isEmpty {
+                        result[id] = object
+                    }
                 }
                 for case let child as NSObject in object.accessibilityElements ?? [] { visit(child) }
                 (object as? UIView)?.subviews.forEach(visit)
