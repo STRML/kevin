@@ -1620,6 +1620,22 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
     /// The reader's first row that `snapshot` still shows, for the layout to
     /// hold while the rows change. `restore` settles the rest afterwards: a
     /// row a fold took away, and the Load Earlier row when it holds still.
+    /// Resolves `id` if still shown, or the current fold/entry row holding
+    /// the same underlying content when a group or turn header merges or settles.
+    func resolvedAnchorRow(for id: ChatRowID) -> ChatRowID? {
+        if rowsByID[id] != nil { return id }
+        if let owner = owners[id], rowsByID[owner] != nil { return owner }
+        switch id {
+        case .group(let entryID), .liveGroup(let entryID), .turn(let entryID):
+            let entryRow = ChatRowID.entry(entryID)
+            if rowsByID[entryRow] != nil { return entryRow }
+            if let owner = owners[entryRow], rowsByID[owner] != nil { return owner }
+            return nil
+        default:
+            return nil
+        }
+    }
+
     private func updateAnchor(
         _ anchor: ScrollAnchor, in snapshot: NSDiffableDataSourceSnapshot<Int, ChatRowID>
     ) -> (id: ChatRowID, distance: CGFloat)? {
@@ -1628,9 +1644,12 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
             guard !isJumpAnimating, let last = snapshot.itemIdentifiers.last else { return nil }
             return (last, -CGFloat(1 << 30))
         case .rows(let rows):
-            guard let row = rows.first(where: { $0.0 != .olderHistory && snapshot.indexOfItem($0.0) != nil })
-            else { return nil }
-            return (row.0, row.1 + collectionView.adjustedContentInset.top)
+            for (id, offset) in rows where id != .olderHistory {
+                if let resolved = resolvedAnchorRow(for: id), snapshot.indexOfItem(resolved) != nil {
+                    return (resolved, offset + collectionView.adjustedContentInset.top)
+                }
+            }
+            return nil
         }
     }
 
@@ -1652,8 +1671,13 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
                 }
             }
             // A row a fold took away puts its header where it was, or at
-            // the top when the row started above it.
-            let candidates = rows + rows.compactMap { id, offset in owners[id].map { ($0, max(offset, 0)) } }
+            // the top when the row started above it; a morphed group or turn
+            // header keeps its member or extended group in place.
+            let candidates = rows + rows.compactMap { id, offset -> (ChatRowID, CGFloat)? in
+                guard let successor = resolvedAnchorRow(for: id), successor != id else { return nil }
+                let preserved = owners[id] != nil ? max(offset, 0) : offset
+                return (successor, preserved)
+            }
             for (id, offset) in candidates {
                 guard let index = layout.index(of: id) else { continue }
                 let visibleTop = layout.geometry.minY(at: index) - offset
