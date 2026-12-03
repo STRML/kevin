@@ -1670,15 +1670,26 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
                     rows.removeFirst()
                 }
             }
-            // A row a fold took away puts its header where it was, or at
-            // the top when the row started above it; a morphed group or turn
-            // header keeps its member or extended group in place.
-            let candidates = rows + rows.compactMap { id, offset -> (ChatRowID, CGFloat)? in
-                guard let successor = resolvedAnchorRow(for: id), successor != id else { return nil }
-                let preserved = owners[id] != nil ? max(offset, 0) : offset
-                return (successor, preserved)
+            // Resolve morphed group/turn headers (or a pinned gap-boundary row)
+            // in priority order ahead of lower-priority rows, matching
+            // `updateAnchor`. Folded-away child rows remain a secondary
+            // fallback when a surviving sibling row is still on screen.
+            let gapRow = ChatRowID.entry(ChatEntryID("history-gap"))
+            let hasGapRow = rows.contains(where: { $0.0 == gapRow })
+            var primary: [(ChatRowID, CGFloat)] = []
+            var foldedFallback: [(ChatRowID, CGFloat)] = []
+            for (position, (id, offset)) in rows.enumerated() {
+                primary.append((id, offset))
+                guard let successor = resolvedAnchorRow(for: id), successor != id else { continue }
+                let isFoldedChild = owners[id] != nil
+                let preserved = isFoldedChild ? max(offset, 0) : offset
+                if !isFoldedChild || (hasGapRow && position == 0) {
+                    primary.append((successor, preserved))
+                } else {
+                    foldedFallback.append((successor, preserved))
+                }
             }
-            for (id, offset) in candidates {
+            for (id, offset) in primary + foldedFallback {
                 guard let index = layout.index(of: id) else { continue }
                 let visibleTop = layout.geometry.minY(at: index) - offset
                 let target = visibleTop - collectionView.adjustedContentInset.top
