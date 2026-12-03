@@ -4130,6 +4130,16 @@ final class ConsoleStore {
             && !hostsAwaitingFreshSnapshot.contains(hostID)
     }
 
+    func chatHeaderStatus(for hostID: Host.ID, hostName: String, catchUp: ChatCatchUp.Presentation,
+                          checkingConversation: Bool) -> ChatCatchUp.Header {
+        if case .reconnecting(let seconds) = catchUp {
+            return .init(recoveryTitle: String(localized: "Reconnecting to \(hostName)… \(seconds) s"), catchUp: catchUp)
+        }
+        let title = connectionRecoveryTitle(for: hostID)
+            ?? (checkingConversation ? String(localized: "Checking conversation…") : nil)
+        return .init(recoveryTitle: title, catchUp: catchUp)
+    }
+
     /// Replaces a detail's title while its Host is not ready for input.
     func connectionRecoveryTitle(for hostID: Host.ID) -> String? {
         if hostsCheckingConnection.contains(hostID) { return String(localized: "Connection slow…") }

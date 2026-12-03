@@ -45,11 +45,34 @@ struct AgentDetailHeaderTitleTests {
         host.view.frame = CGRect(x: 0, y: 120, width: 390, height: 70)
         host.didMove(toParent: root)
 
+        func spokenTitle() -> String? {
+            var visited = Set<ObjectIdentifier>()
+            func find(_ object: NSObject) -> String? {
+                guard visited.insert(ObjectIdentifier(object)).inserted else { return nil }
+                if let item = object as? UIAccessibilityIdentification,
+                   item.accessibilityIdentifier == "agent-header-model", let value = object.accessibilityValue {
+                    return value
+                }
+                let children = (object.accessibilityElements ?? []).compactMap { $0 as? NSObject }
+                    + ((object as? UIView)?.subviews ?? [])
+                for child in children {
+                    if let value = find(child) { return value }
+                }
+                return nil
+            }
+            return find(host.view)
+        }
+
         func read(_ state: ChatCatchUp.Presentation, recovery: String? = nil) async throws -> [(String, CGFloat)] {
             host.rootView = header(state, recovery: recovery)
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(150))
+            let spoken = try #require(spokenTitle())
+            #expect(spoken.contains(recovery ?? "Canvas"))
+            #expect(spoken.contains("Updating") == (state == .updating && recovery == nil))
+            #expect(spoken.contains("Up to date") == (state == .upToDate && recovery == nil))
+            print("CHAT_HEADER_SPOKEN state=\(state) value=\(spoken)")
             let image = UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
                 host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
             }

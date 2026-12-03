@@ -11,6 +11,11 @@ struct ChatCatchUp: Equatable {
         case reconnecting(seconds: Int)
     }
 
+    struct Header: Equatable, Sendable {
+        var recoveryTitle: String?
+        var catchUp: Presentation
+    }
+
     static let upToDateDuration: TimeInterval = 1.5
 
     private enum State: Equatable {
