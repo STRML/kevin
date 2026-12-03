@@ -8,7 +8,10 @@ import Foundation
 /// it needs. GitHub counts a GraphQL search against the GraphQL rate limit.
 enum GitHubListRead {
     /// Rows a page shows; GitHub gives each search's full count.
-    static let pageSize = 30
+    /// Kept at 15 so heavy accounts finish well under GitHub's 10s edge timeout.
+    static let pageSize = 15
+    /// Reduced page size for adaptive retry after a single search hits 502/504 or times out.
+    static let fallbackPageSize = 8
 
     /// One search to read: its query and, for a later page, where the last
     /// one ended.
@@ -86,7 +89,8 @@ enum GitHubListRead {
     /// One request for the searches, each its own field, with its query
     /// and cursor as variables so nothing the user typed enters the
     /// GraphQL document.
-    static func request(_ searches: [Search]) -> GitHubCLIRequest {
+    static func request(_ searches: [Search], pageSize: Int = GitHubListRead.pageSize) -> GitHubCLIRequest {
+        let clampedPageSize = max(1, pageSize)
         var declarations: [String] = []
         var fields: [String] = []
         var variables: [String: String] = [:]
@@ -96,7 +100,7 @@ enum GitHubListRead {
             if let after = search.after { variables["a\(index)"] = after }
             let spreads = search.kind == .pullRequest ? "...pullRequest ...listPullRequest" : "...issue ...listIssue"
             fields.append("""
-                s\(index): search(type: ISSUE, first: \(pageSize), query: $q\(index), after: $a\(index)) {
+                s\(index): search(type: ISSUE, first: \(clampedPageSize), query: $q\(index), after: $a\(index)) {
                   issueCount pageInfo { hasNextPage endCursor } nodes { \(spreads) }
                 }
                 """)
@@ -118,6 +122,17 @@ enum GitHubListRead {
             \(fragments.joined(separator: "\n"))
             """,
             variables: variables)
+    }
+
+    /// Splits a multi-search list into individual single-search GraphQL requests
+    /// so GitHub evaluates each query well within its 10s HTTP edge limit.
+    static func splitRequests(
+        _ searches: [Search],
+        pageSize: Int = GitHubListRead.pageSize
+    ) -> [(search: Search, request: GitHubCLIRequest)] {
+        searches.map { search in
+            (search: search, request: request([search], pageSize: pageSize))
+        }
     }
 
     /// A page of each search, or why there is none, from what the script
