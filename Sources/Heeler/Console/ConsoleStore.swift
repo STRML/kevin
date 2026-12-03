@@ -4130,16 +4130,41 @@ final class ConsoleStore {
             && !hostsAwaitingFreshSnapshot.contains(hostID)
     }
 
-    /// Replaces a detail's title while its Host is not ready for input.
-    func connectionRecoveryTitle(for hostID: Host.ID) -> String? {
-        if hostsCheckingConnection.contains(hostID) { return String(localized: "Connection slow…") }
+    func chatHeaderStatus(for hostID: Host.ID, hostName: String, catchUp: ChatCatchUp.Presentation,
+                          checkingConversation: Bool) -> ChatCatchUp.Header {
+        if case .reconnecting(let seconds) = catchUp {
+            return .init(recoveryTitle: String(localized: "Reconnecting to \(hostName)… \(seconds) s"), catchUp: catchUp)
+        }
+        switch detailConnectionActivity(for: hostID) {
+        case .recovery(let message): return .init(recoveryTitle: message, catchUp: catchUp)
+        case .updatingSnapshot: return .init(catchUp: .updating)
+        case nil: return .init(catchUp: checkingConversation ? .updating : catchUp)
+        }
+    }
+
+    private enum DetailConnectionActivity {
+        case recovery(String)
+        case updatingSnapshot
+    }
+
+    private func detailConnectionActivity(for hostID: Host.ID) -> DetailConnectionActivity? {
+        if hostsCheckingConnection.contains(hostID) { return .recovery(String(localized: "Connection slow…")) }
         switch hostStatuses[hostID] {
         case .connecting, .reconnecting:
-            return String(localized: "Reconnecting…")
+            return .recovery(String(localized: "Reconnecting…"))
         case .connected where hostsAwaitingFreshSnapshot.contains(hostID):
-            return String(localized: "Updating session…")
+            return .updatingSnapshot
         default:
             return nil
+        }
+    }
+
+    /// Replaces a terminal detail's title while its Host is not ready for input.
+    func connectionRecoveryTitle(for hostID: Host.ID) -> String? {
+        switch detailConnectionActivity(for: hostID) {
+        case .recovery(let message): message
+        case .updatingSnapshot: String(localized: "Updating session…")
+        case nil: nil
         }
     }
 

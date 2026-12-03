@@ -3793,6 +3793,12 @@ struct ConsoleStoreTests {
         }
         #expect(!store.isHostReadyForInput(host.id))
         #expect(store.connectionRecoveryTitle(for: host.id) == "Updating session…")
+        let updating = store.chatHeaderStatus(for: host.id, hostName: host.name, catchUp: .none, checkingConversation: false)
+        #expect(updating == .init(recoveryTitle: nil, catchUp: .updating))
+        let lost = store.chatHeaderStatus(for: host.id, hostName: host.name, catchUp: .reconnecting(seconds: 2),
+                                          checkingConversation: false)
+        #expect(lost.recoveryTitle == "Reconnecting to \(host.name)… 2 s")
+
         #expect(store.agents.count == 1, "a silent replacement keeps its rows listed")
         await #expect(throws: TransportError.self) {
             try await store.sendAgentKeys(["enter"], to: "w1:p1", on: host.id)
@@ -3806,6 +3812,10 @@ struct ConsoleStoreTests {
             store.isHostReadyForInput(host.id)
         }
         #expect(store.connectionRecoveryTitle(for: host.id) == nil)
+        let ready = store.chatHeaderStatus(for: host.id, hostName: host.name, catchUp: .none, checkingConversation: false)
+        #expect(ready == .init(recoveryTitle: nil, catchUp: .none))
+        let checking = store.chatHeaderStatus(for: host.id, hostName: host.name, catchUp: .none, checkingConversation: true)
+        #expect(checking == .init(recoveryTitle: nil, catchUp: .updating))
         #expect(await second.agentPromptParams.isEmpty, "a lost send must not run again")
     }
 

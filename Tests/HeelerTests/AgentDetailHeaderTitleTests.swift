@@ -1,4 +1,6 @@
-import CoreGraphics
+import SwiftUI
+import UIKit
+import Vision
 import Testing
 
 @testable import Heeler
@@ -17,6 +19,108 @@ struct AgentDetailHeaderTitleTests {
         return ConsoleAgent(
             hostID: Host.fixture(name: "studio").id, hostName: "studio", agent: agent,
             workspaceLabel: nil, repositoryCheckout: nil, hostUsername: hostUsername)
+    }
+
+
+    @Test func theMountedSessionTitleSurvivesCatchUpAndTheRefreshMarkClears() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.overrideUserInterfaceStyle = .dark
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        let session = AgentDetailHeaderTitle(makeAgent(title: "Canvas"))
+        func header(_ state: ChatCatchUp.Presentation, recovery: String? = nil) -> some View {
+            AgentDetailHeader(palette: .system, isExpanded: .constant(true), onBack: nil,
+                              title: session, connectionStatusTitle: recovery, catchUp: state)
+                .frame(width: 390, height: 70)
+                .background(Color.black)
+                .environment(\.colorScheme, .dark)
+        }
+        let host = UIHostingController(rootView: header(.none))
+        root.addChild(host)
+        root.view.addSubview(host.view)
+        host.view.frame = CGRect(x: 0, y: 120, width: 390, height: 70)
+        host.didMove(toParent: root)
+
+        func spokenTitle() -> String? {
+            var values: [String] = []
+            var visited = Set<ObjectIdentifier>()
+            func visit(_ object: NSObject) {
+                guard visited.insert(ObjectIdentifier(object)).inserted else { return }
+                let id = (object as? UIAccessibilityIdentification)?.accessibilityIdentifier
+                if let value = object.accessibilityValue,
+                   id == "agent-header-model" || object.accessibilityLabel == "Agent details" {
+                    values.append(value)
+                }
+                if let elements = object.accessibilityElements {
+                    for case let child as NSObject in elements { visit(child) }
+                } else {
+                    let count = object.accessibilityElementCount()
+                    if count > 0, count != NSNotFound {
+                        for index in 0..<count {
+                            if let child = object.accessibilityElement(at: index) as? NSObject { visit(child) }
+                        }
+                    }
+                }
+                (object as? UIView)?.subviews.forEach(visit)
+            }
+            visit(window)
+            return values.first
+        }
+
+        func read(_ state: ChatCatchUp.Presentation, recovery: String? = nil) async throws -> [(String, CGFloat)] {
+            host.rootView = header(state, recovery: recovery)
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(150))
+            let spoken = try #require(spokenTitle())
+            #expect(spoken.contains(recovery ?? "Canvas"))
+            #expect(spoken.contains("Updating") == (state == .updating && recovery == nil))
+            #expect(spoken.contains("Up to date") == (state == .upToDate && recovery == nil))
+            print("CHAT_HEADER_SPOKEN state=\(state) value=\(spoken)")
+            let image = UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
+                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            }
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = false
+            let pixels = try #require(image.cgImage)
+            try VNImageRequestHandler(cgImage: pixels).perform([request])
+            let labels = (request.results ?? []).compactMap { result -> (String, CGFloat)? in
+                guard let word = result.topCandidates(1).first else { return nil }
+                guard let range = word.string.range(of: "Canvas"),
+                      let box = try? word.boundingBox(for: range) else {
+                    return (word.string, 0)
+                }
+                return (word.string, box.boundingBox.midX * host.view.bounds.width)
+            }
+            print("CHAT_HEADER_TITLE state=\(state) recovery=\(recovery ?? "-") glyphs=\(labels)")
+            return labels
+        }
+
+        let now = Date()
+        var catchUp = ChatCatchUp()
+        let idle = try await read(catchUp.presentation(at: now))
+        catchUp.shown(hasSavedCopy: true, at: now)
+        let updating = try await read(catchUp.presentation(at: now))
+        catchUp.readSucceeded(at: now)
+        let settled = try await read(catchUp.presentation(at: now))
+        let done = try await read(catchUp.presentation(at: now.addingTimeInterval(ChatCatchUp.upToDateDuration + 1)))
+        for labels in [idle, updating, settled, done] {
+            #expect(labels.contains { $0.0.contains("Canvas") })
+        }
+        let original = try #require(idle.first { $0.0.contains("Canvas") }?.1)
+        let busy = try #require(updating.first { $0.0.contains("Canvas") }?.1)
+        let final = try #require(done.first { $0.0.contains("Canvas") }?.1)
+        // Adding a mini progress indicator beside the centered glyphs shifts them
+        // sideways. When the refresh finishes, the glyphs regain their original position.
+        #expect(abs(busy - original) >= 4)
+        #expect(abs(final - original) < 2)
+        let recovery = try await read(.reconnecting(seconds: 2), recovery: "Reconnecting")
+        #expect(recovery.contains { $0.0.contains("Reconnecting") })
     }
 
     @Test func namesTheTaskHarnessAndLaunchFolder() {

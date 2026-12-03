@@ -102,9 +102,9 @@ struct AgentDetailHeader: View {
     var title: AgentDetailHeaderTitle?
     /// Temporarily replaces the task title and reveals it even while folded,
     /// without changing the user's expansion preference or the other controls.
-    var statusTitle: String?
-    /// The status says something finished, so it shows no spinner.
-    var statusIsSettled = false
+    var connectionStatusTitle: String?
+    var catchUp: ChatCatchUp.Presentation = .none
+
     /// Chat's confirmed model and effort sit beside the launch folder.
     var sessionSettings: AgentSessionSettings?
     /// The whole title opens the native model menu when switching is supported.
@@ -139,7 +139,9 @@ struct AgentDetailHeader: View {
         surfaceSwitch == nil ? Self.controlSize : Self.sharedCapsuleWidth
     }
 
-    private var showsTitle: Bool { (isExpanded || statusTitle != nil) && titleFitsBar }
+    private var showsTitle: Bool {
+        (isExpanded || connectionStatusTitle != nil || catchUp != .none) && titleFitsBar
+    }
 
     /// Level with the bar, whether the title has room between its controls.
     private var titleFitsBar: Bool {
@@ -198,7 +200,7 @@ struct AgentDetailHeader: View {
 
     private var hiddenTitleMenu: AgentHeaderModelMenu? {
         guard let controls = sessionControls, !controls.modelChoices.isEmpty else { return nil }
-        return AgentHeaderModelMenu(controls: controls, settings: sessionSettings, isRecovering: statusTitle != nil)
+        return AgentHeaderModelMenu(controls: controls, settings: sessionSettings, isRecovering: connectionStatusTitle != nil)
     }
 
     enum CoverContents {
@@ -301,53 +303,59 @@ struct AgentDetailHeader: View {
     /// them to switch, the model and effort menus.
     @ViewBuilder
     private func titlePill(_ title: AgentDetailHeaderTitle) -> some View {
-        let primary = statusTitle ?? title.title
+        let primary = connectionStatusTitle ?? title.title
         let lines = details
         let largeContentText = lines.isEmpty ? primary : "\(primary)\n\(lines.map(\.text).joined(separator: " · "))"
+        let spokenStatus: String? = switch catchUp {
+        case .updating where connectionStatusTitle == nil: String(localized: "Updating…")
+        case .upToDate where connectionStatusTitle == nil: String(localized: "Up to date")
+        default: nil
+        }
+        let spokenValue = ([primary, spokenStatus].compactMap { $0 } + lines.map(\.text)).joined(separator: ", ")
         let controls = sessionControls.flatMap { $0.modelChoices.isEmpty ? nil : $0 }
         let label: LocalizedStringKey = controls == nil ? "Agent details" : "Agent settings"
 
         Group {
             if lines.isEmpty, controls == nil {
-                titleLabel(title)
+                titleLabel(primary)
             } else {
                 Menu {
                     AgentDetailHeaderDetailItems(lines: lines)
                     if let controls {
-                        AgentHeaderModelMenu(controls: controls, settings: sessionSettings, isRecovering: statusTitle != nil)
+                        AgentHeaderModelMenu(controls: controls, settings: sessionSettings, isRecovering: connectionStatusTitle != nil)
                     }
                 } label: {
-                    titleLabel(title)
+                    titleLabel(primary)
                         .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
                 .menuOrder(.fixed)
                 .accessibilityLabel(label)
-                .accessibilityValue(lines.map(\.text).joined(separator: ", "))
                 .accessibilityHint("Shows folder, model and effort for \(title.title)")
                 .accessibilityIdentifier("agent-header-model")
             }
         }
+        .accessibilityValue(Text(verbatim: spokenValue))
         .accessibilityShowsLargeContentViewer {
             Text(verbatim: largeContentText)
         }
         .frame(maxWidth: .infinity)
     }
 
-    private func titleLabel(_ title: AgentDetailHeaderTitle) -> some View {
+    private func titleLabel(_ primary: String) -> some View {
         HStack(spacing: 6) {
-            if statusTitle != nil, statusIsSettled {
+            if connectionStatusTitle == nil, catchUp == .upToDate {
                 Image(systemName: "checkmark")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.success)
                     .accessibilityHidden(true)
-            } else if statusTitle != nil {
+            } else if connectionStatusTitle != nil || catchUp == .updating {
                 ProgressView()
                     .controlSize(.mini)
                     .tint(palette.foreground)
                     .accessibilityHidden(true)
             }
-            Text(statusTitle ?? title.title)
+            Text(verbatim: primary)
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(palette.foreground)
                 .lineLimit(1)

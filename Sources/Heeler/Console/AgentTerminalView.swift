@@ -1184,7 +1184,7 @@ struct AgentTerminalView: View {
                     actions: backHeaderActions,
                     surfaceSwitch: chatSurfaceSwitch,
                     title: AgentDetailHeaderTitle(agent),
-                    statusTitle: connectionRecoveryTitle,
+                    connectionStatusTitle: connectionRecoveryTitle,
                     attentionCount: console.attentionCount(excluding: agent.id),
                     controlPlacement: headerControlPlacement)
                 .environment(
