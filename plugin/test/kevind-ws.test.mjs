@@ -518,6 +518,23 @@ suite("kevind RFC 6455 WebSocket + unread watermarks + live streams", () => {
       const readDelta2 = await ws2.nextJson((m) => m.ev === "unread.delta" && m.data.op === "markRead");
       assert.equal(readDelta2.data.changed[0].readAt, 2000);
 
+      // Support unread.subscribe / unread.unsubscribe and { agentId, isUnread, at } compatibility alias.
+      const subUnread = await ws1.request("unread", "subscribe", {});
+      assert.equal(subUnread.ok, true);
+      assert.equal(subUnread.data.subscribed, true);
+
+      const aliasSet = await ws1.request("unread", "set", { agentId: "host-a:%4", isUnread: true, at: 3500 });
+      assert.equal(aliasSet.ok, true);
+      assert.equal(aliasSet.data.watermarks["host-a:%4"].unread, true);
+      const aliasDelta = await ws2.nextJson(
+        (m) => m.ev === "unread.delta" && m.data.changed?.some((c) => c.agentId === "host-a:%4"),
+      );
+      assert.equal(aliasDelta.data.changed[0].unread, true);
+
+      const unsubUnread = await ws1.request("unread", "unsubscribe", {});
+      assert.equal(unsubUnread.ok, true);
+      assert.equal(unsubUnread.data.unsubscribed, true);
+
       // Mark two unread then markAllRead via WS.
       await ws1.request("unread", "set", { op: "markUnread", agentId: "host-a:%2", at: 3000 });
       await ws1.request("unread", "set", { op: "markUnread", agentId: "host-a:%3", at: 3000 });
@@ -536,7 +553,7 @@ suite("kevind RFC 6455 WebSocket + unread watermarks + live streams", () => {
         const jm = db.prepare("PRAGMA journal_mode").get();
         assert.equal(jm.journal_mode.toLowerCase(), "wal");
         const count = db.prepare("SELECT COUNT(*) AS n FROM unread_watermarks").get().n;
-        assert.equal(count, 3);
+        assert.equal(count, 4);
       } finally {
         db.close();
       }

@@ -301,9 +301,14 @@ export function createKevindRouter({ store, swarm, unread, subscriptions, pathVa
           }
 
           if (ch === "unread") {
-            if (op === "get") {
+            if (op === "get" || op === "subscribe") {
               const agentId = typeof data.agentId === "string" ? data.agentId : null;
-              sendOk(id, "unread", "get", unread.getState(agentId));
+              const state = unread.getState(agentId);
+              sendOk(id, "unread", op, op === "subscribe" ? { ...state, subscribed: true } : state);
+              return;
+            }
+            if (op === "unsubscribe") {
+              sendOk(id, "unread", "unsubscribe", { unsubscribed: true });
               return;
             }
             if (op === "set") {

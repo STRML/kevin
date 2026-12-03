@@ -111,9 +111,15 @@ export function createUnreadStore({ cacheDir, now = Date.now, onDelta = () => {}
       throw new UnreadHttpError(400, "request body must be a JSON object");
     }
 
+    const unreadFlag =
+      typeof input.unread === "boolean"
+        ? input.unread
+        : typeof input.isUnread === "boolean"
+          ? input.isUnread
+          : null;
     const op =
       input.op ??
-      (input.unread === true ? "markUnread" : input.unread === false ? "markRead" : null);
+      (unreadFlag === true ? "markUnread" : unreadFlag === false ? "markRead" : null);
     if (op !== "markRead" && op !== "markUnread" && op !== "markAllRead") {
       throw new UnreadHttpError(400, "op must be markRead, markUnread, or markAllRead");
     }
