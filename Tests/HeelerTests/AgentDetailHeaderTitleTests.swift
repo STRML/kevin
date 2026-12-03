@@ -190,6 +190,132 @@ struct AgentDetailHeaderLayoutTests {
         #expect(AgentDetailHeader.coverContents(width: 160, backWidth: 68, hasSwitch: true) == .controls)
     }
 
+    @MainActor @Test func titleCapsuleHasGenerousBreathingRoomWithoutOverlappingControlsAtTargetWidths() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.overrideUserInterfaceStyle = .dark
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKey() }
+
+        func makeAgent(title: String) -> AgentDetailHeaderTitle {
+            let agent = Agent(
+                terminalID: "term_w1:p1", kind: "claude", title: title, status: .working,
+                workspaceID: "w1", tabID: "w1:t1", paneID: "w1:p1", cwd: "/Users/bee/workspace/heeler",
+                revision: 1, name: nil)
+            return AgentDetailHeaderTitle(ConsoleAgent(
+                hostID: Host.fixture(name: "studio").id, hostName: "studio", agent: agent,
+                workspaceLabel: nil, repositoryCheckout: nil, hostUsername: "bee"))
+        }
+
+        func accessibilityFrames(in root: UIView) -> [String: CGRect] {
+            var frames: [String: CGRect] = [:]
+            var visited = Set<ObjectIdentifier>()
+            func visit(_ object: NSObject) {
+                guard visited.insert(ObjectIdentifier(object)).inserted else { return }
+                let rect = window.convert(object.accessibilityFrame, from: window.screen.coordinateSpace)
+                if object.isAccessibilityElement, let label = object.accessibilityLabel, !label.isEmpty {
+                    frames[label] = rect
+                }
+                if let id = (object as? UIAccessibilityIdentification)?.accessibilityIdentifier, !id.isEmpty {
+                    frames[id] = rect
+                }
+                if let elements = object.accessibilityElements {
+                    for case let child as NSObject in elements { visit(child) }
+                } else {
+                    let count = object.accessibilityElementCount()
+                    if count > 0, count != NSNotFound {
+                        for index in 0..<count {
+                            if let child = object.accessibilityElement(at: index) as? NSObject { visit(child) }
+                        }
+                    }
+                }
+                (object as? UIView)?.subviews.forEach(visit)
+            }
+            visit(root)
+            return frames
+        }
+
+        func measure(
+            width: CGFloat, title: String, coverFrame: CGRect?, attentionCount: Int = 0
+        ) async throws -> (back: CGRect, pill: CGRect, trailingMinX: CGFloat) {
+            let header = AgentDetailHeader(
+                palette: .system,
+                isExpanded: .constant(true),
+                onBack: {},
+                surfaceSwitch: AgentDetailSurfaceSwitch(current: .terminal) { _ in },
+                title: makeAgent(title: title),
+                attentionCount: attentionCount
+            )
+            .padding(.horizontal, coverFrame == nil ? 12 : 0)
+            .environment(\.portraitCoverHeaderFrame, coverFrame)
+            .environment(\.colorScheme, .dark)
+            .frame(width: width, height: 70)
+            .background(Color.black)
+
+            let host = UIHostingController(rootView: header)
+            root.addChild(host)
+            root.view.addSubview(host.view)
+            host.view.frame = CGRect(x: 0, y: 80, width: width, height: 70)
+            host.didMove(toParent: root)
+            defer {
+                host.willMove(toParent: nil)
+                host.view.removeFromSuperview()
+                host.removeFromParent()
+            }
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(150))
+            window.layoutIfNeeded()
+
+            let frames = accessibilityFrames(in: host.view)
+            let back = try #require(frames["Back"])
+            let pill = try #require(frames["agent-header-model"])
+            let surface = try #require(frames["agent.header.surface"])
+            let more = try #require(frames["agent.header.more"])
+            let trailingMinX = min(surface.minX, more.minX) - AgentDetailHeader.capsuleInset
+            return (back, pill, trailingMinX)
+        }
+
+        let kevinWidth = ("Kevin" as NSString).size(
+            withAttributes: [.font: UIFont.systemFont(ofSize: 17, weight: .semibold)]).width
+
+        // 466x678 (Duo cover): short title gets generous pill proportions; long title fills cleanly.
+        let coverFrame = CGRect(x: 12, y: 80, width: 260, height: 44)
+        let coverShort = try await measure(width: 466, title: "Kevin", coverFrame: coverFrame)
+        #expect(coverShort.pill.width >= kevinWidth + 2 * AgentDetailHeader.coverTitlePillHorizontalPadding)
+        #expect(coverShort.pill.width >= AgentDetailHeader.minimumTitlePillWidth)
+        #expect(coverShort.back.maxX <= coverShort.pill.minX - 3.5)
+        #expect(coverShort.pill.maxX <= coverShort.trailingMinX - 3.5)
+
+        let coverLong = try await measure(
+            width: 466, title: "Harden webhook retries across flaky networks", coverFrame: coverFrame)
+        #expect(coverLong.back.maxX <= coverLong.pill.minX - 3.5)
+        #expect(coverLong.pill.maxX <= coverLong.trailingMinX - 3.5)
+        #expect(coverLong.pill.height <= AgentDetailHeader.controlSize + 0.5)
+
+        // Narrow cover with badged Back button: capsule shrinks smoothly rather than colliding.
+        let narrowCover = try await measure(
+            width: 466, title: "Kevin", coverFrame: CGRect(x: 12, y: 80, width: 210, height: 44), attentionCount: 3)
+        #expect(narrowCover.back.maxX <= narrowCover.pill.minX - 3.5)
+        #expect(narrowCover.pill.maxX <= narrowCover.trailingMinX - 3.5)
+
+        // 390x844 (iPhone): short title keeps balanced pill width; long title uses available room without overlap.
+        let phoneShort = try await measure(width: 390, title: "Kevin", coverFrame: nil)
+        #expect(phoneShort.pill.width >= kevinWidth + 2 * AgentDetailHeader.titlePillHorizontalPadding)
+        #expect(phoneShort.pill.width >= AgentDetailHeader.minimumTitlePillWidth)
+        #expect(phoneShort.back.maxX <= phoneShort.pill.minX - 7)
+        #expect(phoneShort.pill.maxX <= phoneShort.trailingMinX - 7)
+
+        let phoneLong = try await measure(
+            width: 390, title: "Harden webhook retries across flaky networks", coverFrame: nil)
+        #expect(phoneLong.back.maxX <= phoneLong.pill.minX - 7)
+        #expect(phoneLong.pill.maxX <= phoneLong.trailingMinX - 7)
+        #expect(phoneLong.pill.height <= AgentDetailHeader.controlSize + 0.5)
+    }
+
     @Test func theTitleFitsBetweenTheBarsLeadingAndTrailingControls() {
         let band = NavigationBarBand(top: 59, bottom: 103, leadingMaxX: 68, trailingMinX: 445)
 

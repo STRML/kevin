@@ -69,6 +69,11 @@ struct AgentDetailHeader: View {
 
     /// The least width a title capsule is worth drawing in.
     static let minimumTitleWidth: CGFloat = 120
+    /// Horizontal breathing room inside the title capsule and minimum pill width
+    /// so short titles keep balanced pill proportions instead of collapsing to a circle.
+    static let titlePillHorizontalPadding: CGFloat = 20
+    static let coverTitlePillHorizontalPadding: CGFloat = 16
+    static let minimumTitlePillWidth: CGFloat = 112
 
     /// Whether the title has room between the bar's controls. When it has not, it
     /// leaves the row, since a title that overlaps a control is worse than none.
@@ -297,10 +302,10 @@ struct AgentDetailHeader: View {
         return AgentDetailHeaderDetails.lines(title: title, settings: sessionSettings)
     }
 
-    /// The Agent's name alone, in a pill as wide as the name and no wider,
-    /// centred in the room between the buttons. A tap opens what the name
-    /// leaves out: harness, folder, model and effort, and where the Agent has
-    /// them to switch, the model and effort menus.
+    /// The Agent's name alone, in a pill with balanced padding, centred in the
+    /// room between the buttons. A tap opens what the name leaves out: harness,
+    /// folder, model and effort, and where the Agent has them to switch, the
+    /// model and effort menus.
     @ViewBuilder
     private func titlePill(_ title: AgentDetailHeaderTitle) -> some View {
         let primary = connectionStatusTitle ?? title.title
@@ -343,28 +348,71 @@ struct AgentDetailHeader: View {
     }
 
     private func titleLabel(_ primary: String) -> some View {
-        HStack(spacing: 6) {
-            if connectionStatusTitle == nil, catchUp == .upToDate {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.success)
-                    .accessibilityHidden(true)
-            } else if connectionStatusTitle != nil || catchUp == .updating {
-                ProgressView()
-                    .controlSize(.mini)
-                    .tint(palette.foreground)
-                    .accessibilityHidden(true)
+        AgentTitlePillLayout(
+            preferredPadding: coverFrame == nil
+                ? Self.titlePillHorizontalPadding : Self.coverTitlePillHorizontalPadding,
+            minimumPillWidth: Self.minimumTitlePillWidth,
+            height: Self.controlSize
+        ) {
+            HStack(spacing: 6) {
+                if connectionStatusTitle == nil, catchUp == .upToDate {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.success)
+                        .accessibilityHidden(true)
+                } else if connectionStatusTitle != nil || catchUp == .updating {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(palette.foreground)
+                        .accessibilityHidden(true)
+                }
+                Text(verbatim: primary)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(palette.foreground)
+                    .lineLimit(1)
             }
-            Text(verbatim: primary)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(palette.foreground)
-                .lineLimit(1)
         }
-        .padding(.horizontal, coverFrame == nil ? 20 : 4)
-        .frame(minHeight: Self.controlSize, maxHeight: Self.controlSize)
         .headerGlass(in: .capsule)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Sizes the header's title capsule with generous horizontal breathing room and
+/// balanced pill proportions while capping cleanly to the room between controls.
+private struct AgentTitlePillLayout: Layout {
+    let preferredPadding: CGFloat
+    let minimumPillWidth: CGFloat
+    let height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else {
+            return CGSize(width: minimumPillWidth, height: height)
+        }
+        let maxWidth = proposal.width ?? .infinity
+        let padding = horizontalPadding(for: maxWidth)
+        let maxContentWidth = maxWidth.isFinite ? max(0, maxWidth - 2 * padding) : nil
+        let measured = content.sizeThatFits(ProposedViewSize(width: maxContentWidth, height: height))
+        let targetWidth = max(measured.width + 2 * padding, minimumPillWidth)
+        let width = maxWidth.isFinite ? min(maxWidth, targetWidth) : targetWidth
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let content = subviews.first else { return }
+        let padding = horizontalPadding(for: bounds.width)
+        let contentProposal = ProposedViewSize(
+            width: max(0, bounds.width - 2 * padding),
+            height: height)
+        content.place(
+            at: CGPoint(x: bounds.midX, y: bounds.midY),
+            anchor: .center,
+            proposal: contentProposal)
+    }
+
+    private func horizontalPadding(for availableWidth: CGFloat) -> CGFloat {
+        guard availableWidth.isFinite, availableWidth < 100 else { return preferredPadding }
+        return min(preferredPadding, max(8, availableWidth * 0.15))
     }
 }
 
