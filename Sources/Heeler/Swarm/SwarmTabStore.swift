@@ -94,6 +94,13 @@ final class SwarmTabStore {
         return true
     }
 
+    /// How the open room is shown: the chosen mode, except that an archived room has no roster for the
+    /// app's cards and the CLI's cards are its board, so Cards there shows the Board.
+    func effectiveMode(for hostID: UUID) -> SwarmViewMode {
+        if mode == .cards, case .archived? = opened[hostID] { return .board }
+        return mode
+    }
+
     /// Whether the open room is drawn as the app's own cards, one for each member: a live room in
     /// Cards mode. The CLI's cards are the same screen as its board, so the app draws these.
     func showsNativeCards(for hostID: UUID) -> Bool {
@@ -164,7 +171,7 @@ final class SwarmTabStore {
             sessions.removeValue(forKey: hostID)?.stop()
             return nil
         }
-        guard let launch = SwarmBoardLaunch(source: source, mode: mode) else { return nil }
+        guard let launch = SwarmBoardLaunch(source: source, mode: effectiveMode(for: hostID)) else { return nil }
         return startSession(for: hostID, launch: launch)
     }
 

@@ -163,6 +163,44 @@ struct SwarmCardsTests {
         #expect(!seen.contains { $0.id == "swarms.hive" || $0.id.hasPrefix("swarms.hive.bee.") }, "the hive's hexagons are not the cards")
     }
 
+    @Test func aQuietMembersLastPostSurvivesItsLeavingTheRecentPostsAndADepartedMemberLosesIt() async {
+        let first = Host(
+            roster: #"[{"agent":"a","present":true,"state":"working","role":"worker"},{"agent":"b","present":true,"state":"working","role":"worker"}]"#,
+            tail: #"{"id":"1-0","from":"a","to":"b","body":"a-old"}"# + "\n")
+        let later = Host(
+            roster: first.roster,
+            tail: #"{"id":"2-0","from":"b","to":"a","body":"b-new"}"# + "\n")
+        let serving = CurrentHost(first)
+        let store = SwarmHiveStore(room: "alpha", client: { serving.host.client })
+
+        await store.refresh()
+        await store.refreshPosts()
+        serving.host = later
+        await store.refreshPosts()
+
+        #expect(store.latestPosts["a"]?.body == "a-old")
+        #expect(store.latestPosts["b"]?.body == "b-new")
+
+        serving.host = Host(
+            roster: #"[{"agent":"b","present":true,"state":"working","role":"worker"}]"#,
+            tail: later.tail)
+        await store.refresh()
+        await store.refreshPosts()
+
+        #expect(store.latestPosts["a"] == nil)
+        #expect(store.latestPosts["b"]?.body == "b-new")
+    }
+
+    private final class CurrentHost: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Host
+        init(_ host: Host) { value = host }
+        var host: Host {
+            get { lock.withLock { value } }
+            set { lock.withLock { value = newValue } }
+        }
+    }
+
     private final class FailingSwitch: @unchecked Sendable {
         private let lock = NSLock()
         private var value = false

@@ -9,7 +9,7 @@ final class SwarmHiveStore {
     let room: String
     private(set) var hive: SwarmHive?
     private(set) var error: String?
-    /// The latest post each member sent, from the room's recent posts.
+    /// The latest post seen from each member: one that scrolls out of the recent posts stays, and a member who leaves the roster loses theirs.
     private(set) var latestPosts: [String: SwarmRoomMessage] = [:]
 
     @ObservationIgnored private let client: @Sendable () async throws -> SwarmRoomsClient?
@@ -41,15 +41,19 @@ final class SwarmHiveStore {
         }
     }
 
-    /// The cards' last posts. A read that fails keeps the ones it had.
+    /// The cards' last posts. A read that fails keeps the ones it had, and a quiet member keeps the last one seen.
     func refreshPosts() async {
         latestPostsTicket += 1
         let ticket = latestPostsTicket
         guard let client = try? await client(), let posts = try? await client.recent(room: room),
             ticket == latestPostsTicket, !Task.isCancelled
         else { return }
-        var latest: [String: SwarmRoomMessage] = [:]
+        var latest = latestPosts
         for post in posts { latest[post.sender] = post }
+        if let hive {
+            let members = Set((hive.queen.map { [$0] } ?? []).map(\.id) + hive.groups.flatMap(\.bees).map(\.id))
+            latest = latest.filter { members.contains($0.key) }
+        }
         latestPosts = latest
     }
 

@@ -23,7 +23,7 @@ struct SwarmsTabView: View {
             header
             if let hostID = store.selectedHostID, let source = store.openRoom(for: hostID) {
                 SwarmRoomBar(
-                    source: source, mode: store.mode, nativeHive: nativeHive(for: hostID),
+                    source: source, mode: store.effectiveMode(for: hostID), nativeHive: nativeHive(for: hostID),
                     back: { store.closeRoom(on: hostID) },
                     setMode: { store.setMode($0, on: hostID) },
                     setNativeHive: { store.setPrefersNativeHive($0, on: hostID) })

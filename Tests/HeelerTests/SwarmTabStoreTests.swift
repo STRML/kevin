@@ -395,7 +395,7 @@ struct SwarmTabStoreTests {
         #expect(makeSessionStore(probe, defaults: defaults).mode == .cards)
     }
 
-    @Test func anArchivedRoomHasNoRosterToDrawSoCardsRunTheCLIsCards() async {
+    @Test func anArchivedRoomHasNoRosterToDrawSoCardsShowTheBoardAndTheLiveRoomKeepsCards() async {
         let probe = Probe()
         probe.answer(one, .success(true))
         let store = makeSessionStore(probe, defaults: UserDefaults(suiteName: UUID().uuidString)!)
@@ -404,7 +404,12 @@ struct SwarmTabStoreTests {
         store.setMode(.cards, on: one)
         store.open(.archived(id: "alpha:1796175854991"), on: one)
         #expect(!store.showsNativeCards(for: one))
-        #expect(store.session(for: one)?.launch.arguments == "view cards --archive=alpha:1796175854991 --bell")
+        #expect(store.effectiveMode(for: one) == .board)
+        #expect(store.mode == .cards)
+        #expect(store.session(for: one)?.launch.arguments == "board --archive=alpha:1796175854991 --bell")
+        store.open(.live(room: "alpha"), on: one)
+        #expect(store.effectiveMode(for: one) == .cards)
+        #expect(store.showsNativeCards(for: one))
     }
 
     @Test func askingForTheTerminalHiveStartsItForTheOpenRoomAndIsRemembered() async {

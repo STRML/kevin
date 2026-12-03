@@ -36,7 +36,7 @@ struct SwarmRoomBar: View {
                 }
             }
             Picker("View", selection: Binding(get: { mode }, set: setMode)) {
-                ForEach(SwarmViewMode.allCases, id: \.self) { mode in
+                ForEach(SwarmViewMode.allCases.filter { offers($0) }, id: \.self) { mode in
                     Text(mode.title).tag(mode)
                 }
             }
@@ -46,6 +46,12 @@ struct SwarmRoomBar: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
+    }
+
+    /// An archived room has no roster for the app's cards, and the CLI's cards are its board.
+    private func offers(_ mode: SwarmViewMode) -> Bool {
+        if case .archived = source { return mode != .cards }
+        return true
     }
 
     private var name: String {
