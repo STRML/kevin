@@ -6,7 +6,7 @@ import UIKit
 
 @testable import Heeler
 
-/// the user's Duo outer screen (466 by 678 pt) showed the Chat swarm sheet with its tabs ending about 78% across and its
+/// An outer foldable screen (466 by 678 pt) showed the Chat swarm sheet with its tabs ending about 78% across and its
 /// board rows about 82%, an empty band on the right. This presents the real sheet in a window of the screen's size
 /// and measures what the sheet, its section control and its board list span, on that screen and on a phone.
 @MainActor

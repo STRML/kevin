@@ -1,5 +1,5 @@
 #!/bin/bash
-# studio-batch.sh: the app suite, then the screenshot matrix, in one build-host-1 borrow. Prints KEVIN-DONE once at the end.
+# studio-batch.sh: the app suite, then the screenshot matrix, in one build-host borrow. Prints KEVIN-DONE once at the end.
 cd "${KEVIN_TREE:?}" || { echo KEVIN-NO-TREE; echo KEVIN-DONE; exit 2; }
 H=$(cat .kevin-head 2>/dev/null || echo head)
 bash scripts/kevin-studio/studio-simcheck.sh

@@ -1,8 +1,8 @@
 # Native scrolling for cmux terminal panes (build 49 plan)
 
-Status: plan for the user's review. No product code yet. Branch `kevin/scroll49`, from `kevin/build48-rc`.
+Status: plan for review. No product code yet. Branch `kevin/scroll49`, from `kevin/build48-rc`.
 
-Sam, on build 48: "smooth scrolling is still really not perfect... nowhere near pixel smooth. It doesn't feel
+Build 48 feedback: "smooth scrolling is still really not perfect... nowhere near pixel smooth. It doesn't feel
 like any other menu on the phone."
 
 ## Recommendation
@@ -258,21 +258,21 @@ Side by side with a native list, on the phone, at 120 Hz, with the same finger.
    takes over 25 ms, and no blank tile shows in a 100-flick run.
 3. Handoff test: scroll up one row and back. Screenshot the first and last frames. At the bottom edge the live
    surface and the history view compare equal, within 1 level on text rows.
-4. the user's own check on build 49: the same flick on a shell pane and on a Claude pane, against Messages or Notes.
+4. Manual check on build 49: the same flick on a shell pane and on a Claude pane, against Messages or Notes.
 
 ## Order of work and cost
 
 | Step | What | Cost |
 |---|---|---|
 | 0 | The coordinator runs the probe: M1 to M6 | about 20 minutes of the coordinator's time |
-| 1 | Sam reviews this plan | his call |
+| 1 | Review this plan | reviewer |
 | 2 | `RowStore`, the history view and the Scroll lab, fed by a `history` event: the A spike behind the setting | about 1 day once M1 gives N |
-| 3 | The phone check of the spike against the native list | Sam, 10 minutes |
+| 3 | The phone check of the spike against the native list | manual, 10 minutes |
 | 4 | An offline stitcher over the captured frames (M4, M5) as a pure test, before any UI | half a day |
 | 5 | B in the same view, if step 4 shows matches hold | 1 to 2 days |
-| 6 | C: the settings and one-line commands in the app, if Sam wants them | an afternoon |
+| 6 | C: the settings and one-line commands in the app, if desired | an afternoon |
 
-## Questions for Sam
+## Open Questions
 
 1. May the first pass through unseen history scroll the build 48 way while the canvas builds? That is the only
    way B works without a Mac round trip.

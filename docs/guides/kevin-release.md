@@ -18,12 +18,12 @@ Heeler's tag-and-CI flow in [releasing.md](releasing.md) is not used here. `make
 
 | Item | Value |
 | --- | --- |
-| Team | `HYBSCYDCMB` |
+| Team | `<TEAM_ID>` |
 | App bundle ID | `com.samuelreed.kevin` |
 | Extension bundle IDs | `com.samuelreed.kevin.NotificationService`, `com.samuelreed.kevin.Widgets` |
 | App group | `group.com.samuelreed.kevin.shared` |
 | Home-screen name | Kevin |
-| Record name | Kevin Console (app ID <APP_ID>). Plain "Kevin" was not used; the home-screen name stays Kevin. |
+| Record name | Kevin Console (app ID `<APP_ID>`). Plain "Kevin" was not used; the home-screen name stays Kevin. |
 | Exported file | `build/export/Heeler.ipa` (the target and product keep Heeler's internal name) |
 
 ## Before you start

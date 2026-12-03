@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build Kevin for testing and run the app simulator suite. Prints KEVIN-DONE on any finish.
-# Runs on build-host-1 (the Studio with the iOS simulator runtime). The tree lives at the same absolute path as on the Mac,
-# because SwiftPM's artifact cache records absolute paths. Queue it through the Studio queue as a borrow of build-host-1.
+# Runs on the remote macOS build host (${KEVIN_BUILD_HOST:-build-host} with the iOS simulator runtime). The tree lives at the same absolute path as on the Mac,
+# because SwiftPM's artifact cache records absolute paths. Queue it through the cluster queue as a borrow of that build host.
 cd "${KEVIN_TREE:?set KEVIN_TREE to the worktree path}" || { echo "KEVIN-NO-TREE"; echo KEVIN-DONE; exit 2; }
 
 kevin_sim() {

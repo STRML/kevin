@@ -2,7 +2,7 @@
 
 Status: plan reviewed by verifier-sol (66ba0b52d), changes applied below. Step 2 is built (`SwarmContent`). Owner: notify. Base: `kevin/int51`.
 
-Goal: the Chat swarm sheet and the Swarms tab become one component, `SwarmView`, with one header, one set of pages and full width at every screen size. the user's build 51 report: the tab "has completely different ui", with the system nav bar where the sheet has the glass capsule header, and the sheet does not span the Duo outer screen.
+Goal: the Chat swarm sheet and the Swarms tab become one component, `SwarmView`, with one header, one set of pages and full width at every screen size. Build 51 report: the tab "has completely different ui", with the system nav bar where the sheet has the glass capsule header, and the sheet does not span the Duo outer screen.
 
 ## What exists
 

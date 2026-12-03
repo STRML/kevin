@@ -293,8 +293,8 @@ struct AgentNotificationRendererTests {
         #expect(alert.body == "Which database?")
         #expect(target?.checksForCard == true)
 
-        let (plain, _) = try render(status: "done", project: "demo-repo", title: "mlx-kernel")
-        #expect(plain.title == "mlx-kernel · Claude")
+        let (plain, _) = try render(status: "done", project: "demo-repo", title: "perf-kernel")
+        #expect(plain.title == "perf-kernel · Claude")
         #expect(plain.subtitle == "demo-repo")
         #expect(plain.body == "Done")
     }
@@ -308,7 +308,7 @@ struct AgentNotificationRendererTests {
         #expect(plain.subtitle.isEmpty)
     }
 
-    @Test(arguments: [nil, " ", "aGy", " Antigravity ", "LOCAL-LLM", "\u{202E}"] as [String?])
+    @Test(arguments: [nil, " ", "aGy", " Antigravity ", "DEMO-REPO", "\u{202E}"] as [String?])
     func missingOrRedundantTitlesKeepFolderAndHead(title: String?) throws {
         let (alert, _) = try render(["k": "permission", "head": "Bash"], project: "demo-repo", title: title, kind: "agy")
         #expect(alert.title == "demo-repo · Antigravity")

@@ -327,12 +327,12 @@ struct TerminalDialogTapTests {
     }
 }
 
-/// the user's phone, build 48: an Antigravity CLI command permission, option 2 held, Send pressed, and the dialog
+/// Reproduces build 48: an Antigravity CLI command permission, option 2 held, Send pressed, and the dialog
 /// stayed. agy answers a digit and does not take a click, so Send must type the digit, and a choice that
 /// changed nothing on screen must say so.
 @MainActor
 extension TerminalDialogTapTests {
-    private static let ansiblePlaybook = "'/Users/dev/.cache/claude/venv/bin/ansible-playbook'"
+    private static let ansiblePlaybook = "'/Users/dev/.cache/venv/bin/ansible-playbook'"
 
     /// The rows of the phone's screen as the Host read them, styled as agy 1.5.3 draws them (the bold title and
     /// the grey rule, the selected row in blue, the key names bold), wrapped options and footer included.
@@ -354,8 +354,8 @@ extension TerminalDialogTapTests {
             styled("38;5;7", "hosts, which cannot be undone."),
             "",
             styled("1;38;5;7", "Requesting permission for:"),
-            styled("38;5;7", "   cd /Users/dev/git/oss/demo-repo/bench/studio-cluster/ansible &&"),
-            styled("38;5;7", "/Users/dev/.cache/claude/venv/bin/ansible-playbook -i inventory.yml"),
+            styled("38;5;7", "   cd /Users/dev/infra/deploy/ansible &&"),
+            styled("38;5;7", "/Users/dev/.cache/venv/bin/ansible-playbook -i inventory.yml"),
             styled("38;5;7", "site.yml --tags xcode,coresimulator,rtool"),
             "",
             styled("1", "Run this command?"),

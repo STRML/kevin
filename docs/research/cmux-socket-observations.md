@@ -374,7 +374,7 @@ interactive session are separate cases. No phone or APNs delivery was exercised.
 
 ### Claude’s Heads up offer
 
-Sam’s build 46 screenshot shows a dim ✦ and “Heads up”, advice, and numbered
+A build 46 screenshot shows a dim ✦ and “Heads up”, advice, and numbered
 hotkeys above the input box. In Claude Code 2.1.334 the built-in
 `cc-plugin-you-should-know` handles a main-agent `turn.step`. At an eligible
 step it asks a model fork for advice, stores an offer for the current

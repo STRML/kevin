@@ -83,7 +83,7 @@ struct GitHubListReadTests {
             now: { Date(timeIntervalSince1970: 2_000) }
         )
         store.access = access
-        let host = Host(id: UUID(), name: "Studio", address: "studio.local", username: "sam")
+        let host = Host(id: UUID(), name: "MacBook", address: "macbook.local", username: "dev")
         store.setCatalog([host], hostsOutOfSight: nil)
         store.tab(isVisible: true)
         return (store, store.hosts[0])

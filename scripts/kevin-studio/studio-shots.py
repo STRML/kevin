@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Kevin's offline layout matrix inside the build-host-1 build job."""
+"""Run Kevin's offline layout matrix inside the remote build job."""
 import concurrent.futures
 import html
 import json

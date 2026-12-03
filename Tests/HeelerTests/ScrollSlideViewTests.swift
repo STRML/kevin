@@ -283,7 +283,7 @@ struct ScrollSlideViewTests {
         await rig.session?.end()
     }
 
-    /// the user's build 49 report: a drag showed blank rows below the picture until the Host repainted. With the slide off
+    /// Build 49 report: a drag showed blank rows below the picture until the Host repainted. With the slide off
     /// (an absent setting, as on a fresh install) a drag of 600 pt older-ward and 300 pt back in one touch leaves the
     /// picture on the grid, and every display frame shows the whole grid's rows: each reads "line N" with N one more
     /// than the row above. The Host here is driven by the wheel lines the pane really wrote, repainting 120 ms after

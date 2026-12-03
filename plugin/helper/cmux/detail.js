@@ -5,7 +5,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { DEEPEST_TAIL_BYTES, agyTail, claudeEntries, codexEntries } from "./transcript.js";
+import { DEEPEST_TAIL_BYTES, agyBrainHomes, agyTail, claudeEntries, codexEntries } from "./transcript.js";
 
 // A request and the notification that shows it are made about together.
 const REQUEST_LEAD_MS = 10_000;
@@ -283,9 +283,10 @@ async function fromTranscript({ status, pane, notice, turn, home }) {
     return CLAUDE_READERS[status](ofThisTurn(conversation, turn), notice);
   }
   if (pane.kind === "agy") {
+    const [agyHome, ...extraHomes] = agyBrainHomes(home);
     const tail = await agyTail({
-      agyHome: join(home, ".gemini", "antigravity-cli", "brain"),
-      extraHomes: [join(home, ".agy-work", ".gemini", "antigravity-cli", "brain")],
+      agyHome,
+      extraHomes,
       transcriptPath: pane.entry?.transcript ?? null,
       sessionId,
       bytes: DEEPEST_TAIL_BYTES,

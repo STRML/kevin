@@ -8,7 +8,7 @@ import UIKit
 
 @testable import Heeler
 
-/// the user's phone janked and was killed around the Swarms tab and the Chat swarm sheet. The Chat sheet has its own soak
+/// The device janked and was killed around the Swarms tab and the Chat swarm sheet. The Chat sheet has its own soak
 /// (`SwarmSheetSoakTests`); this mounts the native hive and the room picker over a fake Host that serves a roster of
 /// 60 members (and 600 at ten times) and a board of 430 posts, lets their own refresh loops run, switches between
 /// rooms, and reads a member's posts the way a tap on a bee does. A display link and a main-actor heartbeat record the

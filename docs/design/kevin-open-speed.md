@@ -1,6 +1,6 @@
 # Opening a Chat from a notification: speed and signal
 
-Sam, on build 48: opening a Chat from a notification takes 3 to 5 seconds to update, even on the local network, and the screen gives too little sign that it is loading. The targets are saved rows on screen within 100 ms of the tap and current content within 1 s on a warm local network.
+Report on build 48: opening a Chat from a notification takes 3 to 5 seconds to update, even on the local network, and the screen gives too little sign that it is loading. The targets are saved rows on screen within 100 ms of the tap and current content within 1 s on a warm local network.
 
 ## Where the time can go
 

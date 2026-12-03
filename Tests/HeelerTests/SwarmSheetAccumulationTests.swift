@@ -3,7 +3,7 @@ import Testing
 
 @testable import Heeler
 
-/// the user's phone got slow and was then killed while the Chat swarm board sheet stayed open. The chat
+/// The phone got slow and was then killed while the Chat swarm board sheet stayed open. The chat
 /// refreshes the board every second or four, so what the open sheet holds and spends per refresh must
 /// stay flat: this keeps a 285-post board open through 120 refreshes of the real follower and the
 /// real board model, and fails when a cycle costs more, or the process holds more, the longer it runs.

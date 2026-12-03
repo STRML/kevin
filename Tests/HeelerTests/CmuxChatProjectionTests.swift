@@ -471,8 +471,8 @@ struct CmuxChatProjectionTests {
         #expect(list.filteredAgentSlice(in: store).filtered.map(\.id.paneID) == expectedInitial)
         #expect(store.switcherAgents.map(\.id.paneID) == expectedInitial)
 
-        let agyRushAgent = try #require(store.switcherAgents.first { $0.id.paneID == pAgyApp })
-        #expect(store.listMessageMember(for: agyRushAgent)?.activityAt == now - 5_000)
+        let agyAppAgent = try #require(store.switcherAgents.first { $0.id.paneID == pAgyApp })
+        #expect(store.listMessageMember(for: agyAppAgent)?.activityAt == now - 5_000)
         let ompHeelerAgent = try #require(store.switcherAgents.first { $0.id.paneID == pOmpHeeler })
         #expect(store.listMessageMember(for: ompHeelerAgent)?.activityAt == now - 60_000)
 

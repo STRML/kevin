@@ -2,7 +2,7 @@
 // Only the file named for the session is read, only its last 512 KB, and only a
 // regular file the user owns, reached from the Agent's folder through no link.
 
-import { constants } from "node:fs";
+import { constants, existsSync, readdirSync } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 
@@ -175,6 +175,37 @@ function agyBrainTarget(transcriptPath, sessionId) {
     return { root: dirname(folder), path: transcriptPath };
   }
   return null;
+}
+
+/**
+ * Candidate Antigravity brain directories under `home` (`~/.gemini/...`,
+ * optional `AGY_HOME`, and any `~/.agy*` profile directory containing a brain folder).
+ */
+export function agyBrainHomes(home, agyHomeEnv = process.env.AGY_HOME) {
+  const roots = [];
+  const seen = new Set();
+  const push = (dir) => {
+    if (typeof dir === "string" && dir !== "" && !seen.has(dir)) {
+      seen.add(dir);
+      roots.push(dir);
+    }
+  };
+  push(join(home, ".gemini", "antigravity-cli", "brain"));
+  if (typeof agyHomeEnv === "string" && agyHomeEnv.trim() !== "") {
+    const trimmed = agyHomeEnv.trim();
+    push(trimmed.endsWith("brain") ? trimmed : join(trimmed, ".gemini", "antigravity-cli", "brain"));
+  }
+  try {
+    for (const entry of readdirSync(home, { withFileTypes: true })) {
+      if (entry.name.startsWith(".agy") && (entry.isDirectory() || entry.isSymbolicLink())) {
+        const brain = join(home, entry.name, ".gemini", "antigravity-cli", "brain");
+        if (existsSync(brain)) push(brain);
+      }
+    }
+  } catch {
+    // Ignore unreadable home; default ~/.gemini and explicit transcriptPath still work.
+  }
+  return roots;
 }
 
 /** Antigravity's step log: `brain/<session>/.system_generated/logs/transcript_full.jsonl`, found by the session or seeded path. */
