@@ -72,7 +72,7 @@ struct InputShortcutStripRow<Accessory: View>: View {
         switch item {
         case .key(let key):
             keyButton(key)
-        case .keyboard, .modifier, .paste, .more, .edit:
+        case .modifier, .paste, .more, .edit:
             accessory(item)
         }
     }

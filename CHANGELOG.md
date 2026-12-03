@@ -9,6 +9,8 @@ Entries reference the pull request that made the change.
 
 ### Changed
 
+- Keep the agent switcher above the keyboard while typing in Chat or Terminal. Open console navigation from the top left of the Agents list. (Kevin build 52)
+
 - Choose Recent Activity, Workspace, Host, or Name in the Agents filter. The list and switcher share that order and keep pins first. Recent Activity uses the age shown on each row, including the last pane output for cmux Pi and Oh My Pi agents. (Kevin build 51)
 - Scrolling a full-screen program (Claude Code, Antigravity) goes back to whole rows, so the screen never shows blank space while it waits for the Mac. The pixel-smooth slide is behind **Settings › Terminal › Pixel scrolling (experimental)**, off by default. (Kevin build 50)
 

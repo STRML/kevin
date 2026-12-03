@@ -1109,6 +1109,11 @@ struct AgentTerminalView: View {
             }
         }
         .coordinateSpace(.named(Self.surfaceSpace))
+        // Inside the bottom insets, so the column spans the terminal's own height, above the
+        // keyboard, and the terminal's width shrinks by the column's (the fit reads that width).
+        .safeAreaInset(edge: .trailing, spacing: 0) {
+            edgeKeyColumn
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             ComposerStagingStatusBar(staging: session.staging)
                 .ridesKeyboard(
@@ -1167,7 +1172,7 @@ struct AgentTerminalView: View {
                 palette: themePalette)
         }
         .padding(.top, terminalTopInset)
-        .typingNavigationHeader(headerTop: backHeaderTop, contentTop: terminalTopInset, background: themePalette.background) {
+        .overlay(alignment: .top) {
             ZStack(alignment: .top) {
                 if headerControlPlacement == .floating || isBackHeaderExpanded || connectionRecoveryTitle != nil {
                     AgentDetailHeaderBackdrop(color: themePalette.background, top: backHeaderTop)
@@ -1389,8 +1394,7 @@ struct AgentTerminalView: View {
                     chromeColorScheme: terminal.themes.selection(for: themeAppearance)
                         .chromeColorScheme(for: themeAppearance),
                     isKeyboardUp: directSwitcherKeyboardIsUp,
-                    isToolsKeyboardPresented: usesDirectToolsKeyboard,
-                    placesKeyboardNavigationAtTop: activeKeyboardPresentation == .tools || keyboardInset.height > 0),
+                    isToolsKeyboardPresented: usesDirectToolsKeyboard),
                 interactions: .init(
                     switcher: agentSwitcher,
                     actions: composerActions(anchorsClose: true),
@@ -1416,6 +1420,26 @@ struct AgentTerminalView: View {
             } action: { height in
                 directInputChromeHeight = height
             }
+    }
+
+    /// The quick keys when they sit along the terminal's right edge. The bottom row hides itself then.
+    @ViewBuilder private var edgeKeyColumn: some View {
+        if isDirectInput {
+            AgentTerminalKeyStrip(
+                surface: .directInput, percent: terminal.zoom.percent, keyboardControl: keyboardControl,
+                sendKey: sendAgentQuickKey,
+                paste: { text in keyboardControl.paste(text) },
+                customKeyboard: usesDirectToolsKeyboard, restoresInParent: true, placement: .rightEdge) {
+                    AgentDirectInputMoreMenu(
+                        actions: composerActions(anchorsClose: true), restoreComposerThen: restoreComposerThen)
+                }
+        } else {
+            AgentTerminalKeyStrip(
+                surface: .agentComposer, percent: terminal.zoom.percent, keyboardControl: keyboardControl,
+                sendKey: sendAgentQuickKey, paste: composer.insertIntoDraft,
+                customKeyboard: composerKeyboardPresentation == .tools, restoresInParent: true,
+                placement: .rightEdge) { EmptyView() }
+        }
     }
 
     /// This window's Attach, since another window can show the same Agent's Composer.
@@ -1453,9 +1477,9 @@ struct AgentTerminalView: View {
             sendPolicy: sendPolicy,
             keyboardDismissRequest: composerKeyboardDismissRequest,
             collapsesWithoutKeyboard: false,
-            terminalKeys: { toggle in
+            terminalKeys: {
                 AgentTerminalKeyStrip(
-                    surface: .agentComposer, percent: terminal.zoom.percent, keyboardControl: keyboardControl, toggleKeyboard: toggle,
+                    surface: .agentComposer, percent: terminal.zoom.percent, keyboardControl: keyboardControl,
                     sendKey: sendAgentQuickKey, paste: composer.insertIntoDraft,
                     customKeyboard: composerKeyboardPresentation == .tools, restoresInParent: true) { EmptyView() }
             },
@@ -1498,9 +1522,9 @@ struct AgentTerminalView: View {
 
     private var composerModeControl: TerminalAgentSwitcherModeControl {
         .button(
-            systemImage: "rectangle.bottomhalf.inset.filled",
-            accessibilityLabel: AgentDirectInputPresentation.hideComposerAccessibilityLabel,
-            accessibilityHint: AgentDirectInputPresentation.hideComposerAccessibilityHint,
+            systemImage: AgentDirectInputPresentation.messageBoxSymbol,
+            accessibilityLabel: AgentDirectInputPresentation.messageBoxLabel,
+            accessibilityHint: AgentDirectInputPresentation.messageBoxHint,
             action: { selectInputMode(.direct) })
     }
 
