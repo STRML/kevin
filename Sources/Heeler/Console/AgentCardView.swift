@@ -1007,33 +1007,43 @@ struct AgentCardMetadataSegments: Equatable, Sendable {
     private static func resolvedFolder(for agent: ConsoleAgent, repoName: String?) -> String? {
         guard let checkout = agent.repositoryCheckout,
               let repo = repoName ?? nonemptyTrimmed(checkout.repoName),
-              let dir = nonemptyTrimmed(agent.directory) ?? nonemptyTrimmed(agent.agent.cwd)
+              let rawDir = nonemptyTrimmed(agent.directory) ?? nonemptyTrimmed(agent.agent.cwd)
         else { return nil }
-        let roots = [nonemptyTrimmed(checkout.checkoutPath), nonemptyTrimmed(checkout.repoRoot)].compactMap { $0 }
-        for root in roots {
-            if let folder = relativeFolder(of: dir, under: root, repoName: repo) {
-                return folder
+        let cleanDir = strippingTrailingSeparators(rawDir)
+        guard !cleanDir.isEmpty else { return nil }
+        if let checkoutPath = nonemptyTrimmed(checkout.checkoutPath) {
+            let cleanCheckout = strippingTrailingSeparators(checkoutPath)
+            if cleanDir == cleanCheckout { return nil }
+            if let relative = relativeSubpath(of: cleanDir, under: cleanCheckout) {
+                return formatRelativeFolder(relative, repoName: repo)
+            }
+        }
+        if let repoRoot = nonemptyTrimmed(checkout.repoRoot) {
+            let cleanRepoRoot = strippingTrailingSeparators(repoRoot)
+            if cleanDir != cleanRepoRoot, let relative = relativeSubpath(of: cleanDir, under: cleanRepoRoot) {
+                return formatRelativeFolder(relative, repoName: repo)
             }
         }
         return nil
     }
 
-    private static func relativeFolder(of directory: String, under root: String, repoName: String) -> String? {
-        let cleanDir = strippingTrailingSeparators(directory)
-        let cleanRoot = strippingTrailingSeparators(root)
-        guard !cleanDir.isEmpty, !cleanRoot.isEmpty, cleanDir != cleanRoot else { return nil }
+    private static func relativeSubpath(of cleanDir: String, under cleanRoot: String) -> String? {
+        guard !cleanRoot.isEmpty, cleanDir != cleanRoot else { return nil }
         let prefix = cleanRoot.hasSuffix("/") || cleanRoot.hasSuffix("\\") ? cleanRoot : cleanRoot + "/"
         let altPrefix = cleanRoot.contains("\\") ? cleanRoot + "\\" : prefix
         let matchedPrefix: String? =
             cleanDir.hasPrefix(prefix) ? prefix : (cleanDir.hasPrefix(altPrefix) ? altPrefix : nil)
         guard let matchedPrefix else { return nil }
         let relative = strippingTrailingSeparators(String(cleanDir.dropFirst(matchedPrefix.count)))
-        guard !relative.isEmpty else { return nil }
+        return relative.isEmpty ? nil : relative
+    }
+
+    private static func formatRelativeFolder(_ relative: String, repoName: String) -> String? {
         let leaf = RemoteHostPath.lastComponent(of: relative)
         if leaf.caseInsensitiveCompare(repoName) == .orderedSame {
             return relative.count <= 28 ? relative : nil
         }
-        return relative.count <= 20 ? relative : leaf
+        return leaf
     }
 
     private static func strippingTrailingSeparators(_ path: String) -> String {
