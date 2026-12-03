@@ -163,12 +163,17 @@ struct ClaudeSessionFrameTests {
                 + "footprintMB=\(String(format: "%.1f", Self.footprintMB() - baseline))")
 
         let timeline = controller.timeline
+        func dragScroll(to y: CGFloat) {
+            controller.scrollViewWillBeginDragging(timeline)
+            timeline.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+            controller.scrollViewDidEndDragging(timeline, willDecelerate: false)
+        }
         frames.reset()
         var stepWorst = 0.0
         let travel = max(0, timeline.contentSize.height - timeline.bounds.height)
         for step in stride(from: 40, through: 0, by: -1) {
             let start = CACurrentMediaTime()
-            timeline.setContentOffset(CGPoint(x: 0, y: travel * Double(step) / 40), animated: false)
+            dragScroll(to: travel * Double(step) / 40)
             window.layoutIfNeeded()
             stepWorst = max(stepWorst, Self.ms(start))
             _ = await frames.next()
@@ -194,7 +199,7 @@ struct ClaudeSessionFrameTests {
             }
             #expect(snapshot.older != .loading, "page \(page) still searched after \(searches) requests")
             _ = await show(snapshot)
-            timeline.setContentOffset(.zero, animated: false)
+            dragScroll(to: 0)
             window.layoutIfNeeded()
             let toFrame = Self.ms(start, await frames.next())
             page += 1
@@ -217,7 +222,7 @@ struct ClaudeSessionFrameTests {
         let olderTravel = max(0, timeline.contentSize.height - timeline.bounds.height)
         for step in 0...60 {
             let start = CACurrentMediaTime()
-            timeline.setContentOffset(CGPoint(x: 0, y: olderTravel * Double(step) / 60), animated: false)
+            dragScroll(to: olderTravel * Double(step) / 60)
             window.layoutIfNeeded()
             olderStepWorst = max(olderStepWorst, Self.ms(start))
             _ = await frames.next()
@@ -259,7 +264,7 @@ struct ClaudeSessionFrameTests {
                     let gapAttributes = timeline.layoutAttributesForItem(at: IndexPath(item: gap, section: 0))
                 else { return nil }
                 let wanted = max(0, min(gapAttributes.frame.midY - timeline.bounds.height / 2, timeline.contentSize.height - timeline.bounds.height))
-                timeline.setContentOffset(CGPoint(x: 0, y: wanted), animated: false)
+                dragScroll(to: wanted)
                 window.layoutIfNeeded()
                 if let shown = top(of: ids[gap - 1]) { return (ids[gap - 1], shown) }
                 _ = await frames.next()
@@ -279,7 +284,7 @@ struct ClaudeSessionFrameTests {
                         "DIAG claude.session.gap snapshotEntries=\(snapshot.transcript.entries.count) gapInSnapshot=\(String(describing: inSnapshot)) "
                             + "rows=\(ids.count) gapInRows=\(String(describing: inRows)) visibleRows=\(visibleRows().count) "
                             + "newer=\(snapshot.newer) contentPt=\(Int(timeline.contentSize.height)) offsetY=\(Int(timeline.contentOffset.y)) "
-                            + "visibleItems=\(timeline.indexPathsForVisibleItems.map(\.item).sorted())")
+                            + "isFollowing=\(controller.isFollowing) visibleItems=\(timeline.indexPathsForVisibleItems.map(\.item).sorted())")
                 }
                 pagesWithoutAnchor += 1
             }
