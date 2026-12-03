@@ -52,6 +52,20 @@ final class ChatTimelineLayout: UICollectionViewLayout {
     private var ids: [ChatRowID] = []
     private var indexByID: [ChatRowID: Int] = [:]
     private var measured: [ChatRowID: ChatMeasuredHeight] = [:]
+    private var measuredOrder: [ChatRowID] = []
+    private let maximumMeasuredEntries: Int
+
+    init(maximumMeasuredEntries: Int = 1_200) {
+        self.maximumMeasuredEntries = max(1, maximumMeasuredEntries)
+        super.init()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is unavailable")
+    }
+
+    var measuredCount: Int { measured.count }
     /// Rows above the reader's measured while the list was past its end,
     /// with the heights they keep until `applyHeldHeights()`.
     private var held: [ChatRowID: CGFloat] = [:]
@@ -88,13 +102,17 @@ final class ChatTimelineLayout: UICollectionViewLayout {
     func seedMeasurements(_ saved: [ChatRowID: ChatMeasuredHeight]) {
         for (id, entry) in saved where measured[id] == nil {
             measured[id] = entry
+            touchMeasuredOrder(id)
         }
+        evictMeasuredOverflow()
     }
 
     /// Drops measurements for rows no longer shown, so the cache follows the
     /// conversation instead of growing with it.
     func forgetMeasurements(keeping kept: Set<ChatRowID>) {
         measured = measured.filter { kept.contains($0.key) }
+        measuredOrder.removeAll { measured[$0] == nil }
+        evictMeasuredOverflow()
         onForgetMeasurements?(kept)
     }
 
@@ -247,7 +265,22 @@ final class ChatTimelineLayout: UICollectionViewLayout {
         let entry = ChatMeasuredHeight(
             height: height, width: width, contentSizeCategory: contentSizeCategory, revision: info.revision)
         measured[id] = entry
+        touchMeasuredOrder(id)
+        evictMeasuredOverflow()
         onMeasure?(id, entry)
+    }
+
+    private func touchMeasuredOrder(_ id: ChatRowID) {
+        if measuredOrder.last == id { return }
+        measuredOrder.removeAll { $0 == id }
+        measuredOrder.append(id)
+    }
+
+    private func evictMeasuredOverflow() {
+        while measured.count > maximumMeasuredEntries, !measuredOrder.isEmpty {
+            let oldest = measuredOrder.removeFirst()
+            measured.removeValue(forKey: oldest)
+        }
     }
 
     private func estimatedHeight(for id: ChatRowID) -> CGFloat {

@@ -36,8 +36,6 @@ struct ChatMarkdownBlock: Sendable, Equatable {
         var columns: [Alignment]
         /// Header first, then body rows. Empty cells retain their positions.
         var rows: [[AttributedString]]
-        let styledRows: [[AttributedString]]
-        let styledRowsWithFileLinks: [[AttributedString]]
         let hasImageLinks: Bool
         let hasFileLinks: Bool
 
@@ -46,26 +44,19 @@ struct ChatMarkdownBlock: Sendable, Equatable {
             self.rows = rows
             var sawImage = false
             var sawFile = false
-            let styled = rows.map { row in
-                row.map { cell in
-                    if !sawImage || !sawFile {
-                        for run in cell.runs {
-                            if !sawImage, run[ChatImageLink.PathAttribute.self] != nil {
-                                sawImage = true
-                            }
-                            if !sawFile, run[ChatFileLink.self] != nil {
-                                sawFile = true
-                            }
-                            if sawImage && sawFile { break }
+            for row in rows where !sawImage || !sawFile {
+                for cell in row where !sawImage || !sawFile {
+                    for run in cell.runs {
+                        if !sawImage, run[ChatImageLink.PathAttribute.self] != nil {
+                            sawImage = true
                         }
+                        if !sawFile, run[ChatFileLink.self] != nil {
+                            sawFile = true
+                        }
+                        if sawImage && sawFile { break }
                     }
-                    return ChatMarkdownView.styled(cell, in: .subheadline, opensImages: false)
                 }
             }
-            self.styledRows = styled
-            self.styledRowsWithFileLinks = sawFile
-                ? styled.map { row in row.map { ChatFileLink.enabling(in: $0, enabled: true) } }
-                : styled
             self.hasImageLinks = sawImage
             self.hasFileLinks = sawFile
         }
@@ -89,8 +80,6 @@ struct ChatMarkdownBlock: Sendable, Equatable {
     /// block's is its text, with each line that is an image's path marked
     /// (`ChatImageLink.markingLines`).
     let content: AttributedString
-    let styledContent: AttributedString
-    let styledContentWithFileLinks: AttributedString
     let hasImageLinks: Bool
     let hasFileLinks: Bool
     /// The block as plain text, for Select Text and VoiceOver. A list item
@@ -123,20 +112,6 @@ struct ChatMarkdownBlock: Sendable, Equatable {
         }
         self.hasImageLinks = sawImage
         self.hasFileLinks = sawFile
-        let styled: AttributedString
-        switch kind {
-        case .paragraph, .listItem:
-            styled = ChatMarkdownView.styled(content, in: .body, opensImages: false)
-        case .heading(let level):
-            styled = ChatMarkdownView.styled(
-                content, in: ChatMarkdownView.headingFont(level), opensImages: false)
-        case .code, .table, .thematicBreak, .html:
-            styled = content
-        }
-        self.styledContent = styled
-        self.styledContentWithFileLinks = sawFile
-            ? ChatFileLink.enabling(in: styled, enabled: true)
-            : styled
         self.text = text
         self.listDepth = listDepth
         self.quoteDepth = quoteDepth

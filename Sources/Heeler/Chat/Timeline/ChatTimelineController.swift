@@ -494,6 +494,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
 
     private func shedRenderMemory() {
         projectionCache.removeAll()
+        ChatMarkdownRenderCache.shared.removeAll()
         if isViewLoaded {
             let visibleIDs = Set(
                 collectionView.indexPathsForVisibleItems.compactMap { layout.id(at: $0.item) })
@@ -509,6 +510,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         projectionCache.removeAll()
+        ChatMarkdownRenderCache.shared.removeAll()
         isHoldingTopJump = false
         cancelTopJumpHoldLoad()
         pendingTopJumpLoad = nil
