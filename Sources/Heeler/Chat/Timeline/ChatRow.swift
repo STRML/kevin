@@ -471,6 +471,16 @@ struct ChatTurnHeader: Hashable, Sendable {
         if let todoProgress { parts.append("\(todoProgress.done)/\(todoProgress.total)") }
         return parts.joined(separator: " · ")
     }
+
+    /// What VoiceOver adds to "Working": the step and the to-do progress.
+    var spokenDetail: String? {
+        var parts: [String] = []
+        if let liveStep, !liveStep.isEmpty { parts.append(liveStep) }
+        if let todoProgress {
+            parts.append(String(localized: "\(todoProgress.done) of \(todoProgress.total) tasks done"))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
 }
 
 /// Tasks done of the tasks a turn listed.

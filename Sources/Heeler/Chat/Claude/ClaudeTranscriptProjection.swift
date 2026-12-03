@@ -1106,21 +1106,10 @@ private struct Builder {
                 planFilePath: use.name == "ExitPlanMode" ? use.input.planFilePath : nil))
     }
 
-    private static func todoChange(of use: ClaudeToolUse) -> ChatTodoChange? {
-        switch use.name {
-        case "TodoWrite":
-            let items = (use.input.todos ?? []).map {
-                ChatTodoChange.Item(
-                    title: $0.content, isDone: $0.status == "completed", isCurrent: $0.status == "in_progress")
-            }
-            return items.isEmpty ? nil : .list(items)
-        case "TaskCreate":
-            return .created
-        case "TaskUpdate":
-            guard let taskID = use.input.taskID else { return nil }
-            return .updated(taskID: taskID, isDone: use.input.status == "completed")
-        default:
-            return nil
+    private static func todoList(of use: ClaudeToolUse) -> [ChatTodoItem]? {
+        guard use.name == "TodoWrite", let todos = use.input.todos else { return nil }
+        return todos.map {
+            ChatTodoItem(title: $0.content, isDone: $0.status == "completed", isCurrent: $0.status == "in_progress")
         }
     }
 
@@ -1167,7 +1156,7 @@ private struct Builder {
         {
             row.exitCode = ended.exitCode
         }
-        row.todoChange = Self.todoChange(of: use)
+        row.todoList = Self.todoList(of: use)
         if use.name == "AskUserQuestion" {
             let given = structured?.answers ?? [:]
             row.questions = use.input.questions.map { question in

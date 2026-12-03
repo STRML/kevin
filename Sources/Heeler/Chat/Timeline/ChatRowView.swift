@@ -492,7 +492,7 @@ private struct ChatTurnHeaderRow: View {
                         .monospacedDigit()
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Working")
-                        .accessibilityValue(Self.spoken(interval))
+                        .accessibilityValue([Self.spoken(interval), header.spokenDetail].compactMap { $0 }.joined(separator: ", "))
                 }
                 .font(chatFonts.subheadline)
                 .foregroundStyle(.secondary)

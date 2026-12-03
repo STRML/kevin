@@ -45,7 +45,8 @@ struct ClaudeLiveTurnTests {
             switch row.id {
             case .entry(let id): id.rawValue
             case .liveTurn: "[working]"
-            default: "[header]"
+            case .liveGroup, .group, .turn: "[group]"
+            default: "[other]"
             }
         }
     }
@@ -56,10 +57,17 @@ struct ClaudeLiveTurnTests {
             rows, turns: snapshot.transcript.turns, signals: ChatTurnSignals(activity: .working), open: [])
     }
 
-    /// `fromCache` opens the engine over a saved document that ends at the prompt, as a Chat does when the app
-    /// comes back to it; otherwise the engine reads the file itself.
-    @Test(arguments: [false, true])
-    func theRecordsAppendedAfterAPromptAreOnTheTimelineAfterOnePoll(fromCache: Bool) async throws {
+    enum Arm: CaseIterable {
+        /// The engine reads the file itself and polls after the work lands.
+        case fresh
+        /// A saved document that ends at the prompt, opened, then a poll after the work lands.
+        case savedThenPoll
+        /// A saved document that ends at the prompt, while the file already holds the work when the Chat opens.
+        case savedBehindTheFile
+    }
+
+    @Test(arguments: Arm.allCases)
+    func theRecordsAppendedAfterAPromptAreOnTheTimelineAfterOnePoll(arm: Arm) async throws {
         let files = VirtualHostFiles()
         let cache = VolatileChatTranscriptCache()
         await files.write(Data((Self.finishedTurn + "\n" + Self.prompt + "\n").utf8), at: Self.path)
@@ -67,27 +75,38 @@ struct ClaudeLiveTurnTests {
         _ = await first.open(directories: ["/home/dev/proj"], context: Self.working)
         await first.save(force: true)
 
-        let engine = fromCache ? try Self.engine(files, cache: cache) : first
-        if fromCache {
+        let engine = arm == .fresh ? first : try Self.engine(files, cache: cache)
+        if arm != .fresh {
             let restored = await engine.restore()
             #expect(restored.isFromCache, "the engine found no saved document")
+        }
+        if arm == .savedBehindTheFile {
+            await files.append(Data((Self.work + "\n").utf8), to: Self.path)
+        }
+        if arm != .fresh {
             _ = await engine.open(directories: ["/home/dev/proj"], context: Self.working)
         }
-        await files.append(Data((Self.work + "\n").utf8), to: Self.path)
+        if arm != .savedBehindTheFile {
+            await files.append(Data((Self.work + "\n").utf8), to: Self.path)
+        }
         let snapshot = await engine.poll(context: Self.working)
 
         #expect(!snapshot.isFromCache)
         let output = await Self.projection(snapshot)
         let shown = Self.ids(output)
         let afterPrompt = try #require(shown.firstIndex(of: "user:p2").map { Array(shown[($0 + 1)...]) })
-        #expect(afterPrompt.first == "[working]", "rows after the prompt: \(shown)")
-        #expect(afterPrompt.contains("think:a2"), "the silent thinking is missing: \(shown)")
-        #expect(afterPrompt.contains("tool:toolu_todo"), "the newest call, the to-do update, is missing: \(shown)")
-        // The Bash call before it folds into a running group's header.
-        #expect(afterPrompt.contains("tool:toolu_make") || afterPrompt.contains("[header]"), "no row for the Bash call: \(shown)")
+        #expect(afterPrompt.first == "[working]", "\(arm): rows after the prompt: \(shown)")
+        #expect(afterPrompt.contains("think:a2"), "\(arm): the silent thinking is missing: \(shown)")
+        #expect(afterPrompt.contains("tool:toolu_todo"), "\(arm): the to-do update is missing: \(shown)")
+        // The Bash call is its own row, or a member of the running group above the newest call.
+        let bash = ChatEntryID("tool:toolu_make")
+        let owner = output.owners[.entry(bash)]
+        let isGrouped: Bool
+        if case .liveGroup? = owner { isGrouped = true } else { isGrouped = false }
+        #expect(afterPrompt.contains("tool:toolu_make") || isGrouped, "\(arm): no row or group for the Bash call: \(shown)")
 
         guard case .turnHeader(let header)? = output.rows.first(where: { $0.id == .liveTurn })?.content else {
-            Issue.record("no working header in \(shown)")
+            Issue.record("\(arm): no working header in \(shown)")
             return
         }
         #expect(header.liveStep == "Inspect the build")
