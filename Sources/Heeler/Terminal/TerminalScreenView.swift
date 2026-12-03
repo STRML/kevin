@@ -1555,6 +1555,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// Where the rows that scroll sit on screen, top and bottom edge; nil when nothing is pinned.
     private var pinnedBand: (top: CGFloat, bottom: CGFloat)?
     private let bandMask = CALayer()
+    private let scrollComposite = TerminalScrollCompositeHost()
     /// Where the pointer sat when its scroll began.
     private var pointerScrollLocation: CGPoint?
     /// Presses whose began event was rewritten through armed modifiers, so
@@ -3742,7 +3743,62 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                 guard let self, self.slideFreshTicks > 0 else { return false }
                 self.slideFreshTicks -= 1
                 return true
+            },
+            clampOffset: { [weak self] virtualOffset, rowHeight in
+                self?.profiled("clampOffset") {
+                    self?.scrollComposite.compositedOffset(forVirtualOffset: virtualOffset, rowHeight: rowHeight)
+                        ?? virtualOffset
+                } ?? virtualOffset
+            },
+            onSlideDidBegin: { [weak self] in
+                guard let self else { return }
+                let band = self.activeCompositeBand()
+                self.scrollComposite.captureBaselineIfNeeded(
+                    bodyTop: band.top,
+                    bodyBottom: band.bottom,
+                    rowHeight: self.terminalCellSize.height,
+                    geometryKey: self.compositeGeometryKey(),
+                    snapshot: { [weak self] in self?.snapshotImageUnmasked() })
+            },
+            onCommitShift: { [weak self] shift, rowHeight, bands in
+                guard let self else { return }
+                let mapper = self.gridPointMapper
+                let rows = self.terminalGridSize.rows
+                let band: (top: CGFloat, bottom: CGFloat) = bands.isEmpty
+                    ? self.activeCompositeBand()
+                    : (
+                        bands.top > 0 ? mapper.gridOrigin.y + CGFloat(bands.top) * mapper.cellSize.height : 0,
+                        bands.bottom > 0
+                            ? mapper.gridOrigin.y + CGFloat(rows - bands.bottom) * mapper.cellSize.height
+                            : self.bounds.height
+                    )
+                self.scrollComposite.didCommitShift(
+                    rows: shift,
+                    rowHeight: rowHeight,
+                    bodyTop: band.top,
+                    bodyBottom: band.bottom,
+                    geometryKey: self.compositeGeometryKey(),
+                    snapshot: { [weak self] in self?.snapshotImageUnmasked() })
+            },
+            onInvalidateComposite: { [weak self] in
+                self?.scrollComposite.purge(removeContainer: false)
             })
+    }
+
+    private func activeCompositeBand() -> (top: CGFloat, bottom: CGFloat) {
+        if let pinnedBand { return pinnedBand }
+        let mapper = gridPointMapper
+        let top = mapper.gridOrigin.y
+        let bottom = min(bounds.height, top + CGFloat(terminalGridSize.rows) * mapper.cellSize.height)
+        return (top, max(top, bottom))
+    }
+
+    private func compositeGeometryKey() -> String {
+        "\(Int(bounds.width.rounded()))x\(Int(bounds.height.rounded()))|\(terminalGridSize.columns)x\(terminalGridSize.rows)|\(Int((terminalCellSize.height * 100).rounded()))"
+    }
+
+    private func snapshotImageUnmasked() -> UIImage? {
+        TerminalScrollCompositeHost.unmaskedSnapshot(of: self) { snapshotImage() }
     }
 
     func beginSlide() {
@@ -3799,10 +3855,13 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private func showSlide(offset: CGFloat, easing: Bool) {
         superview?.clipsToBounds = true
         let target = CGAffineTransform(translationX: 0, y: offset)
+        let band = activeCompositeBand()
         guard easing else {
             layer.removeAllAnimations()
             transform = target
             if offset == 0 { removePinnedStrips() } else { moveBandMask(to: offset, easing: false) }
+            scrollComposite.layout(
+                in: superview, relativeTo: self, offset: offset, bodyTop: band.top, bodyBottom: band.bottom)
             return
         }
         moveBandMask(to: offset, easing: true)
@@ -3811,9 +3870,14 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
         ) {
             self.transform = target
+            self.scrollComposite.layout(
+                in: self.superview, relativeTo: self, offset: offset, bodyTop: band.top, bodyBottom: band.bottom,
+                animated: true)
         } completion: { [weak self] _ in
             guard let self, self.transform.ty == 0 else { return }
             self.removePinnedStrips()
+            self.scrollComposite.layout(
+                in: self.superview, relativeTo: self, offset: 0, bodyTop: band.top, bodyBottom: band.bottom)
         }
     }
 
@@ -3905,6 +3969,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// a retained surface moves offscreen.
     func pauseOffscreenResources() {
         removePinnedStrips()
+        scrollComposite.purge(removeContainer: true)
         stopTouchScrollMomentum()
         touchScrollAccumulator.reset()
         slideDisplayLink?.invalidate()
@@ -4027,6 +4092,7 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
     /// 8×16 default.
     func terminalDidResize(_ size: TerminalGridMetrics) {
         dialogInteraction?.clear()
+        scrollComposite.purge(removeContainer: false)
         terminalGridSize = (Int(size.columns), Int(size.rows))
         hasTerminalGridMetrics = true
         guard size.cellWidthPixels > 0, size.cellHeightPixels > 0 else { return }

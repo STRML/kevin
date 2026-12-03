@@ -934,6 +934,7 @@
 		991C54231376B39DE94B47E3 /* GitProbeFailureStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F005A8B773E661B310F89325 /* GitProbeFailureStateTests.swift */; };
 		991DD5656E0D0AC1D1934E85 /* CmuxHostLoopSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17EA8A09F341F09AEE3A334E /* CmuxHostLoopSessionTests.swift */; };
 		99321D853ED2DF38BA57FB55 /* GrokDialogPlannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C377A95698B50F0851757C6C /* GrokDialogPlannerTests.swift */; };
+		9944910CE729C33D45EE7729 /* TerminalScrollComposite.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8842DAC041C891799346F6E6 /* TerminalScrollComposite.swift */; };
 		998C0897399E9D7EEFE98295 /* AgentSessionConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3A0D34CD58BD9C168178A23 /* AgentSessionConfig.swift */; };
 		9A1EF3031B0903D87E4682FC /* AgentModelProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A383F050585E92B29A100E2 /* AgentModelProbe.swift */; };
 		9A481A0F9152E91DDC294FF8 /* TmuxHostHelperNotificationsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F8B73334DB5BEAB22D96FAA /* TmuxHostHelperNotificationsTests.swift */; };
@@ -2456,6 +2457,7 @@
 		88062AE11DDF93EB77A63D6B /* SSHPairingConnector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHPairingConnector.swift; sourceTree = "<group>"; };
 		8812FD48BD249696F36EAAFB /* HerdrCommandLine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCommandLine.swift; sourceTree = "<group>"; };
 		883ABF99E5717351CDC18EE6 /* HostSFTPRefusals.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostSFTPRefusals.swift; sourceTree = "<group>"; };
+		8842DAC041C891799346F6E6 /* TerminalScrollComposite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalScrollComposite.swift; sourceTree = "<group>"; };
 		88442EF4C1A2660C9FCD59C8 /* DiffWordChangesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffWordChangesTests.swift; sourceTree = "<group>"; };
 		884AFF5E583F527547B61F95 /* AgentLayoutTokensEditingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentLayoutTokensEditingTests.swift; sourceTree = "<group>"; };
 		88A7E1308B558F009B396A9F /* ClaudeTranscriptLocator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeTranscriptLocator.swift; sourceTree = "<group>"; };
@@ -3915,6 +3917,7 @@
 				7EA83366C03C1D15B1DE8D1E /* TerminalOrphanSurfaceLayers.swift */,
 				E45184F9F6FED40203641ECA /* TerminalPasswordPrompt.swift */,
 				847A1406F4AAEBF2F1EDFA1F /* TerminalScreenView.swift */,
+				8842DAC041C891799346F6E6 /* TerminalScrollComposite.swift */,
 				0A5AC4A835B6FCE7731E251E /* TerminalScrollControl.swift */,
 				AA319E1DEA7D5278897661E3 /* TerminalScrollSlide.swift */,
 				B2907CAA87D5082E5C5C4BC3 /* TerminalScrollSlideDriver.swift */,
@@ -6432,6 +6435,7 @@
 				68FAAC2CE60E94D5938493D8 /* TerminalPasswordPrompt.swift in Sources */,
 				D7E0DBBBC8229F24218C8958 /* TerminalRetentionBudget.swift in Sources */,
 				289D5FF53D330E3C7CA81707 /* TerminalScreenView.swift in Sources */,
+				9944910CE729C33D45EE7729 /* TerminalScrollComposite.swift in Sources */,
 				84107CE13DF5FB29C1D05AA0 /* TerminalScrollControl.swift in Sources */,
 				FFF7720F360ADA2BE1874AED /* TerminalScrollSlide.swift in Sources */,
 				D4D5F3D7483F2FCD7FA00058 /* TerminalScrollSlideDriver.swift in Sources */,
