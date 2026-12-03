@@ -488,7 +488,13 @@ struct ChatMemoryRetentionTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         try #require(store.agents.count == 1)
-        try await Task.sleep(for: .milliseconds(20))
+        var stableRebuilds = store.rebuildCountForTesting
+        let settleDeadline = clock.now + .seconds(2)
+        while clock.now < settleDeadline {
+            try await Task.sleep(for: .milliseconds(40))
+            if store.rebuildCountForTesting == stableRebuilds { break }
+            stableRebuilds = store.rebuildCountForTesting
+        }
 
         let rebuildsBefore = store.rebuildCountForTesting
         let publicationsBefore = store.chatDisplayPublicationCount

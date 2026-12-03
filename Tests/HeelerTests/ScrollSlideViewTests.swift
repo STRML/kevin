@@ -322,7 +322,7 @@ struct ScrollSlideViewTests {
         }
         defer { sampler.stop() }
         view.beginSlide()
-        let steps = 32
+        let steps = 25
         let perStep = 600.0 / Double(steps)
         for _ in 1...steps {
             view.scrollTouch(translationY: CGFloat(perStep))
@@ -332,8 +332,9 @@ struct ScrollSlideViewTests {
         let outwardTop = host.top
         let movedOlder = await Self.eventually(timeout: .seconds(3)) { Self.topRow(view) == outwardTop }
         let firstLegEnd = Self.topRow(view)
-        for _ in 0..<(steps / 3) {
-            view.scrollTouch(translationY: CGFloat(-perStep))
+        // Reverse 4 rows (~1 wheel line at notchesPerLine=3) so net wheel lines stays strictly between 0 and peak.
+        for _ in 0..<4 {
+            view.scrollTouch(translationY: -rig.rowHeight)
             try await Task.sleep(for: .milliseconds(16))
         }
         view.liftSlide(gliding: false)
