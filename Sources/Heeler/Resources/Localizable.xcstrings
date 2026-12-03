@@ -31623,6 +31623,7 @@
         }
       }
     },
+    "Hide the console tab bar while typing" : {},
     "Hide" : {
       "localizations" : {
         "ja" : {
@@ -40668,7 +40669,6 @@
       }
     },
     "Navigation and F1–F6" : {},
-    "Navigation at top while typing" : {},
     "Needs %@'s Review" : {
       "comment" : "A GitHub person filter. The argument is a GitHub login.",
       "localizations" : {

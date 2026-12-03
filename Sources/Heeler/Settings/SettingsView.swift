@@ -447,7 +447,7 @@ struct TerminalKeysSettingsView: View {
                 Toggle("Show key row with native keyboard", isOn: $keys.showsNativeRow)
                     .accessibilityIdentifier("settings.keys.native-row")
                 Toggle("Show key row with custom keyboard", isOn: $keys.showsCustomRow)
-                Toggle("Navigation at top while typing", isOn: $keys.navigationAtTopWhileTyping)
+                Toggle("Hide the console tab bar while typing", isOn: $keys.navigationAtTopWhileTyping)
                     .accessibilityIdentifier("settings.keys.top-navigation")
             }
             Section("Custom keyboard") {
