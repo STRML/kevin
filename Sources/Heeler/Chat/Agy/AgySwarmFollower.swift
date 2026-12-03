@@ -127,7 +127,7 @@ struct AgySwarmFollower: Sendable {
         files: ChatHostFiles,
         limits: Limits = Limits(),
         at date: Date,
-        isCancellation: (any Error) -> Bool,
+        isCancellation: @Sendable (any Error) -> Bool,
         projectedSwarm: (@Sendable (_ brainDir: String, _ afterRev: Int) async throws -> ProjectedSwarmResponse?)? = nil
     ) async -> AgySwarmSnapshot? {
         guard let coordinatorID = ConversationReference.canonicalUUID(rawCoordinatorID) else {
@@ -436,7 +436,7 @@ struct AgySwarmFollower: Sendable {
         files: ChatHostFiles,
         limits: Limits,
         at date: Date,
-        isCancellation: (any Error) -> Bool
+        isCancellation: @Sendable (any Error) -> Bool
     ) async -> Bool {
         do {
             guard let status = try await files.status(path) else {
@@ -510,7 +510,7 @@ struct AgySwarmFollower: Sendable {
         files: ChatHostFiles,
         limits: Limits,
         at date: Date,
-        isCancellation: (any Error) -> Bool
+        isCancellation: @Sendable (any Error) -> Bool
     ) async {
         let hasActiveMember = members.contains { name, followed in
             roster.members[name]?.isKilled != true && !followed.transcript.isTurnEnded

@@ -572,7 +572,13 @@ final class AgentChatStore {
     /// long ago (ADR 0024).
     @ObservationIgnored private var hasReadLive = false
     @ObservationIgnored private var projectedAgySwarmFollower = AgySwarmFollower()
-    @ObservationIgnored private let latestDirectoriesForSource = Mutex<[String]>([])
+    private final class LockedDirectories: Sendable {
+        private let storage = Mutex<[String]>([])
+        func set(_ value: [String]) { storage.withLock { $0 = value } }
+        func get() -> [String] { storage.withLock { $0 } }
+    }
+
+    @ObservationIgnored private let latestDirectoriesForSource = LockedDirectories()
     /// What herdr last said the Agent's session is.
     @ObservationIgnored private var resolution: ConversationReference.Resolution
     /// A session the transcript says the conversation continued in, until
@@ -1714,7 +1720,7 @@ final class AgentChatStore {
             polled = true
         } else if openIsDue {
             let openDirectories = directories
-            latestDirectoriesForSource.withLock { $0 = openDirectories }
+            latestDirectoriesForSource.set(openDirectories)
             snapshot = await engine.open(
                 directories: openDirectories, context: context, lostAMessage: hasLostAMessage,
                 requiresLiveBody: hasUnsettledSends)
@@ -2529,7 +2535,7 @@ final class AgentChatStore {
         lastReadStartedAt = nil
         readToEndStartedAt = nil
         let initialDirectories = directories
-        latestDirectoriesForSource.withLock { $0 = initialDirectories }
+        latestDirectoriesForSource.set(initialDirectories)
         engine = target.map(makeEngine)
         restored = false
         appliedRevision = nil
@@ -2692,7 +2698,7 @@ final class AgentChatStore {
                 ProjectedTranscriptSource(
                     program: reference.program,
                     sessionID: sessionID,
-                    directoriesProvider: { directoriesBox.withLock { $0 } },
+                    directoriesProvider: { directoriesBox.get() },
                     transcriptRoot: transcriptRoot,
                     explicitPath: explicitPath,
                     resolveCachedPathHint: resolveCachedPathHint,
