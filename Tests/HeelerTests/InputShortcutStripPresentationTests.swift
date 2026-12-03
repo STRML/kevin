@@ -247,6 +247,8 @@ struct InputShortcutStripPresentationTests {
             }
         }
 
+        #if DEBUG && targetEnvironment(simulator) && compiler(>=6.4)
+        @available(iOS 27.1, *)
         @Test(.enabled(if: ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4"))
         func foldedDuoTerminalAndBothInputRowsReachTheWindowSafeEdges() async throws {
             try await checkTerminalLayout(onDuoCover: true)
