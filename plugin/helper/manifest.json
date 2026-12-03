@@ -3,15 +3,15 @@
   "files": [
     {
       "path": "cmux/detail.js",
-      "sha256": "2eb46621eee50ceb9e8476f1d251e43e76ac06c19abb228a59cc8ba221cd3f4f"
+      "sha256": "ff0e33cd3a48747aa0df896afff8e4f4408829a63917b6c592df3821b1d25549"
     },
     {
       "path": "cmux/follower.js",
-      "sha256": "914cd04f1bed8dfa48c51ee522ce2f0abf78467b4017e2c752ddcd3070f7e63a"
+      "sha256": "5b2f74883675ed3a29ac0fd2506238829b15a869bfbec558ed65fc9e10377a06"
     },
     {
       "path": "cmux/hook-sessions.js",
-      "sha256": "4ab2e01d1f39d800c34f516ecc8351e701eccfea3ea65c5e53b0b02254c1dd99"
+      "sha256": "097722484e42206515b125be9379ee74fa676d446a4c06b985513988e259a25a"
     },
     {
       "path": "cmux/host.js",
@@ -27,7 +27,7 @@
     },
     {
       "path": "cmux/signals.js",
-      "sha256": "ecf00dc5174f7d6b7b68667205fff2b616eee084277e7c92e46fca578d400ab2"
+      "sha256": "7a39d2f4575ffb7f20f5609fb2e5f78bd25c12904511b31952fb5211b60a207b"
     },
     {
       "path": "cmux/socket.js",
@@ -35,7 +35,7 @@
     },
     {
       "path": "cmux/summaries.js",
-      "sha256": "5406b049cdc949ac6d2bd138061770f2895e6dd5649abe84f5e56b72e09ef6b3"
+      "sha256": "ef6a8e437812f63192d6478ac9043b47804867eef3d8d4853a1e2c0046e42689"
     },
     {
       "path": "cmux/title.js",
@@ -47,7 +47,7 @@
     },
     {
       "path": "cmux/turn-state.js",
-      "sha256": "d1290e01cf9e3d052dccdb99223b6d77cf2cd4de5ccf120408307da4a55a8fa8"
+      "sha256": "8eff5c4e820221011f27bf8e1611cf45ef5e77906d0bab7a60e80f2a23097c94"
     },
     {
       "path": "core/agent-rule.js",

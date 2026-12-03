@@ -9,6 +9,8 @@ Entries reference the pull request that made the change.
 
 ### Fixed
 
+- Antigravity prompts now trigger push notifications and mark the agent as **Needs attention**, while idle Antigravity panes clear stale **Working** badges when hook sessions are no longer running. (Kevin build 54)
+- GitHub tab recovers cleanly from transient read failures, timeouts, and host reconnects instead of getting stuck on `"Reading…"` skeleton rows. (Kevin build 54)
 - Paste key in the quick-key bar stays visible with a dimmed clipboard icon when the clipboard is empty or holds an image, without prompting for paste access. (Kevin build 54)
 - Antigravity and cmux agents now carry real activity timestamps and sort strictly by recency across workspaces instead of sinking to the bottom. (Kevin build 54)
 - Opening an Antigravity Chat no longer runs the app out of memory within seconds while another screen waits for the Chat to load. (Kevin build 53)
