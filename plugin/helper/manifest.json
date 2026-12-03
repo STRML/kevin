@@ -3,7 +3,7 @@
   "files": [
     {
       "path": "cmux/detail.js",
-      "sha256": "ff0e33cd3a48747aa0df896afff8e4f4408829a63917b6c592df3821b1d25549"
+      "sha256": "6daac768b35a5347067a221d563b079f68b6f07becbe6932ab94cd8e1d27cb67"
     },
     {
       "path": "cmux/follower.js",
@@ -35,7 +35,7 @@
     },
     {
       "path": "cmux/summaries.js",
-      "sha256": "ef6a8e437812f63192d6478ac9043b47804867eef3d8d4853a1e2c0046e42689"
+      "sha256": "2e1bfdacc61a2b1fc453eea7d2f6310afe3aa98be129d1bbc58bce668d8bbbcd"
     },
     {
       "path": "cmux/title.js",
@@ -43,7 +43,7 @@
     },
     {
       "path": "cmux/transcript.js",
-      "sha256": "e73d2390c6c49833e5d9586c730365e3aa5fdf9123f67b52379beed062301c88"
+      "sha256": "f1be91c317ffc365ff0ff43db90216b65e211079ca874c9a727de8539502e042"
     },
     {
       "path": "cmux/turn-state.js",
