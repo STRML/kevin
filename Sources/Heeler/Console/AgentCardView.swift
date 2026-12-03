@@ -67,14 +67,25 @@ struct AgentCardView: View {
     /// has no capsule.
     private var showsStatusBadge: Bool { saved == nil && agent.agent.status.displayTitle != nil }
 
-    private var isCompactDefaultLayout: Bool {
-        guard lead == .row else { return false }
+    private static let standardDefaultRowPatterns: [[AgentRow]] = [
+        AgentRowLayout.consoleDefault.rows,
+        [[.init(.workspace)], [.init(.terminalTitleStripped)]],
+        [[.init(.workspace)], [.init(.terminalTitleStripped)], [.init(.agent)]],
+    ]
+
+    private var isStandardDefaultLayout: Bool {
         if layout == .consoleDefault { return true }
-        return Self.trimmingEmptyTrailingRows(layout.rows) == AgentRowLayout.consoleDefault.rows
+        let trimmedRows = Self.trimmingEmptyTrailingRows(layout.rows)
+        return Self.standardDefaultRowPatterns.contains(trimmedRows)
             && Self.trimmingEmptyTrailingRows(layout.effectiveTrailing)
                 == Self.trimmingEmptyTrailingRows(AgentRowLayout.defaultTrailing)
             && layout.rowGap == 0
             && layout.rowsByAgent.isEmpty
+    }
+
+    private var isCompactDefaultLayout: Bool {
+        guard isStandardDefaultLayout else { return false }
+        return lead == .row || heading == nil
     }
 
     private static func trimmingEmptyTrailingRows(_ rows: [AgentRow]) -> [AgentRow] {
@@ -114,10 +125,20 @@ struct AgentCardView: View {
                     }
                     HStack(alignment: .center, spacing: cardColumn.spacing) {
                         markView(side: cardColumn.value, speaksStatus: speaksStatus)
-                        VStack(alignment: .leading, spacing: 6) {
-                            let first = lines.details.firstIndex { !$0.leading.isEmpty }
-                            detailLineViews(lines.details, titleLine: first)
-                            if first == nil { lastMessage }
+                        if isStandardDefaultLayout {
+                            VStack(alignment: .leading, spacing: 2) {
+                                compactTitleLine(presentation)
+                                compactMetadataLine
+                                if let messageMember, messageMember.message != nil {
+                                    lastMessage
+                                }
+                            }
+                        } else {
+                            VStack(alignment: .leading, spacing: 6) {
+                                let first = lines.details.firstIndex { !$0.leading.isEmpty }
+                                detailLineViews(lines.details, titleLine: first)
+                                if first == nil { lastMessage }
+                            }
                         }
                     }
                 }
@@ -192,9 +213,19 @@ struct AgentCardView: View {
 
     /// Line 1 of the compact default row: title, pin, and right-aligned timestamp.
     private func compactTitleLine(_ presentation: AgentCardPresentation) -> some View {
-        HStack(alignment: .center, spacing: 4) {
+        let titleTokens: [RenderedToken]
+        if let firstRow = layout.rows.first,
+           firstRow.map(\.token) == [.workspace],
+           presentation.rows.count > 1,
+           !presentation.rows[1].isEmpty
+        {
+            titleTokens = presentation.rows[1]
+        } else {
+            titleTokens = presentation.rows.first ?? []
+        }
+        return HStack(alignment: .center, spacing: 4) {
             AgentCardTitle(
-                tokens: presentation.rows.first ?? [], qualifier: qualifier, isSaved: saved != nil,
+                tokens: titleTokens, qualifier: qualifier, isSaved: saved != nil,
                 isCompactDefault: true)
             if isPinned {
                 Image(systemName: "pin.fill")

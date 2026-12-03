@@ -67,12 +67,52 @@ struct SwarmsTabView: View {
                     Color.clear.overlay { ProgressView() }
                 }
             } else if let hostID = store.selectedHostID, let picker = store.picker(for: hostID) {
-                header
-                SwarmRoomPickerView(store: picker) { store.open($0, on: hostID) }
-                    .id(hostID)
+                NavigationStack {
+                    SwarmRoomPickerView(store: picker, hostName: selectedName) { store.open($0, on: hostID) }
+                        .id(hostID)
+                        .navigationTitle("Swarms")
+                        .toolbar {
+                            if let tabMenu {
+                                ToolbarItem(placement: .topBarLeading) { tabMenu }
+                            }
+                            ToolbarItemGroup(placement: .topBarTrailing) {
+                                Button {
+                                    picker.showsArchived.toggle()
+                                } label: {
+                                    Image(systemName: picker.showsArchived ? "archivebox.fill" : "archivebox")
+                                }
+                                .accessibilityLabel(picker.showsArchived ? "Hide archived rooms" : "Show archived rooms")
+                                .accessibilityIdentifier("swarms.picker.archivedToggle")
+
+                                Menu {
+                                    hostChoices
+                                } label: {
+                                    Label(selectedName, systemImage: "desktopcomputer")
+                                }
+                                .disabled(store.hosts.count < 2)
+                                .accessibilityIdentifier("swarms.host")
+                            }
+                        }
+                }
             } else {
-                header
-                Color.clear.overlay { ProgressView() }
+                NavigationStack {
+                    Color.clear.overlay { ProgressView() }
+                        .navigationTitle("Swarms")
+                        .toolbar {
+                            if let tabMenu {
+                                ToolbarItem(placement: .topBarLeading) { tabMenu }
+                            }
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Menu {
+                                    hostChoices
+                                } label: {
+                                    Label(selectedName, systemImage: "desktopcomputer")
+                                }
+                                .disabled(store.hosts.count < 2)
+                                .accessibilityIdentifier("swarms.host")
+                            }
+                        }
+                }
             }
         }
         // The board's `TerminalKeyboardInset` owns keyboard avoidance, as on every other terminal. On the Duo outer
@@ -99,27 +139,6 @@ struct SwarmsTabView: View {
     private func clearBellsWhileShown() {
         guard isSelected else { return }
         store.clearAllBells()
-    }
-
-    /// The Rooms list's header: the Console's tab menu and the Host to read rooms from.
-    private var header: some View {
-        HStack(spacing: 8) {
-            if let tabMenu { tabMenu }
-            Menu {
-                hostChoices
-            } label: {
-                Label {
-                    Text(verbatim: selectedName)
-                } icon: {
-                    Image(systemName: "person.3")
-                }
-            }
-            .disabled(store.hosts.count < 2)
-            .accessibilityIdentifier("swarms.host")
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
     }
 
     /// The Host choice inside an open room's ··· menu.

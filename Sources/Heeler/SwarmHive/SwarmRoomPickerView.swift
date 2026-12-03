@@ -1,9 +1,11 @@
 import SwiftUI
 
-/// The Swarms tab's first screen: the Host's rooms as large rows, newest activity first, with the
-/// archived ones behind a toggle. Tapping a row opens the room.
+/// The Swarms tab's first screen: the Host's rooms in the same plain, high-density
+/// row language as the Agents and Terminals tabs, newest activity first.
+/// Tapping a row opens the room; archived rooms are toggled from the toolbar.
 struct SwarmRoomPickerView: View {
     @Bindable var store: SwarmRoomPickerStore
+    var hostName: String? = nil
     let open: (SwarmRoomSource) -> Void
 
     private static let refreshEvery: Duration = .seconds(15)
@@ -12,18 +14,15 @@ struct SwarmRoomPickerView: View {
         List {
             if let error = store.error {
                 Text(verbatim: error)
+                    .font(.footnote)
                     .foregroundStyle(.errorInk)
+                    .listRowSeparator(.hidden)
                     .accessibilityIdentifier("swarms.picker.error")
             }
             liveSection
-            Section {
-                Toggle("Archived rooms", isOn: $store.showsArchived)
-                    .frame(minHeight: SwarmRoomRow.minimumHeight)
-                    .accessibilityIdentifier("swarms.picker.archivedToggle")
-            }
             if store.showsArchived { archivedSection }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
         .accessibilityIdentifier("swarms.picker")
         .refreshable { await store.refresh() }
         .task { await keepFresh() }
@@ -35,41 +34,67 @@ struct SwarmRoomPickerView: View {
     @ViewBuilder
     private var liveSection: some View {
         if let rooms = store.rooms {
-            Section {
-                if rooms.isEmpty {
-                    ContentUnavailableView("No Swarm Rooms", systemImage: "hexagon")
-                }
+            if rooms.isEmpty {
+                ContentUnavailableView(
+                    "No Swarm Rooms",
+                    systemImage: "hexagon",
+                    description: Text("Start a swarm room on your Mac to see it here."))
+                    .listRowSeparator(.hidden)
+            } else {
                 ForEach(rooms) { room in
-                    Button { open(.live(room: room.id)) } label: { SwarmRoomRow(room: room) }
-                        .accessibilityIdentifier("swarms.room.\(room.id)")
+                    Button { open(.live(room: room.id)) } label: {
+                        SwarmRoomRow(room: room, hostName: hostName)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                    .accessibilityIdentifier("swarms.room.\(room.id)")
                 }
             }
         } else if store.error == nil {
-            Section { ProgressView().frame(maxWidth: .infinity, minHeight: SwarmRoomRow.minimumHeight) }
+            ProgressView()
+                .frame(maxWidth: .infinity, minHeight: SwarmRoomRow.minimumHeight)
+                .listRowSeparator(.hidden)
         }
     }
 
     @ViewBuilder
     private var archivedSection: some View {
-        if let archivedError = store.archivedError {
-            Section("Archived") {
+        Section {
+            if let archivedError = store.archivedError {
                 Text(verbatim: archivedError)
+                    .font(.footnote)
                     .foregroundStyle(.errorInk)
+                    .listRowSeparator(.hidden)
                     .accessibilityIdentifier("swarms.picker.archivedError")
-            }
-        } else if let archived = store.archived {
-            Section("Archived") {
+            } else if let archived = store.archived {
                 if archived.isEmpty {
-                    Text("No archived rooms").foregroundStyle(.secondary)
+                    Text("No archived rooms")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                         .frame(minHeight: SwarmRoomRow.minimumHeight)
-                }
-                ForEach(archived) { room in
-                    Button { open(.archived(id: room.id)) } label: { SwarmArchivedRoomRow(room: room) }
+                        .listRowSeparator(.hidden)
+                } else {
+                    ForEach(archived) { room in
+                        Button { open(.archived(id: room.id)) } label: {
+                            SwarmArchivedRoomRow(room: room, hostName: hostName)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                         .accessibilityIdentifier("swarms.archived.\(room.id)")
+                    }
                 }
+            } else if store.error == nil {
+                ProgressView()
+                    .frame(maxWidth: .infinity, minHeight: SwarmRoomRow.minimumHeight)
+                    .listRowSeparator(.hidden)
             }
-        } else if store.error == nil {
-            Section("Archived") { ProgressView().frame(maxWidth: .infinity, minHeight: SwarmRoomRow.minimumHeight) }
+        } header: {
+            Text("Archived")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(nil)
         }
     }
 
@@ -84,65 +109,138 @@ struct SwarmRoomPickerView: View {
 }
 
 private struct SwarmRoomRow: View {
-    static let minimumHeight: CGFloat = 56
+    static let minimumHeight: CGFloat = 52
+    private static let avatarDiameter: CGFloat = 30
     let room: SwarmRoom
+    var hostName: String? = nil
+
+    private var ringColor: Color {
+        if room.blocked > 0 { return .red }
+        if room.stalled { return .orange }
+        if room.working > 0 { return .green }
+        if room.present > 0 { return .blue }
+        return .secondary.opacity(0.45)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(verbatim: room.displayName)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                Spacer(minLength: 8)
-                if let activity = room.lastActivity {
-                    Text(activity, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+        HStack(alignment: .center, spacing: 10) {
+            SwarmRoomStatusAvatar(ringColor: ringColor, systemImage: "hexagon.fill", diameter: Self.avatarDiameter)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .center, spacing: 6) {
+                    Text(verbatim: room.displayName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    if let activity = room.lastActivity {
+                        Text(activity, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .fixedSize()
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                 }
-            }
-            if !room.title.isEmpty {
-                Text(verbatim: room.id).font(.caption).foregroundStyle(.secondary)
-            }
-            HStack(spacing: 6) {
-                SwarmCountPill(count: room.present, label: "online", tint: .blue)
-                SwarmCountPill(count: room.working, label: "working", tint: .green, hidesZero: true)
-                SwarmCountPill(count: room.blocked, label: "blocked", tint: .red, hidesZero: true)
-                if room.stalled {
-                    Label("Stalled", systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.orange.opacity(0.2), in: Capsule())
-                        .foregroundStyle(.orange)
+                HStack(alignment: .center, spacing: 6) {
+                    metadataCluster
+                    Spacer(minLength: 4)
+                    HStack(spacing: 4) {
+                        SwarmCountPill(count: room.present, label: "online", tint: .blue)
+                        SwarmCountPill(count: room.working, label: "working", tint: .green, hidesZero: true)
+                        SwarmCountPill(count: room.blocked, label: "blocked", tint: .red, hidesZero: true)
+                        if room.stalled {
+                            Label("Stalled", systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.18), in: Capsule())
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .fixedSize()
                 }
             }
         }
+        .padding(.vertical, 4)
         .frame(minHeight: Self.minimumHeight, alignment: .leading)
         .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var metadataCluster: some View {
+        let slug = room.title.isEmpty ? nil : room.id
+        let host = hostName?.isEmpty == false ? hostName : nil
+        let joined = [slug, host].compactMap { $0 }.joined(separator: " · ")
+        if !joined.isEmpty {
+            Text(verbatim: joined)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
     }
 }
 
 private struct SwarmArchivedRoomRow: View {
+    private static let avatarDiameter: CGFloat = 30
     let room: SwarmArchivedRoom
+    var hostName: String? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(verbatim: room.displayName).font(.headline).foregroundStyle(.primary).lineLimit(2)
-                Spacer(minLength: 8)
-                if let archivedAt = room.archivedAt {
-                    Text(archivedAt, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+        HStack(alignment: .center, spacing: 10) {
+            SwarmRoomStatusAvatar(
+                ringColor: .secondary.opacity(0.35),
+                systemImage: "archivebox",
+                diameter: Self.avatarDiameter)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .center, spacing: 6) {
+                    Text(verbatim: room.displayName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    if let archivedAt = room.archivedAt {
+                        Text(archivedAt, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .fixedSize()
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                 }
+                let hostSuffix = hostName.map { " · \($0)" } ?? ""
+                Text("\(room.id) · \(room.messages) messages\(hostSuffix)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            Text("\(room.id) · \(room.messages) messages")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
-        .frame(minHeight: 56, alignment: .leading)
+        .padding(.vertical, 4)
+        .frame(minHeight: SwarmRoomRow.minimumHeight, alignment: .leading)
         .contentShape(Rectangle())
+    }
+}
+
+private struct SwarmRoomStatusAvatar: View {
+    let ringColor: Color
+    let systemImage: String
+    let diameter: CGFloat
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(ringColor.opacity(0.14))
+            Image(systemName: systemImage)
+                .font(.system(size: diameter * 0.42, weight: .semibold))
+                .foregroundStyle(ringColor)
+            Circle()
+                .strokeBorder(ringColor.opacity(0.8), lineWidth: 1.75)
+        }
+        .frame(width: diameter, height: diameter)
+        .accessibilityHidden(true)
     }
 }
 
@@ -154,14 +252,14 @@ struct SwarmCountPill: View {
 
     var body: some View {
         if !(hidesZero && count == 0) {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 Text(count, format: .number).fontWeight(.semibold)
                 Text(label)
             }
-            .font(.caption)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(tint.opacity(0.18), in: Capsule())
+            .font(.caption2)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(tint.opacity(0.16), in: Capsule())
             .foregroundStyle(tint)
         }
     }

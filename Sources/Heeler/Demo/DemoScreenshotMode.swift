@@ -465,17 +465,17 @@
                             paneID: "mobile:p1", status: .working,
                             workspaceID: "mobile", kind: "codex",
                             name: "ios-polish", title: "Polish the Attach experience",
-                            cwd: "/workspace/heeler"),
+                            cwd: "/workspace/heeler/Sources/Attach"),
                         agent(
                             paneID: "docs:p2", status: .idle,
                             workspaceID: "docs", kind: "claude",
                             name: "docs-review", title: "Refresh the setup guide",
-                            cwd: "/workspace/product-docs"),
+                            cwd: "/workspace/docs-site/guides"),
                         agent(
                             paneID: "mobile:p4", status: .done,
                             workspaceID: "mobile", kind: "gemini",
                             name: "accessibility", title: "Audit VoiceOver labels",
-                            cwd: "/workspace/heeler"),
+                            cwd: "/workspace/heeler/Sources/VoiceOver"),
                     ],
                     workspaces: [
                         workspace(
@@ -506,12 +506,12 @@
                             paneID: "checkout:p3", status: .blocked,
                             workspaceID: "checkout", kind: "claude",
                             name: "reviewer", title: "Checkout review",
-                            cwd: "/workspace/storefront"),
+                            cwd: "/workspace/storefront/checkout"),
                         agent(
                             paneID: "api:p7", status: .working,
                             workspaceID: "api", kind: "opencode",
                             name: "api-tests", title: "Harden webhook retries",
-                            cwd: "/workspace/payments-api"),
+                            cwd: "/workspace/payments-api/webhooks"),
                     ],
                     workspaces: [
                         workspace(id: "checkout", label: "Checkout", repo: "storefront"),
@@ -585,7 +585,7 @@
         }
 
         static let sidebarLayoutData = Data(
-            #"{"v":1,"agent_panel_sort":"priority","sidebar":{"agents":{"rows":[[{"token":"workspace"}],[{"token":"terminal_title_stripped"}],[{"token":"agent"}]]}}}"#.utf8)
+            #"{"v":1,"agent_panel_sort":"priority","sidebar":{"agents":{"rows":[[{"token":"terminal_title_stripped"}],[{"token":"workspace"}]]}}}"#.utf8)
 
         @MainActor
         static func makeConsoleStore() -> ConsoleStore {

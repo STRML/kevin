@@ -2300,4 +2300,70 @@ struct AgentCardViewCompactLayoutTests {
         #expect(labels.contains(where: { $0.contains("MacBook") }), "Missing host: \(joined)")
         #expect(labels.contains(where: { $0.contains("Patched handler.") }), "Missing summary line 3: \(joined)")
     }
+
+    @Test func legacyPluginLayoutAndWorkspaceCardLeadRenderCompactLine2RepoAndFolder() async throws {
+        let agent = ConsoleAgent(
+            hostID: UUID(),
+            hostName: "Studio Mac",
+            agent: Agent(
+                terminalID: "term_card",
+                kind: "claude",
+                title: "Refactor checkout flow",
+                status: .working,
+                workspaceID: "w1",
+                tabID: "w1:t1",
+                paneID: "p_card",
+                cwd: "/work/storefront/checkout",
+                revision: 1),
+            workspaceLabel: "Storefront",
+            repositoryCheckout: RepositoryCheckout(
+                repoKey: "/work/storefront/.git",
+                repoName: "storefront",
+                repoRoot: "/work/storefront",
+                checkoutPath: "/work/storefront",
+                isLinkedWorktree: false))
+
+        let legacyPluginLayout = AgentRowLayout(rows: [
+            [.init(.workspace)],
+            [.init(.terminalTitleStripped)],
+            [.init(.agent)],
+        ])
+        let size = CGSize(width: 466, height: 678)
+        let view = VStack(alignment: .leading, spacing: 12) {
+            AgentCardView(agent: agent, layout: legacyPluginLayout, lead: .row)
+            AgentCardView(
+                agent: agent, layout: .consoleDefault,
+                hiddenTokens: [.workspace], lead: .card)
+        }
+        .padding(.horizontal, 16)
+        .frame(width: size.width, alignment: .leading)
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKey = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(origin: .zero, size: size)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKey?.makeKey()
+        }
+
+        var labels: [String] = []
+        for _ in 0..<100 {
+            window.layoutIfNeeded()
+            let current = collectLabels(in: window)
+            if current.filter({ $0.contains("storefront") }).count >= 2
+                && current.filter({ $0.contains("checkout") }).count >= 2 {
+                labels = current
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let joined = labels.joined(separator: " | ")
+        #expect(labels.filter({ $0.contains("Refactor checkout flow") }).count >= 2, "Missing title on both rows: \(joined)")
+        #expect(labels.filter({ $0.contains("storefront") }).count >= 2, "Missing repo on both rows: \(joined)")
+        #expect(labels.filter({ $0.contains("checkout") }).count >= 2, "Missing folder on both rows: \(joined)")
+    }
 }
