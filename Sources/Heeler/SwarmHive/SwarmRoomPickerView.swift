@@ -151,12 +151,15 @@ private struct SwarmRoomRow: View {
                         SwarmCountPill(count: room.working, label: "working", tint: .green, hidesZero: true)
                         SwarmCountPill(count: room.blocked, label: "blocked", tint: .red, hidesZero: true)
                         if room.stalled {
-                            Label("Stalled", systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.orange.opacity(0.18), in: Capsule())
-                                .foregroundStyle(.orange)
+                            HStack(spacing: 3) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                Text("Stalled").fontWeight(.semibold)
+                            }
+                            .font(.caption2)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.18), in: Capsule())
+                            .foregroundStyle(.orange)
                         }
                     }
                     .fixedSize()
