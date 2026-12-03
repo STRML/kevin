@@ -12,6 +12,9 @@ final class SwarmHiveStore {
     /// The latest post seen from each member: one that scrolls out of the recent posts stays, and a member who leaves the roster loses theirs.
     private(set) var latestPosts: [String: SwarmRoomMessage] = [:]
 
+    /// The room's posts for the native Board, merged from every tail read. A failed read keeps what it had.
+    private(set) var board = SwarmRoomBoard()
+
     @ObservationIgnored private let client: @Sendable () async throws -> SwarmRoomsClient?
     @ObservationIgnored private var latest = 0
     @ObservationIgnored private var latestPostsTicket = 0
@@ -55,6 +58,7 @@ final class SwarmHiveStore {
         for post in posts { latest[post.sender] = post }
         if let present = hive?.memberIDs { latest = latest.filter { present.contains($0.key) } }
         latestPosts = latest
+        board.merge(posts)
     }
 
     /// The posts a member sent or was sent, oldest first.

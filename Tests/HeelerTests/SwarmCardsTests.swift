@@ -98,6 +98,29 @@ struct SwarmCardsTests {
         #expect(store.hive?.queen?.id == "coordinator")
     }
 
+    @Test func theStoresBoardKeepsEachPostOnceAcrossOverlappingTailReadsAndSurvivesAFailedRead() async {
+        let first = Host(
+            roster: "[]",
+            tail: [#"{"id":"1-0","from":"a","to":"b","body":"one"}"#, #"{"id":"2-0","from":"a","to":"b","body":"two"}"#]
+                .joined(separator: "\n") + "\n")
+        let second = Host(
+            roster: "[]",
+            tail: [#"{"id":"2-0","from":"a","to":"b","body":"two"}"#, #"{"id":"3-0","from":"b","to":"a","body":"three"}"#]
+                .joined(separator: "\n") + "\n")
+        let failing = FailingSwitch()
+        let secondRead = FailingSwitch()
+        let store = SwarmHiveStore(room: "alpha", client: { failing.failing ? nil : (secondRead.failing ? second.client : first.client) })
+
+        await store.refreshPosts()
+        secondRead.failing = true
+        await store.refreshPosts()
+        failing.failing = true
+        await store.refreshPosts()
+
+        #expect(store.board.posts.map(\.id) == [.stream("1-0"), .stream("2-0"), .stream("3-0")])
+        #expect(store.board.posts.map(\.text) == ["one", "two", "three"])
+    }
+
     @Test func aFailedPostsReadKeepsTheLastPostsItHad() async {
         let host = Host(roster: "[]", tail: #"{"id":"1-0","from":"a","to":"b","body":"kept"}"# + "\n")
         let failing = FailingSwitch()
