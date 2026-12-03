@@ -3797,4 +3797,68 @@ struct OffscreenTerminalSurfaceRetentionTests {
 
         await store.stop()
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func liveCmuxAttachSendsViewportResizesAfterInitialOpenAndReclaimsWhenUncontested() async throws {
+        @MainActor final class WriteLog {
+            var writes: [CmuxPaneAttach.Input] = []
+            var session: TerminalAttachSession?
+        }
+        let log = WriteLog()
+        let pane = CmuxPaneAttach(
+            surfaceID: "surf-duo",
+            sizeSettle: .milliseconds(15),
+            write: { input in log.writes.append(input) },
+            release: {})
+        let store = AttachTerminalStore(
+            target: .terminal("surf-duo"),
+            settleSizeNotice: { try await Task.sleep(for: .milliseconds(50)) },
+            runTerminal: { request, handler in
+                pane.receive(
+                    CmuxGrid(surfaceID: "surf-duo", columns: request.cols, rows: request.rows, rowSpans: []),
+                    sequence: 1)
+                let session = pane.open(
+                    columns: request.cols, rows: request.rows, fitting: handler.takesSizeOnOpen())
+                log.session = session
+                try await handler.runEndingSession(session)
+            })
+
+        store.viewDidResize(cols: 75, rows: 28)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if store.status == .live, log.writes.contains(.viewport(75, 28, take: true)) { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(log.writes == [.viewport(75, 28, take: true)])
+
+        // Unfold Duo Outer -> Duo Inner Portrait -> Landscape after opening.
+        store.viewDidResize(cols: 112, rows: 54)
+        while ContinuousClock.now < deadline {
+            if log.writes.contains(.viewport(112, 54)) { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(log.writes == [.viewport(75, 28, take: true), .viewport(112, 54)])
+
+        store.viewDidResize(cols: 158, rows: 38)
+        while ContinuousClock.now < deadline {
+            if log.writes.contains(.viewport(158, 38)) { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(log.writes == [.viewport(75, 28, take: true), .viewport(112, 54), .viewport(158, 38)])
+
+        // If a transient leave cleared ownership while uncontested, the next live resize reclaims it.
+        log.session?.sizeOwnership?.viewerLeft()
+        while ContinuousClock.now < deadline {
+            if log.writes.contains(.clearViewport), store.sizeReport?.owner != store.sizeReport?.client { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        store.viewDidResize(cols: 132, rows: 42)
+        while ContinuousClock.now < deadline {
+            if log.writes.contains(.viewport(132, 42, take: true)) { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(log.writes.last == .viewport(132, 42, take: true))
+
+        await store.stop()
+    }
 }

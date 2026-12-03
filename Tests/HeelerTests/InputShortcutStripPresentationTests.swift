@@ -1097,11 +1097,135 @@ struct InputShortcutStripPresentationTests {
         keys.setKeyRow(true, custom: false)
         keys.hideKeyRow(after: CGSize(width: 48, height: 10), custom: false)
         #expect(keys.showsNativeRow)
-        keys.hideKeyRow(after: CGSize(width: 3, height: 40), custom: false)
+        keys.hideKeyRow(after: CGSize(width: 4, height: 20), custom: false)
         #expect(!keys.showsNativeRow)
         keys.setKeyRow(true, custom: true)
+        keys.hideKeyRow(after: CGSize(width: 48, height: 10), custom: true)
+        #expect(keys.showsCustomRow)
         let restored = TerminalKeyConfiguration(rawValue: keys.rawValue)
         #expect(restored.showsCustomRow && !restored.showsNativeRow)
+        keys.hideKeyRow(after: CGSize(width: 3, height: 22), custom: true)
+        #expect(!keys.showsCustomRow)
+    }
+
+    @Test("Quick-key row toggle stays visible and dismisses across composer, custom keyboard, and no keyboard")
+    func quickKeyToggleIsAccessibleAndDismissesAcrossAllInputStates() async throws {
+        let suite = "quick-key-dismiss-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var initial = TerminalKeyConfiguration()
+        initial.showsNativeRow = true
+        initial.showsCustomRow = true
+        defaults.set(initial.rawValue, forKey: TerminalKeyConfiguration.defaultsKey)
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+        }
+
+        let hostID = UUID()
+        let interactions = AgentDirectInputChromeContext.Interactions(
+            switcher: .init(
+                items: [TerminalAgentSwitcherItem(id: .init(hostID: hostID, paneID: "p1"), title: "Agent", status: .idle, isPinned: false)],
+                selectedID: .init(hostID: hostID, paneID: "p1"),
+                onSelect: { _ in },
+                onTogglePin: { _ in }),
+            actions: .init(
+                canBegin: true, attachLinkCount: 0, addImage: nil, addFile: nil, showAttachLinks: {},
+                openTerminal: nil, isOpeningTerminal: false, showChanges: nil, startAgent: nil, manageSnippets: {},
+                showSkills: nil, showWorktreeDetails: nil, renameAgent: nil, renameWorkspace: nil,
+                closeAgent: nil, backToConsole: {}),
+            toggleKeyboard: {},
+            switchKeyboard: {},
+            keyboardControl: TerminalKeyboardControl(),
+            sendQuickKey: { _ in },
+            paste: { _ in },
+            showComposer: {},
+            restoreComposerThen: { $0() })
+
+        func collectElements(in root: NSObject) -> [NSObject] {
+            var collected: [NSObject] = []
+            var visited = Set<ObjectIdentifier>()
+            func visit(_ object: NSObject) {
+                guard visited.insert(ObjectIdentifier(object)).inserted else { return }
+                collected.append(object)
+                if let children = object.accessibilityElements {
+                    for case let child as NSObject in children { visit(child) }
+                } else {
+                    let count = object.accessibilityElementCount()
+                    if count > 0, count != NSNotFound {
+                        for idx in 0 ..< count {
+                            if let child = object.accessibilityElement(at: idx) as? NSObject { visit(child) }
+                        }
+                    }
+                }
+                (object as? UIView)?.subviews.forEach(visit)
+            }
+            visit(root)
+            return collected
+        }
+
+        func buttons(labeled label: String) -> [NSObject] {
+            collectElements(in: window).filter { $0.isAccessibilityElement && $0.accessibilityLabel == label }
+        }
+
+        func waitForLabel(_ label: String, custom: Bool, expectedShown: Bool) async throws -> NSObject {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while ContinuousClock.now < deadline {
+                window.layoutIfNeeded()
+                let matches = buttons(labeled: label)
+                let saved = defaults.string(forKey: TerminalKeyConfiguration.defaultsKey)
+                    .map(TerminalKeyConfiguration.init(rawValue:))?.showsKeyRow(custom: custom)
+                if matches.count == 1, saved == expectedShown {
+                    return matches[0]
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            Issue.record("Timed out waiting for \(label) (custom=\(custom), expectedShown=\(expectedShown))")
+            return try #require(buttons(labeled: label).first)
+        }
+
+        // 1. Composer-style bottom toggle (`custom: false`) stays single and hides cleanly.
+        let composerToggle = UIHostingController(
+            rootView: TerminalQuickRowButton(custom: false).defaultAppStorage(defaults))
+        window.rootViewController = composerToggle
+        window.makeKeyAndVisible()
+        let composerHide = try await waitForLabel("Hide quick key row", custom: false, expectedShown: true)
+        #expect(composerHide.accessibilityActivate())
+        _ = try await waitForLabel("Show quick key row", custom: false, expectedShown: false)
+
+        // Reset both rows shown for Direct Input checks.
+        defaults.set(initial.rawValue, forKey: TerminalKeyConfiguration.defaultsKey)
+
+        // 2. Direct Input with custom keyboard open (`isToolsKeyboardPresented: true`, composer closed).
+        let customKeyboardChrome = AgentDirectInputChrome(context: .init(
+            presentation: .init(
+                textPercent: 100, status: .idle, hostTelemetry: nil, changes: nil,
+                chromeColorScheme: .light, isKeyboardUp: true, isToolsKeyboardPresented: true),
+            interactions: interactions))
+            .defaultAppStorage(defaults)
+        window.rootViewController = UIHostingController(rootView: customKeyboardChrome)
+        let customHide = try await waitForLabel("Hide quick key row", custom: true, expectedShown: true)
+        #expect(customHide.accessibilityActivate())
+        _ = try await waitForLabel("Show quick key row", custom: true, expectedShown: false)
+
+        // 3. Direct Input with no keyboard open (`isToolsKeyboardPresented: false`, composer closed).
+        let noKeyboardChrome = AgentDirectInputChrome(context: .init(
+            presentation: .init(
+                textPercent: 100, status: .idle, hostTelemetry: nil, changes: nil,
+                chromeColorScheme: .light, isKeyboardUp: false, isToolsKeyboardPresented: false),
+            interactions: interactions))
+            .defaultAppStorage(defaults)
+        window.rootViewController = UIHostingController(rootView: noKeyboardChrome)
+        let nativeHide = try await waitForLabel("Hide quick key row", custom: false, expectedShown: true)
+        #expect(nativeHide.accessibilityActivate())
+        _ = try await waitForLabel("Show quick key row", custom: false, expectedShown: false)
     }
 
     @Test func aSwipeAwayFromTheRightEdgeHidesTheColumnAndAScrollAlongItDoesNot() {

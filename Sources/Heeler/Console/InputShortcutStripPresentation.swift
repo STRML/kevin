@@ -222,7 +222,7 @@ struct TerminalKeyConfiguration: RawRepresentable, Equatable, Sendable {
     }
 
     mutating func hideKeyRow(after drag: CGSize, custom: Bool) {
-        guard drag.height >= 26, drag.height > abs(drag.width) else { return }
+        guard drag.height >= 18, drag.height > abs(drag.width) else { return }
         setKeyRow(false, custom: custom)
     }
 
