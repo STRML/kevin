@@ -704,4 +704,185 @@ struct AgentsUnreadTests {
         }
         #expect(cleared, "Unread dot did not clear after markAllRead at \(size) \(mode)")
     }
+
+    @Test func workingToIdleWithNewOutputMarksUnreadAndPersistsUntilOpened() throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        var now: Int64 = 10_000
+        let host = UUID()
+        let agent = ConsoleAgent.ID(hostID: host, paneID: "cmux-idle")
+        let store = UnreadAgentsStore(defaults: defaults, nowMs: { now })
+
+        store.observe(observations: [
+            agent: .init(status: .working, activityAt: 9_000, hasAssistantSummary: false)
+        ])
+        #expect(!store.isUnread(agent))
+
+        now = 11_000
+        store.observe(observations: [
+            agent: .init(status: .idle, activityAt: 11_000, hasAssistantSummary: true)
+        ])
+        #expect(store.isUnread(agent))
+
+        // Survives relaunch while still `.idle`.
+        let relaunched = UnreadAgentsStore(defaults: defaults, nowMs: { now })
+        relaunched.observe(observations: [
+            agent: .init(status: .idle, activityAt: 11_000, hasAssistantSummary: true)
+        ])
+        #expect(relaunched.isUnread(agent))
+
+        // Opening clears unread and advances `lastReadAt` past 11_000.
+        now = 12_000
+        relaunched.opened(agent)
+        #expect(!relaunched.isUnread(agent))
+
+        let afterOpen = UnreadAgentsStore(defaults: defaults, nowMs: { now })
+        afterOpen.observe(observations: [
+            agent: .init(status: .idle, activityAt: 11_000, hasAssistantSummary: true)
+        ])
+        #expect(!afterOpen.isUnread(agent))
+    }
+
+    @Test func workingToIdleWhereOutputTimestampUpdatedDuringWorkingStillMarksUnread() throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        var now: Int64 = 1_000
+        let agent = ConsoleAgent.ID(hostID: UUID(), paneID: "cmux-output")
+        let store = UnreadAgentsStore(defaults: defaults, nowMs: { now })
+
+        store.observe(observations: [agent: .init(status: .idle, activityAt: 900, hasAssistantSummary: false)])
+        store.opened(agent)
+        #expect(!store.isUnread(agent))
+
+        // Output timestamp climbs while `.working`, then stays at that timestamp when flipping `.idle`.
+        now = 2_000
+        store.observe(observations: [agent: .init(status: .working, activityAt: 2_000, hasAssistantSummary: false)])
+        #expect(!store.isUnread(agent))
+
+        now = 2_500
+        store.observe(observations: [agent: .init(status: .idle, activityAt: 2_000, hasAssistantSummary: false)])
+        #expect(store.isUnread(agent))
+    }
+
+    @Test func promptOnlyIdleAgentWithoutWorkingTransitionDoesNotFalseUnread() throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        let agent = ConsoleAgent.ID(hostID: UUID(), paneID: "cmux-prompt")
+        let store = UnreadAgentsStore(defaults: defaults, nowMs: { 5_000 })
+
+        store.observe(observations: [agent: .init(status: .idle, activityAt: 4_000, hasAssistantSummary: false)])
+        #expect(!store.isUnread(agent))
+    }
+
+    @Test func assistantSummaryTimestampAndMarkAllReadWatermarksBehaveCorrectly() throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        var now: Int64 = 5_000
+        let host = UUID()
+        let replied = ConsoleAgent.ID(hostID: host, paneID: "replied")
+        let blocked = ConsoleAgent.ID(hostID: host, paneID: "blocked")
+        let later = ConsoleAgent.ID(hostID: host, paneID: "later")
+
+        let store = UnreadAgentsStore(defaults: defaults, nowMs: { now })
+        store.observe(observations: [
+            replied: .init(status: .idle, activityAt: 3_000, hasAssistantSummary: true),
+            blocked: .init(status: .blocked, activityAt: 4_000, hasAssistantSummary: true),
+        ])
+        #expect(store.isUnread(replied))
+        #expect(store.isUnread(blocked))
+
+        // Mark All Read clears current unread and records `markAllReadAt = 5_000`.
+        store.markAllRead()
+        #expect(!store.isUnread(replied))
+        #expect(!store.isUnread(blocked))
+
+        // Stale timestamps from before Mark All Read remain read even on newly seen rows.
+        now = 6_000
+        let relaunched = UnreadAgentsStore(defaults: defaults, nowMs: { now })
+        relaunched.observe(observations: [
+            replied: .init(status: .idle, activityAt: 3_000, hasAssistantSummary: true),
+            blocked: .init(status: .blocked, activityAt: 4_000, hasAssistantSummary: true),
+            later: .init(status: .idle, activityAt: 4_500, hasAssistantSummary: true),
+        ])
+        #expect(!relaunched.isUnread(replied))
+        #expect(!relaunched.isUnread(blocked))
+        #expect(!relaunched.isUnread(later))
+
+        // Newer assistant summary strictly after `markAllReadAt` marks unread again.
+        relaunched.observe(observations: [
+            replied: .init(status: .idle, activityAt: 6_500, hasAssistantSummary: true),
+            blocked: .init(status: .blocked, activityAt: 4_000, hasAssistantSummary: true),
+            later: .init(status: .idle, activityAt: 4_500, hasAssistantSummary: true),
+        ])
+        #expect(relaunched.isUnread(replied))
+        #expect(!relaunched.isUnread(blocked))
+        #expect(!relaunched.isUnread(later))
+    }
+
+    @Test func viewedAgentAbsorbsFinishedTransitionsWithoutClearingManualUnread() throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        var now: Int64 = 1_000
+        let host = UUID()
+        let viewed = ConsoleAgent.ID(hostID: host, paneID: "viewed")
+        let manualViewed = ConsoleAgent.ID(hostID: host, paneID: "manual")
+        let store = UnreadAgentsStore(defaults: defaults, nowMs: { now })
+
+        store.observe(observations: [
+            viewed: .init(status: .working, activityAt: 1_000, hasAssistantSummary: false),
+            manualViewed: .init(status: .done, activityAt: 1_000, hasAssistantSummary: true),
+        ])
+        store.markUnread(manualViewed)
+
+        now = 2_000
+        store.observe(
+            observations: [
+                viewed: .init(status: .idle, activityAt: 2_000, hasAssistantSummary: true),
+                manualViewed: .init(status: .idle, activityAt: 2_000, hasAssistantSummary: true),
+            ],
+            viewed: [viewed, manualViewed])
+        #expect(!store.isUnread(viewed))
+        #expect(store.isUnread(manualViewed))
+
+        store.opened(manualViewed)
+        #expect(!store.isUnread(manualViewed))
+    }
+
+    @Test func reconnectAfterBackgroundedTurnMarksDoneAndIdleSummaryUnread() throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+
+        var now: Int64 = 1_000
+        let host = UUID()
+        let doneAgent = ConsoleAgent.ID(hostID: host, paneID: "done-bg")
+        let cmuxAgent = ConsoleAgent.ID(hostID: host, paneID: "cmux-bg")
+        let blockedInitial = ConsoleAgent.ID(hostID: host, paneID: "blocked-init")
+
+        let initial = UnreadAgentsStore(defaults: defaults, nowMs: { now })
+        initial.observe(observations: [
+            doneAgent: .init(status: .done, activityAt: 900, hasAssistantSummary: true),
+            cmuxAgent: .init(status: .idle, activityAt: 950, hasAssistantSummary: true),
+        ])
+        initial.opened(doneAgent)
+        initial.opened(cmuxAgent)
+        #expect(!initial.isUnread(doneAgent))
+        #expect(!initial.isUnread(cmuxAgent))
+
+        // App relaunches / reconnects after turns finished at 2_500 while disconnected.
+        now = 3_000
+        let reconnected = UnreadAgentsStore(defaults: defaults, nowMs: { now })
+        reconnected.observe(observations: [
+            doneAgent: .init(status: .done, activityAt: 2_500, hasAssistantSummary: true),
+            cmuxAgent: .init(status: .idle, activityAt: 2_500, hasAssistantSummary: true),
+            blockedInitial: .init(status: .blocked, activityAt: nil, hasAssistantSummary: false),
+        ])
+        #expect(reconnected.isUnread(doneAgent))
+        #expect(reconnected.isUnread(cmuxAgent))
+        #expect(reconnected.isUnread(blockedInitial))
+    }
 }

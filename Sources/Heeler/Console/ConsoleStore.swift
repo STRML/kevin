@@ -39,6 +39,10 @@ final class ConsoleStore {
     }
     /// See `setAgentShown`.
     @ObservationIgnored private var agentViewers: [UUID: AgentViewer] = [:]
+    /// Agents whose Composer input box should be revealed when their detail
+    /// screen opens (e.g. GitHub Send to Agent staging a draft).
+    @ObservationIgnored private var pendingComposerRevealAgentIDs: Set<ConsoleAgent.ID> = []
+    private(set) var composerRevealRevision: UInt64 = 0
     private(set) var hostStatuses: [Host.ID: EventsSessionStatus] = [:]
     private(set) var hostStandingFailures: [Host.ID: TransportError] = [:]
     private(set) var hostLatencies: [Host.ID: Duration] = [:]
@@ -397,7 +401,7 @@ final class ConsoleStore {
     @ObservationIgnored private var lastRebuildWasActive: Bool?
     @ObservationIgnored private var lastTerminalsByHost: [Host.ID: [String: ConsoleTerminal]] = [:]
     @ObservationIgnored private var lastDepartedByHost: [Host.ID: [String: ConsoleAgent]] = [:]
-    @ObservationIgnored private var lastObservedUnreadStatuses: [ConsoleAgent.ID: AgentStatus] = [:]
+    @ObservationIgnored private var lastObservedUnreadObservations: [ConsoleAgent.ID: UnreadAgentsStore.Observation] = [:]
     @ObservationIgnored private var lastSwitcherSignature: SwitcherOrderSignature?
     @ObservationIgnored private var cachedSwitcherAgents: [ConsoleAgent] = []
     #if DEBUG
@@ -4432,23 +4436,23 @@ final class ConsoleStore {
             savedWorkspaceStructures = nextStructures
         }
         let line = cachedOrOrderedSwitcherAgents(nextDisplay, savedStructures: nextStructures)
-        let unreadChanged = displayedLive.count != lastObservedUnreadStatuses.count
-            || displayedLive.contains { lastObservedUnreadStatuses[$0.id] != $0.agent.status }
+        let nextObservations = Dictionary(
+            displayedLive.map { ($0.id, unreadObservation(for: $0)) },
+            uniquingKeysWith: { first, _ in first })
+        let unreadChanged = nextObservations != lastObservedUnreadObservations
         let attention: Set<ConsoleAgent.ID>
         if unreadChanged {
-            var nextUnread: [ConsoleAgent.ID: AgentStatus] = [:]
-            nextUnread.reserveCapacity(displayedLive.count)
             var nextAttention: Set<ConsoleAgent.ID> = []
             for row in displayedLive {
-                nextUnread[row.id] = row.agent.status
                 switch row.agent.status.rawValue {
                 case "blocked", "done", "error": nextAttention.insert(row.id)
                 default: break
                 }
             }
-            lastObservedUnreadStatuses = nextUnread
+            lastObservedUnreadObservations = nextObservations
             attention = nextAttention
-            unread.observe(nextUnread)
+            let viewed = Set(agentViewers.values.map(\.agent))
+            unread.observe(observations: nextObservations, viewed: viewed)
         } else {
             attention = attentionAgentIDs
         }
@@ -5959,6 +5963,37 @@ extension ConsoleStore: GitHubHostAccess {
 
     func forgetGitHubRoutes(_ recordIDs: [Host.ID]) {
         for id in recordIDs { gitHubDesktopRoutes[id] = nil }
+    }
+
+    private func unreadObservation(for row: ConsoleAgent) -> UnreadAgentsStore.Observation {
+        guard let member = listMessageMember(for: row) else {
+            return UnreadAgentsStore.Observation(status: row.agent.status)
+        }
+        let summary = member.message
+        let hasAssistantSummary: Bool
+        switch summary?.kind {
+        case .said, .ask, .error: hasAssistantSummary = true
+        case .prompt, .none: hasAssistantSummary = false
+        }
+        let activityAt = member.activityAt.map(Int64.init)
+        return UnreadAgentsStore.Observation(
+            status: row.agent.status,
+            activityAt: activityAt,
+            hasAssistantSummary: hasAssistantSummary)
+    }
+
+    func requestComposerReveal(for id: ConsoleAgent.ID) {
+        pendingComposerRevealAgentIDs.insert(id)
+        composerRevealRevision &+= 1
+    }
+
+    func takeComposerReveal(for id: ConsoleAgent.ID) -> Bool {
+        pendingComposerRevealAgentIDs.remove(id) != nil
+    }
+
+    func deliverGitHubDraft(_ message: String, to id: ConsoleAgent.ID) async throws {
+        try await deliverDraft(message, to: id)
+        requestComposerReveal(for: id)
     }
 
     /// The Agents GitHub's Send to Agent offers on a Host: the live ones on

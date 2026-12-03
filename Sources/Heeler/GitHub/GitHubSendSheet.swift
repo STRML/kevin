@@ -354,7 +354,9 @@ struct GitHubSendSheetPresenter: ViewModifier {
                         readCheckouts: { [gitHub = console.gitHub] directories in
                             await gitHub.readCheckouts(directories, on: request.host)
                         },
-                        deliver: { [console] message, id in try await console.deliverDraft(message, to: id) }),
+                        deliver: { [console] message, id in
+                            try await console.deliverGitHubDraft(message, to: id)
+                        }),
                     gitHub: console.gitHub, console: console, hosts: hosts, onSent: onSent
                 )
                 .modifier(ConsoleSheetPresentationModifier(presentation: presentation))

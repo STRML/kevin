@@ -267,6 +267,19 @@ struct AgentDetailView: View {
         }
     }
 
+    /// Reveals the Composer input box when GitHub Send staged a draft for this
+    /// Agent while Direct Input or Chat's collapsed chrome would hide it.
+    private func applyPendingComposerReveal(onAppear: Bool) {
+        guard console.takeComposerReveal(for: agent.id) else { return }
+        let wasDirect = inputMode.isDirect
+        if wasDirect {
+            inputMode.select(.composer)
+        }
+        if wasDirect || (onAppear && effectiveSurface == .chat) {
+            keyboardHandoff.arm(for: agent.id)
+        }
+    }
+
     private var terminalAccess: HostTerminalAccess {
         console.capabilities(for: agent.hostID)
             .terminalAccess(sceneRouting?.terminalAccess(for: agent.hostID))
@@ -702,9 +715,13 @@ struct AgentDetailView: View {
             // A detail mounted afresh covers nothing, whatever the last one
             // in this window left behind.
             sceneRouting?.agentCoverDidChange(agent: shellRoute == nil ? nil : agent.id)
+            applyPendingComposerReveal(onAppear: true)
             session.detailDidAppear(presenceKey)
             prepareRetainedAgent()
             updateFocus()
+        }
+        .onChange(of: console.composerRevealRevision) { _, _ in
+            applyPendingComposerReveal(onAppear: false)
         }
         .task(id: pendingCardLanding) { [ticket = pendingCardLanding] in
             await openNotificationCard(ticket)

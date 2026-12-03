@@ -157,25 +157,46 @@ final class PinnedAgentsStore {
     }
 }
 
-/// Which Agents have finished, blocked or failed since the user last opened
-/// them, or were manually marked unread. An Agent is unread while manually
-/// marked unread, or while its status needs attention and the user has not
-/// opened or marked it read at that status. Opening or marking read clears any
-/// manual flag and records the status; a later status that needs attention is
-/// another entry, and leaving attention clears the record so the next entry is
-/// unread. An Agent missing from an observation keeps its record, so a Host
-/// that is away does not unread what it listed.
+/// Which Agents have finished, blocked, failed, or produced new assistant
+/// output since the user last opened them, or were manually marked unread.
+/// An Agent is unread while manually marked unread, when it finishes working
+/// (including `.working -> .idle` with new output) while not viewed, when its
+/// attention state or assistant summary timestamp is newer than `lastReadAt` /
+/// `markAllReadAt`, or on initial connect in `.blocked`, `.done`, or `.error`
+/// when not yet viewed or acknowledged. Opening or marking read clears manual
+/// and transition unread state, acknowledges attention status, and advances
+/// `lastReadAt`.
 @MainActor
 @Observable
 final class UnreadAgentsStore {
+    struct Observation: Equatable, Sendable {
+        let status: AgentStatus
+        let activityAt: Int64?
+        let hasAssistantSummary: Bool
+
+        init(
+            status: AgentStatus,
+            activityAt: Int64? = nil,
+            hasAssistantSummary: Bool = false
+        ) {
+            self.status = status
+            self.activityAt = activityAt
+            self.hasAssistantSummary = hasAssistantSummary
+        }
+    }
+
     private static let defaultsKey = "unread-agents"
-    private static let blobVersion = 1
+    private static let legacyBlobVersion = 1
+    private static let blobVersion = 2
     private static let attention: Set<String> = ["blocked", "done", "error"]
 
     private struct PersistedBlob: Codable {
         let version: Int
         let entries: [Entry]
         let manualUnread: [ManualEntry]?
+        let transitionUnread: [ManualEntry]?
+        let lastReadAt: [ReadWatermarkEntry]?
+        let markAllReadAt: Int64?
     }
 
     private struct Entry: Codable, Equatable {
@@ -189,20 +210,37 @@ final class UnreadAgentsStore {
         let paneID: String
     }
 
+    private struct ReadWatermarkEntry: Codable, Equatable {
+        let hostID: UUID
+        let paneID: String
+        let timestamp: Int64
+    }
+
     private var acknowledged: [ConsoleAgent.ID: String]
     private var manualUnread: Set<ConsoleAgent.ID>
-    private var statuses: [ConsoleAgent.ID: String] = [:]
+    private var transitionUnread: Set<ConsoleAgent.ID>
+    private var lastReadAt: [ConsoleAgent.ID: Int64]
+    private var markAllReadAt: Int64
+    private var observations: [ConsoleAgent.ID: Observation] = [:]
     private(set) var revision: UInt64 = 0
     @ObservationIgnored private nonisolated(unsafe) let defaults: UserDefaults
+    @ObservationIgnored private let nowMs: @Sendable () -> Int64
 
-    init(defaults: UserDefaults = .standard) {
+    init(
+        defaults: UserDefaults = .standard,
+        nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
+    ) {
         self.defaults = defaults
+        self.nowMs = nowMs
         guard let data = defaults.data(forKey: Self.defaultsKey),
             let blob = try? JSONDecoder().decode(PersistedBlob.self, from: data),
-            blob.version == Self.blobVersion
+            blob.version == Self.blobVersion || blob.version == Self.legacyBlobVersion
         else {
             acknowledged = [:]
             manualUnread = []
+            transitionUnread = []
+            lastReadAt = [:]
+            markAllReadAt = 0
             return
         }
         acknowledged = Dictionary(
@@ -210,59 +248,160 @@ final class UnreadAgentsStore {
             uniquingKeysWith: { first, _ in first })
         manualUnread = Set(
             (blob.manualUnread ?? []).map { ConsoleAgent.ID(hostID: $0.hostID, paneID: $0.paneID) })
+        transitionUnread = Set(
+            (blob.transitionUnread ?? []).map { ConsoleAgent.ID(hostID: $0.hostID, paneID: $0.paneID) })
+        lastReadAt = Dictionary(
+            (blob.lastReadAt ?? []).map {
+                (ConsoleAgent.ID(hostID: $0.hostID, paneID: $0.paneID), $0.timestamp)
+            },
+            uniquingKeysWith: { first, second in max(first, second) })
+        markAllReadAt = blob.markAllReadAt ?? 0
     }
 
     func isUnread(_ id: ConsoleAgent.ID) -> Bool {
         _ = revision
         if manualUnread.contains(id) { return true }
-        guard let status = statuses[id], Self.attention.contains(status) else { return false }
-        return acknowledged[id] != status
+        if transitionUnread.contains(id) { return true }
+        guard let obs = observations[id] else { return false }
+        let rawStatus = obs.status.rawValue
+        let watermark = readWatermark(for: id)
+        if Self.attention.contains(rawStatus) {
+            if acknowledged[id] == rawStatus {
+                if let at = obs.activityAt, at > watermark {
+                    return true
+                }
+                return false
+            }
+            return true
+        }
+        if obs.hasAssistantSummary, obs.status != .working, let at = obs.activityAt, at > watermark {
+            return true
+        }
+        return false
     }
 
-    /// The statuses the live list shows now. Only these Agents are auto-unread,
-    /// and only their records change: one that is absent keeps its record, with
-    /// no auto-dot until it is live again. Manual unread marks always persist
-    /// across polls until cleared by opening, Mark Read, or Mark All Read.
-    func observe(_ now: [ConsoleAgent.ID: AgentStatus]) {
-        let nextStatuses = now.mapValues(\.rawValue)
+    /// Status-only observation entry point preserved for callers and tests
+    /// without activity timestamps.
+    func observe(_ now: [ConsoleAgent.ID: AgentStatus], viewed: Set<ConsoleAgent.ID> = []) {
+        observe(observations: now.mapValues { Observation(status: $0) }, viewed: viewed)
+    }
+
+    /// Observes live agent statuses and activity timestamps. Agents absent
+    /// from `now` keep their persisted watermarks, manual flags, and
+    /// unread transitions.
+    func observe(observations now: [ConsoleAgent.ID: Observation], viewed: Set<ConsoleAgent.ID> = []) {
         var nextAcknowledged = acknowledged
-        for (id, status) in nextStatuses {
-            // Another status than the one opened is another entry, and a return
-            // to the opened one later is a new entry too.
-            if !Self.attention.contains(status) || nextAcknowledged[id] != status { nextAcknowledged[id] = nil }
+        var nextTransitionUnread = transitionUnread
+        var nextLastReadAt = lastReadAt
+        var persistedChanged = false
+
+        for (id, obs) in now {
+            let rawStatus = obs.status.rawValue
+            let priorObs = observations[id]
+            let isViewed = viewed.contains(id)
+            let watermark = max(nextLastReadAt[id] ?? 0, markAllReadAt)
+
+            // Another status than the one opened is another entry, a return to
+            // the opened one later is a new entry, and newer activity at the
+            // same attention status also invalidates prior acknowledgment.
+            if !Self.attention.contains(rawStatus) || nextAcknowledged[id] != rawStatus {
+                if nextAcknowledged[id] != nil {
+                    nextAcknowledged[id] = nil
+                }
+            } else if let at = obs.activityAt, at > watermark, at != priorObs?.activityAt {
+                nextAcknowledged[id] = nil
+            }
+
+            if isViewed {
+                if nextTransitionUnread.remove(id) != nil {
+                    persistedChanged = true
+                }
+                if Self.attention.contains(rawStatus), nextAcknowledged[id] != rawStatus {
+                    nextAcknowledged[id] = rawStatus
+                }
+                if obs.status != .working, let at = obs.activityAt, at > watermark {
+                    nextLastReadAt[id] = max(nextLastReadAt[id] ?? 0, at)
+                    persistedChanged = true
+                }
+                continue
+            }
+
+            if obs.status == .working {
+                if nextTransitionUnread.remove(id) != nil {
+                    persistedChanged = true
+                }
+                continue
+            }
+
+            if priorObs?.status == .working {
+                if Self.attention.contains(rawStatus) {
+                    nextTransitionUnread.insert(id)
+                } else if obs.status == .idle {
+                    let previousAt = priorObs?.activityAt ?? 0
+                    if let at = obs.activityAt, at > watermark || at > previousAt {
+                        nextTransitionUnread.insert(id)
+                    } else if obs.hasAssistantSummary {
+                        nextTransitionUnread.insert(id)
+                    }
+                }
+            } else if Self.attention.contains(rawStatus) {
+                // On initial connect or reconnect when not viewed/acknowledged,
+                // keep unread unless an explicit timestamp predates markRead /
+                // markAllRead.
+                if nextAcknowledged[id] == nil,
+                   let at = obs.activityAt,
+                   watermark > 0,
+                   at <= watermark
+                {
+                    nextAcknowledged[id] = rawStatus
+                }
+            } else if obs.hasAssistantSummary, let at = obs.activityAt, at > watermark {
+                nextTransitionUnread.insert(id)
+            }
         }
-        let statusesChanged = nextStatuses != statuses
+
+        let observationsChanged = now != observations
         let acknowledgedChanged = nextAcknowledged != acknowledged
-        if statusesChanged { statuses = nextStatuses }
-        if acknowledgedChanged {
-            acknowledged = nextAcknowledged
+        let transitionChanged = nextTransitionUnread != transitionUnread
+        let watermarksChanged = nextLastReadAt != lastReadAt
+        if observationsChanged { observations = now }
+        if acknowledgedChanged { acknowledged = nextAcknowledged }
+        if transitionChanged { transitionUnread = nextTransitionUnread }
+        if watermarksChanged { lastReadAt = nextLastReadAt }
+        if acknowledgedChanged || transitionChanged || watermarksChanged || persistedChanged {
             persist()
         }
-        if statusesChanged || acknowledgedChanged {
+        if observationsChanged || acknowledgedChanged || transitionChanged || watermarksChanged || persistedChanged {
             revision += 1
         }
     }
 
-    /// The user opened this Agent: clears any manual unread flag and marks its
-    /// current attention status as read.
+    /// The user opened this Agent: clears any manual/transition unread state,
+    /// acknowledges its current attention status, and advances `lastReadAt`.
     func opened(_ id: ConsoleAgent.ID) {
         markRead(id)
     }
 
-    /// A viewer already showing this Agent absorbs incoming attention statuses
-    /// on inventory refreshes without clearing an explicit Mark Unread.
+    /// A viewer already showing this Agent absorbs incoming attention and
+    /// finished-turn updates on refreshes without clearing an explicit Mark Unread.
     func acknowledgeObservedViewer(_ id: ConsoleAgent.ID) {
-        guard acknowledgeAttentionStatus(id) else { return }
+        let removedTransition = transitionUnread.remove(id) != nil
+        let acknowledgedStatus = acknowledgeAttentionStatus(id)
+        let watermarkChanged = advanceReadWatermarkIfNeeded(for: id)
+        guard removedTransition || acknowledgedStatus || watermarkChanged else { return }
         persist()
         revision += 1
     }
 
-    /// Marks one Agent read immediately and advances the seen watermark so the
-    /// current attention status does not re-mark it unread on subsequent polls.
+    /// Marks one Agent read immediately and advances its read watermark so the
+    /// current attention status or activity timestamp does not re-mark it
+    /// unread on subsequent polls.
     func markRead(_ id: ConsoleAgent.ID) {
         let removedManual = manualUnread.remove(id) != nil
+        let removedTransition = transitionUnread.remove(id) != nil
         let acknowledgedStatus = acknowledgeAttentionStatus(id)
-        guard removedManual || acknowledgedStatus else { return }
+        let watermarkChanged = advanceReadWatermarkIfNeeded(for: id, includeClock: true)
+        guard removedManual || removedTransition || acknowledgedStatus || watermarkChanged else { return }
         persist()
         revision += 1
     }
@@ -277,26 +416,53 @@ final class UnreadAgentsStore {
         revision += 1
     }
 
-    /// Marks every unread Agent read, updating watermarks for all live
-    /// attention statuses and clearing all manual unread flags.
+    /// Marks every unread Agent read, updating `markAllReadAt` and watermarks
+    /// for all live attention statuses and clearing manual/transition flags.
     func markAllRead() {
-        var changed = !manualUnread.isEmpty
-        if changed {
+        var changed = !manualUnread.isEmpty || !transitionUnread.isEmpty
+        if !manualUnread.isEmpty {
             manualUnread.removeAll()
         }
-        for (id, status) in statuses where Self.attention.contains(status) {
-            if acknowledged[id] != status {
+        if !transitionUnread.isEmpty {
+            transitionUnread.removeAll()
+        }
+        for (id, obs) in observations {
+            let status = obs.status.rawValue
+            if Self.attention.contains(status), acknowledged[id] != status {
                 acknowledged[id] = status
                 changed = true
             }
+        }
+        let targetWatermark = max(
+            nowMs(),
+            observations.values.compactMap(\.activityAt).max() ?? 0)
+        if targetWatermark > markAllReadAt {
+            markAllReadAt = targetWatermark
+            changed = true
         }
         guard changed else { return }
         persist()
         revision += 1
     }
 
+    private func readWatermark(for id: ConsoleAgent.ID) -> Int64 {
+        max(lastReadAt[id] ?? 0, markAllReadAt)
+    }
+
+    private func advanceReadWatermarkIfNeeded(for id: ConsoleAgent.ID, includeClock: Bool = false) -> Bool {
+        let obsAt = observations[id]?.activityAt ?? 0
+        let candidate = includeClock ? max(nowMs(), obsAt) : obsAt
+        let current = lastReadAt[id] ?? 0
+        guard candidate > current else { return false }
+        lastReadAt[id] = candidate
+        return true
+    }
+
     private func acknowledgeAttentionStatus(_ id: ConsoleAgent.ID) -> Bool {
-        guard let status = statuses[id], Self.attention.contains(status), acknowledged[id] != status else {
+        guard let status = observations[id]?.status.rawValue,
+              Self.attention.contains(status),
+              acknowledged[id] != status
+        else {
             return false
         }
         acknowledged[id] = status
@@ -306,11 +472,18 @@ final class UnreadAgentsStore {
     private func persist() {
         let entries = acknowledged.map { Entry(hostID: $0.key.hostID, paneID: $0.key.paneID, status: $0.value) }
         let manual = manualUnread.map { ManualEntry(hostID: $0.hostID, paneID: $0.paneID) }
+        let transition = transitionUnread.map { ManualEntry(hostID: $0.hostID, paneID: $0.paneID) }
+        let watermarks = lastReadAt.map {
+            ReadWatermarkEntry(hostID: $0.key.hostID, paneID: $0.key.paneID, timestamp: $0.value)
+        }
         guard let data = try? JSONEncoder().encode(
             PersistedBlob(
                 version: Self.blobVersion,
                 entries: entries,
-                manualUnread: manual.isEmpty ? nil : manual))
+                manualUnread: manual.isEmpty ? nil : manual,
+                transitionUnread: transition.isEmpty ? nil : transition,
+                lastReadAt: watermarks.isEmpty ? nil : watermarks,
+                markAllReadAt: markAllReadAt > 0 ? markAllReadAt : nil))
         else { return }
         defaults.set(data, forKey: Self.defaultsKey)
     }
