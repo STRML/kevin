@@ -157,6 +157,69 @@ struct SwarmCardsTests {
         #expect(other.latestPosts["a"] != nil)
     }
 
+    private actor Gate {
+        private var open = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            if open { return }
+            await withCheckedContinuation { waiting.append($0) }
+        }
+
+        func release() {
+            open = true
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
+    }
+
+    @Test func aTailReadParkedForARoomCannotPublishIntoTheSameRoomOpenedAgainAfterAnotherRoom() async throws {
+        let old = Host(roster: "[]", tail: #"{"id":"1-0","from":"a","to":"b","body":"OLD-ALPHA"}"# + "\n")
+        let fresh = Host(roster: "[]", tail: #"{"id":"2-0","from":"a","to":"b","body":"NEW-ALPHA"}"# + "\n")
+        let gate = Gate()
+        let hostID = UUID()
+        let defaults = try #require(UserDefaults(suiteName: "swarm-parked-\(UUID())"))
+        let calls = Calls()
+        let store = SwarmTabStore(
+            probe: { _ in true }, defaults: defaults, sleep: { _ in },
+            roomsClient: { _ in
+                if calls.next() == 1 {
+                    await gate.wait()
+                    return old.client
+                }
+                return fresh.client
+            },
+            makeSession: { id, generation, launch in
+                SwarmTerminalStore(hostID: id, generation: generation, launch: launch, runTerminal: { _, _ in })
+            })
+        store.update([SwarmTabStore.Connection(hostID: hostID, name: "studio", generation: 1)])
+        await store.waitForProbes()
+        store.setMode(.board, on: hostID)
+
+        store.open(.live(room: "alpha"), on: hostID)
+        let first = try #require(store.hiveStore(for: hostID, room: "alpha"))
+        let parked = Task { await first.refreshBoard() }
+        try await Task.sleep(for: .milliseconds(100))
+
+        store.closeRoom(on: hostID)
+        store.open(.live(room: "beta"), on: hostID)
+        store.closeRoom(on: hostID)
+        store.open(.live(room: "alpha"), on: hostID)
+        let second = try #require(store.hiveStore(for: hostID, room: "alpha"))
+        await second.refreshBoard()
+        await gate.release()
+        await parked.value
+
+        #expect(first !== second)
+        #expect(second.board.posts.map(\.text) == ["NEW-ALPHA"], "the parked read of the first alpha reached the second: \(second.board.posts.map(\.text))")
+    }
+
+    private final class Calls: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func next() -> Int { lock.withLock { count += 1; return count } }
+    }
+
     @Test func theNativeBoardReadsItsRoomOnlyWhileTheTabIsShown() async throws {
         let host = Host(roster: "[]", tail: #"{"id":"1-0","from":"a","to":"b","body":"MARKER-BOARD-POST"}"# + "\n")
         let store = SwarmHiveStore(room: "alpha", client: { host.client })
