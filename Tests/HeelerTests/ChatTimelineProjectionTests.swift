@@ -177,6 +177,22 @@ struct ChatTimelineProjectionTests {
         #expect(output.rows.first { $0.id == .liveTurn }?.isExpandable == false)
     }
 
+    @Test(arguments: [(20_600, true), (1_000, true), (999, false), (0, false)])
+    func reasoningWithNoTextShowsWhenItRecordsHowLongTheAgentThought(milliseconds: Int, shows: Bool) {
+        let silent = Self.row("r1", .reasoning(ChatReasoning(text: "", durationMilliseconds: milliseconds)))
+        let rows = [Self.user("u1"), silent, Self.tool("c1", status: .running)]
+        let output = Self.project(rows, turns: [Self.turn("u1", ended: false)], signals: Self.working)
+        #expect(Self.ids(output).contains("r1") == shows, "\(milliseconds) ms: \(Self.ids(output))")
+        #expect(Self.ids(output).contains("c1"))
+    }
+
+    @Test func reasoningWithNoTextAndNoDurationStaysHidden() {
+        let silent = Self.row("r1", .reasoning(ChatReasoning(text: "")))
+        let rows = [Self.user("u1"), silent, Self.tool("c1", status: .running)]
+        let output = Self.project(rows, turns: [Self.turn("u1", ended: false)], signals: Self.working)
+        #expect(!Self.ids(output).contains("r1"))
+    }
+
     @Test func aRunningTurnWithNoKnownStartHasNoHeader() {
         let rows = [Self.user("u1"), Self.tool("c1"), Self.text("a1")]
         let output = Self.project(rows, turns: [ChatTurn(firstEntryID: ChatEntryID("u1"))], signals: Self.working)

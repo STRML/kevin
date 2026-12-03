@@ -609,8 +609,14 @@ enum ChatTimelineProjection {
     }
 
     private static func isBlank(_ row: ChatRow) -> Bool {
-        if case .reasoning(let reasoning) = row.content { reasoning.text.isEmpty } else { false }
+        guard case .reasoning(let reasoning) = row.content else { return false }
+        return reasoning.text.isEmpty && (reasoning.durationMilliseconds ?? 0) < thoughtDurationFloor
     }
+
+    /// The row says "Thought for 20s" from a duration alone, as the terminal
+    /// does for thinking the program leaves unrecorded. Under a second it says
+    /// only "Reasoning".
+    private static let thoughtDurationFloor = 1_000
 
     // MARK: Summary
 
