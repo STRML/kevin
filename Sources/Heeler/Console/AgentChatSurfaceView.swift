@@ -1234,6 +1234,7 @@ struct AgentChatSurfaceView: View {
     private var isSessionControlsEnabled: Bool {
         let status = agent.agent.status
         return (status == .idle || status == .done)
+            && console.isHostReadyForInput(agent.hostID) && !isCheckingAntigravityConversation
             && !isSwitchingSetting && !isComposerSending && !session.agentKeys.isRunningQueuedWork
     }
 
@@ -1429,9 +1430,7 @@ struct AgentChatSurfaceView: View {
 
     /// Session settings switched from Chat's header or status line.
     private var sessionControls: AgentSessionControls? {
-        let status = agent.agent.status
-        let isEnabled = (status == .idle || status == .done)
-            && !isSwitchingSetting && !isComposerSending && !session.agentKeys.isRunningQueuedWork
+        let isEnabled = isSessionControlsEnabled
         switch program {
         case .claude:
             return AgentSessionControls(

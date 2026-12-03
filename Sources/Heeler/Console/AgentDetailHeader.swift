@@ -331,11 +331,11 @@ struct AgentDetailHeader: View {
                 .buttonStyle(.plain)
                 .menuOrder(.fixed)
                 .accessibilityLabel(label)
-                .accessibilityValue(Text(verbatim: spokenValue))
                 .accessibilityHint("Shows folder, model and effort for \(title.title)")
                 .accessibilityIdentifier("agent-header-model")
             }
         }
+        .accessibilityValue(Text(verbatim: spokenValue))
         .accessibilityShowsLargeContentViewer {
             Text(verbatim: largeContentText)
         }
