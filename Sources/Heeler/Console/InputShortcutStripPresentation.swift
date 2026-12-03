@@ -129,6 +129,18 @@ enum CustomKeyboardHeight: String, CaseIterable, Sendable {
     }
 }
 
+/// Where the quick keys sit: a row above the switcher, or a column along the terminal's right edge.
+enum QuickKeyPlacement: String, CaseIterable, Sendable {
+    case bottom, rightEdge
+
+    var title: String {
+        switch self {
+        case .bottom: String(localized: "Bottom")
+        case .rightEdge: String(localized: "Right edge")
+        }
+    }
+}
+
 enum CustomKeyboardPage { case agent, terminal }
 
 enum CustomKeyboardRow: String, CaseIterable, Sendable {
@@ -199,9 +211,14 @@ struct TerminalKeyConfiguration: RawRepresentable, Equatable, Sendable {
     var showsCustomRow = false
     var navigationAtTopWhileTyping = true
     var keyboardHeight = CustomKeyboardHeight.standard
+    var placement = QuickKeyPlacement.bottom
     private var rowVisibility: [CustomKeyboardRow: KeyboardRowVisibility] = [:]
 
     func showsKeyRow(custom: Bool) -> Bool { custom ? showsCustomRow : showsNativeRow }
+
+    func showsBottomRow(custom: Bool) -> Bool { placement == .bottom && showsKeyRow(custom: custom) }
+
+    func showsEdgeColumn(custom: Bool) -> Bool { placement == .rightEdge && showsKeyRow(custom: custom) }
 
     mutating func setKeyRow(_ shown: Bool, custom: Bool) {
         if custom { showsCustomRow = shown } else { showsNativeRow = shown }
@@ -247,6 +264,8 @@ struct TerminalKeyConfiguration: RawRepresentable, Equatable, Sendable {
                 guard pair.count == 2 else { continue }
                 if pair[0] == "height", let height = CustomKeyboardHeight(rawValue: pair[1]) {
                     keyboardHeight = height
+                } else if pair[0] == "placement", let placement = QuickKeyPlacement(rawValue: pair[1]) {
+                    self.placement = placement
                 } else if let row = CustomKeyboardRow(rawValue: pair[0]), let mode = KeyboardRowVisibility(rawValue: pair[1]) {
                     setVisibility(mode, of: row)
                 }
@@ -261,6 +280,7 @@ struct TerminalKeyConfiguration: RawRepresentable, Equatable, Sendable {
         if showsCustomRow { sections.append("showCustom") }
         if !navigationAtTopWhileTyping { sections.append("bottomNav") }
         if keyboardHeight != .standard { sections.append("height=" + keyboardHeight.rawValue) }
+        if placement != .bottom { sections.append("placement=" + placement.rawValue) }
         for row in CustomKeyboardRow.allCases {
             if let value = rowVisibility[row] { sections.append(row.rawValue + "=" + value.rawValue) }
         }
@@ -291,14 +311,6 @@ struct TerminalKeyMetrics: Equatable {
         radius = face * 0.2
     }
 
-    func pageSpacing(width: CGFloat) -> CGFloat {
-        let count = pageCapacity(width: width)
-        return count > 1 ? (width - CGFloat(count) * target) / CGFloat(count - 1) : Self.gap
-    }
-
-    func pageCapacity(width: CGFloat) -> Int {
-        max(1, Int((max(0, width) + Self.gap) / (target + Self.gap)))
-    }
 }
 
 /// Named layout constants for the five input chromes. Raw pixel widths stay

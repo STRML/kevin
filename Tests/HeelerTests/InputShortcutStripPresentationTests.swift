@@ -54,17 +54,11 @@ struct InputShortcutStripPresentationTests {
             }
             #expect(metrics.target >= 44 && metrics.face <= metrics.target)
             if percent == 100 { #expect(metrics.face == 40) }
-            for width in [320.0, 390.0, 669.0] {
-                let slots = metrics.pageCapacity(width: width)
-                #expect(slots > 0)
-                let usedWidth = CGFloat(slots) * metrics.target + CGFloat(slots - 1) * metrics.pageSpacing(width: width)
-                #expect(abs(usedWidth - width) < 0.001)
-            }
         }
     }
 
     @MainActor @Test(arguments: [true, false])
-    func hostedStripKeepsBothOuterInsetsOnItsFirstAndLastPages(useDefaults: Bool) throws {
+    func hostedStripKeepsBothOuterInsetsAtItsFirstAndLastOffsets(useDefaults: Bool) throws {
         let name = "key-row-insets-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
@@ -103,6 +97,102 @@ struct InputShortcutStripPresentationTests {
             #expect(abs(edges.leading - 6) <= 1)
             #expect(abs(edges.trailing - 6) <= 1)
         }
+    }
+
+    @MainActor private func mount<Content: View>(_ content: Content, size: CGSize, defaults: UserDefaults) throws
+        -> (window: UIWindow, view: UIView) {
+        let host = UIHostingController(rootView: content.defaultAppStorage(defaults).environment(\.layoutDirection, .leftToRight))
+        host.safeAreaRegions = []
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let owner = UIViewController()
+        window.rootViewController = owner
+        window.isHidden = false
+        owner.addChild(host)
+        host.view.frame = CGRect(origin: CGPoint(x: 0, y: 70), size: size)
+        owner.view.addSubview(host.view)
+        host.didMove(toParent: owner)
+        window.layoutIfNeeded()
+        return (window, host.view)
+    }
+
+    @MainActor private func keyStrip(placement: QuickKeyPlacement) -> AgentTerminalKeyStrip<Image> {
+        AgentTerminalKeyStrip(surface: .directInput, percent: 100, keyboardControl: TerminalKeyboardControl(),
+            toggleKeyboard: {}, sendKey: { _ in }, paste: { _ in }, placement: placement) { Image(systemName: "ellipsis") }
+    }
+
+    private func defaults(placement: QuickKeyPlacement) throws -> (store: UserDefaults, name: String) {
+        let name = "key-placement-" + UUID().uuidString
+        let store = try #require(UserDefaults(suiteName: name))
+        var keys = TerminalKeyConfiguration()
+        keys.placement = placement
+        store.set(keys.rawValue, forKey: TerminalKeyConfiguration.defaultsKey)
+        store.set(AgentDisplayDensity.compact.rawValue, forKey: AgentDisplayDensity.key)
+        return (store, name)
+    }
+
+    @MainActor @Test func theBottomRowScrollsOneForOneWithNoPagesOrSnapping() throws {
+        let (store, name) = try defaults(placement: .bottom)
+        defer { store.removePersistentDomain(forName: name) }
+        let (window, view) = try mount(keyStrip(placement: .bottom), size: CGSize(width: 390, height: 44), defaults: store)
+        defer { window.isHidden = true }
+        let scroll = try #require(horizontalScroller(in: view))
+        let metrics = TerminalKeyMetrics(percent: 100)
+        let keys = TerminalKeyConfiguration().items.count + 2
+        let natural = CGFloat(keys) * metrics.target + CGFloat(keys - 1) * TerminalKeyMetrics.gap
+        #expect(abs(scroll.contentSize.width - natural) <= 2 * TerminalKeyMetrics.gap)
+        #expect(!scroll.isPagingEnabled)
+        #expect(scroll.decelerationRate == .normal)
+        for offset in [CGFloat(37), 101.5, 233] {
+            scroll.setContentOffset(CGPoint(x: offset, y: 0), animated: false)
+            window.layoutIfNeeded()
+            #expect(abs(scroll.contentOffset.x - offset) <= 0.5)
+        }
+    }
+
+    @MainActor @Test func theRightEdgeStandsOneKeyPerRowScrollsVerticallyAndEmptiesTheBottomRow() throws {
+        let (store, name) = try defaults(placement: .rightEdge)
+        defer { store.removePersistentDomain(forName: name) }
+        let metrics = TerminalKeyMetrics(percent: 100)
+        let (edgeWindow, edge) = try mount(
+            keyStrip(placement: .rightEdge), size: CGSize(width: metrics.target, height: 400), defaults: store)
+        defer { edgeWindow.isHidden = true }
+        let column = try #require(scroller(in: edge) { $0.contentSize.height > $0.bounds.height })
+        let keys = TerminalKeyConfiguration().items.count + 2
+        let natural = CGFloat(keys) * metrics.target + CGFloat(keys - 1) * TerminalKeyMetrics.gap
+        #expect(abs(column.contentSize.height - natural) <= 2 * TerminalKeyMetrics.gap)
+        #expect(column.contentSize.width <= column.bounds.width + 1)
+        #expect(!column.isPagingEnabled)
+        for offset in [CGFloat(29), 140.5] {
+            column.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+            edgeWindow.layoutIfNeeded()
+            #expect(abs(column.contentOffset.y - offset) <= 0.5)
+        }
+
+        let (rowWindow, row) = try mount(keyStrip(placement: .bottom), size: CGSize(width: 390, height: 44), defaults: store)
+        defer { rowWindow.isHidden = true }
+        #expect(horizontalScroller(in: row) == nil)
+    }
+
+    @Test func placementDecidesWhichKeyViewShowsAndSurvivesTheSavedForm() {
+        var keys = TerminalKeyConfiguration()
+        #expect(keys.placement == .bottom)
+        #expect(keys.showsBottomRow(custom: false) && !keys.showsEdgeColumn(custom: false))
+        #expect(!keys.rawValue.contains("placement"))
+        keys.placement = .rightEdge
+        #expect(!keys.showsBottomRow(custom: false) && keys.showsEdgeColumn(custom: false))
+        #expect(TerminalKeyConfiguration(rawValue: keys.rawValue) == keys)
+        keys.setKeyRow(false, custom: false)
+        #expect(!keys.showsBottomRow(custom: false) && !keys.showsEdgeColumn(custom: false))
+        #expect(TerminalKeyConfiguration(rawValue: "tab|placement=sideways").placement == .bottom)
+    }
+
+    @MainActor private func scroller(in view: UIView, where match: (UIScrollView) -> Bool) -> UIScrollView? {
+        if let scroll = view as? UIScrollView, match(scroll) { return scroll }
+        for child in view.subviews {
+            if let scroll = scroller(in: child, where: match) { return scroll }
+        }
+        return nil
     }
 
     @MainActor private func horizontalScroller(in view: UIView) -> UIScrollView? {
