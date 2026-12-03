@@ -18,11 +18,14 @@ struct SwarmSheetWidthTests {
     private struct Presenter: View {
         let chat: AgentChatStore
         @Bindable var presentation: SwarmSheetSoakTests.Presentation
+        @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
         var body: some View {
             Color.clear
                 .sheet(isPresented: $presentation.open) {
-                    ChatSwarmSheet(chat: chat, isHostConnected: true, sheetPresentation: .inheritedSheet)
+                    ConsoleSheetContent(ConsoleSheetPresentation(horizontalSizeClass: horizontalSizeClass)) {
+                        ChatSwarmSheet(chat: chat, isHostConnected: true, sheetPresentation: $0)
+                    }
                 }
                 .transaction { $0.disablesAnimations = true }
         }
@@ -46,6 +49,15 @@ struct SwarmSheetWidthTests {
             if let found = find(type, in: child, where: match) { return found }
         }
         return nil
+    }
+
+    private struct Frames: Equatable {
+        var window: CGRect
+        var outer: CGRect
+        var sheet: CGRect
+        var control: CGRect
+        var list: CGRect
+        var row: CGRect
     }
 
     private func measure(width: CGFloat, height: CGFloat, thenResizeTo resized: CGSize? = nil) async throws {
@@ -75,23 +87,30 @@ struct SwarmSheetWidthTests {
         }
         presentation.open = true
 
-        func read() -> (sheet: CGRect, control: CGRect, list: CGRect)? {
+        func read() -> Frames? {
             window.layoutIfNeeded()
-            guard let sheet = host.presentedViewController?.view,
-                let control = Self.find(UISegmentedControl.self, in: sheet),
-                let list = Self.find(UICollectionView.self, in: sheet, where: { $0.accessibilityIdentifier == "chat.swarm.board.list" }),
-                !list.visibleCells.isEmpty
+            guard let controller = host.presentedViewController, let hosted = controller.view,
+                let control = Self.find(UISegmentedControl.self, in: hosted),
+                let list = Self.find(UICollectionView.self, in: hosted, where: { $0.accessibilityIdentifier == "chat.swarm.board.list" }),
+                let row = list.visibleCells.first
             else { return nil }
-            return (
-                sheet.convert(sheet.bounds, to: window), control.convert(control.bounds, to: window),
-                list.convert(list.bounds, to: window))
+            let outer = controller.presentationController?.presentedView ?? hosted
+            return Frames(
+                window: window.bounds, outer: outer.convert(outer.bounds, to: window),
+                sheet: hosted.convert(hosted.bounds, to: window), control: control.convert(control.bounds, to: window),
+                list: list.convert(list.bounds, to: window), row: row.convert(row.bounds, to: window))
         }
 
-        var measured: (sheet: CGRect, control: CGRect, list: CGRect)?
+        var measured: Frames?
+        var previous: Frames?
         for _ in 0..<400 {
-            measured = read()
-            if measured != nil { break }
-            try await Task.sleep(for: .milliseconds(20))
+            let now = read()
+            if let now, now == previous {
+                measured = now
+                break
+            }
+            previous = now
+            try await Task.sleep(for: .milliseconds(30))
         }
         var label = "\(Int(width))x\(Int(height))"
         var frames = try #require(measured, "the real sheet never showed its section control and board list at \(label)")
@@ -122,8 +141,9 @@ struct SwarmSheetWidthTests {
             print("PERF swarm.sheet.width.resize \(label) openedW=\(opened) nowW=\(frames.sheet.width) outerPresentedViewW=\(outer.width)")
         }
         print(
-            "PERF swarm.sheet.width window=\(label) sheetW=\(frames.sheet.width) sheetX=\(frames.sheet.minX) "
-                + "controlX=\(frames.control.minX) controlW=\(frames.control.width) listX=\(frames.list.minX) listW=\(frames.list.width)")
+            "PERF swarm.sheet.width window=\(label) windowW=\(frames.window.width) outerX=\(frames.outer.minX) outerW=\(frames.outer.width) "
+                + "hostedX=\(frames.sheet.minX) hostedW=\(frames.sheet.width) controlX=\(frames.control.minX) controlW=\(frames.control.width) "
+                + "listX=\(frames.list.minX) listW=\(frames.list.width) rowX=\(frames.row.minX) rowW=\(frames.row.width)")
 
         let sheetEnd = frames.sheet.maxX
         #expect(
@@ -135,6 +155,12 @@ struct SwarmSheetWidthTests {
         #expect(
             frames.list.maxX >= sheetEnd - Self.margin - Self.slack,
             "the board list ends at \(frames.list.maxX) in a sheet ending at \(sheetEnd) (\(label))")
+        #expect(
+            frames.row.maxX >= sheetEnd - Self.margin - Self.slack,
+            "the first visible row ends at \(frames.row.maxX) in a sheet ending at \(sheetEnd) (\(label))")
+        #expect(
+            frames.sheet.width >= frames.outer.width - Self.slack,
+            "the hosted content is \(frames.sheet.width) wide in a presented view \(frames.outer.width) wide (\(label))")
         #expect(
             frames.list.width >= frames.sheet.width - 2 * Self.margin - Self.slack,
             "the board list is \(frames.list.width) wide in a sheet \(frames.sheet.width) wide (\(label))")
