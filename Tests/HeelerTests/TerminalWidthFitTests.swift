@@ -23,11 +23,6 @@ struct TerminalWidthFitTests {
         Int((Double(size) * 0.6 * 3).rounded(.up))
     }
 
-    /// What the Host paints into the width: the columns it keeps of the ones asked for.
-    static func hostPaint(_ settled: Settled, cap: Int, viewPixels: Int) -> Int {
-        min(settled.columns, cap) * settled.cellPixels
-    }
-
     struct Settled {
         var size: Float
         var columns: Int
@@ -68,7 +63,7 @@ struct TerminalWidthFitTests {
         }
     }
 
-    @Test("a cap below the columns that fit grows the cell until the capped columns fill the width", arguments: percents)
+    @Test("a cap below the columns that fit grows the cell until all capped columns fit the width", arguments: percents)
     func aTightCapGrowsTheCell(percent: Int) {
         for width in Self.widths {
             let cap = 60
@@ -76,28 +71,28 @@ struct TerminalWidthFitTests {
             guard natural > cap else { continue }
             let settled = Self.settle(percent: percent, viewPixels: width.pixels, cap: cap)
             #expect(settled.size > Self.baseSize(percent), "\(width.name) at \(percent)%")
-            #expect(settled.columns <= cap, "\(width.name) at \(percent)%")
+            #expect(settled.columns >= cap, "\(width.name) at \(percent)%")
             #expect(width.pixels - settled.spanPixels < settled.cellPixels, "\(width.name) at \(percent)%")
-            let painted = Self.hostPaint(settled, cap: cap, viewPixels: width.pixels)
-            #expect(width.pixels - painted < settled.cellPixels, "\(width.name) at \(percent)%")
+            let spare = width.pixels - cap * settled.cellPixels
+            #expect((0..<cap).contains(spare), "\(width.name) at \(percent)%")
         }
     }
 
-    @Test("the cell lands on the narrowest one that stays under the cap, so no column the Host can supply is lost")
-    func theCellIsTheNarrowestThatFits() {
+    @Test("the cell lands on the widest one that fits all host columns, so no column the Host can supply is lost")
+    func theCellIsTheWidestThatFits() {
         for (percent, pixels, cap) in [(70, 1170, 60), (80, 1170, 60), (50, 3072, 300), (70, 3072, 60), (85, 1170, 90)] {
             let settled = Self.settle(percent: percent, viewPixels: pixels, cap: cap)
-            #expect(settled.cellPixels == (pixels + cap - 1) / cap, "\(pixels) px, cap \(cap) at \(percent)%")
+            #expect(settled.cellPixels == pixels / cap, "\(pixels) px, cap \(cap) at \(percent)%")
         }
         let phone = Self.settle(percent: 70, viewPixels: 1170, cap: 60)
-        #expect(phone.cellPixels == 20)
-        #expect(phone.columns == 58)
+        #expect(phone.cellPixels == 19)
+        #expect(phone.columns == 61)
     }
 
     @Test("the Host's 300 column limit on an iPad at 50% fills the width")
     func theHostLimitOnAnIPad() {
         let settled = Self.settle(percent: 50, viewPixels: 3072, cap: 300)
-        #expect(settled.columns <= 300)
+        #expect(settled.columns >= 300)
         #expect(3072 - settled.spanPixels < settled.cellPixels)
         #expect(settled.size > Self.baseSize(50))
     }
@@ -105,10 +100,10 @@ struct TerminalWidthFitTests {
     @Test("a view that narrows from a fitted size comes down to the narrower cell, and holds there")
     func aNarrowerViewShrinksTheFittedCell() {
         let wide = Self.settle(percent: 70, viewPixels: 3072, cap: 60)
-        #expect(wide.cellPixels == 52)
+        #expect(wide.cellPixels == 51)
         let narrow = Self.settle(percent: 70, viewPixels: 1170, cap: 60, from: wide.size)
-        #expect(narrow.cellPixels == 20)
-        #expect(narrow.columns == 58)
+        #expect(narrow.cellPixels == 19)
+        #expect(narrow.columns == 61)
         #expect(narrow.size >= Self.baseSize(70))
         let again = TerminalWidthFit.fontSize(
             base: Self.baseSize(70), current: narrow.size, cellPixels: narrow.cellPixels, viewPixels: 1170, cap: 60)
@@ -200,15 +195,15 @@ struct TerminalWidthFitTests {
         await controller.drain()
         #expect(controller.maxDepth == 1)
         #expect(controller.writes.count == 1)
-        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 20)
-        controller.deliver(cell: 20)
+        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 19)
+        controller.deliver(cell: 19)
         await controller.drain()
         #expect(controller.writes.count == 1, "Stable metrics must not reapply the configuration")
 
         view.bounds.size.width = 300
         view.applyHostColumnCap(50)
         await controller.drain()
-        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 18)
+        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 17)
         #expect(controller.maxDepth == 1)
     }
 
@@ -223,13 +218,13 @@ struct TerminalWidthFitTests {
             await controller.drain()
         }
         #expect(controller.writes.count == 1, "Only the old cell has been reported")
-        controller.deliver(cell: 20)
+        controller.deliver(cell: 19)
         await controller.drain()
         #expect(controller.writes.count == 1, "The delayed real cell is already the target")
         controller.sendsNewCellImmediately = true
         controller.view.applyHostColumnCap(45)
         await controller.drain()
-        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 26)
+        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 25)
     }
 
     @Test func fontSettingsCannotReenterTheWriterAndARefusalCanBeRetried() async throws {
@@ -254,7 +249,7 @@ struct TerminalWidthFitTests {
         #expect(view.appliedFontSize == 10)
         #expect(view.appliedFontFamily == "Menlo")
         #expect(controller.maxDepth == 1)
-        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 20)
+        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 19)
     }
 
     @Test func neighboringZoomValuesAndAlternatingCellMeasurementsSettle() async throws {
@@ -266,21 +261,103 @@ struct TerminalWidthFitTests {
         var above = false
         controller.measuredCell = { _ in
             above.toggle()
-            return above ? 21 : 19  // The requested cell is 20 pixels.
+            return above ? 20 : 18  // The requested cell is 19 pixels.
         }
         view.applyHostColumnCap(60)
-        controller.deliver(cell: 19)
+        controller.deliver(cell: 18)
         await controller.drain()
         let settled = controller.writes.count
         #expect((2...6).contains(settled))
         #expect(controller.maxDepth == 1)
-        for _ in 0..<10 { controller.deliver(cell: 19) }
+        for _ in 0..<10 { controller.deliver(cell: 18) }
         try await Task.sleep(for: .milliseconds(1100))
         #expect(controller.writes.count == settled)
-        controller.measuredCell = { _ in 26 }
+        controller.measuredCell = { _ in 25 }
         view.applyHostColumnCap(45)
         await controller.drain()
         #expect(controller.writes.count > settled, "A genuine new cap starts a fresh fit")
+    }
+
+    @Test(arguments: [466, 669, 951], [100, 500])
+    func delayedCellMeasurementKeepsTheLastHostColumnVisible(width: Int, delayMS: Int) async throws {
+        let cap = width == 466 ? 60 : (width == 669 ? 80 : 95)
+        let height = width == 466 ? 678 : (width == 669 ? 951 : 669)
+        let view = TerminalScreenView.makeConfiguredTerminal(fontSize: 7)
+        view.traitOverrides.displayScale = 3
+        view.bounds.size = CGSize(width: width, height: height)
+        let drawable = width * 3 - 16 // Ghostty's two 8 px padding edges on the Duo.
+        var cell = 18
+        var writes: [Float] = []
+        func measure(_ pitch: Int) {
+            cell = pitch
+            view.terminalDidResize(.init(columns: UInt16(drawable / pitch), rows: 30, widthPixels: UInt32(width * 3),
+                heightPixels: UInt32(height * 3), cellWidthPixels: UInt32(pitch), cellHeightPixels: 30))
+        }
+        view.writeTerminalFont = { size, _ in
+            writes.append(size)
+            measure(cell) // An old-width action inside the config write.
+            return true
+        }
+        defer { view.writeTerminalFont = { _, _ in false } }
+        measure(cell)
+        view.applyHostColumnCap(cap)
+        await Self.drainFit()
+        let first = try #require(writes.first)
+        try await Task.sleep(for: .milliseconds(delayMS))
+        #expect(writes == [first], "An old cell cannot justify a second zoom while metrics are delayed")
+
+        for _ in 0..<10 {
+            let size = try #require(writes.last)
+            // Metrics arrive 3% wider than the initial scaling estimate.
+            measure(Int((18 * Double(size) / 7 * 1.03).rounded()))
+            await Self.drainFit()
+            if writes.last == size { break }
+        }
+        let mapper = view.gridPointMapper
+        let end = mapper.gridOrigin.x + CGFloat(cap) * mapper.cellSize.width
+        #expect(end <= CGFloat(width) - 8.0 / 3 + 0.001, "Check the Host's last column before any resize acknowledgement")
+        #expect(mapper.columns >= cap)
+        #expect(cell >= drawable / cap - 1, "Keep the readable fit when there is room to grow")
+        let settled = writes
+        measure(cell)
+        try await Task.sleep(for: .milliseconds(1100))
+        #expect(writes == settled, "Neither another metric nor the fit timers may zoom a settled view")
+        print("WIDTH_CLIP width=\(width) delayMS=\(delayMS) host=\(cap) pitch=\(cell) right=\(end) limit=\(CGFloat(width)-8.0/3) writes=\(writes)")
+    }
+
+    private static func drainFit() async {
+        for _ in 0..<12 { await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } } }
+    }
+
+    @Test func aHostWiderThanTheMinimumFontReceivesTheEngineGrid() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let owner = UIViewController()
+        var reports: [Int] = []
+        let view = TerminalScreenView.makeConfiguredTerminal(onSizeChanged: { cols, _ in reports.append(cols) }, fontSize: 12)
+        view.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+        owner.view.addSubview(view)
+        window.rootViewController = owner
+        window.isHidden = false
+        defer { window.isHidden = true }
+        view.applyHostColumnCap(400)
+        var previousColumns: Int?
+        for width in [466, 390] {
+            view.frame.size.width = CGFloat(width)
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+            let deadline = ContinuousClock.now + .seconds(4)
+            while (reports.last == previousColumns || reports.last != view.gridPointMapper.columns), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let reported = try #require(reports.last)
+            let grid = view.gridPointMapper
+            #expect(reported == grid.columns && reported < 400 && reported != previousColumns)
+            #expect(grid.gridOrigin.x + CGFloat(reported) * grid.cellSize.width <= CGFloat(width) - grid.gridOrigin.x + 0.001)
+            #expect(view.appliedFontSize == 12)
+            print("WIDTH_RESIZE width=\(width) host=400 reported=\(reported) pitch=\(grid.cellSize.width)")
+            previousColumns = reported
+        }
     }
 
     @Test func aChangingCapCannotResetThePerSecondSafetyLimit() async throws {
@@ -297,9 +374,9 @@ struct TerminalWidthFitTests {
         view.applyHostColumnCap(45)
         try await Task.sleep(for: .milliseconds(1150))
         await controller.drain()
-        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 26)
+        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 25)
         let settled = controller.writes.count
-        controller.deliver(cell: 26)
+        controller.deliver(cell: 25)
         await controller.drain()
         #expect(controller.writes.count == settled)
     }
