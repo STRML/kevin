@@ -181,12 +181,103 @@ enum TerminalKeyboardHandoffOutcome: Equatable {
 
 /// Keeps the emulator, including offscreen output and scrollback, with a
 /// retained connection. A new feed always gets a new surface.
+///
+/// At most ``defaultMaximumWarmOffscreenSurfaces`` recently viewed offscreen
+/// surfaces remain warm so switching back is instant; older offscreen surfaces
+/// and any offscreen surfaces present on memory warning release their
+/// `HeelerTerminalView` Metal/scrollback backing while keeping the attach alive.
 @MainActor
 final class TerminalSurfaceRetention {
+    static let defaultMaximumWarmOffscreenSurfaces = 2
+
+    private struct WeakRetention {
+        weak var value: TerminalSurfaceRetention?
+    }
+
+    private final class ReleaseObserver {
+        let handler: @MainActor () -> Void
+        init(_ handler: @escaping @MainActor () -> Void) { self.handler = handler }
+    }
+
+    private static var maximumWarmOffscreenSurfaces = defaultMaximumWarmOffscreenSurfaces
+    private static var offscreenSequence: UInt64 = 0
+    private static var warmOffscreenPool: [ObjectIdentifier: WeakRetention] = [:]
+    private static var memoryWarningObserver: NSObjectProtocol?
+    private static let releaseHandlers = NSMapTable<TerminalByteFeed, ReleaseObserver>.weakToStrongObjects()
+
+    static var warmOffscreenSurfaceCount: Int {
+        prunePool()
+        return warmOffscreenPool.count
+    }
+
+    static func registerReleaseHandler(
+        for feed: TerminalByteFeed,
+        handler: @escaping @MainActor () -> Void
+    ) {
+        releaseHandlers.setObject(ReleaseObserver(handler), forKey: feed)
+    }
+
+    static func setMaximumWarmOffscreenSurfacesForTesting(_ limit: Int) {
+        maximumWarmOffscreenSurfaces = max(0, limit)
+        trimWarmOffscreenPool()
+    }
+
+    static func resetWarmOffscreenLimitForTesting() {
+        maximumWarmOffscreenSurfaces = defaultMaximumWarmOffscreenSurfaces
+    }
+
+    static func releaseAllOffscreenSurfaces() {
+        prunePool()
+        let retentions = warmOffscreenPool.values.compactMap(\.value)
+        for retention in retentions {
+            retention.releaseOffscreenSurface()
+        }
+        warmOffscreenPool.removeAll()
+    }
+
+    private static func ensureMemoryWarningObserver() {
+        guard memoryWarningObserver == nil else { return }
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                TerminalSurfaceRetention.releaseAllOffscreenSurfaces()
+            }
+        }
+    }
+
+    private static func prunePool() {
+        warmOffscreenPool = warmOffscreenPool.filter { _, ref in
+            guard let retention = ref.value else { return false }
+            return retention.isOffscreen && retention.surface != nil
+        }
+    }
+
+    private static func trimWarmOffscreenPool() {
+        prunePool()
+        while warmOffscreenPool.count > maximumWarmOffscreenSurfaces {
+            guard let oldest = warmOffscreenPool.values
+                .compactMap(\.value)
+                .min(by: { $0.lastDetachedAt < $1.lastDetachedAt })
+            else { break }
+            oldest.releaseOffscreenSurface()
+        }
+    }
+
     private var feed: TerminalByteFeed?
     private var surface: HeelerTerminalView?
+    private var isOffscreen = false
+    private var lastDetachedAt: UInt64 = 0
+    private var releasedFeedID: ObjectIdentifier?
+    private var viewportFallbackText: String?
+
+    var hasSurface: Bool { surface != nil }
 
     func surface(for feed: TerminalByteFeed, make: () -> HeelerTerminalView) -> HeelerTerminalView {
+        Self.ensureMemoryWarningObserver()
+        markOnScreen()
         if self.feed === feed, let surface { return surface }
         clear()
         let surface = make()
@@ -195,10 +286,26 @@ final class TerminalSurfaceRetention {
         return surface
     }
 
+    func takeViewportFallbackText(for feed: TerminalByteFeed) -> String? {
+        guard releasedFeedID == ObjectIdentifier(feed) else {
+            releasedFeedID = nil
+            viewportFallbackText = nil
+            return nil
+        }
+        let text = viewportFallbackText
+        releasedFeedID = nil
+        viewportFallbackText = nil
+        return text
+    }
+
     func clear(keepingKeyboard: Bool = false) {
-        detachCallbacks(keepingKeyboard: keepingKeyboard)
+        markOnScreen()
+        detachCallbacksOnly(keepingKeyboard: keepingKeyboard)
+        surface?.releaseOffscreenSurfaceBacking()
         surface = nil
         feed = nil
+        releasedFeedID = nil
+        viewportFallbackText = nil
     }
 
     /// Callbacks come off synchronously so a retired surface can never write
@@ -210,6 +317,18 @@ final class TerminalSurfaceRetention {
     /// screen that is taking the keyboard over; see
     /// `HeelerTerminalView.retireLocalInput(keepingKeyboard:)`.
     func detachCallbacks(keepingKeyboard: Bool = false) {
+        Self.ensureMemoryWarningObserver()
+        detachCallbacksOnly(keepingKeyboard: keepingKeyboard)
+        guard let surface else { return }
+        surface.pauseOffscreenResources()
+        isOffscreen = true
+        Self.offscreenSequence &+= 1
+        lastDetachedAt = Self.offscreenSequence
+        Self.warmOffscreenPool[ObjectIdentifier(self)] = WeakRetention(value: self)
+        Self.trimWarmOffscreenPool()
+    }
+
+    private func detachCallbacksOnly(keepingKeyboard: Bool) {
         surface?.updateCallbacks(
             onSizeChanged: nil, onViewportTextChanged: nil,
             onSend: nil, onScroll: nil, onPaste: nil)
@@ -219,6 +338,30 @@ final class TerminalSurfaceRetention {
         surface?.onFontSizeChanged = nil
         surface?.onKeyboardHandoffEnded = nil
         surface?.retireLocalInput(keepingKeyboard: keepingKeyboard)
+    }
+
+    private func markOnScreen() {
+        isOffscreen = false
+        Self.warmOffscreenPool.removeValue(forKey: ObjectIdentifier(self))
+    }
+
+    private func releaseOffscreenSurface() {
+        guard isOffscreen, let surface else {
+            markOnScreen()
+            return
+        }
+        let releasedFeed = feed
+        let fallback = surface.captureBoundedViewportFallbackText()
+        markOnScreen()
+        detachCallbacksOnly(keepingKeyboard: false)
+        surface.releaseOffscreenSurfaceBacking()
+        self.surface = nil
+        self.feed = nil
+        if let releasedFeed {
+            releasedFeedID = ObjectIdentifier(releasedFeed)
+            viewportFallbackText = fallback
+            Self.releaseHandlers.object(forKey: releasedFeed)?.handler()
+        }
     }
 }
 
@@ -296,6 +439,9 @@ struct TerminalScreenView: UIViewRepresentable {
             isKept = false
             return make()
         } ?? make()
+        if !isKept, let fallback = retention?.takeViewportFallbackText(for: feed), !fallback.isEmpty {
+            view.seedFallbackViewportText(fallback)
+        }
         view.updateCallbacks(
             onSizeChanged: onSizeChanged, onViewportTextChanged: onViewportTextChanged,
             onSend: onSend, onScroll: onScroll, onPaste: onPaste)
@@ -1527,6 +1673,10 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         return true
     }
 
+    /// Caps Ghostty's per-surface scrollback allocation (2 MB vs Ghostty's 10 MB default)
+    /// so retained terminals stay well within iOS Jetsam limits.
+    private static let scrollbackLimitBytes = 2 * 1024 * 1024
+
     /// ghostty treats `font-family` as a set that repeated values append to,
     /// so switching fonts has to clear it with an empty value first or the
     /// old family stays in the fallback chain ahead of the new one.
@@ -1536,6 +1686,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         // desktop bindings must not intercept the shared keyboard's chords.
         var configuration = TerminalConfiguration()
             .custom("keybind", "clear")
+            .custom("scrollback-limit", "\(scrollbackLimitBytes)")
             .fontSize(size)
             .fontFamily("")
         if let family {
@@ -1798,8 +1949,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     func retireLocalInput(keepingKeyboard: Bool = false) {
         setLocalInputEnabledWithoutResigning(false)
         guard !keepingKeyboard else { return }
-        DispatchQueue.main.async { [self] in
-            guard !isLocalInputEnabled else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !isLocalInputEnabled else { return }
             _ = dismissKeyboard()
         }
     }
@@ -3373,6 +3524,66 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         pinnedBand = nil
         bandMask.removeAllAnimations()
         layer.mask = nil
+    }
+
+    /// Drops transient UI snapshot strips, display links, and pending tasks when
+    /// a retained surface moves offscreen.
+    func pauseOffscreenResources() {
+        removePinnedStrips()
+        stopTouchScrollMomentum()
+        touchScrollAccumulator.reset()
+        slideDisplayLink?.invalidate()
+        slideDisplayLink = nil
+        slideLearningTask?.cancel()
+        slideLearningTask = nil
+        slideFreshTicks = 0
+        viewportSnapshotTask?.cancel()
+        viewportSnapshotTask = nil
+        viewportSnapshotDeadline = nil
+        hasPendingViewportSnapshot = false
+        fitRecheck?.cancel()
+        fitRecheck = nil
+        rateLimitRetry?.cancel()
+        rateLimitRetry = nil
+        isAwaitingFitMetrics = false
+        surfaceScaleSettleTask?.cancel()
+        surfaceScaleSettleTask = nil
+        keyboardGridReportTask?.cancel()
+        keyboardGridReportTask = nil
+        forgetTypedLine()
+    }
+
+    /// Releases view-layer backing and detaches from any superview before the
+    /// retained `HeelerTerminalView` reference is dropped.
+    func releaseOffscreenSurfaceBacking() {
+        pauseOffscreenResources()
+        terminalInputView = nil
+        removeOrphanedSurfaceLayers()
+        removeFromSuperview()
+    }
+
+    func captureBoundedViewportFallbackText(maxUTF8Bytes: Int = 8_192) -> String? {
+        guard let raw = terminalSession.readViewportText(), !raw.isEmpty else { return nil }
+        let trimmed = raw.replacingOccurrences(of: "\n+$", with: "", options: .regularExpression)
+        guard !trimmed.isEmpty else { return nil }
+        guard trimmed.utf8.count > maxUTF8Bytes else { return trimmed }
+        var index = trimmed.utf8.index(trimmed.utf8.endIndex, offsetBy: -maxUTF8Bytes)
+        while index < trimmed.endIndex, index.samePosition(in: trimmed.unicodeScalars) == nil {
+            index = trimmed.utf8.index(after: index)
+        }
+        let tail = String(trimmed[index...])
+        if let newline = tail.firstIndex(of: "\n") {
+            return String(tail[tail.index(after: newline)...])
+        }
+        return tail
+    }
+
+    func seedFallbackViewportText(_ text: String) {
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\n", with: "\r\n")
+        guard !normalized.isEmpty else { return }
+        terminalSession.receive(Data(normalized.utf8))
     }
 
     private func reliableInputDidBegin() {

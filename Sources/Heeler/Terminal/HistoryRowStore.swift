@@ -30,6 +30,9 @@ struct HistoryRowStore<Row: Sendable & Equatable>: Sendable {
         case needsReload(Reason)
     }
 
+    static let defaultCapacity = 2_000
+    static let maximumCapacity = 2_000
+
     let capacity: Int
     private(set) var key: HistoryKey?
     private(set) var oldest: UInt64 = 0
@@ -40,8 +43,24 @@ struct HistoryRowStore<Row: Sendable & Equatable>: Sendable {
     private(set) var observed: UInt64 = 0
     private var rows: [Row] = []
 
-    init(capacity: Int) {
-        self.capacity = max(1, capacity)
+    init(capacity: Int = defaultCapacity) {
+        self.capacity = min(Self.maximumCapacity, max(1, capacity))
+    }
+
+    /// Caps retained scrollback rows in place (e.g. under memory pressure).
+    mutating func trim(to limit: Int) {
+        let clamped = max(0, min(capacity, limit))
+        let extra = rows.count - clamped
+        guard extra > 0 else { return }
+        rows.removeFirst(extra)
+        oldest += UInt64(extra)
+    }
+
+    /// Releases all retained scrollback rows while preserving `key` and `observed`.
+    mutating func clear() {
+        guard !rows.isEmpty else { return }
+        oldest = newest
+        rows.removeAll(keepingCapacity: false)
     }
 
     var count: Int { rows.count }

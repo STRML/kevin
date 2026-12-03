@@ -224,7 +224,10 @@ final class ChatImageThumbnails {
             let data = try await source.read(request.path, stamp)
             let decoded = try await ChatImagePreviewDecoder.shared.decode(data, maximumPixelSize: maximumPixelSize)
             let image = UIImage(cgImage: decoded)
-            cache.insert(image, cost: decoded.bytesPerRow * decoded.height, for: key)
+            let cost = max(
+                decoded.bytesPerRow * decoded.height,
+                ChatImageThumbnailCache.bitmapCost(of: image))
+            cache.insert(image, cost: cost, for: key)
             return .image(image, stamp)
         } catch let error as ChatImagePreviewError {
             return .failed(error.thumbnailMessage, reachedHost: true)
@@ -248,19 +251,60 @@ final class ChatImageThumbnailCache: @unchecked Sendable {
         }
     }
 
+    static let defaultCostLimit = 24 * 1024 * 1024
+    static let defaultCountLimit = 64
     static let shared = ChatImageThumbnailCache()
 
     private let images = NSCache<NSString, UIImage>()
+    private let notificationCenter: NotificationCenter
+    private var memoryWarningObserver: NSObjectProtocol?
 
-    init(costLimit: Int = 48 << 20) {
-        images.totalCostLimit = costLimit
+    var totalCostLimit: Int { images.totalCostLimit }
+    var countLimit: Int { images.countLimit }
+
+    init(
+        costLimit: Int = defaultCostLimit,
+        countLimit: Int = defaultCountLimit,
+        notificationCenter: NotificationCenter = .default
+    ) {
+        self.notificationCenter = notificationCenter
+        images.totalCostLimit = max(0, costLimit)
+        images.countLimit = max(0, countLimit)
+        memoryWarningObserver = notificationCenter.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.removeAll()
+        }
+    }
+
+    deinit {
+        if let memoryWarningObserver {
+            notificationCenter.removeObserver(memoryWarningObserver)
+        }
+    }
+
+    static func bitmapCost(of image: UIImage) -> Int {
+        let width = Int(image.size.width * image.scale)
+        let height = Int(image.size.height * image.scale)
+        let rgbaBytes = width * height * 4
+        if let cgImage = image.cgImage {
+            return max(1, max(rgbaBytes, cgImage.bytesPerRow * cgImage.height))
+        }
+        return max(1, rgbaBytes)
     }
 
     func image(for key: Key) -> UIImage? {
         images.object(forKey: key.name)
     }
 
-    func insert(_ image: UIImage, cost: Int, for key: Key) {
-        images.setObject(image, forKey: key.name, cost: cost)
+    func insert(_ image: UIImage, cost: Int? = nil, for key: Key) {
+        let resolvedCost = max(1, cost ?? Self.bitmapCost(of: image))
+        images.setObject(image, forKey: key.name, cost: resolvedCost)
+    }
+
+    func removeAll() {
+        images.removeAllObjects()
     }
 }
