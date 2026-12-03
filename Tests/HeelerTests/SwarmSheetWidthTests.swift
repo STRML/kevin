@@ -58,6 +58,23 @@ struct SwarmSheetWidthTests {
         var control: CGRect
         var list: CGRect
         var row: CGRect
+        var navigationBar: CGRect?
+        var safeArea: UIEdgeInsets
+    }
+
+    private static func environment(of window: UIWindow) -> String {
+        let native = window.windowScene?.screen.nativeBounds.size ?? .zero
+        return "native=\(Int(native.width))x\(Int(native.height)) idiom=\(window.traitCollection.userInterfaceIdiom.rawValue) "
+            + "duoOuter=\(window.isDuoOuterDisplay) horizontalSizeClass=\(window.traitCollection.horizontalSizeClass.rawValue)"
+    }
+
+    private static func describe(_ frames: Frames) -> String {
+        let bar = frames.navigationBar.map { "barX=\($0.minX) barW=\($0.width)" } ?? "bar=none"
+        return "windowW=\(frames.window.width) outerX=\(frames.outer.minX) outerW=\(frames.outer.width) "
+            + "hostedX=\(frames.sheet.minX) hostedW=\(frames.sheet.width) \(bar) "
+            + "safeL=\(frames.safeArea.left) safeR=\(frames.safeArea.right) controlX=\(frames.control.minX) "
+            + "controlW=\(frames.control.width) listX=\(frames.list.minX) listW=\(frames.list.width) "
+            + "rowX=\(frames.row.minX) rowW=\(frames.row.width)"
     }
 
     private func measure(width: CGFloat, height: CGFloat, thenResizeTo resized: CGSize? = nil) async throws {
@@ -98,7 +115,9 @@ struct SwarmSheetWidthTests {
             return Frames(
                 window: window.bounds, outer: outer.convert(outer.bounds, to: window),
                 sheet: hosted.convert(hosted.bounds, to: window), control: control.convert(control.bounds, to: window),
-                list: list.convert(list.bounds, to: window), row: row.convert(row.bounds, to: window))
+                list: list.convert(list.bounds, to: window), row: row.convert(row.bounds, to: window),
+                navigationBar: Self.find(UINavigationBar.self, in: hosted).map { $0.convert($0.bounds, to: window) },
+                safeArea: hosted.safeAreaInsets)
         }
 
         var measured: Frames?
@@ -114,6 +133,7 @@ struct SwarmSheetWidthTests {
         }
         var label = "\(Int(width))x\(Int(height))"
         var frames = try #require(measured, "the real sheet never showed its section control and board list at \(label)")
+        print("PERF swarm.sheet.width.before window=\(label) \(Self.environment(of: window)) \(Self.describe(frames))")
         if let resized {
             let opened = frames.sheet.width
             let controller = host.presentedViewController
@@ -140,10 +160,7 @@ struct SwarmSheetWidthTests {
                 host.presentedViewController?.presentationController?.presentedView?.bounds ?? .zero, to: window) ?? .zero
             print("PERF swarm.sheet.width.resize \(label) openedW=\(opened) nowW=\(frames.sheet.width) outerPresentedViewW=\(outer.width)")
         }
-        print(
-            "PERF swarm.sheet.width window=\(label) windowW=\(frames.window.width) outerX=\(frames.outer.minX) outerW=\(frames.outer.width) "
-                + "hostedX=\(frames.sheet.minX) hostedW=\(frames.sheet.width) controlX=\(frames.control.minX) controlW=\(frames.control.width) "
-                + "listX=\(frames.list.minX) listW=\(frames.list.width) rowX=\(frames.row.minX) rowW=\(frames.row.width)")
+        print("PERF swarm.sheet.width window=\(label) \(Self.environment(of: window)) \(Self.describe(frames))")
 
         let sheetEnd = frames.sheet.maxX
         #expect(
