@@ -22,6 +22,7 @@ final class SwarmHiveStore {
     @ObservationIgnored private let client: @Sendable () async throws -> SwarmRoomsClient?
     @ObservationIgnored private var latest = 0
     @ObservationIgnored private var latestPostsTicket = 0
+    @ObservationIgnored private var boardTicket = 0
 
     init(room: String, client: @escaping @Sendable () async throws -> SwarmRoomsClient?) {
         self.room = room
@@ -51,31 +52,44 @@ final class SwarmHiveStore {
         }
     }
 
+    /// The Board's posts alone: a read of the tail merged into the board, with no member state kept from it.
+    func refreshBoard() async {
+        boardTicket += 1
+        let ticket = boardTicket
+        guard let posts = await readTail(isCurrent: { ticket == self.boardTicket }) else { return }
+        board.merge(posts)
+        hasLoadedPosts = true
+    }
+
     /// The cards' last posts. A read that fails keeps the ones it had, and a quiet member keeps the last one seen.
     func refreshPosts() async {
         latestPostsTicket += 1
         let ticket = latestPostsTicket
-        let posts: [SwarmRoomMessage]
-        do {
-            guard let client = try await client() else {
-                guard ticket == latestPostsTicket, !Task.isCancelled else { return }
-                postsError = String(localized: "Swarm is unavailable on this Host.")
-                return
-            }
-            posts = try await client.recent(room: room)
-        } catch {
-            guard ticket == latestPostsTicket, !Task.isCancelled else { return }
-            postsError = (error as? SwarmRoomsError)?.errorDescription ?? String(localized: "Could not load the posts.")
-            return
-        }
-        guard ticket == latestPostsTicket, !Task.isCancelled else { return }
-        postsError = nil
+        guard let posts = await readTail(isCurrent: { ticket == self.latestPostsTicket }) else { return }
         var latest = latestPosts
         for post in posts { latest[post.sender] = post }
         if let present = hive?.memberIDs { latest = latest.filter { present.contains($0.key) } }
         latestPosts = latest
-        board.merge(posts)
-        hasLoadedPosts = true
+    }
+
+    /// The room's recent posts, or nil when the read failed (and `postsError` says why) or was overtaken.
+    private func readTail(isCurrent: () -> Bool) async -> [SwarmRoomMessage]? {
+        let posts: [SwarmRoomMessage]
+        do {
+            guard let client = try await client() else {
+                if isCurrent(), !Task.isCancelled { postsError = String(localized: "Swarm is unavailable on this Host.") }
+                return nil
+            }
+            posts = try await client.recent(room: room)
+        } catch {
+            if isCurrent(), !Task.isCancelled {
+                postsError = (error as? SwarmRoomsError)?.errorDescription ?? String(localized: "Could not load the posts.")
+            }
+            return nil
+        }
+        guard isCurrent(), !Task.isCancelled else { return nil }
+        postsError = nil
+        return posts
     }
 
     /// The posts a member sent or was sent, oldest first.

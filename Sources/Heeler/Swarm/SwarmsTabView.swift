@@ -50,12 +50,13 @@ struct SwarmsTabView: View {
                         showTerminalBoard: {
                             store.setMode(.board, on: hostID)
                             store.openTerminalBoard(on: hostID)
-                        })
+                        },
+                        isActive: isSelected)
                         .id(ObjectIdentifier(hive))
                 } else if store.showsNativeBoard(for: hostID), case .live(let room) = source,
                     let hive = store.hiveStore(for: hostID, room: room)
                 {
-                    SwarmNativeBoardView(store: hive, openTerminal: { store.openTerminalBoard(on: hostID) })
+                    SwarmNativeBoardView(store: hive, openTerminal: { store.openTerminalBoard(on: hostID) }, isActive: isSelected)
                         .id(ObjectIdentifier(hive))
                 } else if let session = store.session(for: hostID) {
                     SwarmBoardScreen(

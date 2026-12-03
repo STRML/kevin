@@ -5,6 +5,8 @@ import SwiftUI
 struct SwarmNativeBoardView: View {
     let store: SwarmHiveStore
     let openTerminal: () -> Void
+    /// Whether the tab is on screen: the board reads its room only while it is.
+    let isActive: Bool
 
     private static let refreshEvery: Duration = .seconds(4)
 
@@ -19,9 +21,9 @@ struct SwarmNativeBoardView: View {
             }
             .padding(16)
         }
-        .refreshable { await store.refreshPosts() }
+        .refreshable { await store.refreshBoard() }
         .accessibilityIdentifier("swarms.board")
-        .task { await keepFresh() }
+        .task(id: isActive) { if isActive { await keepFresh() } }
     }
 
     @ViewBuilder
@@ -45,7 +47,7 @@ struct SwarmNativeBoardView: View {
 
     private func keepFresh() async {
         while !Task.isCancelled {
-            await store.refreshPosts()
+            await store.refreshBoard()
             try? await Task.sleep(for: Self.refreshEvery)
         }
     }

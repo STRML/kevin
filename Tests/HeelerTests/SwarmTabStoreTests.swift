@@ -477,6 +477,44 @@ struct SwarmTabStoreTests {
         #expect(beta !== again)
     }
 
+    @Test func aTerminalBoardAskedForOneRoomIsNotInheritedByAnotherRoomOnTheSameHost() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        let store = makeSessionStore(probe, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        store.update([connection(one, "a", generation: 1)])
+        await store.waitForProbes()
+        store.setMode(.board, on: one)
+        store.open(.live(room: "alpha"), on: one)
+        store.openTerminalBoard(on: one)
+        #expect(store.isTerminalBoardOpenedFromBoard(for: one))
+
+        store.open(.live(room: "beta"), on: one)
+
+        #expect(store.showsNativeBoard(for: one), "beta opens as the native Board, not alpha's terminal override")
+        #expect(!store.isTerminalBoardOpenedFromBoard(for: one))
+        #expect(store.session(for: one) == nil)
+    }
+
+    @Test func aModeChangeOnOneHostEndsEveryHostsTerminalBoardBecauseTheModeIsShared() async {
+        let probe = Probe()
+        probe.answer(one, .success(true))
+        probe.answer(two, .success(true))
+        let store = makeSessionStore(probe, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        store.update([connection(one, "a", generation: 1), connection(two, "b", generation: 1)])
+        await store.waitForProbes()
+        store.setMode(.board, on: one)
+        store.open(.live(room: "alpha"), on: one)
+        store.open(.live(room: "alpha"), on: two)
+        store.openTerminalBoard(on: one)
+        store.openTerminalBoard(on: two)
+
+        store.setMode(.cards, on: one)
+        store.setMode(.board, on: one)
+
+        #expect(store.showsNativeBoard(for: one))
+        #expect(store.showsNativeBoard(for: two), "the other Host's terminal board did not come back with the mode")
+    }
+
     @Test func anArchivedRoomIsNeverTheNativeBoardAndKeepsTheTerminalBoard() async {
         let probe = Probe()
         probe.answer(one, .success(true))

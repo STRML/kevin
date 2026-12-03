@@ -111,11 +111,11 @@ struct SwarmCardsTests {
         let secondRead = FailingSwitch()
         let store = SwarmHiveStore(room: "alpha", client: { failing.failing ? nil : (secondRead.failing ? second.client : first.client) })
 
-        await store.refreshPosts()
+        await store.refreshBoard()
         secondRead.failing = true
-        await store.refreshPosts()
+        await store.refreshBoard()
         failing.failing = true
-        await store.refreshPosts()
+        await store.refreshBoard()
 
         #expect(store.board.posts.map(\.id) == [.stream("1-0"), .stream("2-0"), .stream("3-0")])
         #expect(store.board.posts.map(\.text) == ["one", "two", "three"])
@@ -127,20 +127,64 @@ struct SwarmCardsTests {
         let store = SwarmHiveStore(room: "alpha", client: { failing.failing ? nil : host.client })
 
         failing.failing = true
-        await store.refreshPosts()
+        await store.refreshBoard()
         #expect(store.postsError != nil)
         #expect(!store.hasLoadedPosts)
 
         failing.failing = false
-        await store.refreshPosts()
+        await store.refreshBoard()
         #expect(store.postsError == nil)
         #expect(store.hasLoadedPosts)
         #expect(store.board.posts.count == 1)
 
         failing.failing = true
-        await store.refreshPosts()
+        await store.refreshBoard()
         #expect(store.postsError != nil, "a later failure is shown, and the board it had stays")
         #expect(store.board.posts.count == 1)
+    }
+
+    @Test func theBoardsPollKeepsNoMemberStateAndTheCardsPollKeepsNoBoard() async {
+        let host = Host(roster: "[]", tail: #"{"id":"1-0","from":"a","to":"b","body":"x"}"# + "\n")
+        let store = SwarmHiveStore(room: "alpha", client: { host.client })
+
+        await store.refreshBoard()
+        #expect(store.latestPosts.isEmpty, "a Board-only poll accumulates no per-sender state")
+        #expect(store.board.posts.count == 1)
+
+        let other = SwarmHiveStore(room: "alpha", client: { host.client })
+        await other.refreshPosts()
+        #expect(other.board.isEmpty, "the cards' poll does not fill the Board")
+        #expect(other.latestPosts["a"] != nil)
+    }
+
+    @Test func theNativeBoardReadsItsRoomOnlyWhileTheTabIsShown() async throws {
+        let host = Host(roster: "[]", tail: #"{"id":"1-0","from":"a","to":"b","body":"MARKER-BOARD-POST"}"# + "\n")
+        let store = SwarmHiveStore(room: "alpha", client: { host.client })
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let hosting = UIHostingController(rootView: SwarmNativeBoardView(store: store, openTerminal: {}, isActive: false))
+        window.rootViewController = hosting
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(!host.asked.contains("tail"), "a board in a tab that is not shown read its room")
+
+        hosting.rootView = SwarmNativeBoardView(store: store, openTerminal: {}, isActive: true)
+        var seen: [String] = []
+        for _ in 0..<100 {
+            window.layoutIfNeeded()
+            seen = Self.labels(in: window)
+            if seen.contains(where: { $0.contains("MARKER-BOARD-POST") }) { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(seen.contains { $0.contains("MARKER-BOARD-POST") }, "the shown board lists the post: \(seen)")
+
+        let reads = host.asked.count
+        hosting.rootView = SwarmNativeBoardView(store: store, openTerminal: {}, isActive: false)
+        try await Task.sleep(for: .milliseconds(6_000))
+        #expect(host.asked.count == reads, "the board kept reading after the tab was left")
     }
 
     @Test func aFailedPostsReadKeepsTheLastPostsItHad() async {
