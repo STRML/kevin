@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { fitLine } from "../helper/shared/notification-detail.js";
 import { cmuxSummaries } from "../helper/cmux/summaries.js";
 
 const SESSION = "0199c1de-1111-7222-8333-444455556666";
@@ -251,6 +252,14 @@ suite("an Antigravity pane's preview", () => {
     await summaries().refresh(BOOT, [item(status, { kind: "agy", session: { id: AGY, workstream: null, cwd: "/work/api" }, strongAt: 0, ...extra })]);
     return written().panes.ABC;
   };
+
+  test("records the actual legacy fitLine cut inside the closing delimiter", () => {
+    const cases = JSON.parse(readFileSync(new URL("../test-vectors/cmux-wire-v1.json", import.meta.url))).legacyAgyPreviewCuts;
+    for (const { bodyCount, suffix } of cases) {
+      const body = "x".repeat(bodyCount);
+      assert.equal(fitLine("<USER_REQUEST>\n" + body + "\n</USER_REQUEST> metadata"), "<USER_REQUEST> " + body + suffix);
+    }
+  });
 
   const vectors = JSON.parse(readFileSync(new URL("../test-vectors/cmux-wire-v1.json", import.meta.url))).agyPromptPreviews;
   for (const { name, raw, text } of vectors) {

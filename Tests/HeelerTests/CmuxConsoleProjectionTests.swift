@@ -9,6 +9,19 @@ import Testing
 
 @MainActor
 struct CmuxConsoleProjectionTests {
+    @Test func oldHostHelperClipsInsideTheClosingDelimiter() throws {
+        let cases = try #require(CmuxWireVectors.root()["legacyAgyPreviewCuts"] as? [[String: Any]])
+        for row in cases {
+            let body = String(repeating: "x", count: try #require(row["bodyCount"] as? Int))
+            let suffix = try #require(row["suffix"] as? String)
+            let raw = "<USER_REQUEST> " + body + suffix
+            let wire = try JSONSerialization.data(withJSONObject: ["k": "prompt", "at": 12, "text": raw] as [String: Any])
+            let summary = try JSONDecoder().decode(CmuxAgentSummary.self, from: wire)
+            #expect(summary.listPreview(for: "agy")?.displayText == "You: " + body + "…")
+            #expect(AgyStep.userRequest(in: raw, truncated: true)?.text == body + suffix)
+        }
+    }
+
     @Test func wrappedPromptsUseTheSameWordsInChatAndListPreviews() throws {
         let cases = try #require(CmuxWireVectors.root()["agyPromptPreviews"] as? [[String: String]])
         for row in cases {

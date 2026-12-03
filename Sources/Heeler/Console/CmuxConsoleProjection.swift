@@ -50,7 +50,17 @@ extension CmuxAgentSummary {
     func listPreview(for program: String?) -> Self? {
         guard kind == .prompt, program == ChatProgram.agy.rawValue, text.hasPrefix("<USER_REQUEST>") else { return self }
         guard let request = AgyStep.userRequest(in: text, truncated: true), !request.text.isEmpty else { return nil }
-        return replacingText(request.text)
+        var words = request.text
+        // fitLine flattens the standalone closing tag before cutting the wire line.
+        // A cut inside that tag can leave " </U…" immediately after the user’s words.
+        if !request.isComplete, words.last == "…",
+           let separator = words.dropLast().lastIndex(of: " ") {
+            let fragment = words[words.index(after: separator)..<words.index(before: words.endIndex)]
+            if !fragment.isEmpty, "</USER_REQUEST>".hasPrefix(fragment) {
+                words = String(words[..<separator]) + "…"
+            }
+        }
+        return replacingText(words)
     }
 
     var displayText: String { kind == .prompt ? String(localized: "You: \(text)") : text }
