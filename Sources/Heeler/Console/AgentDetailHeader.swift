@@ -102,7 +102,9 @@ struct AgentDetailHeader: View {
     var title: AgentDetailHeaderTitle?
     /// Temporarily replaces the task title and reveals it even while folded,
     /// without changing the user's expansion preference or the other controls.
-    var statusTitle: String?
+    var connectionStatusTitle: String?
+    var catchUp: ChatCatchUp.Presentation = .none
+
     /// Chat's confirmed model and effort sit beside the launch folder.
     var sessionSettings: AgentSessionSettings?
     /// The whole title opens the native model menu when switching is supported.
@@ -115,8 +117,7 @@ struct AgentDetailHeader: View {
     var controlPlacement = AgentDetailHeaderControlPlacement.floating
     var holdsControlRoom = false
 
-    @Environment(\.consoleTabs) private var consoleTabs
-    @Environment(\.movesConsoleTabsForTyping) private var movesConsoleTabsForTyping
+    @Environment(\.portraitCoverHeaderFrame) private var coverFrame
     @State private var trailingWidth: CGFloat = 0
     @State private var trailingSafeInset: CGFloat = 0
     @State private var frame = CGRect.zero
@@ -138,7 +139,9 @@ struct AgentDetailHeader: View {
         surfaceSwitch == nil ? Self.controlSize : Self.sharedCapsuleWidth
     }
 
-    private var showsTitle: Bool { (isExpanded || statusTitle != nil) && titleFitsBar }
+    private var showsTitle: Bool {
+        (isExpanded || connectionStatusTitle != nil || catchUp != .none) && titleFitsBar
+    }
 
     /// Level with the bar, whether the title has room between its controls.
     private var titleFitsBar: Bool {
@@ -161,14 +164,21 @@ struct AgentDetailHeader: View {
 
     var body: some View {
         let _ = PerfTrace.count("AgentDetailHeader.body")
+        if let coverFrame {
+            GeometryReader { proxy in
+                coverRow(width: coverFrame.width)
+                    .foregroundStyle(palette.foreground)
+                    .position(x: coverFrame.midX - proxy.frame(in: .global).minX, y: Self.controlSize / 2)
+            }
+            .frame(height: Self.controlSize)
+        } else {
+            standardRow
+        }
+    }
+
+    private var standardRow: some View {
         HStack(alignment: .top, spacing: Self.rowSpacing) {
             leadingSlot
-            if movesConsoleTabsForTyping, controlPlacement != .horizontalToolbar, let consoleTabs {
-                ConsoleTabsMenu(control: consoleTabs)
-                    .labelStyle(.iconOnly)
-                    .frame(width: Self.controlSize, height: Self.controlSize)
-                    .background(ThemeVeil.strip, in: Capsule())
-            }
             if showsTitle, let title {
                 titlePill(title)
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
@@ -186,6 +196,62 @@ struct AgentDetailHeader: View {
         }
         .padding(.leading, trailingSafeInset)
         .foregroundStyle(palette.foreground)
+    }
+
+    private var hiddenTitleMenu: AgentHeaderModelMenu? {
+        guard let controls = sessionControls, !controls.modelChoices.isEmpty else { return nil }
+        return AgentHeaderModelMenu(controls: controls, settings: sessionSettings, isRecovering: connectionStatusTitle != nil)
+    }
+
+    enum CoverContents {
+        case title, controls, navigationMenu
+    }
+
+    static func coverContents(width: CGFloat, backWidth: CGFloat, hasSwitch: Bool) -> CoverContents {
+        let actionsWidth = hasSwitch ? sharedCapsuleWidth : controlSize
+        let controlsWidth = backWidth + (backWidth > 0 ? 4 : 0) + actionsWidth
+        if width >= controlsWidth + 4 + 32 { return .title }
+        return width >= controlsWidth ? .controls : .navigationMenu
+    }
+
+    private func coverRow(width: CGFloat) -> some View {
+        let backWidth = onBack == nil ? 0 : AgentDetailHeaderBackButton.width(count: attentionCount)
+        let contents = Self.coverContents(width: width, backWidth: backWidth, hasSwitch: surfaceSwitch != nil)
+        return HStack(spacing: 4) {
+            if contents == .navigationMenu {
+                Menu {
+                    if let onBack { Button("Back", systemImage: "chevron.left", action: onBack) }
+                    if let surfaceSwitch { AgentDetailSurfaceButton(control: surfaceSwitch) }
+                    Menu("More", systemImage: "ellipsis") { coverMoreItems }
+                } label: {
+                    Label("Agent actions", systemImage: "ellipsis")
+                        .frame(width: Self.controlSize, height: Self.controlSize)
+                }
+                .labelStyle(.iconOnly)
+                .menuOrder(.fixed)
+                .background(ThemeVeil.strip, in: Capsule())
+                .accessibilityIdentifier("agent.header.navigation")
+            } else {
+                coverControls(contents)
+            }
+        }
+        .frame(width: width, height: Self.controlSize, alignment: .leading)
+    }
+
+    private var coverMoreItems: some View {
+        AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details, modelMenu: hiddenTitleMenu)
+    }
+
+    @ViewBuilder private func coverControls(_ contents: CoverContents) -> some View {
+        if let onBack {
+            AgentDetailHeaderBackButton(attentionCount: attentionCount, action: onBack)
+        }
+        if contents == .title, showsTitle, let title {
+            titlePill(title)
+        }
+        AgentDetailHeaderTrailingControls(palette: palette, isExpanded: $isExpanded, actions: actions,
+                                          surfaceSwitch: surfaceSwitch, details: details,
+                                          modelMenu: contents == .title && showsTitle ? nil : hiddenTitleMenu)
     }
 
     @ViewBuilder
@@ -237,79 +303,64 @@ struct AgentDetailHeader: View {
     /// them to switch, the model and effort menus.
     @ViewBuilder
     private func titlePill(_ title: AgentDetailHeaderTitle) -> some View {
-        let primary = statusTitle ?? title.title
+        let primary = connectionStatusTitle ?? title.title
         let lines = details
         let largeContentText = lines.isEmpty ? primary : "\(primary)\n\(lines.map(\.text).joined(separator: " · "))"
+        let spokenStatus: String? = switch catchUp {
+        case .updating where connectionStatusTitle == nil: String(localized: "Updating…")
+        case .upToDate where connectionStatusTitle == nil: String(localized: "Up to date")
+        default: nil
+        }
+        let spokenValue = ([primary, spokenStatus].compactMap { $0 } + lines.map(\.text)).joined(separator: ", ")
         let controls = sessionControls.flatMap { $0.modelChoices.isEmpty ? nil : $0 }
         let label: LocalizedStringKey = controls == nil ? "Agent details" : "Agent settings"
 
         Group {
             if lines.isEmpty, controls == nil {
-                titleLabel(title)
+                titleLabel(primary)
             } else {
                 Menu {
                     AgentDetailHeaderDetailItems(lines: lines)
                     if let controls {
-                        Menu("Model", systemImage: "cpu") {
-                            Section("Model") {
-                                Picker("Model", selection: Binding(
-                                    get: { controls.modelChoices.first { controls.modelMatches(sessionSettings?.model, $0.id) }?.id ?? "" },
-                                    set: { controls.setModel($0) })
-                                ) {
-                                    ForEach(controls.modelChoices, id: \.id) { choice in
-                                        Text(choice.title).tag(choice.id)
-                                    }
-                                }
-                                .labelsHidden()
-                                .disabled(!controls.isEnabled || statusTitle != nil)
-                            }
-                            if !controls.effortChoices.isEmpty {
-                                Section("Effort") {
-                                    Picker("Effort", selection: Binding(
-                                        get: { sessionSettings?.effort ?? "" }, set: { controls.setEffort($0) })
-                                    ) {
-                                        ForEach(controls.effortChoices, id: \.self) { level in
-                                            Text(level).tag(level)
-                                        }
-                                    }
-                                    .labelsHidden()
-                                    .disabled(!controls.isEnabled || statusTitle != nil)
-                                }
-                            }
-                        }
+                        AgentHeaderModelMenu(controls: controls, settings: sessionSettings, isRecovering: connectionStatusTitle != nil)
                     }
                 } label: {
-                    titleLabel(title)
+                    titleLabel(primary)
                         .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
                 .menuOrder(.fixed)
                 .accessibilityLabel(label)
-                .accessibilityValue(lines.map(\.text).joined(separator: ", "))
                 .accessibilityHint("Shows folder, model and effort for \(title.title)")
                 .accessibilityIdentifier("agent-header-model")
             }
         }
+        .accessibilityValue(Text(verbatim: spokenValue))
         .accessibilityShowsLargeContentViewer {
             Text(verbatim: largeContentText)
         }
         .frame(maxWidth: .infinity)
     }
 
-    private func titleLabel(_ title: AgentDetailHeaderTitle) -> some View {
+    private func titleLabel(_ primary: String) -> some View {
         HStack(spacing: 6) {
-            if statusTitle != nil {
+            if connectionStatusTitle == nil, catchUp == .upToDate {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.success)
+                    .accessibilityHidden(true)
+            } else if connectionStatusTitle != nil || catchUp == .updating {
                 ProgressView()
                     .controlSize(.mini)
                     .tint(palette.foreground)
                     .accessibilityHidden(true)
             }
-            Text(statusTitle ?? title.title)
+            Text(verbatim: primary)
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(palette.foreground)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, coverFrame == nil ? 20 : 4)
         .frame(minHeight: Self.controlSize, maxHeight: Self.controlSize)
         .headerGlass(in: .capsule)
         .accessibilityElement(children: .combine)
@@ -349,8 +400,6 @@ struct AgentDetailHeaderBarControls: ToolbarContent {
     var onBack: (() -> Void)?
     var attentionCount = 0
     var showsTrailingControls = true
-    @Environment(\.consoleTabs) private var consoleTabs
-    @Environment(\.movesConsoleTabsForTyping) private var movesConsoleTabsForTyping
 
     var body: some ToolbarContent {
         if let onBack {
@@ -358,11 +407,6 @@ struct AgentDetailHeaderBarControls: ToolbarContent {
                 AgentDetailHeaderBackButton(attentionCount: attentionCount, action: onBack)
             }
             .toolbarItemBackground(.hidden)
-        }
-        if movesConsoleTabsForTyping, let consoleTabs {
-            ToolbarItem(placement: .topBarLeading) {
-                ConsoleTabsMenu(control: consoleTabs)
-            }
         }
         if showsTrailingControls {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -391,6 +435,8 @@ struct AgentDetailHeaderTrailingControls: View {
     let surfaceSwitch: AgentDetailSurfaceSwitch?
     /// What the menu's header says of the Agent.
     var details: [AgentDetailHeaderDetails.Line] = []
+
+    var modelMenu: AgentHeaderModelMenu? = nil
 
     /// A bar button's glyph size and weight, as Show Sidebar beside these
     /// draws it, so the symbols keep the balance SF Symbols gives them.
@@ -421,7 +467,7 @@ struct AgentDetailHeaderTrailingControls: View {
     /// item that folds or unfolds the header.
     private func moreMenu(width: CGFloat) -> some View {
         Menu {
-            AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details)
+            AgentDetailHeaderMenuItems(actions: actions, isExpanded: $isExpanded, details: details, modelMenu: modelMenu)
         } label: {
             Image(systemName: "ellipsis")
                 .font(Self.glyphFont)
@@ -480,6 +526,42 @@ private struct AgentDetailSurfaceGlyph: View {
     }
 }
 
+struct AgentHeaderModelMenu: View {
+    let controls: AgentSessionControls
+    let settings: AgentSessionSettings?
+    let isRecovering: Bool
+
+    var body: some View {
+        Menu("Model", systemImage: "cpu") {
+            Section("Model") {
+                Picker("Model", selection: Binding(
+                    get: { controls.modelChoices.first { controls.modelMatches(settings?.model, $0.id) }?.id ?? "" },
+                    set: { controls.setModel($0) })
+                ) {
+                    ForEach(controls.modelChoices, id: \.id) { choice in
+                        Text(choice.title).tag(choice.id)
+                    }
+                }
+                .labelsHidden()
+                .disabled(!controls.isEnabled || isRecovering)
+            }
+            if !controls.effortChoices.isEmpty {
+                Section("Effort") {
+                    Picker("Effort", selection: Binding(
+                        get: { settings?.effort ?? "" }, set: { controls.setEffort($0) })
+                    ) {
+                        ForEach(controls.effortChoices, id: \.self) { level in
+                            Text(level).tag(level)
+                        }
+                    }
+                    .labelsHidden()
+                    .disabled(!controls.isEnabled || isRecovering)
+                }
+            }
+        }
+    }
+}
+
 /// The More menu's items: the screen's actions, then the item that folds
 /// or unfolds the header.
 private struct AgentDetailHeaderMenuItems: View {
@@ -488,9 +570,12 @@ private struct AgentDetailHeaderMenuItems: View {
     /// Heads the menu: what the title pill leaves out.
     var details: [AgentDetailHeaderDetails.Line] = []
 
+    var modelMenu: AgentHeaderModelMenu? = nil
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        if let modelMenu { modelMenu }
         if !details.isEmpty {
             Section {
                 AgentDetailHeaderDetailItems(lines: details)
@@ -885,6 +970,18 @@ extension EnvironmentValues {
     /// from its floating header into the bar.
     @Entry var usesVerticalToolbar = false
     @Entry var fitsAgentDetailToWindow = false
+    @Entry var portraitCoverHeaderFrame: CGRect? = nil
+}
+
+extension UIWindow {
+    /// Whether the window is on the Duo cover panel. Native pixels identify the active panel across rotation and
+    /// Display Zoom.
+    var isDuoOuterDisplay: Bool {
+        guard let display = windowScene?.screen else { return false }
+        let size = display.nativeBounds.size
+        let coverPanel = min(size.width, size.height) == 1398 && max(size.width, size.height) == 2034
+        return traitCollection.userInterfaceIdiom == .phone && coverPanel
+    }
 }
 
 extension UIWindow {
@@ -901,9 +998,9 @@ extension UIWindow {
 extension View {
     /// A sheet's navigation bar goes vertical on the Duo cover display as an Agent detail's does, and the side
     /// column takes about 76 pt of the sheet's width. Keep the bar horizontal there.
-    @ViewBuilder func keepsToolbarHorizontalOnOuterDisplay() -> some View {
+    @ViewBuilder func keepsToolbarHorizontalOnOuterDisplay(when enabled: Bool = true) -> some View {
         #if compiler(>=6.4)
-        if #available(iOS 27.1, *) {
+        if #available(iOS 27.1, *), enabled {
             modifier(OuterDisplayHorizontalToolbar())
         } else { self }
         #else
@@ -951,25 +1048,46 @@ private struct AgentDetailToolbar: ViewModifier {
     @Environment(\.detailTopChromeInset) private var parentTop
     @State private var mounted = WindowReference()
     @State private var outerDisplay = false
+    @State private var portraitHeaderFrame: CGRect?
     @State private var band: NavigationBarBand?
 
     func body(content: Content) -> some View {
+        let nativeBand = outerDisplay ? band ?? parentBand : parentBand
+        let nativeInset = outerDisplay ? max(parentTop, nativeBand?.bottom ?? 0) : parentTop
         content
             .environment(\.usesVerticalToolbar, !outerDisplay && verticalToolbar)
             .environment(\.fitsAgentDetailToWindow, outerDisplay)
-            .environment(\.detailBarRow, outerDisplay ? band ?? parentBand : parentBand)
-            .environment(\.detailTopChromeInset, outerDisplay ? max(parentTop, band?.bottom ?? 0) : parentTop)
+            .environment(\.portraitCoverHeaderFrame, portraitHeaderFrame)
+            .environment(\.detailBarRow, portraitHeaderFrame == nil ? nativeBand : nil)
+            .environment(\.detailTopChromeInset, portraitHeaderFrame.map { AgentDetailHeader.contentClearance(top: $0.minY) } ?? nativeInset)
             .toolbarVerticalBehavior(outerDisplay ? .disabled : .automatic)
             .background {
                 WindowReader(onWindow: mounted.attach, onLayout: {
                     guard let window = mounted.window else { return }
                     let outer = window.isDuoOuterDisplay
                     if outerDisplay != outer { outerDisplay = outer }
+                    let frame = outer && window.bounds.height > window.bounds.width ? Self.statusBandRow(in: window) : nil
+                    if portraitHeaderFrame != frame { portraitHeaderFrame = frame }
                 })
-                if outerDisplay {
+                if outerDisplay && portraitHeaderFrame == nil {
                     NavigationBarTopReader { band = $0 }
                 }
             }
+    }
+
+    /// UIKit's bar region leaves room for the live status items on the cover display.
+    private static func statusBandRow(in window: UIWindow) -> CGRect? {
+        let windowFrame = window.bounds
+        let safe = window.safeAreaInsets
+        let band = CGRect(x: windowFrame.minX + safe.left, y: windowFrame.minY,
+                          width: windowFrame.width - safe.left - safe.right, height: safe.top)
+        guard band.height >= AgentDetailHeader.controlSize else { return nil }
+        let region = UIView.LayoutRegion.bar(onEdge: UIRectEdge.top, extent: AgentDetailHeader.controlSize)
+        let bar = windowFrame.inset(by: window.edgeInsets(for: region))
+        guard bar.height >= AgentDetailHeader.controlSize - 0.01, bar.width >= AgentDetailHeader.controlSize,
+              band.insetBy(dx: -0.01, dy: -0.01).contains(bar) else { return nil }
+        let margin = min(4, (bar.width - AgentDetailHeader.controlSize) / 2)
+        return bar.insetBy(dx: margin, dy: 0)
     }
 }
 #endif
@@ -1049,80 +1167,9 @@ struct AgentDetailHeaderBackdrop: View {
     }
 }
 
-/// Pass the existing switcher and its responder-handoff actions from the
-/// composer to the header without polling the editor or copying its focus state.
-private struct TypingNavigationPreference: PreferenceKey {
-    static var defaultValue: AnyView? { nil }
-
-    static func reduce(value: inout AnyView?, nextValue: () -> AnyView?) {
-        if let next = nextValue() { value = next }
-    }
-}
-
 extension EnvironmentValues {
     @Entry var movesConsoleTabsForTyping = false
     @Entry var consoleKeyboardNavigation: ConsoleKeyboardNavigation? = nil
-    @Entry var hostsTypingNavigation = false
-    @Entry var isInTypingHeader = false
-}
-
-struct TypingNavigationSlot<Bar: View>: View {
-    let atTop: Bool
-    @ViewBuilder let bar: () -> Bar
-    @Environment(\.hostsTypingNavigation) private var hasHeader
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let usesHeader = hasHeader && atTop
-        VStack(spacing: 0) {
-            if !usesHeader { bar().transition(.opacity) }
-        }
-        .animation(reduceMotion ? nil : .spring(KeyboardRideMotion.spring), value: usesHeader)
-        .preference(key: TypingNavigationPreference.self, value: usesHeader ? AnyView(bar()) : nil)
-    }
-}
-
-private struct TypingNavigationHeader<Header: View>: ViewModifier {
-    let headerTop: CGFloat
-    let contentTop: CGFloat
-    let background: Color
-    @ViewBuilder let header: () -> Header
-    @Environment(\.detailBarRow) private var nativeBar
-    @State private var rowHeight: CGFloat = 0
-
-    func body(content: Content) -> some View {
-        let rowTop = max(headerTop + AgentDetailHeader.controlSize, nativeBar?.bottom ?? 0, contentTop)
-        content
-            .padding(.top, rowHeight > 0 ? rowTop - contentTop + rowHeight : 0)
-            .overlayPreferenceValue(TypingNavigationPreference.self) { switcher in
-                ZStack(alignment: .top) {
-                    if switcher != nil {
-                        background
-                            .frame(height: rowTop + rowHeight)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                    header()
-                    VStack(spacing: 0) {
-                        if let switcher { switcher.environment(\.isInTypingHeader, true) }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeight = $0 }
-                    .padding(.top, rowTop)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            }
-            .environment(\.hostsTypingNavigation, true)
-    }
-}
-
-extension View {
-    func typingNavigationHeader<Header: View>(
-        headerTop: CGFloat, contentTop: CGFloat, background: Color = .clear, @ViewBuilder _ header: @escaping () -> Header
-    ) -> some View {
-        modifier(TypingNavigationHeader(headerTop: headerTop, contentTop: contentTop, background: background, header: header))
-    }
 }
 
 /// Each app-drawn keyboard registers for its own visible lifetime in this window.

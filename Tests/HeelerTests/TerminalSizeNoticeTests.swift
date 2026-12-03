@@ -234,8 +234,8 @@ struct TerminalSizeNoticeTests {
     // MARK: Host column cap
 
     /// A short grid that holds is the Host's limit; the cap stays while the
-    /// fit makes the sizes agree, and goes once another client holds the size.
-    @Test func aShortGridThatHoldsIsTheHostsColumnCapUntilAnotherClientTakesTheSize() async throws {
+    /// fit makes the sizes agree, and goes once the server grows or another client holds it.
+    @Test(arguments: [false, true]) func aShortGridStaysCappedUntilTheServerGrowsOrOwnershipChanges(newOwner: Bool) async throws {
         let remote = Remote()
         let settle = Gate()
         let store = store(remote, settle: settle)
@@ -254,8 +254,9 @@ struct TerminalSizeNoticeTests {
         try await settleDown()
         #expect(store.hostColumnCap == 60)
 
-        remote.report(server: Self.elsewhere, local: capped, owner: Self.otherDevice)
-        try await waitUntil("the other client's size") { store.sizeReport?.owner == Self.otherDevice }
+        let owner = newOwner ? Self.otherDevice : Self.thisClient
+        remote.report(server: Self.elsewhere, local: capped, owner: owner)
+        try await waitUntil("the wider server report") { store.sizeReport?.server == Self.elsewhere }
         try await waitUntil("the cap going") { store.hostColumnCap == nil }
         await store.stop()
     }

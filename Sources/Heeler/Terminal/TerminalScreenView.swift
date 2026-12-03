@@ -808,8 +808,14 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             oldValue?.cancel()
             oldValue?.onChange = {}
             oldValue?.resolve = { _, _ in nil }
+            oldValue?.typeChoice = { _, _, _ in false }
+            oldValue?.stopTyping = {}
             clickConfirmation?.deliver = { [weak self] target in self?.sendConfirmedClick(target) }
             clickConfirmation?.resolve = { [weak self] choice, dialog in self?.currentTarget(of: choice, in: dialog) }
+            clickConfirmation?.stopTyping = { [weak self] in self?.dialogInteraction?.stopAnswer() }
+            clickConfirmation?.typeChoice = { [weak self] choice, dialog, finished in
+                self?.dialogInteraction?.answer(choice, in: dialog, finished: finished) ?? false
+            }
             clickConfirmation?.onChange = { [weak self] in self?.layoutConfirmBand() }
             layoutConfirmBand()
         }
@@ -921,9 +927,23 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// The columns the Host keeps for this terminal, when fewer than fit the
     /// width. The size the surface draws at grows until they span it.
     private var hostColumnCap: Int?
+    lazy var writeTerminalFont: (Float, String?) -> Bool = { [terminalController] size, family in
+        terminalController.setTerminalConfiguration(HeelerTerminalView.terminalConfiguration(size: size, family: family))
+    }
     private var fittedFontSize: Float?
+    private var isApplyingFont = false
+    private var widthBeforeFontChange: Int?
+    private var fitQueued = false
+    private var recentFits: [ContinuousClock.Instant] = []
+    private var rateLimitRetry: Task<Void, Never>?
     private var isAwaitingFitMetrics = false
-    private var fitAttempt = (key: [Int](), steps: 0)
+    private struct FitAttempt {
+        var key: [Int] = []
+        var steps = 0
+        var lastCell: Int?
+        var holdsBase = false
+    }
+    private var fitAttempt = FitAttempt()
     private static let fitStepLimit = 6
     private var fitRecheck: Task<Void, Never>?
     private static let fitRecheckDelay: Duration = .milliseconds(300)
@@ -1380,45 +1400,98 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     @discardableResult
     func applyFontSize(_ fontSize: Float) -> Bool {
         let clamped = TerminalZoomSettings.clamped(fontSize)
-        guard clamped != appliedFontSize,
-            terminalController.setTerminalConfiguration(
-                Self.terminalConfiguration(size: clamped, family: appliedFontFamily))
-        else {
+        guard !isApplyingFont, clamped != appliedFontSize else { return false }
+        let current = fittedFontSize ?? appliedFontSize
+        if abs(clamped - current) >= Self.fontTolerance, !setFont(size: clamped, family: appliedFontFamily) {
             return false
         }
         appliedFontSize = clamped
         fittedFontSize = nil
-        awaitFitMetrics()
+        requestFit()
         return true
     }
 
     func applyHostColumnCap(_ cap: Int?) {
         guard cap != hostColumnCap else { return }
         hostColumnCap = cap
-        fitToHostColumns()
+        requestFit()
     }
 
-    /// Grows the cell until the Host's columns fill the width, and goes back
-    /// to the text size once there is no such limit. Reads the cell the surface
-    /// measured, so it waits for the measurement after each change.
+    private static let fontTolerance: Float = 0.01
+
+    // Updating Ghostty's config can deliver multiple grid measurements before the
+    // setter returns. Consume the latest one only after the caller commits its state.
+    private func setFont(size: Float, family: String?) -> Bool {
+        guard !isApplyingFont else { return false }
+        isApplyingFont = true
+        let oldWidth = cellPixels?.width
+        let accepted = writeTerminalFont(size, family)
+        isApplyingFont = false
+        guard accepted else { return false }
+        widthBeforeFontChange = oldWidth
+        if cellPixels?.width == oldWidth {
+            // A resize action during update_config can still describe the old cell.
+            awaitFitMetrics()
+        } else {
+            finishFitMetrics()
+        }
+        return true
+    }
+
+    private func requestFit() {
+        guard !fitQueued, hostColumnCap != nil || fittedFontSize != nil else { return }
+        fitQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            fitQueued = false
+            fitToHostColumns()
+        }
+    }
+
+    /// Fits the Host's full row inside the drawable width. The user's font is
+    /// the floor; when it cannot fit, the engine reports its own grid to the Host.
     private func fitToHostColumns() {
-        guard !isAwaitingFitMetrics, let cellPixels, bounds.width > 0 else { return }
-        let scale = window?.screen.nativeScale ?? traitCollection.displayScale
-        guard scale > 0 else { return }
+        guard !isApplyingFont, !isAwaitingFitMetrics, let cellPixels, bounds.width > 0 else { return }
+        let viewPixels = gridPointMapper.drawableWidthPixels
+        guard viewPixels > 0 else { return }
         let current = fittedFontSize ?? appliedFontSize
-        let viewPixels = Int(bounds.width * scale)
         let key = [viewPixels, hostColumnCap ?? 0, Int(appliedFontSize * 100)]
-        if fitAttempt.key != key { fitAttempt = (key, 0) }
-        let next = TerminalWidthFit.fontSize(
+        if fitAttempt.key != key { fitAttempt = FitAttempt(key: key) }
+        guard !fitAttempt.holdsBase, fitAttempt.steps < Self.fitStepLimit else { return }
+        var next = TerminalWidthFit.fontSize(
             base: appliedFontSize, current: current, cellPixels: cellPixels.width,
             viewPixels: viewPixels, cap: hostColumnCap)
-        guard next != current, fitAttempt.steps < Self.fitStepLimit,
-            terminalController.setTerminalConfiguration(
-                Self.terminalConfiguration(size: next, family: appliedFontFamily))
-        else { return }
+        guard abs(next - current) >= Self.fontTolerance else { return }
+        // Never compound a zoom using the measurement from before its write.
+        // If a shrink still reports an oversized cell, the font may rasterize
+        // both sizes to the same pitch. Return to the base and let the Host
+        // receive the engine's local grid. Keep the last step for that return.
+        let holdBase = fitAttempt.lastCell == cellPixels.width || fitAttempt.steps == Self.fitStepLimit - 1
+        if holdBase {
+            guard next < current else { return }
+            next = appliedFontSize
+        }
+        let now = ContinuousClock.now
+        recentFits.removeAll { $0.duration(to: now) >= .seconds(1) }
+        if recentFits.count >= Self.fitStepLimit, let oldest = recentFits.first {
+            if rateLimitRetry == nil {
+                RecentSpans.note("terminal.widthFit.rateLimited")
+                rateLimitRetry = Task { [weak self] in
+                    try? await Task.sleep(until: oldest.advanced(by: .seconds(1)), clock: .continuous)
+                    guard let self, !Task.isCancelled else { return }
+                    rateLimitRetry = nil
+                    requestFit()
+                }
+            }
+            return
+        }
+        recentFits.append(now)
+        guard setFont(size: next, family: appliedFontFamily) else { return }
         fitAttempt.steps += 1
+        fitAttempt.holdsBase = holdBase
+        fitAttempt.lastCell = self.cellPixels?.width == cellPixels.width ? cellPixels.width : nil
+        if fitAttempt.steps == Self.fitStepLimit { RecentSpans.note("terminal.widthFit.stepLimit") }
         fittedFontSize = next == appliedFontSize ? nil : next
-        awaitFitMetrics()
     }
 
     private func awaitFitMetrics() {
@@ -1433,22 +1506,24 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
 
     private func finishFitMetrics() {
-        guard isAwaitingFitMetrics else { return fitToHostColumns() }
+        guard !isApplyingFont else { return }
+        if isAwaitingFitMetrics, cellPixels?.width == widthBeforeFontChange { return }
+        if cellPixels?.width != fitAttempt.lastCell { fitAttempt.lastCell = nil }
         fitRecheck?.cancel()
         fitRecheck = nil
         isAwaitingFitMetrics = false
-        fitToHostColumns()
+        requestFit()
     }
 
     @discardableResult
     func applyFontFamily(_ family: String?) -> Bool {
         guard family != appliedFontFamily,
-            terminalController.setTerminalConfiguration(
-                Self.terminalConfiguration(size: fittedFontSize ?? appliedFontSize, family: family))
+            setFont(size: fittedFontSize ?? appliedFontSize, family: family)
         else {
             return false
         }
         appliedFontFamily = family
+        fitAttempt = FitAttempt()
         return true
     }
 
@@ -2198,7 +2273,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        let owner = "\(ObjectIdentifier(self))"
         if window == nil {
+            DiagnosticsBreadcrumbs.clearTerminal(owner: owner)
             touchedCell = nil
             touchedPane = nil
             dialogInteraction?.detach()
@@ -2213,6 +2290,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             viewportSnapshotTask = nil
             viewportSnapshotDeadline = nil
         } else {
+            DiagnosticsBreadcrumbs.setTerminal(owner)
             inheritKeyboard()
             if hasPendingViewportSnapshot {
                 scheduleViewportSnapshot(after: .zero)
@@ -3091,7 +3169,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// The picture follows the finger at once only where scroll units go to a
     /// cmux pane, whose grids arrive some tens of milliseconds behind them.
     private var slidesWithFinger: Bool {
-        TerminalScrollSlideDriver.isEnabled && isRemoteScrollEnabled && modeTracker.tracksMouse
+        TerminalScrollSlideDriver.isEnabled() && isRemoteScrollEnabled && modeTracker.tracksMouse
             && inputController?.liveCmuxPane != nil
     }
 

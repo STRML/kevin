@@ -234,7 +234,8 @@ struct HerdrCoreAgentsTests {
         let priorityOrder = ["a1", "z2", "z1"]
         #expect(store.agents.map(\.agent.paneID) == priorityOrder)
         #expect(store.chatDisplayAgents.map(\.agent.paneID) == priorityOrder)
-        #expect(presentation.workspaceSections(hosts: [host], console: store).map(\.title) == ["Alpha", "Zeta"])
+        // No timestamps have changed, so the list and switcher retain desktop order.
+        #expect(presentation.workspaceSections(hosts: [host], console: store).map(\.title) == ["Zeta", "Alpha"])
         #expect(store.switcherAgents.map(\.agent.paneID) == desktopOrder)
         #expect(store.switcherAgents.last?.agent.status == .blocked)
     }

@@ -7,11 +7,20 @@ Entries reference the pull request that made the change.
 
 ## [Unreleased]
 
+### Changed
+
+- Chat keeps the session title visible while it refreshes and shows a small spinner beside it. (Kevin build 52)
+- Keep the agent switcher above the keyboard while typing in Chat or Terminal. Open console navigation from the top left of the Agents list. (Kevin build 52)
+
+- Choose Recent Activity, Workspace, Host, or Name in the Agents filter. The list and switcher share that order and keep pins first. Recent Activity uses the age shown on each row, including the last pane output for cmux Pi and Oh My Pi agents. (Kevin build 51)
+- Scrolling a full-screen program (Claude Code, Antigravity) goes back to whole rows, so the screen never shows blank space while it waits for the Mac. The pixel-smooth slide is behind **Settings › Terminal › Pixel scrolling (experimental)**, off by default. (Kevin build 50)
+
 ### Added
 
 - Pick a swarm from large rows on the Swarms tab, each showing who is online, working or blocked, when the room last spoke, and a **Stalled** mark. Open an archived room read-only. A room opens as a hexagon hive drawn by the app (each hexagon at least 44 pt, tap one for its state and recent posts) or as the CLI's terminal hive, **Cards** or **Board**, and Heeler remembers your choice. (Kevin build 48)
 - Use the key row under the **Swarms** board: arrows, Enter, Esc, Tab, ⇧Tab and the board's own shortcuts (Space, `m`, `b`, `/`, `?`), with the same hide and show setting as the Agent terminal and a button that opens the full keyboard. (Kevin build 48)
 - See Kevin's own crashes, hangs and CPU or disk-write exceptions in **Settings › Diagnostics**, with the type, signal and top frames of each, and share one as a file. iOS hands them over at the next launch. Kevin copies each once to `~/Library/Logs/Kevin/diagnostics` on a connected Mac Host. TestFlight builds also note when the main thread stalls for 2 seconds, and which tab was open. (Kevin build 48)
+- TestFlight builds now keep the stack of a main thread that stops answering for half a second, sampled every 100 ms for up to ten seconds, with the build, the open tab, the Chat's program and how much of its transcript is held, the memory in use and the last marks. A **Memory** report is written when the app's memory passes half and three quarters of its limit, so a kill leaves a trail. Reports are written as they happen and copied to the Mac on the next launch; `scripts/symbolicate-diagnostic.py` turns one into function names with the build's dSYM. (Kevin build 50)
 - Answer Claude Code’s **Heads up** tips above the Chat composer or tap a numbered choice in the cmux terminal while Claude continues working. (Kevin build 47)
 - Choose **Display** in an Agent’s menu to adjust Chat text, Terminal zoom, and spacing across the app. Compact is the default. The iPhone Composer puts its controls beside the draft and keeps more of the conversation visible with the keyboard open. (Kevin build 46)
 
@@ -60,9 +69,16 @@ Entries reference the pull request that made the change.
 
 ### Fixed
 
+- Keep the rightmost Host column visible when a terminal fits its text to the screen. Late cell measurements no longer trigger a second zoom from stale dimensions. (Kevin build 52)
+
+- Fixed a crash when Ghostty reported a new cell size while the Terminal was fitting a Host’s column limit. This could also happen while viewing Chat. (Kevin build 51)
+- On the folded iPhone Duo, Chat and Terminal share the clock’s row. The title shortens to leave room for the buttons. (Kevin build 51)
+
+- On the folded iPhone Duo in portrait, Chat and Agent Terminal place the title, Back, surface switch and More together below the clock. Long titles truncate between the buttons. (Kevin build 50)
 - The Agent switcher and terminal keyboard controls get a full-width row below the header while typing, so the Chat and More buttons leave the keyboard toggle accessible. (Kevin build 48)
 - Paste uses the same rounded square and fill as the other Agent quick keys in light and dark appearance. (Kevin build 48)
 - The Agent composer grows to five lines and scrolls longer drafts as you type. Drag inside the draft to read earlier lines, including on the iPhone Duo cover screen. (Kevin build 48)
+- Keep the insertion caret visible when several new lines are typed in quick succession in the Agent composer. (Kevin build 49)
 - Reach every tab from the sidebar with the keyboard up. The iPad sidebar's menu and a new menu in the iPhone list's navigation bar list Agents, Terminals, GitHub, Usage and Settings, and picking one switches to it. (Kevin build 47)
 - Every Agent on a cmux Host now shows a status. One that cmux says needs input, has failed or is waiting shows as Blocked, Error or Working, and one cmux reports nothing for shows as Idle, so the **Agent Status** filter counts add up to the Agents listed. (Kevin build 47)
 - Load a conversation left open in **Chat** when Heeler comes back after a long time away. Chat could keep loading until you switched to the terminal and back. (PR #935)

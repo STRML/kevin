@@ -241,7 +241,7 @@ struct SwarmBoardScreen: View {
     private var keyRow: some View {
         AgentTerminalKeyStrip(
             surface: .directInput, percent: terminal.zoom.percent, keyboardControl: keyboard.control,
-            toggleKeyboard: keyboard.toggleKeyboard, sendKey: keyboard.send, paste: keyboard.control.paste,
+            sendKey: keyboard.send, paste: keyboard.control.paste,
             customKeyboard: keyboard.isExpanded, fixedKeys: SwarmBoardKeys.items
         ) {
             Button { keyboard.toggleExpansion() } label: {

@@ -190,6 +190,7 @@ struct AgyMountedFrameTests {
     }
 
     /// Whether each poll after an append reached the byte the append wrote, and moved the newest entry or its row on.
+    @MainActor
     private struct PollCheck {
         var shortPolls = 0
         var unchangedPolls = 0
@@ -944,7 +945,7 @@ struct AgyMountedFrameTests {
         }
         #expect(worstStall < 250, "the main actor stalled \(worstStall) ms (\(label)); a 250 ms diagnostic bar")
         #expect(last - first < 40, "the footprint grew \(last - first) MB between \(first) and \(last) MB (\(label)); a 40 MB diagnostic bar")
-        #expect(!relievedSamples.contains(where: \.isNaN), "a footprint reading was unavailable (\(label))")
+        #expect(relievedSamples.allSatisfy { !$0.isNaN }, "a footprint reading was unavailable (\(label))")
     }
 
     /// HEELER_SOAK_SECONDS, at least ten so a sample is taken; three minutes otherwise.
@@ -998,3 +999,4 @@ struct AgyMountedFrameTests {
     }
 }
 #endif
+

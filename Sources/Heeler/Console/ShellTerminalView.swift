@@ -248,14 +248,11 @@ struct ShellTerminalView: View {
 
     private var shortcutRowSlot: some View {
         TerminalQuickRowSlot(shown: showsShortcutRow) {
-            HStack(spacing: TerminalKeyMetrics.gap) {
-                InputShortcutStripRow(
-                    strip: InputShortcutStripPresentation(surface: .shellTerminal),
-                    keyAccessibilityHint: String(localized: "Sends this key to the terminal"),
-                    sendKey: keyboardControl.sendTerminalKey
-                ) { _ in EmptyView() }
-                TerminalQuickRowButton(custom: isKeysDockPresented, shows: false)
-            }
+            InputShortcutStripRow(
+                strip: InputShortcutStripPresentation(surface: .shellTerminal),
+                keyAccessibilityHint: String(localized: "Sends this key to the terminal"),
+                sendKey: keyboardControl.sendTerminalKey
+            ) { _ in EmptyView() }
             .simultaneousGesture(DragGesture(minimumDistance: 22).onEnded { value in
                 keySettings.hideKeyRow(after: value.translation, custom: isKeysDockPresented)
             })
@@ -331,9 +328,7 @@ struct ShellTerminalView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
                     shortcutRowSlot
-                    TypingNavigationSlot(atTop: keySettings.navigationAtTopWhileTyping && (isKeysDockPresented || keyboardInset.height > 0)) {
-                        inputRow
-                    }
+                    inputRow
                 }
                     // On the keyboard while it opens and closes, as Agent
                     // detail's Composer; the Keys dock is not a keyboard that
@@ -369,7 +364,7 @@ struct ShellTerminalView: View {
             // only as the owner of the status bar appearance, and this inset
             // keeps terminal output below the system clock.
             .padding(.top, terminalTopInset)
-            .typingNavigationHeader(headerTop: backHeaderTop, contentTop: terminalTopInset) {
+            .overlay(alignment: .top) {
                 AgentDetailHeader(
                     palette: themePalette,
                     isExpanded: $isBackHeaderExpanded,
@@ -965,7 +960,7 @@ struct ShellTerminalInputRow: View {
             // shows.
             HStack(spacing: 0) {
                 if !isShortcutRowEnabled {
-                    TerminalQuickRowButton(custom: mode == .controls, shows: true)
+                    TerminalQuickRowButton(custom: mode == .controls)
                 }
                 keyboardToggle
             }

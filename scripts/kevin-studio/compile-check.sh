@@ -16,10 +16,10 @@ pick_box() {
   for b in ${KCHECK_BOXES:-build-host-1 build-host-2}; do
     out=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$b" 'vm_stat | awk "/Pages free|Pages inactive/{s+=\$NF}END{printf \"%d \", s*16384/1073741824}"; pgrep -f kcheck-remote.sh | wc -l' 2>/dev/null) || continue
     free=${out%% *}; busy=$(echo "${out#* }" | tr -d ' ')
-    [ -n "$free" ] && [ "$free" -ge 60 ] || continue
+    [ -n "$free" ] && [ "$free" -ge 40 ] || continue
     if [ "$busy" -lt "$bestbusy" ] || { [ "$busy" -eq "$bestbusy" ] && [ "$free" -gt "$bestfree" ]; }; then best=$b; bestfree=$free; bestbusy=$busy; fi
   done
-  [ -n "$best" ] || { echo "KCHECK-NO-BOX (no Studio with 60 GiB free)"; return 1; }
+  [ -n "$best" ] || { echo "KCHECK-NO-BOX (no group A Studio with 40 GiB free; retry in a few minutes)"; return 1; }
   echo "$best"
 }
 BOX=${2:-$(pick_box)} || { echo "$BOX"; exit 3; }

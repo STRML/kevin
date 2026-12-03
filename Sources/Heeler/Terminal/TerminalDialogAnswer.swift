@@ -80,18 +80,25 @@ enum TerminalDialogAnswer {
         return Plan(steps: builder.steps)
     }
 
-    @MainActor
-    static func send(_ choice: TerminalDialogChoice, on shown: BlockedDialog, io: BlockedScreenIO,
+    /// Types the choice's keys one checked step at a time. `fenced` asks for the Host's acknowledgment of
+    /// each key and returns the last one's position: a key the Host did not acknowledge throws
+    /// `CmuxFailure.deliveryUnknown`, a write that may be unsettled is settled before the first key, and
+    /// a connection with no acknowledged lane types nothing.
+    @MainActor @discardableResult
+    static func send(_ choice: TerminalDialogChoice, on shown: BlockedDialog, io: BlockedScreenIO, fenced: Bool = false,
                      deliveryMayHaveStarted: @MainActor (Bool) -> Void = { _ in },
-                     current: @escaping @MainActor @Sendable () -> Bool) async throws {
+                     current: @escaping @MainActor @Sendable () -> Bool) async throws -> CmuxAnswerFence? {
         let changed = HerdrCoreChatTyping.Refusal(message: BlockedCardStore.changedMessage)
-        guard current(), let write = io.typeWhileShowing else { throw changed }
+        let fence = fenced ? io.writeAnswer : nil
+        guard current(), fenced ? fence != nil : io.typeWhileShowing != nil else { throw changed }
+        if fence != nil { try await io.prepareAnswerRetry?() }
         let first = try await io.readScreen()
         guard let parsed = BlockedDialogParser.parse(first, program: shown.program).dialog,
               parsed == shown, current() else { throw changed }
         let plan = try Self.plan(choice, on: shown)
         var expected = shown
         var sentEarlierKey = false
+        var acknowledged: CmuxAnswerFence?
         for step in plan.steps {
             try Task.checkCancellation()
             guard current() else { throw changed }
@@ -101,10 +108,15 @@ enum TerminalDialogAnswer {
                 guard keys.count == 1 else { throw changed }
                 let prior = expected
                 deliveryMayHaveStarted(true)
+                let stillShown: @Sendable (ANSIScreen) async -> Bool = { screen in
+                    guard BlockedDialogParser.parse(screen, program: prior.program).dialog == prior else { return false }
+                    return await current()
+                }
                 do {
-                    try await write(.keys(keys)) { screen in
-                        guard BlockedDialogParser.parse(screen, program: prior.program).dialog == prior else { return false }
-                        return await current()
+                    if let fence {
+                        acknowledged = try await fence(.keys(keys), stillShown, nil)
+                    } else if let write = io.typeWhileShowing {
+                        try await write(.keys(keys), stillShown)
                     }
                     sentEarlierKey = true
                 } catch {
@@ -131,6 +143,7 @@ enum TerminalDialogAnswer {
                 }
             }
         }
+        return acknowledged
     }
 
     private static func consistent(_ next: BlockedDialog, after prior: BlockedDialog,

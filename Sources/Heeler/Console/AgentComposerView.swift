@@ -304,7 +304,7 @@ struct AgentComposerView: View {
     /// that it and the keyboard move the conversation as one motion.
     var keyboardIsLeaving = false
     /// Terminal supplies keys here; Chat uses the same composer without a key row.
-    var terminalKeys: ((@escaping () -> Void) -> AgentTerminalKeyStrip<EmptyView>)?
+    var terminalKeys: (() -> AgentTerminalKeyStrip<EmptyView>)?
     /// What Stop presses in the Agent's program, its wait and its hint; nil
     /// keeps Send.
     var interrupt: AgentComposerInterrupt? = nil
@@ -345,20 +345,18 @@ struct AgentComposerView: View {
             if density.showsStatus(typing: isKeyboardPresented, revealed: revealsStatus) {
                 statusChrome.padding(.horizontal, density.horizontalInset)
             }
-            if let terminalKeys { terminalKeys(dismissOrPresentKeyboard) }
+            if let terminalKeys { terminalKeys() }
             inputArea
                 .modifier(ComposerInputReplacement(replacement: inputReplacement ?? liveVoiceRecorder))
                 .padding(.vertical, density.rowInset)
                 .padding(.horizontal, density.horizontalInset)
                 .modifier(AgentCompactStatusGesture(density: density, revealed: $revealsStatus))
-            TypingNavigationSlot(atTop: keySettings.navigationAtTopWhileTyping && (hasSoftwareKeyboard || isToolsKeyboardPresented)) {
-                ComposerSwitcherSlot(
-                    fallback: switcher, provider: switcherProvider,
-                    isInputFocused: isInputFocused, keyboardHandoff: keyboardHandoff,
-                    isKeyboardUp: isKeyboardPresented, toggleKeyboard: dismissOrPresentKeyboard,
-                    isToolsKeyboardPresented: isToolsKeyboardPresented, switchKeyboard: keyboardSwitchAction,
-                    modeControl: modeControl, minimumHeight: AgentDisplayDensity.controlHeight)
-            }
+            ComposerSwitcherSlot(
+                fallback: switcher, provider: switcherProvider,
+                isInputFocused: isInputFocused, keyboardHandoff: keyboardHandoff,
+                isKeyboardUp: isKeyboardPresented, toggleKeyboard: dismissOrPresentKeyboard,
+                isToolsKeyboardPresented: isToolsKeyboardPresented, switchKeyboard: keyboardSwitchAction,
+                modeControl: modeControl, minimumHeight: AgentDisplayDensity.controlHeight)
         }
         .padding(.top, density.outerInset)
         .padding(.bottom, density.cardBottomInset(keyboardVisible: canPullKeyboard))
@@ -535,8 +533,8 @@ struct AgentComposerView: View {
             addMenu
                 .modifier(attachLinksPopover)
             voiceButton
-            if terminalKeys != nil, !keySettings.showsKeyRow(custom: isToolsKeyboardPresented) {
-                TerminalQuickRowButton(custom: isToolsKeyboardPresented, shows: true)
+            if terminalKeys != nil {
+                TerminalQuickRowButton(custom: isToolsKeyboardPresented)
             }
             HStack(alignment: .bottom, spacing: 0) {
                 editor
@@ -1814,9 +1812,8 @@ final class AgentComposerUITextView: UITextView {
         }
         let caret = caretRect(for: selection.end)
         if caret.isEmpty {
-            // After a burst of edits UIKit may only have laid out the old
-            // viewport. Bring the insertion range on screen, then use its
-            // actual caret on the layout pass that paints that line.
+            // TextKit can publish the insertion fragment on the next layout
+            // after the text container grows. Keep the reveal pending.
             deferredCaretLayout = true
             if selectedRange.location == textStorage.length {
                 let bottom = max(0, contentSize.height - textContainerInset.bottom - 1)
@@ -1849,6 +1846,15 @@ final class AgentComposerUITextView: UITextView {
         if isScrollEnabled != scrolls {
             isScrollEnabled = scrolls
             if !scrolls { setContentOffset(CGPoint(x: 0, y: -adjustedContentInset.top), animated: false) }
+        }
+        let containerHeight = textContainer.size.height
+        let textHeight = draftHeight - textContainerInset.top - textContainerInset.bottom
+        if scrolls, containerHeight > 0, containerHeight < textHeight {
+            // Enabling scrolling can leave TextKit bounded to the editor's
+            // previous height. Zero removes the vertical limit and preserves
+            // the wrapping width. The text view still has its five-line cap.
+            textContainer.size.height = 0
+            requestCaretLayout()
         }
     }
 

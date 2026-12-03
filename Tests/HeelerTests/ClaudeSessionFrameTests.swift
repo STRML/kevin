@@ -302,7 +302,8 @@ struct ClaudeSessionFrameTests {
                 + "worstAnchorShiftPt=\(String(format: "%.1f", worstAnchorShift))")
         #expect(reachedStart, "\(olderReport)")
         #expect(heldLiveTail, "paging back never let go of the newest end, so the live tail was never read on its own")
-        #expect(snapshot.newer == .none && !(await engine.holdsLiveTail), "paging forward stopped at \(snapshot.newer) after \(forward) pages")
+        let live1 = await engine.holdsLiveTail
+        #expect(snapshot.newer == .none && !live1, "paging forward stopped at \(snapshot.newer) after \(forward) pages")
         #expect(snapshot.transcript.entries.last?.id == newestAtOpen, "the newest row after paging forward is \(String(describing: snapshot.transcript.entries.last?.id)), not the one the file ends with")
         #expect(
             anchorsLost == 0 && pagesWithoutAnchor == 0 && anchorsChecked == forward,

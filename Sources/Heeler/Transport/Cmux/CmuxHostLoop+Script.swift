@@ -4,6 +4,7 @@ extension CmuxHostLoop {
 import errno
 import fcntl
 import json
+import calendar
 import math
 import os
 import pwd
@@ -84,7 +85,7 @@ IDENTIFIER = re.compile(r"[0-9a-f]{32}\Z")
 SURFACE_VARIABLE = re.compile(
     r"(?<!\S)CMUX_SURFACE_ID=([0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})(?!\S)")
 EXIT_FLUSH_SECONDS = 1.0
-PS = ("/bin/ps", "-axo", "pid=,pgid=,tpgid=,tty=,comm=")
+PS = ("/bin/ps", "-axo", "pid=,pgid=,tpgid=,tty=,lstart=,comm=")
 PS_ENVIRONMENTS = ("/bin/ps", "-axEww", "-o", "pid=,ppid=,tty=,command=")
 VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 # One line that POSIX shells and fish read alike, so the login shell's PATH reaches the program.
@@ -342,7 +343,8 @@ def connect_socket():
 
 def list_processes():
     completed = subprocess.run(
-        PS, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMING["call"], check=True)
+        PS, env=dict(os.environ, TZ="UTC", LC_ALL="C"), stdin=subprocess.DEVNULL,
+        capture_output=True, timeout=TIMING["call"], check=True)
     return completed.stdout.decode("utf-8", "replace")
 
 
@@ -493,6 +495,27 @@ def peek_boot(connect, timeout):
     return boot if isinstance(boot, str) and 0 < len(boot) <= 128 else None
 
 
+def pane_output_at(terminal, born):
+    """A macOS PTY slave's mtime is its last output. Reading its input changes atime."""
+    source = terminal.get("agent_source")
+    program = source.lower() if isinstance(source, str) and source else os.path.basename(
+        terminal.get("foreground_executable") or "").lower()
+    tty = terminal.get("tty")
+    if (program not in ("pi", "omp", "oh-my-pi", "oh_my_pi") or not terminal["is_ready"]
+            or not born or not tty or not re.fullmatch(r"ttys[0-9]+", tty)):
+        return None
+    try:
+        info = os.lstat("/dev/" + tty)
+        # ps reports process birth to the second. Writes inside that second
+        # cannot be distinguished from the previous tenant's last write.
+        after_birth = calendar.timegm(time.strptime(born, "%a %b %d %H:%M:%S %Y")) + 1
+    except (OSError, ValueError, OverflowError):
+        return None
+    if info.st_uid == os.getuid() and stat.S_ISCHR(info.st_mode) and info.st_mtime_ns >= after_birth * 10**9:
+        return info.st_mtime_ns // 1_000_000
+    return None
+
+
 def summarized(inventory):
     return {
         terminal["id"] for workspace in inventory["workspaces"] for terminal in workspace["terminals"]
@@ -501,7 +524,7 @@ def summarized(inventory):
 
 def without_summaries(inventory):
     return dict(inventory, workspaces=[
-        dict(workspace, terminals=[{k: v for k, v in terminal.items() if k != "summary"}
+        dict(workspace, terminals=[{k: v for k, v in terminal.items() if k not in ("summary", "output_at_ms")}
                                    for terminal in workspace["terminals"]])
         for workspace in inventory["workspaces"]])
 
@@ -586,14 +609,14 @@ def foreground_by_tty(table):
     """Each terminal's foreground group, named by its leader or its lowest surviving member."""
     found = {}
     for line in table.splitlines():
-        fields = line.split(None, 4)
-        if len(fields) != 5 or fields[1] != fields[2] or not fields[0].isdigit():
+        fields = line.split(None, 9)
+        if len(fields) != 10 or fields[1] != fields[2] or not fields[0].isdigit():
             continue
-        pid, group, _, tty, command = fields
-        candidate = (pid != group, int(pid), command)
+        pid, group, _, tty = fields[:4]
+        candidate = (pid != group, int(pid), fields[9], " ".join(fields[4:9]))
         if tty not in found or candidate < found[tty]:
             found[tty] = candidate
-    return {tty: (pid, command) for tty, (_, pid, command) in found.items()}
+    return {tty: (pid, command, born) for tty, (_, pid, command, born) in found.items()}
 
 
 def ttys_of(tree):
@@ -1026,7 +1049,7 @@ class Loop:
                 front = foreground_by_tty(self.processes())
             except (OSError, subprocess.SubprocessError):
                 pass
-        return {surface: (tty,) + front.get(tty, (None, None)) for surface, tty in ttys.items()}
+        return {surface: (tty,) + front.get(tty, (None, None, None)) for surface, tty in ttys.items()}
 
     def current_boot(self):
         """cmux's boot, asked once a connection, and again only now and then after a refusal."""
@@ -1089,8 +1112,11 @@ class Loop:
             return
         for workspace in inventory["workspaces"]:
             for terminal in workspace["terminals"]:
-                tty, pid, command = found.get(terminal["id"], (None, None, None))
+                tty, pid, command, born = found.get(terminal["id"], (None, None, None, None))
                 terminal.update(tty=tty, foreground_pid=pid, foreground_executable=command)
+                output_at = pane_output_at(terminal, born)
+                if output_at is not None:
+                    terminal["output_at_ms"] = output_at
         self.refresh_summaries()
         for workspace in inventory["workspaces"]:
             for terminal in workspace["terminals"]:

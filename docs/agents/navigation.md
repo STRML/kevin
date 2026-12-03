@@ -507,6 +507,26 @@ is [DemoChatSample](../../Sources/Heeler/Demo/DemoChatSample.swift).
   [perf-trace-summary.py](../../scripts/perf-trace-summary.py) reads the file.
   [performance-tracing.md](performance-tracing.md) is the runbook. Coverage:
   [PerfTraceTests](../../Tests/HeelerTests/PerfTraceTests.swift).
+- **Crashes, stalls and memory on a TestFlight build:**
+  [DiagnosticsRuntime](../../Sources/Heeler/Diagnostics/DiagnosticsRuntime.swift)
+  collects MetricKit's payloads and starts two watchdogs.
+  [HangWatchdog](../../Sources/Heeler/Diagnostics/HangWatchdog.swift) takes the main
+  thread's stack with
+  [StallStackSampler](../../Sources/Heeler/Diagnostics/StallStackSampler.swift)
+  (suspend, read registers, follow frame pointers, resume) every 100 ms once the
+  thread has been silent for 500 ms, and rewrites the report as the stall goes on.
+  [MemoryWatchdog](../../Sources/Heeler/Diagnostics/MemoryWatchdog.swift) writes one
+  report at 50% and at 75% of the app's limit. Each report carries
+  [DiagnosticsContext](../../Sources/Heeler/Diagnostics/DiagnosticsBreadcrumbs.swift):
+  the build, screen, surface, the Chat's program and transcript held, footprint and
+  the last twenty marks.
+  [DiagnosticsHostSync](../../Sources/Heeler/Diagnostics/DiagnosticsHostSync.swift)
+  copies each to `~/Library/Logs/Kevin/diagnostics` on a connected Mac, and
+  [symbolicate-diagnostic.py](../../scripts/symbolicate-diagnostic.py) names its frames
+  from the dSYMs of the archive for the report's build. Coverage:
+  [HangWatchdogTests](../../Tests/HeelerTests/HangWatchdogTests.swift),
+  [StallCaptureTests](../../Tests/HeelerTests/StallCaptureTests.swift),
+  `scripts/test-symbolicate-diagnostic.py`.
 
 - **Files (a Host's folders, read-only, from an Agent):** `AgentDetailView.showFiles`
   builds a [HostFilesBrowser](../../Sources/Heeler/HostFiles/HostFilesBrowser.swift)

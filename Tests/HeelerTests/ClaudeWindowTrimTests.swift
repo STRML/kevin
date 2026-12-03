@@ -430,7 +430,8 @@ struct ClaudeWindowTrimTests {
         #expect(oldest == 0, "the window starts at \(oldest)")
         #expect(peak <= 2_700, "a page left \(peak) entries held, the window and the live tail together")
         #expect(snapshot.transcript.entries.first?.id.rawValue == "user:p1", "the oldest entries were not reached")
-        #expect(await paging.holdsLiveTail, "the newest end was not let go of")
+        let live2 = await paging.holdsLiveTail
+        #expect(live2, "the newest end was not let go of")
         #expect(Self.newest(snapshot) == tail, "the live tail does not show the newest entries the window opened with")
 
         let mark = await files.reads.count
@@ -444,7 +445,8 @@ struct ClaudeWindowTrimTests {
         let expected = await keeping.open(directories: ["/home/dev/proj"], context: following)
         #expect(Self.newest(back).last?.id.rawValue == "text:b3001", "the newest reply is not the last entry")
         #expect(back.transcript.entries.count <= 1_300, "\(back.transcript.entries.count) entries held at the tail")
-        #expect(Self.newest(back).suffix(20) == Self.newest(await keeping.poll(context: following)).suffix(20))
+        let keptPoll = await keeping.poll(context: following)
+        #expect(Self.newest(back).suffix(20) == Self.newest(keptPoll).suffix(20))
         _ = expected
     }
 
@@ -459,7 +461,8 @@ struct ClaudeWindowTrimTests {
             snapshot = await engine.loadOlder(context: context, automatic: false)
             pages += 1
         }
-        #expect(await engine.holdsLiveTail, "no live tail after \(pages) pages")
+        let live3 = await engine.holdsLiveTail
+        #expect(live3, "no live tail after \(pages) pages")
         return snapshot
     }
 
@@ -529,7 +532,8 @@ struct ClaudeWindowTrimTests {
             pages += 1
         }
         #expect(snapshot.newer == .none, "the window did not reach the live tail in \(pages) pages")
-        #expect(!(await engine.holdsLiveTail), "the live tail outlived the join")
+        let live4 = await engine.holdsLiveTail
+        #expect(!live4, "the live tail outlived the join")
         #expect(!snapshot.transcript.entries.contains { $0.id.rawValue == "history-gap" })
         let ids = snapshot.transcript.entries.map(\.id)
         #expect(Set(ids).count == ids.count, "an entry is shown twice")
@@ -550,7 +554,8 @@ struct ClaudeWindowTrimTests {
         var fresh = Conversation()
         await files.write(fresh.data(turns: 50), at: Self.path)
         let after = await engine.poll(context: reading)
-        #expect(!(await engine.holdsLiveTail), "the live tail outlived the file it read")
+        let live5 = await engine.holdsLiveTail
+        #expect(!live5, "the live tail outlived the file it read")
         #expect(after.layoutGeneration > before.layoutGeneration)
         #expect(Self.promptNumbers(after).last == 50)
         #expect(!after.transcript.entries.contains { $0.id.rawValue == "history-gap" })
@@ -569,7 +574,8 @@ struct ClaudeWindowTrimTests {
         _ = await engine.poll(context: reading)
 
         let back = await engine.poll(context: following)
-        #expect(!(await engine.holdsLiveTail))
+        let live6 = await engine.holdsLiveTail
+        #expect(!live6)
         #expect(back.newer == .none)
         #expect(back.transcript.entries.count <= 1_300, "\(back.transcript.entries.count) entries held at the tail")
         let expected = await keeping.open(directories: ["/home/dev/proj"], context: following)
@@ -591,7 +597,8 @@ struct ClaudeWindowTrimTests {
         }
         await files.append(conversation.begin(), to: Self.path)
         snapshot = await engine.poll(context: reading)
-        #expect(await engine.holdsLiveTail)
+        let live7 = await engine.holdsLiveTail
+        #expect(live7)
         #expect(snapshot.layoutGeneration == generation, "a poll reset the window while the reader browsed")
 
         var pages = 0
@@ -636,13 +643,16 @@ struct ClaudeWindowTrimTests {
             try await Task.sleep(for: .milliseconds(10))
             waited += 1
         }
-        #expect(await gate.isParked, "the poll never reached the Host")
+        let parkedAtHost = await gate.isParked
+        #expect(parkedAtHost, "the poll never reached the Host")
         let reopened = await engine.open(directories: ["/home/dev/proj"], context: reading)
-        #expect(!(await engine.holdsLiveTail))
+        let live8 = await engine.holdsLiveTail
+        #expect(!live8)
         await gate.release()
         let late = await parked.value
 
-        #expect(!(await engine.holdsLiveTail), "a read that was out across the reopen brought the live tail back")
+        let live9 = await engine.holdsLiveTail
+        #expect(!live9, "a read that was out across the reopen brought the live tail back")
         #expect(late.transcript.entries.count == reopened.transcript.entries.count)
         #expect(!late.transcript.entries.contains { $0.id.rawValue == "history-gap" })
     }
@@ -672,7 +682,8 @@ struct ClaudeWindowTrimTests {
             try await Task.sleep(for: .milliseconds(10))
             waited += 1
         }
-        #expect(await gate.isParked, "the first poll never reached a read")
+        let parkedAtRead = await gate.isParked
+        #expect(parkedAtRead, "the first poll never reached a read")
         await files.append(conversation.turn(), to: Self.path)
         let second = await engine.poll(context: reading)
         let size = try #require(try await files.fileStatus(atPath: Self.path)?.size)

@@ -317,6 +317,7 @@ extension ConsoleView {
                 }
             }
             .navigationSplitViewStyle(.automatic)
+            .keepsToolbarHorizontalOnOuterDisplay(when: tab == .agents)
             .environment(\.detailCrossfade, detailCrossfade)
             .onChange(of: presentation, initial: true) { _, presentation in
                 guard scenePhase != .background else { return }
@@ -454,7 +455,8 @@ extension ConsoleView {
         ConsoleListFilterChoices(
             hosts: Self.hostFilterChoices(in: hosts), hostFilter: hostFilterBinding,
             agentStatuses: tab == .agents ? listPresentation : nil,
-            counts: statusFilterCounts)
+            counts: statusFilterCounts,
+            order: tab == .agents ? Binding(get: { console.switcherOrder }, set: { console.setSwitcherOrder($0) }) : nil)
             .presentationCompactAdaptation(.popover)
     }
 
@@ -526,7 +528,13 @@ extension ConsoleView {
 
     @ToolbarContentBuilder
     func toolbar(for tab: ConsoleTab) -> some ToolbarContent {
-        if usesSidebarNavigation {
+        if tab == .agents {
+            ToolbarItem(placement: .topBarLeading) {
+                ConsoleTabsMenu(control: tabsControl(selecting: tab)) {
+                    Button("Hosts", systemImage: ConsoleTab.hosts.symbol, action: showHosts)
+                }
+            }
+        } else if usesSidebarNavigation {
             ToolbarItem(placement: .topBarLeading) {
                 SidebarListMenu(
                     shown: tab, lists: shownTabs,

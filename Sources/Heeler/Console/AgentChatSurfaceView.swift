@@ -120,6 +120,7 @@ struct AgentChatSurfaceView: View {
     @Environment(\.usesVerticalToolbar) private var usesVerticalToolbar
     @Environment(\.detailTopChromeInset) private var topChromeInset
     @Environment(\.detailBarRow) private var barRow
+    @Environment(\.portraitCoverHeaderFrame) private var portraitCoverHeaderFrame
     @Environment(\.detailSurfaceEdges) private var surfaceEdges
 
     init(
@@ -425,9 +426,9 @@ struct AgentChatSurfaceView: View {
         chat != nil && isBoundAntigravity && console.awaitsAntigravityCheck(agent.id)
     }
 
-    private var headerStatusTitle: String? {
-        if let recovery = console.connectionRecoveryTitle(for: agent.hostID) { return recovery }
-        return isCheckingAntigravityConversation ? String(localized: "Checking conversation…") : nil
+    private var headerStatus: ChatCatchUp.Header {
+        console.chatHeaderStatus(for: agent.hostID, hostName: agent.hostName,
+            catchUp: chat?.catchUpPresentation ?? .none, checkingConversation: isCheckingAntigravityConversation)
     }
 
     private var showsChatInput: Bool {
@@ -519,7 +520,7 @@ struct AgentChatSurfaceView: View {
             }
         }
         .padding(.top, topInset)
-        .typingNavigationHeader(headerTop: backHeaderTop, contentTop: topInset + headerObstruction, background: themeColors.background) {
+        .overlay(alignment: .top) {
             AgentDetailHeaderBackdrop(color: themeColors.background, top: backHeaderTop)
             KeyedContent(key: headerChromeKey) {
                 AgentDetailHeader(
@@ -529,14 +530,15 @@ struct AgentChatSurfaceView: View {
                     actions: backHeaderActions,
                     surfaceSwitch: terminalSurfaceSwitch,
                     title: AgentDetailHeaderTitle(agent),
-                    statusTitle: headerStatusTitle,
+                    connectionStatusTitle: headerStatus.recoveryTitle,
+                    catchUp: headerStatus.catchUp,
                     sessionSettings: sessionSettings,
                     sessionControls: sessionControls,
                     attentionCount: console.attentionCount(excluding: agent.id),
                     controlPlacement: headerControlPlacement)
             }
             .equatable()
-            .padding(.horizontal, 12)
+            .padding(.horizontal, portraitCoverHeaderFrame == nil ? 12 : 0)
             .padding(.top, backHeaderTop)
             .onChange(of: isBackHeaderExpanded) { _, expanded in
                 if !expanded {
@@ -575,7 +577,7 @@ struct AgentChatSurfaceView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.clear, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .toolbar(.visible, for: .navigationBar)
+        .toolbar(portraitCoverHeaderFrame == nil ? .visible : .hidden, for: .navigationBar)
         .detailHeaderBarControls(
             headerControlPlacement,
             palette: themePalette,
@@ -1039,7 +1041,10 @@ struct AgentChatSurfaceView: View {
                 floatingControls.isFollowing = $0
                 chat?.followsTail = $0
             },
-            firstPositionedLayout: { detailCrossfade?.contentDidAppear() },
+            firstPositionedLayout: {
+                if let chat { ChatOpenTrace.mark(.firstLayout, chat.agentID) }
+                detailCrossfade?.contentDidAppear()
+            },
             loadOutput: { chat?.loadOutput($0) },
             missingOutputText: missingOutputText,
             loadImage: { [weak chat] path in
@@ -1229,6 +1234,7 @@ struct AgentChatSurfaceView: View {
     private var isSessionControlsEnabled: Bool {
         let status = agent.agent.status
         return (status == .idle || status == .done)
+            && console.isHostReadyForInput(agent.hostID) && !isCheckingAntigravityConversation
             && !isSwitchingSetting && !isComposerSending && !session.agentKeys.isRunningQueuedWork
     }
 
@@ -1247,7 +1253,7 @@ struct AgentChatSurfaceView: View {
             headerSharesBar: headerSharesBar,
             backHeaderTop: backHeaderTop,
             attentionCount: console.attentionCount(excluding: agent.id),
-            statusTitle: headerStatusTitle,
+            headerStatus: headerStatus,
             sessionSettings: sessionSettings,
             isSessionControlsEnabled: isSessionControlsEnabled,
             switchingSettingRaw: switchingSetting?.rawValue,
@@ -1424,9 +1430,7 @@ struct AgentChatSurfaceView: View {
 
     /// Session settings switched from Chat's header or status line.
     private var sessionControls: AgentSessionControls? {
-        let status = agent.agent.status
-        let isEnabled = (status == .idle || status == .done)
-            && !isSwitchingSetting && !isComposerSending && !session.agentKeys.isRunningQueuedWork
+        let isEnabled = isSessionControlsEnabled
         switch program {
         case .claude:
             return AgentSessionControls(
@@ -2248,7 +2252,7 @@ struct AgentChatSurfaceView: View {
     /// At the same height as the terminal's, so swapping surfaces leaves
     /// the header's controls in place.
     private var backHeaderTop: CGFloat {
-        AgentDetailHeader.top(outputTop: topInset, barRow: barRow)
+        portraitCoverHeaderFrame?.minY ?? AgentDetailHeader.top(outputTop: topInset, barRow: barRow)
     }
 
     private var headerSharesBar: Bool { AgentDetailHeader.levelsWithBar(barRow) }
@@ -2408,7 +2412,7 @@ private struct HeaderChromeKey: Equatable, Sendable {
     var headerSharesBar: Bool
     var backHeaderTop: CGFloat
     var attentionCount: Int
-    var statusTitle: String?
+    var headerStatus: ChatCatchUp.Header
     var sessionSettings: AgentSessionSettings?
     var isSessionControlsEnabled: Bool
     var switchingSettingRaw: Int?

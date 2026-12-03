@@ -3,7 +3,6 @@ import SwiftUI
 /// One control on Direct Input's shortcut strip. Views project this; they do
 /// not decide which keys belong on the strip.
 enum InputShortcutStripItem: Hashable, Sendable {
-    case keyboard
     case modifier(TerminalKeyModifiers)
     case key(AgentQuickKey)
     case paste
@@ -15,7 +14,6 @@ extension InputShortcutStripItem {
     var name: String {
         switch self {
         case .key(let key): key.accessibilityLabel
-        case .keyboard: String(localized: "Toggle Keyboard")
         case .paste: String(localized: "Paste")
         case .more: String(localized: "More")
         case .edit: String(localized: "Edit Keys")
@@ -40,7 +38,6 @@ extension InputShortcutStripItem {
 
     private var symbol: String? {
         switch self {
-        case .keyboard: "keyboard"
         case .paste: "clipboard"
         case .more: "ellipsis"
         case .edit: "slider.horizontal.3"
@@ -98,7 +95,7 @@ struct InputShortcutStripPresentation: Equatable, Sendable {
     init(surface: Surface = .directInput, keys: TerminalKeyConfiguration = .init()) {
         switch surface {
         case .directInput, .agentComposer:
-            leadingItems = [.keyboard] + keys.items + (surface == .directInput ? [.more] : [])
+            leadingItems = keys.items + (surface == .directInput ? [.more] : [])
             trailingItems = []
         case .shellTerminal:
             leadingItems = Array(Self.shellTerminalItems.dropLast())
@@ -125,6 +122,18 @@ enum CustomKeyboardHeight: String, CaseIterable, Sendable {
         case .tall:
             let limit = windowHeight.map { max(measured, $0 - 150) } ?? measured + 88
             return min(measured + 88, limit)
+        }
+    }
+}
+
+/// Where the quick keys sit: a row above the switcher, or a column along the terminal's right edge.
+enum QuickKeyPlacement: String, CaseIterable, Sendable {
+    case bottom, rightEdge
+
+    var title: String {
+        switch self {
+        case .bottom: String(localized: "Bottom")
+        case .rightEdge: String(localized: "Right edge")
         }
     }
 }
@@ -199,9 +208,14 @@ struct TerminalKeyConfiguration: RawRepresentable, Equatable, Sendable {
     var showsCustomRow = false
     var navigationAtTopWhileTyping = true
     var keyboardHeight = CustomKeyboardHeight.standard
+    var placement = QuickKeyPlacement.bottom
     private var rowVisibility: [CustomKeyboardRow: KeyboardRowVisibility] = [:]
 
     func showsKeyRow(custom: Bool) -> Bool { custom ? showsCustomRow : showsNativeRow }
+
+    func showsBottomRow(custom: Bool) -> Bool { placement == .bottom && showsKeyRow(custom: custom) }
+
+    func showsEdgeColumn(custom: Bool) -> Bool { placement == .rightEdge && showsKeyRow(custom: custom) }
 
     mutating func setKeyRow(_ shown: Bool, custom: Bool) {
         if custom { showsCustomRow = shown } else { showsNativeRow = shown }
@@ -209,6 +223,11 @@ struct TerminalKeyConfiguration: RawRepresentable, Equatable, Sendable {
 
     mutating func hideKeyRow(after drag: CGSize, custom: Bool) {
         guard drag.height >= 26, drag.height > abs(drag.width) else { return }
+        setKeyRow(false, custom: custom)
+    }
+
+    mutating func hideKeyColumn(after drag: CGSize, custom: Bool) {
+        guard drag.width >= 26, drag.width > abs(drag.height) else { return }
         setKeyRow(false, custom: custom)
     }
 
@@ -247,6 +266,8 @@ struct TerminalKeyConfiguration: RawRepresentable, Equatable, Sendable {
                 guard pair.count == 2 else { continue }
                 if pair[0] == "height", let height = CustomKeyboardHeight(rawValue: pair[1]) {
                     keyboardHeight = height
+                } else if pair[0] == "placement", let placement = QuickKeyPlacement(rawValue: pair[1]) {
+                    self.placement = placement
                 } else if let row = CustomKeyboardRow(rawValue: pair[0]), let mode = KeyboardRowVisibility(rawValue: pair[1]) {
                     setVisibility(mode, of: row)
                 }
@@ -261,6 +282,7 @@ struct TerminalKeyConfiguration: RawRepresentable, Equatable, Sendable {
         if showsCustomRow { sections.append("showCustom") }
         if !navigationAtTopWhileTyping { sections.append("bottomNav") }
         if keyboardHeight != .standard { sections.append("height=" + keyboardHeight.rawValue) }
+        if placement != .bottom { sections.append("placement=" + placement.rawValue) }
         for row in CustomKeyboardRow.allCases {
             if let value = rowVisibility[row] { sections.append(row.rawValue + "=" + value.rawValue) }
         }
@@ -291,14 +313,6 @@ struct TerminalKeyMetrics: Equatable {
         radius = face * 0.2
     }
 
-    func pageSpacing(width: CGFloat) -> CGFloat {
-        let count = pageCapacity(width: width)
-        return count > 1 ? (width - CGFloat(count) * target) / CGFloat(count - 1) : Self.gap
-    }
-
-    func pageCapacity(width: CGFloat) -> Int {
-        max(1, Int((max(0, width) + Self.gap) / (target + Self.gap)))
-    }
 }
 
 /// Named layout constants for the five input chromes. Raw pixel widths stay
@@ -363,7 +377,7 @@ enum InputChromeLayout {
         switch item {
         case .key(let key):
             compactWidth(for: key)
-        case .keyboard, .modifier:
+        case .modifier:
             shortcutRowHeight
         case .paste:
             pasteVisualWidth

@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 
 @testable import Heeler
@@ -450,6 +451,44 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.probed.count == afterBegin + 1 + 2)
     }
 
+    @Test func aCompensationReadsTheProbedRowOnceAndKeepsThatReadAsTheNewBaseline() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        fake.present()
+        fake.paint()
+        let before = fake.probed.count
+        driver.tick(at: ms(24))
+        #expect(fake.shown.last?.offset == 10)
+        #expect(fake.probed.count == before + 1)
+        fake.hostScrolls(3)
+        fake.present()
+        driver.tick(at: ms(32))
+        #expect(fake.shown.last?.offset == 10)
+        fake.paint()
+        driver.tick(at: ms(40))
+        #expect(fake.shown.last?.offset == -50)
+    }
+
+    @Test func aCompensationThatMovesThePinnedBandsReadsTheRowAgainUnderTheNewMask() {
+        let (driver, fake) = make()
+        fake.pixelsEnabled = true
+        fake.footer = 2
+        driver.begin(at: ms(0))
+        driver.drag(by: 70, at: ms(8))
+        fake.hostScrolls(3)
+        driver.tick(at: ms(16))
+        fake.present()
+        fake.paint()
+        let before = fake.probed.count
+        driver.tick(at: ms(24))
+        #expect(fake.pinned.last == TerminalPinnedBands(top: 0, bottom: 2))
+        #expect(fake.probed.count == before + 2)
+    }
+
     @Test func aFrameWhoseOnlyEligibleRowIsTheHiddenEndHasNoProbeAndWaitsOnTheToken() {
         let (driver, fake) = make()
         fake.pixelsEnabled = true
@@ -815,5 +854,16 @@ struct TerminalScrollSlideDriverTests {
         #expect(fake.pinned == [TerminalPinnedBands(top: 1, bottom: 2)])
         driver.drag(by: 11, at: ms(508))
         #expect(fake.shown.last?.offset == 11)
+    }
+
+    @Test func theSlideIsOffOnAFreshInstallAndOnlyTheSettingTurnsItOn() throws {
+        let suite = "slide-setting-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(!TerminalScrollSlideDriver.isEnabled(in: defaults))
+        defaults.set(true, forKey: TerminalScrollSlideDriver.defaultsKey)
+        #expect(TerminalScrollSlideDriver.isEnabled(in: defaults))
+        defaults.set(false, forKey: TerminalScrollSlideDriver.defaultsKey)
+        #expect(!TerminalScrollSlideDriver.isEnabled(in: defaults))
     }
 }

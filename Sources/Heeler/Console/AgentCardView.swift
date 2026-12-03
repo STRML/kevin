@@ -742,7 +742,7 @@ private struct AgentListMemberTime: View {
     let member: AgentListMessageMember
 
     var body: some View {
-        if let message = member.message { AgentListMessageTime(date: message.date) }
+        if let at = member.activityAt { AgentListMessageTime(date: Date(timeIntervalSince1970: Double(at) / 1000)) }
     }
 }
 

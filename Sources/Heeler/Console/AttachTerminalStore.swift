@@ -761,6 +761,10 @@ final class AttachTerminalStore {
         guard let candidate = TerminalWidthFit.cap(in: report) else {
             columnCapTask?.cancel()
             columnCapTask = nil
+            // Equal columns confirm the fit. A wider Host has released its old cap.
+            if let cap = hostColumnCap, let server = report.server, server.columns > cap {
+                hostColumnCap = nil
+            }
             return
         }
         guard candidate != hostColumnCap else { return }
