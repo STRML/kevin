@@ -458,11 +458,11 @@ struct ProjectedTranscriptClientTests {
             at: "\(swarmDir)/members.json"
         )
         await files.write(
-            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE"}"# + "\n",
+            #"{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE"}"# + "\n",
             at: sharedTranscript
         )
         await files.write(
-            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"/tmp/a\""}}]}"# + "\n",
+            #"{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"/tmp/a\""}}]}"# + "\n",
             at: activeTranscript
         )
 
@@ -491,9 +491,9 @@ struct ProjectedTranscriptClientTests {
 
         // Poll 2 (1s later): worker-a1/a2 are caught up & idle (backed off 20s), while active worker-b advances.
         await files.write(
-            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"/tmp/a\""}}]}"#
+            #"{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"/tmp/a\""}}]}"#
                 + "\n"
-                + #"{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"/tmp/b\""}}]}"#
+                + #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"/tmp/b\""}}]}"#
                 + "\n",
             at: activeTranscript
         )

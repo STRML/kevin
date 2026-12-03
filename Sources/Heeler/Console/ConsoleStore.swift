@@ -1711,6 +1711,10 @@ final class ConsoleStore {
             self.pruneHiddenChatStores(limit: self.maximumHiddenChatStores)
             self.preemptBackgroundPrefetchForVisibleChat(agent.id)
         }
+        source.onDidBecomeHidden = { [weak self] in
+            guard let self else { return }
+            self.pruneHiddenChatStores(limit: self.maximumHiddenChatStores)
+        }
         source.onWillPerformVisibleRead = { [weak self] in
             self?.preemptBackgroundPrefetchForVisibleChat(agent.id)
         }

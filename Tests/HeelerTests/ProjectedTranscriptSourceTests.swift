@@ -343,8 +343,10 @@ struct ProjectedTranscriptSourceTests {
                           "type": "user",
                           "role": "user",
                           "ts": "2026-12-03T01:00:05Z",
-                          "text": "[Tool output omitted; tap to hydrate]",
-                          "tools": []
+                          "text": "",
+                          "tools": [
+                            {"name": "tool_result", "summary": "[Tool output omitted; tap to hydrate]"}
+                          ]
                         }
                       ]
                     }
