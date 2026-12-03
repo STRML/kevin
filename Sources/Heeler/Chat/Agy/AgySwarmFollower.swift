@@ -18,6 +18,7 @@ struct AgySwarmFollower: Sendable {
         var unhintedRosterCheckInterval: TimeInterval = 30
         var hintedMissingInterval: TimeInterval = 1
         var unchangedSideFileInterval: TimeInterval = 2
+        var idleSideFileInterval: TimeInterval = 12
         var viewCheckInterval: TimeInterval = 3
         var backoff: [TimeInterval] = [2, 4, 8, 16, 30]
     }
@@ -37,6 +38,22 @@ struct AgySwarmFollower: Sendable {
         var nextLook: Date?
         var isUnreadable = false
         var hasCaughtUpOnce = false
+    }
+
+    private struct ProjectedSwarmState: Sendable {
+        var brainDir: String
+        var coordinatorID: String
+        var revision: Int = 0
+        var title: String = ""
+        var head: Int = 0
+        var rawPostsBySeq: [Int: AgySwarmParser.RawBoardLine] = [:]
+        var orderedRawLines: [AgySwarmParser.RawBoardLine] = []
+        var compiledBoard: AgySwarmParser.CompiledBoardHistory?
+        var compiledRosterNames: [String] = []
+        var boardRevision: Int = 0
+        var explicitChannels: [AgySwarmSnapshot.Channel] = []
+        var members: [ProjectedSwarmMember] = []
+        var overview: AgySwarmSnapshot.NarratorOverview?
     }
 
     private var trackedRoot: String?
@@ -63,6 +80,8 @@ struct AgySwarmFollower: Sendable {
     private var members: [String: FollowedMember] = [:]
     private var pollCount = 0
     private var lastPollDate: Date?
+    private var projectedState: ProjectedSwarmState?
+    private var lastPollUsedProjected = false
 
     mutating func reset() {
         trackedRoot = nil
@@ -89,6 +108,16 @@ struct AgySwarmFollower: Sendable {
         members = [:]
         pollCount = 0
         lastPollDate = nil
+        projectedState = nil
+        lastPollUsedProjected = false
+    }
+
+    static func projectedFetcher(
+        using client: ProjectedTranscriptClient
+    ) -> @Sendable (_ brainDir: String, _ afterRev: Int) async throws -> ProjectedSwarmResponse? {
+        { brainDir, afterRev in
+            await client.swarmIfAvailable(brain: brainDir, afterRev: afterRev)
+        }
     }
 
     mutating func poll(
@@ -98,7 +127,8 @@ struct AgySwarmFollower: Sendable {
         files: ChatHostFiles,
         limits: Limits = Limits(),
         at date: Date,
-        isCancellation: (any Error) -> Bool
+        isCancellation: (any Error) -> Bool,
+        projectedSwarm: (@Sendable (_ brainDir: String, _ afterRev: Int) async throws -> ProjectedSwarmResponse?)? = nil
     ) async -> AgySwarmSnapshot? {
         guard let coordinatorID = ConversationReference.canonicalUUID(rawCoordinatorID) else {
             reset()
@@ -113,6 +143,28 @@ struct AgySwarmFollower: Sendable {
             sawSwarmHint = true
             if roster == nil, rosterFailures == 0 {
                 nextRosterLook = nil
+            }
+        }
+
+        // Fast path: consume projected /v1/swarm delta from Mac Host Helper when available,
+        // avoiding SFTP polls across members.json, board.jsonl, and up to 60 member transcripts.
+        if let projectedSwarm {
+            let brainDir = AgyTranscriptLocator.folder(in: root, id: coordinatorID)
+            if RemoteFilePath.isAcceptable(brainDir) {
+                let afterRev = (projectedState?.brainDir == brainDir) ? (projectedState?.revision ?? 0) : 0
+                do {
+                    if let response = try await projectedSwarm(brainDir, afterRev) {
+                        applyProjectedResponse(response, brainDir: brainDir, coordinatorID: coordinatorID)
+                        if let projectedSnapshot = buildProjectedSnapshot(isLive: true) {
+                            lastPollUsedProjected = true
+                            return projectedSnapshot
+                        }
+                    }
+                } catch {
+                    if isCancellation(error) {
+                        return snapshot(isLive: true, at: date)
+                    }
+                }
             }
         }
 
@@ -181,15 +233,18 @@ struct AgySwarmFollower: Sendable {
             }
         }
 
-        // 3. Reconcile and round-robin member compact transcripts.
+        // 3. Reconcile and round-robin member compact transcripts (deduped by path, active workers first).
         syncMemberFollowers(roster: roster, in: root, limits: limits)
-        let dueMembers = members
+        let sortedDue = members
             .filter { name, followed in
                 guard !followed.isUnreadable, followed.nextLook.map({ date >= $0 }) ?? true else { return false }
                 let isKilled = roster.members[name]?.isKilled == true
                 return !isKilled || !followed.hasCaughtUpOnce
             }
             .sorted { lhs, rhs in
+                let lhsIdle = lhs.value.hasCaughtUpOnce && lhs.value.transcript.isTurnEnded ? 1 : 0
+                let rhsIdle = rhs.value.hasCaughtUpOnce && rhs.value.transcript.isTurnEnded ? 1 : 0
+                if lhsIdle != rhsIdle { return lhsIdle < rhsIdle }
                 let lhsRole = AgySwarmParser.isRoleWorkerName(lhs.key) ? 1 : 0
                 let rhsRole = AgySwarmParser.isRoleWorkerName(rhs.key) ? 1 : 0
                 if lhs.value.lastLook != rhs.value.lastLook {
@@ -198,9 +253,18 @@ struct AgySwarmFollower: Sendable {
                 if lhsRole != rhsRole { return lhsRole < rhsRole }
                 return lhs.key < rhs.key
             }
-            .prefix(limits.membersPerCall)
+
+        var seenDuePaths: Set<String> = []
+        var dueMembers: [(key: String, value: FollowedMember)] = []
+        dueMembers.reserveCapacity(limits.membersPerCall)
+        for entry in sortedDue {
+            guard seenDuePaths.insert(entry.value.follower.path).inserted else { continue }
+            dueMembers.append(entry)
+            if dueMembers.count >= limits.membersPerCall { break }
+        }
 
         var budget = limits.memberCallBudget
+        var polledByPath: [String: FollowedMember] = [:]
         for (name, var followed) in dueMembers where budget > 0 {
             followed.lastLook = pollCount
             var follower = followed.follower
@@ -221,6 +285,7 @@ struct AgySwarmFollower: Sendable {
                 case .missing:
                     Self.backOff(
                         failures: &followed.failures, nextLook: &followed.nextLook, delays: limits.backoff, at: date)
+                    polledByPath[followed.follower.path] = followed
                     members[name] = followed
                     continue
                 case .tooLarge:
@@ -228,7 +293,10 @@ struct AgySwarmFollower: Sendable {
                 }
                 followed.failures = 0
                 if wasUnchanged, followed.hasCaughtUpOnce, clockAdvanced {
-                    followed.nextLook = date.addingTimeInterval(limits.unchangedSideFileInterval)
+                    let interval = followed.transcript.isTurnEnded
+                        ? limits.idleSideFileInterval
+                        : limits.unchangedSideFileInterval
+                    followed.nextLook = date.addingTimeInterval(interval)
                 } else {
                     followed.nextLook = nil
                 }
@@ -247,7 +315,16 @@ struct AgySwarmFollower: Sendable {
                         failures: &followed.failures, nextLook: &followed.nextLook, delays: limits.backoff, at: date)
                 }
             }
+            polledByPath[followed.follower.path] = followed
             members[name] = followed
+        }
+        if !polledByPath.isEmpty {
+            for (name, existing) in members where polledByPath[existing.follower.path] != nil {
+                if var synced = polledByPath[existing.follower.path] {
+                    synced.lastLook = pollCount
+                    members[name] = synced
+                }
+            }
         }
 
         // 4. Optional Narrator Overview (`view.json`).
@@ -258,6 +335,7 @@ struct AgySwarmFollower: Sendable {
         }
 
         refreshCompiledBoard(roster: roster)
+        lastPollUsedProjected = false
         return snapshot(isLive: true, at: date)
     }
 
@@ -308,6 +386,9 @@ struct AgySwarmFollower: Sendable {
     }
 
     func snapshot(isLive: Bool, at date: Date) -> AgySwarmSnapshot? {
+        if lastPollUsedProjected, let projectedSnapshot = buildProjectedSnapshot(isLive: isLive) {
+            return projectedSnapshot
+        }
         guard let roster, let coordinatorID = trackedCoordinatorID else { return nil }
         let transcripts = members.mapValues(\.transcript)
         let sortedNames = roster.members.keys.sorted()
@@ -431,10 +512,15 @@ struct AgySwarmFollower: Sendable {
         at date: Date,
         isCancellation: (any Error) -> Bool
     ) async {
-        nextViewLook = date.addingTimeInterval(limits.viewCheckInterval)
+        let hasActiveMember = members.contains { name, followed in
+            roster.members[name]?.isKilled != true && !followed.transcript.isTurnEnded
+        }
+        let nextInterval = hasActiveMember ? limits.viewCheckInterval : max(limits.viewCheckInterval, limits.idleSideFileInterval)
+        nextViewLook = date.addingTimeInterval(nextInterval)
         var candidatePaths: [String] = []
+        var seenPaths: Set<String> = []
         let primary = RemoteFilePath.join(swarmDir, "view.json")
-        if RemoteFilePath.isAcceptable(primary) {
+        if RemoteFilePath.isAcceptable(primary), seenPaths.insert(primary).inserted {
             candidatePaths.append(primary)
         }
         for (name, raw) in roster.members
@@ -442,7 +528,7 @@ struct AgySwarmFollower: Sendable {
             if let convID = ConversationReference.canonicalUUID(raw.conversationID) {
                 let fallback = RemoteFilePath.join(
                     AgyTranscriptLocator.folder(in: root, id: convID), "swarm_view", "view.json")
-                if RemoteFilePath.isAcceptable(fallback) {
+                if RemoteFilePath.isAcceptable(fallback), seenPaths.insert(fallback).inserted {
                     candidatePaths.append(fallback)
                 }
             }
@@ -484,5 +570,214 @@ struct AgySwarmFollower: Sendable {
         let delay = delays.isEmpty ? 0 : delays[min(failures, delays.count - 1)]
         failures += 1
         nextLook = date.addingTimeInterval(delay)
+    }
+
+    // MARK: - Projected Swarm Endpoint Consumer
+
+    private mutating func applyProjectedResponse(
+        _ response: ProjectedSwarmResponse,
+        brainDir: String,
+        coordinatorID: String
+    ) {
+        var state: ProjectedSwarmState
+        if response.reset || projectedState?.brainDir != brainDir || projectedState?.coordinatorID != coordinatorID {
+            state = ProjectedSwarmState(brainDir: brainDir, coordinatorID: coordinatorID)
+        } else if let existing = projectedState {
+            state = existing
+        } else {
+            state = ProjectedSwarmState(brainDir: brainDir, coordinatorID: coordinatorID)
+        }
+
+        state.revision = response.rev
+        if let title = response.title {
+            state.title = title
+        }
+        state.members = response.members
+        if let rawOverview = response.overview,
+            let encoded = try? JSONEncoder().encode(rawOverview)
+        {
+            state.overview = AgySwarmParser.parseOverview(encoded)
+        } else if response.reset {
+            state.overview = nil
+        }
+
+        if let channels = response.channels {
+            state.explicitChannels = channels.map {
+                AgySwarmSnapshot.Channel(
+                    name: $0.name,
+                    topic: $0.topic ?? "",
+                    createdBy: $0.createdBy ?? "",
+                    isArchived: $0.isArchived ?? false)
+            }
+        }
+
+        var didMutatePosts = response.reset || state.compiledBoard == nil
+        let sortedRosterNames = state.members.map(\.name).sorted()
+        let rosterNamesChanged = state.compiledRosterNames != sortedRosterNames
+
+        for post in response.posts {
+            let rawControl: AgySwarmParser.RawControl? = post.control.map {
+                AgySwarmParser.RawControl(
+                    op: $0.op ?? "",
+                    channel: $0.channel ?? "",
+                    topic: $0.topic ?? "",
+                    members: $0.members ?? [])
+            }
+            let effectiveControl: AgySwarmParser.RawControl?
+            if let rawControl {
+                effectiveControl = rawControl
+            } else if post.isControl == true {
+                effectiveControl = AgySwarmParser.RawControl(
+                    op: "", channel: post.channel ?? "", topic: "", members: [])
+            } else {
+                effectiveControl = nil
+            }
+            let rawLine = AgySwarmParser.RawBoardLine(
+                seq: post.seq,
+                agent: post.agent,
+                text: post.text,
+                time: post.time ?? "",
+                kind: post.kind,
+                channel: (post.channel?.isEmpty == false ? post.channel : nil) ?? AgySwarmParser.mainChannel,
+                control: effectiveControl)
+            if state.rawPostsBySeq[post.seq] != rawLine {
+                state.rawPostsBySeq[post.seq] = rawLine
+                didMutatePosts = true
+            }
+        }
+
+        if didMutatePosts || rosterNamesChanged {
+            state.orderedRawLines = state.rawPostsBySeq.keys.sorted().compactMap { state.rawPostsBySeq[$0] }
+            state.compiledBoard = AgySwarmParser.compileBoardHistory(
+                rawLines: state.orderedRawLines,
+                rosterNames: sortedRosterNames)
+            state.compiledRosterNames = sortedRosterNames
+            if didMutatePosts {
+                state.boardRevision &+= 1
+            }
+        }
+
+        if let head = response.head {
+            state.head = head
+        } else {
+            state.head = state.compiledBoard?.messages.last?.seq ?? 0
+        }
+
+        projectedState = state
+    }
+
+    private func buildProjectedSnapshot(isLive: Bool) -> AgySwarmSnapshot? {
+        guard let state = projectedState else { return nil }
+        let compiled = state.compiledBoard
+            ?? AgySwarmParser.compileBoardHistory(rawLines: [], rosterNames: state.members.map(\.name).sorted())
+        let channels = state.explicitChannels.isEmpty ? compiled.channels : state.explicitChannels
+        var systemAlerts: [AgySwarmSnapshot.SystemAlert] = []
+
+        var builtMembers: [AgySwarmSnapshot.Member] = state.members.map { raw in
+            let role = AgySwarmParser.effectiveRole(name: raw.name, storedRole: raw.role ?? "")
+            let killed = raw.isKilled ?? (raw.status?.lowercased() == "killed")
+            let failure: AgySwarmSnapshot.Failure? = isLive ? raw.failure.map {
+                let kind: AgySwarmSnapshot.FailureKind = $0.kind.lowercased() == "quota" ? .quota : .error
+                return AgySwarmSnapshot.Failure(kind: kind, detail: $0.detail ?? "")
+            } : nil
+
+            let resolvedStatus: AgySwarmSnapshot.MemberStatus
+            if killed {
+                resolvedStatus = .killed
+            } else if !isLive {
+                resolvedStatus = .waiting
+            } else if failure != nil {
+                resolvedStatus = .error
+            } else {
+                switch raw.status?.lowercased() {
+                case "working": resolvedStatus = .working
+                case "error": resolvedStatus = .error
+                case "killed": resolvedStatus = .killed
+                case "waiting": resolvedStatus = .waiting
+                default:
+                    resolvedStatus = (raw.wakeMode == "mentions" || raw.wakeMode == "anything") ? .waiting : .working
+                }
+            }
+
+            let isStuck = isLive && resolvedStatus == .working && (raw.isStuck == true)
+            let postStats = compiled.postCounts[raw.name]
+            let member = AgySwarmSnapshot.Member(
+                name: raw.name,
+                conversationID: raw.conversationId,
+                role: role,
+                model: raw.model ?? "",
+                workspaceMode: raw.workspaceMode ?? "inherit",
+                wakeMode: raw.wakeMode ?? "",
+                status: resolvedStatus,
+                isKilled: killed,
+                isStuck: isStuck,
+                steps: raw.steps ?? 0,
+                posts: raw.posts ?? postStats?.posts ?? 0,
+                unread: max(0, raw.unread ?? 0),
+                lastReadSeq: raw.lastReadSeq ?? 0,
+                lastPostSeq: raw.lastPostSeq ?? postStats?.lastSeq ?? 0,
+                activity: resolvedStatus == .working ? raw.activity : nil,
+                failure: failure,
+                channels: raw.channels ?? [])
+
+            if isLive, !member.isKilled, !member.isRoleWorker {
+                if let failure {
+                    systemAlerts.append(
+                        .init(
+                            id: "sys-\(member.name)-\(failure.kind.rawValue)",
+                            kind: failure.kind == .quota ? .quota : .error,
+                            member: member.name,
+                            conversationID: member.conversationID,
+                            detail: failure.detail))
+                } else if isStuck {
+                    systemAlerts.append(
+                        .init(
+                            id: "sys-\(member.name)-stuck",
+                            kind: .stuck,
+                            member: member.name,
+                            conversationID: member.conversationID,
+                            detail: String(localized: "No transcript updates for over 10 minutes.")))
+                }
+            }
+            return member
+        }
+
+        builtMembers.sort { lhs, rhs in
+            let lhsRank = Self.projectedMemberSortRank(lhs)
+            let rhsRank = Self.projectedMemberSortRank(rhs)
+            if lhsRank != rhsRank { return lhsRank < rhsRank }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+
+        systemAlerts.sort { lhs, rhs in
+            let lhsRank = lhs.kind == .stuck ? 1 : 0
+            let rhsRank = rhs.kind == .stuck ? 1 : 0
+            if lhsRank != rhsRank { return lhsRank < rhsRank }
+            return lhs.member.localizedStandardCompare(rhs.member) == .orderedAscending
+        }
+
+        return AgySwarmSnapshot(
+            id: state.coordinatorID,
+            title: state.title,
+            head: state.head,
+            members: builtMembers,
+            messages: compiled.messages,
+            boardPosts: compiled.boardPosts,
+            knownPostSeqs: compiled.knownPostSeqs,
+            boardRevision: state.boardRevision,
+            channels: channels,
+            systemAlerts: systemAlerts,
+            overview: state.overview,
+            isLive: isLive)
+    }
+
+    private static func projectedMemberSortRank(_ member: AgySwarmSnapshot.Member) -> Int {
+        if member.isCoordinator { return 0 }
+        switch member.status {
+        case .error: return 1
+        case .working: return 2
+        case .waiting: return member.isRoleWorker ? 4 : 3
+        case .killed: return 5
+        }
     }
 }

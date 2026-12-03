@@ -1,0 +1,545 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import Heeler
+
+@Suite("Projected transcript client & swarm consumer")
+struct ProjectedTranscriptClientTests {
+    private static let root = "/home/dev/.gemini/antigravity-cli"
+    private static let coordinatorID = "48193a76-cd29-4463-9c08-1cf07508f016"
+    private static let workerAID = "83ccc706-d98a-4c67-86d0-94f0b02dede6"
+    private static let workerBID = "85fb0bbd-9028-4126-8326-a282415c0407"
+    private static let baseDate = Date(timeIntervalSince1970: 1_780_000_020)
+
+    @Test func tailPageSinceBlobAndGzipOverTransportBridge() async throws {
+        let requests = Mutex<[ProjectedTranscriptClient.BridgeRequest]>([])
+        let largeBlob = Data(String(repeating: "B", count: 8192).utf8)
+
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                requests.withLock { $0.append(req) }
+                switch req.path {
+                case "/v1/health":
+                    return .init(
+                        statusCode: 200,
+                        headers: ["Content-Type": "application/json"],
+                        body: Data(#"{"ok":true,"version":1,"pid":4242}"#.utf8)
+                    )
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "/Users/sam/.claude/projects/demo/session.jsonl",
+                      "fileSize": 52428800,
+                      "totalRows": 120,
+                      "nextSeq": 120,
+                      "rows": [
+                        {
+                          "seq": 118,
+                          "byteOff": 50000000,
+                          "byteLen": 420,
+                          "type": "user",
+                          "role": "user",
+                          "ts": "2026-12-03T01:00:00Z",
+                          "text": "Investigate memory retention",
+                          "tools": [],
+                          "images": []
+                        },
+                        {
+                          "seq": 119,
+                          "byteOff": 50000420,
+                          "byteLen": 1310720,
+                          "type": "assistant",
+                          "role": "assistant",
+                          "ts": "2026-12-03T01:00:05Z",
+                          "text": "Found large base64 screenshot and tool output. \(String(repeating: "x", count: 1400))",
+                          "tools": [
+                            {
+                              "name": "bash",
+                              "summary": "cat giant.log",
+                              "blob": { "offset": 50001000, "length": 8192, "bytes": 8192 }
+                            }
+                          ],
+                          "images": [
+                            {
+                              "blob": { "offset": 50009192, "length": 1300000, "bytes": 1300000 }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                    """
+                    let gz = try ProjectedGzipCodec.gzip(Data(json.utf8))
+                    return .init(
+                        statusCode: 200,
+                        headers: ["Content-Type": "application/json", "Content-Encoding": "gzip"],
+                        body: gz
+                    )
+                case "/v1/page":
+                    let json = """
+                    {
+                      "path": "/Users/sam/.claude/projects/demo/session.jsonl",
+                      "fileSize": 52428800,
+                      "totalRows": 120,
+                      "before": 118,
+                      "hasMore": true,
+                      "rows": [
+                        {
+                          "seq": 117,
+                          "byteOff": 49999000,
+                          "byteLen": 1000,
+                          "type": "assistant",
+                          "role": "assistant",
+                          "ts": "2026-12-03T00:59:50Z",
+                          "text": "Older page row"
+                        }
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/since":
+                    let json = """
+                    {
+                      "path": "/Users/sam/.claude/projects/demo/session.jsonl",
+                      "fileSize": 52429200,
+                      "totalRows": 121,
+                      "nextSeq": 121,
+                      "reset": false,
+                      "rows": [
+                        {
+                          "seq": 120,
+                          "byteOff": 52428800,
+                          "byteLen": 400,
+                          "type": "assistant",
+                          "role": "assistant",
+                          "ts": "2026-12-03T01:00:10Z",
+                          "text": "Incremental append"
+                        }
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/blob":
+                    let gz = try ProjectedGzipCodec.gzip(largeBlob)
+                    return .init(
+                        statusCode: 200,
+                        headers: ["Content-Type": "application/octet-stream", "Content-Encoding": "gzip"],
+                        body: gz
+                    )
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        #expect(await client.isAvailable())
+        let health = try #require(await client.health())
+        #expect(health == ProjectedIndexHealth(ok: true, version: 1, pid: 4242))
+
+        let tail = try await client.tail(path: "/Users/sam/.claude/projects/demo/session.jsonl", limit: 50)
+        #expect(tail.totalRows == 120)
+        #expect(tail.nextSeq == 120)
+        #expect(tail.hasMore == true)
+        #expect(tail.rows.count == 2)
+        #expect(tail.rows[1].tools?.first?.blob == ProjectedBlobRef(offset: 50001000, length: 8192, bytes: 8192))
+        #expect(tail.rows[1].images?.first?.blob == ProjectedBlobRef(offset: 50009192, length: 1300000, bytes: 1300000))
+
+        let page = try await client.page(path: "/Users/sam/.claude/projects/demo/session.jsonl", before: 118, limit: 50)
+        #expect(page.hasMore == true)
+        #expect(page.before == 118)
+        #expect(page.rows.map(\.seq) == [117])
+
+        let since = try await client.since(path: "/Users/sam/.claude/projects/demo/session.jsonl", after: 119, limit: 200)
+        #expect(since.reset == false)
+        #expect(since.nextSeq == 121)
+        #expect(since.rows.map(\.seq) == [120])
+
+        let blob = try await client.blob(
+            path: "/Users/sam/.claude/projects/demo/session.jsonl",
+            offset: 50001000,
+            length: 8192
+        )
+        #expect(blob == largeBlob)
+
+        let captured = requests.withLock { $0 }
+        #expect(captured.allSatisfy { $0.headers["Accept-Encoding"] == "gzip" })
+    }
+
+    @Test func healthUnavailableTriggersGracefulFallbackAndRecoversAfterInvalidation() async throws {
+        let shouldFail = Mutex(true)
+        let callCount = Mutex(0)
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                callCount.withLock { $0 += 1 }
+                if shouldFail.withLock({ $0 }) {
+                    return .init(statusCode: 503, body: Data("unavailable".utf8))
+                }
+                if req.path == "/v1/health" {
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":99}"#.utf8))
+                }
+                return .init(
+                    statusCode: 200,
+                    body: Data(#"{"path":"/tmp/a.jsonl","fileSize":10,"totalRows":1,"nextSeq":1,"rows":[]}"#.utf8)
+                )
+            },
+            configuration: .init(negativeHealthTTL: 60)
+        )
+
+        #expect(await client.isAvailable() == false)
+        #expect(await client.tailIfAvailable(path: "/tmp/a.jsonl") == nil)
+        #expect(await client.pageIfAvailable(path: "/tmp/a.jsonl", before: 1) == nil)
+        #expect(await client.sinceIfAvailable(path: "/tmp/a.jsonl", after: 0) == nil)
+        #expect(await client.blobIfAvailable(path: "/tmp/a.jsonl", offset: 0, length: 10) == nil)
+        #expect(await client.swarmIfAvailable(brain: "/tmp/brain", afterRev: 0) == nil)
+        // Negative health cache prevents hammering /v1/health while TTL has not elapsed.
+        #expect(callCount.withLock { $0 } == 1)
+
+        shouldFail.withLock { $0 = false }
+        await client.invalidateHealth()
+        let tail = try #require(await client.tailIfAvailable(path: "/tmp/a.jsonl"))
+        #expect(tail.totalRows == 1)
+    }
+
+    @Test func httpOverSocketBridgeParsesChunkedAndGzippedHTTP1Response() async throws {
+        let payloadJSON = """
+        {"path":"/tmp/t.jsonl","fileSize":4096,"totalRows":2,"nextSeq":2,"rows":[{"seq":0,"byteOff":0,"byteLen":100,"role":"user","text":"hi \(String(repeating: "z", count: 1200))"}]}
+        """
+        let gzPayload = try ProjectedGzipCodec.gzip(Data(payloadJSON.utf8))
+        let rawRequests = Mutex<[String]>([])
+
+        let client = ProjectedTranscriptClient(
+            transport: .httpOverSocketBridge(bearerToken: "tok-123") { raw in
+                rawRequests.withLock { $0.append(String(decoding: raw, as: UTF8.self)) }
+                let part1 = gzPayload.prefix(40)
+                let part2 = gzPayload.dropFirst(40)
+                var response = Data(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n"
+                        .utf8
+                )
+                response.append(Data("\(String(part1.count, radix: 16))\r\n".utf8))
+                response.append(part1)
+                response.append(Data("\r\n\(String(part2.count, radix: 16))\r\n".utf8))
+                response.append(part2)
+                response.append(Data("\r\n0\r\n\r\n".utf8))
+                return response
+            }
+        )
+
+        let tail = try await client.tail(path: "/tmp/t.jsonl", limit: 25)
+        #expect(tail.totalRows == 2)
+        #expect(tail.rows.count == 1)
+        let sent = try #require(rawRequests.withLock { $0.first })
+        #expect(sent.contains("GET /v1/tail?path=/tmp/t.jsonl&limit=25 HTTP/1.1"))
+        #expect(sent.contains("Accept-Encoding: gzip"))
+        #expect(sent.contains("Authorization: Bearer tok-123"))
+    }
+
+    @Test func urlSessionHTTPTransportSendsQueryAndBearerToken() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockProjectedHTTPProtocol.self]
+        let session = URLSession(configuration: config)
+        MockProjectedHTTPProtocol.seenRequests.withLock { $0.removeAll() }
+
+        let baseURL = try #require(URL(string: "http://127.0.0.1:49152"))
+        let client = ProjectedTranscriptClient(baseURL: baseURL, session: session, bearerToken: "secret")
+
+        let since = try await client.since(path: "/Users/sam/.claude/a.jsonl", after: 5, limit: 100)
+        #expect(since.reset == true)
+        #expect(since.nextSeq == 0)
+
+        let recorded = try #require(MockProjectedHTTPProtocol.seenRequests.withLock { $0.first })
+        #expect(recorded.url?.path == "/v1/since")
+        #expect(recorded.value(forHTTPHeaderField: "Authorization") == "Bearer secret")
+        #expect(recorded.value(forHTTPHeaderField: "Accept-Encoding") == "gzip")
+    }
+
+    @Test func blobRejectsRequestsExceedingSixteenMegabytes() async throws {
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { _ in Issue.record("Should not issue transport request"); return .init(statusCode: 500, body: Data()) }
+        )
+        do {
+            _ = try await client.blob(path: "/tmp/x.jsonl", offset: 0, length: (16 * 1024 * 1024) + 1)
+            Issue.record("Expected blobTooLarge")
+        } catch let error as ProjectedTranscriptClientError {
+            #expect(error == .blobTooLarge((16 * 1024 * 1024) + 1))
+        }
+    }
+
+    @Test func agySwarmFollowerUsesProjectedEndpointWithZeroSFTPAndFallsBackGracefully() async throws {
+        let files = VirtualHostFiles()
+        let swarmDir = "\(Self.root)/brain/\(Self.coordinatorID)/.system_generated/swarm"
+        await files.write(#"{"title":"SFTP Fallback","members":{}}"#, at: "\(swarmDir)/members.json")
+
+        let pollCallRevs = Mutex<[Int]>([])
+        let shouldDropProjected = Mutex(false)
+
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                if shouldDropProjected.withLock({ $0 }) {
+                    return .init(statusCode: 503, body: Data())
+                }
+                if req.path == "/v1/health" {
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":7}"#.utf8))
+                }
+                guard req.path == "/v1/swarm" else {
+                    return .init(statusCode: 404, body: Data())
+                }
+                let afterRev = URLComponents(string: req.pathAndQuery)?
+                    .queryItems?.first(where: { $0.name == "afterRev" })?
+                    .value.flatMap(Int.init) ?? 0
+                pollCallRevs.withLock { $0.append(afterRev) }
+
+                let payload: String
+                if afterRev == 0 {
+                    payload = """
+                    {
+                      "brain": "\(Self.root)/brain/\(Self.coordinatorID)",
+                      "swarmDir": "\(swarmDir)",
+                      "title": "10x Perf Swarm",
+                      "rev": 3,
+                      "reset": true,
+                      "head": 2,
+                      "members": [
+                        {
+                          "name": "coordinator",
+                          "conversationId": "\(Self.coordinatorID)",
+                          "role": "coordinator",
+                          "model": "gemini-4-neon-high",
+                          "workspaceMode": "inherit",
+                          "wakeMode": "anything",
+                          "status": "waiting",
+                          "isKilled": false,
+                          "isStuck": false,
+                          "steps": 4,
+                          "posts": 1,
+                          "unread": 0,
+                          "lastReadSeq": 2,
+                          "lastPostSeq": 1,
+                          "channels": ["main"]
+                        },
+                        {
+                          "name": "worker-a",
+                          "conversationId": "\(Self.workerAID)",
+                          "role": "worker",
+                          "model": "gemini-4-hydrogen-high",
+                          "workspaceMode": "branch",
+                          "wakeMode": "mentions",
+                          "status": "working",
+                          "isKilled": false,
+                          "isStuck": false,
+                          "steps": 12,
+                          "posts": 1,
+                          "unread": 0,
+                          "lastReadSeq": 2,
+                          "lastPostSeq": 2,
+                          "activity": "Indexing transcript",
+                          "channels": ["main"]
+                        }
+                      ],
+                      "channels": [{"name": "perf", "topic": "Speedups", "createdBy": "coordinator", "isArchived": false}],
+                      "posts": [
+                        {"seq": 1, "rev": 1, "agent": "coordinator", "text": "@worker-a Build index.", "time": "2026-12-03 01:00:00", "kind": "brief", "channel": "main"},
+                        {"seq": 2, "rev": 3, "agent": "worker-a", "text": "@coordinator [done] Index ready.", "time": "2026-12-03 01:05:00", "channel": "perf"}
+                      ],
+                      "overview": {"headline": "Index active", "phase": {"label": "Build", "index": 1, "total": 2}}
+                    }
+                    """
+                } else {
+                    payload = """
+                    {
+                      "brain": "\(Self.root)/brain/\(Self.coordinatorID)",
+                      "title": "10x Perf Swarm",
+                      "rev": 4,
+                      "reset": false,
+                      "head": 3,
+                      "members": [
+                        {
+                          "name": "coordinator",
+                          "conversationId": "\(Self.coordinatorID)",
+                          "role": "coordinator",
+                          "status": "waiting",
+                          "isKilled": false
+                        },
+                        {
+                          "name": "worker-a",
+                          "conversationId": "\(Self.workerAID)",
+                          "role": "worker",
+                          "status": "waiting",
+                          "isKilled": false,
+                          "steps": 14,
+                          "posts": 2
+                        }
+                      ],
+                      "posts": [
+                        {"seq": 3, "rev": 4, "agent": "worker-a", "text": "@coordinator Verified.", "time": "2026-12-03 01:06:00", "channel": "main"}
+                      ]
+                    }
+                    """
+                }
+                return .init(statusCode: 200, body: Data(payload.utf8))
+            },
+            configuration: .init(negativeHealthTTL: 60)
+        )
+
+        var follower = AgySwarmFollower()
+        let fetcher = AgySwarmFollower.projectedFetcher(using: client)
+
+        let snap1 = try #require(
+            await follower.poll(
+                root: Self.root,
+                coordinatorID: Self.coordinatorID,
+                hasSwarmHint: true,
+                files: files.hostFiles(),
+                at: Self.baseDate,
+                isCancellation: { _ in false },
+                projectedSwarm: fetcher
+            )
+        )
+        #expect(snap1.title == "10x Perf Swarm")
+        #expect(snap1.postCount == 2)
+        #expect(snap1.overview?.headline == "Index active")
+        #expect(snap1.members.first(where: { $0.name == "worker-a" })?.activity == "Indexing transcript")
+        #expect(await files.statuses.isEmpty)
+        #expect(await files.reads.isEmpty)
+
+        let snap2 = try #require(
+            await follower.poll(
+                root: Self.root,
+                coordinatorID: Self.coordinatorID,
+                hasSwarmHint: true,
+                files: files.hostFiles(),
+                at: Self.baseDate.addingTimeInterval(1),
+                isCancellation: { _ in false },
+                projectedSwarm: fetcher
+            )
+        )
+        #expect(pollCallRevs.withLock { $0 } == [0, 3])
+        #expect(snap2.postCount == 3)
+        #expect(snap2.boardPosts.map(\.seq) == [1, 2, 3])
+        #expect(snap2.boardRevision > snap1.boardRevision)
+        #expect(await files.statuses.isEmpty)
+
+        // When projected endpoint becomes unavailable, follower falls back to SFTP cleanly.
+        shouldDropProjected.withLock { $0 = true }
+        await client.invalidateHealth()
+        let fallback = try #require(
+            await follower.poll(
+                root: Self.root,
+                coordinatorID: Self.coordinatorID,
+                hasSwarmHint: true,
+                files: files.hostFiles(),
+                at: Self.baseDate.addingTimeInterval(2),
+                isCancellation: { _ in false },
+                projectedSwarm: fetcher
+            )
+        )
+        #expect(fallback.title == "SFTP Fallback")
+        #expect(!(await files.statuses.isEmpty))
+    }
+
+    @Test func agySwarmFollowerDeduplicatesPathsAndPrioritizesActiveMembersOverIdle() async throws {
+        let files = VirtualHostFiles()
+        let swarmDir = "\(Self.root)/brain/\(Self.coordinatorID)/.system_generated/swarm"
+        let sharedTranscript = "\(Self.root)/brain/\(Self.workerAID)/.system_generated/logs/transcript.jsonl"
+        let activeTranscript = "\(Self.root)/brain/\(Self.workerBID)/.system_generated/logs/transcript.jsonl"
+
+        // Worker A1 and A2 share conversation_id (duplicate transcript path); Worker B is active.
+        await files.write(
+            """
+            {
+              "title": "Dedup Test",
+              "members": {
+                "worker-a1": { "conversation_id": "\(Self.workerAID)", "role": "worker", "wake_mode": "mentions" },
+                "worker-a2": { "conversation_id": "\(Self.workerAID)", "role": "worker", "wake_mode": "mentions" },
+                "worker-b": { "conversation_id": "\(Self.workerBID)", "role": "worker", "wake_mode": "mentions" }
+              }
+            }
+            """,
+            at: "\(swarmDir)/members.json"
+        )
+        await files.write(
+            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE"}"# + "\n",
+            at: sharedTranscript
+        )
+        await files.write(
+            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"/tmp/a\""}}]}"# + "\n",
+            at: activeTranscript
+        )
+
+        var follower = AgySwarmFollower()
+        var limits = AgySwarmFollower.Limits()
+        limits.membersPerCall = 2
+        limits.idleSideFileInterval = 20
+
+        // Poll 1: worker-a1 and worker-b should both be read (deduped so worker-a2 does NOT consume a slot).
+        let snap1 = try #require(
+            await follower.poll(
+                root: Self.root,
+                coordinatorID: Self.coordinatorID,
+                hasSwarmHint: true,
+                files: files.hostFiles(),
+                limits: limits,
+                at: Self.baseDate,
+                isCancellation: { _ in false }
+            )
+        )
+        #expect(snap1.members.count == 3)
+        let sharedReadsPoll1 = await files.reads.filter { $0.path == sharedTranscript }.count
+        let activeReadsPoll1 = await files.reads.filter { $0.path == activeTranscript }.count
+        #expect(sharedReadsPoll1 == 1)
+        #expect(activeReadsPoll1 == 1)
+
+        // Poll 2 (1s later): worker-a1/a2 are caught up & idle (backed off 20s), while active worker-b advances.
+        await files.write(
+            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"/tmp/a\""}}]}"#
+                + "\n"
+                + #"{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"/tmp/b\""}}]}"#
+                + "\n",
+            at: activeTranscript
+        )
+        let snap2 = try #require(
+            await follower.poll(
+                root: Self.root,
+                coordinatorID: Self.coordinatorID,
+                hasSwarmHint: true,
+                files: files.hostFiles(),
+                limits: limits,
+                at: Self.baseDate.addingTimeInterval(1),
+                isCancellation: { _ in false }
+            )
+        )
+        #expect(snap2.members.first(where: { $0.name == "worker-b" })?.steps == 2)
+        // Shared idle transcript stayed backed off (not re-read on poll 2).
+        #expect(await files.reads.filter { $0.path == sharedTranscript }.count == 1)
+    }
+}
+
+private final class MockProjectedHTTPProtocol: URLProtocol, @unchecked Sendable {
+    static let seenRequests = Mutex<[URLRequest]>([])
+
+    override class func canInit(with _: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.seenRequests.withLock { $0.append(request) }
+        guard let url = request.url,
+              let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+              )
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(
+            self,
+            didLoad: Data(#"{"fileSize":0,"totalRows":0,"nextSeq":0,"reset":true,"rows":[]}"#.utf8)
+        )
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
