@@ -580,6 +580,10 @@ struct InputShortcutStripPresentationTests {
                 toggleKeyboard: {}, switchKeyboard: {}, keyboardControl: TerminalKeyboardControl(),
                 sendQuickKey: { _ in }, paste: { _ in }, showComposer: {}, restoreComposerThen: { $0() })
             let measurement = BarMeasurement()
+            // A test window exactly matching the folded scene rotated by 90° is
+            // normalized to portrait by UIKit. Keep the navigation stack in its
+            // root controller and reserve the extra backing space outside it.
+            let backingInset: CGFloat = width == 678 ? 100 : 0
             func content(keyboardUp: Bool) -> some View {
                 MountedDetail(keyboardUp: keyboardUp, interactions: interactions, measurement: measurement)
                     .environment(\.movesConsoleTabsForTyping, keyboardUp)
@@ -588,6 +592,8 @@ struct InputShortcutStripPresentationTests {
                     .transaction { $0.disablesAnimations = true }
                     .dynamicTypeSize(.large)
                     .defaultAppStorage(defaults)
+                    .background { KeyboardLayoutProbe(tag: 70302).allowsHitTesting(false) }
+                    .padding(.bottom, backingInset)
             }
 
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -596,26 +602,19 @@ struct InputShortcutStripPresentationTests {
             let host = UIHostingController(rootView: content(keyboardUp: false))
             host.safeAreaRegions = []
             host.traitOverrides.horizontalSizeClass = width >= 669 && width != 678 ? .regular : .compact
-            let heights = [390: 844, 430: 932, 466: 678, 669: 951, 678: 466, 744: 1133, 951: 669]
-            let height = try #require(heights[width])
-            let viewport = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
-            // UIKit normalizes a 678×466 window back to portrait on a folded portrait
-            // scene. Host the exact viewport as a child so the scene need not rotate.
-            let owner = UIViewController()
-            window.rootViewController = owner
+            window.rootViewController = host
             window.makeKeyAndVisible()
             defer {
                 window.isHidden = true
                 previous?.makeKeyAndVisible()
             }
-            window.frame = CGRect(origin: .zero, size: CGSize(
-                width: viewport.width, height: max(viewport.height, scene.coordinateSpace.bounds.height)))
-            owner.addChild(host)
-            owner.view.addSubview(host.view)
-            host.view.frame = viewport
-            host.didMove(toParent: owner)
+            let heights = [390: 844, 430: 932, 466: 678, 669: 951, 678: 466, 744: 1133, 951: 669]
+            let height = try #require(heights[width])
+            let viewport = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
+            window.frame = CGRect(origin: .zero, size: CGSize(width: viewport.width, height: viewport.height + backingInset))
             window.layoutIfNeeded()
-            let bounds = host.view.convert(host.view.bounds, to: window)
+            let probe = try #require(host.view.viewWithTag(70302))
+            let bounds = probe.convert(probe.bounds, to: window)
             try #require(bounds == viewport && window.bounds.contains(bounds), "Viewport \(bounds), window \(window.bounds)")
 
             func switcher(keyboardUp: Bool, restingTop: CGFloat? = nil) async throws -> TerminalAgentSwitcherBar {
