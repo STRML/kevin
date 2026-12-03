@@ -65,8 +65,28 @@ struct SwarmRoomBoardTests {
 
         #expect(board.posts.count == 20)
         let bytes = board.posts.reduce(0) { $0 + $1.text.utf8.count }
-        #expect(bytes <= 20 * (SwarmPost.previewLimit + 4), "retained \(bytes) bytes of post text")
+        #expect(bytes <= 20 * SwarmPost.previewLimit, "retained \(bytes) bytes of post text")
         #expect(board.posts.allSatisfy { $0.text.hasSuffix("…") })
+    }
+
+    @Test(arguments: ["\u{1F600}", "e\u{0301}", "\u{4E2D}"])
+    func thePreviewBudgetsUTF8BytesAndCutsOnAScalarBoundaryWhateverTheCharacter(unit: String) {
+        let body = String(repeating: unit, count: 5_000)
+        var board = SwarmRoomBoard()
+        board.merge([message("1-0", body)])
+
+        let text = board.posts[0].text
+        #expect(text.utf8.count <= SwarmPost.previewLimit, "\(text.utf8.count) bytes for \(unit.unicodeScalars.map(\.value))")
+        #expect(text.hasSuffix("…"))
+        #expect(!text.unicodeScalars.contains("\u{FFFD}"), "a scalar was cut in half")
+    }
+
+    @Test func oneCharacterMadeOfThousandsOfCombiningMarksStillFitsTheBudget() {
+        let body = "e" + String(repeating: "\u{0301}", count: 600_000)
+        var board = SwarmRoomBoard()
+        board.merge([message("1-0", body)])
+
+        #expect(board.posts[0].text.utf8.count <= SwarmPost.previewLimit)
     }
 
     @Test func idsThatAreNotNumberedSortBeforeNumberedOnesAndNumbersBeyondIntRangeStillOrder() {

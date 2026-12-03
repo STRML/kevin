@@ -44,13 +44,24 @@ extension SwarmPost {
 }
 
 extension SwarmPost {
-    /// The most of a body a CLI post keeps. The Board shows a few lines of a post, and a record can run to a mebibyte, so
-    /// the rest is dropped when the post is made.
+    /// The most UTF-8 bytes of a body a CLI post keeps, its ellipsis included. The Board shows a few lines of a post, and
+    /// a record can run to a mebibyte, so the rest is dropped when the post is made.
     static let previewLimit = 2_000
 
     fileprivate static func preview(of body: String) -> String {
         guard body.utf8.count > previewLimit else { return body }
-        return String(body.prefix(previewLimit)) + "…"
+        let ellipsis: Unicode.Scalar = "…"
+        let budget = previewLimit - UTF8.width(ellipsis)
+        var kept = String.UnicodeScalarView()
+        var used = 0
+        for scalar in body.unicodeScalars {
+            let width = UTF8.width(scalar)
+            guard used + width <= budget else { break }
+            kept.append(scalar)
+            used += width
+        }
+        kept.append(ellipsis)
+        return String(kept)
     }
 }
 
