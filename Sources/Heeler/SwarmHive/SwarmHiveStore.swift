@@ -16,6 +16,8 @@ final class SwarmHiveStore {
     private(set) var board = SwarmRoomBoard()
     /// Whether a tail read has succeeded yet, so an empty Board can tell no posts from not yet read.
     private(set) var hasLoadedPosts = false
+    /// Why the last tail read failed, until one succeeds.
+    private(set) var postsError: String?
 
     @ObservationIgnored private let client: @Sendable () async throws -> SwarmRoomsClient?
     @ObservationIgnored private var latest = 0
@@ -53,9 +55,21 @@ final class SwarmHiveStore {
     func refreshPosts() async {
         latestPostsTicket += 1
         let ticket = latestPostsTicket
-        guard let client = try? await client(), let posts = try? await client.recent(room: room),
-            ticket == latestPostsTicket, !Task.isCancelled
-        else { return }
+        let posts: [SwarmRoomMessage]
+        do {
+            guard let client = try await client() else {
+                guard ticket == latestPostsTicket, !Task.isCancelled else { return }
+                postsError = String(localized: "Swarm is unavailable on this Host.")
+                return
+            }
+            posts = try await client.recent(room: room)
+        } catch {
+            guard ticket == latestPostsTicket, !Task.isCancelled else { return }
+            postsError = (error as? SwarmRoomsError)?.errorDescription ?? String(localized: "Could not load the posts.")
+            return
+        }
+        guard ticket == latestPostsTicket, !Task.isCancelled else { return }
+        postsError = nil
         var latest = latestPosts
         for post in posts { latest[post.sender] = post }
         if let present = hive?.memberIDs { latest = latest.filter { present.contains($0.key) } }

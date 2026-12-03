@@ -121,6 +121,28 @@ struct SwarmCardsTests {
         #expect(store.board.posts.map(\.text) == ["one", "two", "three"])
     }
 
+    @Test func aTailReadThatFailsSaysWhyUntilOneSucceedsAndAnUnavailableSwarmSaysSo() async {
+        let host = Host(roster: "[]", tail: #"{"id":"1-0","from":"a","to":"b","body":"kept"}"# + "\n")
+        let failing = FailingSwitch()
+        let store = SwarmHiveStore(room: "alpha", client: { failing.failing ? nil : host.client })
+
+        failing.failing = true
+        await store.refreshPosts()
+        #expect(store.postsError != nil)
+        #expect(!store.hasLoadedPosts)
+
+        failing.failing = false
+        await store.refreshPosts()
+        #expect(store.postsError == nil)
+        #expect(store.hasLoadedPosts)
+        #expect(store.board.posts.count == 1)
+
+        failing.failing = true
+        await store.refreshPosts()
+        #expect(store.postsError != nil, "a later failure is shown, and the board it had stays")
+        #expect(store.board.posts.count == 1)
+    }
+
     @Test func aFailedPostsReadKeepsTheLastPostsItHad() async {
         let host = Host(roster: "[]", tail: #"{"id":"1-0","from":"a","to":"b","body":"kept"}"# + "\n")
         let failing = FailingSwitch()

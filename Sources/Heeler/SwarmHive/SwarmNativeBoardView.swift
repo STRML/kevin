@@ -27,7 +27,9 @@ struct SwarmNativeBoardView: View {
     @ViewBuilder
     private var content: some View {
         if store.board.isEmpty {
-            if store.hasLoadedPosts {
+            if let error = store.postsError {
+                Text(verbatim: error).foregroundStyle(.errorInk)
+            } else if store.hasLoadedPosts {
                 ContentUnavailableView(
                     "No Posts Yet", systemImage: "bubble.left.and.bubble.right",
                     description: Text("Posts members send in this room appear here."))
