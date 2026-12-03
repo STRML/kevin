@@ -1915,6 +1915,141 @@ struct AgentComposerStoreTests {
                 checkoutPath: "/work/Project",
                 isLinkedWorktree: false))
     }
+
+    @Test func blockedWriteInOptionAllowsComposerSendWithCarriageReturn() async throws {
+        let scrolledPrompt = ScreenFixture.synthetic([
+            "Test question from Claude: did this prompt appear?",
+            "↑ 2. No, wrong thing",
+            "› 3. \u{1B}[7mT\u{1B}[27mype something.",
+            "  4. Chat about this",
+            "\u{1B}[90mEnter to select · ↑/↓ to navigate · Esc to cancel\u{1B}[0m",
+        ])
+        let state = TerminalWriteInDetector.detect(screen: scrolledPrompt, dialog: nil, program: .claude)
+        #expect(state.hasBlockedDialog)
+        let active = try #require(state.activeTarget)
+        #expect(active.optionNumber == 3)
+        #expect(active.label == "Type something.")
+        #expect(active.isFocusedOnScreen)
+        #expect(active.hasActiveCursor)
+        #expect(ComposerDeliveryPolicy.terminal.blockedRefusal(for: .blocked, fallbackWriteIn: active) == nil)
+
+        var writes: [Data] = []
+        let input = TerminalInputController()
+        _ = input.beginSession { writes.append($0) }
+        let checkedSend = BlockedRefusingCheckedSend()
+        let transport = ScriptedTransport()
+        let store = AgentComposerStore(
+            target: "w1:p1", initialStatus: .blocked, checkedSend: checkedSend
+        ) { params in
+            try await transport.promptAgent(params)
+        }
+        store.bindAttachInput(input)
+        store.updateWriteInState(state)
+        #expect(store.activeWriteInPrompt?.optionNumber == 3)
+        #expect(store.writeInPlaceholder == "Answer option 3…")
+
+        store.replaceDraft(with: "Yes")
+        let result = await store.send(policy: .terminal)
+
+        #expect(result == .submittedViaAttach)
+        #expect(checkedSend.calls == 0)
+        #expect(store.notice == nil)
+        #expect(store.draft.isEmpty)
+        #expect(writes == [Data("Yes".utf8), Data([0x0D])])
+        #expect(input.userMessageIndex.entries.map(\.rawText) == ["Yes"])
+        #expect(await transport.agentPromptParams.isEmpty)
+    }
+
+    @Test func tappingUnfocusedWriteInOptionFocusesRowThenSubmitsAnswer() async throws {
+        let unfocused = TerminalWriteInTarget(
+            optionNumber: 3,
+            ordinal: 3,
+            label: "Other",
+            program: .claude,
+            isFocusedOnScreen: false,
+            hasActiveCursor: false,
+            focusKeys: ["3"])
+        let state = TerminalWriteInState(activeTarget: nil, availableTargets: [unfocused], hasBlockedDialog: true)
+
+        var writes: [Data] = []
+        let input = TerminalInputController()
+        _ = input.beginSession { writes.append($0) }
+        let checkedSend = BlockedRefusingCheckedSend()
+        let store = AgentComposerStore(
+            target: "w1:p1", initialStatus: .blocked, checkedSend: checkedSend
+        ) { _ in throw TransportError.cancelled }
+        store.bindAttachInput(input)
+
+        TerminalWriteInBridge.update(state: state, for: input, focusHandler: nil)
+        #expect(store.activeWriteInPrompt == nil)
+        #expect(TerminalWriteInBridge.activate(unfocused, requestFocus: true, for: input))
+        #expect(store.writeInFocusRequests == 1)
+        #expect(store.activeWriteInPrompt?.optionNumber == 3)
+        #expect(store.canDismissWriteInPrompt)
+
+        store.replaceDraft(with: "Custom value")
+        let result = await store.send(policy: .terminal)
+
+        #expect(result == .submittedViaAttach)
+        #expect(checkedSend.calls == 0)
+        #expect(store.tappedWriteInTarget == nil)
+        #expect(writes == [Data("3".utf8), Data("Custom value".utf8), Data([0x0D])])
+    }
+
+    @Test func nonWriteInBlockedDialogStillRefusesComposerWithAgentBlocked() async {
+        let permission = ScreenFixture.synthetic([
+            "❯ 1. Yes",
+            "  2. No",
+            "\u{1B}[90mEsc to cancel\u{1B}[0m",
+        ])
+        let state = TerminalWriteInDetector.detect(screen: permission, dialog: nil, program: .claude)
+        #expect(state.activeTarget == nil)
+        #expect(state.availableTargets.isEmpty)
+        #expect(
+            ComposerDeliveryPolicy.terminal.blockedRefusal(for: .blocked, fallbackWriteIn: state.activeTarget)
+                == .agentBlocked)
+
+        var writes: [Data] = []
+        let input = TerminalInputController()
+        _ = input.beginSession { writes.append($0) }
+        let checkedSend = BlockedRefusingCheckedSend()
+        let store = AgentComposerStore(
+            target: "w1:p1", initialStatus: .blocked, checkedSend: checkedSend
+        ) { _ in throw TransportError.cancelled }
+        store.bindAttachInput(input)
+        store.updateWriteInState(state)
+        store.replaceDraft(with: "Yes")
+
+        let result = await store.send(policy: .terminal)
+
+        #expect(result == .refused(.agentBlocked))
+        #expect(store.notice?.refusal == .agentBlocked)
+        #expect(store.notice?.refusal.message == "The Agent is waiting for an answer. Answer it first.")
+        #expect(store.draft == "Yes")
+        #expect(writes.isEmpty)
+        #expect(checkedSend.calls == 1)
+    }
+
+    @Test func writeInDetectorRecognizesFreeTextOptionLabels() {
+        for label in ["Type something.", "Type something", "Other", "Custom...", "Write your own", "Write-in..."] {
+            #expect(TerminalWriteInDetector.isWriteInLabel(label), "\(label)")
+        }
+        for label in ["Yes", "No, wrong thing", "Chat about this", "Submit answers"] {
+            #expect(!TerminalWriteInDetector.isWriteInLabel(label), "\(label)")
+        }
+    }
+}
+
+@MainActor
+private final class BlockedRefusingCheckedSend: CheckedComposerSend {
+    private(set) var calls = 0
+
+    func send(
+        _ text: String, route: ComposerRoute, attach: AgentAttachStore?, verifying: ComposerWriteVerification?
+    ) async -> CheckedSendOutcome {
+        calls += 1
+        return .refused(.agentBlocked)
+    }
 }
 
 private struct ComposerDropStagingFixture {

@@ -923,4 +923,80 @@ extension TerminalDialogTapTests {
         #expect(writes.clicks == 2)
         #expect(confirmation.attempt?.failed == false)
     }
+
+    @Test func dialogLayoutTrackerSurvivesTransientUnverifiedFrameDuringLiveTick() throws {
+        let before = try read(try questionScreen())
+        let ticked = try questionScreen { $0[0] = "Working (2m 5s, 1 file)" }
+        let early = try read(ticked, shown: try questionScreen())
+        #expect(!early.layout.verified)
+        #expect(early.layout.targets.isEmpty)
+
+        let attachment = CmuxAttachment(surfaceID: "s1", id: "0123456789abcdef0123456789abcdef")
+        var tracker = TerminalDialogLayoutTracker()
+        _ = tracker.applyRefresh(
+            dialog: before.dialog,
+            screen: try questionScreen(),
+            program: .claude,
+            newLayout: before.layout,
+            attachment: attachment,
+            tracksMouse: true)
+        _ = tracker.arm.tap(.option(2), now: .now)
+        #expect(tracker.activationTarget(for: .option(2), in: before.dialog.fingerprint)?.activationColumn == 5)
+        #expect(tracker.canAnswer(.option(2), in: before.dialog.fingerprint) != nil)
+
+        // A transient mismatch during a live tick must not clear armed choice or drop Send target.
+        let update = tracker.applyRefresh(
+            dialog: early.dialog,
+            screen: ticked,
+            program: .claude,
+            newLayout: early.layout,
+            attachment: attachment,
+            tracksMouse: true)
+        #expect(!update.armedNotice)
+        #expect(tracker.arm.choice == .option(2))
+        #expect(tracker.activationTarget(for: .option(2), in: before.dialog.fingerprint)?.activationColumn == 5)
+        #expect(tracker.canAnswer(.option(2), in: before.dialog.fingerprint) != nil)
+    }
+
+    @Test func localLiveTreatsNilScrollbarAsLiveWhenGridShowsLiveRows() {
+        var liveGrid = CmuxGrid(columns: 80, rows: 24, scrollbackRows: 0, historyRows: 0)
+        liveGrid.anchor = "screen"
+        #expect(liveGrid.showsLiveRows)
+        #expect(
+            TerminalDialogLayoutTracker.isLocalLive(
+                grid: liveGrid, usesAlternateScreen: false, scrollbar: nil, mapperRows: 24))
+        #expect(
+            TerminalDialogLayoutTracker.isLocalLive(
+                grid: liveGrid, usesAlternateScreen: false, scrollbar: (total: 80, offset: 56, len: 24), mapperRows: 24))
+        #expect(
+            !TerminalDialogLayoutTracker.isLocalLive(
+                grid: liveGrid, usesAlternateScreen: false, scrollbar: (total: 80, offset: 20, len: 24), mapperRows: 24))
+    }
+
+    @Test func writeInDetectorCoversFocusedAndUnfocusedClaudeAndAgyFixtures() throws {
+        let focusedScreen = try ScreenFixture.screen("claude-12-c4-q2-digit3")
+        let focusedDialog = try #require(BlockedDialogParser.parse(focusedScreen, program: .claude).dialog)
+        let focusedState = TerminalWriteInDetector.detect(
+            screen: focusedScreen, dialog: focusedDialog, program: .claude)
+        let active = try #require(focusedState.activeTarget)
+        #expect(active.optionNumber == 3)
+        #expect(active.label == "Type something.")
+        #expect(active.isFocusedOnScreen)
+
+        let unfocusedScreen = try ScreenFixture.screen("claude-11-c4-q2")
+        let unfocusedDialog = try #require(BlockedDialogParser.parse(unfocusedScreen, program: .claude).dialog)
+        let unfocusedState = TerminalWriteInDetector.detect(
+            screen: unfocusedScreen, dialog: unfocusedDialog, program: .claude)
+        #expect(unfocusedState.activeTarget == nil)
+        let option3 = try #require(unfocusedState.target(for: .option(3)))
+        #expect(option3.label == "Type something.")
+        #expect(!option3.isFocusedOnScreen)
+        #expect(option3.focusKeys == ["3"])
+
+        let agyScreen = try ScreenFixture.screen("agy-100-ask-question-multiselect-62x41")
+        let agyDialog = try #require(BlockedDialogParser.parse(agyScreen, program: .agy).dialog)
+        let agyState = TerminalWriteInDetector.detect(screen: agyScreen, dialog: agyDialog, program: .agy)
+        let writeIn = try #require(agyState.availableTargets.first)
+        #expect(writeIn.label == "Write-in...")
+    }
 }
