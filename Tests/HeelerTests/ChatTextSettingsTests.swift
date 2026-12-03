@@ -603,13 +603,14 @@ final class ChatReadingCaptureTests: XCTestCase {
         var blocks: [[Line]] = []
     }
 
-    private func mount(_ markdown: String, size: CGSize, reading: ChatReadingStyle, scale: DynamicTypeSize = .large) throws
+    private func mount(_ markdown: String, size: CGSize, reading: ChatReadingStyle, scale: DynamicTypeSize = .large,
+                       includeSession: Bool = false) throws
         -> (window: UIWindow, host: UIView, lines: [[Line]]) {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         let report = Reading()
         let padding = ChatTimelineMetrics.horizontalPadding
-        let material = ChatMarkdownView(blocks: ChatMarkdown.blocks(from: markdown))
+        let body = ChatMarkdownView(blocks: ChatMarkdown.blocks(from: markdown))
             .padding(.horizontal, padding)
             .padding(.trailing, 18)
             .environment(\.chatReadingStyle, reading)
@@ -627,6 +628,18 @@ final class ChatReadingCaptureTests: XCTestCase {
                 Color.clear.onAppear { report.blocks = blocks }.onChange(of: blocks) { _, value in report.blocks = value }
             }
             .fixedSize(horizontal: false, vertical: true)
+        let session = ConsoleAgent(hostID: UUID(), hostName: "MacBook", agent: Agent(
+            terminalID: "sample", kind: "claude", title: "Canvas Physics Engine Troubleshooting", status: .working,
+            workspaceID: "w", tabID: "t", paneID: "p", cwd: "/work", revision: 1),
+            workspaceLabel: nil, repositoryCheckout: nil)
+        let material = VStack(alignment: .leading, spacing: 0) {
+            if includeSession {
+                AgentDetailHeader(palette: .system, isExpanded: .constant(true), onBack: {},
+                                  title: AgentDetailHeaderTitle(session), catchUp: .updating)
+                    .frame(height: 62)
+            }
+            body
+        }
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .background(Color(uiColor: .systemBackground))
             .environment(\.colorScheme, .dark)
@@ -658,7 +671,7 @@ final class ChatReadingCaptureTests: XCTestCase {
         for size in [CGSize(width: 466, height: 678), CGSize(width: 390, height: 844), CGSize(width: 669, height: 951)] {
             for (name, style) in [("legacy", ChatReadingStyle.inherited), ("chat", .proportional),
                                   ("terminal-font", .terminal(.jetBrainsMono, points: 8))] {
-                let (window, host, _) = try mount(fixture, size: size, reading: style)
+                let (window, host, _) = try mount(fixture, size: size, reading: style, includeSession: true)
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = 3
                 let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
