@@ -3692,10 +3692,11 @@ struct OffscreenTerminalSurfaceRetentionTests {
         let inputQueue = TerminalAttachInputQueue()
         let store = AttachTerminalStore(target: "cmux:p1") { _, handler in
             let session = TerminalAttachSession(output: { stream }, input: inputQueue) {
+                inputQueue.finish()
                 continuation.finish()
             }
             let inputReader = Task {
-                for await input in inputQueue.events {
+                while let input = await inputQueue.next() {
                     if case .resize = input {
                         continuation.yield(Data("\u{1B}[2Jcmux-grid".utf8))
                     }
