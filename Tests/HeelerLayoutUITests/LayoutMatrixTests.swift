@@ -264,8 +264,14 @@ final class LayoutMatrixTests: XCTestCase {
             try ready(element("swarms.hive.bee.coordinator"), "heeler-cmux native hive with roster")
         }
         try tap(app.segmentedControls["swarms.room.mode"].buttons["Board"], "Open heeler-cmux board")
+        try both("swarms-board") { try ready(element("swarms.board.openTerminal"), "heeler-cmux native Board with Open in terminal") }
+        try tap(element("swarms.board.openTerminal"), "Open in terminal")
         _ = try probe([], scene: "Live heeler-cmux board terminal", wait: .boardLive)
         try both("swarms") { try ready(element("swarms.keyboard"), "Swarms board keyboard controls") }
+        try tap(element("swarms.room.back"), "Back from the terminal board to the Board")
+        try ready(element("swarms.board.openTerminal"), "Back returns to the native Board")
+        try tap(element("swarms.room.back"), "Back from the Board to Rooms")
+        try ready(room, "Back returns to Rooms")
     }
 
     func testTerminalSettings() throws {
@@ -334,7 +340,7 @@ final class LayoutMatrixTests: XCTestCase {
         collect(snapshot, frame: frame, controls: &controls, keyboards: &keyboards, inventory: &inventory)
         let sceneName = "\(scene)/\(orientation)"
         var issues = Self.missingOrClipped(try requiredControls(scene), inventory: inventory, screen: frame)
-        if scene == "swarms-picker" || scene == "swarms-hive" {
+        if scene == "swarms-picker" || scene == "swarms-hive" || scene == "swarms-board" {
             for id in ["swarms.keyboard", "swarms.keys.expand"] where inventory[id] != nil {
                 issues.append("unexpected terminal control \(id)")
             }
@@ -474,6 +480,7 @@ final class LayoutMatrixTests: XCTestCase {
         case "chat-question": return header + [["chat.blocked.minimize"]]
         case "swarms-picker": return [["swarms.host"], ["swarms.room.heeler-cmux"]]
         case "swarms-hive": return [["swarms.host"], ["swarms.room.back"], ["swarms.room.mode"], ["swarms.room.nativeToggle"]]
+        case "swarms-board": return [["swarms.host"], ["swarms.room.back"], ["swarms.room.mode"], ["swarms.board.openTerminal"]]
         case "swarms": return [["swarms.host"], ["swarms.room.back"], ["swarms.room.mode"], ["swarms.keyboard"], ["swarms.keys.expand"]]
         case "settings-keys": return [["settings.keys.native-row"], ["settings.keys.top-navigation"]]
         default: throw Failure(message: "No required controls for \(scene)")
