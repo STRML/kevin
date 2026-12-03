@@ -1,43 +1,153 @@
 # Changelog
 
-All notable changes to Heeler are documented in this file.
+All notable changes to Kevin and upstream Heeler are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-Entries reference the pull request that made the change.
+Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history below.
 
 ## [Unreleased]
 
-### Fixed
+### Added
 
-- Antigravity prompts now trigger push notifications and mark the agent as **Needs attention**, while idle Antigravity panes clear stale **Working** badges when hook sessions are no longer running. (Kevin build 54)
-- GitHub tab recovers cleanly from transient read failures, timeouts, and host reconnects instead of getting stuck on `"Reading…"` skeleton rows. (Kevin build 54)
-- Paste key in the quick-key bar stays visible with a dimmed clipboard icon when the clipboard is empty or holds an image, without prompting for paste access. (Kevin build 54)
-- Antigravity and cmux agents now carry real activity timestamps and sort strictly by recency across workspaces instead of sinking to the bottom. (Kevin build 54)
-- Opening an Antigravity Chat no longer runs the app out of memory within seconds while another screen waits for the Chat to load. (Kevin build 53)
+- Mac-side `kevind` WebSocket control plane (`GET /v1/ws`) and `/v1/unread` watermark sync in Host Helper (`0.5.25`), paired with iOS `KevindWebSocketClient` and conflict-free LWW unread sync across iPhone, Duo, and iPad. (Kevin build 55)
+- Rewrote `README.md` for `herdr`-free `cmux` + `agy`, Swarms, Duo, and 10x perf, structured Kevin release notes in `CHANGELOG.md`, and added the Build Host 3 dark-mode screenshot capture pipeline (`scripts/kevin-studio/capture-readme-screenshots.sh`, `docs/kevin-screenshots.md`). (Kevin build 55)
 
 ### Changed
 
-- Chat bounds in-memory projection caches, enables browse-window eviction by default, prunes hidden chat stores proactively, prioritizes cold-open restores, and pairs with Host Helper 0.5.24's local SQLite transcript indexer to slash memory and wire traffic. (Kevin build 54)
-- Agents list uses a compact 3-line default row showing title and time, workspace, host, git diff and status, plus the last message preview while preserving vertical space. (Kevin build 54)
-- Agent detail header title pill keeps balanced horizontal breathing room on the Duo cover screen instead of squeezing short titles into a tight circle. (Kevin build 54)
-- Chat uses tighter text and lists, tints inline code, and can use your Terminal font from the More menu. (Kevin build 52)
-- Antigravity previews in Agents and collapsed workspaces show the words you typed. (Kevin build 52)
-- Chat keeps the session title visible while it refreshes and shows a small spinner beside it. (Kevin build 52)
-- Keep the agent switcher above the keyboard while typing in Chat or Terminal. Open console navigation from the top left of the Agents list. (Kevin build 52)
+- Split GitHub tab multi-search GraphQL loads into concurrent single-search requests (`first: 15`) with adaptive fallback to `8` on HTTP 502/504 or timeout, avoiding GitHub's 10-second edge timeout (`10.67 s` -> `4.53 s` measured on 127 open PRs). (Kevin build 55)
+- Compact Agent row metadata resolves repository and subfolder names for linked worktree roots without falling through to `.claude/worktrees/...`. (Kevin build 55)
+- Deduplicated redundant `ConsoleStore.rebuild()` ticks and reduced Chat timeline scroll/append CPU and memory churn. (Kevin build 55)
 
-- Choose Recent Activity, Workspace, Host, or Name in the Agents filter. The list and switcher share that order and keep pins first. Recent Activity uses the age shown on each row, including the last pane output for cmux Pi and Oh My Pi agents. (Kevin build 51)
-- Scrolling a full-screen program (Claude Code, Antigravity) goes back to whole rows, so the screen never shows blank space while it waits for the Mac. The pixel-smooth slide is behind **Settings › Terminal › Pixel scrolling (experimental)**, off by default. (Kevin build 50)
+### Fixed
+
+- Fixed iPhone Duo inner/outer terminal viewport grid sizing across posture changes and Agents filter popover clipping on compact screens. (Kevin build 55)
+
+## [Kevin 0.1.18 (Builds 46-54)]
+
+### Build 54
+
+#### Added
+
+- Tap a web link (`http://` or `https://`, including soft-wrapped URLs) in any terminal view to confirm opening it in your default browser.
+- Verified `375/375` tests passing across `27` suites on Build Host 3.
+
+#### Changed
+
+- Chat bounds in-memory projection caches (`ChatImageThumbnailCache`, `HistoryRowStore`, `AgyStep`/`CodexRolloutRecord` decoding, and swarm member caches), enables browse-window eviction by default, prunes hidden chat stores proactively via LRU, prioritizes cold-open restores, and pairs with Host Helper `0.5.24`'s local SQLite WAL transcript indexer (`178x` JSON / `2,339x` gzip wire reduction, `0.48 ms` p50 tail). Cuts 52 MB Claude chat peak RAM from `71.3 MB` to `30.0 MB` (`25.3 MB` end relieved) and lowers older-history scroll frame gap from `53.9 ms` to `16.7 ms` (60 fps).
+- Agents list uses a compact 3-line default row showing title and time, workspace, host, git diff and status, plus the last message preview while preserving vertical space.
+- Agent detail header title pill keeps balanced horizontal breathing room on the Duo cover screen (`466 x 678` pt) instead of squeezing short titles into a tight circle.
+
+#### Fixed
+
+- Antigravity prompts trigger push notifications and mark the agent as **Needs attention**, while idle Antigravity panes clear stale **Working** badges when hook sessions are no longer running.
+- GitHub tab recovers cleanly from transient read failures, timeouts, and host reconnects instead of getting stuck on `"Reading..."` skeleton rows.
+- Paste key in the quick-key bar stays visible with a dimmed clipboard icon when the clipboard is empty or holds an image, without prompting for paste access.
+- Antigravity and cmux agents carry real activity timestamps and sort strictly by recency across workspaces instead of sinking to the bottom.
+
+### Build 53
+
+#### Added
+
+- Mark any Agent read or unread from its swipe actions or context menu, **Mark All Read** from the Agents list menu or filter popover, and filter the Agents list by **Unread**.
+
+#### Fixed
+
+- Opening an Antigravity Chat no longer runs the app out of memory within seconds while another screen waits for the Chat to load.
+
+### Build 52
+
+#### Changed
+
+- Chat uses tighter text and lists, tints inline code, and can use your Terminal font from the More menu.
+- Antigravity previews in Agents and collapsed workspaces show the words you typed.
+- Chat keeps the session title visible while it refreshes and shows a small spinner beside it.
+- Keep the agent switcher above the keyboard while typing in Chat or Terminal. Open console navigation from the top left of the Agents list.
+
+#### Fixed
+
+- Keep the rightmost Host column visible when a terminal fits its text to the screen. Late cell measurements no longer trigger a second zoom from stale dimensions.
+
+### Build 51
+
+#### Changed
+
+- Choose **Recent Activity**, **Workspace**, **Host**, or **Name** in the Agents filter. The list and switcher share that order and keep pins first. Recent Activity uses the age shown on each row, including the last pane output for cmux Pi and Oh My Pi agents.
+
+#### Fixed
+
+- Fixed a crash when Ghostty reported a new cell size while the Terminal was fitting a Host's column limit. This could also happen while viewing Chat.
+- On the folded iPhone Duo, Chat and Terminal share the clock's row. The title shortens to leave room for the buttons.
+
+### Build 50
+
+#### Added
+
+- TestFlight builds keep the stack of a main thread that stops answering for half a second, sampled every 100 ms for up to ten seconds, with the build, the open tab, the Chat's program and how much of its transcript is held, the memory in use, and the last marks. A **Memory** report is written when the app's memory passes half and three quarters of its limit, so a kill leaves a trail. Reports are written as they happen and copied to the Mac on the next launch; `scripts/symbolicate-diagnostic.py` turns one into function names with the build's dSYM.
+
+#### Changed
+
+- Scrolling a full-screen program (Claude Code, Antigravity) goes back to whole rows, so the screen never shows blank space while it waits for the Mac. The pixel-smooth slide is behind **Settings > Terminal > Pixel scrolling (experimental)**, off by default.
+
+#### Fixed
+
+- On the folded iPhone Duo in portrait, Chat and Agent Terminal place the title, Back, surface switch, and More together below the clock. Long titles truncate between the buttons.
+
+### Build 49
+
+#### Fixed
+
+- Keep the insertion caret visible when several new lines are typed in quick succession in the Agent composer.
+
+### Build 48
+
+#### Added
+
+- Pick a swarm from large rows on the **Swarms** tab, each showing who is online, working or blocked, when the room last spoke, and a **Stalled** mark. Open an archived room read-only. A room opens as a hexagon hive drawn by the app (each hexagon at least 44 pt; tap one for its state and recent posts) or as the CLI's terminal hive, **Cards**, or **Board**, and Kevin remembers your choice.
+- Use the key row under the **Swarms** board: arrows, Enter, Esc, Tab, Shift-Tab, and the board's own shortcuts (`Space`, `m`, `b`, `/`, `?`), with the same hide and show setting as the Agent terminal and a button that opens the full keyboard.
+- See Kevin's own crashes, hangs, and CPU or disk-write exceptions in **Settings > Diagnostics**, with the type, signal, and top frames of each, and share one as a file. iOS hands them over at the next launch. Kevin copies each once to `~/Library/Logs/Kevin/diagnostics` on a connected Mac Host. TestFlight builds also note when the main thread stalls for 2 seconds, and which tab was open.
+
+#### Changed
+
+- Chat keeps your selected question answers and Heads up choices visible while cmux confirms them. If a response stays unconfirmed for five seconds, **Not delivered** offers **Retry**.
+
+#### Fixed
+
+- The Agent switcher and terminal keyboard controls get a full-width row below the header while typing, so the Chat and More buttons leave the keyboard toggle accessible.
+- Paste uses the same rounded square and fill as the other Agent quick keys in light and dark appearance.
+- The Agent composer grows to five lines and scrolls longer drafts as you type. Drag inside the draft to read earlier lines, including on the iPhone Duo cover screen.
+
+### Build 47
+
+#### Added
+
+- Answer Claude Code's **Heads up** tips above the Chat composer or tap a numbered choice in the cmux terminal while Claude continues working.
+
+#### Changed
+
+- Settings is always a tab. Hosts moved into it: open **Hosts** from the first row of Settings, which carries the Host updates badge.
+
+#### Fixed
+
+- Reach every tab from the sidebar with the keyboard up. The iPad sidebar's menu and a menu in the iPhone list's navigation bar list Agents, Terminals, GitHub, Usage, and Settings, and picking one switches to it.
+- Every Agent on a cmux Host shows a status (`Blocked`, `Error`, `Working`, or `Idle` when cmux reports nothing), so the **Agent Status** filter counts add up to the Agents listed.
+
+### Build 46
+
+#### Added
+
+- Choose **Display** in an Agent's menu to adjust Chat text, Terminal zoom, and spacing across the app. Compact is the default. The iPhone Composer puts its controls beside the draft and keeps more of the conversation visible with the keyboard open.
+
+### Builds 43-45 (Fork baseline)
+
+#### Added
+
+- Forked from upstream Heeler (`70f33a855`) with Kevin identity, dog icon, `com.samuelreed.kevin*` bundle IDs, `group.com.samuelreed.kevin.shared` app group, `kevin://` URL scheme, and `kevin/host-helper` (`com.samuelreed.kevin.host-helper`) so Kevin installs beside Heeler.
+- Direct `cmux` backend over SSH (`CmuxTransport`, `CmuxGridEncoder`, `CmuxHostLoop`) with Host Helper notification replay and no `herdr` or `herdr-core` dependency.
+- Direct Mac-to-APNs push delivery using your own `.p8` key (`0600`), removing the third-party push relay default and hosted documentation links.
+
+## [Upstream Heeler Unreleased]
 
 ### Added
-
-- Tap a web link in any terminal view to confirm opening it in your default browser. (Kevin build 54)
-- Mark any Agent read or unread from its swipe actions or context menu, **Mark All Read** from the Agents list menu or filter popover, and filter the Agents list by **Unread**. (Kevin build 53)
-- Pick a swarm from large rows on the Swarms tab, each showing who is online, working or blocked, when the room last spoke, and a **Stalled** mark. Open an archived room read-only. A room opens as a hexagon hive drawn by the app (each hexagon at least 44 pt, tap one for its state and recent posts) or as the CLI's terminal hive, **Cards** or **Board**, and Heeler remembers your choice. (Kevin build 48)
-- Use the key row under the **Swarms** board: arrows, Enter, Esc, Tab, ⇧Tab and the board's own shortcuts (Space, `m`, `b`, `/`, `?`), with the same hide and show setting as the Agent terminal and a button that opens the full keyboard. (Kevin build 48)
-- See Kevin's own crashes, hangs and CPU or disk-write exceptions in **Settings › Diagnostics**, with the type, signal and top frames of each, and share one as a file. iOS hands them over at the next launch. Kevin copies each once to `~/Library/Logs/Kevin/diagnostics` on a connected Mac Host. TestFlight builds also note when the main thread stalls for 2 seconds, and which tab was open. (Kevin build 48)
-- TestFlight builds now keep the stack of a main thread that stops answering for half a second, sampled every 100 ms for up to ten seconds, with the build, the open tab, the Chat's program and how much of its transcript is held, the memory in use and the last marks. A **Memory** report is written when the app's memory passes half and three quarters of its limit, so a kill leaves a trail. Reports are written as they happen and copied to the Mac on the next launch; `scripts/symbolicate-diagnostic.py` turns one into function names with the build's dSYM. (Kevin build 50)
-- Answer Claude Code’s **Heads up** tips above the Chat composer or tap a numbered choice in the cmux terminal while Claude continues working. (Kevin build 47)
-- Choose **Display** in an Agent’s menu to adjust Chat text, Terminal zoom, and spacing across the app. Compact is the default. The iPhone Composer puts its controls beside the draft and keeps more of the conversation visible with the keyboard open. (Kevin build 46)
 
 - Tap **Stop** in an Antigravity CLI Agent's **Chat** on macOS and Linux Rex Hosts once Heeler has identified its conversation, as on other Hosts. Stop interrupts the turn and then ends the background commands that turn started, through Antigravity CLI's `/tasks`. A command Heeler can't end is named under the Composer with how to stop it in the terminal. (PR #917)
 - See Changes totals in the Agents list, the branch and totals on the Agent detail's status line, and the branch on **By Workspace** repository cards for Rex Agents on macOS and Linux. (PR #909)
@@ -65,8 +175,6 @@ Entries reference the pull request that made the change.
 
 ### Changed
 
-- Chat keeps your selected question answers and Heads up choices visible while cmux confirms them. If a response stays unconfirmed for five seconds, **Not delivered** offers **Retry**. (Kevin build 48)
-- Settings is always a tab. Hosts moved into it: open **Hosts** from the first row of Settings, which carries the Host updates badge. (Kevin build 47)
 - Show an Agent detail that is waiting for its Host to connect, reconnect or list its Agents as a link from your iPhone or iPad to the Host, where it was a card over the terminal background. The header already sits where Chat and the terminal put theirs, with the Host's name and server kind where the Agent's title will be and room kept for the Agent's buttons, so nothing in it moves when the Agent arrives. Right after launch the detail shows only its background while Heeler reads saved Chats, so a saved Chat no longer opens after a moment of **Connecting…**. An Agent's or Terminal's own **Connecting…**, **Reconnecting…**, **Restarting…** and **Opening Terminal…** show the same link in place of their card, and states with buttons, such as **Session Ended**, keep theirs. (PR #927)
 - Send from **Chat** and answer Blocked cards in a conversation picked with **Choose a Conversation** on a Rex Host, as on herdr-core and tmux. Each write first checks that the same Agent and conversation still hold the terminal, and Heeler drops the choice if a message you send doesn't appear in it. **Stop** still needs a conversation Heeler identified on its own. (PR #909)
 - Check before **Stop** in **Chat** on herdr-core and tmux Hosts that the turn Chat shows is still running in that conversation, as on Rex Hosts, including a conversation picked with **Choose a Conversation** unless it is a Codex one, since Codex can run a side chat's turn in the same terminal. If the terminal moved to another conversation or the turn ended, Stop presses nothing and says so. A Chat that shows no turn yet stops as before. (PR #909, PR #916)
@@ -84,18 +192,6 @@ Entries reference the pull request that made the change.
 
 ### Fixed
 
-- Keep the rightmost Host column visible when a terminal fits its text to the screen. Late cell measurements no longer trigger a second zoom from stale dimensions. (Kevin build 52)
-
-- Fixed a crash when Ghostty reported a new cell size while the Terminal was fitting a Host’s column limit. This could also happen while viewing Chat. (Kevin build 51)
-- On the folded iPhone Duo, Chat and Terminal share the clock’s row. The title shortens to leave room for the buttons. (Kevin build 51)
-
-- On the folded iPhone Duo in portrait, Chat and Agent Terminal place the title, Back, surface switch and More together below the clock. Long titles truncate between the buttons. (Kevin build 50)
-- The Agent switcher and terminal keyboard controls get a full-width row below the header while typing, so the Chat and More buttons leave the keyboard toggle accessible. (Kevin build 48)
-- Paste uses the same rounded square and fill as the other Agent quick keys in light and dark appearance. (Kevin build 48)
-- The Agent composer grows to five lines and scrolls longer drafts as you type. Drag inside the draft to read earlier lines, including on the iPhone Duo cover screen. (Kevin build 48)
-- Keep the insertion caret visible when several new lines are typed in quick succession in the Agent composer. (Kevin build 49)
-- Reach every tab from the sidebar with the keyboard up. The iPad sidebar's menu and a new menu in the iPhone list's navigation bar list Agents, Terminals, GitHub, Usage and Settings, and picking one switches to it. (Kevin build 47)
-- Every Agent on a cmux Host now shows a status. One that cmux says needs input, has failed or is waiting shows as Blocked, Error or Working, and one cmux reports nothing for shows as Idle, so the **Agent Status** filter counts add up to the Agents listed. (Kevin build 47)
 - Load a conversation left open in **Chat** when Heeler comes back after a long time away. Chat could keep loading until you switched to the terminal and back. (PR #935)
 - Improve SSH, tmux, Rex, and Chat reliability: prevent Jump Host outbound stalls and busy-spins, bound slow-link SFTP write chunks to 128 KiB so cancelled uploads keep the SSH session healthy, clamp jittered reconnect delays to `maxDelay`, flush tmux control-client writes before acknowledging pane input, serialize Rex terminal size-ownership leaves ahead of later takes, flush Console rebuilds immediately after Composer Stop, avoid flushing stale cached Chat directories before host-key revalidation, guard cached Chat restore against evidence-rejected sessions while preserving offline Saved Chats, and treat an Amp foreground change during plugin installation as a foreground change rather than an unidentified error. (PR #920)
 - Answer Oh My Pi 19.2.1's HTML `<form>` `ask` prompts directly from the **Chat** Blocked card, including radio and checkbox groups, `<select>` dropdowns and multi-select lists, single-line text and number inputs, multi-line textareas, custom `Other` answers, adding or editing a radio or checkbox option's note from the card, multi-question review pages, and two-step **Stop** cancellation. (PR #930)
@@ -1109,7 +1205,7 @@ Entries reference the pull request that made the change.
 - Return to the Console from an Agent's More menu. Back to Console does
   what swiping in from the left edge does, so the way back no longer
   depends on knowing the gesture; the Agent keeps running on the Host. (#439)
-- Give a Host more than one route — its LAN address for home, say, and an
+- Give a Host more than one route - its LAN address for home, say, and an
   overlay network or Jump Host for everywhere else. Add Route in Edit Host;
   Heeler tries every route each time it connects and keeps the first that
   reaches the Host, starting routes over this device's own network a moment
@@ -1466,7 +1562,7 @@ Entries reference the pull request that made the change.
   with Tailscale SSH on port 22. A `pair.json` the plugin cannot honor is
   named in the pair checklist instead of quietly reverting to 22, and a
   checked tailnet address on a Host that is serving Tailscale SSH is called
-  out there too — before the QR appears, rather than as a failure on the
+  out there too - before the QR appears, rather than as a failure on the
   phone. (#355)
 
 ### Fixed
@@ -1485,7 +1581,7 @@ Entries reference the pull request that made the change.
 - A message sent to an Agent the app had just launched no longer fails with
   "herdr rejected the message: agent wX:pY is not an active named agent".
   herdr 0.8.0+ answers `agent.start` while the pane's agent is still booting,
-  and the Console's post-start wait only checks that the Agent's row exists —
+  and the Console's post-start wait only checks that the Agent's row exists -
   so the first prompt typed into the fresh Agent's tab could beat the agent's
   registration on the Host, and herdr refused the send even though the pane
   id was correct; leaving the Agent and returning was what made sending work.
@@ -1495,12 +1591,12 @@ Entries reference the pull request that made the change.
   the budget is spent and never retrying a genuinely absent Agent
   (`agent_not_found`). (#368)
 - A message sent to an Agent the app had just launched no longer fails with
-  "The Host is not connected." Launching an Agent — a new Workspace's Agent in
-  particular — makes the Console subscribe to that pane's status events, and
+  "The Host is not connected." Launching an Agent - a new Workspace's Agent in
+  particular - makes the Console subscribe to that pane's status events, and
   when the Host's connection has gone quiet or degraded during the launch,
   that subscription swap silently replaces the SSH transport. The Console kept
-  reporting the Host as connected while every Host-scoped request — the
-  composer's send included — was refused for the seconds the replacement dial
+  reporting the Host as connected while every Host-scoped request - the
+  composer's send included - was refused for the seconds the replacement dial
   took, and the first message typed into the fresh Agent's tab died inside
   that window; leaving the Agent and returning was what made sending work.
   Host-scoped requests now wait for the replacement transport instead of
@@ -1508,7 +1604,7 @@ Entries reference the pull request that made the change.
   at once with the real cause when the session is suspended, stopped on an
   action-required failure, or visibly reconnecting. A caller that reaches the
   degraded transport before the session notices also gets one redial-and-retry
-  instead of a phantom "The Host is not connected." — the case the launch
+  instead of a phantom "The Host is not connected." - the case the launch
   window kept producing. (#368)
 - Manually adding a Host (or finishing Scan to Pair) no longer loses the
   "Trust this Host?" alert. Navigation into onboarding waits until the add
@@ -1808,7 +1904,7 @@ Entries reference the pull request that made the change.
   and `.agents/skills` at the project root and home.
 
 - Skills catalogues for thirteen more kinds, each probing its CLI's
-  documented directories — Antigravity, Cline, GitHub Copilot CLI, Devin
+  documented directories - Antigravity, Cline, GitHub Copilot CLI, Devin
   CLI, Droid, Grok Build, Hermes Agent, Kilo Code, Kimi CLI, OMP, Kiro CLI,
   Qoder CLI, Qwen Code; Gemini CLI, Amp, Mastra Code, and Maki stay out by
   design.
@@ -1817,7 +1913,7 @@ Entries reference the pull request that made the change.
   on a status row that now follows the terminal theme's luminance. (#236)
 
 - The Composer suggests discovered Skills inline while an invocation prefix
-  is typed, and the More menu gains a searchable Skill picker — both insert
+  is typed, and the More menu gains a searchable Skill picker - both insert
   the command into the draft without sending. (#234)
 
 - Open Terminal in Agent detail's More menu: an interactive shell in the
@@ -1930,7 +2026,7 @@ Entries reference the pull request that made the change.
   fonts, and the rest of the audited inventory. The catalogue fails loudly
   when a notice is missing or malformed. (#161; PR #170)
 
-- The Keys keyboard's three panes — control keys, Snippets, Appearance — now
+- The Keys keyboard's three panes - control keys, Snippets, Appearance - now
   swipe. Dragging sideways anywhere on the pane moves it under the finger, the
   tab bar lights the pane being pulled in, and letting go snaps to it; the tabs
   still work as taps. Control keys now send when the finger lifts rather than
@@ -1939,11 +2035,11 @@ Entries reference the pull request that made the change.
 
 - Settings now carries an Appearance picker for the app itself: System, Light,
   or Dark. System follows iOS as before and remains the default; the other two
-  pin the whole app — Console, sheets, and terminals — to one appearance, and
+  pin the whole app - Console, sheets, and terminals - to one appearance, and
   the choice sticks across launches.
 
 - Switch Agents without leaving the terminal: a row along the bottom of the
-  terminal lists every Agent with its live status — Working agents pulse — and
+  terminal lists every Agent with its live status - Working agents pulse - and
   scrolls horizontally. It stays put whether the keyboard is up or down, so
   switching Agents no longer means raising the keyboard first, and tapping one
   attaches with the keyboard exactly as it was. A keyboard button pinned at
@@ -2030,15 +2126,15 @@ Entries reference the pull request that made the change.
   herdr once before giving up; when that attempt itself failed, the checks
   used to report "the herdr server is not running" and drop the forwarding
   half of the diagnosis. Since a typical macOS Host keeps herdr at
-  `~/.local/bin` or `/opt/homebrew/bin` — neither on the default `PATH` of an
-  SSH command — that hit exactly the Hosts most likely to need the forwarding
+  `~/.local/bin` or `/opt/homebrew/bin` - neither on the default `PATH` of an
+  SSH command - that hit exactly the Hosts most likely to need the forwarding
   advice. (#125)
 
 - Hosts no longer need `socat`. Heeler now reaches herdr's socket over an SSH
   stream-local forward instead of launching a remote helper per request, so
   SSH access and a running herdr server are the whole prerequisite. The socat
   path field is gone from Add/Edit Host, the onboarding checklist has dropped
-  its "socat installed" row, and existing Hosts carry over untouched — nothing
+  its "socat installed" row, and existing Hosts carry over untouched - nothing
   to reconfigure. If a Host's SSH server has stream-local forwarding turned
   off (it is on by default), the checks now say so. (#122)
 
@@ -2051,7 +2147,7 @@ Entries reference the pull request that made the change.
 - The pairing plugin's id and display name are now both `heeler` (the id was
   `herdr-mobile.pairing`, the display name `Heeler Pairing`). Hosts still
   running the plugin under an old id keep working: Notification Registration
-  matches the installed id — current first, then legacy — and writes into
+  matches the installed id - current first, then legacy - and writes into
   that plugin's own config directory, so updating the plugin
   (`herdr plugin install ZingerLittleBee/Heeler/plugin --ref main --yes`) can
   happen whenever convenient. After updating it, redo Notification
@@ -2079,16 +2175,16 @@ Entries reference the pull request that made the change.
 - The Agent detail screen's More menu no longer duplicates Settings; that
   entry stays in the Console toolbar.
 
-- Working agents in the Console list now show a live "solving" orb — a
+- Working agents in the Console list now show a live "solving" orb - a
   dotted sphere whose bands twist and click back into place (ported from
-  Jakub Antalik's MIT-licensed thinking-orbs) — instead of the static blue
+  Jakub Antalik's MIT-licensed thinking-orbs) - instead of the static blue
   Working capsule. Reduced-motion users get a still frame. (PR #106)
 
 - The Agent list now sorts Done above Working and Working above Idle, in the
   Console and in the terminal's Agent row alike, so finished work surfaces
   next to the Blocked agents that still lead the list. Status colours moved
-  onto herdr's own palette — green for Done, yellow for Working, red for
-  Blocked, grey for Idle — so the phone and the TUI agree on what a colour
+  onto herdr's own palette - green for Done, yellow for Working, red for
+  Blocked, grey for Idle - so the phone and the TUI agree on what a colour
   means.
 
 - The Agent Name field on the New Agent form is now optional: empty names the
@@ -2149,7 +2245,7 @@ Entries reference the pull request that made the change.
 - A Host that is reconnecting no longer tells you its Agent has gone. The
   session screen said "This Agent's pane is no longer reported" whenever the
   Agent list emptied, which a dropped connection does exactly as a closed
-  pane does — so the app reported a permanent loss at the moment it was
+  pane does - so the app reported a permanent loss at the moment it was
   successfully recovering. It now says the connection dropped and is being
   re-established, and that there is nothing for you to do, which is the
   truth: nothing here needs you. A Host that failed for a reason only you
@@ -2157,7 +2253,7 @@ Entries reference the pull request that made the change.
   still says so. (#154)
 
 - The app no longer quits outright if two parts of the terminal screen read
-  one Attach session at the same time — a stale view left behind by a screen
+  one Attach session at the same time - a stale view left behind by a screen
   transition was enough. The live terminal now keeps running untouched, and
   the duplicate reader is turned away with "Another terminal is already open
   on this Host." and a Reattach button, so the worst case is one surface that
@@ -2173,9 +2269,9 @@ Entries reference the pull request that made the change.
   Host." with Reattach. (#151, #164; PR #174)
 
 - A Host that fails while you have one of its Agents open now says why on the
-  session screen. It used to read "This Agent's pane is no longer reported" —
+  session screen. It used to read "This Agent's pane is no longer reported" -
   blaming the Agent for the Host's problem, and pointing you at the wrong
-  thing to fix — because a failed Host empties the Agent list in exactly the
+  thing to fix - because a failed Host empties the Agent list in exactly the
   way a closed pane does. The screen now carries the same connection guidance
   the Host list shows, so a stopped herdr reads as "herdr is not running on
   this Host…" where you are actually looking. A pane that really did close on
@@ -2184,7 +2280,7 @@ Entries reference the pull request that made the change.
 - Cancelling an image upload on a slow connection no longer kills the Host.
   The cleanup that follows a cancelled or failed upload ran on fixed
   two-second budgets, and running out of one was treated as evidence that the
-  SSH connection was broken — so on a weak mobile link, cancelling an upload
+  SSH connection was broken - so on a weak mobile link, cancelling an upload
   silently tore down Events, Attach, and everything else sharing that
   connection, and reported it as "The SSH connection is no longer reusable."
   on whatever you did next. Running out of time is no longer read as a broken
@@ -2197,23 +2293,23 @@ Entries reference the pull request that made the change.
   back to the app, and the Host reconnects without you doing anything else.
   Until now this depended on the length of the trip. Leaving the app for more
   than about twenty seconds tore the connection down, and coming back rebuilt
-  it, so that route already worked; a quicker trip — or one where iOS froze
-  the app before that teardown could run — did not, and the Host stayed failed
+  it, so that route already worked; a quicker trip - or one where iOS froze
+  the app before that teardown could run - did not, and the Host stayed failed
   with no way back but the Retry button. Every return now asks it once. A Host
   that is still broken simply says so again, with the same guidance and
   without flickering through a moment that looks like it reconnected. (#147)
 
 - Coming back to a session after leaving the app no longer shows a connection
   that is already gone. Returning to the foreground now re-proves each Host,
-  so one whose link died while you were away starts reconnecting — and says
-  so — the moment you look at it, instead of appearing connected for up to
+  so one whose link died while you were away starts reconnecting - and says
+  so - the moment you look at it, instead of appearing connected for up to
   another half a minute until the keepalive notices. (#142)
 
 - A Host that drops off the network mid-request now reconnects on its own
   instead of stopping with the wrong advice. A severed link failed the same
-  way a refused forward does, so Heeler blamed the Host's setup — "herdr is
+  way a refused forward does, so Heeler blamed the Host's setup - "herdr is
   not running on this Host. If it is running, check SSH stream-local
-  forwarding." — and treated it as something only the user could fix, which
+  forwarding." - and treated it as something only the user could fix, which
   stops automatic reconnection. A dropped link now reports itself as an
   unavailable connection and retries, while a genuinely disabled forward or a
   stopped herdr still gets the setup advice. (#138)
@@ -2230,8 +2326,8 @@ Entries reference the pull request that made the change.
   channel drops. Connection failures now lead with "herdr is not running"
   instead of exposing remote socket implementation language. (#117)
 
-- Switching Agents — from the switcher strip, a notification, or right after
-  starting a new one — no longer strands the terminal on "Connecting…"
+- Switching Agents - from the switcher strip, a notification, or right after
+  starting a new one - no longer strands the terminal on "Connecting…"
   forever. The synchronous-departure fix let SwiftUI discard the departing
   screen's state before its teardown task ran, and the weakly-captured
   teardown then silently skipped itself: the old session was never closed,
@@ -2243,7 +2339,7 @@ Entries reference the pull request that made the change.
   instead of waiting its turn.
 
 - The Agent switcher strip and the keyboard toolbar no longer vanish when a
-  raised keyboard comes back on its own — returning from the background or
+  raised keyboard comes back on its own - returning from the background or
   the lock screen with the keyboard up. Two causes, same round trip: the
   keyboard-height measure required a foreground-active scene while UIKit
   restores the keyboard just before activation, leaving the strip buried
@@ -2262,7 +2358,7 @@ Entries reference the pull request that made the change.
 
 - Agent status colours are readable in light mode. The Working badge painted
   its text in Catppuccin Latte's yellow over a wash of the same yellow, which
-  measured 2.3:1 — far under the 4.5:1 that small text needs — and Done's
+  measured 2.3:1 - far under the 4.5:1 that small text needs - and Done's
   green fared little better; the keyboard switcher's status dot missed the
   3:1 an indicator needs on white. Badge text and the dot now use a darker
   ink of the same hue in light mode (dark mode already passed and keeps its
@@ -2284,7 +2380,7 @@ Entries reference the pull request that made the change.
   as long as the attach took to come up, and were then wiped by the Agent's
   first frame. None of it reaches the terminal now, and "Connecting…" stays up
   until the Agent actually paints. If an attach dies before it starts, whatever
-  the Host said is still shown — that message is the only diagnosis there is.
+  the Host said is still shown - that message is the only diagnosis there is.
 
 - Switching Agents with the keyboard up no longer starts the new terminal at
   full height and shrinks it a moment later, which also sent the "Connecting…"
@@ -2311,8 +2407,8 @@ Entries reference the pull request that made the change.
 - The terminal no longer arrives a beat late after the keyboard is dismissed.
   It now sizes itself to the keyboard directly instead of through SwiftUI's
   avoidance, which retracted in two stages and left the terminal resizing a
-  second time — reflowing, resizing the remote PTY, and redrawing the whole
-  TUI again — a third of a second after the keyboard had already gone. Raising
+  second time - reflowing, resizing the remote PTY, and redrawing the whole
+  TUI again - a third of a second after the keyboard had already gone. Raising
   the keyboard settles in one step too, and the app toolbar leaves in sync
   with the keyboard instead of lingering at the bottom of the screen.
 
@@ -2350,6 +2446,6 @@ Entries reference the pull request that made the change.
   been raised once, including after returning from a short backgrounding; both
   paths are now gated behind the input-row tap policy. (#95)
 - The keyboard tap target in full-screen agent TUIs is now a wider caret band
-  plus the bottom quarter of the screen, instead of the whole surface — output
+  plus the bottom quarter of the screen, instead of the whole surface - output
   areas stay inert while every chat TUI's pinned input box remains hittable,
   whichever tool draws it. (#95, refs #90)
