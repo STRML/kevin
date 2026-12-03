@@ -528,7 +528,11 @@ extension ConsoleView {
     @ToolbarContentBuilder
     func toolbar(for tab: ConsoleTab) -> some ToolbarContent {
         if tab == .agents {
-            ToolbarItem(placement: .topBarLeading) { tabMenu(for: tab) }
+            ToolbarItem(placement: .topBarLeading) {
+                ConsoleTabsMenu(control: tabsControl(selecting: tab)) {
+                    Button("Hosts", systemImage: ConsoleTab.hosts.symbol, action: showHosts)
+                }
+            }
         } else if usesSidebarNavigation {
             ToolbarItem(placement: .topBarLeading) {
                 SidebarListMenu(
