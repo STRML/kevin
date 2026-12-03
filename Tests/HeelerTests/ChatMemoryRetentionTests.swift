@@ -488,6 +488,10 @@ struct ChatMemoryRetentionTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         try #require(store.agents.count == 1)
+        try await transport.waitForLiveSubscription(containing: [.pane(.agentStatusChanged, paneID: "w1:p1")])
+        while await transport.snapshotFetchCount < 2, clock.now < connectedDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         var stableRebuilds = store.rebuildCountForTesting
         let settleDeadline = clock.now + .seconds(2)
         while clock.now < settleDeadline {
