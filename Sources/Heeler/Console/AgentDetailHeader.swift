@@ -984,8 +984,20 @@ extension UIWindow {
     }
 }
 
+extension UIWindow {
+    /// Whether the window is on the Duo cover panel. Native pixels identify the active panel across rotation and
+    /// Display Zoom.
+    var isDuoOuterDisplay: Bool {
+        guard let display = windowScene?.screen else { return false }
+        let size = display.nativeBounds.size
+        let coverPanel = min(size.width, size.height) == 1398 && max(size.width, size.height) == 2034
+        return traitCollection.userInterfaceIdiom == .phone && coverPanel
+    }
+}
+
 extension View {
-    /// The Duo cover's vertical toolbar reserves a trailing column for its controls.
+    /// A sheet's navigation bar goes vertical on the Duo cover display as an Agent detail's does, and the side
+    /// column takes about 76 pt of the sheet's width. Keep the bar horizontal there.
     @ViewBuilder func keepsToolbarHorizontalOnOuterDisplay(when enabled: Bool = true) -> some View {
         #if compiler(>=6.4)
         if #available(iOS 27.1, *), enabled {
