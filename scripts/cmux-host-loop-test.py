@@ -2885,6 +2885,28 @@ class SummaryTests(unittest.TestCase):
         resumed = loop.expect("inventory")["workspaces"][0]["terminals"][0]
         self.assertEqual(resumed.get("output_at_ms"), os.stat(path).st_mtime_ns // 1_000_000)
 
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "cmux uses macOS PTYs")
+    def test_agy_follows_output_without_a_summary(self):
+        for source, command in [("antigravity", "agy"), (None, "/Users/dev/.local/bin/agy")]:
+            with self.subTest(source=source, command=command):
+                master, slave = os.openpty()
+                try:
+                    path = os.ttyname(slave)
+                    fake = FakeCmux()
+                    fake.workspaces[0]["terminals"][0]["agent_source"] = source
+                    fake.ttys[ONE] = path
+                    os.write(slave, b"prompt")
+                    os.read(master, 6)
+                    expected = os.stat(path).st_mtime_ns // 1_000_000
+                    tty = os.path.basename(path)
+                    loop = self.start(fake, process_table=f"20 20 20 {tty} Wed Jan 01 00:00:00 2020 {command}")
+                    first = loop.expect("inventory")["workspaces"][0]["terminals"][0]
+                    self.assertEqual(first.get("output_at_ms"), expected)
+                    self.assertNotIn("summary", first)
+                finally:
+                    os.close(master)
+                    os.close(slave)
+
     def test_the_shape_is_the_shared_vector(self):
         expected = next(e["line"] for e in VECTORS["events"] if e["name"] == "inventoryWithSummaries")
         fake = FakeCmux()

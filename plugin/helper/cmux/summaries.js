@@ -159,8 +159,11 @@ function agyUserRequest(content) {
   return raw.slice(open.length, close === -1 ? undefined : close).trim();
 }
 
-function agyWords({ status, entries }) {
-  const stamped = entries.map((entry) => ({ ...entry, at: instant(entry.created_at) })).filter((entry) => entry.at !== null);
+function agyWords({ status, entries, mtimeMs }) {
+  const fallbackAt = Number.isFinite(mtimeMs) ? Math.round(mtimeMs) : null;
+  const stamped = entries
+    .map((entry) => ({ ...entry, at: instant(entry.created_at) ?? fallbackAt }))
+    .filter((entry) => entry.at !== null);
   const promptAt = stamped.findLastIndex(isAgyPrompt);
   const after = stamped.slice(promptAt + 1);
   if (status === "error") {
@@ -169,12 +172,26 @@ function agyWords({ status, entries }) {
   }
   const said = after.findLast(isAgyReply) ?? (status === "working" ? undefined : stamped.findLast(isAgyReply));
   if (said !== undefined) return wordsOf("said", plain(said.content), said.at);
-  return isAtWork(status) && promptAt >= 0 ? wordsOf("prompt", agyUserRequest(stamped[promptAt].content), stamped[promptAt].at) : null;
+  return (isAtWork(status) || status === "unknown") && promptAt >= 0
+    ? wordsOf("prompt", agyUserRequest(stamped[promptAt].content), stamped[promptAt].at)
+    : null;
 }
 
 const READERS = {
   // Antigravity's step log is small, so a working pane's is read back as an idle one's is.
-  agy: { stepsBackWhenWorking: true, tail: (pane, home, known, bytes) => agyTail({ agyHome: join(home, ".gemini", "antigravity-cli", "brain"), sessionId: pane.session.id, known, bytes }), words: agyWords },
+  agy: {
+    stepsBackWhenWorking: true,
+    tail: (pane, home, known, bytes) =>
+      agyTail({
+        agyHome: join(home, ".gemini", "antigravity-cli", "brain"),
+        extraHomes: [join(home, ".agy-work", ".gemini", "antigravity-cli", "brain")],
+        transcriptPath: pane.entry?.transcript ?? null,
+        sessionId: pane.session.id,
+        known,
+        bytes,
+      }),
+    words: agyWords,
+  },
   claude: { tail: (pane, home, known, bytes) => claudeTail({ configDir: pane.homes?.claude || join(home, ".claude"), sessionId: pane.session.id, cwd: pane.session.cwd, known, bytes }), words: claudeWords },
   codex: { tail: (pane, home, known, bytes) => codexTail({ codexHome: pane.homes?.codex || join(home, ".codex"), sessionId: pane.session.id, known, bytes }), words: codexWords },
 };
@@ -238,7 +255,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
       if (tail.from === 0 || readTo >= tail.size) break;
       const wider = await reader.tail(item.pane, home, { path: state.path, stamp: null }, bytes);
       if (wider === null) break;
-      const words = reader.words({ status: item.status, entries: wider.entries, pane: item.pane });
+      const words = reader.words({ status: item.status, entries: wider.entries, pane: item.pane, mtimeMs: wider.mtimeMs });
       if (words !== null && words.k !== "prompt") return words;
       prompted ??= words;
       readTo = wider.size - (wider.from ?? 0);
@@ -269,7 +286,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     state.path = tail.path;
     state.stamp = tail.stamp;
     if (tail.unchanged) return state.words;
-    const words = reader.words({ status, entries: tail.entries, pane });
+    const words = reader.words({ status, entries: tail.entries, pane, mtimeMs: tail.mtimeMs });
     // A prompt stands only until the last message is found, and what cmux kept is better than it.
     if ((words !== null && words.k !== "prompt") || (status === "working" && !reader.stepsBackWhenWorking)) return words;
     const deeper = await wordsFurtherBack(item, state, reader, tail);
@@ -284,7 +301,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
       // No request or open question found: the last thing it said, which is what it waits on.
       return askedWords(detail, pane.notice) ?? transcriptWords(item, state);
     }
-    return ["working", "idle", "error"].includes(status) ? transcriptWords(item, state) : null;
+    return ["working", "idle", "error", "unknown"].includes(status) ? transcriptWords(item, state) : null;
   };
 
   // An idle pane's message may not be written yet: until then it shows its prompt, or nothing.

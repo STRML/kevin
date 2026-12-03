@@ -191,7 +191,13 @@ export const takesSeed = (pane, seed) => !(pane.session && pane.sessionAt >= see
  */
 export function withSeed(pane, seed) {
   if (seed === undefined) return pane;
-  const entry = { lastBody: seed.lastBody, lastSubtitle: seed.lastSubtitle, lifecycle: seed.lifecycle, updatedAt: seed.updatedAt };
+  const entry = {
+    lastBody: seed.lastBody,
+    lastSubtitle: seed.lastSubtitle,
+    lifecycle: seed.lifecycle,
+    updatedAt: seed.updatedAt,
+    ...(typeof seed.transcript === "string" && seed.transcript !== "" ? { transcript: seed.transcript } : {}),
+  };
   if (!takesSeed(pane, seed)) return pane.session.id === seed.id ? { ...pane, entry } : pane;
   const session = pane.session?.id === seed.id ? pane.session : { id: seed.id, workstream: null, cwd: seed.cwd };
   return { ...pane, kind: seed.kind, entry, session, sessionPid: seed.pid, sessionAt: seed.provenAt };

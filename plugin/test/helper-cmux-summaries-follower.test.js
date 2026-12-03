@@ -361,4 +361,26 @@ suite("a pane known from cmux's own hook file", () => {
     await sleep(80);
     assert.deepEqual(JSON.parse(readFileSync(file(), "utf8")).panes, {});
   });
+
+  test("summarizes an Antigravity pane with unknown lifecycle and custom transcriptPath", async () => {
+    const agySession = "7c1e5d0a-aaaa-4bbb-8ccc-ddddeeeeffff";
+    const transcriptPath = join(home, ".agy-work", ".gemini", "antigravity-cli", "brain", agySession, ".system_generated", "logs", "transcript_full.jsonl");
+    mkdirSync(join(transcriptPath, ".."), { recursive: true });
+    const stepAt = new Date(Date.now() - 120_000).toISOString().slice(0, 19) + "Z";
+    writeFileSync(
+      transcriptPath,
+      `${JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "<USER_REQUEST>\nResume Review README Markdown\n</USER_REQUEST>", created_at: stepAt })}\n`,
+    );
+    cmux.addPane("agy-pane", { source: "antigravity" });
+    keep([entry("agy-pane", { sessionId: agySession, agentLifecycle: "unknown", transcriptPath })], "antigravity-hook-sessions.json");
+    running.set(4242, STARTED);
+    startHelper();
+    await waitFor(() => existsSync(file()) && lineFor("agy-pane") !== undefined, "an agy summary");
+    const line = lineFor("agy-pane");
+    assert.equal(line.session, agySession);
+    assert.equal(line.k, "prompt");
+    assert.equal(line.text, "Resume Review README Markdown");
+    assert.equal(line.at, Date.parse(stepAt));
+    assert.ok(!line.text.includes("<USER_REQUEST>"));
+  });
 });

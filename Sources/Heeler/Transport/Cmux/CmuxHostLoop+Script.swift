@@ -495,13 +495,22 @@ def peek_boot(connect, timeout):
     return boot if isinstance(boot, str) and 0 < len(boot) <= 128 else None
 
 
+AGENT_OUTPUT_PROGRAMS = frozenset({
+    "pi", "omp", "oh-my-pi", "oh_my_pi",
+    "agy", "antigravity",
+    "grok", "droid", "cursor", "cursor-agent",
+    "opencode", "amp", "devin", "gemini", "kiro", "kiro-cli",
+    "hermes", "hermes-agent",
+})
+
+
 def pane_output_at(terminal, born):
     """A macOS PTY slave's mtime is its last output. Reading its input changes atime."""
     source = terminal.get("agent_source")
     program = source.lower() if isinstance(source, str) and source else os.path.basename(
         terminal.get("foreground_executable") or "").lower()
     tty = terminal.get("tty")
-    if (program not in ("pi", "omp", "oh-my-pi", "oh_my_pi") or not terminal["is_ready"]
+    if (program not in AGENT_OUTPUT_PROGRAMS or not terminal["is_ready"]
             or not born or not tty or not re.fullmatch(r"ttys[0-9]+", tty)):
         return None
     try:
@@ -1110,28 +1119,27 @@ class Loop:
         found = self.foregrounds(surfaces_of(inventory), started)
         if self.cmux is None:
             return
+        self.refresh_summaries()
         for workspace in inventory["workspaces"]:
             for terminal in workspace["terminals"]:
                 tty, pid, command, born = found.get(terminal["id"], (None, None, None, None))
                 terminal.update(tty=tty, foreground_pid=pid, foreground_executable=command)
-                output_at = pane_output_at(terminal, born)
-                if output_at is not None:
-                    terminal["output_at_ms"] = output_at
-        self.refresh_summaries()
-        for workspace in inventory["workspaces"]:
-            for terminal in workspace["terminals"]:
                 summary = self.occupied(terminal)
                 if summary is not None:
                     terminal["summary"] = summary
+                else:
+                    output_at = pane_output_at(terminal, born)
+                    if output_at is not None:
+                        terminal["output_at_ms"] = output_at
         self.list_at = time.monotonic() + self.timing["list"]
         self.listed = surfaces_of(inventory)
         if inventory != self.inventory:
             # A summary changing alone is not worth a screenful of rows more than once in a while.
             only_summaries = self.inventory is not None and without_summaries(inventory) == without_summaries(
                 self.inventory)
-            # What is no longer to be shown goes at once.
-            withdrawn = self.inventory is not None and bool(summarized(self.inventory) - summarized(inventory))
-            if not only_summaries or withdrawn or time.monotonic() >= self.summary_sent_at + self.timing["summary_gap"]:
+            # What was gained or is no longer to be shown goes at once.
+            summary_changed = self.inventory is not None and summarized(self.inventory) != summarized(inventory)
+            if not only_summaries or summary_changed or time.monotonic() >= self.summary_sent_at + self.timing["summary_gap"]:
                 if only_summaries:
                     self.summary_sent_at = time.monotonic()
                 self.inventory = inventory
