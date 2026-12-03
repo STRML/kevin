@@ -47,6 +47,12 @@ struct AgentListMessageMember: Equatable, Sendable {
 }
 
 extension CmuxAgentSummary {
+    func listPreview(for program: String?) -> Self? {
+        guard kind == .prompt, program == ChatProgram.agy.rawValue, text.hasPrefix("<USER_REQUEST>") else { return self }
+        guard let request = AgyStep.userRequest(in: text, truncated: true), !request.text.isEmpty else { return nil }
+        return replacingText(request.text)
+    }
+
     var displayText: String { kind == .prompt ? String(localized: "You: \(text)") : text }
     var date: Date { Date(timeIntervalSince1970: Double(at) / 1000) }
 }
@@ -344,7 +350,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
             summaryCells.removeValue(forKey: pane)
         }
         for pane in agentsByPane.keys {
-            let next = terminals[pane]?.summary
+            let next = terminals[pane]?.summary?.listPreview(for: agentsByPane[pane]?.agent.kind)
             let outputAt = terminals[pane]?.outputAt
             let previous = summaryCells[pane]?.value
             if previous?.at != next?.at || (previous?.kind == .ask) != (next?.kind == .ask)

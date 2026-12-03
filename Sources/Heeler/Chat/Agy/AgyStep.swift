@@ -139,11 +139,16 @@ struct AgyStep: Sendable {
     /// line.
     var request: (text: String, isComplete: Bool)? {
         guard let content else { return nil }
-        guard let open = content.range(of: "<USER_REQUEST>") else {
-            let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? nil : (text, !isTruncated)
+        return Self.userRequest(in: content, truncated: isTruncated)
+    }
+
+    /// Shared by the transcript and prompt previews from an older Host Helper.
+    static func userRequest(in content: String, truncated: Bool) -> (text: String, isComplete: Bool)? {
+        let content = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard content.hasPrefix("<USER_REQUEST>") else {
+            return content.isEmpty ? nil : (content, !truncated)
         }
-        let body = content[open.upperBound...]
+        let body = content.dropFirst("<USER_REQUEST>".count)
         guard let close = body.range(of: "</USER_REQUEST>") else {
             return (body.trimmingCharacters(in: .whitespacesAndNewlines), false)
         }

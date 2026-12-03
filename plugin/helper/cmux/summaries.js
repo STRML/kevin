@@ -149,6 +149,16 @@ const isAgy = (type, source) => (entry) => entry.type === type && entry.source =
 const isAgyPrompt = isAgy("USER_INPUT", "USER_EXPLICIT");
 const isAgyReply = (entry) => isAgy("PLANNER_RESPONSE", "MODEL")(entry) && typeof entry.content === "string" && entry.content.trim() !== "";
 
+// Mirrors AgyStep.userRequest. Extract before fitLine flattens and truncates the record.
+function agyUserRequest(content) {
+  if (typeof content !== "string") return "";
+  const raw = content.trim();
+  const open = "<USER_REQUEST>";
+  if (!raw.startsWith(open)) return raw;
+  const close = raw.indexOf("</USER_REQUEST>", open.length);
+  return raw.slice(open.length, close === -1 ? undefined : close).trim();
+}
+
 function agyWords({ status, entries }) {
   const stamped = entries.map((entry) => ({ ...entry, at: instant(entry.created_at) })).filter((entry) => entry.at !== null);
   const promptAt = stamped.findLastIndex(isAgyPrompt);
@@ -159,7 +169,7 @@ function agyWords({ status, entries }) {
   }
   const said = after.findLast(isAgyReply) ?? (status === "working" ? undefined : stamped.findLast(isAgyReply));
   if (said !== undefined) return wordsOf("said", plain(said.content), said.at);
-  return isAtWork(status) && promptAt >= 0 ? wordsOf("prompt", stamped[promptAt].content, stamped[promptAt].at) : null;
+  return isAtWork(status) && promptAt >= 0 ? wordsOf("prompt", agyUserRequest(stamped[promptAt].content), stamped[promptAt].at) : null;
 }
 
 const READERS = {

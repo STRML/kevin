@@ -231,7 +231,7 @@ struct CmuxAgentSummary: Decodable, Equatable, Sendable {
     enum Kind: String, Decodable, Sendable { case ask, said, prompt, error }
 
     let kind: Kind
-    let text: String
+    private(set) var text: String
     /// Unix milliseconds of the record, not the time the inventory reached the phone.
     let at: Int
 
@@ -246,6 +246,12 @@ struct CmuxAgentSummary: Decodable, Equatable, Sendable {
               text.contains(where: { !$0.isWhitespace }), text.unicodeScalars.allSatisfy(Self.allowed) else {
             throw DecodingError.dataCorruptedError(forKey: .text, in: fields, debugDescription: "Invalid pane summary")
         }
+    }
+
+    func replacingText(_ text: String) -> Self {
+        var copy = self
+        copy.text = text
+        return copy
     }
 
     private static func allowed(_ scalar: Unicode.Scalar) -> Bool {
