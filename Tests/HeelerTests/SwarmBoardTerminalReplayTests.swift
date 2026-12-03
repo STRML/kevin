@@ -209,18 +209,19 @@ struct SwarmBoardTerminalReplayTests {
             throw RigTimeout()
         }
 
-        /// Grows the window until the board's terminal measures at least `cols` x `rows`.
+        /// Grows the window until the board's terminal measures at least `cols` x `rows`. The surface keeps padding
+        /// inside its bounds, so each pass adds the cells the measurement is short by instead of sizing from the bounds.
         func fit(cols: Int, rows: Int) async throws {
-            for _ in 0..<4 {
+            for _ in 0..<8 {
                 window.layoutIfNeeded()
                 guard let view = terminal, let grid = view.measuredGrid else {
                     try await Task.sleep(for: .milliseconds(50))
                     continue
                 }
-                let cell = view.gridPointMapper.cellSize
-                let width = max(0, CGFloat(cols) * cell.width + 2 - view.bounds.width)
-                let height = max(0, CGFloat(rows) * cell.height + 2 - view.bounds.height)
                 if grid.columns >= cols && grid.rows >= rows { return }
+                let cell = view.gridPointMapper.cellSize
+                let width = grid.columns >= cols ? 0 : CGFloat(cols - grid.columns) * cell.width + 2
+                let height = grid.rows >= rows ? 0 : CGFloat(rows - grid.rows) * cell.height + 2
                 window.frame.size = CGSize(width: window.frame.width + width, height: window.frame.height + height)
                 window.layoutIfNeeded()
                 try await Task.sleep(for: .milliseconds(100))
