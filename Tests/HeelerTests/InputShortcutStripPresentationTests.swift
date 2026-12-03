@@ -33,7 +33,7 @@ struct InputShortcutStripPresentationTests {
         #expect(loaded.items == [.key(.tab), .modifier(.option)])
         #expect(TerminalKeyConfiguration(rawValue: "").items.isEmpty)
         #expect(InputShortcutStripPresentation(surface: .directInput, keys: loaded).items
-            == [.keyboard, .key(.tab), .modifier(.option), .more])
+            == [.key(.tab), .modifier(.option), .more])
     }
 
     @MainActor @Test func everyAgentKeyUsesTheSameSquareTouchFrame() {
@@ -42,8 +42,8 @@ struct InputShortcutStripPresentationTests {
             let metrics = TerminalKeyMetrics(percent: percent)
             let row = AgentTerminalKeyStrip(
                 surface: .directInput, percent: percent, keyboardControl: control,
-                toggleKeyboard: {}, sendKey: { _ in }, paste: { _ in }) { Image(systemName: "ellipsis") }
-            for item in [.keyboard, .more, .edit] + TerminalKeyConfiguration.available {
+                sendKey: { _ in }, paste: { _ in }) { Image(systemName: "ellipsis") }
+            for item in [.more, .edit] + TerminalKeyConfiguration.available {
                 let host = UIHostingController(rootView: row.keyControl(item).fixedSize())
                 let size = host.sizeThatFits(in: CGSize(width: 200, height: 200))
                 #expect(size == CGSize(width: metrics.target, height: metrics.target))
@@ -68,7 +68,7 @@ struct InputShortcutStripPresentationTests {
         }
 
         let keys = AgentTerminalKeyStrip(surface: .directInput, percent: 100,
-            keyboardControl: TerminalKeyboardControl(), toggleKeyboard: {}, sendKey: { _ in }, paste: { _ in }) {
+            keyboardControl: TerminalKeyboardControl(), sendKey: { _ in }, paste: { _ in }) {
                 Image(systemName: "ellipsis")
             }
         let host = UIHostingController(rootView: keys.defaultAppStorage(defaults).environment(\.layoutDirection, .leftToRight))
@@ -118,7 +118,7 @@ struct InputShortcutStripPresentationTests {
 
     @MainActor private func keyStrip(placement: QuickKeyPlacement) -> AgentTerminalKeyStrip<Image> {
         AgentTerminalKeyStrip(surface: .directInput, percent: 100, keyboardControl: TerminalKeyboardControl(),
-            toggleKeyboard: {}, sendKey: { _ in }, paste: { _ in }, placement: placement) { Image(systemName: "ellipsis") }
+            sendKey: { _ in }, paste: { _ in }, placement: placement) { Image(systemName: "ellipsis") }
     }
 
     private func defaults(placement: QuickKeyPlacement) throws -> (store: UserDefaults, name: String) {
@@ -279,7 +279,7 @@ struct InputShortcutStripPresentationTests {
             let previous = scene.keyWindow
             let metrics = TerminalKeyMetrics(percent: percent)
             let row = AgentTerminalKeyStrip(surface: .directInput, percent: percent, keyboardControl: .init(),
-                toggleKeyboard: {}, sendKey: { _ in }, paste: { _ in }) { EmptyView() }
+                sendKey: { _ in }, paste: { _ in }) { EmptyView() }
             let pair = HStack(spacing: 0) {
                 row.keyControl(.paste)
                 row.keyControl(.key(.tab))
@@ -874,10 +874,20 @@ struct InputShortcutStripPresentationTests {
         #expect(restored.showsCustomRow && !restored.showsNativeRow)
     }
 
+    @Test func aSwipeAwayFromTheRightEdgeHidesTheColumnAndAScrollAlongItDoesNot() {
+        var keys = TerminalKeyConfiguration()
+        keys.placement = .rightEdge
+        keys.hideKeyColumn(after: CGSize(width: 10, height: 90), custom: false)
+        keys.hideKeyColumn(after: CGSize(width: -60, height: 5), custom: false)
+        #expect(keys.showsNativeRow)
+        keys.hideKeyColumn(after: CGSize(width: 48, height: 10), custom: false)
+        #expect(!keys.showsNativeRow)
+    }
+
     @Test func agentTerminalHasOneScrollableRowOfKeys() {
         let items = InputShortcutStripPresentation(surface: .agentComposer).items
-        #expect(Array(items.prefix(8)) == [
-            .keyboard, .modifier(.control), .modifier(.option), .modifier(.command),
+        #expect(Array(items.prefix(7)) == [
+            .modifier(.control), .modifier(.option), .modifier(.command),
             .modifier(.shift), .paste, .key(.tab), .key(.escape)
         ])
         #expect(Set(items).count == items.count)

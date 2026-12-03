@@ -56,19 +56,16 @@ struct AgentDirectInputTests {
         #expect(withoutHold.layout.contentInset == 0)
     }
 
-    @Test func hideAndShowComposerAccessibilityCopyIsProductionFacing() {
-        #expect(
-            AgentDirectInputPresentation.hideComposerAccessibilityLabel
-                == "Hide Composer")
-        #expect(
-            AgentDirectInputPresentation.showComposerAccessibilityLabel
-                == "Show Composer")
-        #expect(
-            AgentDirectInputPresentation.hideComposerAccessibilityHint.contains(
-                "iOS keyboard"))
-        #expect(
-            AgentDirectInputPresentation.showComposerAccessibilityHint.contains(
-                "draft"))
+    @Test func theInputModeToggleNamesTheStateItIsInAndNeverSharesTheQuickKeysGlyph() {
+        #expect(AgentDirectInputPresentation.typingIntoTerminalSymbol == "text.cursor")
+        #expect(AgentDirectInputPresentation.typingIntoTerminalLabel == "Type into terminal")
+        #expect(AgentDirectInputPresentation.messageBoxSymbol == "text.bubble")
+        #expect(AgentDirectInputPresentation.messageBoxLabel == "Message box")
+        #expect(AgentDirectInputPresentation.typingIntoTerminalHint.contains("draft"))
+        #expect(AgentDirectInputPresentation.messageBoxHint.contains("iOS keyboard"))
+        let quickKeysGlyph = "command"
+        #expect(![AgentDirectInputPresentation.typingIntoTerminalSymbol,
+            AgentDirectInputPresentation.messageBoxSymbol].contains(quickKeysGlyph))
     }
 
     @Test func sharedActionMenuContractIsExhaustive() {

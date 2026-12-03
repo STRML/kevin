@@ -49,12 +49,14 @@ struct AgentDirectInputPresentation: Equatable, Sendable {
             layout: layout)
     }
 
-    static let hideComposerAccessibilityLabel = String(localized: "Hide Composer")
-    static let hideComposerAccessibilityHint =
-        String(localized: "Hides the Composer and types into the Agent with the iOS keyboard.")
-    static let showComposerAccessibilityLabel = String(localized: "Show Composer")
-    static let showComposerAccessibilityHint =
-        String(localized: "Restores the Composer. The draft is unchanged.")
+    /// The input-mode toggle shows the state the terminal is in: the cursor while typing goes straight to
+    /// the terminal, the bubble while the message box is up. A tap switches to the other.
+    static let typingIntoTerminalSymbol = "text.cursor"
+    static let typingIntoTerminalLabel = String(localized: "Type into terminal")
+    static let typingIntoTerminalHint = String(localized: "Opens the message box. The draft is unchanged.")
+    static let messageBoxSymbol = "text.bubble"
+    static let messageBoxLabel = String(localized: "Message box")
+    static let messageBoxHint = String(localized: "Types straight into the terminal with the iOS keyboard.")
 
     /// Single production predicate for arming Direct Input keyboard handoff
     /// across terminal replacement/reactivation and Agent-switch paths. Intent,

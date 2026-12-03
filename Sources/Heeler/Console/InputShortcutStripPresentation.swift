@@ -3,7 +3,6 @@ import SwiftUI
 /// One control on Direct Input's shortcut strip. Views project this; they do
 /// not decide which keys belong on the strip.
 enum InputShortcutStripItem: Hashable, Sendable {
-    case keyboard
     case modifier(TerminalKeyModifiers)
     case key(AgentQuickKey)
     case paste
@@ -15,7 +14,6 @@ extension InputShortcutStripItem {
     var name: String {
         switch self {
         case .key(let key): key.accessibilityLabel
-        case .keyboard: String(localized: "Toggle Keyboard")
         case .paste: String(localized: "Paste")
         case .more: String(localized: "More")
         case .edit: String(localized: "Edit Keys")
@@ -40,7 +38,6 @@ extension InputShortcutStripItem {
 
     private var symbol: String? {
         switch self {
-        case .keyboard: "keyboard"
         case .paste: "clipboard"
         case .more: "ellipsis"
         case .edit: "slider.horizontal.3"
@@ -98,7 +95,7 @@ struct InputShortcutStripPresentation: Equatable, Sendable {
     init(surface: Surface = .directInput, keys: TerminalKeyConfiguration = .init()) {
         switch surface {
         case .directInput, .agentComposer:
-            leadingItems = [.keyboard] + keys.items + (surface == .directInput ? [.more] : [])
+            leadingItems = keys.items + (surface == .directInput ? [.more] : [])
             trailingItems = []
         case .shellTerminal:
             leadingItems = Array(Self.shellTerminalItems.dropLast())
@@ -226,6 +223,11 @@ struct TerminalKeyConfiguration: RawRepresentable, Equatable, Sendable {
 
     mutating func hideKeyRow(after drag: CGSize, custom: Bool) {
         guard drag.height >= 26, drag.height > abs(drag.width) else { return }
+        setKeyRow(false, custom: custom)
+    }
+
+    mutating func hideKeyColumn(after drag: CGSize, custom: Bool) {
+        guard drag.width >= 26, drag.width > abs(drag.height) else { return }
         setKeyRow(false, custom: custom)
     }
 
@@ -375,7 +377,7 @@ enum InputChromeLayout {
         switch item {
         case .key(let key):
             compactWidth(for: key)
-        case .keyboard, .modifier:
+        case .modifier:
             shortcutRowHeight
         case .paste:
             pasteVisualWidth

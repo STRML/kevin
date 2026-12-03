@@ -1428,7 +1428,7 @@ struct AgentTerminalView: View {
         if isDirectInput {
             AgentTerminalKeyStrip(
                 surface: .directInput, percent: terminal.zoom.percent, keyboardControl: keyboardControl,
-                toggleKeyboard: toggleDirectKeyboard, sendKey: sendAgentQuickKey,
+                sendKey: sendAgentQuickKey,
                 paste: { text in keyboardControl.paste(text) },
                 customKeyboard: usesDirectToolsKeyboard, restoresInParent: true, placement: .rightEdge) {
                     AgentDirectInputMoreMenu(
@@ -1437,7 +1437,7 @@ struct AgentTerminalView: View {
         } else {
             AgentTerminalKeyStrip(
                 surface: .agentComposer, percent: terminal.zoom.percent, keyboardControl: keyboardControl,
-                toggleKeyboard: {}, sendKey: sendAgentQuickKey, paste: composer.insertIntoDraft,
+                sendKey: sendAgentQuickKey, paste: composer.insertIntoDraft,
                 customKeyboard: composerKeyboardPresentation == .tools, restoresInParent: true,
                 placement: .rightEdge) { EmptyView() }
         }
@@ -1478,9 +1478,9 @@ struct AgentTerminalView: View {
             sendPolicy: sendPolicy,
             keyboardDismissRequest: composerKeyboardDismissRequest,
             collapsesWithoutKeyboard: false,
-            terminalKeys: { toggle in
+            terminalKeys: {
                 AgentTerminalKeyStrip(
-                    surface: .agentComposer, percent: terminal.zoom.percent, keyboardControl: keyboardControl, toggleKeyboard: toggle,
+                    surface: .agentComposer, percent: terminal.zoom.percent, keyboardControl: keyboardControl,
                     sendKey: sendAgentQuickKey, paste: composer.insertIntoDraft,
                     customKeyboard: composerKeyboardPresentation == .tools, restoresInParent: true) { EmptyView() }
             },
@@ -1523,9 +1523,9 @@ struct AgentTerminalView: View {
 
     private var composerModeControl: TerminalAgentSwitcherModeControl {
         .button(
-            systemImage: "rectangle.bottomhalf.inset.filled",
-            accessibilityLabel: AgentDirectInputPresentation.hideComposerAccessibilityLabel,
-            accessibilityHint: AgentDirectInputPresentation.hideComposerAccessibilityHint,
+            systemImage: AgentDirectInputPresentation.messageBoxSymbol,
+            accessibilityLabel: AgentDirectInputPresentation.messageBoxLabel,
+            accessibilityHint: AgentDirectInputPresentation.messageBoxHint,
             action: { selectInputMode(.direct) })
     }
 
