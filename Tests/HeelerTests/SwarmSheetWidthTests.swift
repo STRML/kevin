@@ -89,6 +89,9 @@ struct SwarmSheetWidthTests {
         var safeArea: UIEdgeInsets
         /// The widest element naming a member, when a section with members was opened.
         var memberRow: CGRect?
+        /// The sheet's frame and the selected section when the member row was read.
+        var sectionSheet: CGRect?
+        var selectedSection: Int?
     }
 
     private static func environment(of window: UIWindow) -> String {
@@ -168,20 +171,28 @@ struct SwarmSheetWidthTests {
         }
         var label = "\(Int(width))x\(Int(height))"
         var memberRow: CGRect?
+        var sectionSheet: CGRect?
+        var selectedSection: Int?
         if let section, let hosted = host.presentedViewController?.view,
             let control = Self.find(UISegmentedControl.self, in: hosted)
         {
             control.selectedSegmentIndex = section
             control.sendActions(for: .valueChanged)
+            var previousRead: (CGRect?, CGRect)?
             for _ in 0..<200 {
                 window.layoutIfNeeded()
-                memberRow = Self.elements(in: window).filter { $0.label.contains("worker-0") }.map(\.frame).max { $0.width < $1.width }
-                if memberRow != nil { break }
+                selectedSection = control.selectedSegmentIndex
+                let sheet = hosted.convert(hosted.bounds, to: window)
+                memberRow = Self.elements(in: window)
+                    .filter { $0.label.contains("worker-0") && sheet.contains($0.frame.insetBy(dx: 0.5, dy: 0.5)) }
+                    .map(\.frame).max { $0.width < $1.width }
+                if let previousRead, previousRead.0 == memberRow, previousRead.1 == sheet, memberRow != nil {
+                    sectionSheet = sheet
+                    break
+                }
+                previousRead = (memberRow, sheet)
                 try await Task.sleep(for: .milliseconds(30))
             }
-            try await Task.sleep(for: .milliseconds(300))
-            window.layoutIfNeeded()
-            memberRow = Self.elements(in: window).filter { $0.label.contains("worker-0") }.map(\.frame).max { $0.width < $1.width }
         }
         var frames = try #require(measured, "the real sheet never showed its section control and board list at \(label)")
         print("PERF swarm.sheet.width.before window=\(label) \(Self.environment(of: window)) \(Self.describe(frames))")
@@ -233,6 +244,8 @@ struct SwarmSheetWidthTests {
             frames.list.width >= frames.sheet.width - 2 * Self.margin - Self.slack,
             "the board list is \(frames.list.width) wide in a sheet \(frames.sheet.width) wide (\(label))")
         frames.memberRow = memberRow
+        frames.sectionSheet = sectionSheet
+        frames.selectedSection = selectedSection
         return frames
     }
 
@@ -263,13 +276,15 @@ struct SwarmSheetWidthTests {
     func theMembersSectionsRowsSpanTheSheet(size: CGSize) async throws {
         let frames = try await measure(width: size.width, height: size.height, thenOpenSection: 1)
         let label = "\(Int(size.width))x\(Int(size.height))"
-        let row = try #require(frames.memberRow, "no element named worker-0 on the Members section (\(label))")
-        print("PERF swarm.sheet.members window=\(label) sheetX=\(frames.sheet.minX) sheetW=\(frames.sheet.width) rowX=\(row.minX) rowW=\(row.width)")
+        #expect(frames.selectedSection == 1, "the Members section was not selected (\(label))")
+        let row = try #require(frames.memberRow, "no stable element named worker-0 inside the sheet on the Members section (\(label))")
+        let sheet = try #require(frames.sectionSheet, "the sheet frame was not read with the member row (\(label))")
+        print("PERF swarm.sheet.members window=\(label) sheetX=\(sheet.minX) sheetW=\(sheet.width) rowX=\(row.minX) rowW=\(row.width)")
 
         #expect(
-            row.maxX >= frames.sheet.maxX - Self.margin - Self.slack,
-            "the first member row ends at \(row.maxX) in a sheet ending at \(frames.sheet.maxX) (\(label))")
-        #expect(row.minX <= frames.sheet.minX + Self.margin + Self.slack, "the member row starts at \(row.minX) (\(label))")
+            row.maxX >= sheet.maxX - Self.margin - Self.slack,
+            "the first member row ends at \(row.maxX) in a sheet ending at \(sheet.maxX) (\(label))")
+        #expect(row.minX <= sheet.minX + Self.margin + Self.slack, "the member row starts at \(row.minX) (\(label))")
     }
 }
 #endif
