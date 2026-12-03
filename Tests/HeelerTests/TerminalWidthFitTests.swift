@@ -299,6 +299,53 @@ struct TerminalWidthFitTests {
         #expect(innerLandscape.rows > 12)
     }
 
+    @Test func keptSurfaceReconcilesSettledGridWhenReattachedAfterBoundsChange() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let owner = UIViewController()
+        var reports: [(cols: Int, rows: Int)] = []
+        let view = TerminalScreenView.makeConfiguredTerminal(
+            onSizeChanged: { cols, rows in reports.append((cols, rows)) },
+            fontSize: 9)
+        let previousWindow = scene.keyWindow
+        window.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+        view.frame = window.bounds
+        owner.view.addSubview(view)
+        window.rootViewController = owner
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previousWindow?.makeKeyAndVisible()
+        }
+
+        let deadline = ContinuousClock.now + .seconds(5)
+        while reports.isEmpty, ContinuousClock.now < deadline {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let initial = try #require(reports.last)
+
+        // Detach callbacks while retained offscreen, resize to Duo Inner, then reattach.
+        view.updateCallbacks(
+            onSizeChanged: nil, onViewportTextChanged: nil,
+            onSend: nil, onScroll: nil, onPaste: nil)
+        window.frame = CGRect(x: 0, y: 0, width: 669, height: 951)
+        view.frame = window.bounds
+        window.layoutIfNeeded()
+        while view.gridPointMapper.columns <= initial.cols, ContinuousClock.now < deadline {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(view.gridPointMapper.columns > initial.cols)
+
+        var reconciled: [(cols: Int, rows: Int)] = []
+        view.updateCallbacks(
+            onSizeChanged: { cols, rows in reconciled.append((cols, rows)) },
+            onViewportTextChanged: nil, onSend: nil, onScroll: nil, onPaste: nil)
+        view.reportCurrentGridIfNeeded()
+        #expect(reconciled.last == (view.gridPointMapper.columns, view.gridPointMapper.rows))
+    }
+
     @Test func aHostWiderThanTheMinimumFontReceivesTheEngineGrid() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)

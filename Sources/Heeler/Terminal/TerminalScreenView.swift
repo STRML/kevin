@@ -818,7 +818,10 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
         // A kept surface comes back showing what it showed, and what it
         // received while away reached no screen. This one hears it now, not
         // at the next output, which a quiet terminal may never send.
-        if isKept { view.reportViewportTextSoon() }
+        if isKept {
+            view.reportCurrentGridIfNeeded()
+            view.reportViewportTextSoon()
+        }
         debugSurfaceAttached?()
         return view
     }
@@ -882,6 +885,7 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
         view.applyHostColumnCap(hostColumnCap)
         view.applyFontFamily(fontFamily)
         view.onFontSizeChanged = onFontSizeChanged
+        view.reportCurrentGridIfNeeded()
         // Deliberately no viewport read here. A SwiftUI update must not write
         // back into the state it was driven by: reporting the viewport text
         // feeds the Attach Link index, whose observers include this very view,
@@ -996,6 +1000,7 @@ final class TerminalSessionCallbackBridge {
     private var deferredSize: (columns: Int, rows: Int)?
     private var finishesSizeReportDeferralThrough: UInt64?
     private var suppressesDuplicateSize: (columns: Int, rows: Int)?
+    private(set) var lastDeliveredGridSize: TerminalGridSize?
     private var lastNotifiedGridReportPhase = TerminalGridReportPhase.live
 
     /// Derived from the deferral bookkeeping rather than tracked alongside it,
@@ -1076,7 +1081,14 @@ final class TerminalSessionCallbackBridge {
             return
         }
         onSizeChanged?(columns, rows)
+        if onSizeChanged != nil {
+            lastDeliveredGridSize = TerminalGridSize(columns: columns, rows: rows)
+        }
         suppressesDuplicateSize = (columns, rows)
+    }
+
+    func clearDeliveredGridSize() {
+        lastDeliveredGridSize = nil
     }
 
     func cancelSizeReportDeferral() {
@@ -1136,13 +1148,15 @@ final class TerminalSessionCallbackBridge {
         self.deferredSize = nil
         guard let onSizeChanged else { return nil }
         onSizeChanged(deferredSize.columns, deferredSize.rows)
+        let delivered = TerminalGridSize(
+            columns: deferredSize.columns, rows: deferredSize.rows)
+        lastDeliveredGridSize = delivered
         // The surface delegate supplied the settled grid synchronously. The
         // equivalent engine callback can still be in Ghostty's IO pipeline;
         // consume that one duplicate when it arrives. A different current
         // grid clears the token and is delivered normally.
         suppressesDuplicateSize = deferredSize
-        return TerminalGridSize(
-            columns: deferredSize.columns, rows: deferredSize.rows)
+        return delivered
     }
 
     private func notifyGridReportPhase(forwarded: TerminalGridSize? = nil) {
@@ -1162,6 +1176,9 @@ final class TerminalSessionCallbackBridge {
             }
         }
         onSizeChanged?(size.columns, size.rows)
+        if onSizeChanged != nil {
+            lastDeliveredGridSize = TerminalGridSize(columns: size.columns, rows: size.rows)
+        }
     }
 
     func paste(_ text: String, bracketed: Bool) {
@@ -1842,6 +1859,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         onPaste: ((String, Bool) -> Void)?
     ) {
         callbackBridge.onSizeChanged = onSizeChanged
+        if onSizeChanged == nil {
+            callbackBridge.clearDeliveredGridSize()
+        }
         callbackBridge.onViewportTextChanged = onViewportTextChanged
         callbackBridge.onSend = onSend
         callbackBridge.onScroll = onScroll
@@ -2695,8 +2715,23 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                 guard !Task.isCancelled, let self, self.window != nil else { return }
                 self.setNeedsLayout()
                 self.layoutIfNeeded()
+                self.reportCurrentGridIfNeeded()
             }
         }
+    }
+
+    /// Reconciles the Host's view of the grid when Ghostty already updated
+    /// `terminalGridSize` while callbacks were detached or during an animated
+    /// window/screen transition without emitting an asynchronous engine resize.
+    func reportCurrentGridIfNeeded() {
+        guard callbackBridge.onSizeChanged != nil,
+              callbackBridge.gridReportPhase == .live,
+              !defersLayoutForKeyboardTransition,
+              hasTerminalGridMetrics,
+              let current = measuredGrid,
+              current != callbackBridge.lastDeliveredGridSize
+        else { return }
+        callbackBridge.reportSettledSize(columns: current.columns, rows: current.rows)
     }
 
     /// Stage Manager live resize, like rotation, changes the window's size on
@@ -2748,6 +2783,12 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             responderGate.invalidateTouches()
             surfaceScaleSettleTask?.cancel()
             surfaceScaleSettleTask = nil
+            if windowResizeGridIsPending {
+                keyboardGridReportTask?.cancel()
+                keyboardGridReportTask = nil
+                windowResizeGridIsPending = false
+                callbackBridge.cancelSizeReportDeferral()
+            }
             if viewportSnapshotDeadline != nil || viewportSnapshotTask != nil {
                 hasPendingViewportSnapshot = true
             }
@@ -2757,6 +2798,10 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         } else {
             DiagnosticsBreadcrumbs.setTerminal(owner)
             inheritKeyboard()
+            setNeedsLayout()
+            if bounds.width > 0 && bounds.height > 0 {
+                reportCurrentGridIfNeeded()
+            }
             if hasPendingViewportSnapshot {
                 scheduleViewportSnapshot(after: .zero)
             }
@@ -3993,6 +4038,14 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
             width: CGFloat(size.cellWidthPixels) / scale,
             height: CGFloat(size.cellHeightPixels) / scale)
         finishFitMetrics()
+        if window != nil && !defersLayoutForKeyboardTransition
+            && callbackBridge.gridReportPhase == .live
+            && bounds.width > 0 && bounds.height > 0
+        {
+            DispatchQueue.main.async { [weak self] in
+                self?.reportCurrentGridIfNeeded()
+            }
+        }
     }
 
     private func reportCellPixels() {

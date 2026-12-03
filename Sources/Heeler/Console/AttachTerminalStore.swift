@@ -514,6 +514,13 @@ final class AttachTerminalStore {
             // .ended waits for retry(); .stopped is terminal.
         } else {
             session?.resize(cols: cols, rows: rows)
+            if status == .live, isShowing, sizeShowing.fitsOnItsOwn,
+               !isFitting, let session, session.sizeOwnership != nil,
+               sizeReport?.owner != sizeReport?.client
+            {
+                fittedSession = nil
+                fitOpenSession()
+            }
         }
     }
 

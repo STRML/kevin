@@ -71,9 +71,7 @@ struct AgentDirectInputChrome: View {
                 restoresInParent: true) { moreMenu }
                 .modifier(AgentCompactStatusGesture(density: density, revealed: $revealsStatus))
             HStack(spacing: 0) {
-                if !keys.showsKeyRow(custom: presentation.isToolsKeyboardPresented) {
-                    TerminalQuickRowButton(custom: presentation.isToolsKeyboardPresented)
-                }
+                TerminalQuickRowButton(custom: presentation.isToolsKeyboardPresented)
                 TerminalAgentSwitcherRow(
                     switcher: interactions.switcher, isKeyboardUp: presentation.isKeyboardUp,
                     toggleKeyboard: interactions.toggleKeyboard,
@@ -206,7 +204,7 @@ struct AgentTerminalKeyStrip<More: View>: View {
         .padding(.horizontal, density.horizontalInset)
         .frame(height: metrics.target)
         .background(Color(uiColor: .secondarySystemBackground))
-        .simultaneousGesture(DragGesture(minimumDistance: 22).onEnded { value in
+        .simultaneousGesture(DragGesture(minimumDistance: 12).onEnded { value in
             keys.hideKeyRow(after: value.translation, custom: customKeyboard)
         })
     }
@@ -330,9 +328,9 @@ struct TerminalQuickRowSlot<Keys: View>: View {
     }
 }
 
-/// The quick keys toggle: `squares.below.rectangle`, filled while the keys are shown. The Composer
-/// keeps it beside the message box in both states; the Shell and Direct Input show it only while the
-/// keys are hidden, since a swipe on the keys hides them there.
+/// The quick keys toggle: `squares.below.rectangle`, filled while the keys are shown. Both the
+/// Composer and Direct Input keep it in the bottom bar so the row can always be shown or dismissed
+/// cleanly; the Swarms board shows it while its own row is hidden.
 struct TerminalQuickRowButton: View {
     static let symbolName = "squares.below.rectangle"
 
