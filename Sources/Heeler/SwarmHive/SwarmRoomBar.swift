@@ -36,7 +36,6 @@ struct SwarmRoomBar<MenuItems: View>: View {
                     .accessibilityIdentifier("swarms.room.nativeToggle")
                 }
             }
-            .accessibilityIdentifier("swarms.room.header")
             if offersChoice {
                 Picker("View", selection: Binding(get: { mode }, set: setMode)) {
                     ForEach(SwarmViewMode.allCases, id: \.self) { mode in
