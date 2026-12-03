@@ -28,6 +28,7 @@ Entries reference the pull request that made the change.
 
 ### Added
 
+- Tap a web link in any terminal view to confirm opening it in your default browser. (Kevin build 54)
 - Mark any Agent read or unread from its swipe actions or context menu, **Mark All Read** from the Agents list menu or filter popover, and filter the Agents list by **Unread**. (Kevin build 53)
 - Pick a swarm from large rows on the Swarms tab, each showing who is online, working or blocked, when the room last spoke, and a **Stalled** mark. Open an archived room read-only. A room opens as a hexagon hive drawn by the app (each hexagon at least 44 pt, tap one for its state and recent posts) or as the CLI's terminal hive, **Cards** or **Board**, and Heeler remembers your choice. (Kevin build 48)
 - Use the key row under the **Swarms** board: arrows, Enter, Esc, Tab, ⇧Tab and the board's own shortcuts (Space, `m`, `b`, `/`, `?`), with the same hide and show setting as the Agent terminal and a button that opens the full keyboard. (Kevin build 48)
