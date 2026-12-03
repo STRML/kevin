@@ -169,7 +169,7 @@ final class PinnedAgentsStore {
 @MainActor
 @Observable
 final class UnreadAgentsStore {
-    struct Observation: Equatable, Sendable {
+    struct AgentObservation: Equatable, Sendable {
         let status: AgentStatus
         let activityAt: Int64?
         let hasAssistantSummary: Bool
@@ -221,7 +221,7 @@ final class UnreadAgentsStore {
     private var transitionUnread: Set<ConsoleAgent.ID>
     private var lastReadAt: [ConsoleAgent.ID: Int64]
     private var markAllReadAt: Int64
-    private var observations: [ConsoleAgent.ID: Observation] = [:]
+    private var observations: [ConsoleAgent.ID: AgentObservation] = [:]
     private(set) var revision: UInt64 = 0
     @ObservationIgnored private nonisolated(unsafe) let defaults: UserDefaults
     @ObservationIgnored private let nowMs: @Sendable () -> Int64
@@ -283,13 +283,13 @@ final class UnreadAgentsStore {
     /// Status-only observation entry point preserved for callers and tests
     /// without activity timestamps.
     func observe(_ now: [ConsoleAgent.ID: AgentStatus], viewed: Set<ConsoleAgent.ID> = []) {
-        observe(observations: now.mapValues { Observation(status: $0) }, viewed: viewed)
+        observe(observations: now.mapValues { AgentObservation(status: $0) }, viewed: viewed)
     }
 
     /// Observes live agent statuses and activity timestamps. Agents absent
     /// from `now` keep their persisted watermarks, manual flags, and
     /// unread transitions.
-    func observe(observations now: [ConsoleAgent.ID: Observation], viewed: Set<ConsoleAgent.ID> = []) {
+    func observe(observations now: [ConsoleAgent.ID: AgentObservation], viewed: Set<ConsoleAgent.ID> = []) {
         var nextAcknowledged = acknowledged
         var nextTransitionUnread = transitionUnread
         var nextLastReadAt = lastReadAt

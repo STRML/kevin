@@ -401,7 +401,7 @@ final class ConsoleStore {
     @ObservationIgnored private var lastRebuildWasActive: Bool?
     @ObservationIgnored private var lastTerminalsByHost: [Host.ID: [String: ConsoleTerminal]] = [:]
     @ObservationIgnored private var lastDepartedByHost: [Host.ID: [String: ConsoleAgent]] = [:]
-    @ObservationIgnored private var lastObservedUnreadObservations: [ConsoleAgent.ID: UnreadAgentsStore.Observation] = [:]
+    @ObservationIgnored private var lastObservedUnreadObservations: [ConsoleAgent.ID: UnreadAgentsStore.AgentObservation] = [:]
     @ObservationIgnored private var lastSwitcherSignature: SwitcherOrderSignature?
     @ObservationIgnored private var cachedSwitcherAgents: [ConsoleAgent] = []
     #if DEBUG
@@ -5965,9 +5965,9 @@ extension ConsoleStore: GitHubHostAccess {
         for id in recordIDs { gitHubDesktopRoutes[id] = nil }
     }
 
-    private func unreadObservation(for row: ConsoleAgent) -> UnreadAgentsStore.Observation {
+    private func unreadObservation(for row: ConsoleAgent) -> UnreadAgentsStore.AgentObservation {
         guard let member = listMessageMember(for: row) else {
-            return UnreadAgentsStore.Observation(status: row.agent.status)
+            return UnreadAgentsStore.AgentObservation(status: row.agent.status)
         }
         let summary = member.message
         let hasAssistantSummary: Bool
@@ -5976,7 +5976,7 @@ extension ConsoleStore: GitHubHostAccess {
         case .prompt, .none: hasAssistantSummary = false
         }
         let activityAt = member.activityAt.map(Int64.init)
-        return UnreadAgentsStore.Observation(
+        return UnreadAgentsStore.AgentObservation(
             status: row.agent.status,
             activityAt: activityAt,
             hasAssistantSummary: hasAssistantSummary)
