@@ -93,9 +93,10 @@ struct InputShortcutStripPresentationTests {
             window.layoutIfNeeded()
             #expect(abs(scroll.contentOffset.x - offset) <= 1)
             let edges = try paintedEdges(of: host.view)
-            // 4 pt outer inset + 2 pt from the 44 pt target to its 40 pt face.
-            #expect(abs(edges.leading - 6) <= 1)
-            #expect(abs(edges.trailing - 6) <= 1)
+            // 4 pt outer inset + 2 pt from the 44 pt target to its 40 pt face. A scrolled row
+            // clips a key at the edge it is not at, so each end is read only where the row rests on it.
+            if offset <= 1 { #expect(abs(edges.leading - 6) <= 1) }
+            if abs(offset - lastOffset) <= 1 { #expect(abs(edges.trailing - 6) <= 1) }
         }
     }
 
@@ -116,8 +117,9 @@ struct InputShortcutStripPresentationTests {
         return (window, host.view)
     }
 
-    @MainActor private func keyStrip(placement: QuickKeyPlacement) -> AgentTerminalKeyStrip<Image> {
-        AgentTerminalKeyStrip(surface: .directInput, percent: 100, keyboardControl: TerminalKeyboardControl(),
+    @MainActor private func keyStrip(placement: QuickKeyPlacement, control: TerminalKeyboardControl = TerminalKeyboardControl())
+        -> AgentTerminalKeyStrip<Image> {
+        AgentTerminalKeyStrip(surface: .directInput, percent: 100, keyboardControl: control,
             sendKey: { _ in }, paste: { _ in }, placement: placement) { Image(systemName: "ellipsis") }
     }
 
@@ -185,6 +187,31 @@ struct InputShortcutStripPresentationTests {
         keys.setKeyRow(false, custom: false)
         #expect(!keys.showsBottomRow(custom: false) && !keys.showsEdgeColumn(custom: false))
         #expect(TerminalKeyConfiguration(rawValue: "tab|placement=sideways").placement == .bottom)
+    }
+
+    @MainActor @Test(arguments: [QuickKeyPlacement.bottom, .rightEdge])
+    func theFirstKeyInTheScrollingStripArmsItsModifierWhenActivated(placement: QuickKeyPlacement) throws {
+        let (store, name) = try defaults(placement: placement)
+        defer { store.removePersistentDomain(forName: name) }
+        let control = TerminalKeyboardControl()
+        let size = placement == .bottom ? CGSize(width: 390, height: 44) : CGSize(width: 44, height: 400)
+        let (window, view) = try mount(keyStrip(placement: placement, control: control), size: size, defaults: store)
+        defer { window.isHidden = true }
+        let key = try #require(accessibilityElement(labeled: "Control", in: view))
+        #expect(!control.isModifierArmed(.control))
+        #expect(key.accessibilityActivate())
+        #expect(control.isModifierArmed(.control))
+    }
+
+    @MainActor private func accessibilityElement(labeled label: String, in root: NSObject) -> NSObject? {
+        if root.isAccessibilityElement, root.accessibilityLabel == label { return root }
+        for case let child as NSObject in root.accessibilityElements ?? [] {
+            if let found = accessibilityElement(labeled: label, in: child) { return found }
+        }
+        for child in (root as? UIView)?.subviews ?? [] {
+            if let found = accessibilityElement(labeled: label, in: child) { return found }
+        }
+        return nil
     }
 
     @MainActor private func scroller(in view: UIView, where match: (UIScrollView) -> Bool) -> UIScrollView? {
@@ -479,19 +506,14 @@ struct InputShortcutStripPresentationTests {
                 let center = CGPoint(x: frame.midX, y: frame.midY)
                 let receiver = try #require(window.hitTest(center, with: nil))
                 if label == "Control" {
-                    // SwiftUI dispatches this key inside its scroll container. Check
-                    // the specific key row and activate the modifier's own AX action.
+                    // SwiftUI handles this key in the row's scroll container.
                     var ancestor: UIView? = receiver
                     while ancestor != nil && !(ancestor is UIScrollView) { ancestor = ancestor?.superview }
                     let scroller = try #require(ancestor as? UIScrollView)
                     let scrollFrame = scroller.convert(scroller.bounds, to: window)
                     #expect(abs(scrollFrame.midY - frame.midY) <= 1 && scrollFrame.width > frame.width)
-                    let key = try #require(Self.controls(in: scroller, visibleIn: window)[label])
-                    #expect(key.accessibilityActivate())
-                    let deadline = ContinuousClock.now + .seconds(2)
-                    while Self.controls(in: window, visibleIn: window)[label]?.accessibilityValue != "Armed",
-                          ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-                    #expect(Self.controls(in: window, visibleIn: window)[label]?.accessibilityValue == "Armed")
+                    _ = try #require(Self.descendant(PinnedPasteView.self, in: scroller),
+                        "The center must route to the quick-key scroller containing the Paste key")
                 } else if label == "More" {
                     // SwiftUI labels the AX element. Its UIKit menu button receives touches.
                     let button = try #require(receiver as? UIButton, "More center hit \(type(of: receiver))")
