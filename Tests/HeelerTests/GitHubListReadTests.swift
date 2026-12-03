@@ -1,5 +1,7 @@
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -208,5 +210,127 @@ struct GitHubListReadTests {
         let prShown = try #require(store.shown(.pullRequest, on: host))
         #expect(!prShown.list.items.isEmpty)
         #expect(access.recordedRequests.contains { Self.queryText(of: $0).contains("first: 8") })
+    }
+
+    @Test func deliverGitHubDraftStagesDraftAndRequestsComposerReveal() async throws {
+        let suite = "github-send-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let host = Host.fixture(name: "Studio", address: "studio.example")
+        let transport = ScriptedTransport(snapshot: .fixture(
+            agents: [.fixture(paneID: "p1", status: .idle)],
+            workspaces: [.fixture(workspaceID: "w1", label: "Heeler")]))
+        let console = ConsoleStore(
+            snapshotRetryDelay: .milliseconds(10),
+            pins: PinnedAgentsStore(defaults: defaults),
+            unread: UnreadAgentsStore(defaults: defaults),
+            makeSession: { _, subscriptions in
+                EventsSession(
+                    subscriptions: subscriptions,
+                    connect: { transport },
+                    reconnectPolicy: ReconnectPolicy(initialDelay: .milliseconds(10), multiplier: 2, maxDelay: .milliseconds(50)),
+                    keepalive: nil)
+            })
+        defer { console.setHosts([]) }
+        console.setHosts([host])
+        await console.resume()
+
+        for _ in 0..<100 where console.agents.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let agent = try #require(console.agents.first)
+
+        try await console.deliverGitHubDraft("Review this pull request", to: agent.id)
+
+        #expect(console.composerSession(for: agent).composer.draft == "Review this pull request")
+        #expect(console.takeComposerReveal(for: agent.id))
+        #expect(!console.takeComposerReveal(for: agent.id))
+    }
+
+    @Test func gitHubSendToAgentSwitchesDirectInputToComposerOnAgentDetailOpen() async throws {
+        let suite = "github-send-detail-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let host = Host.fixture(name: "Studio", address: "studio.example")
+        let transport = ScriptedTransport(snapshot: .fixture(
+            agents: [.fixture(paneID: "p1", status: .idle)],
+            workspaces: [.fixture(workspaceID: "w1", label: "Heeler")]))
+        let hosts = HostStore(volatileHosts: [host])
+        let console = ConsoleStore(
+            snapshotRetryDelay: .milliseconds(10),
+            pins: PinnedAgentsStore(defaults: defaults),
+            unread: UnreadAgentsStore(defaults: defaults),
+            makeSession: { _, subscriptions in
+                EventsSession(
+                    subscriptions: subscriptions,
+                    connect: { transport },
+                    reconnectPolicy: ReconnectPolicy(initialDelay: .milliseconds(10), multiplier: 2, maxDelay: .milliseconds(50)),
+                    keepalive: nil)
+            })
+        defer { console.setHosts([]) }
+        console.setHosts([host])
+        await console.resume()
+
+        for _ in 0..<100 where console.agents.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let agent = try #require(console.agents.first)
+
+        let inputMode = AgentInputModeSettings(defaults: defaults)
+        inputMode.select(.direct)
+        #expect(inputMode.isDirect)
+
+        let detailSurface = AgentDetailSurfaceSettings(defaults: defaults)
+        detailSurface.select(.terminal)
+
+        try await console.deliverGitHubDraft("Review PR #42", to: agent.id)
+        #expect(console.composerSession(for: agent).composer.draft == "Review PR #42")
+
+        let terminal = TerminalSettings(
+            themes: TerminalThemeSettings(defaults: defaults),
+            zoom: TerminalZoomSettings(defaults: defaults),
+            fonts: TerminalFontSettings(defaults: defaults),
+            snippets: SnippetStore(defaults: defaults))
+        let keyboardHandoff = TerminalKeyboardHandoff(hardwareKeyboard: HardwareKeyboard { false })
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKey = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let detail = AgentDetailView(
+            agent: agent,
+            console: console,
+            terminal: terminal,
+            inputMode: inputMode,
+            detailSurface: detailSurface,
+            hosts: hosts.hosts,
+            activity: AppActivityCoordinator(),
+            keyboardHandoff: keyboardHandoff,
+            keyboardInset: TerminalKeyboardInset(),
+            stage: .init(isVisible: { true }, terminalAccess: { .holds }),
+            onSwitch: { _ in },
+            onClosed: {})
+            .defaultAppStorage(defaults)
+            .transaction { $0.disablesAnimations = true }
+        let controller = UIHostingController(rootView: NavigationStack { detail })
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKey?.makeKey()
+        }
+
+        for _ in 0..<100 where inputMode.isDirect {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        #expect(!inputMode.isDirect)
+        #expect(inputMode.mode == .composer)
+        #expect(!console.takeComposerReveal(for: agent.id))
+        #expect(console.composerSession(for: agent).composer.draft == "Review PR #42")
     }
 }
