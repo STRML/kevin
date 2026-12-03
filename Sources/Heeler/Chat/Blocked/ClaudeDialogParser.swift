@@ -1685,3 +1685,275 @@ private enum ClaudeLooseDialogReader {
                 reason: String(localized: "The dialog's options are not numbered.")))
     }
 }
+
+/// A free-text / write-in option in an interactive terminal prompt (such as Claude's
+/// `Type something.`, Agy's `Write-in...`, or `Other` / `Custom...` / `Write your own`).
+struct TerminalWriteInTarget: Equatable, Sendable {
+    let optionNumber: Int?
+    let ordinal: Int?
+    let label: String
+    let program: ChatProgram
+    let isFocusedOnScreen: Bool
+    let hasActiveCursor: Bool
+    var isExplicitlySelected: Bool = false
+    var focusKeys: [String] = []
+    var dialogFingerprint: DialogFingerprint? = nil
+    var isDialogOnScreen: Bool = true
+
+    /// True when the Composer should allow sending free-text directly into this prompt.
+    var allowsComposerWriteIn: Bool {
+        isFocusedOnScreen || hasActiveCursor || isExplicitlySelected
+    }
+}
+
+/// Snapshot of write-in targets detected on the current terminal screen.
+struct TerminalWriteInState: Equatable, Sendable {
+    static let empty = TerminalWriteInState(activeTarget: nil, availableTargets: [], hasBlockedDialog: false)
+
+    let activeTarget: TerminalWriteInTarget?
+    let availableTargets: [TerminalWriteInTarget]
+    let hasBlockedDialog: Bool
+
+    func target(for choice: TerminalDialogChoice) -> TerminalWriteInTarget? {
+        switch choice {
+        case .option(let ordinal):
+            return availableTargets.first { $0.ordinal == ordinal }
+                ?? availableTargets.first { $0.optionNumber == ordinal }
+        case .notes:
+            return activeTarget?.optionNumber == nil ? activeTarget : nil
+        case .tab:
+            return nil
+        }
+    }
+
+    func target(forNumber number: Int) -> TerminalWriteInTarget? {
+        availableTargets.first { $0.optionNumber == number || $0.ordinal == number }
+    }
+}
+
+/// Detects active and available write-in / free-text options across parsed dialogs and
+/// scrolled or generic terminal menus (including `↑ 2.` / `› 3. [T]ype something.`).
+enum TerminalWriteInDetector {
+    static func detect(screen: ANSIScreen, dialog: BlockedDialog?, program: ChatProgram) -> TerminalWriteInState {
+        if let dialog {
+            return detect(in: dialog, screen: screen)
+        }
+        return detectRawMenu(in: screen, program: program)
+    }
+
+    static func isWriteInLabel(_ raw: String) -> Bool {
+        let trimmed = ScreenRow.normalizedSpaces(raw)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let stripped = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: ".…:"))
+        switch stripped {
+        case "type something", "other", "custom", "write your own", "write-in", "write in",
+             "tell claude what to change", "none of the above":
+            return true
+        default:
+            return stripped.hasPrefix("type your own") || stripped.hasPrefix("enter custom")
+        }
+    }
+
+    private static func detect(in dialog: BlockedDialog, screen: ANSIScreen) -> TerminalWriteInState {
+        if let feedbackOrdinal = dialog.focus.feedbackOrdinal,
+           let option = dialog.option(feedbackOrdinal) {
+            let target = TerminalWriteInTarget(
+                optionNumber: option.number,
+                ordinal: option.ordinal,
+                label: option.label,
+                program: dialog.program,
+                isFocusedOnScreen: true,
+                hasActiveCursor: true,
+                focusKeys: [],
+                dialogFingerprint: dialog.fingerprint)
+            return TerminalWriteInState(activeTarget: target, availableTargets: [target], hasBlockedDialog: true)
+        }
+
+        if dialog.focus.notesText != nil {
+            let focusedOption = dialog.focus.focusedOrdinal.flatMap(dialog.option)
+            let target = TerminalWriteInTarget(
+                optionNumber: focusedOption?.number,
+                ordinal: focusedOption?.ordinal,
+                label: focusedOption?.label ?? String(localized: "Notes"),
+                program: dialog.program,
+                isFocusedOnScreen: true,
+                hasActiveCursor: true,
+                focusKeys: [],
+                dialogFingerprint: dialog.fingerprint)
+            return TerminalWriteInState(activeTarget: target, availableTargets: [target], hasBlockedDialog: true)
+        }
+
+        var targets: [TerminalWriteInTarget] = []
+        for option in dialog.options {
+            let isOther = option.role == .otherText || isWriteInLabel(option.label)
+            let hasRowCursor = rowHasReverseCursor(option: option, in: dialog, screen: screen)
+            guard isOther || (option.isFocused && hasRowCursor) else { continue }
+            let isFocused = dialog.focus.focusedOrdinal == option.ordinal || option.isFocused
+            let fieldActive: Bool = switch dialog.kind {
+            case .agyQuestion:
+                dialog.focus.feedbackOrdinal == option.ordinal
+            case .codexQuestion:
+                isFocused && dialog.focus.notesText != nil
+            default:
+                isFocused && (option.input != nil || hasRowCursor || isOther)
+            }
+            var focusKeys: [String] = []
+            if !fieldActive {
+                if let digit = DialogActionPlanner.digitKey(option.number) {
+                    focusKeys = [digit]
+                } else if let plan = try? TerminalDialogAnswer.plan(.option(option.ordinal), on: dialog) {
+                    focusKeys = plan.steps.compactMap {
+                        if case .keys(let keys) = $0 { return keys.first }
+                        return nil
+                    }
+                }
+            }
+            targets.append(TerminalWriteInTarget(
+                optionNumber: option.number,
+                ordinal: option.ordinal,
+                label: option.label,
+                program: dialog.program,
+                isFocusedOnScreen: fieldActive,
+                hasActiveCursor: isFocused && (hasRowCursor || dialog.focus.inputText != nil),
+                focusKeys: focusKeys,
+                dialogFingerprint: dialog.fingerprint))
+        }
+        let active = targets.first(where: { $0.isFocusedOnScreen || $0.hasActiveCursor })
+        return TerminalWriteInState(activeTarget: active, availableTargets: targets, hasBlockedDialog: true)
+    }
+
+    private static func rowHasReverseCursor(option: DialogOption, in dialog: BlockedDialog, screen: ANSIScreen) -> Bool {
+        let rows = dialog.terminalChoices.filter { $0.choice == .option(option.ordinal) }.map(\.row)
+        for rowIndex in rows where screen.rows.indices.contains(rowIndex) {
+            if screen.rows[rowIndex].runs.contains(where: \.style.isReverse) { return true }
+        }
+        return false
+    }
+
+    private struct RawOption {
+        let number: Int
+        let rowIndex: Int
+        let label: String
+        let isFocused: Bool
+        let hasScrollMarker: Bool
+        let hasReverseCursor: Bool
+    }
+
+    private static func detectRawMenu(in screen: ANSIScreen, program: ChatProgram) -> TerminalWriteInState {
+        let parsedExcerpt = BlockedDialogParser.parse(screen, program: program).excerpt
+        let rawOptions = screen.rows.compactMap(parseRawNumberedRow)
+        guard !rawOptions.isEmpty else {
+            return TerminalWriteInState(
+                activeTarget: nil, availableTargets: [], hasBlockedDialog: parsedExcerpt != nil)
+        }
+        let hasMenuStructure = parsedExcerpt != nil
+            || hasDialogFooter(in: screen)
+            || (rawOptions.count >= 2 && rawOptions.contains(where: { $0.isFocused || $0.hasScrollMarker || $0.hasReverseCursor }))
+        guard hasMenuStructure else {
+            return TerminalWriteInState(
+                activeTarget: nil, availableTargets: [], hasBlockedDialog: parsedExcerpt != nil)
+        }
+
+        let targets: [TerminalWriteInTarget] = rawOptions.compactMap { row in
+            let matchesWriteIn = isWriteInLabel(row.label) || (row.isFocused && row.hasReverseCursor)
+            guard matchesWriteIn else { return nil }
+            let focusKeys: [String]
+            if row.isFocused {
+                focusKeys = []
+            } else if let digit = DialogActionPlanner.digitKey(row.number) {
+                focusKeys = [digit]
+            } else {
+                focusKeys = []
+            }
+            return TerminalWriteInTarget(
+                optionNumber: row.number,
+                ordinal: row.number,
+                label: row.label,
+                program: program,
+                isFocusedOnScreen: row.isFocused,
+                hasActiveCursor: row.isFocused && row.hasReverseCursor,
+                focusKeys: focusKeys,
+                dialogFingerprint: parsedExcerpt?.fingerprint)
+        }
+        let active = targets.first(where: { $0.isFocusedOnScreen || $0.hasActiveCursor })
+        return TerminalWriteInState(activeTarget: active, availableTargets: targets, hasBlockedDialog: true)
+    }
+
+    private static func hasDialogFooter(in screen: ANSIScreen) -> Bool {
+        for row in screen.rows.suffix(6) where !row.isBlank {
+            let text = row.trimmedText.lowercased()
+            if text.contains("to cancel") || text.contains("to select") || text.contains("to navigate")
+                || text.contains("to confirm") || text.contains("esc to ")
+            {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func parseRawNumberedRow(_ row: ScreenRow) -> RawOption? {
+        let characters = Array(row.text)
+        var index = 0
+        var column = 0
+        func advance() {
+            column += TerminalCellWidth.width(of: characters[index])
+            index += 1
+        }
+        func skipBlanks() {
+            while index < characters.count, ScreenRow.isBlank(characters[index]) { advance() }
+        }
+
+        skipBlanks()
+        guard index < characters.count else { return nil }
+
+        let pointers: Set<Character> = ["❯", "›", ">"]
+        let scrollMarkers: Set<Character> = ["↑", "↓"]
+        var isFocused = false
+        var hasScrollMarker = false
+        if pointers.contains(characters[index]) {
+            isFocused = true
+            advance()
+            guard index < characters.count, ScreenRow.isBlank(characters[index]) else { return nil }
+            skipBlanks()
+        } else if scrollMarkers.contains(characters[index]) {
+            hasScrollMarker = true
+            advance()
+            guard index < characters.count, ScreenRow.isBlank(characters[index]) else { return nil }
+            skipBlanks()
+        }
+
+        var digits = ""
+        while index < characters.count, digits.count < 2, characters[index].isASCII, characters[index].isNumber {
+            digits.append(characters[index])
+            advance()
+        }
+        guard let number = Int(digits), number > 0, index < characters.count, characters[index] == "." else {
+            return nil
+        }
+        advance()
+        guard index < characters.count, ScreenRow.isBlank(characters[index]) else { return nil }
+        skipBlanks()
+
+        var runs = DialogRowScanner.runs(of: row, from: column)
+        let prefixText = runs.map(\.text).joined()
+        if prefixText.count >= 4 {
+            let chars = Array(prefixText.prefix(4))
+            if chars[0] == "[", chars[2] == "]", ScreenRow.isBlank(chars[3]) {
+                runs = DialogRowScanner.runs(of: row, from: column + 4)
+            }
+        }
+        let hasReverseCursor = runs.contains(where: \.style.isReverse)
+        let joined = ScreenRow.normalizedSpaces(runs.map(\.text).joined())
+        let label = joined.components(separatedBy: " · ").first?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !label.isEmpty else { return nil }
+        return RawOption(
+            number: number,
+            rowIndex: row.index,
+            label: label,
+            isFocused: isFocused,
+            hasScrollMarker: hasScrollMarker,
+            hasReverseCursor: hasReverseCursor)
+    }
+}

@@ -155,10 +155,39 @@ struct ComposerDeliveryPolicy: Sendable {
     /// once Chat follows another.
     var conversation: (@MainActor () -> Int)?
     var shownDraftOwner: (@MainActor () -> String?)?
+    /// Whether this policy allows answering an active write-in prompt
+    /// (such as `3. Type something.` / `Other`) directly when Blocked.
+    var allowsWriteInWhenBlocked = false
+    /// Active write-in option detected on screen or selected by the user.
+    var blockedWriteInTarget: (@MainActor () -> TerminalWriteInTarget?)? = nil
+    /// Custom write-in delivery hook for non-Attach hosts or tests.
+    var deliverBlockedWriteIn: (@MainActor (String, TerminalWriteInTarget) async -> CheckedSendOutcome)? = nil
 
     static let terminal = ComposerDeliveryPolicy(
         route: .terminal, insertsIntoAttachWhenBlocked: true, outgoingText: { $0 },
-        validate: { _ in nil }, preflight: nil, verify: nil)
+        validate: { _ in nil }, preflight: nil, verify: nil,
+        allowsWriteInWhenBlocked: true)
+
+    @MainActor func activeBlockedWriteInTarget(fallback: TerminalWriteInTarget? = nil) -> TerminalWriteInTarget? {
+        guard allowsWriteInWhenBlocked || route == .terminal else { return nil }
+        guard let target = blockedWriteInTarget?() ?? fallback, target.allowsComposerWriteIn else {
+            return nil
+        }
+        return target
+    }
+
+    /// Evaluates whether `status` should refuse a send with `.agentBlocked`,
+    /// allowing active write-in options while still guarding non-write-in dialogs.
+    @MainActor func blockedRefusal(
+        for status: AgentStatus,
+        fallbackWriteIn: TerminalWriteInTarget? = nil
+    ) -> ComposerRefusal? {
+        if activeBlockedWriteInTarget(fallback: fallbackWriteIn) != nil {
+            return nil
+        }
+        guard status == .blocked else { return nil }
+        return .agentBlocked
+    }
 
     @MainActor mutating func prepare(_ text: String, for session: String?) async -> ComposerRefusal? {
         if requiresSinglePrompt {
@@ -170,7 +199,11 @@ struct ComposerDeliveryPolicy: Sendable {
             }
             droidWrite = DroidSendVerification(target: target, readTarget: droidTarget, readScreen: droidScreen, requiresSpec: requiresSpec, program: checkedProgram)
         }
-        return await preflight?(text)
+        let refusal = await preflight?(text)
+        if refusal == .agentBlocked, activeBlockedWriteInTarget() != nil {
+            return nil
+        }
+        return refusal
     }
 
     mutating func restrictAntigravityToMessages() {

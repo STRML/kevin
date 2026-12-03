@@ -238,6 +238,12 @@ final class AgentComposerStore: ComposerDraftOperations {
     /// Bumped when On Device's Stop has landed its text; the view puts the
     /// caret in the input.
     private(set) var voiceFocusRequests = 0
+    /// Bumped when tapping a terminal write-in option asks to focus the Composer.
+    private(set) var writeInFocusRequests = 0
+    /// Live write-in option state observed on the bound terminal screen.
+    private(set) var screenWriteInState: TerminalWriteInState = .empty
+    /// Write-in option explicitly chosen on the terminal (or injected by tests).
+    private(set) var tappedWriteInTarget: TerminalWriteInTarget?
 
     private let target: String
     private var agentStatus: AgentStatus
@@ -649,13 +655,95 @@ final class AgentComposerStore: ComposerDraftOperations {
         statusTask?.cancel()
         statusTask = nil
         voice.cancel()
+        TerminalWriteInBridge.unbindComposer(for: attachInput)
         abandonDroppedImagesForTeardown()
     }
 
     /// The already-open Attach PTY writer owned by Agent detail. Blocked
     /// Send uses the same pipe as the tools keyboard.
     func bindAttachInput(_ input: TerminalInputController?) {
+        if attachInput !== input {
+            TerminalWriteInBridge.unbindComposer(for: attachInput)
+        }
         attachInput = input
+        if let input {
+            screenWriteInState = TerminalWriteInBridge.bindComposer(
+                for: input,
+                stateChanged: { [weak self] state in
+                    self?.applyScreenWriteInState(state)
+                },
+                activateWriteIn: { [weak self] target, requestFocus in
+                    guard let self else { return false }
+                    self.activateWriteIn(target, requestFocus: requestFocus)
+                    return true
+                })
+        } else {
+            screenWriteInState = .empty
+            tappedWriteInTarget = nil
+        }
+    }
+
+    /// The active terminal write-in prompt, either explicitly tapped or currently
+    /// focused on the terminal screen.
+    var activeWriteInPrompt: TerminalWriteInTarget? {
+        if let tapped = tappedWriteInTarget { return tapped }
+        guard agentStatus == .blocked || screenWriteInState.hasBlockedDialog else { return nil }
+        return screenWriteInState.activeTarget
+    }
+
+    /// True when the user tapped a write-in option directly (so the banner can be
+    /// dismissed manually), as opposed to the cursor currently sitting inside it on screen.
+    var canDismissWriteInPrompt: Bool {
+        tappedWriteInTarget != nil && screenWriteInState.activeTarget == nil
+    }
+
+    var writeInPlaceholder: String? {
+        guard let target = activeWriteInPrompt else { return nil }
+        if let number = target.optionNumber {
+            return String(localized: "Answer option \(number)…")
+        }
+        return String(localized: "Answer prompt…")
+    }
+
+    func activateWriteIn(_ target: TerminalWriteInTarget, requestFocus: Bool = true) {
+        var selected = target
+        selected.isExplicitlySelected = true
+        tappedWriteInTarget = selected
+        if notice?.refusal == .agentBlocked { notice = nil }
+        if requestFocus { writeInFocusRequests &+= 1 }
+    }
+
+    func dismissWriteInTarget() {
+        tappedWriteInTarget = nil
+    }
+
+    func updateWriteInState(_ state: TerminalWriteInState) {
+        applyScreenWriteInState(state)
+    }
+
+    private func applyScreenWriteInState(_ state: TerminalWriteInState) {
+        screenWriteInState = state
+        if !state.hasBlockedDialog && state.availableTargets.isEmpty && agentStatus != .blocked {
+            tappedWriteInTarget = nil
+        } else if let tapped = tappedWriteInTarget,
+                  let matching = state.availableTargets.first(where: {
+                    $0.ordinal == tapped.ordinal && $0.optionNumber == tapped.optionNumber
+                  })
+        {
+            var updated = matching
+            updated.isExplicitlySelected = true
+            tappedWriteInTarget = updated
+        }
+        if state.activeTarget != nil, notice?.refusal == .agentBlocked {
+            notice = nil
+        }
+    }
+
+    private func activeWriteInTarget(for policy: ComposerDeliveryPolicy) -> TerminalWriteInTarget? {
+        let fallback = tappedWriteInTarget
+            ?? screenWriteInState.activeTarget
+            ?? TerminalWriteInBridge.activeTarget(for: attachInput)
+        return policy.activeBlockedWriteInTarget(fallback: fallback)
     }
 
     @discardableResult
@@ -752,8 +840,10 @@ final class AgentComposerStore: ComposerDraftOperations {
         messages.append(message)
         var policy = policy
         if let refusal = await policy.prepare(message.text, for: message.droidSessionID) {
-            returnRefused(message.id, policy: policy)
-            return .refused(refusal)
+            if !(refusal == .agentBlocked && activeWriteInTarget(for: policy) != nil) {
+                returnRefused(message.id, policy: policy)
+                return .refused(refusal)
+            }
         }
         return await deliver(message.id, policy: policy)
     }
@@ -782,11 +872,13 @@ final class AgentComposerStore: ComposerDraftOperations {
         messages[index].state = .sending
         var policy = policy
         if let refusal = await policy.prepare(messages[index].text, for: messages[index].droidSessionID) {
-            // The message keeps the failure it was retried for; the refusal
-            // is the notice, which ends as any notice does. As the message's
-            // failure it would outlast a passing hold.
-            fail(id, message: reason)
-            return .refused(refusal)
+            if !(refusal == .agentBlocked && activeWriteInTarget(for: policy) != nil) {
+                // The message keeps the failure it was retried for; the refusal
+                // is the notice, which ends as any notice does. As the message's
+                // failure it would outlast a passing hold.
+                fail(id, message: reason)
+                return .refused(refusal)
+            }
         }
         return await deliver(id, policy: policy)
     }
@@ -914,6 +1006,9 @@ final class AgentComposerStore: ComposerDraftOperations {
         guard agentStatus != status else { return }
         agentStatus = status
         statusRevision &+= 1
+        if status != .blocked && !screenWriteInState.hasBlockedDialog {
+            tappedWriteInTarget = nil
+        }
         stop.agentStatusChanged(to: status, keepWaitingWhileBlocked: offersStopWhileBlocked)
         if notice?.refusal.endsWhenStatusBecomes(status) == true { notice = nil }
         for index in messages.indices {
@@ -947,6 +1042,11 @@ final class AgentComposerStore: ComposerDraftOperations {
             return refusal
         }
         let text = messages[index].text
+        if let writeIn = activeWriteInTarget(for: policy),
+           agentStatus == .blocked || writeIn.isDialogOnScreen || writeIn.isExplicitlySelected
+        {
+            return await deliverWriteIn(id, text: text, target: writeIn, policy: policy)
+        }
         if let submit = policy.submitChat {
             guard agentStatus != .blocked else { return deliverWhileBlocked(id, text: text, policy: policy) }
             let outgoing = policy.outgoingText(text)
@@ -990,6 +1090,9 @@ final class AgentComposerStore: ComposerDraftOperations {
             return .deliveredViaPrompt
         } catch {
             if Self.isAgentBlocked(error) {
+                if let writeIn = activeWriteInTarget(for: policy) {
+                    return await deliverWriteIn(id, text: text, target: writeIn, policy: policy)
+                }
                 return deliverWhileBlocked(id, text: text, policy: policy)
             }
             if policy.requiresSinglePrompt {
@@ -1011,6 +1114,11 @@ final class AgentComposerStore: ComposerDraftOperations {
             return fail(id, message: Self.unsafeTextMessage)
         }
         let outcome = await checkedSend.send(outgoing, route: policy.route, attach: policy.coreAttach, verifying: policy.writeVerification)
+        if case .refused(.agentBlocked) = outcome,
+           let writeIn = activeWriteInTarget(for: policy)
+        {
+            return await deliverWriteIn(id, text: text, target: writeIn, policy: policy)
+        }
         return finishChecked(id, outgoing: outgoing, policy: policy, outcome: outcome, success: .submittedViaAttach)
     }
 
@@ -1107,6 +1215,50 @@ final class AgentComposerStore: ComposerDraftOperations {
             return .refused(.agentBlocked)
         }
         return deliverThroughAttach(id, text: text)
+    }
+
+    /// Delivers a write-in answer (text + Enter `\r`) directly to the terminal prompt,
+    /// focusing the write-in option first if needed, without blocking or extra wrapping.
+    private func deliverWriteIn(
+        _ id: Message.ID,
+        text: String,
+        target: TerminalWriteInTarget,
+        policy: ComposerDeliveryPolicy
+    ) async -> SendResult {
+        let singleLine = TerminalTextSafety.normalizingNewlines(text)
+            .replacingOccurrences(of: "\n", with: " ")
+        guard TerminalTextSafety.containsOnlySafeScalars(singleLine) else {
+            return fail(id, message: Self.unsafeTextMessage)
+        }
+        if let customDeliver = policy.deliverBlockedWriteIn {
+            let outcome = await customDeliver(singleLine, target)
+            if case .submitted = outcome { tappedWriteInTarget = nil }
+            return finishChecked(
+                id, outgoing: singleLine, policy: policy, outcome: outcome, success: .submittedViaAttach)
+        }
+        if !target.isFocusedOnScreen {
+            if let focusHandler = TerminalWriteInBridge.focusHandler(for: attachInput) {
+                _ = await focusHandler(target)
+            } else if !target.focusKeys.isEmpty, let attachInput {
+                for key in target.focusKeys {
+                    _ = attachInput.send(Data(key.utf8))
+                }
+            }
+        }
+        guard let attachInput,
+              attachInput.insertComposerDraft(singleLine),
+              attachInput.send(Data([0x0D]))
+        else {
+            return fail(id, message: Self.missingAttachMessage)
+        }
+        tappedWriteInTarget = nil
+        guard let deliveredIndex = messages.firstIndex(where: { $0.id == id }) else {
+            return .ignored
+        }
+        messages[deliveredIndex].tracksAgentProgress = false
+        messages[deliveredIndex].state = .delivered(.acknowledged)
+        releaseStagedImages(ofMessageAt: deliveredIndex)
+        return .submittedViaAttach
     }
 
     private func markUndelivered(_ id: Message.ID) {

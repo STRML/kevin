@@ -421,6 +421,11 @@ struct AgentComposerView: View {
             setKeyboardPresentation(.system)
             isInputFocused = true
         }
+        .onChange(of: store.writeInFocusRequests) { _, _ in
+            guard inputReplacement == nil, sendPolicy.route == .terminal else { return }
+            setKeyboardPresentation(.system)
+            isInputFocused = true
+        }
         .onChange(of: keyboardDismissRequest) { _, _ in
             if isKeyboardPresented { hideKeyboard() }
         }
@@ -470,6 +475,9 @@ struct AgentComposerView: View {
     private var inputArea: some View {
         VStack(alignment: .leading, spacing: density.spacing) {
             suggestions
+            if let writeIn = store.activeWriteInPrompt, sendPolicy.route == .terminal {
+                writeInBanner(writeIn)
+            }
             if !store.imageAttachments.isEmpty {
                 ComposerImageStrip(
                     attachments: store.imageAttachments,
@@ -557,6 +565,42 @@ struct AgentComposerView: View {
         }
     }
 
+    private func writeInBanner(_ target: TerminalWriteInTarget) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "text.cursor")
+                .font(chatFonts.caption)
+                .foregroundStyle(.secondary)
+            if let number = target.optionNumber {
+                Text("Answer option \(number): \(target.label)")
+                    .font(chatFonts.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else {
+                Text("Answer: \(target.label)")
+                    .font(chatFonts.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            if store.canDismissWriteInPrompt {
+                Button {
+                    store.dismissWriteInTarget()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(chatFonts.caption)
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss write-in prompt")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(.quaternary, in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("composer.writeInBanner")
+    }
+
     /// Keep one text view mounted through expansion, keyboard handoff and recording.
     private var editor: some View {
         ZStack(alignment: .topLeading) {
@@ -570,7 +614,7 @@ struct AgentComposerView: View {
                 onHardwareReturn: sendDraft, onComposingChange: { store.setEditorComposing($0) },
                 onPasteImage: actions.canBegin ? actions.pasteImage : nil)
             if store.draft.isEmpty {
-                Text("Message")
+                Text(sendPolicy.route == .terminal ? (store.writeInPlaceholder ?? String(localized: "Message")) : String(localized: "Message"))
                     .font(chatFonts.body)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
