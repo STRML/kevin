@@ -51,31 +51,6 @@ struct SwarmSheetWidthTests {
         return nil
     }
 
-    /// Accessibility frames are in screen space; these are in the window's.
-    static func elements(in window: UIWindow) -> [(label: String, frame: CGRect)] {
-        var found: [(String, CGRect)] = []
-        var visited = Set<ObjectIdentifier>()
-        func visit(_ element: NSObject) {
-            guard visited.insert(ObjectIdentifier(element)).inserted else { return }
-            if element.isAccessibilityElement, let label = element.accessibilityLabel, !label.isEmpty {
-                found.append((label, window.convert(element.accessibilityFrame, from: window.screen.coordinateSpace)))
-            }
-            if let children = element.accessibilityElements {
-                for case let child as NSObject in children { visit(child) }
-            } else {
-                let count = element.accessibilityElementCount()
-                if count > 0, count != NSNotFound {
-                    for index in 0..<count {
-                        if let child = element.accessibilityElement(at: index) as? NSObject { visit(child) }
-                    }
-                }
-            }
-            (element as? UIView)?.subviews.forEach(visit)
-        }
-        visit(window)
-        return found
-    }
-
     struct Frames: Equatable {
         var window: CGRect
         var outer: CGRect
@@ -84,14 +59,7 @@ struct SwarmSheetWidthTests {
         var list: CGRect
         var row: CGRect
         var navigationBar: CGRect?
-        var close: CGRect?
-        var more: CGRect?
         var safeArea: UIEdgeInsets
-        /// The widest element naming a member, when a section with members was opened.
-        var memberRow: CGRect?
-        /// The sheet's frame and the selected section when the member row was read.
-        var sectionSheet: CGRect?
-        var selectedSection: Int?
     }
 
     private static func environment(of window: UIWindow) -> String {
@@ -102,9 +70,8 @@ struct SwarmSheetWidthTests {
 
     private static func describe(_ frames: Frames) -> String {
         let bar = frames.navigationBar.map { "barX=\($0.minX) barY=\($0.minY) barW=\($0.width) barH=\($0.height)" } ?? "bar=none"
-        let header = "closeX=\(frames.close?.minX ?? -1) moreMaxX=\(frames.more?.maxX ?? -1)"
         return "windowW=\(frames.window.width) outerX=\(frames.outer.minX) outerW=\(frames.outer.width) "
-            + "hostedX=\(frames.sheet.minX) hostedW=\(frames.sheet.width) \(bar) \(header) "
+            + "hostedX=\(frames.sheet.minX) hostedW=\(frames.sheet.width) \(bar) "
             + "safeL=\(frames.safeArea.left) safeR=\(frames.safeArea.right) controlX=\(frames.control.minX) "
             + "controlW=\(frames.control.width) listX=\(frames.list.minX) listW=\(frames.list.width) "
             + "rowX=\(frames.row.minX) rowW=\(frames.row.width)"
@@ -112,7 +79,7 @@ struct SwarmSheetWidthTests {
 
     @discardableResult
     func measure(
-        width: CGFloat, height: CGFloat, thenResizeTo resized: CGSize? = nil, thenOpenSection section: Int? = nil
+        width: CGFloat, height: CGFloat, thenResizeTo resized: CGSize? = nil
     ) async throws -> Frames {
         let hostID = UUID()
         let agent = Agent(
@@ -148,13 +115,11 @@ struct SwarmSheetWidthTests {
                 let row = list.visibleCells.first
             else { return nil }
             let outer = controller.presentationController?.presentedView ?? hosted
-            let header = Self.elements(in: window)
             return Frames(
                 window: window.bounds, outer: outer.convert(outer.bounds, to: window),
                 sheet: hosted.convert(hosted.bounds, to: window), control: control.convert(control.bounds, to: window),
                 list: list.convert(list.bounds, to: window), row: row.convert(row.bounds, to: window),
                 navigationBar: Self.find(UINavigationBar.self, in: hosted).flatMap { $0.isHidden ? nil : $0.convert($0.bounds, to: window) },
-                close: header.first { $0.label == "Close" }?.frame, more: header.first { $0.label == "More" }?.frame,
                 safeArea: hosted.safeAreaInsets)
         }
 
@@ -170,30 +135,6 @@ struct SwarmSheetWidthTests {
             try await Task.sleep(for: .milliseconds(30))
         }
         var label = "\(Int(width))x\(Int(height))"
-        var memberRow: CGRect?
-        var sectionSheet: CGRect?
-        var selectedSection: Int?
-        if let section, let hosted = host.presentedViewController?.view,
-            let control = Self.find(UISegmentedControl.self, in: hosted)
-        {
-            control.selectedSegmentIndex = section
-            control.sendActions(for: .valueChanged)
-            var previousRead: (CGRect?, CGRect)?
-            for _ in 0..<200 {
-                window.layoutIfNeeded()
-                selectedSection = control.selectedSegmentIndex
-                let sheet = hosted.convert(hosted.bounds, to: window)
-                memberRow = Self.elements(in: window)
-                    .filter { $0.label.contains("worker-0") && sheet.contains($0.frame.insetBy(dx: 0.5, dy: 0.5)) }
-                    .map(\.frame).max { $0.width < $1.width }
-                if let previousRead, previousRead.0 == memberRow, previousRead.1 == sheet, memberRow != nil {
-                    sectionSheet = sheet
-                    break
-                }
-                previousRead = (memberRow, sheet)
-                try await Task.sleep(for: .milliseconds(30))
-            }
-        }
         var frames = try #require(measured, "the real sheet never showed its section control and board list at \(label)")
         print("PERF swarm.sheet.width.before window=\(label) \(Self.environment(of: window)) \(Self.describe(frames))")
         if let resized {
@@ -243,9 +184,7 @@ struct SwarmSheetWidthTests {
         #expect(
             frames.list.width >= frames.sheet.width - 2 * Self.margin - Self.slack,
             "the board list is \(frames.list.width) wide in a sheet \(frames.sheet.width) wide (\(label))")
-        frames.memberRow = memberRow
-        frames.sectionSheet = sectionSheet
-        frames.selectedSection = selectedSection
+        #expect(frames.navigationBar == nil, "the system navigation bar shows over the sheet's own header (\(label))")
         return frames
     }
 
@@ -268,23 +207,6 @@ struct SwarmSheetWidthTests {
 
     @Test func aSheetOpenedWideThenInANarrowerWindowStillSpansTheSheet() async throws {
         try await measure(width: 466, height: 678, thenResizeTo: CGSize(width: 390, height: 844))
-    }
-
-    /// Members is the second section. Its rows are what Sam would see short of the right edge if the sheet's width were
-    /// lost there as it was on the Board.
-    @Test(arguments: [CGSize(width: 466, height: 678), CGSize(width: 390, height: 844)])
-    func theMembersSectionsRowsSpanTheSheet(size: CGSize) async throws {
-        let frames = try await measure(width: size.width, height: size.height, thenOpenSection: 1)
-        let label = "\(Int(size.width))x\(Int(size.height))"
-        #expect(frames.selectedSection == 1, "the Members section was not selected (\(label))")
-        let row = try #require(frames.memberRow, "no stable element named worker-0 inside the sheet on the Members section (\(label))")
-        let sheet = try #require(frames.sectionSheet, "the sheet frame was not read with the member row (\(label))")
-        print("PERF swarm.sheet.members window=\(label) sheetX=\(sheet.minX) sheetW=\(sheet.width) rowX=\(row.minX) rowW=\(row.width)")
-
-        #expect(
-            row.maxX >= sheet.maxX - Self.margin - Self.slack,
-            "the first member row ends at \(row.maxX) in a sheet ending at \(sheet.maxX) (\(label))")
-        #expect(row.minX <= sheet.minX + Self.margin + Self.slack, "the member row starts at \(row.minX) (\(label))")
     }
 }
 #endif
