@@ -343,7 +343,9 @@ struct TerminalWidthFitTests {
             onSizeChanged: { cols, rows in reconciled.append((cols, rows)) },
             onViewportTextChanged: nil, onSend: nil, onScroll: nil, onPaste: nil)
         view.reportCurrentGridIfNeeded()
-        #expect(reconciled.last == (view.gridPointMapper.columns, view.gridPointMapper.rows))
+        let lastReconciled = try #require(reconciled.last)
+        #expect(lastReconciled.cols == view.gridPointMapper.columns)
+        #expect(lastReconciled.rows == view.gridPointMapper.rows)
     }
 
     @Test func aHostWiderThanTheMinimumFontReceivesTheEngineGrid() async throws {
