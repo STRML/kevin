@@ -30,8 +30,8 @@ struct HistoryRowStore<Row: Sendable & Equatable>: Sendable {
         case needsReload(Reason)
     }
 
-    static let defaultCapacity = 2_000
-    static let maximumCapacity = 2_000
+    static var defaultCapacity: Int { 2_000 }
+    static var maximumCapacity: Int { 2_000 }
 
     let capacity: Int
     private(set) var key: HistoryKey?

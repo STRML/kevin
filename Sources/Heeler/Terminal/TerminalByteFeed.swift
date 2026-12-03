@@ -66,6 +66,8 @@ final class TerminalByteFeed {
     private var bufferedByteCount = 0
     private(set) var displayFacts: TerminalDisplayFacts?
     var onDisplayFactsChange: ((TerminalDisplayFacts) -> Void)?
+    var hasAttachedSink: Bool { sink != nil }
+    var onSinkAttached: (@MainActor () -> Void)?
 
     func attach(_ sink: any TerminalByteSink) {
         self.sink = sink
@@ -79,6 +81,7 @@ final class TerminalByteFeed {
             consumed?(data.count)
             delivered?()
         }
+        onSinkAttached?()
     }
 
     func updateDisplayFacts(_ change: (inout TerminalDisplayFacts) -> Void) {

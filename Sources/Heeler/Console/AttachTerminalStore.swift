@@ -465,6 +465,9 @@ final class AttachTerminalStore {
             guard let self, self.isViewed else { return }
             self.session?.setPresence(.factsChanged(facts))
         }
+        feed.onSinkAttached = { [weak self] in
+            self?.sinkDidAttach()
+        }
         TerminalSurfaceRetention.registerReleaseHandler(for: feed) { [weak self] in
             self?.noteOffscreenSurfaceReleased()
         }
@@ -559,6 +562,12 @@ final class AttachTerminalStore {
         didReleaseOffscreenSurface = true
     }
 
+    private func sinkDidAttach() {
+        guard isViewed, didReleaseOffscreenSurface else { return }
+        didReleaseOffscreenSurface = false
+        repaintReleasedSurfaceIfLive()
+    }
+
     /// The surface came on or off screen while its session stays attached.
     /// Going off gives back a size the view took; coming back in a foreground
     /// scene begins a showing, which takes it again (ADR 0053).
@@ -567,7 +576,7 @@ final class AttachTerminalStore {
         let wasShowing = isShowing
         isViewed = viewed
         session?.setPresence(viewed ? .viewed(feed.displayFacts) : .hidden)
-        if viewed, didReleaseOffscreenSurface {
+        if viewed, didReleaseOffscreenSurface, feed.hasAttachedSink {
             didReleaseOffscreenSurface = false
             repaintReleasedSurfaceIfLive()
         }
