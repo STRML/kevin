@@ -97,16 +97,29 @@ struct SwarmSheetWidthTests {
         var frames = try #require(measured, "the real sheet never showed its section control and board list at \(label)")
         if let resized {
             let opened = frames.sheet.width
+            let controller = host.presentedViewController
             window.frame = CGRect(origin: .zero, size: resized)
             window.layoutIfNeeded()
             label += " then \(Int(resized.width))x\(Int(resized.height))"
+            var widthChanged = false
             for _ in 0..<200 {
                 try await Task.sleep(for: .milliseconds(20))
                 if let now = read() { frames = now }
-                if abs(frames.sheet.width - opened) > 1 { break }
+                if window.bounds.size == resized, abs(frames.sheet.width - opened) > 1 {
+                    widthChanged = true
+                    break
+                }
             }
             try await Task.sleep(for: .milliseconds(300))
             frames = try #require(read(), "the sheet disappeared after the window resized (\(label))")
+            #expect(window.bounds.size == resized, "the window is \(window.bounds.size), not \(resized) (\(label))")
+            #expect(host.presentedViewController === controller, "the sheet was dismissed or recreated by the resize (\(label))")
+            #expect(
+                widthChanged && (resized.width > width) == (frames.sheet.width > opened),
+                "the sheet went from \(opened) to \(frames.sheet.width) wide for a window going from \(Int(width)) to \(Int(resized.width)) (\(label))")
+            let outer = host.presentedViewController?.presentationController?.presentedView?.convert(
+                host.presentedViewController?.presentationController?.presentedView?.bounds ?? .zero, to: window) ?? .zero
+            print("PERF swarm.sheet.width.resize \(label) openedW=\(opened) nowW=\(frames.sheet.width) outerPresentedViewW=\(outer.width)")
         }
         print(
             "PERF swarm.sheet.width window=\(label) sheetW=\(frames.sheet.width) sheetX=\(frames.sheet.minX) "

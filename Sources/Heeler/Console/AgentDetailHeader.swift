@@ -887,7 +887,30 @@ extension EnvironmentValues {
     @Entry var fitsAgentDetailToWindow = false
 }
 
+extension UIWindow {
+    /// Whether the window is on the Duo cover panel. Native pixels identify the active panel across rotation and
+    /// Display Zoom.
+    var isDuoOuterDisplay: Bool {
+        guard let display = windowScene?.screen else { return false }
+        let size = display.nativeBounds.size
+        let coverPanel = min(size.width, size.height) == 1398 && max(size.width, size.height) == 2034
+        return traitCollection.userInterfaceIdiom == .phone && coverPanel
+    }
+}
+
 extension View {
+    /// A sheet's navigation bar goes vertical on the Duo cover display as an Agent detail's does, and the side
+    /// column takes about 76 pt of the sheet's width. Keep the bar horizontal there.
+    @ViewBuilder func keepsToolbarHorizontalOnOuterDisplay() -> some View {
+        #if compiler(>=6.4)
+        if #available(iOS 27.1, *) {
+            modifier(OuterDisplayHorizontalToolbar())
+        } else { self }
+        #else
+        self
+        #endif
+    }
+
     /// The Duo cover display has a narrow, full-height system reservation while its
     /// native bar is vertical. Keep the system status and detail actions horizontal
     /// on this display for the entire lifetime of either Agent surface.
@@ -903,6 +926,24 @@ extension View {
 }
 
 #if compiler(>=6.4)
+@available(iOS 27.1, *)
+private struct OuterDisplayHorizontalToolbar: ViewModifier {
+    @State private var mounted = WindowReference()
+    @State private var outerDisplay = false
+
+    func body(content: Content) -> some View {
+        content
+            .toolbarVerticalBehavior(outerDisplay ? .disabled : .automatic)
+            .background {
+                WindowReader(onWindow: mounted.attach, onLayout: {
+                    guard let window = mounted.window else { return }
+                    let outer = window.isDuoOuterDisplay
+                    if outerDisplay != outer { outerDisplay = outer }
+                })
+            }
+    }
+}
+
 @available(iOS 27.1, *)
 private struct AgentDetailToolbar: ViewModifier {
     @Environment(\.usesVerticalToolbar) private var verticalToolbar
@@ -921,11 +962,8 @@ private struct AgentDetailToolbar: ViewModifier {
             .toolbarVerticalBehavior(outerDisplay ? .disabled : .automatic)
             .background {
                 WindowReader(onWindow: mounted.attach, onLayout: {
-                    guard let window = mounted.window, let display = window.windowScene?.screen else { return }
-                    // Native pixels identify the active panel across rotation and Display Zoom.
-                    let size = display.nativeBounds.size
-                    let coverPanel = min(size.width, size.height) == 1398 && max(size.width, size.height) == 2034
-                    let outer = window.traitCollection.userInterfaceIdiom == .phone && coverPanel
+                    guard let window = mounted.window else { return }
+                    let outer = window.isDuoOuterDisplay
                     if outerDisplay != outer { outerDisplay = outer }
                 })
                 if outerDisplay {

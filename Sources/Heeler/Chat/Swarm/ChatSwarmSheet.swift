@@ -184,6 +184,7 @@ struct ChatSwarmSheet: View {
                 }
             }
         }
+        .keepsToolbarHorizontalOnOuterDisplay()
         .modifier(ChatSwarmSheetPresentationModifier(presentation: sheetPresentation, detent: $sheetDetent))
         .accessibilityIdentifier("chat.swarm.sheet")
         .onAppear { HangContext.set(.sheet, "Chat swarm sheet: \(chat.agySwarm?.displayTitle ?? "")") }
