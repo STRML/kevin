@@ -15,7 +15,8 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 ### Changed
 
 - Split GitHub tab multi-search GraphQL loads into concurrent single-search requests (`first: 15`) with adaptive fallback to `8` on HTTP 502/504 or timeout, avoiding GitHub's 10-second edge timeout (`10.67 s` -> `4.53 s` measured on 127 open PRs). (Kevin build 55)
-- Compact Agent row metadata resolves repository and subfolder names for linked worktree roots without falling through to `.claude/worktrees/...`. (Kevin build 55)
+- Compact Agent row line 2 now displays `<workspace> · <repo>/<folder> · <host>   <lines> <status>`, trimming `<lines>` first when narrow and resolving linked worktree roots cleanly. (Kevin build 55)
+- Swapped the quick-key bar toggle icon to `squares.below.rectangle` in Agent and Swarm terminals. (Kevin build 55)
 - Deduplicated redundant `ConsoleStore.rebuild()` ticks and reduced Chat timeline scroll/append CPU and memory churn. (Kevin build 55)
 
 ### Fixed

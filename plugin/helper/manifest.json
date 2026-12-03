@@ -1,5 +1,5 @@
 {
-  "version": "0.5.24",
+  "version": "0.5.25",
   "files": [
     {
       "path": "cmux/detail.js",
@@ -106,8 +106,28 @@
       "sha256": "2c0508e4a9eff821070939873a1418b5d65a0b74895228167e7de95ad2415b5d"
     },
     {
+      "path": "kevind/index.js",
+      "sha256": "aff311a66efcb1444d0ad4f06671e2868b1b4ade97beceb33f69b91459eabaff"
+    },
+    {
+      "path": "kevind/router.js",
+      "sha256": "ea15769df8cd6ec0a602ed1fbe6a6d9c91036ef9dfea2c70f87f5c963f1c7ac1"
+    },
+    {
+      "path": "kevind/unread.js",
+      "sha256": "54442796206ad71ee34230991668ae3f1fc3c8b911d643898698fc4b9800e710"
+    },
+    {
+      "path": "kevind/watchers.js",
+      "sha256": "442bc01c633d7acc4bb1d70c42bc40059d2cce8c17c6dc887ea8570e8f37600c"
+    },
+    {
+      "path": "kevind/ws.js",
+      "sha256": "5e7ce46e7b7d7b655f7a85d6146531c65e9cec10c630379a916859c6032f4fc3"
+    },
+    {
       "path": "main.js",
-      "sha256": "83fa575a809009debad881fe351141c6e74af4e3b235aeac6664b743dc1697ce"
+      "sha256": "1b96917c75d8f70a97ac6db41d566f1adc4303562ab6a15727776e4fa4d11561"
     },
     {
       "path": "notifications/activity.js",
@@ -367,11 +387,11 @@
     },
     {
       "path": "transcript-index/server.js",
-      "sha256": "ccb419a4f0a5a028828ba810a778ba97fddd2894ef3b452929f42e2c8a111a9f"
+      "sha256": "af6864cf42dfa7ee02da6e129b6e7f4a5f9b11b88309a313e02b53090baca892"
     },
     {
       "path": "transcript-index/store.js",
-      "sha256": "02b2d07fb5dc3e186bea8de821931938769186416dfbf528fa4dbb7a9d9f2d12"
+      "sha256": "24d77a83821f6da371df3df3c84cfb31fd018e3986abf100f7f573918b072944"
     },
     {
       "path": "transcript-index/swarm.js",
@@ -411,7 +431,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "76e1963f0d16521f7657f7c4c6b5696b80b15a3bc2e14338b042bbebd2b227a8"
+      "sha256": "49544badec4a673412527f525f89f425ed10a2d51d1d030942c1a191380049c8"
     }
   ]
 }
