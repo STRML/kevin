@@ -75,6 +75,9 @@ struct SwarmsTabView: View {
                 Color.clear.overlay { ProgressView() }
             }
         }
+        // The board's `TerminalKeyboardInset` owns keyboard avoidance, as on every other terminal. On the Duo outer
+        // screen in landscape (466 pt tall) the keyboard shifted this tab 20 pt up, and Back sat at the screen's edge.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .toolbarVisibility(movesConsoleTabsForTyping || hidesTabBar ? .hidden : .automatic, for: .tabBar)
         // An open room's board runs from then on, and starts again on a Host's new connection.
         .task(id: store.selectedHostID) {
