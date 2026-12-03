@@ -185,7 +185,7 @@ struct SwarmSheetWidthTests {
             #expect(window.bounds.size == resized, "the window is \(window.bounds.size), not \(resized) (\(label))")
             #expect(host.presentedViewController === controller, "the sheet was dismissed or recreated by the resize (\(label))")
             #expect(
-                widthChanged && (resized.width > width) == (frames.sheet.width > opened),
+                widthChanged && (resized.width > width ? frames.sheet.width - opened > 1 : frames.sheet.width - opened < -1),
                 "the sheet went from \(opened) to \(frames.sheet.width) wide for a window going from \(Int(width)) to \(Int(resized.width)) (\(label))")
             let outer = host.presentedViewController?.presentationController?.presentedView?.convert(
                 host.presentedViewController?.presentationController?.presentedView?.bounds ?? .zero, to: window) ?? .zero
