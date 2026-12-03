@@ -383,6 +383,108 @@ struct CmuxChatProjectionTests {
         #expect(ConsoleStore(switcherDefaults: defaults).switcherOrder == name)
     }
 
+    @Test(.timeLimit(.minutes(1))) func mixedAgentsAcrossWorkspacesSortStrictlyByRecencyTimestamp() async throws {
+        let f = Fixture()
+        let domain = "agents-recency-workspaces-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let pins = PinnedAgentsStore(defaults: defaults)
+        let store = ConsoleStore(
+            prefetchesProcessBoundChats: false, pins: pins,
+            connectCmux: { _, _ in f.link }, switcherDefaults: defaults)
+        let list = ConsoleListPresentationStore(defaults: defaults)
+        #expect(store.switcherOrder == .recentActivity)
+        #expect(list.mode == .flat)
+
+        let wPersonal = UUID().uuidString
+        let wApp = UUID().uuidString
+        let wHeeler = UUID().uuidString
+        let pAgyPersonal = UUID().uuidString
+        let pClaudePersonal = UUID().uuidString
+        let pAgyApp = UUID().uuidString
+        let pCodexApp = UUID().uuidString
+        let pOmpHeeler = UUID().uuidString
+        let pAgyHeeler = UUID().uuidString
+        let now = 1_800_000_000_000
+
+        pins.togglePin(hostID: f.host.id, paneID: pAgyHeeler)
+
+        func emitInventory(claudePersonalAgeMs: Int = 300_000) throws {
+            let personalTerminals: [[String: Any]] = [
+                [
+                    "id": pAgyPersonal, "title": "Resume Review README Markdown",
+                    "agent_source": "antigravity", "agent_state": "idle", "foreground_pid": 101,
+                    "summary": ["k": "prompt", "at": now - 20_000, "text": "<USER_REQUEST>\nReview README\n</USER_REQUEST>"],
+                ],
+                [
+                    "id": pClaudePersonal, "title": "health",
+                    "agent_source": "claude_code", "agent_state": "idle", "foreground_pid": 102,
+                    "summary": ["k": "said", "at": now - claudePersonalAgeMs, "text": "All 71 tests pass."],
+                ],
+            ]
+            let appTerminals: [[String: Any]] = [
+                [
+                    "id": pAgyApp, "title": "Refactor Queue Worker Retry Loop",
+                    "agent_source": "antigravity", "agent_state": "idle", "foreground_pid": 103,
+                    "output_at_ms": now - 5_000,
+                ],
+                [
+                    "id": pCodexApp, "title": "codex-fix",
+                    "agent_source": "codex", "agent_state": "working", "foreground_pid": 104,
+                    "summary": ["k": "said", "at": now - 120_000, "text": "Running migration."],
+                ],
+            ]
+            let heelerTerminals: [[String: Any]] = [
+                [
+                    "id": pOmpHeeler, "title": "omp-worker",
+                    "agent_source": "omp", "agent_state": "working", "foreground_pid": 105,
+                ],
+                [
+                    "id": pAgyHeeler, "title": "PR Handoff And Open Tasks",
+                    "agent_source": "antigravity", "agent_state": "idle", "foreground_pid": 106,
+                    "summary": ["k": "said", "at": now - 600_000, "text": "Ready for review."],
+                ],
+            ]
+            let wire: [String: Any] = [
+                "t": "inventory",
+                "gen": 1,
+                "groups": [],
+                "workspaces": [
+                    ["id": wPersonal, "title": "Personal", "terminals": personalTerminals],
+                    ["id": wApp, "title": "App", "terminals": appTerminals],
+                    ["id": wHeeler, "title": "Heeler", "last_activity_at": Double(now - 60_000) / 1000.0, "terminals": heelerTerminals],
+                ],
+            ]
+            try f.emit(String(decoding: JSONSerialization.data(withJSONObject: wire), as: UTF8.self))
+        }
+
+        store.setHosts([f.host])
+        defer { store.setHosts([]) }
+        try f.emit(#"{"t":"connected","gen":1,"socket":"fixture.sock"}"#)
+        try emitInventory()
+        await store.reactivate()
+        try await waitForProjection("all mixed agents across 3 workspaces") {
+            store.switcherAgents.count == 6
+        }
+
+        let expectedInitial = [pAgyHeeler, pAgyApp, pAgyPersonal, pOmpHeeler, pCodexApp, pClaudePersonal]
+        #expect(list.filteredAgentSlice(in: store).filtered.map(\.id.paneID) == expectedInitial)
+        #expect(store.switcherAgents.map(\.id.paneID) == expectedInitial)
+
+        let agyRushAgent = try #require(store.switcherAgents.first { $0.id.paneID == pAgyApp })
+        #expect(store.listMessageMember(for: agyRushAgent)?.activityAt == now - 5_000)
+        let ompHeelerAgent = try #require(store.switcherAgents.first { $0.id.paneID == pOmpHeeler })
+        #expect(store.listMessageMember(for: ompHeelerAgent)?.activityAt == now - 60_000)
+
+        // Newest message in Personal immediately moves ahead of App without workspace grouping.
+        try emitInventory(claudePersonalAgeMs: 1_000)
+        let expectedUpdated = [pAgyHeeler, pClaudePersonal, pAgyApp, pAgyPersonal, pOmpHeeler, pCodexApp]
+        try await waitForProjection("Personal claude moves ahead of App agy") {
+            store.switcherAgents.map(\.id.paneID) == expectedUpdated
+        }
+        #expect(list.filteredAgentSlice(in: store).filtered.map(\.id.paneID) == expectedUpdated)
+    }
+
     /// Mount the production surface under the same pane/opening identity as the detail column.
     private struct ChatMount: View {
         let store: ConsoleStore

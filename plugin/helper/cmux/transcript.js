@@ -4,7 +4,7 @@
 
 import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 
 const TAIL_BYTES = 512 * 1024;
 /** How far back a read may go for the last words of an idle pane. */
@@ -155,12 +155,58 @@ export async function codexTail({ codexHome, sessionId, known = null, bytes }) {
   return null;
 }
 
-/** Antigravity's step log: `brain/<session>/.system_generated/logs/transcript_full.jsonl`, found by the session alone. */
-export async function agyTail({ agyHome, sessionId, known = null, bytes }) {
+function agyBrainTarget(transcriptPath, sessionId) {
+  if (typeof transcriptPath !== "string" || transcriptPath === "") return null;
+  if (basename(transcriptPath) === sessionId) {
+    return {
+      root: dirname(transcriptPath),
+      path: join(transcriptPath, ".system_generated", "logs", "transcript_full.jsonl"),
+    };
+  }
+  const logs = dirname(transcriptPath);
+  const sys = dirname(logs);
+  const folder = dirname(sys);
+  if (
+    basename(transcriptPath) === "transcript_full.jsonl" &&
+    basename(logs) === "logs" &&
+    basename(sys) === ".system_generated" &&
+    basename(folder) === sessionId
+  ) {
+    return { root: dirname(folder), path: transcriptPath };
+  }
+  return null;
+}
+
+/** Antigravity's step log: `brain/<session>/.system_generated/logs/transcript_full.jsonl`, found by the session or seeded path. */
+export async function agyTail({ agyHome, sessionId, transcriptPath = null, extraHomes = [], known = null, bytes }) {
   if (!isSessionId(sessionId)) return null;
-  const path = join(agyHome, sessionId, ".system_generated", "logs", "transcript_full.jsonl");
-  const tail = await readTail(agyHome, path, { known: known?.stamp ?? null, bytes });
-  return tail === null ? null : { ...tail, path };
+  const read = async (root, path, stamp) => {
+    const tail = await readTail(root, path, { known: stamp, bytes });
+    return tail === null ? null : { ...tail, path };
+  };
+  if (known?.path) {
+    const knownTarget = agyBrainTarget(known.path, sessionId);
+    const again = await read(knownTarget?.root ?? agyHome, known.path, known.stamp);
+    if (again !== null) return again;
+  }
+  const candidates = [];
+  const seen = new Set();
+  const add = (target) => {
+    if (target === null || seen.has(target.path)) return;
+    seen.add(target.path);
+    candidates.push(target);
+  };
+  add(agyBrainTarget(transcriptPath, sessionId));
+  for (const root of [agyHome, ...extraHomes]) {
+    if (typeof root === "string" && root !== "") {
+      add({ root, path: join(root, sessionId, ".system_generated", "logs", "transcript_full.jsonl") });
+    }
+  }
+  for (const candidate of candidates) {
+    const found = await read(candidate.root, candidate.path, null);
+    if (found !== null) return found;
+  }
+  return null;
 }
 
 export async function codexEntries(options) {

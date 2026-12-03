@@ -30,7 +30,7 @@ struct AgentListMessageMember: Equatable, Sendable {
 
     /// The instant used both for the row's age and for Recent Activity.
     @MainActor var activityAt: Int? {
-        message?.at ?? cell.outputAt
+        message?.at ?? cell.outputAt ?? cell.value?.at
     }
 
     @MainActor static func workspacePreview(in members: [Self], collapsed: Bool) -> (text: String, date: Date)? {
@@ -354,6 +354,15 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
     private func updateSummaryCells(_ inventory: CmuxInventory) -> Bool {
         var activityChanged = false
         let terminals = inventory.uniqueTerminals
+        var workspaceActivityByPane: [String: Int] = [:]
+        for space in inventory.workspaces {
+            guard let activity = space.lastActivityAt, activity.isFinite else { continue }
+            let ms = Int((activity * 1000).rounded())
+            guard (1...253_402_300_799_999).contains(ms) else { continue }
+            for terminal in space.terminals where workspaceActivityByPane[terminal.id] == nil {
+                workspaceActivityByPane[terminal.id] = ms
+            }
+        }
         for (pane, cell) in summaryCells where agentsByPane[pane] == nil {
             cell.value = nil
             cell.outputAt = nil
@@ -361,7 +370,7 @@ final class CmuxConsoleProjection: ConsoleHostProjection {
         }
         for pane in agentsByPane.keys {
             let next = terminals[pane]?.summary?.listPreview(for: agentsByPane[pane]?.agent.kind)
-            let outputAt = terminals[pane]?.outputAt
+            let outputAt = terminals[pane]?.outputAt ?? workspaceActivityByPane[pane]
             let previous = summaryCells[pane]?.value
             if previous?.at != next?.at || (previous?.kind == .ask) != (next?.kind == .ask)
                 || summaryCells[pane]?.outputAt != outputAt {

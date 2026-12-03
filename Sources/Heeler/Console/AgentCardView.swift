@@ -12,7 +12,7 @@ import UIKit
 /// colors and weights do not replace app typography.
 struct AgentCardView: View {
     let agent: ConsoleAgent
-    var layout: AgentRowLayout = .heelerDefault
+    var layout: AgentRowLayout = .consoleDefault
     var isPinned: Bool = false
     /// The Agents list's read of this Agent's Checkout; nil where the card
     /// is only a preview.
@@ -47,6 +47,8 @@ struct AgentCardView: View {
     /// A list row's avatar and the gap after it.
     private static let rowAvatarDiameter: CGFloat = 34
     private static let rowLeadSpacing: CGFloat = 12
+    private static let compactAvatarDiameter: CGFloat = 30
+    private static let compactLeadSpacing: CGFloat = 10
     /// Row 1 on a Workspace card.
     fileprivate static let cardTitleFont = Font.subheadline
 
@@ -65,12 +67,22 @@ struct AgentCardView: View {
     /// has no capsule.
     private var showsStatusBadge: Bool { saved == nil && agent.agent.status.displayTitle != nil }
 
+    private var isCompactDefaultLayout: Bool { lead == .row && layout == .consoleDefault }
+
+    private var showsCompactStatusBadge: Bool {
+        guard saved == nil else { return false }
+        switch agent.agent.status {
+        case .blocked, .error, .working, .done: return true
+        default: return false
+        }
+    }
+
     var body: some View {
         let _ = PerfTrace.count("AgentCardView.body")
         let presentation = presentation
         let lines = resolvedLines(for: presentation)
         // The ring says the status unless the row's capsule does.
-        let speaksStatus = !lines.places(.statusBadge)
+        let speaksStatus = isCompactDefaultLayout ? !showsCompactStatusBadge : !lines.places(.statusBadge)
         Group {
             if let heading, lead == .card {
                 // A card of its own: its checkout's symbol on the heading's
@@ -97,6 +109,17 @@ struct AgentCardView: View {
                         }
                     }
                 }
+            } else if isCompactDefaultLayout {
+                HStack(alignment: .center, spacing: Self.compactLeadSpacing) {
+                    markView(side: Self.compactAvatarDiameter, speaksStatus: speaksStatus)
+                    VStack(alignment: .leading, spacing: 2) {
+                        compactTitleLine(presentation)
+                        compactMetadataLine
+                        if let messageMember, messageMember.message != nil {
+                            lastMessage
+                        }
+                    }
+                }
             } else {
                 HStack(alignment: .center, spacing: lead == .card ? cardColumn.spacing : Self.rowLeadSpacing) {
                     markView(side: leadSide, speaksStatus: speaksStatus)
@@ -113,7 +136,7 @@ struct AgentCardView: View {
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, isCompactDefaultLayout ? 2 : 4)
         .overlay(alignment: .leading) { unreadDot }
         // Terminal blank rows become bounded extra card spacing on a phone.
         .padding(.bottom, CGFloat(min(layout.rowGap, 3)) * 8)
@@ -153,6 +176,92 @@ struct AgentCardView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: [mark.label, spoken, isUnread ? String(localized: "Unread") : nil]
                 .compactMap { $0 }.joined(separator: ", ")))
+    }
+
+    /// Line 1 of the compact default row: title, pin, and right-aligned timestamp.
+    private func compactTitleLine(_ presentation: AgentCardPresentation) -> some View {
+        HStack(alignment: .center, spacing: 4) {
+            AgentCardTitle(
+                tokens: presentation.rows.first ?? [], qualifier: qualifier, isSaved: saved != nil,
+                isCompactDefault: true)
+            if isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .layoutPriority(1)
+                    .accessibilityLabel("Pinned")
+            }
+            Spacer(minLength: 6)
+            if let messageMember { AgentListMemberTime(member: messageMember) }
+            if saved != nil {
+                SavedChatBadge()
+                    .fixedSize()
+            }
+        }
+    }
+
+    private var compactWorkspaceText: String? {
+        if let label = agent.workspaceLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+            return label
+        }
+        if let dir = agent.directory?.trimmingCharacters(in: .whitespacesAndNewlines), !dir.isEmpty {
+            return RemoteHostPath.lastComponent(of: dir)
+        }
+        return nil
+    }
+
+    /// Line 2 of the compact default row: workspace + subtle host, trailing git changes + status badge.
+    @ViewBuilder
+    private var compactMetadataLine: some View {
+        let workspace = hiddenTokens.contains(.workspace) ? nil : compactWorkspaceText
+        let showsHostOnRow = showsHostText && !hiddenTokens.contains(.host) && !agent.hostName.isEmpty
+        let hasTrailing = totalsSource != nil || showsCompactStatusBadge
+        if workspace != nil || showsHostOnRow || hasTrailing {
+            HStack(alignment: .center, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    if let workspace {
+                        Text(verbatim: workspace)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    if workspace != nil, showsHostOnRow {
+                        Text(verbatim: RenderedToken.separator.text)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    if showsHostOnRow {
+                        compactHostText
+                    }
+                }
+                .lineLimit(1)
+                Spacer(minLength: 4)
+                if hasTrailing {
+                    HStack(alignment: .center, spacing: 5) {
+                        if let totalsSource {
+                            ChangesRowTotals(source: totalsSource, font: .caption2)
+                        }
+                        if showsCompactStatusBadge {
+                            AgentStatusBadge(status: agent.agent.status, isCompact: true)
+                                .fixedSize()
+                        }
+                    }
+                    .layoutPriority(1)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var compactHostText: some View {
+        if saved != nil {
+            hostText(font: .caption2)
+        } else {
+            Text(verbatim: agent.hostName)
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+        }
     }
 
     /// Row 1, or the heading in its place, with the pin, its right side,
@@ -315,7 +424,7 @@ struct AgentCardView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         case .host:
-            hostText
+            hostText()
         case .statusBadge:
             // Whole at any text size; the line's text truncates instead.
             AgentStatusBadge(status: agent.agent.status)
@@ -328,26 +437,27 @@ struct AgentCardView: View {
     /// A saved entry keeps its Host, whose tone stands in for a status.
     private var showsHostText: Bool { showsHost || saved != nil }
 
-    @ViewBuilder
-    private var hostText: some View {
-        if let saved {
-            // The Host's state beside its name, in its tone, so a saved row
-            // says which machine it waits for and how that is going.
-            HStack(spacing: 4) {
-                HostToneBadge(tone: saved.tone)
-                    .frame(width: 7, height: 7)
-                Text(verbatim: agent.hostName)
-                    .foregroundStyle(saved.tone.tint)
-            }
-            .font(.caption)
-            .lineLimit(1)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: "\(agent.hostName), \(saved.text)"))
-        } else {
-            Text(verbatim: agent.hostName)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    private func hostText(font: Font = .caption) -> some View {
+        Group {
+            if let saved {
+                // The Host's state beside its name, in its tone, so a saved row
+                // says which machine it waits for and how that is going.
+                HStack(spacing: 4) {
+                    HostToneBadge(tone: saved.tone)
+                        .frame(width: 7, height: 7)
+                    Text(verbatim: agent.hostName)
+                        .foregroundStyle(saved.tone.tint)
+                }
+                .font(font)
                 .lineLimit(1)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: "\(agent.hostName), \(saved.text)"))
+            } else {
+                Text(verbatim: agent.hostName)
+                    .font(font)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
         }
     }
 }
@@ -360,9 +470,11 @@ private struct AgentCardTitle: View {
     /// A saved entry's title recedes, so it never reads as a running Agent.
     var isSaved = false
     var isOnCard = false
+    var isCompactDefault = false
 
     private var font: Font {
         if isOnCard { return AgentCardView.cardTitleFont }
+        if isCompactDefault { return isSaved ? .subheadline.weight(.medium) : .subheadline.weight(.semibold) }
         return isSaved ? .body.weight(.medium) : .headline
     }
 
@@ -662,18 +774,19 @@ private struct SavedChatBadge: View {
 /// finished one at a glance.
 struct AgentStatusBadge: View {
     let status: AgentStatus
+    var isCompact = false
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: isCompact ? 3 : 4) {
             if status == .working {
-                SolvingOrbView(size: 12)
+                SolvingOrbView(size: isCompact ? 10 : 12)
                     .accessibilityHidden(true)
             }
             Text(status.displayTitle ?? "")
                 .font(.caption2.weight(.semibold))
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
+        .padding(.horizontal, isCompact ? 5 : 6)
+        .padding(.vertical, isCompact ? 1 : 2)
         .background(Color(status.tintUIColor).opacity(0.15), in: Capsule())
         .foregroundStyle(Color(status.inkUIColor))
     }

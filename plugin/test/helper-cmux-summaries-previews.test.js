@@ -304,6 +304,35 @@ suite("an Antigravity pane's preview", () => {
     await summaries().refresh(BOOT, [item("idle", { kind: "agy", session: { id: "../x", workstream: null, cwd: null } })]);
     assert.deepEqual(written().panes, {});
   });
+
+  test("reads an Antigravity pane with unknown lifecycle status and strips <USER_REQUEST>", async () => {
+    const line = await agy("unknown", [typed(12, "<USER_REQUEST>\nResume review README\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>")]);
+    assert.deepEqual(line, { session: AGY, pid: PID, k: "prompt", text: "Resume review README", at: START + 12_000 });
+    assert.ok(!line.text.includes("<USER_REQUEST>"));
+  });
+
+  test("reads an Antigravity transcript from entry.transcript outside default home", async () => {
+    const customDir = join(home, ".agy-work", ".gemini", "antigravity-cli", "brain", AGY, ".system_generated", "logs");
+    const customPath = join(customDir, "transcript_full.jsonl");
+    mkdirSync(customDir, { recursive: true });
+    writeFileSync(customPath, lines([
+      typed(0, "<USER_REQUEST>\nFix agents list\n</USER_REQUEST>"),
+      planned(15, "Updated the layout and sorting."),
+    ]));
+    await summaries().refresh(BOOT, [item("unknown", {
+      kind: "agy",
+      session: { id: AGY, workstream: null, cwd: "/work/api" },
+      entry: { lastBody: "", lastSubtitle: "", lifecycle: "unknown", updatedAt: START + 15_000, transcript: customPath },
+      strongAt: 0,
+    })]);
+    assert.deepEqual(written().panes.ABC, {
+      session: AGY,
+      pid: PID,
+      k: "said",
+      text: "Updated the layout and sorting.",
+      at: START + 15_000,
+    });
+  });
 });
 
 suite("a prompt is the last resort for an idle or Antigravity pane", () => {

@@ -320,7 +320,7 @@ struct ConsoleAgentRowKey: Equatable, Sendable {
             && lhs.display == rhs.display
             && lhs.qualifier == rhs.qualifier
             && lhs.saved == rhs.saved
-            && lhs.layout.rowGap == rhs.layout.rowGap
+            && lhs.layout == rhs.layout
             && lhs.isPinned == rhs.isPinned
             && lhs.isSelected == rhs.isSelected
             && lhs.isShownInWindow == rhs.isShownInWindow

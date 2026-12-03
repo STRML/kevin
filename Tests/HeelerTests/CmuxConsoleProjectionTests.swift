@@ -1730,3 +1730,178 @@ final class AgentPromptPreviewCaptureTests: XCTestCase {
         add(attachment)
     }
 }
+
+@MainActor
+@Suite("AgentCardView compact three-line layout")
+struct AgentCardViewCompactLayoutTests {
+    private func collectLabels(in window: UIWindow) -> [String] {
+        var found: [String] = []
+        var visited = Set<ObjectIdentifier>()
+        func visit(_ object: NSObject) {
+            guard visited.insert(ObjectIdentifier(object)).inserted else { return }
+            if let label = object.accessibilityLabel, !label.isEmpty { found.append(label) }
+            if let value = object.accessibilityValue, !value.isEmpty { found.append(value) }
+            if let elements = object.accessibilityElements {
+                for case let child as NSObject in elements { visit(child) }
+            } else {
+                let count = object.accessibilityElementCount()
+                if count > 0, count != NSNotFound {
+                    for index in 0..<count {
+                        if let child = object.accessibilityElement(at: index) as? NSObject { visit(child) }
+                    }
+                }
+            }
+            (object as? UIView)?.subviews.forEach(visit)
+        }
+        visit(window)
+        return found
+    }
+
+    @Test(arguments: [CGSize(width: 466, height: 678), CGSize(width: 390, height: 844)])
+    func defaultRowShowsTitleTimestampWorkspaceGitStatusAndPreviewSimultaneously(size: CGSize) async throws {
+        let twoDaysAgoMs = Int((Date().timeIntervalSince1970 - 172_850) * 1000)
+        let raw = "<USER_REQUEST> Review README markdown </USER_REQUEST> metadata"
+        let wire = try JSONSerialization.data(
+            withJSONObject: ["k": "prompt", "text": raw, "at": twoDaysAgoMs] as [String: Any])
+        let message = try JSONDecoder().decode(CmuxAgentSummary.self, from: wire).listPreview(for: "agy")
+        let member = AgentListMessageMember(
+            cell: AgentListMessageCell(message), status: .working, name: "Resume Review README Markdown")
+        let agent = ConsoleAgent(
+            hostID: UUID(),
+            hostName: "MacBook",
+            agent: Agent(
+                terminalID: "term_1",
+                kind: "agy",
+                title: "Resume Review README Markdown",
+                status: .working,
+                workspaceID: "w1",
+                tabID: "t1",
+                paneID: "p1",
+                cwd: "/work/Personal",
+                revision: 1,
+                terminalTitleStripped: "Resume Review README Markdown"),
+            workspaceLabel: "Personal",
+            repositoryCheckout: nil)
+        let changes = ChangesBadge(totals: ChangesTotals(trackedFiles: 4, untrackedItems: 1, added: 324, removed: 46))
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKey = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(origin: .zero, size: size)
+
+        let threeLineView = AgentCardView(
+            agent: agent,
+            layout: .consoleDefault,
+            sampleChanges: changes,
+            lead: .row,
+            messageMember: member)
+            .padding(.horizontal, 16)
+            .frame(width: size.width, alignment: .leading)
+        let controller = UIHostingController(rootView: threeLineView)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKey?.makeKey()
+        }
+
+        var labels: [String] = []
+        for _ in 0..<100 {
+            window.layoutIfNeeded()
+            let current = collectLabels(in: window)
+            if current.contains(where: { $0.contains("You: Review README markdown") }) {
+                labels = current
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let joined = labels.joined(separator: " | ")
+        #expect(labels.contains(where: { $0.contains("Resume Review README Markdown") }), "Missing title: \(joined)")
+        #expect(labels.contains(where: { $0 == "2d" || $0.contains("2d") }), "Missing timestamp: \(joined)")
+        #expect(labels.contains(where: { $0.contains("Personal") }), "Missing workspace: \(joined)")
+        #expect(labels.contains(where: { $0.contains("MacBook") }), "Missing host: \(joined)")
+        #expect(labels.contains(where: { $0.contains("324") && $0.contains("46") }), "Missing git diff: \(joined)")
+        #expect(labels.contains(where: { $0.contains("Working") }), "Missing status badge: \(joined)")
+        #expect(labels.contains(where: { $0.contains("You: Review README markdown") }), "Missing preview: \(joined)")
+
+        let threeLineSize = controller.sizeThatFits(in: CGSize(width: size.width, height: 300))
+        #expect(threeLineSize.width <= size.width + 1)
+        #expect(threeLineSize.height <= 76)
+
+        // Row without a message collapses cleanly to 2 lines (shorter than 3-line row).
+        let twoLineView = AgentCardView(
+            agent: agent,
+            layout: .consoleDefault,
+            sampleChanges: changes,
+            lead: .row,
+            messageMember: nil)
+            .padding(.horizontal, 16)
+            .frame(width: size.width, alignment: .leading)
+        let twoLineController = UIHostingController(rootView: twoLineView)
+        let twoLineSize = twoLineController.sizeThatFits(in: CGSize(width: size.width, height: 300))
+        #expect(twoLineSize.height < threeLineSize.height)
+    }
+
+    @Test func customRowLayoutPreservesConfiguredLinesUnchanged() async throws {
+        let customLayout = AgentRowLayout(
+            rows: [[.init(.terminalTitleStripped)], [.init(.directory)], [.init(.path)]],
+            trailing: [[.init(.statusBadge)], [.init(.host)], []])
+        let agent = ConsoleAgent(
+            hostID: UUID(),
+            hostName: "MacBook",
+            agent: Agent(
+                terminalID: "term_custom",
+                kind: "claude",
+                title: "Custom Row",
+                status: .blocked,
+                workspaceID: "w1",
+                tabID: "t1",
+                paneID: "p1",
+                cwd: "/work/alpha/sub",
+                revision: 1,
+                terminalTitleStripped: "Custom Row"),
+            workspaceLabel: "IgnoredSpace",
+            repositoryCheckout: nil)
+        let presentation = AgentCardPresentation(agent: agent, layout: customLayout, leadsWithMark: true)
+        let lines = AgentCardLines(
+            presentation: presentation, headingTakesTitle: false, showsHost: true, showsTotals: false,
+            showsStatusBadge: true)
+        #expect(lines.hasSeveralDetailRows)
+        #expect(lines.title == [.statusBadge])
+        #expect(lines.details.count == 2)
+        #expect(lines.details[0].leading.map(\.text) == ["sub"])
+        #expect(lines.details[0].trailing == [.host])
+        #expect(lines.details[1].leading.map(\.text) == ["/work/alpha/sub"])
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKey = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let controller = UIHostingController(
+            rootView: AgentCardView(agent: agent, layout: customLayout, lead: .row)
+                .padding(.horizontal, 16)
+                .frame(width: 390, alignment: .leading))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKey?.makeKey()
+        }
+        var labels: [String] = []
+        for _ in 0..<100 {
+            window.layoutIfNeeded()
+            let current = collectLabels(in: window)
+            if current.contains(where: { $0.contains("/work/alpha/sub") }) {
+                labels = current
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(labels.contains(where: { $0.contains("Blocked") }))
+        #expect(labels.contains(where: { $0.contains("/work/alpha/sub") }))
+        #expect(!labels.contains(where: { $0.contains("IgnoredSpace") }))
+    }
+}

@@ -675,7 +675,7 @@ extension ConsoleView {
                 isUnread: key.isUnread)
         }
         .listRowSeparator(.hidden)
-        .modifier(ListRowVerticalInsets(4))
+        .modifier(ListRowVerticalInsets(key.layout == .consoleDefault ? 2 : 4))
     }
 
     func currentAgent(_ fallback: ConsoleAgent) -> ConsoleAgent {
