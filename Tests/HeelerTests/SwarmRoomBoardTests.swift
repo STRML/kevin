@@ -95,13 +95,4 @@ struct SwarmRoomBoardTests {
 
         #expect(board.posts.map(\.id) == [.stream("odd"), .stream("5-0"), .stream("18446744073709551615-0")])
     }
-
-    @Test func resetEmptiesTheBoard() {
-        var board = SwarmRoomBoard()
-        board.merge([message("5-0")])
-        board.reset()
-
-        #expect(board.posts.isEmpty)
-        #expect(board.isEmpty)
-    }
 }

@@ -25,10 +25,6 @@ struct SwarmRoomBoard: Equatable, Sendable {
         }
         posts = merged.map { (StreamKey($0.id), $0) }.sorted { $0.0 < $1.0 }.suffix(cap).map(\.1)
     }
-
-    mutating func reset() {
-        posts = []
-    }
 }
 
 extension SwarmPost {
