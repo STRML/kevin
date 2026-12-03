@@ -248,14 +248,11 @@ struct ShellTerminalView: View {
 
     private var shortcutRowSlot: some View {
         TerminalQuickRowSlot(shown: showsShortcutRow) {
-            HStack(spacing: TerminalKeyMetrics.gap) {
-                InputShortcutStripRow(
-                    strip: InputShortcutStripPresentation(surface: .shellTerminal),
-                    keyAccessibilityHint: String(localized: "Sends this key to the terminal"),
-                    sendKey: keyboardControl.sendTerminalKey
-                ) { _ in EmptyView() }
-                TerminalQuickRowButton(custom: isKeysDockPresented, shows: false)
-            }
+            InputShortcutStripRow(
+                strip: InputShortcutStripPresentation(surface: .shellTerminal),
+                keyAccessibilityHint: String(localized: "Sends this key to the terminal"),
+                sendKey: keyboardControl.sendTerminalKey
+            ) { _ in EmptyView() }
             .simultaneousGesture(DragGesture(minimumDistance: 22).onEnded { value in
                 keySettings.hideKeyRow(after: value.translation, custom: isKeysDockPresented)
             })
@@ -963,7 +960,7 @@ struct ShellTerminalInputRow: View {
             // shows.
             HStack(spacing: 0) {
                 if !isShortcutRowEnabled {
-                    TerminalQuickRowButton(custom: mode == .controls, shows: true)
+                    TerminalQuickRowButton(custom: mode == .controls)
                 }
                 keyboardToggle
             }

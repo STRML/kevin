@@ -1109,6 +1109,11 @@ struct AgentTerminalView: View {
             }
         }
         .coordinateSpace(.named(Self.surfaceSpace))
+        // Inside the bottom insets, so the column spans the terminal's own height, above the
+        // keyboard, and the terminal's width shrinks by the column's (the fit reads that width).
+        .safeAreaInset(edge: .trailing, spacing: 0) {
+            edgeKeyColumn
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             ComposerStagingStatusBar(staging: session.staging)
                 .ridesKeyboard(
@@ -1417,6 +1422,26 @@ struct AgentTerminalView: View {
             }
     }
 
+    /// The quick keys when they sit along the terminal's right edge. The bottom row hides itself then.
+    @ViewBuilder private var edgeKeyColumn: some View {
+        if isDirectInput {
+            AgentTerminalKeyStrip(
+                surface: .directInput, percent: terminal.zoom.percent, keyboardControl: keyboardControl,
+                sendKey: sendAgentQuickKey,
+                paste: { text in keyboardControl.paste(text) },
+                customKeyboard: usesDirectToolsKeyboard, restoresInParent: true, placement: .rightEdge) {
+                    AgentDirectInputMoreMenu(
+                        actions: composerActions(anchorsClose: true), restoreComposerThen: restoreComposerThen)
+                }
+        } else {
+            AgentTerminalKeyStrip(
+                surface: .agentComposer, percent: terminal.zoom.percent, keyboardControl: keyboardControl,
+                sendKey: sendAgentQuickKey, paste: composer.insertIntoDraft,
+                customKeyboard: composerKeyboardPresentation == .tools, restoresInParent: true,
+                placement: .rightEdge) { EmptyView() }
+        }
+    }
+
     /// This window's Attach, since another window can show the same Agent's Composer.
     private var sendPolicy: ComposerDeliveryPolicy {
         session.terminalSendPolicy(attach: attach, kind: agent.agent.kind)
@@ -1452,9 +1477,9 @@ struct AgentTerminalView: View {
             sendPolicy: sendPolicy,
             keyboardDismissRequest: composerKeyboardDismissRequest,
             collapsesWithoutKeyboard: false,
-            terminalKeys: { toggle in
+            terminalKeys: {
                 AgentTerminalKeyStrip(
-                    surface: .agentComposer, percent: terminal.zoom.percent, keyboardControl: keyboardControl, toggleKeyboard: toggle,
+                    surface: .agentComposer, percent: terminal.zoom.percent, keyboardControl: keyboardControl,
                     sendKey: sendAgentQuickKey, paste: composer.insertIntoDraft,
                     customKeyboard: composerKeyboardPresentation == .tools, restoresInParent: true) { EmptyView() }
             },
@@ -1497,9 +1522,9 @@ struct AgentTerminalView: View {
 
     private var composerModeControl: TerminalAgentSwitcherModeControl {
         .button(
-            systemImage: "rectangle.bottomhalf.inset.filled",
-            accessibilityLabel: AgentDirectInputPresentation.hideComposerAccessibilityLabel,
-            accessibilityHint: AgentDirectInputPresentation.hideComposerAccessibilityHint,
+            systemImage: AgentDirectInputPresentation.messageBoxSymbol,
+            accessibilityLabel: AgentDirectInputPresentation.messageBoxLabel,
+            accessibilityHint: AgentDirectInputPresentation.messageBoxHint,
             action: { selectInputMode(.direct) })
     }
 

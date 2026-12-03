@@ -304,7 +304,7 @@ struct AgentComposerView: View {
     /// that it and the keyboard move the conversation as one motion.
     var keyboardIsLeaving = false
     /// Terminal supplies keys here; Chat uses the same composer without a key row.
-    var terminalKeys: ((@escaping () -> Void) -> AgentTerminalKeyStrip<EmptyView>)?
+    var terminalKeys: (() -> AgentTerminalKeyStrip<EmptyView>)?
     /// What Stop presses in the Agent's program, its wait and its hint; nil
     /// keeps Send.
     var interrupt: AgentComposerInterrupt? = nil
@@ -345,7 +345,7 @@ struct AgentComposerView: View {
             if density.showsStatus(typing: isKeyboardPresented, revealed: revealsStatus) {
                 statusChrome.padding(.horizontal, density.horizontalInset)
             }
-            if let terminalKeys { terminalKeys(dismissOrPresentKeyboard) }
+            if let terminalKeys { terminalKeys() }
             inputArea
                 .modifier(ComposerInputReplacement(replacement: inputReplacement ?? liveVoiceRecorder))
                 .padding(.vertical, density.rowInset)
@@ -533,8 +533,8 @@ struct AgentComposerView: View {
             addMenu
                 .modifier(attachLinksPopover)
             voiceButton
-            if terminalKeys != nil, !keySettings.showsKeyRow(custom: isToolsKeyboardPresented) {
-                TerminalQuickRowButton(custom: isToolsKeyboardPresented, shows: true)
+            if terminalKeys != nil {
+                TerminalQuickRowButton(custom: isToolsKeyboardPresented)
             }
             HStack(alignment: .bottom, spacing: 0) {
                 editor
