@@ -585,15 +585,19 @@ struct InputShortcutStripPresentationTests {
             // root controller and reserve the extra backing space outside it.
             let backingInset: CGFloat = width == 678 ? 100 : 0
             func content(keyboardUp: Bool) -> some View {
-                MountedDetail(keyboardUp: keyboardUp, interactions: interactions, measurement: measurement)
-                    .environment(\.movesConsoleTabsForTyping, keyboardUp)
-                    .environment(\.consoleTabs, ConsoleTabsControl(tabs: [.agents, .settings], selection: .agents, select: { _ in }))
-                    .environment(\.horizontalSizeClass, width >= 669 && width != 678 ? .regular : .compact)
-                    .transaction { $0.disablesAnimations = true }
-                    .dynamicTypeSize(.large)
-                    .defaultAppStorage(defaults)
-                    .background { KeyboardLayoutProbe(tag: 70302).allowsHitTesting(false) }
-                    .padding(.bottom, backingInset)
+                VStack(spacing: 0) {
+                    MountedDetail(keyboardUp: keyboardUp, interactions: interactions, measurement: measurement)
+                        .environment(\.movesConsoleTabsForTyping, keyboardUp)
+                        .environment(\.consoleTabs, ConsoleTabsControl(tabs: [.agents, .settings], selection: .agents, select: { _ in }))
+                        .environment(\.horizontalSizeClass, width >= 669 && width != 678 ? .regular : .compact)
+                        .transaction { $0.disablesAnimations = true }
+                        .dynamicTypeSize(.large)
+                        .defaultAppStorage(defaults)
+                    KeyboardLayoutProbe(tag: 70303)
+                        .frame(height: keyboardUp ? MountedDetail.keyboardHeight : 0)
+                }
+                .background { KeyboardLayoutProbe(tag: 70302).allowsHitTesting(false) }
+                .padding(.bottom, backingInset)
             }
 
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -621,6 +625,7 @@ struct InputShortcutStripPresentationTests {
                 let deadline = ContinuousClock.now + .seconds(5)
                 var actualBand = CGRect.null
                 var switcherFrame = CGRect.null
+                var keyboardFrame = CGRect.null
                 var canvasTop: CGFloat?
                 repeat {
                     window.layoutIfNeeded()
@@ -629,20 +634,27 @@ struct InputShortcutStripPresentationTests {
                     }
                     if let bar = Self.descendant(TerminalAgentSwitcherBar.self, in: host.view),
                        let canvas = host.view.viewWithTag(70301) {
+                        if keyboardUp, let keyboard = host.view.viewWithTag(70303) {
+                            keyboardFrame = keyboard.convert(keyboard.bounds, to: window)
+                        } else if !keyboardUp {
+                            keyboardFrame = CGRect(x: bounds.minX, y: bounds.maxY, width: bounds.width, height: 0)
+                        }
                         switcherFrame = bar.convert(bar.bounds, to: window)
                         let canvasY = canvas.convert(canvas.bounds, to: window).minY
                         canvasTop = canvasY
                         if let measured = measurement.band, actualBand.height >= AgentDetailHeader.controlSize,
                            abs(measured.bottom - actualBand.maxY) <= 1, bar.chips.count == items.count {
                             let keyboardTop = bounds.maxY - (keyboardUp ? MountedDetail.keyboardHeight : 0)
-                            if abs(switcherFrame.maxY - keyboardTop) <= 1,
+                            if abs(keyboardFrame.minY - keyboardTop) <= 1,
+                               abs(keyboardFrame.maxY - bounds.maxY) <= 1,
+                               abs(switcherFrame.maxY - keyboardFrame.minY) <= 1,
                                restingTop.map({ abs(canvasY - $0) <= 1 }) ?? true { return bar }
                         }
                     }
                     try await Task.sleep(for: .milliseconds(10))
                 } while ContinuousClock.now < deadline
                 throw LayoutError(keyboardUp: keyboardUp, measured: measurement.band, native: actualBand,
-                    switcher: switcherFrame, canvasTop: canvasTop)
+                    switcher: switcherFrame, keyboard: keyboardFrame, canvasTop: canvasTop)
             }
             func visibleChips(_ bar: TerminalAgentSwitcherBar) -> [TerminalAgentChip] {
                 bar.chips.filter { bar.bounds.contains($0.convert($0.bounds, to: bar)) }
@@ -797,7 +809,6 @@ struct InputShortcutStripPresentationTests {
                         interactions: interactions))
                 }
                 .padding(.top, contentTop)
-                .padding(.bottom, keyboardUp ? Self.keyboardHeight : 0)
                 .overlay(alignment: .top) {
                     AgentDetailHeader(palette: .system, isExpanded: .constant(false), onBack: nil,
                         surfaceSwitch: surface, controlPlacement: placement)
@@ -813,6 +824,7 @@ struct InputShortcutStripPresentationTests {
             let measured: NavigationBarBand?
             let native: CGRect
             let switcher: CGRect
+            let keyboard: CGRect
             let canvasTop: CGFloat?
         }
 
