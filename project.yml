@@ -17,6 +17,15 @@ settings:
     SWIFT_EMIT_LOC_STRINGS: "YES"
     DEVELOPMENT_TEAM: HYBSCYDCMB
     CODE_SIGN_STYLE: Automatic
+  configs:
+    Release:
+      # Strip unreachable code/data across static dependencies while keeping
+      # dSYM generation (`dwarf-with-dsym`) and all overlay/SSH features intact.
+      DEAD_CODE_STRIPPING: YES
+      # Strip local/debug symbols from archived Mach-O executables after
+      # dsymutil extracts `.dSYM` (`COPY_PHASE_STRIP` stays NO).
+      STRIP_INSTALLED_PRODUCT: YES
+      STRIP_SWIFT_SYMBOLS: YES
 
 packages:
   # Repository-local package owning the libssh2/OpenSSL implementation and
