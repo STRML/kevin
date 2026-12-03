@@ -224,11 +224,11 @@ final class UnreadAgentsStore {
     private var observations: [ConsoleAgent.ID: AgentObservation] = [:]
     private(set) var revision: UInt64 = 0
     @ObservationIgnored private nonisolated(unsafe) let defaults: UserDefaults
-    @ObservationIgnored private let nowMs: @Sendable () -> Int64
+    @ObservationIgnored private let nowMs: @MainActor () -> Int64
 
     init(
         defaults: UserDefaults = .standard,
-        nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
+        nowMs: @escaping @MainActor () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
     ) {
         self.defaults = defaults
         self.nowMs = nowMs
