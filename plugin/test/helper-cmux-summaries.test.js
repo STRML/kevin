@@ -219,6 +219,43 @@ suite("a blocked pane's summary", () => {
     }
     assert.equal(asked, 1);
   });
+
+  test("summarizes a blocked Antigravity pane from ask_question in transcript_full.jsonl", async () => {
+    const agyId = "7c1e5d0a-aaaa-4bbb-8ccc-ddddeeeefff1";
+    const transcriptDir = join(home, ".gemini", "antigravity-cli", "brain", agyId, ".system_generated", "logs");
+    mkdirSync(transcriptDir, { recursive: true });
+    writeFileSync(
+      join(transcriptDir, "transcript_full.jsonl"),
+      lines([
+        { type: "USER_INPUT", source: "USER_EXPLICIT", created_at: at(0), content: "<USER_REQUEST>\nShip release\n</USER_REQUEST>" },
+        {
+          type: "PLANNER_RESPONSE",
+          source: "MODEL",
+          status: "DONE",
+          created_at: at(25),
+          tool_calls: [{ name: "ask_question", args: { questions: [{ question: "Deploy to prod now?", options: ["Yes", "No"] }] } }],
+        },
+      ]),
+    );
+    const agyBlocked = {
+      surface: "ABC",
+      status: "blocked",
+      counters: [1, 1],
+      pane: paneOf({
+        kind: "agy",
+        session: { id: agyId, workstream: `cmux-feed-v1:${Buffer.from("antigravity").toString("base64url")}:${Buffer.from(agyId).toString("base64url")}`, cwd: "/work/api" },
+        notice: { id: "n1", class: "question", createdAt: START + 30_000, read: false, body: "Deploy to prod now?" },
+      }),
+    };
+    await summaries().refresh(BOOT, [agyBlocked]);
+    assert.deepEqual(written().panes.ABC, {
+      session: agyId,
+      pid: PID,
+      k: "ask",
+      text: "Deploy to prod now?",
+      at: START + 30_000,
+    });
+  });
 });
 
 suite("how often a transcript is read", () => {

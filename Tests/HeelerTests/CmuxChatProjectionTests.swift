@@ -485,6 +485,62 @@ struct CmuxChatProjectionTests {
         #expect(list.filteredAgentSlice(in: store).filtered.map(\.id.paneID) == expectedUpdated)
     }
 
+    @Test func agyPromptBlockedMarksAttentionAndUnreadThenClearsWhenWorking() async throws {
+        let f = Fixture()
+        let store = ConsoleStore(prefetchesProcessBoundChats: false, connectCmux: { _, _ in f.link })
+        let id = ConsoleAgent.ID(hostID: f.host.id, paneID: f.pane)
+        let now = 1_796_308_000_000
+        func emitState(_ agentState: String, summary: [String: Any]) throws {
+            let wire: [String: Any] = [
+                "t": "inventory",
+                "gen": 1,
+                "groups": [],
+                "workspaces": [[
+                    "id": f.workspace,
+                    "title": "snapshot-tool",
+                    "last_activity_at": Double(now) / 1000.0,
+                    "terminals": [[
+                        "id": f.pane,
+                        "agent_source": "antigravity",
+                        "agent_state": agentState,
+                        "foreground_pid": 42,
+                        "tty": "ttys013",
+                        "current_directory": "/work/prune",
+                        "title": "Antigravity",
+                        "summary": summary,
+                    ]],
+                ]],
+            ]
+            try f.emit(String(decoding: JSONSerialization.data(withJSONObject: wire), as: UTF8.self))
+        }
+
+        store.setHosts([f.host])
+        defer { store.setHosts([]) }
+        try f.emit(#"{"t":"connected","gen":1,"socket":"fixture.sock"}"#)
+        try emitState("Running", summary: ["k": "prompt", "text": "Fix bug", "at": now - 5_000])
+        await store.reactivate()
+        try await waitForProjection("initial working agy row") {
+            store.agentsByID[id]?.agent.status == .working
+        }
+        #expect(!store.attentionAgentIDs.contains(id))
+        #expect(!store.unread.isUnread(id))
+
+        // Transition to blocked with ask summary -> Needs attention / Blocked badge, unread dot, and attention count
+        try emitState("blocked", summary: ["k": "ask", "text": "Which database?", "at": now])
+        try await waitForProjection("agy row becomes blocked with ask summary") {
+            store.agentsByID[id]?.agent.status == .blocked && store.unread.isUnread(id)
+        }
+        #expect(store.attentionAgentIDs.contains(id))
+        #expect(store.listMessageMember(for: try #require(store.agentsByID[id]))?.message?.text == "Which database?")
+
+        // User answers / agy resumes working -> attention and blocked status clear
+        try emitState("Running", summary: ["k": "said", "text": "Continuing.", "at": now + 2_000])
+        try await waitForProjection("agy row clears blocked back to working") {
+            store.agentsByID[id]?.agent.status == .working && !store.attentionAgentIDs.contains(id)
+        }
+        #expect(!store.unread.isUnread(id))
+    }
+
     /// Mount the production surface under the same pane/opening identity as the detail column.
     private struct ChatMount: View {
         let store: ConsoleStore

@@ -14,7 +14,7 @@ import { CMUX_SESSION, cmuxNotifier, includesText, wantsCmuxFollower } from "./n
 import { PaneBook } from "./panes.js";
 import { agentKindNamed, isDialog, noticesBySurface, paneSignal } from "./signals.js";
 import { CmuxRequestError, isRefusal, openEventStream, openRequests, socketConnector } from "./socket.js";
-import { cmuxSummaries } from "./summaries.js";
+import { cmuxStatuses, cmuxSummaries } from "./summaries.js";
 
 const TIMINGS = {
   pollMs: 2000,
@@ -31,9 +31,17 @@ const TIMINGS = {
 // Only what `paneSignal` reads, and the one event that brings a push forward.
 // cmux closes a subscriber it cannot write to at once, so less is safer.
 const EVENT_NAMES = [
-  ...["SessionStart", "UserPromptSubmit", "Stop", "PermissionRequest", "AskUserQuestion", "ExitPlanMode"].map(
-    (hook) => `agent.hook.${hook}`,
-  ),
+  ...[
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreInvocation",
+    "PreToolUse",
+    "Notification",
+    "Stop",
+    "PermissionRequest",
+    "AskUserQuestion",
+    "ExitPlanMode",
+  ].map((hook) => `agent.hook.${hook}`),
   "sidebar.metadata.updated",
   "program_status.changed",
   "notification.created",
@@ -304,7 +312,7 @@ function streamHealth({ steadyMs, log }) {
  * One cmux, for as long as it answers: snapshots on a request connection, woken
  * by an event stream that may close and reopen under them without ending this.
  */
-async function watch({ directory, connect, book, notifier, summaries, seeder, userActive, timings, signal, say, complain, health, onSettled }) {
+async function watch({ directory, connect, book, notifier, summaries, statuses, seeder, userActive, timings, signal, say, complain, health, onSettled }) {
   const due = alarm();
   let seeds = new Map();
   const judged = new Map();
@@ -433,7 +441,9 @@ async function watch({ directory, connect, book, notifier, summaries, seeder, us
       const records = paneRecords(state, book, connection, (surface) => seeds.get(surface));
       report(notifier, book, records, isFirst);
       // Off the path of an alert: it is read when it is read.
-      summaries.refresh(book.boot, summaryItems(notifier, records));
+      const items = summaryItems(notifier, records);
+      statuses.refresh(book.boot, items);
+      summaries.refresh(book.boot, items);
       isFirst = false;
       book.save();
       onSettled();
@@ -448,6 +458,7 @@ async function watch({ directory, connect, book, notifier, summaries, seeder, us
     await subscribed;
     await queue;
     summaries.clear();
+    statuses.clear();
     notifier.noteEnded(CMUX_SESSION);
   }
 }
@@ -509,6 +520,7 @@ export function start({
   });
   const notifier = cmuxNotifier({ directory, log, retryTimers, sendAlert });
   const summaries = cmuxSummaries({ directory, home });
+  const statuses = cmuxStatuses({ directory });
   const seeder = hookSessions({ home, starts: startsOf, surfaceOf });
   const health = streamHealth({ steadyMs: pace.steadyMs, log });
 
@@ -525,6 +537,7 @@ export function start({
     while (!signal.aborted) {
       if (!wantsCmuxFollower(directory)) {
         summaries.clear();
+        statuses.clear();
         await delay(pace.reconcileMs, undefined, { signal }).catch(() => {});
         continue;
       }
@@ -535,6 +548,7 @@ export function start({
           book,
           notifier,
           summaries,
+          statuses,
           seeder,
           userActive,
           timings: pace,
@@ -562,6 +576,7 @@ export function start({
       health.stop();
       await done;
       summaries.clear();
+      statuses.clear();
     },
   };
 }

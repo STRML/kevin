@@ -24,16 +24,27 @@ const START_SLACK_S = 1;
 
 // What cmux's own record says a pane is doing, for a pane none of whose signals the Helper has seen.
 const LIFECYCLE_STATUS = { idle: "idle", running: "working", backgroundWorkPending: "idle", needsInput: "blocked" };
+// cmux bug #11305 leaves antigravity-hook-sessions.json stuck on agentLifecycle: "running" after Stop / idle.
+const STALE_AGY_RUNNING_MS = 2 * 60 * 1000;
 
 /** The status cmux's record of a pane's session implies, or "unknown". */
-export const statusOfEntry = (entry) => LIFECYCLE_STATUS[entry?.lifecycle] ?? "unknown";
+export function statusOfEntry(entry, now = Date.now()) {
+  if (!entry) return "unknown";
+  if (entry.kind === "agy") {
+    if (entry.hookEvent === "Stop") return "idle";
+    if (entry.lifecycle === "running" && Number.isFinite(entry.updatedAt) && now - entry.updatedAt > STALE_AGY_RUNNING_MS) {
+      return "idle";
+    }
+  }
+  return LIFECYCLE_STATUS[entry.lifecycle] ?? "unknown";
+}
 
 const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const isPid = (value) => Number.isSafeInteger(value) && value > 1;
 
 function entryFrom(value) {
   if (!isRecord(value)) return null;
-  const { surfaceId, sessionId, pid, pidStartSeconds, updatedAt, cwd, transcriptPath, lastBody, lastSubtitle, agentLifecycle } = value;
+  const { surfaceId, sessionId, pid, pidStartSeconds, updatedAt, cwd, transcriptPath, lastBody, lastSubtitle, agentLifecycle, hookEventName } = value;
   const isSound =
     typeof surfaceId === "string" &&
     surfaceId !== "" &&
@@ -53,6 +64,7 @@ function entryFrom(value) {
     lastBody: typeof lastBody === "string" ? lastBody : "",
     lastSubtitle: typeof lastSubtitle === "string" ? lastSubtitle : "",
     lifecycle: typeof agentLifecycle === "string" ? agentLifecycle : "",
+    ...(typeof hookEventName === "string" && hookEventName !== "" ? { hookEvent: hookEventName } : {}),
   };
 }
 
@@ -192,9 +204,11 @@ export const takesSeed = (pane, seed) => !(pane.session && pane.sessionAt >= see
 export function withSeed(pane, seed) {
   if (seed === undefined) return pane;
   const entry = {
+    ...(seed.kind === "agy" ? { kind: "agy" } : {}),
     lastBody: seed.lastBody,
     lastSubtitle: seed.lastSubtitle,
     lifecycle: seed.lifecycle,
+    ...(typeof seed.hookEvent === "string" && seed.hookEvent !== "" ? { hookEvent: seed.hookEvent } : {}),
     updatedAt: seed.updatedAt,
     ...(typeof seed.transcript === "string" && seed.transcript !== "" ? { transcript: seed.transcript } : {}),
   };

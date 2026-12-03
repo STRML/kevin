@@ -5,8 +5,18 @@ import { isSessionId } from "./transcript.js";
 
 const NOTICE_WORDS = [
   ["permission", "permission"],
+  ["approval", "permission"],
+  ["approve", "permission"],
+  ["action required", "permission"],
+  ["confirmation", "permission"],
+  ["confirm", "permission"],
+  ["input needed", "permission"],
+  ["needs attention", "permission"],
+  ["question", "question"],
   ["error", "error"],
   ["completed", "completed"],
+  ["done", "completed"],
+  ["stopped", "completed"],
   ["waiting", "waiting"],
   ["needs input", "waiting"],
 ];
@@ -20,13 +30,25 @@ const AGENT_KINDS = new Map([
 ]);
 
 const SIDEBAR_WORKING = "running";
-// The hooks by which an Agent asks the user something.
+// The hooks by which an Agent starts work or asks the user something.
 const HOOK_ACTIVITY = new Map([
   ["UserPromptSubmit", "strong"],
+  ["PreInvocation", "strong"],
   ["PermissionRequest", "request"],
   ["AskUserQuestion", "request"],
   ["ExitPlanMode", "request"],
 ]);
+
+function hookActivity(payload) {
+  if (payload.hook_event_name === "PreToolUse") {
+    return payload.tool_name === "ask_question" || payload.tool_name === "AskUserQuestion" ? "request" : null;
+  }
+  if (payload.hook_event_name === "Notification") {
+    const kind = typeof payload.notification_type === "string" ? payload.notification_type.toLowerCase() : "";
+    return kind === "idle_prompt" ? null : "request";
+  }
+  return HOOK_ACTIVITY.get(payload.hook_event_name) ?? null;
+}
 
 export const agentKindNamed = (name) => AGENT_KINDS.get(name) ?? null;
 
@@ -69,7 +91,7 @@ function hookSignal(event) {
     // Only Claude Code's hooks are seen to name the Agent itself. Another's may
     // name a shell that is gone at once.
     lastingProcess: payload._source === "claude",
-    activity: HOOK_ACTIVITY.get(payload.hook_event_name) ?? null,
+    activity: hookActivity(payload),
     session: sessionIn(payload),
   };
 }

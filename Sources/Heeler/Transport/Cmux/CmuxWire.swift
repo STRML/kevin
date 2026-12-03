@@ -422,6 +422,7 @@ struct CmuxInventory: Equatable, Sendable, Decodable {
             header.terminals = current.terminals
             guard header == current, current.terminals.count == old.terminals.count else { return false }
             return zip(current.terminals, old.terminals).allSatisfy { row, previous in
+                guard (row.summary?.kind == .ask) == (previous.summary?.kind == .ask) else { return false }
                 var compared = previous
                 compared.summary = row.summary
                 compared.outputAt = row.outputAt

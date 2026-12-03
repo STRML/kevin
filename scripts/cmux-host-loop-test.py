@@ -2800,16 +2800,25 @@ SAID = {"k": "said", "text": "Screened 2% slower on build-host-1, reverting", "a
 
 
 def write_summaries(fake, panes, boot="boot-1", v=1, raw=None, wrote="now"):
+    return write_helper_cmux_file(fake, "summaries.json", panes, boot=boot, v=v, raw=raw, wrote=wrote)
+
+
+def write_statuses(fake, panes, boot="boot-1", v=1, raw=None, wrote="now"):
+    return write_helper_cmux_file(fake, "statuses.json", panes, boot=boot, v=v, raw=raw, wrote=wrote)
+
+
+def write_helper_cmux_file(fake, name, panes, boot="boot-1", v=1, raw=None, wrote="now"):
     directory = Path(fake.helper.name, "cmux")
     directory.mkdir(exist_ok=True)
-    path = directory / "summaries.json"
-    new = directory / "new.json"
+    path = directory / name
+    new = directory / f"new-{name}"
     document = {"v": v, "boot": boot, "panes": panes}
     if wrote is not None:
         document["wrote"] = int(time.time() * 1000) if wrote == "now" else wrote
     new.write_text(raw if raw is not None else json.dumps(document))
     new.chmod(0o600)
     os.replace(new, path)
+    return path
     return path
 
 
@@ -2845,6 +2854,40 @@ class SummaryTests(unittest.TestCase):
         event = self.start(fake).expect("inventory")
         self.assertEqual(self.summaries(event), {ONE: SAID, TWO: None})
         self.assertNotIn("summary", event["workspaces"][0]["terminals"][1])
+
+    def test_agy_helper_statuses_override_stuck_running_to_blocked_and_idle(self):
+        fake = FakeCmux()
+        fake.workspaces[0]["terminals"][0].update(agent_source="antigravity", agent_state="Running")
+        fake.workspaces[0]["terminals"][1].update(agent_source="antigravity", agent_state="Running")
+        write_statuses(fake, {
+            ONE: {"session": "s1", "status": "blocked"},
+            TWO: {"session": "s2", "status": "idle"},
+        })
+        loop = self.start(fake)
+        first = loop.expect("inventory")["workspaces"][0]["terminals"]
+        self.assertEqual(first[0]["agent_state"], "blocked")
+        self.assertEqual(first[1]["agent_state"], "idle")
+
+        # Answering the prompt resumes working immediately on next inventory
+        write_statuses(fake, {
+            ONE: {"session": "s1", "status": "working"},
+            TWO: {"session": "s2", "status": "idle"},
+        })
+        until(lambda: any(
+            e["t"] == "inventory" and e["workspaces"][0]["terminals"][0]["agent_state"] == "Running"
+            for e in loop.seen), what="agy resumes working")
+
+    def test_agy_stale_running_idle_override_does_not_drop_claude_needs_input(self):
+        fake = FakeCmux()
+        fake.workspaces[0]["terminals"][0].update(agent_source="claude_code", agent_state="Claude Code needs input")
+        fake.workspaces[0]["terminals"][1].update(agent_source="antigravity", agent_state="Running")
+        write_statuses(fake, {
+            ONE: {"session": "s1", "status": "idle"},
+            TWO: {"session": "s2", "status": "idle"},
+        })
+        first = self.start(fake).expect("inventory")["workspaces"][0]["terminals"]
+        self.assertEqual(first[0]["agent_state"], "Claude Code needs input")
+        self.assertEqual(first[1]["agent_state"], "idle")
 
     @unittest.skipUnless(os.uname().sysname == "Darwin", "cmux uses macOS PTYs")
     def test_omp_age_follows_output_on_its_own_terminal_without_a_summary(self):

@@ -5,7 +5,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { claudeEntries, codexEntries } from "./transcript.js";
+import { DEEPEST_TAIL_BYTES, agyTail, claudeEntries, codexEntries } from "./transcript.js";
 
 // A request and the notification that shows it are made about together.
 const REQUEST_LEAD_MS = 10_000;
@@ -22,7 +22,7 @@ export const SAME_PROMPT_MS = 5000;
 // A tool that runs another Agent, whose own request is then the one waiting.
 const AGENT_TOOLS = new Set(["Task", "Agent"]);
 
-const NOTICE_CLASSES = { blocked: ["permission", "waiting"], error: ["error"], done: ["completed"] };
+const NOTICE_CLASSES = { blocked: ["permission", "waiting", "question"], error: ["error"], done: ["completed"] };
 
 const parsed = (text) => {
   try {
@@ -56,8 +56,11 @@ function permissionDetail(tool, input) {
     // cmux cuts a long input, which then no longer parses.
     return { k: "permission", head: tool, text: textIn(input) };
   }
-  const command = Array.isArray(fields.command) ? fields.command.join(" ") : fields.command;
-  const target = [command, fields.file_path, fields.url, fields.path].find((value) => typeof value === "string");
+  const rawCommand = fields.command ?? fields.CommandLine;
+  const command = Array.isArray(rawCommand) ? rawCommand.join(" ") : rawCommand;
+  const target = [command, fields.file_path, fields.url, fields.path, fields.Path, fields.TargetFile, fields.AbsolutePath].find(
+    (value) => typeof value === "string",
+  );
   const text = [target, fields.description].filter((value) => typeof value === "string" && value !== "").join("\n");
   return { k: "permission", head: tool, text };
 }
@@ -72,7 +75,7 @@ function questionDetail(questions, wordsKey) {
     // More than the four a detail keeps, should some say nothing.
     opts: listIn(first.options)
       .slice(0, 32)
-      .map((option) => option?.label),
+      .map((option) => (typeof option === "string" ? option : option?.label)),
   };
 }
 
@@ -240,6 +243,33 @@ const CODEX_READERS = {
   },
 };
 
+const beginsAgyTurn = (entry) =>
+  entry.type === "USER_INPUT" && (entry.source === "USER_EXPLICIT" || entry.source === "USER" || !entry.source);
+
+const AGY_READERS = {
+  blocked(entries, notice) {
+    const planIdx = entries.findLastIndex((entry) => entry.type === "PLANNER_RESPONSE");
+    if (planIdx < 0) return null;
+    // If anything other than ephemeral notes followed that response, the tool call already moved on.
+    const trailing = entries.slice(planIdx + 1).filter((entry) => entry.type !== "EPHEMERAL_MESSAGE");
+    if (trailing.length > 0) return null;
+    const calls = listIn(entries[planIdx].tool_calls);
+    const asked = calls.findLast((call) => call?.name === "ask_question");
+    if (asked !== undefined) return questionDetail(asked.args?.questions, "question");
+    const named = notice ? calls.filter((call) => isNamedBy(notice, call?.name)) : [];
+    return named.length === 1 ? permissionDetail(named[0].name, named[0].args) : null;
+  },
+  done(entries) {
+    const last = entries.findLast((entry) => entry.type === "PLANNER_RESPONSE" && typeof entry.content === "string" && entry.content.trim() !== "");
+    return last === undefined ? null : { k: "done", text: plain(last.content) };
+  },
+  error(entries) {
+    const failed = entries.findLast((entry) => entry.type === "ERROR_MESSAGE" || (entry.status === "ERROR" && (entry.error || entry.content)));
+    const text = failed?.error || failed?.content;
+    return typeof text === "string" && text.trim() !== "" ? { k: "error", text: plain(text) } : null;
+  },
+};
+
 /** The transcript's words for the turn. Notes on `turn` when its prompt says the turn began. */
 async function fromTranscript({ status, pane, notice, turn, home }) {
   const sessionId = pane.session?.id;
@@ -252,6 +282,27 @@ async function fromTranscript({ status, pane, notice, turn, home }) {
     turn.promptAt = conversation.findLast(isPrompt)?.at;
     return CLAUDE_READERS[status](ofThisTurn(conversation, turn), notice);
   }
+  if (pane.kind === "agy") {
+    const tail = await agyTail({
+      agyHome: join(home, ".gemini", "antigravity-cli", "brain"),
+      extraHomes: [join(home, ".agy-work", ".gemini", "antigravity-cli", "brain")],
+      transcriptPath: pane.entry?.transcript ?? null,
+      sessionId,
+      bytes: DEEPEST_TAIL_BYTES,
+    });
+    if (tail === null) return null;
+    const fallbackAt = Number.isFinite(tail.mtimeMs) ? Math.round(tail.mtimeMs) : null;
+    const stamped = tail.entries
+      .map((entry) => ({ ...entry, at: instant(entry.created_at) ?? fallbackAt }))
+      .filter((entry) => entry.at !== null && entry.at <= turn.latest);
+    const bounded = beforeNextTurn(stamped, turn, beginsAgyTurn);
+    const promptAt = bounded.findLastIndex(beginsAgyTurn);
+    turn.promptAt = promptAt >= 0 ? bounded[promptAt].at : undefined;
+    const after = bounded.slice(promptAt + 1);
+    const earliest = turn.start > 0 ? turn.start - SECOND_MS : turn.end - RECENT_MS;
+    const within = promptAt < 0 ? after.filter((entry) => entry.at >= earliest) : after.filter((entry) => turn.start === 0 || entry.at + SECOND_MS > turn.start);
+    return AGY_READERS[status](within, notice);
+  }
   if (pane.kind !== "codex") return null;
   const codexHome = pane.homes?.codex || join(home, ".codex");
   const entries = await codexEntries({ codexHome, sessionId });
@@ -263,10 +314,11 @@ async function fromTranscript({ status, pane, notice, turn, home }) {
   return CODEX_READERS[status](beforeNextTurn(within, turn, beginsCodexTurn));
 }
 
-function fromNotice({ status, notice }) {
-  if (!notice.body) return null;
-  const kind = status !== "blocked" ? status : notice.class === "permission" ? "permission" : "question";
-  return { k: kind, text: notice.body };
+function fromNotice({ status, notice, pane }) {
+  const body = notice?.body || (status === "blocked" && pane?.entry?.lifecycle === "needsInput" ? pane.entry.lastBody : "");
+  if (!body) return null;
+  const kind = status !== "blocked" ? status : notice?.class === "permission" ? "permission" : "question";
+  return { k: kind, text: body };
 }
 
 function duration(ms) {
@@ -305,9 +357,12 @@ const attempt = async (source) => {
  * says what is known of the pane now.
  */
 export async function cmuxDetail({ status, pane, notice, feed, current = () => pane, home = homedir(), noticeWords = true }) {
-  if (!NOTICE_CLASSES[status]?.includes(notice?.class)) return null;
-  const start = pane.strongAt <= notice.createdAt ? (pane.strongAt ?? 0) : 0;
-  const turn = { start, end: notice.createdAt, latest: latestOf(notice.createdAt) };
+  const hasNotice = NOTICE_CLASSES[status]?.includes(notice?.class) === true;
+  const asksByHook = status === "blocked" && pane.entry?.lifecycle === "needsInput" && pane.entry?.hookEvent !== "Stop";
+  if (!hasNotice && !asksByHook) return null;
+  const at = hasNotice ? notice.createdAt : (pane.entry?.updatedAt ?? 0);
+  const start = pane.strongAt <= at ? (pane.strongAt ?? 0) : 0;
+  const turn = { start, end: at, latest: latestOf(at) };
   // Another session, a prompt since the notification or a later question has
   // moved the pane on.
   const hasMovedOn = () => {
@@ -319,7 +374,7 @@ export async function cmuxDetail({ status, pane, notice, feed, current = () => p
   const sources = [
     ...(status === "blocked" ? [() => fromFeed({ feed, pane, turn })] : []),
     () => fromTranscript({ status, pane, notice, turn, home }),
-    ...(noticeWords ? [() => fromNotice({ status, notice })] : []),
+    ...(noticeWords ? [() => fromNotice({ status, notice, pane })] : []),
   ];
   let found = null;
   for (let next = 0; found === null && next < sources.length; next += 1) {

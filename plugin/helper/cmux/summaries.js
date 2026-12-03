@@ -70,11 +70,13 @@ function typedPrompt(entry) {
 
 // The notification's own generic words are no summary, so only a request or
 // the transcript's open question counts.
-function askedWords(detail, notice) {
+const GENERIC_ASK_BODIES = /^(antigravity has a question for you|.*needs your attention\.?)$/i;
+
+function askedWords(detail, notice, entry) {
   if (detail === null) return null;
   const first = (detail.text ?? "").split("\n")[0];
   const text = detail.k === "permission" && detail.head ? `${detail.head}: ${first}`.replace(/: $/, "") : first || detail.head;
-  return wordsOf("ask", text, notice.createdAt);
+  return wordsOf("ask", text, notice?.createdAt ?? entry?.updatedAt);
 }
 
 // A pane that is busy or at rest shows the prompt it was given when it has said nothing at all.
@@ -196,6 +198,69 @@ const READERS = {
   codex: { tail: (pane, home, known, bytes) => codexTail({ codexHome: pane.homes?.codex || join(home, ".codex"), sessionId: pane.session.id, known, bytes }), words: codexWords },
 };
 
+const STATUSES_FILE = join("cmux", "statuses.json");
+const KNOWN_STATUSES = new Set(["blocked", "error", "working", "idle"]);
+
+function writeAtomicJson(path, body) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temporary = `${path}.${process.pid}.tmp`;
+  writeFileSync(temporary, body, { mode: 0o600 });
+  chmodSync(temporary, 0o600);
+  renameSync(temporary, path);
+}
+
+/**
+ * Keeps `cmux/statuses.json` current with each followed pane's resolved Agent
+ * status so the host loop reflects Helper-known blocked and idle states even
+ * when cmux's own sidebar status lags.
+ */
+export function cmuxStatuses({ directory, now = Date.now }) {
+  const path = join(directory, STATUSES_FILE);
+  let written = null;
+  let writtenAt = -Infinity;
+
+  function clear() {
+    rmSync(path, { force: true });
+    written = null;
+    writtenAt = -Infinity;
+  }
+
+  return {
+    refresh(boot, items) {
+      if (!boot || !wantsCmuxFollower(directory)) {
+        clear();
+        return;
+      }
+      const entries = [];
+      for (const item of items) {
+        if (!KNOWN_STATUSES.has(item.status)) continue;
+        const pid = item.pane.sessionPid ?? item.pane.pid ?? null;
+        const session = item.pane.session?.id ?? null;
+        entries.push([
+          item.surface,
+          {
+            status: item.status,
+            ...(Number.isSafeInteger(pid) && pid > 1 ? { pid } : {}),
+            ...(typeof session === "string" && session !== "" ? { session } : {}),
+          },
+        ]);
+      }
+      entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      const panes = Object.fromEntries(entries);
+      const content = JSON.stringify({ v: 1, boot, panes });
+      if (content === written && now() - writtenAt < HEARTBEAT_MS && existsSync(path)) return;
+      try {
+        writeAtomicJson(path, JSON.stringify({ v: 1, boot, wrote: now(), panes }));
+        written = content;
+        writtenAt = now();
+      } catch {
+        // Best-effort status mirror alongside summaries.
+      }
+    },
+    clear,
+  };
+}
+
 /**
  * Keeps `cmux/summaries.json` current. `refresh` takes the panes of one cmux
  * process, each `{ surface, status, counters, pane }`: `counters` change when a
@@ -238,11 +303,7 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     const content = JSON.stringify({ v: 1, boot, panes: Object.fromEntries(kept) });
     if (content === written && now() - writtenAt < HEARTBEAT_MS && existsSync(path)) return;
     const text = JSON.stringify({ v: 1, boot, wrote: now(), panes: Object.fromEntries(kept) });
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, text, { mode: 0o600 });
-    chmodSync(temporary, 0o600);
-    renameSync(temporary, path);
+    writeAtomicJson(path, text);
     written = content;
     writtenAt = now();
   }
@@ -298,8 +359,16 @@ export function cmuxSummaries({ directory, home = homedir(), now = Date.now }) {
     const { pane, status } = item;
     if (status === "blocked") {
       const detail = await cmuxDetail({ status, pane, notice: pane.notice, feed: pane.feed, current: pane.current, home, noticeWords: false });
+      const agyAsk =
+        detail === null &&
+        pane.kind === "agy" &&
+        (pane.notice?.class === "question" || pane.notice?.class === "permission") &&
+        typeof pane.notice?.body === "string" &&
+        !GENERIC_ASK_BODIES.test(pane.notice.body.trim())
+          ? wordsOf("ask", plain(pane.notice.body), pane.notice.createdAt)
+          : null;
       // No request or open question found: the last thing it said, which is what it waits on.
-      return askedWords(detail, pane.notice) ?? transcriptWords(item, state);
+      return askedWords(detail, pane.notice, pane.entry) ?? agyAsk ?? transcriptWords(item, state);
     }
     return ["working", "idle", "error", "unknown"].includes(status) ? transcriptWords(item, state) : null;
   };

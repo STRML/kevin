@@ -383,4 +383,31 @@ suite("a pane known from cmux's own hook file", () => {
     assert.equal(line.at, Date.parse(stepAt));
     assert.ok(!line.text.includes("<USER_REQUEST>"));
   });
+
+  test("marks Antigravity needsInput as blocked in statuses.json and Stop/stuck-running as idle", async () => {
+    const agySession = "7c1e5d0a-aaaa-4bbb-8ccc-ddddeeeefff0";
+    const transcriptPath = join(home, ".agy-work", ".gemini", "antigravity-cli", "brain", agySession, ".system_generated", "logs", "transcript_full.jsonl");
+    mkdirSync(join(transcriptPath, ".."), { recursive: true });
+    const askAt = new Date(Date.now() - 10_000).toISOString().slice(0, 19) + "Z";
+    writeFileSync(
+      transcriptPath,
+      `${JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "<USER_REQUEST>\nFix CI\n</USER_REQUEST>", created_at: askAt })}\n${JSON.stringify({ type: "PLANNER_RESPONSE", source: "MODEL", status: "DONE", created_at: askAt, tool_calls: [{ name: "ask_question", args: { questions: [{ question: "Retry deploy?", options: ["Yes", "No"] }] } }] })}\n`,
+    );
+    cmux.addPane("ask-agy", { source: "antigravity" });
+    cmux.addPane("done-agy", { source: "antigravity" });
+    keep([
+      entry("ask-agy", { sessionId: agySession, pid: 4242, agentLifecycle: "needsInput", transcriptPath }),
+      entry("done-agy", { sessionId: OTHER, pid: 4243, agentLifecycle: "running", hookEventName: "Stop", activePromptDepth: 267, turnSettled: false }),
+    ], "antigravity-hook-sessions.json");
+    surfaces.set(4242, surfaceId("ask-agy").toUpperCase());
+    surfaces.set(4243, surfaceId("done-agy").toUpperCase());
+    running.set(4242, STARTED);
+    running.set(4243, STARTED);
+    startHelper();
+    const statusesPath = join(directory, "cmux", "statuses.json");
+    await waitFor(() => existsSync(statusesPath) && JSON.parse(readFileSync(statusesPath, "utf8")).panes[surfaceId("ask-agy")]?.status === "blocked", "agy blocked status");
+    const statuses = JSON.parse(readFileSync(statusesPath, "utf8")).panes;
+    assert.equal(statuses[surfaceId("ask-agy")].status, "blocked");
+    assert.equal(statuses[surfaceId("done-agy")].status, "idle");
+  });
 });
