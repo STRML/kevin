@@ -74,19 +74,20 @@ struct TerminalWidthFitTests {
             #expect(settled.columns >= cap, "\(width.name) at \(percent)%")
             #expect(width.pixels - settled.spanPixels < settled.cellPixels, "\(width.name) at \(percent)%")
             let spare = width.pixels - cap * settled.cellPixels
-            #expect((0..<cap).contains(spare), "\(width.name) at \(percent)%")
+            #expect(spare >= 0 && settled.cellPixels >= Int(Double(width.pixels / cap) / 1.03), "\(width.name) at \(percent)%")
         }
     }
 
-    @Test("the cell lands on the widest one that fits all host columns, so no column the Host can supply is lost")
-    func theCellIsTheWidestThatFits() {
+    @Test("the cell lands on wide enough to fill the usable width within the measured pitch range, so no column the Host can supply is lost")
+    func theCellFitsTheHostWithinTheMeasuredPitchRange() {
         for (percent, pixels, cap) in [(70, 1170, 60), (80, 1170, 60), (50, 3072, 300), (70, 3072, 60), (85, 1170, 90)] {
             let settled = Self.settle(percent: percent, viewPixels: pixels, cap: cap)
-            #expect(settled.cellPixels == pixels / cap, "\(pixels) px, cap \(cap) at \(percent)%")
+            let limit = pixels / cap
+            #expect((Int(Double(limit) / 1.03)...limit).contains(settled.cellPixels), "\(pixels) px, cap \(cap) at \(percent)%")
         }
         let phone = Self.settle(percent: 70, viewPixels: 1170, cap: 60)
-        #expect(phone.cellPixels == 19)
-        #expect(phone.columns == 61)
+        #expect(phone.cellPixels == 18)
+        #expect(phone.columns == 65)
     }
 
     @Test(arguments: percents)
@@ -111,10 +112,10 @@ struct TerminalWidthFitTests {
     @Test("a view that narrows from a fitted size comes down to the narrower cell, and holds there")
     func aNarrowerViewShrinksTheFittedCell() {
         let wide = Self.settle(percent: 70, viewPixels: 3072, cap: 60)
-        #expect(wide.cellPixels == 51)
+        #expect(wide.cellPixels == 49)
         let narrow = Self.settle(percent: 70, viewPixels: 1170, cap: 60, from: wide.size)
-        #expect(narrow.cellPixels == 19)
-        #expect(narrow.columns == 61)
+        #expect(narrow.cellPixels == 18)
+        #expect(narrow.columns == 65)
         #expect(narrow.size >= Self.baseSize(70))
         let again = TerminalWidthFit.fontSize(
             base: Self.baseSize(70), current: narrow.size, cellPixels: narrow.cellPixels, viewPixels: 1170, cap: 60)
@@ -206,15 +207,15 @@ struct TerminalWidthFitTests {
         await controller.drain()
         #expect(controller.maxDepth == 1)
         #expect(controller.writes.count == 1)
-        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 19)
-        controller.deliver(cell: 19)
+        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 18)
+        controller.deliver(cell: 18)
         await controller.drain()
         #expect(controller.writes.count == 1, "Stable metrics must not reapply the configuration")
 
         view.bounds.size.width = 300
         view.applyHostColumnCap(50)
         await controller.drain()
-        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 17)
+        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 16)
         #expect(controller.maxDepth == 1)
     }
 
@@ -229,13 +230,13 @@ struct TerminalWidthFitTests {
             await controller.drain()
         }
         #expect(controller.writes.count == 1, "Only the old cell has been reported")
-        controller.deliver(cell: 19)
+        controller.deliver(cell: 18)
         await controller.drain()
         #expect(controller.writes.count == 1, "The delayed real cell is already the target")
         controller.sendsNewCellImmediately = true
         controller.view.applyHostColumnCap(45)
         await controller.drain()
-        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 25)
+        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 24)
     }
 
     @Test func fontSettingsCannotReenterTheWriterAndARefusalCanBeRetried() async throws {
@@ -260,7 +261,7 @@ struct TerminalWidthFitTests {
         #expect(view.appliedFontSize == 10)
         #expect(view.appliedFontFamily == "Menlo")
         #expect(controller.maxDepth == 1)
-        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 19)
+        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 18)
     }
 
     @Test func neighboringZoomValuesAndAlternatingCellMeasurementsSettle() async throws {
@@ -272,18 +273,18 @@ struct TerminalWidthFitTests {
         var above = false
         controller.measuredCell = { _ in
             above.toggle()
-            return above ? 20 : 18  // The requested cell is 19 pixels.
+            return above ? 20 : 17  // The full Host row fits up to a 19 px pitch.
         }
         view.applyHostColumnCap(60)
-        controller.deliver(cell: 18)
+        controller.deliver(cell: 17)
         await controller.drain()
         let settled = controller.writes.count
         #expect((2...6).contains(settled))
         #expect(controller.maxDepth == 1)
-        for _ in 0..<10 { controller.deliver(cell: 18) }
+        for _ in 0..<10 { controller.deliver(cell: 17) }
         try await Task.sleep(for: .milliseconds(1100))
         #expect(controller.writes.count == settled)
-        controller.measuredCell = { _ in 25 }
+        controller.measuredCell = { _ in 24 }
         view.applyHostColumnCap(45)
         await controller.drain()
         #expect(controller.writes.count > settled, "A genuine new cap starts a fresh fit")
@@ -319,8 +320,9 @@ struct TerminalWidthFitTests {
 
         for _ in 0..<10 {
             let size = try #require(writes.last)
-            // Metrics arrive 3% wider than the initial scaling estimate.
+            // Check the current Host row at every reported pitch, before any correction can run.
             measure(Int((18 * Double(size) / 7 * 1.03).rounded()))
+            #expect(cap * cell <= drawable, "Transient overshoot: \(width) pt, \(cap) × \(cell) px, available \(drawable)")
             await Self.drainFit()
             if writes.last == size { break }
         }
@@ -334,6 +336,89 @@ struct TerminalWidthFitTests {
         try await Task.sleep(for: .milliseconds(1100))
         #expect(writes == settled, "Neither another metric nor the fit timers may zoom a settled view")
         print("WIDTH_CLIP width=\(width) delayMS=\(delayMS) host=\(cap) pitch=\(cell) right=\(end) limit=\(CGFloat(width)-8.0/3) writes=\(writes)")
+    }
+
+    /// Samples the actual composited Metal picture at display ticks. The Host
+    /// paints two solid cells in columns 59 and 60, then never repaints them.
+    @MainActor private final class EdgeFrames: NSObject {
+        let view: HeelerTerminalView
+        var samples: [(width: Int, right: Int)] = []
+        init(view: HeelerTerminalView) { self.view = view }
+
+        @objc func tick() {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = view.gridPointMapper.scale
+            format.opaque = true
+            let stripe = CGRect(x: 0, y: view.gridPointMapper.gridOrigin.y + 2, width: view.bounds.width, height: 1)
+            let image = UIGraphicsImageRenderer(bounds: stripe, format: format).image { _ in
+                _ = view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
+            }
+            guard let cg = image.cgImage else { samples.append((0, 0)); return }
+            var bytes = [UInt8](repeating: 0, count: cg.width * 4)
+            var cyan = 0, magenta = 0, lastCyan = -1, lastMagenta = -1
+            bytes.withUnsafeMutableBytes { raw in
+                guard let context = CGContext(data: raw.baseAddress, width: cg.width, height: 1,
+                    bitsPerComponent: 8, bytesPerRow: cg.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return }
+                context.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: 1))
+            }
+            for x in 0..<cg.width where bytes[x * 4 + 2] > 180 {
+                if bytes[x * 4] < 70 && bytes[x * 4 + 1] > 180 { cyan += 1; lastCyan = x }
+                if bytes[x * 4] > 180 && bytes[x * 4 + 1] < 70 { magenta += 1; lastMagenta = x }
+            }
+            let pad = Int((view.gridPointMapper.gridOrigin.x * format.scale).rounded())
+            let fullPair = cyan > 0 && cyan == magenta && lastMagenta - lastCyan == magenta
+                && abs(lastMagenta + 1 - (pad + 60 * magenta)) <= 1 && lastMagenta < cg.width - pad
+            samples.append((fullPair ? magenta : 0, lastMagenta + 1))
+        }
+    }
+
+    @Test func lastTwoHostCellsStayPaintedOnEverySampleDuringDelayedZoom() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let controller = UIViewController()
+        let view = TerminalScreenView.makeConfiguredTerminal(fontSize: 7)
+        view.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+        controller.view.addSubview(view)
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while view.measuredGrid == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(view.measuredGrid != nil)
+        let esc = "\u{1b}["
+        let cells = esc + "?1049h" + esc + "1;59H" + esc + "38;2;0;255;255;48;2;0;255;255mX"
+            + esc + "38;2;255;0;255;48;2;255;0;255mX" + esc + "0m" + esc + "H"
+        view.receive(Data(cells.utf8))
+        let frames = EdgeFrames(view: view)
+        let link = CADisplayLink(target: frames, selector: #selector(EdgeFrames.tick))
+        link.add(to: .main, forMode: .common)
+        defer { link.invalidate() }
+        while frames.samples.last?.width ?? 0 == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        let before = try #require(frames.samples.last?.width)
+        try #require(before > 0, "Both last Host cells must be independently visible before fitting")
+        frames.samples.removeAll()
+        let write = view.writeTerminalFont
+        var updates: [Task<Void, Never>] = []
+        view.writeTerminalFont = { size, family in
+            updates.append(Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+                #expect(write(size * 1.03, family), "The real engine accepted the delayed font")
+            })
+            return true
+        }
+        defer { for update in updates { update.cancel() }; view.writeTerminalFont = write }
+        view.applyHostColumnCap(60)
+        try await Task.sleep(for: .milliseconds(2400))
+        let pitches = frames.samples.map(\.width)
+        let incomplete = pitches.filter { $0 == 0 }.count
+        print("WIDTH_PAINT frames=\(pitches.count) clippedOrMissing=\(incomplete) initialPitch=\(before) observed=\(Set(pitches).sorted()) finalRightPx=\(frames.samples.last?.right ?? 0)")
+        #expect(pitches.count >= 12)
+        #expect(incomplete == 0, "Both full-width colored cells must survive every presented sample")
+        #expect((pitches.last ?? 0) > before, "The delayed zoom must really paint a larger cell")
+        #expect(Set(pitches.suffix(6)).count == 1)
     }
 
     private static func drainFit() async {
@@ -405,9 +490,9 @@ struct TerminalWidthFitTests {
         view.applyHostColumnCap(45)
         try await Task.sleep(for: .milliseconds(1150))
         await controller.drain()
-        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 25)
+        #expect(controller.writes.last.map { controller.measuredCell($0.size) } == 24)
         let settled = controller.writes.count
-        controller.deliver(cell: 25)
+        controller.deliver(cell: 24)
         await controller.drain()
         #expect(controller.writes.count == settled)
     }
