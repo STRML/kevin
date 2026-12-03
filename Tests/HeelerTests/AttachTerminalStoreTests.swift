@@ -3559,3 +3559,143 @@ struct TerminalByteFeedTests {
         #expect(delivered == ["second"])
     }
 }
+
+@MainActor
+@Suite("Offscreen terminal surface retention", .serialized)
+struct OffscreenTerminalSurfaceRetentionTests {
+    private static let emptyClipboard = TerminalClipboard(string: { nil }, hasStrings: { false })
+
+    private func makeLiveStore(target: String) async throws -> (AttachTerminalStore, ScriptedTransport) {
+        let transport = ScriptedTransport()
+        let store = AttachTerminalStore(target: target) { request, handler in
+            let session = try await transport.attachTerminal(request)
+            try await handler.runEndingSession(session)
+        }
+        store.viewDidResize(cols: 80, rows: 24)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if await transport.hasLiveAttachSession { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await transport.hasLiveAttachSession)
+        #expect(await transport.emitAttachOutput(Data("\u{1B}[2Jprompt$ ".utf8)))
+        while ContinuousClock.now < deadline {
+            if store.status == .live { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.status == .live)
+        return (store, transport)
+    }
+
+    private func mountSurface(in retention: TerminalSurfaceRetention, feed: TerminalByteFeed) -> HeelerTerminalView {
+        let view = retention.surface(for: feed) {
+            TerminalScreenView.makeConfiguredTerminal(clipboard: Self.emptyClipboard)
+        }
+        feed.attach(view)
+        return view
+    }
+
+    @Test func offscreenTerminalSurfacePoolCapsWarmSurfacesAndNudgesRepaintOnReturn() async throws {
+        TerminalSurfaceRetention.releaseAllOffscreenSurfaces()
+        TerminalSurfaceRetention.setMaximumWarmOffscreenSurfacesForTesting(2)
+        defer {
+            TerminalSurfaceRetention.releaseAllOffscreenSurfaces()
+            TerminalSurfaceRetention.resetWarmOffscreenLimitForTesting()
+        }
+
+        var items: [(store: AttachTerminalStore, transport: ScriptedTransport, retention: TerminalSurfaceRetention)] = []
+        for idx in 0..<4 {
+            let (store, transport) = try await makeLiveStore(target: "w1:p\(idx)")
+            let retention = TerminalSurfaceRetention()
+            _ = mountSurface(in: retention, feed: store.feed)
+            items.append((store, transport, retention))
+        }
+        defer {
+            for item in items { item.retention.clear() }
+        }
+
+        // Move surfaces 0, 1, 2 offscreen while surface 3 remains on screen.
+        items[0].store.setViewed(false)
+        items[0].retention.detachCallbacks()
+        #expect(TerminalSurfaceRetention.warmOffscreenSurfaceCount == 1)
+        #expect(items[0].retention.hasSurface)
+
+        items[1].store.setViewed(false)
+        items[1].retention.detachCallbacks()
+        #expect(TerminalSurfaceRetention.warmOffscreenSurfaceCount == 2)
+        #expect(items[1].retention.hasSurface)
+
+        items[2].store.setViewed(false)
+        items[2].retention.detachCallbacks()
+        // Cap is 2 warm offscreen surfaces: oldest offscreen (0) must be released.
+        #expect(TerminalSurfaceRetention.warmOffscreenSurfaceCount == 2)
+        #expect(!items[0].retention.hasSurface)
+        #expect(items[0].store.didReleaseOffscreenSurface)
+        #expect(items[0].store.status == .live)
+        #expect(items[1].retention.hasSurface)
+        #expect(items[2].retention.hasSurface)
+        #expect(items[3].retention.hasSurface)
+
+        // Returning to 0 keeps the existing attach session and triggers a repaint nudge.
+        items[0].store.setViewed(true)
+        #expect(!items[0].store.didReleaseOffscreenSurface)
+        #expect(await items[0].transport.attachRequests.count == 1)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if await items[0].transport.attachInputs == [.resize(cols: 79, rows: 24), .resize(cols: 80, rows: 24)] {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await items[0].transport.attachInputs == [.resize(cols: 79, rows: 24), .resize(cols: 80, rows: 24)])
+
+        _ = mountSurface(in: items[0].retention, feed: items[0].store.feed)
+        #expect(items[0].retention.hasSurface)
+
+        for item in items {
+            item.retention.clear()
+            await item.store.stop()
+        }
+    }
+
+    @Test func memoryWarningReleasesOffscreenSurfacesWithoutDroppingActiveSurface() async throws {
+        TerminalSurfaceRetention.releaseAllOffscreenSurfaces()
+        TerminalSurfaceRetention.setMaximumWarmOffscreenSurfacesForTesting(2)
+        defer {
+            TerminalSurfaceRetention.releaseAllOffscreenSurfaces()
+            TerminalSurfaceRetention.resetWarmOffscreenLimitForTesting()
+        }
+
+        let (activeStore, _) = try await makeLiveStore(target: "w1:active")
+        let activeRetention = TerminalSurfaceRetention()
+        _ = mountSurface(in: activeRetention, feed: activeStore.feed)
+
+        let (hiddenStore, _) = try await makeLiveStore(target: "w1:hidden")
+        let hiddenRetention = TerminalSurfaceRetention()
+        _ = mountSurface(in: hiddenRetention, feed: hiddenStore.feed)
+
+        hiddenStore.setViewed(false)
+        hiddenRetention.detachCallbacks()
+        #expect(TerminalSurfaceRetention.warmOffscreenSurfaceCount == 1)
+        #expect(hiddenRetention.hasSurface)
+        #expect(activeRetention.hasSurface)
+
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if TerminalSurfaceRetention.warmOffscreenSurfaceCount == 0 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(TerminalSurfaceRetention.warmOffscreenSurfaceCount == 0)
+        #expect(!hiddenRetention.hasSurface)
+        #expect(hiddenStore.didReleaseOffscreenSurface)
+        #expect(hiddenStore.status == .live)
+        #expect(activeRetention.hasSurface)
+        #expect(!activeStore.didReleaseOffscreenSurface)
+
+        activeRetention.clear()
+        hiddenRetention.clear()
+        await activeStore.stop()
+        await hiddenStore.stop()
+    }
+}
