@@ -166,6 +166,8 @@ struct SwarmCardsTests {
             await withCheckedContinuation { waiting.append($0) }
         }
 
+        var isOpen: Bool { open }
+
         func release() {
             open = true
             waiting.forEach { $0.resume() }
@@ -177,6 +179,8 @@ struct SwarmCardsTests {
         let old = Host(roster: "[]", tail: #"{"id":"1-0","from":"a","to":"b","body":"OLD-ALPHA"}"# + "\n")
         let fresh = Host(roster: "[]", tail: #"{"id":"2-0","from":"a","to":"b","body":"NEW-ALPHA"}"# + "\n")
         let gate = Gate()
+        let entered = Gate()
+        defer { Task { await gate.release() } }
         let hostID = UUID()
         let defaults = try #require(UserDefaults(suiteName: "swarm-parked-\(UUID())"))
         let calls = Calls()
@@ -184,6 +188,7 @@ struct SwarmCardsTests {
             probe: { _ in true }, defaults: defaults, sleep: { _ in },
             roomsClient: { _ in
                 if calls.next() == 1 {
+                    await entered.release()
                     await gate.wait()
                     return old.client
                 }
@@ -199,7 +204,13 @@ struct SwarmCardsTests {
         store.open(.live(room: "alpha"), on: hostID)
         let first = try #require(store.hiveStore(for: hostID, room: "alpha"))
         let parked = Task { await first.refreshBoard() }
-        try await Task.sleep(for: .milliseconds(100))
+        var waited = 0
+        while await !entered.isOpen, waited < 200 {
+            try await Task.sleep(for: .milliseconds(25))
+            waited += 1
+        }
+        let didEnter = await entered.isOpen
+        try #require(didEnter, "the first alpha's read never reached the rooms client")
 
         store.closeRoom(on: hostID)
         store.open(.live(room: "beta"), on: hostID)
@@ -211,6 +222,8 @@ struct SwarmCardsTests {
         await parked.value
 
         #expect(first !== second)
+        #expect(old.asked.filter { $0 == "tail" }.count == 1, "the parked OLD-ALPHA read did not run once: \(old.asked)")
+        #expect(first.board.posts.map(\.text) == ["OLD-ALPHA"], "the parked read published to its own store")
         #expect(second.board.posts.map(\.text) == ["NEW-ALPHA"], "the parked read of the first alpha reached the second: \(second.board.posts.map(\.text))")
     }
 
