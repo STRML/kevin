@@ -315,6 +315,7 @@ final class ConsoleStore {
     @ObservationIgnored private let maximumHiddenChatStores: Int
     @ObservationIgnored private var prioritizedColdOpenAgentID: ConsoleAgent.ID?
     @ObservationIgnored private var projectedTranscriptClients: [Host.ID: ProjectedTranscriptClient] = [:]
+    @ObservationIgnored private var projectedTranscriptClientTasks: [Host.ID: (token: UUID, task: Task<ProjectedTranscriptClient?, Never>)] = [:]
     @ObservationIgnored private let makeProjectedTranscriptClient: (@Sendable (Host) -> ProjectedTranscriptClient?)?
     @ObservationIgnored private var fastOpenTailCache: [ConsoleAgent.ID: ProjectedTailResponse] = [:]
     @ObservationIgnored private var fastOpenTailOrder: [ConsoleAgent.ID] = []
@@ -545,6 +546,8 @@ final class ConsoleStore {
         gitHub.setCatalog(catalogHosts, hostsOutOfSight: hostsOutOfSight)
         for id in projections.keys where incoming[id] != projections[id]?.host {
             projectedTranscriptClients[id] = nil
+            projectedTranscriptClientTasks[id]?.task.cancel()
+            projectedTranscriptClientTasks[id] = nil
             clearFastOpenTailCache(for: id)
             chatPrefetchTasks[id]?.cancel()
             chatPrefetchTasks[id] = nil
@@ -1524,7 +1527,7 @@ final class ConsoleStore {
            antigravityChat(for: agent.id) == .checking, let existing = chatStores[agent.id], existing.program == program
         {
             touchChatStore(agent.id)
-            pruneHiddenChatStores(limit: maximumHiddenChatStores)
+            pruneHiddenChatStores(limit: maximumHiddenChatStores, excluding: agent.id)
             return existing
         }
         guard savedChat
@@ -1532,7 +1535,7 @@ final class ConsoleStore {
         else { return nil }
         if let existing = chatStores[agent.id], existing.program == program {
             touchChatStore(agent.id)
-            pruneHiddenChatStores(limit: maximumHiddenChatStores)
+            pruneHiddenChatStores(limit: maximumHiddenChatStores, excluding: agent.id)
             return existing
         }
         guard let hostProjection = projections[agent.hostID], let adapter = chatAdapter(program) else {
@@ -1717,6 +1720,22 @@ final class ConsoleStore {
         source.hasVisibleChatOnHost = { [weak self] in
             self?.hasVisibleChat(on: hostID) == true
         }
+        if program == .claude || program == .agy {
+            source.projectedTranscriptClient = { [weak self] in
+                self?.projectedTranscriptClient(for: hostID)
+            }
+            source.resolveProjectedTranscriptClient = { [weak self] in
+                await self?.resolveProjectedTranscriptClient(for: hostID)
+            }
+        }
+        if program == .agy {
+            source.projectedSwarm = { [weak self] brainDir, afterRev in
+                guard let self, let client = await self.resolveProjectedTranscriptClient(for: hostID) else {
+                    return nil
+                }
+                return try await AgySwarmFollower.projectedFetcher(using: client)(brainDir, afterRev)
+            }
+        }
         let rawAgent =
             projections[hostID]?.agentsByPane[paneID].map { applyingAgyAnnotationTitle(to: $0).agent }
             ?? agent.agent
@@ -1736,7 +1755,7 @@ final class ConsoleStore {
         if !isActive { store.suspend() }
         chatStores[agent.id] = store
         touchChatStore(agent.id)
-        pruneHiddenChatStores(limit: maximumHiddenChatStores)
+        pruneHiddenChatStores(limit: maximumHiddenChatStores, excluding: agent.id)
         return store
     }
 
@@ -1765,10 +1784,11 @@ final class ConsoleStore {
         chatSessionEventRevisions[id] = nil
     }
 
-    private func pruneHiddenChatStores(limit: Int) {
+    private func pruneHiddenChatStores(limit: Int, excluding excludedID: ConsoleAgent.ID? = nil) {
         let shownIDs = Set(agentViewers.values.map(\.agent))
         let eligible = chatStores.compactMap { id, store -> (id: ConsoleAgent.ID, store: AgentChatStore, recency: UInt64)? in
-            guard !store.isVisible,
+            guard id != excludedID,
+                !store.isVisible,
                 !shownIDs.contains(id),
                 chatPrefetchActiveAgent[id.hostID] != id,
                 !store.hasRunningBackgroundWork,
@@ -1812,6 +1832,124 @@ final class ConsoleStore {
     ) -> (@Sendable (_ brainDir: String, _ afterRev: Int) async throws -> ProjectedSwarmResponse?)? {
         guard let client = projectedTranscriptClient(for: hostID) else { return nil }
         return AgySwarmFollower.projectedFetcher(using: client)
+    }
+
+    private static let minimumTranscriptIndexHelperVersion = PluginVersion(0, 5, 24)
+
+    func resolveProjectedTranscriptClient(for hostID: Host.ID) async -> ProjectedTranscriptClient? {
+        if let existing = projectedTranscriptClient(for: hostID) {
+            return existing
+        }
+        if let inflight = projectedTranscriptClientTasks[hostID] {
+            return await inflight.task.value
+        }
+        guard let host = projections[hostID]?.host ?? catalogHost(hostID),
+            hostPlatforms[hostID] != .nativeWindows
+        else { return nil }
+
+        let token = UUID()
+        let task = Task<ProjectedTranscriptClient?, Never> { [weak self] in
+            guard let self else { return nil }
+            guard await self.liveTranscriptIndexSocketHost(for: hostID) != nil else { return nil }
+            guard let reading = try? await self.withNotificationFiles(for: hostID, { files in
+                try await files.readHostHelper()
+            }),
+                reading.unsupportedPlatform == nil,
+                let layout = reading.layout
+            else { return nil }
+
+            let helperVersion: PluginVersion?
+            switch reading.integrity {
+            case .intact(let version), .newer(let version): helperVersion = version
+            case .absent, .damaged: helperVersion = nil
+            }
+            guard let helperVersion, helperVersion >= Self.minimumTranscriptIndexHelperVersion else {
+                return nil
+            }
+
+            let socketPath = layout.file(named: "transcript-index.sock")
+            let client = ProjectedTranscriptClient.unixSocketBridge { [weak self] requestData in
+                guard let self,
+                    let bridge = await self.liveTranscriptIndexSocketHost(for: hostID)
+                else {
+                    throw ProjectedTranscriptClientError.transportUnavailable
+                }
+                return try await Self.performTranscriptIndexSocketRequest(
+                    requestData, socketPath: socketPath, over: bridge)
+            }
+            guard await client.isAvailable() else { return nil }
+            if !Task.isCancelled, self.projections[hostID]?.host == host || self.catalogHost(hostID) == host {
+                self.projectedTranscriptClients[hostID] = client
+            }
+            return client
+        }
+        projectedTranscriptClientTasks[hostID] = (token, task)
+        let client = await task.value
+        if projectedTranscriptClientTasks[hostID]?.token == token {
+            projectedTranscriptClientTasks[hostID] = nil
+        }
+        return client
+    }
+
+    private func liveTranscriptIndexSocketHost(for hostID: Host.ID) async -> (any TranscriptIndexSocketHost)? {
+        if let cmux = projections[hostID] as? CmuxConsoleProjection,
+            let transport = cmux.transport,
+            await transport.isConnected
+        {
+            return transport.hostHelperHost as? any TranscriptIndexSocketHost
+        }
+        if let session = (projections[hostID] as? HerdrCoreConsoleProjection)?.session,
+            let live = try? await session.withTransport({ $0 }),
+            await live.isConnected
+        {
+            return live.hostHelperHost as? any TranscriptIndexSocketHost
+        }
+        if let session = (projections[hostID] as? TmuxConsoleProjection)?.session,
+            let live = try? await session.withTransport({ $0 }),
+            await live.isConnected
+        {
+            return live.hostHelperHost as? any TranscriptIndexSocketHost
+        }
+        if let session = (projections[hostID] as? RexConsoleProjection)?.session,
+            let helperHost = (try? await session.withConnection({ connection -> (any HostHelperHost)? in
+                guard await connection.transport.isConnected else { return nil }
+                return connection.transport.hostHelperHost
+            })) ?? nil
+        {
+            return helperHost as? any TranscriptIndexSocketHost
+        }
+        if let tui = projections[hostID] as? HostConsoleProjection {
+            return try? await tui.withNotificationTransport { transport in
+                transport as? any TranscriptIndexSocketHost
+            }
+        }
+        return nil
+    }
+
+    nonisolated private static func performTranscriptIndexSocketRequest(
+        _ requestData: Data,
+        socketPath: String,
+        over bridge: any TranscriptIndexSocketHost
+    ) async throws -> Data {
+        let channel = try await bridge.openTranscriptIndexChannel(socketPath: socketPath)
+        do {
+            try await channel.write(requestData, timeout: .seconds(10))
+            var responseData = Data()
+            while true {
+                guard let chunk = try await channel.read(maximumBytes: 64 * 1024, timeout: .seconds(10)),
+                    !chunk.isEmpty
+                else { break }
+                responseData.append(chunk)
+                if ProjectedTranscriptClient.isCompleteHTTP1Response(responseData) {
+                    break
+                }
+            }
+            try? await channel.close(timeout: .seconds(2))
+            return responseData
+        } catch {
+            try? await channel.close(timeout: .seconds(2))
+            throw error
+        }
     }
 
     func fastOpenTailSnapshot(for agentID: ConsoleAgent.ID) -> ProjectedTailResponse? {
@@ -5730,5 +5868,15 @@ extension ConsoleStore {
             return session
         }
         return try await projection.withHostServices { try await $0.attachSwarmBoard(request) }
+    }
+}
+
+protocol TranscriptIndexSocketHost: Sendable {
+    func openTranscriptIndexChannel(socketPath: String) async throws -> any HeelerSSHAPIChannel
+}
+
+extension HeelerSSHTransport: TranscriptIndexSocketHost {
+    func openTranscriptIndexChannel(socketPath: String) async throws -> any HeelerSSHAPIChannel {
+        try await openRexDataChannel(socketPath: socketPath)
     }
 }

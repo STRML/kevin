@@ -49,6 +49,13 @@ struct ProjectedTailResponse: Codable, Equatable, Sendable {
     var hasMore: Bool {
         (rows.first?.seq ?? 0) > 0
     }
+
+    /// Inclusive `seq` cursor to pass to `/v1/since?after=...` so the next poll
+    /// neither skips nor duplicates rows (`rows.last?.seq ?? max(0, nextSeq - 1)`,
+    /// or `-1` when the file is empty so row `0` is read when written).
+    var nextAfterCursor: Int {
+        rows.last?.seq ?? (nextSeq > 0 ? nextSeq - 1 : -1)
+    }
 }
 
 struct ProjectedPageResponse: Codable, Equatable, Sendable {
@@ -92,6 +99,10 @@ struct ProjectedSinceResponse: Codable, Equatable, Sendable {
         nextSeq = try container.decode(Int.self, forKey: .nextSeq)
         reset = try container.decodeIfPresent(Bool.self, forKey: .reset) ?? false
         rows = try container.decodeIfPresent([ProjectedTranscriptRow].self, forKey: .rows) ?? []
+    }
+
+    var nextAfterCursor: Int {
+        rows.last?.seq ?? (nextSeq > 0 ? nextSeq - 1 : -1)
     }
 }
 
@@ -812,13 +823,56 @@ actor ProjectedTranscriptClient {
             body = try decodeChunkedBody(rawBody)
         } else if let contentLengthRaw = headers.first(where: {
             $0.key.caseInsensitiveCompare("Content-Length") == .orderedSame
-        })?.value, let contentLength = Int(contentLengthRaw), contentLength >= 0, rawBody.count >= contentLength {
+        })?.value, let contentLength = Int(contentLengthRaw.trimmingCharacters(in: .whitespaces)), contentLength >= 0 {
+            guard rawBody.count >= contentLength else {
+                throw ProjectedTranscriptClientError.invalidResponse
+            }
             body = Data(rawBody.prefix(contentLength))
         } else {
             body = rawBody
         }
 
         return BridgeResponse(statusCode: statusCode, headers: headers, body: body)
+    }
+
+    static func isCompleteHTTP1Response(_ raw: Data) -> Bool {
+        let crlfSeparator = Data("\r\n\r\n".utf8)
+        let lfSeparator = Data("\n\n".utf8)
+        let headerRange: Range<Data.Index>
+        let lineSeparator: String
+        if let range = raw.range(of: crlfSeparator) {
+            headerRange = range
+            lineSeparator = "\r\n"
+        } else if let range = raw.range(of: lfSeparator) {
+            headerRange = range
+            lineSeparator = "\n"
+        } else {
+            return false
+        }
+        guard let headerText = String(data: raw[raw.startIndex..<headerRange.lowerBound], encoding: .utf8) else {
+            return false
+        }
+        let lines = headerText.components(separatedBy: lineSeparator)
+        var transferEncoding: String?
+        var contentLength: Int?
+        for line in lines.dropFirst() where !line.isEmpty {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = String(line[..<colon]).trimmingCharacters(in: .whitespaces)
+            let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            if key.caseInsensitiveCompare("Transfer-Encoding") == .orderedSame {
+                transferEncoding = value.lowercased()
+            } else if key.caseInsensitiveCompare("Content-Length") == .orderedSame {
+                contentLength = Int(value)
+            }
+        }
+        let rawBody = raw[headerRange.upperBound...]
+        if transferEncoding?.contains("chunked") == true {
+            return (try? decodeChunkedBody(Data(rawBody))) != nil
+        }
+        if let contentLength, contentLength >= 0 {
+            return rawBody.count >= contentLength
+        }
+        return false
     }
 
     private static func decodeChunkedBody(_ data: Data) throws -> Data {
