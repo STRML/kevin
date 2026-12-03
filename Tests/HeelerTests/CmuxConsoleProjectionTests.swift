@@ -2309,6 +2309,7 @@ struct AgentCardViewCompactLayoutTests {
                 terminalID: "term_card",
                 kind: "claude",
                 title: "Refactor checkout flow",
+                terminalTitle: "Refactor checkout flow",
                 status: .working,
                 workspaceID: "w1",
                 tabID: "w1:t1",
