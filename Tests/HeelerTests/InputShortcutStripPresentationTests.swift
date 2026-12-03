@@ -560,6 +560,56 @@ struct InputShortcutStripPresentationTests {
 
         @Test(arguments: [390, 430, 466, 669, 678, 744, 951])
         func switcherStaysInItsBottomContainerAcrossKeyboardChanges(width: Int) async throws {
+            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            guard width == 678, let appWindow = scene.keyWindow, appWindow.isDuoOuterDisplay else {
+                return try await checkMountedDock(width: width, scene: scene, foldedLandscape: false)
+            }
+            let original = Self.orientation(of: scene)
+            do {
+                try await Self.rotate(appWindow, in: scene, to: .landscapeRight)
+                try await checkMountedDock(width: width, scene: scene, foldedLandscape: true)
+            } catch {
+                try await Self.rotate(appWindow, in: scene, to: original)
+                throw error
+            }
+            try await Self.rotate(appWindow, in: scene, to: original)
+        }
+
+        private static func orientation(of scene: UIWindowScene) -> UIInterfaceOrientation {
+            if #available(iOS 26, *) { return scene.effectiveGeometry.interfaceOrientation }
+            return scene.interfaceOrientation
+        }
+
+        private static func rotate(_ window: UIWindow, in scene: UIWindowScene, to desired: UIInterfaceOrientation) async throws {
+            let mask = UIInterfaceOrientationMask(rawValue: 1 << desired.rawValue)
+            var refusal: String?
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { refusal = $0.localizedDescription }
+            let deadline = ContinuousClock.now + .seconds(5)
+            var settledSince: ContinuousClock.Instant?
+            repeat {
+                let size = window.bounds.size
+                if orientation(of: scene) == desired, (size.width > size.height) == desired.isLandscape,
+                   window.rootViewController?.transitionCoordinator == nil {
+                    if let settledSince, ContinuousClock.now - settledSince >= .milliseconds(350) { return }
+                    if settledSince == nil { settledSince = .now }
+                } else {
+                    settledSince = nil
+                }
+                guard refusal == nil else { break }
+                try await Task.sleep(for: .milliseconds(30))
+            } while ContinuousClock.now < deadline
+            throw DockRotationError(desired: desired.rawValue, actual: orientation(of: scene).rawValue,
+                                    bounds: window.bounds, refusal: refusal)
+        }
+
+        private struct DockRotationError: Error {
+            let desired: Int
+            let actual: Int
+            let bounds: CGRect
+            let refusal: String?
+        }
+
+        private func checkMountedDock(width: Int, scene: UIWindowScene, foldedLandscape: Bool) async throws {
             let suite = "typing-navigation-" + UUID().uuidString
             let defaults = try #require(UserDefaults(suiteName: suite))
             defer { defaults.removePersistentDomain(forName: suite) }
@@ -580,11 +630,9 @@ struct InputShortcutStripPresentationTests {
                 toggleKeyboard: {}, switchKeyboard: {}, keyboardControl: TerminalKeyboardControl(),
                 sendQuickKey: { _ in }, paste: { _ in }, showComposer: {}, restoreComposerThen: { $0() })
             let measurement = BarMeasurement()
-            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             let previous = scene.keyWindow
             let window = UIWindow(windowScene: scene)
-            let rotatesCover = width == 678 && window.isDuoOuterDisplay
-            let backingInset: CGFloat = width == 678 && !rotatesCover ? 100 : 0
+            let backingInset: CGFloat = width == 678 && !foldedLandscape ? 100 : 0
             func content(keyboardUp: Bool) -> some View {
                 VStack(spacing: 0) {
                     MountedDetail(keyboardUp: keyboardUp, interactions: interactions, measurement: measurement)
@@ -609,23 +657,15 @@ struct InputShortcutStripPresentationTests {
             defer {
                 window.isHidden = true
                 previous?.makeKeyAndVisible()
-                if rotatesCover { scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) }
-            }
-            if rotatesCover {
-                var refusal: String?
-                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { refusal = $0.localizedDescription }
-                let deadline = ContinuousClock.now + .seconds(5)
-                while window.bounds.size != CGSize(width: 678, height: 466), refusal == nil, ContinuousClock.now < deadline {
-                    try await Task.sleep(for: .milliseconds(30))
-                }
-                try #require(window.bounds.size == CGSize(width: 678, height: 466),
-                             "Folded landscape request: \(refusal ?? "no error"), actual \(window.bounds)")
-                print("BOTTOM_SWITCHER_SCENE foldedLandscape=\(window.bounds) safe=\(window.safeAreaInsets)")
             }
             let heights = [390: 844, 430: 932, 466: 678, 669: 951, 678: 466, 744: 1133, 951: 669]
             let height = try #require(heights[width])
             let viewport = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
-            window.frame = CGRect(origin: .zero, size: CGSize(width: viewport.width, height: viewport.height + backingInset))
+            if foldedLandscape {
+                try #require(Self.orientation(of: scene).isLandscape && window.bounds == viewport)
+            } else {
+                window.frame = CGRect(origin: .zero, size: CGSize(width: viewport.width, height: viewport.height + backingInset))
+            }
             window.layoutIfNeeded()
             let probe = try #require(host.view.viewWithTag(70302))
             let bounds = probe.convert(probe.bounds, to: window)
@@ -686,6 +726,11 @@ struct InputShortcutStripPresentationTests {
             let raised = try await switcher(keyboardUp: true)
             #expect(raised === bottom && raised.superview === container)
             let row = raised.convert(raised.bounds, to: window)
+            if foldedLandscape {
+                let keyboard = try #require(host.view.viewWithTag(70303))
+                let keyboardFrame = keyboard.convert(keyboard.bounds, to: window)
+                print("BOTTOM_SWITCHER_KEYBOARD orientation=\(Self.orientation(of: scene).rawValue) viewport=\(bounds) keyboard=\(keyboardFrame) switcher=\(row)")
+            }
             let nativeBar = try #require(Self.descendant(UINavigationBar.self, in: window))
             let band = nativeBar.convert(nativeBar.bounds, to: window)
             #expect(nativeBar.traitCollection.horizontalSizeClass == (width >= 669 && width != 678 ? .regular : .compact))
@@ -727,7 +772,7 @@ struct InputShortcutStripPresentationTests {
                 let frame = chip.convert(chip.bounds, to: window)
                 let center = CGPoint(x: frame.midX, y: frame.midY)
                 let hit = try #require(window.hitTest(center, with: nil))
-                #expect(hit.isDescendant(of: chip))
+                #expect(hit.isDescendant(of: chip), "Chip \(chip.accessibilityLabel ?? "?") \(frame) received \(type(of: hit)) at \(center)")
                 frames.append((try #require(chip.accessibilityLabel), frame))
             }
             for (index, control) in frames.enumerated() {
