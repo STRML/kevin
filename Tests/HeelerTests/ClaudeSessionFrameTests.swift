@@ -354,7 +354,8 @@ struct ClaudeSessionFrameTests {
             let toFrame = Self.ms(start, await frames.next())
             forward += 1
             if let anchor {
-                if let after = top(of: anchor.id) {
+                let targetID = controller.resolvedAnchorRow(for: anchor.id) ?? anchor.id
+                if let after = top(of: targetID) {
                     anchorsChecked += 1
                     worstAnchorShift = max(worstAnchorShift, abs(after - anchor.top))
                 } else {
