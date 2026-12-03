@@ -1,5 +1,8 @@
 import CoreGraphics
 import Foundation
+import Observation
+import SwiftUI
+import Synchronization
 import Testing
 import UIKit
 
@@ -391,5 +394,203 @@ struct ChatMemoryRetentionTests {
             return
         }
         #expect(legacyText.utf8.count == CodexRecordDecoder.reasoningContentCap)
+    }
+
+    @Test func markdownRenderCacheBoundsEntriesAndClearsOnMemoryWarningAndDisappear() async throws {
+        let bounded = ChatMarkdownRenderCache(maximumEntries: 3, observesMemoryWarning: false)
+        let font = Font.body
+        let codeFont = Font.footnote.monospaced()
+        let tint = Color.blue
+        _ = bounded.renderedText(AttributedString("`one`"), in: font, opensImages: false, inlineCode: codeFont, tint: tint)
+        _ = bounded.renderedText(AttributedString("`two`"), in: font, opensImages: false, inlineCode: codeFont, tint: tint)
+        _ = bounded.renderedText(AttributedString("`three`"), in: font, opensImages: false, inlineCode: codeFont, tint: tint)
+        // Touch `one` so `two` becomes least recently used.
+        _ = bounded.renderedText(AttributedString("`one`"), in: font, opensImages: false, inlineCode: codeFont, tint: tint)
+        _ = bounded.renderedText(AttributedString("`four`"), in: font, opensImages: false, inlineCode: codeFont, tint: tint)
+        #expect(bounded.count == 3)
+
+        bounded.removeAll()
+        #expect(bounded.count == 0)
+
+        ChatMarkdownRenderCache.shared.removeAll()
+        for index in 0..<(ChatMarkdownRenderCache.defaultMaximumEntries + 25) {
+            _ = ChatMarkdownView.text(
+                AttributedString("Paragraph `code_\(index)` **bold**"),
+                in: font,
+                opensImages: false,
+                inlineCode: codeFont,
+                tint: tint)
+        }
+        #expect(ChatMarkdownRenderCache.shared.count == ChatMarkdownRenderCache.defaultMaximumEntries)
+
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        #expect(ChatMarkdownRenderCache.shared.count == 0)
+
+        _ = ChatMarkdownView.text(
+            AttributedString("Reloaded `snippet`"),
+            in: font,
+            opensImages: false,
+            inlineCode: codeFont,
+            tint: tint)
+        #expect(ChatMarkdownRenderCache.shared.count == 1)
+
+        let controller = ChatTimelineController(actions: ChatTimelineActions())
+        controller.viewDidDisappear(false)
+        #expect(ChatMarkdownRenderCache.shared.count == 0)
+    }
+
+    @Test func timelineLayoutBoundsMeasuredHeightCacheOverflow() {
+        let layout = ChatTimelineLayout(maximumMeasuredEntries: 4)
+        var saved: [ChatRowID: ChatMeasuredHeight] = [:]
+        for index in 0..<6 {
+            let id = ChatRowID.entry(ChatEntryID("row-\(index)"))
+            saved[id] = ChatMeasuredHeight(height: 44, width: 390, contentSizeCategory: "default", revision: index)
+        }
+        layout.seedMeasurements(saved)
+        #expect(layout.measuredCount == 4)
+
+        let kept = Set([ChatRowID.entry(ChatEntryID("row-5"))])
+        layout.forgetMeasurements(keeping: kept)
+        #expect(layout.measuredCount <= 1)
+    }
+
+    @Test func identicalConsoleSnapshotsSkipRedundantRebuildAndSwitcherChurn() async throws {
+        let host = Host.fixture()
+        let agentInfo = AgentInfo(
+            agentStatus: .working, focused: true, paneID: "w1:p1", revision: 1,
+            tabID: "w1:t1", terminalID: "term-1", workspaceID: "w1", agent: "claude")
+        let paneInfo = PaneInfo(
+            agentStatus: .working, focused: true, paneID: "w1:p1", revision: 1,
+            tabID: "w1:t1", terminalID: "term-1", workspaceID: "w1")
+        let snapshot = SessionSnapshot(
+            agents: [agentInfo], layouts: [], panes: [paneInfo],
+            protocolVersion: 17, tabs: [], version: "0.7.5-fake",
+            workspaces: [.fixture(workspaceID: "w1", label: "Proj")])
+        let transport = ScriptedTransport(snapshot: snapshot)
+        let store = ConsoleStore(
+            snapshotRetryDelay: .milliseconds(10),
+            makeSession: { _, subscriptions in
+                EventsSession(
+                    subscriptions: subscriptions,
+                    connect: { transport },
+                    reconnectPolicy: ReconnectPolicy(
+                        initialDelay: .milliseconds(10), multiplier: 2, maxDelay: .milliseconds(50)),
+                    keepalive: nil)
+            })
+        defer { store.setHosts([]) }
+
+        store.setHosts([host])
+        await store.resume()
+        let clock = ContinuousClock()
+        let connectedDeadline = clock.now + .seconds(5)
+        while store.agents.count != 1 || store.hostsAwaitingSnapshot.contains(host.id), clock.now < connectedDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(store.agents.count == 1)
+        try await Task.sleep(for: .milliseconds(20))
+
+        let rebuildsBefore = store.rebuildCountForTesting
+        let publicationsBefore = store.chatDisplayPublicationCount
+        let observedChurn = Mutex(false)
+        withObservationTracking {
+            _ = store.agents
+            _ = store.chatDisplayAgents
+            _ = store.switcherAgents
+        } onChange: {
+            observedChurn.withLock { $0 = true }
+        }
+
+        // Emitting identical status updates triggers HostConsoleProjection.onChange,
+        // which ConsoleStore must deduplicate without rebuilding or churning arrays.
+        for _ in 0..<5 {
+            _ = await transport.emit(.agentStatusChanged(paneID: "w1:p1", status: .working))
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(store.rebuildCountForTesting == rebuildsBefore)
+        #expect(store.chatDisplayPublicationCount == publicationsBefore)
+        #expect(!observedChurn.withLock { $0 })
+
+        // An actual status change must still rebuild and publish normally.
+        _ = await transport.emit(.agentStatusChanged(paneID: "w1:p1", status: .done))
+        let updateDeadline = clock.now + .seconds(5)
+        while store.agents.first?.agent.status != .done, clock.now < updateDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.agents.first?.agent.status == .done)
+        #expect(store.rebuildCountForTesting == rebuildsBefore + 1)
+        #expect(observedChurn.withLock { $0 })
+    }
+
+    @Test func agySwarmFollowerProjectedIncrementalBoardAndOverviewReuse() async throws {
+        let root = "/home/dev/.gemini/antigravity-cli"
+        let coordinatorID = "48193a76-cd29-4463-9c08-1cf07508f016"
+        let workerID = "83ccc706-d98a-4c67-86d0-94f0b02dede6"
+        let members: [ProjectedSwarmMember] = [
+            ProjectedSwarmMember(
+                name: "coordinator", conversationId: coordinatorID, role: "coordinator",
+                model: "opus", workspaceMode: "inherit", wakeMode: "anything", status: "waiting"),
+            ProjectedSwarmMember(
+                name: "worker-1", conversationId: workerID, role: "worker",
+                model: "flash", workspaceMode: "share", wakeMode: "mentions", status: "working",
+                activity: "Running checks"),
+        ]
+        let overviewJSON: JSONValue = .object([
+            "as_of_seq": .number(2),
+            "headline": .string("Phase 1 verification"),
+            "phase": .object(["label": .string("Verify"), "index": .number(2), "total": .number(3)]),
+        ])
+        let responses = Mutex<[ProjectedSwarmResponse]>([
+            ProjectedSwarmResponse(
+                title: "Perf Swarm", rev: 1, reset: true, head: 2, members: members,
+                posts: [
+                    ProjectedSwarmPost(seq: 1, agent: "coordinator", text: "@worker-1 start", time: "2026-12-03 10:00:00", kind: "brief", channel: "main"),
+                    ProjectedSwarmPost(seq: 2, agent: "worker-1", text: "@coordinator working", time: "2026-12-03 10:00:05", kind: nil, channel: "main"),
+                ],
+                overview: overviewJSON),
+            ProjectedSwarmResponse(
+                title: "Perf Swarm", rev: 2, reset: false, head: 3, members: members,
+                posts: [
+                    ProjectedSwarmPost(seq: 3, agent: "worker-1", text: "@coordinator [done] finished", time: "2026-12-03 10:00:10", kind: nil, channel: "main"),
+                ],
+                overview: overviewJSON),
+            ProjectedSwarmResponse(
+                title: "Perf Swarm", rev: 2, reset: false, head: 3, members: members,
+                posts: [],
+                overview: overviewJSON),
+        ])
+
+        var follower = AgySwarmFollower()
+        let fetcher: @Sendable (String, Int) async throws -> ProjectedSwarmResponse? = { _, _ in
+            responses.withLock { $0.isEmpty ? nil : $0.removeFirst() }
+        }
+        let files = VirtualHostFiles().hostFiles()
+        let now = Date(timeIntervalSince1970: 1_796_310_000)
+
+        let first = try #require(await follower.poll(
+            root: root, coordinatorID: coordinatorID, hasSwarmHint: true, files: files, at: now,
+            isCancellation: { $0 is CancellationError }, projectedSwarm: fetcher))
+        #expect(first.boardPosts.count == 2)
+        #expect(first.overview?.headline == "Phase 1 verification")
+        #expect(first.overview?.phase?.index == 2)
+
+        let second = try #require(await follower.poll(
+            root: root, coordinatorID: coordinatorID, hasSwarmHint: true, files: files, at: now.addingTimeInterval(1),
+            isCancellation: { $0 is CancellationError }, projectedSwarm: fetcher))
+        #expect(second.boardPosts.count == 3)
+        #expect(second.boardPosts.last?.seq == 3)
+        #expect(second.boardPosts.last?.isMarkedDone == true)
+        #expect(second.members.first(where: { $0.name == "worker-1" })?.posts == 2)
+
+        let third = try #require(await follower.poll(
+            root: root, coordinatorID: coordinatorID, hasSwarmHint: true, files: files, at: now.addingTimeInterval(2),
+            isCancellation: { $0 is CancellationError }, projectedSwarm: fetcher))
+        #expect(third == second)
+    }
+
+    @Test func agyStepDecodeBoundsLongErrorPayload() throws {
+        let giantError = String(repeating: "e", count: 100_000)
+        let errorJSON = #"{"step_index":0,"type":"ERROR_MESSAGE","status":"ERROR","error":"\#(giantError)"}"#
+        let step = try #require(AgyStep.decode(ChatLine(offset: 0, data: Data(errorJSON.utf8))))
+        #expect(step.error?.utf8.count == AgyStep.noticeContentCap)
     }
 }

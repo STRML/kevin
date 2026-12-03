@@ -92,16 +92,20 @@ struct AgyStep: Sendable {
         let thinkingHeading: String?
     }
 
-    static func decode(_ line: ChatLine) -> AgyStep? {
-        decode(line, maxToolResultBytes: toolResultContentCap)
+    static func decode(_ line: ChatLine, using decoder: JSONDecoder = JSONDecoder()) -> AgyStep? {
+        decode(line, maxToolResultBytes: toolResultContentCap, using: decoder)
     }
 
-    static func decode(_ line: ChatLine, maxToolResultBytes: Int) -> AgyStep? {
+    static func decode(
+        _ line: ChatLine,
+        maxToolResultBytes: Int,
+        using decoder: JSONDecoder = JSONDecoder()
+    ) -> AgyStep? {
         autoreleasepool {
             // A cut line still parses up to its last complete value, which keeps
             // the step's index, type and status ahead of any long field.
             let data = line.isTruncated ? CodexJSONPrefix.repaired(line.data) : line.data
-            guard let data, let raw = try? JSONDecoder().decode(RawStep.self, from: data),
+            guard let data, let raw = try? decoder.decode(RawStep.self, from: data),
                 let type = raw.type
             else { return nil }
             let kind = Self.kind(type)
@@ -136,19 +140,20 @@ struct AgyStep: Sendable {
                     raw.content
                 }
             let thinking = raw.thinking.map { capUTF8($0, bytes: thinkingContentCap) }
+            let error = raw.error.map { capUTF8($0, bytes: noticeContentCap) }
             return AgyStep(
                 offset: line.offset, length: line.length, isTruncated: line.isTruncated,
                 stepIndex: raw.stepIndex, kind: kind, status: Self.status(raw.status),
                 createdAt: raw.createdAt.flatMap(Self.date), model: raw.model,
                 content: content, thinking: thinking, calls: calls,
-                error: raw.error, media: media)
+                error: error, media: media)
         }
     }
 
-    static func decodeMemberSummary(_ line: ChatLine) -> MemberStepSummary? {
+    static func decodeMemberSummary(_ line: ChatLine, using decoder: JSONDecoder = JSONDecoder()) -> MemberStepSummary? {
         autoreleasepool {
             let data = line.isTruncated ? CodexJSONPrefix.repaired(line.data) : line.data
-            guard let data, let raw = try? JSONDecoder().decode(RawMemberStep.self, from: data),
+            guard let data, let raw = try? decoder.decode(RawMemberStep.self, from: data),
                 let type = raw.type
             else { return nil }
             return MemberStepSummary(

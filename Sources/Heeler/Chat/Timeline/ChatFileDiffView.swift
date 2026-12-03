@@ -15,7 +15,25 @@ struct ChatFileDiff: Equatable, Sendable {
         var id: Int { diff.id }
     }
 
+    enum FlatRow: Identifiable, Equatable, Sendable {
+        case gap(id: Int, count: Int)
+        case line(DiffLine)
+
+        enum ID: Hashable, Sendable {
+            case gap(Int)
+            case line(Int)
+        }
+
+        var id: ID {
+            switch self {
+            case .gap(let id, _): .gap(id)
+            case .line(let line): .line(line.id)
+            }
+        }
+    }
+
     var hunks: [Hunk]
+    var flatRows: [FlatRow]
     /// The file's lines it doesn't hold.
     var hiddenLines: Int
     /// Digits in the widest line number drawn.
@@ -25,6 +43,7 @@ struct ChatFileDiff: Equatable, Sendable {
 
     init(_ file: ChatFileChange) {
         var hunks: [Hunk] = []
+        var flatRows: [FlatRow] = []
         var shown = 0
         var widest = 0
         var wordChanges: [Int: [Range<Int>]] = [:]
@@ -60,12 +79,20 @@ struct ChatFileDiff: Equatable, Sendable {
                     id: index, oldStart: recorded.oldStart, oldCount: recorded.oldLines,
                     newStart: recorded.newStart, newCount: recorded.newLines, section: "", lines: lines)
                 let gap = previous.map { recorded.oldStart - ($0.oldStart + $0.oldLines) }
-                hunks.append(Hunk(unchangedBefore: gap.flatMap { $0 > 0 ? $0 : nil }, diff: diff))
+                let unchangedBefore = gap.flatMap { $0 > 0 ? $0 : nil }
+                hunks.append(Hunk(unchangedBefore: unchangedBefore, diff: diff))
+                if let count = unchangedBefore {
+                    flatRows.append(.gap(id: index, count: count))
+                }
+                for line in lines {
+                    flatRows.append(.line(line))
+                }
                 wordChanges.merge(DiffWordChanges.ranges(in: diff)) { first, _ in first }
             }
             previous = recorded
         }
         self.hunks = hunks
+        self.flatRows = flatRows
         hiddenLines = max(file.lineCount - shown, 0)
         numberDigits = String(widest).count
         self.wordChanges = wordChanges
@@ -399,21 +426,29 @@ struct ChatFileDiffRows: View {
     let diff: ChatFileDiff
 
     var body: some View {
-        ForEach(diff.hunks) { @Sendable hunk in
+        let diff = self.diff
+        ForEach(diff.flatRows) { @Sendable row in
             MainActorContent {
-                if let gap = hunk.unchangedBefore {
-                    ChatDiffGap(count: gap)
-                }
-                ForEach(hunk.diff.lines) { @Sendable line in
-                    MainActorContent {
-                        DiffLineRow(
-                            line: line, numbers: [ChatFileDiff.number(of: line)], numberDigits: diff.numberDigits,
-                            gutterLeading: DiffLayoutPolicy.numberSpacing, wordChanges: diff.wordChanges[line.id] ?? [])
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(line.accessibilityLabel)
-                    }
-                }
+                ChatFileDiffFlatRowView(row: row, diff: diff)
             }
+        }
+    }
+}
+
+private struct ChatFileDiffFlatRowView: View {
+    let row: ChatFileDiff.FlatRow
+    let diff: ChatFileDiff
+
+    var body: some View {
+        switch row {
+        case .gap(_, let count):
+            ChatDiffGap(count: count)
+        case .line(let line):
+            DiffLineRow(
+                line: line, numbers: [ChatFileDiff.number(of: line)], numberDigits: diff.numberDigits,
+                gutterLeading: DiffLayoutPolicy.numberSpacing, wordChanges: diff.wordChanges[line.id] ?? [])
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(line.accessibilityLabel)
         }
     }
 }
@@ -442,9 +477,16 @@ struct ChatFileDiffSheet: View {
     @Environment(\.chatFonts) private var chatFonts
     let file: ChatFileChange
     let path: String
+    private let diff: ChatFileDiff
+
+    init(file: ChatFileChange, path: String) {
+        self.file = file
+        self.path = path
+        self.diff = ChatFileDiff(file)
+    }
 
     var body: some View {
-        let diff = ChatFileDiff(file)
+        let diff = self.diff
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -456,7 +498,11 @@ struct ChatFileDiffSheet: View {
                 .accessibilityElement(children: .combine)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
-                ChatFileDiffRows(diff: diff)
+                ForEach(diff.flatRows) { @Sendable row in
+                    MainActorContent {
+                        ChatFileDiffFlatRowView(row: row, diff: diff)
+                    }
+                }
                 if diff.hiddenLines > 0 {
                     Text(verbatim: ChatFileDiffFooter.hiddenLinesNote(diff.hiddenLines))
                         .font(chatFonts.caption)

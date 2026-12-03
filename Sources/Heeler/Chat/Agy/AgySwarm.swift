@@ -795,15 +795,15 @@ enum AgySwarmParser {
 
     static func parseOverview(_ data: Data) -> AgySwarmSnapshot.NarratorOverview? {
         autoreleasepool {
-            parseOverviewBody(data)
+            guard data.count <= viewMaxBytes,
+                let root = try? JSONDecoder().decode(JSONValue.self, from: data)
+            else { return nil }
+            return parseOverview(root)
         }
     }
 
-    private static func parseOverviewBody(_ data: Data) -> AgySwarmSnapshot.NarratorOverview? {
-        guard data.count <= viewMaxBytes,
-            let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-            case .object(let fields) = root
-        else { return nil }
+    static func parseOverview(_ root: JSONValue) -> AgySwarmSnapshot.NarratorOverview? {
+        guard case .object(let fields) = root else { return nil }
         let headline = String((fields["headline"]?.stringValue ?? "").prefix(400))
         var phase: AgySwarmSnapshot.NarratorOverview.Phase?
         if case .object(let phaseObj)? = fields["phase"],
@@ -1475,8 +1475,10 @@ struct AgySwarmMemberTranscript: Sendable {
     }
 
     mutating func apply(_ lines: [ChatLine]) {
+        guard !lines.isEmpty else { return }
+        let decoder = JSONDecoder()
         for line in lines {
-            guard let step = AgyStep.decodeMemberSummary(line) else { continue }
+            guard let step = AgyStep.decodeMemberSummary(line, using: decoder) else { continue }
             if let index = step.stepIndex {
                 guard recordStepIndex(index) else { continue }
                 highestStepIndex = max(highestStepIndex, index)

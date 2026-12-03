@@ -346,6 +346,60 @@ final class ConsoleStore {
     @ObservationIgnored private var rebuildCoalesceTask: Task<Void, Never>?
     @ObservationIgnored private var dirtyHostIDs: Set<Host.ID> = []
     @ObservationIgnored private var needsFullRebuild = false
+
+    private struct ProjectionRebuildSignature: Equatable {
+        let identity: ObjectIdentifier
+        let host: Host
+        let status: EventsSessionStatus?
+        let standingFailure: TransportError?
+        var latency: Duration?
+        let routeID: UUID?
+        let syncError: String?
+        let leakedEnvironmentNames: Set<String>
+        let transportGeneration: UInt64
+        let isAwaitingSnapshot: Bool
+        let isAwaitingFreshSnapshot: Bool
+        let panesAwaitingForeground: Set<String>
+        let isCheckingConnection: Bool
+        let workspaces: [ConsoleWorkspace]
+        let removedWorktreesByAgent: [ConsoleAgent.ID: WorktreeRemovalReceipt]
+        let terminalsByPane: [String: ConsoleTerminal]
+        let agentsByPane: [String: ConsoleAgent]
+        let departedAgentsByPane: [String: ConsoleAgent]
+        let statusExplanations: [String: HerdrCoreStatusExplanation]
+        let inventoryCore: String?
+        let sidebarRevision: UInt64
+        let sidebarLayoutRevision: UInt64
+        let kernel: String?
+        let desktopAppNaming: HerdrAppNaming?
+        let rexAcceptsCommand: Bool
+        let rexAPIRevision: Int?
+        let processBoundSessionRevisions: [String: UInt64]
+
+        func matchesIgnoringLatency(_ other: Self) -> Bool {
+            var copy = other
+            copy.latency = latency
+            return self == copy
+        }
+    }
+
+    private struct SwitcherOrderSignature: Equatable {
+        let rows: [ConsoleAgent]
+        let order: AgentSwitcherOrder
+        let catalogIDs: [Host.ID]
+        let pinsRevision: UInt64
+        let savedStructures: [Host.ID: [ChatCachedWorkspace]]
+        let recentActivity: [ConsoleAgent.ID: Int]
+    }
+
+    @ObservationIgnored private var lastRebuildSignatures: [Host.ID: ProjectionRebuildSignature] = [:]
+    @ObservationIgnored private var lastRebuildCatalogIDs: [Host.ID] = []
+    @ObservationIgnored private var lastRebuildWasActive: Bool?
+    @ObservationIgnored private var lastTerminalsByHost: [Host.ID: [String: ConsoleTerminal]] = [:]
+    @ObservationIgnored private var lastDepartedByHost: [Host.ID: [String: ConsoleAgent]] = [:]
+    @ObservationIgnored private var lastObservedUnreadStatuses: [ConsoleAgent.ID: AgentStatus] = [:]
+    @ObservationIgnored private var lastSwitcherSignature: SwitcherOrderSignature?
+    @ObservationIgnored private var cachedSwitcherAgents: [ConsoleAgent] = []
     #if DEBUG
     @ObservationIgnored private(set) var rebuildCountForTesting = 0
     #endif
@@ -585,6 +639,9 @@ final class ConsoleStore {
                 await terminalConnections.removeHost(id)
                 await agentTerminals.removeHost(id)
             }
+            lastRebuildSignatures[id] = nil
+            lastTerminalsByHost[id] = nil
+            lastDepartedByHost[id] = nil
             projection.end()
             projections[id] = nil
         }
@@ -717,6 +774,7 @@ final class ConsoleStore {
         skillsCache.removeAll()
         agyModelsCache.removeAll()
         accountDirectoriesCache.removeAll()
+        ChatMarkdownRenderCache.shared.removeAll()
         Task { @MainActor [weak self] in
             await self?.terminalBudget.evictAllIdle()
         }
@@ -1758,6 +1816,7 @@ final class ConsoleStore {
         store.hostConnectionChanged(hostStatuses[hostID] == .connected)
         if !isActive { store.suspend() }
         chatStores[agent.id] = store
+        lastRebuildSignatures[hostID] = nil
         touchChatStore(agent.id)
         pruneHiddenChatStores(limit: maximumHiddenChatStores, excluding: agent.id)
         return store
@@ -1782,6 +1841,7 @@ final class ConsoleStore {
 
     private func shedHiddenChatStore(_ id: ConsoleAgent.ID, store: AgentChatStore) {
         chatStores[id] = nil
+        lastRebuildSignatures[id.hostID] = nil
         chatStoreRecency[id] = nil
         chatSessionEventRevisions[id] = nil
         store.end()
@@ -3370,6 +3430,44 @@ final class ConsoleStore {
         rebuild(scopedHostIDs: scoped)
     }
 
+    private func projectionRebuildSignature(for projection: any ConsoleHostProjection) -> ProjectionRebuildSignature {
+        let hostID = projection.host.id
+        var sessionRevisions: [String: UInt64] = [:]
+        if projection.usesProcessBoundChat {
+            for agentID in chatStores.keys where agentID.hostID == hostID {
+                sessionRevisions[agentID.paneID] = projection.sessionEventRevision(of: agentID.paneID)
+            }
+        }
+        return ProjectionRebuildSignature(
+            identity: ObjectIdentifier(projection),
+            host: projection.host,
+            status: projection.status,
+            standingFailure: projection.standingFailure,
+            latency: projection.latency,
+            routeID: projection.routeID,
+            syncError: projection.syncError,
+            leakedEnvironmentNames: projection.leakedEnvironmentNames,
+            transportGeneration: projection.transportGeneration,
+            isAwaitingSnapshot: projection.isAwaitingSnapshot,
+            isAwaitingFreshSnapshot: projection.isAwaitingFreshSnapshot,
+            panesAwaitingForeground: projection.panesAwaitingForeground,
+            isCheckingConnection: projection.isCheckingConnection,
+            workspaces: projection.workspaces,
+            removedWorktreesByAgent: projection.removedWorktreesByAgent,
+            terminalsByPane: projection.terminalsByPane,
+            agentsByPane: projection.agentsByPane,
+            departedAgentsByPane: projection.departedAgentsByPane,
+            statusExplanations: projection.statusExplanations,
+            inventoryCore: projection.inventoryCore,
+            sidebarRevision: projection.sidebarRevision,
+            sidebarLayoutRevision: projection.sidebarLayoutRevision,
+            kernel: projection.kernel,
+            desktopAppNaming: (projection as? HerdrCoreConsoleProjection)?.desktopAppNaming,
+            rexAcceptsCommand: (projection as? RexConsoleProjection)?.acceptsAgentCommand == true,
+            rexAPIRevision: (projection as? RexConsoleProjection)?.apiRevision,
+            processBoundSessionRevisions: sessionRevisions)
+    }
+
     private func rebuild(scopedHostIDs: Set<Host.ID>? = nil) {
         dirtyHostIDs.removeAll()
         needsFullRebuild = false
@@ -3378,6 +3476,55 @@ final class ConsoleStore {
         }
         rebuildCoalesceTask?.cancel()
         rebuildCoalesceTask = nil
+        let catalogIDs = catalog.map(\.id)
+        let current = Array(projections.values)
+        var scopedSignatures: [Host.ID: ProjectionRebuildSignature] = [:]
+        if let scopedHostIDs,
+            lastRebuildWasActive == isActive,
+            lastRebuildCatalogIDs == catalogIDs
+        {
+            var allUnchanged = true
+            for hostID in scopedHostIDs {
+                guard let projection = projections[hostID] else {
+                    if lastRebuildSignatures[hostID] != nil {
+                        allUnchanged = false
+                        break
+                    }
+                    continue
+                }
+                let nextSignature = projectionRebuildSignature(for: projection)
+                scopedSignatures[hostID] = nextSignature
+                guard let previousSignature = lastRebuildSignatures[hostID],
+                    previousSignature.matchesIgnoringLatency(nextSignature)
+                else {
+                    allUnchanged = false
+                    break
+                }
+            }
+            if allUnchanged {
+                for (hostID, signature) in scopedSignatures {
+                    lastRebuildSignatures[hostID] = signature
+                    if let latency = signature.latency {
+                        if hostLatencies[hostID] != latency { hostLatencies[hostID] = latency }
+                    } else if hostLatencies[hostID] != nil {
+                        hostLatencies.removeValue(forKey: hostID)
+                    }
+                }
+                return
+            }
+        }
+        lastRebuildCatalogIDs = catalogIDs
+        lastRebuildWasActive = isActive
+        let activeHostIDs = Set(projections.keys)
+        lastRebuildSignatures = lastRebuildSignatures.filter { activeHostIDs.contains($0.key) }
+        lastTerminalsByHost = lastTerminalsByHost.filter { activeHostIDs.contains($0.key) }
+        lastDepartedByHost = lastDepartedByHost.filter { activeHostIDs.contains($0.key) }
+        let targetProjections: [any ConsoleHostProjection] =
+            scopedHostIDs.map { ids in current.filter { ids.contains($0.host.id) } } ?? current
+        for projection in targetProjections {
+            let hostID = projection.host.id
+            lastRebuildSignatures[hostID] = scopedSignatures[hostID] ?? projectionRebuildSignature(for: projection)
+        }
         #if DEBUG
         rebuildCountForTesting += 1
         #endif
@@ -3387,9 +3534,6 @@ final class ConsoleStore {
             isRebuilding = false
             PerfTrace.end(span)
         }
-        let current = Array(projections.values)
-        let targetProjections: [any ConsoleHostProjection] =
-            scopedHostIDs.map { ids in current.filter { ids.contains($0.host.id) } } ?? current
         let nextCoreKernels = Dictionary(
             uniqueKeysWithValues: current.compactMap { projection in
                 projection.kernel.map { (projection.host.id, $0) }
@@ -3574,27 +3718,43 @@ final class ConsoleStore {
         sidebarSnapshots.reconcile(sidebarConnections, transports: self) { [weak self] in
             self?.rebuildAgentOrder()
         }
-        let nextTerminals = current.flatMap { $0.terminalsByPane.values }.sorted { lhs, rhs in
-            if lhs.hostName != rhs.hostName { return lhs.hostName < rhs.hostName }
-            if lhs.hostID != rhs.hostID { return lhs.hostID.uuidString < rhs.hostID.uuidString }
-            if lhs.workspaceOrder != rhs.workspaceOrder {
-                return lhs.workspaceOrder < rhs.workspaceOrder
-            }
-            if lhs.tabPosition != rhs.tabPosition {
-                return (lhs.tabPosition ?? Int.max) < (rhs.tabPosition ?? Int.max)
-            }
-            if lhs.snapshotOrder != rhs.snapshotOrder {
-                return lhs.snapshotOrder < rhs.snapshotOrder
-            }
-            return lhs.paneID < rhs.paneID
+        let terminalsChanged = scopedHostIDs == nil || targetProjections.contains {
+            lastTerminalsByHost[$0.host.id] != $0.terminalsByPane
         }
-        if terminals != nextTerminals { terminals = nextTerminals }
+        if terminalsChanged {
+            for projection in targetProjections {
+                lastTerminalsByHost[projection.host.id] = projection.terminalsByPane
+            }
+            let nextTerminals = current.flatMap { $0.terminalsByPane.values }.sorted { lhs, rhs in
+                if lhs.hostName != rhs.hostName { return lhs.hostName < rhs.hostName }
+                if lhs.hostID != rhs.hostID { return lhs.hostID.uuidString < rhs.hostID.uuidString }
+                if lhs.workspaceOrder != rhs.workspaceOrder {
+                    return lhs.workspaceOrder < rhs.workspaceOrder
+                }
+                if lhs.tabPosition != rhs.tabPosition {
+                    return (lhs.tabPosition ?? Int.max) < (rhs.tabPosition ?? Int.max)
+                }
+                if lhs.snapshotOrder != rhs.snapshotOrder {
+                    return lhs.snapshotOrder < rhs.snapshotOrder
+                }
+                return lhs.paneID < rhs.paneID
+            }
+            if terminals != nextTerminals { terminals = nextTerminals }
+        }
         pruneStalePendingTitleRenames()
         // Ahead of the Agents: a detail must never find its Agent in neither.
-        let nextDeparted = current.flatMap { $0.departedAgentsByPane.values }
-            .map { applyingClientTitles(to: $0) }
-            .sorted { ($0.hostID.uuidString, $0.agent.paneID) < ($1.hostID.uuidString, $1.agent.paneID) }
-        if departedAgents != nextDeparted { departedAgents = nextDeparted }
+        let departedChanged = scopedHostIDs == nil || targetProjections.contains {
+            lastDepartedByHost[$0.host.id] != $0.departedAgentsByPane
+        }
+        if departedChanged {
+            for projection in targetProjections {
+                lastDepartedByHost[projection.host.id] = projection.departedAgentsByPane
+            }
+            let nextDeparted = current.flatMap { $0.departedAgentsByPane.values }
+                .map { applyingClientTitles(to: $0) }
+                .sorted { ($0.hostID.uuidString, $0.agent.paneID) < ($1.hostID.uuidString, $1.agent.paneID) }
+            if departedAgents != nextDeparted { departedAgents = nextDeparted }
+        }
         publishChatAgents(scopedHostIDs: scopedHostIDs, targetProjections: targetProjections)
         syncCachedChats(targetProjections)
         rebuildAgentOrder()
@@ -4271,14 +4431,27 @@ final class ConsoleStore {
         if savedWorkspaceStructures != nextStructures {
             savedWorkspaceStructures = nextStructures
         }
-        let line = orderedSwitcherAgents(nextDisplay)
-        let attention = Set(displayedLive.compactMap { row -> ConsoleAgent.ID? in
-            switch row.agent.status.rawValue {
-            case "blocked", "done", "error": row.id
-            default: nil
+        let line = cachedOrOrderedSwitcherAgents(nextDisplay, savedStructures: nextStructures)
+        let unreadChanged = displayedLive.count != lastObservedUnreadStatuses.count
+            || displayedLive.contains { lastObservedUnreadStatuses[$0.id] != $0.agent.status }
+        let attention: Set<ConsoleAgent.ID>
+        if unreadChanged {
+            var nextUnread: [ConsoleAgent.ID: AgentStatus] = [:]
+            nextUnread.reserveCapacity(displayedLive.count)
+            var nextAttention: Set<ConsoleAgent.ID> = []
+            for row in displayedLive {
+                nextUnread[row.id] = row.agent.status
+                switch row.agent.status.rawValue {
+                case "blocked", "done", "error": nextAttention.insert(row.id)
+                default: break
+                }
             }
-        })
-        unread.observe(Dictionary(displayedLive.map { ($0.id, $0.agent.status) }) { first, _ in first })
+            lastObservedUnreadStatuses = nextUnread
+            attention = nextAttention
+            unread.observe(nextUnread)
+        } else {
+            attention = attentionAgentIDs
+        }
         for viewer in agentViewers.values { unread.acknowledgeObservedViewer(viewer.agent) }
         let displayChanged = chatDisplayAgents != nextDisplay
         let switcherChanged = switcherAgents != line
@@ -4295,6 +4468,35 @@ final class ConsoleStore {
         }
     }
 
+    private func cachedOrOrderedSwitcherAgents(
+        _ rows: [ConsoleAgent],
+        savedStructures: [Host.ID: [ChatCachedWorkspace]]
+    ) -> [ConsoleAgent] {
+        var activity = [ConsoleAgent.ID: Int]()
+        if switcherOrder == .recentActivity {
+            activity.reserveCapacity(rows.count)
+            for row in rows {
+                if let at = listMessageMember(for: row)?.activityAt {
+                    activity[row.id] = at
+                }
+            }
+        }
+        let signature = SwitcherOrderSignature(
+            rows: rows,
+            order: switcherOrder,
+            catalogIDs: catalog.map(\.id),
+            pinsRevision: pins.revision,
+            savedStructures: savedStructures,
+            recentActivity: activity)
+        if let lastSwitcherSignature, lastSwitcherSignature == signature {
+            return cachedSwitcherAgents
+        }
+        let ordered = orderedSwitcherAgents(rows, activity: activity, savedStructures: savedStructures)
+        lastSwitcherSignature = signature
+        cachedSwitcherAgents = ordered
+        return ordered
+    }
+
     func setSwitcherOrder(_ order: AgentSwitcherOrder) {
         guard switcherOrder != order else { return }
         switcherOrder = order
@@ -4303,7 +4505,11 @@ final class ConsoleStore {
         rebuildChatDisplayAgents()
     }
 
-    private func orderedSwitcherAgents(_ rows: [ConsoleAgent]) -> [ConsoleAgent] {
+    private func orderedSwitcherAgents(
+        _ rows: [ConsoleAgent],
+        activity: [ConsoleAgent.ID: Int]? = nil,
+        savedStructures: [Host.ID: [ChatCachedWorkspace]]? = nil
+    ) -> [ConsoleAgent] {
         let hostRanks = catalogServerOrder()
         let present = Set(rows.map(\.id))
         switcherInsertionRank = switcherInsertionRank.filter { id, _ in
@@ -4327,14 +4533,20 @@ final class ConsoleStore {
             return (lastSwitcherPosition[a.id] ?? .max, switcherInsertionRank[a.id] ?? .max)
                 < (lastSwitcherPosition[b.id] ?? .max, switcherInsertionRank[b.id] ?? .max)
         }
-        var activity = [ConsoleAgent.ID: Int]()
-        if switcherOrder == .recentActivity {
-            for row in rows {
-                activity[row.id] = listMessageMember(for: row)?.activityAt
+        let resolvedActivity: [ConsoleAgent.ID: Int]
+        if let activity {
+            resolvedActivity = activity
+        } else {
+            var computed = [ConsoleAgent.ID: Int]()
+            if switcherOrder == .recentActivity {
+                for row in rows {
+                    computed[row.id] = listMessageMember(for: row)?.activityAt
+                }
             }
+            resolvedActivity = computed
         }
         return ConsoleListPresentationStore.switcherRows(switcherOrder, priority: rows, desktop: desktop,
-            hosts: catalog, saved: savedWorkspaceStructures, pins: pins, activity: activity)
+            hosts: catalog, saved: savedStructures ?? savedWorkspaceStructures, pins: pins, activity: resolvedActivity)
     }
 
     /// What a detail column shows for this selection: an Agent on the list, the

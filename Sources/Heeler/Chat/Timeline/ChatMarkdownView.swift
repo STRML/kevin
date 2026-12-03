@@ -1,6 +1,186 @@
 import SwiftUI
 import UIKit
 
+/// Strictly bounded LRU cache of rendered Markdown / code `AttributedString`s on
+/// `@MainActor`, avoiding repeated run-walking and inline-code wrapping across
+/// UIKit cell measurement and configuration while staying capped and purging on
+/// memory pressure or chat disappear.
+@MainActor
+final class ChatMarkdownRenderCache {
+    static let shared = ChatMarkdownRenderCache()
+    static let defaultMaximumEntries = 200
+    static let maximumCachedCharacters = 16 * 1_024
+
+    enum Mode: Hashable {
+        case text(inlineCode: Font?, tint: Color, opensImages: Bool, enablesFileLinks: Bool)
+        case code(opensImages: Bool, enablesFileLinks: Bool)
+    }
+
+    struct Key: Hashable {
+        let source: AttributedString
+        let font: Font
+        let mode: Mode
+    }
+
+    private struct Node {
+        var value: AttributedString
+        var prev: Key?
+        var next: Key?
+    }
+
+    private var entries: [Key: Node] = [:]
+    private var head: Key?
+    private var tail: Key?
+    private let maximumEntries: Int
+
+    init(maximumEntries: Int = ChatMarkdownRenderCache.defaultMaximumEntries, observesMemoryWarning: Bool = true) {
+        self.maximumEntries = max(1, maximumEntries)
+        if observesMemoryWarning {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleMemoryWarningNotification),
+                name: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil)
+        }
+    }
+
+    var count: Int { entries.count }
+
+    func removeAll() {
+        entries.removeAll()
+        head = nil
+        tail = nil
+    }
+
+    @objc private func handleMemoryWarningNotification() {
+        removeAll()
+    }
+
+    func renderedText(
+        _ content: AttributedString,
+        in font: Font,
+        opensImages: Bool,
+        enablesFileLinks: Bool = false,
+        inlineCode: Font? = nil,
+        tint: Color = Color(uiColor: .link)
+    ) -> AttributedString {
+        guard content.characters.count <= Self.maximumCachedCharacters else {
+            return computeText(
+                content, in: font, opensImages: opensImages,
+                enablesFileLinks: enablesFileLinks, inlineCode: inlineCode, tint: tint)
+        }
+        let key = Key(
+            source: content,
+            font: font,
+            mode: .text(
+                inlineCode: inlineCode,
+                tint: tint,
+                opensImages: opensImages,
+                enablesFileLinks: enablesFileLinks))
+        if let hit = touchAndRead(key) { return hit }
+        let rendered = computeText(
+            content, in: font, opensImages: opensImages,
+            enablesFileLinks: enablesFileLinks, inlineCode: inlineCode, tint: tint)
+        insert(rendered, for: key)
+        return rendered
+    }
+
+    func renderedCode(
+        _ content: AttributedString,
+        opensImages: Bool,
+        enablesFileLinks: Bool
+    ) -> AttributedString {
+        guard opensImages || enablesFileLinks else { return content }
+        guard content.characters.count <= Self.maximumCachedCharacters else {
+            let base = enablesFileLinks ? ChatFileLink.enabling(in: content, enabled: true) : content
+            return ChatMarkdownView.codeText(base, opensImages: opensImages)
+        }
+        let key = Key(
+            source: content,
+            font: .body,
+            mode: .code(opensImages: opensImages, enablesFileLinks: enablesFileLinks))
+        if let hit = touchAndRead(key) { return hit }
+        let base = enablesFileLinks ? ChatFileLink.enabling(in: content, enabled: true) : content
+        let rendered = ChatMarkdownView.codeText(base, opensImages: opensImages)
+        insert(rendered, for: key)
+        return rendered
+    }
+
+    private func computeText(
+        _ content: AttributedString,
+        in font: Font,
+        opensImages: Bool,
+        enablesFileLinks: Bool,
+        inlineCode: Font?,
+        tint: Color
+    ) -> AttributedString {
+        let base = enablesFileLinks ? ChatFileLink.enabling(in: content, enabled: true) : content
+        if let inlineCode {
+            return ChatMarkdownView.readingText(
+                base, font: font, code: inlineCode, tint: tint, opensImages: opensImages)
+        }
+        return ChatMarkdownView.styled(base, in: font, opensImages: opensImages)
+    }
+
+    private func touchAndRead(_ key: Key) -> AttributedString? {
+        guard let node = entries[key] else { return nil }
+        moveToFront(key)
+        return node.value
+    }
+
+    private func insert(_ value: AttributedString, for key: Key) {
+        if entries[key] != nil {
+            entries[key]?.value = value
+            moveToFront(key)
+            return
+        }
+        let node = Node(value: value, prev: nil, next: head)
+        if let currentHead = head {
+            entries[currentHead]?.prev = key
+        } else {
+            tail = key
+        }
+        head = key
+        entries[key] = node
+        while entries.count > maximumEntries, let evicted = tail {
+            removeNode(evicted)
+        }
+    }
+
+    private func moveToFront(_ key: Key) {
+        guard head != key, let node = entries[key] else { return }
+        if let prev = node.prev {
+            entries[prev]?.next = node.next
+        }
+        if let next = node.next {
+            entries[next]?.prev = node.prev
+        } else {
+            tail = node.prev
+        }
+        entries[key]?.prev = nil
+        entries[key]?.next = head
+        if let currentHead = head {
+            entries[currentHead]?.prev = key
+        }
+        head = key
+        if tail == nil { tail = key }
+    }
+
+    private func removeNode(_ key: Key) {
+        guard let node = entries.removeValue(forKey: key) else { return }
+        if let prev = node.prev {
+            entries[prev]?.next = node.next
+        } else {
+            head = node.next
+        }
+        if let next = node.next {
+            entries[next]?.prev = node.prev
+        } else {
+            tail = node.prev
+        }
+    }
+}
+
 /// An assistant message's Markdown, one block at a time: paragraphs and
 /// headings as text, list items after their markers, quotes with a bar,
 /// code in a monospaced box and tables in aligned, wrapping columns.
@@ -202,11 +382,12 @@ struct ChatMarkdownView: View {
     /// photo symbol before each path that opens an image, so the link reads
     /// as a picture rather than as code or a web page.
     static func text(_ content: AttributedString, in font: Font, opensImages: Bool, inlineCode: Font? = nil,
-                     tint: Color = Color(uiColor: .link)) -> Text {
+                     tint: Color = Color(uiColor: .link), enablesFileLinks: Bool = false) -> Text {
         let span = PerfTrace.begin("chat.markdown.text")
         defer { PerfTrace.end(span) }
-        let styled = inlineCode.map { readingText(content, font: font, code: $0, tint: tint, opensImages: opensImages) }
-            ?? Self.styled(content, in: font, opensImages: opensImages)
+        let styled = ChatMarkdownRenderCache.shared.renderedText(
+            content, in: font, opensImages: opensImages, enablesFileLinks: enablesFileLinks,
+            inlineCode: inlineCode, tint: tint)
         guard opensImages, styled.runs.contains(where: { $0[ChatImageLink.PathAttribute.self] != nil }) else {
             return Text(styled)
         }
@@ -352,9 +533,10 @@ private struct ChatMarkdownBlockView: View {
                         .font(chatFonts.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
-                let baseContent = fileOpener != nil && block.hasFileLinks
-                    ? block.styledContentWithFileLinks : block.content
-                Text(ChatMarkdownView.codeText(baseContent, opensImages: imageOpener != nil && block.hasImageLinks))
+                Text(ChatMarkdownRenderCache.shared.renderedCode(
+                    block.content,
+                    opensImages: imageOpener != nil && block.hasImageLinks,
+                    enablesFileLinks: fileOpener != nil && block.hasFileLinks))
                     .font(chatFonts.footnote.monospaced())
             }
             .padding(density.codeInset)
@@ -405,14 +587,17 @@ private struct ChatMarkdownBlockView: View {
 
     @ViewBuilder
     private func styledText(in font: Font) -> some View {
-        if chatFonts.reading != .inherited || chatFonts.percent != 100 || (imageOpener != nil && block.hasImageLinks) {
-            let baseContent = fileOpener != nil && block.hasFileLinks
-                ? ChatFileLink.enabling(in: block.content, enabled: true) : block.content
-            ChatMarkdownView.text(baseContent, in: font, opensImages: imageOpener != nil,
-                                  inlineCode: chatFonts.reading == .inherited ? nil : chatFonts.inlineCode, tint: themeColors.inlineCode)
+        let opensImages = imageOpener != nil && block.hasImageLinks
+        let enablesFileLinks = fileOpener != nil && block.hasFileLinks
+        if chatFonts.reading != .inherited || chatFonts.percent != 100 || opensImages {
+            ChatMarkdownView.text(
+                block.content, in: font, opensImages: opensImages,
+                inlineCode: chatFonts.reading == .inherited ? nil : chatFonts.inlineCode,
+                tint: themeColors.inlineCode, enablesFileLinks: enablesFileLinks)
                 .font(font)
         } else {
-            Text(fileOpener != nil && block.hasFileLinks ? block.styledContentWithFileLinks : block.styledContent)
+            Text(ChatMarkdownRenderCache.shared.renderedText(
+                block.content, in: font, opensImages: false, enablesFileLinks: enablesFileLinks))
                 .font(font)
         }
     }
@@ -478,15 +663,17 @@ struct ChatMarkdownTableView: View {
     }
 
     private func cellText(row: Int, column: Int) -> Text {
-        if chatFonts.reading != .inherited || chatFonts.percent != 100 || (imageOpener != nil && table.hasImageLinks) {
-            let cell = fileOpener != nil && table.hasFileLinks
-                ? ChatFileLink.enabling(in: table.rows[row][column], enabled: true)
-                : table.rows[row][column]
-            return ChatMarkdownView.text(cell, in: chatFonts.subheadline, opensImages: imageOpener != nil,
-                                         inlineCode: chatFonts.reading == .inherited ? nil : chatFonts.inlineCode, tint: themeColors.inlineCode)
+        let cell = table.rows[row][column]
+        let opensImages = imageOpener != nil && table.hasImageLinks
+        let enablesFileLinks = fileOpener != nil && table.hasFileLinks
+        if chatFonts.reading != .inherited || chatFonts.percent != 100 || opensImages {
+            return ChatMarkdownView.text(
+                cell, in: chatFonts.subheadline, opensImages: opensImages,
+                inlineCode: chatFonts.reading == .inherited ? nil : chatFonts.inlineCode,
+                tint: themeColors.inlineCode, enablesFileLinks: enablesFileLinks)
         }
-        let rows = fileOpener != nil && table.hasFileLinks ? table.styledRowsWithFileLinks : table.styledRows
-        return Text(rows[row][column])
+        return Text(ChatMarkdownRenderCache.shared.renderedText(
+            cell, in: chatFonts.subheadline, opensImages: false, enablesFileLinks: enablesFileLinks))
     }
 
     private func alignment(for column: ChatMarkdownBlock.Table.Alignment) -> Alignment {
