@@ -1106,6 +1106,24 @@ private struct Builder {
                 planFilePath: use.name == "ExitPlanMode" ? use.input.planFilePath : nil))
     }
 
+    private static func todoChange(of use: ClaudeToolUse) -> ChatTodoChange? {
+        switch use.name {
+        case "TodoWrite":
+            let items = (use.input.todos ?? []).map {
+                ChatTodoChange.Item(
+                    title: $0.content, isDone: $0.status == "completed", isCurrent: $0.status == "in_progress")
+            }
+            return items.isEmpty ? nil : .list(items)
+        case "TaskCreate":
+            return .created
+        case "TaskUpdate":
+            guard let taskID = use.input.taskID else { return nil }
+            return .updated(taskID: taskID, isDone: use.input.status == "completed")
+        default:
+            return nil
+        }
+    }
+
     private func toolRow(
         for use: ClaudeToolUse, in record: ClaudeRecord, status: ChatToolActivity.Status, answer: Answer?
     ) -> ChatToolActivity {
@@ -1149,6 +1167,7 @@ private struct Builder {
         {
             row.exitCode = ended.exitCode
         }
+        row.todoChange = Self.todoChange(of: use)
         if use.name == "AskUserQuestion" {
             let given = structured?.answers ?? [:]
             row.questions = use.input.questions.map { question in

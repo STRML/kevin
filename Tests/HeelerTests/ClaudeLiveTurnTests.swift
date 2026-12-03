@@ -50,11 +50,10 @@ struct ClaudeLiveTurnTests {
         }
     }
 
-    private static func shownRows(_ snapshot: ChatConversationSnapshot) async -> [String] {
+    private static func projection(_ snapshot: ChatConversationSnapshot) async -> ChatTimelineProjection.Output {
         let rows = await ChatRowBuilder().rows(for: ChatTimelineInput(entries: snapshot.transcript.entries))
-        let output = ChatTimelineProjection.project(
+        return ChatTimelineProjection.project(
             rows, turns: snapshot.transcript.turns, signals: ChatTurnSignals(activity: .working), open: [])
-        return ids(output)
     }
 
     /// `fromCache` opens the engine over a saved document that ends at the prompt, as a Chat does when the app
@@ -78,12 +77,20 @@ struct ClaudeLiveTurnTests {
         let snapshot = await engine.poll(context: Self.working)
 
         #expect(!snapshot.isFromCache)
-        let shown = await Self.shownRows(snapshot)
+        let output = await Self.projection(snapshot)
+        let shown = Self.ids(output)
         let afterPrompt = try #require(shown.firstIndex(of: "user:p2").map { Array(shown[($0 + 1)...]) })
         #expect(afterPrompt.first == "[working]", "rows after the prompt: \(shown)")
         #expect(afterPrompt.contains("think:a2"), "the silent thinking is missing: \(shown)")
         #expect(afterPrompt.contains("tool:toolu_todo"), "the newest call, the to-do update, is missing: \(shown)")
         // The Bash call before it folds into a running group's header.
         #expect(afterPrompt.contains("tool:toolu_make") || afterPrompt.contains("[header]"), "no row for the Bash call: \(shown)")
+
+        guard case .turnHeader(let header)? = output.rows.first(where: { $0.id == .liveTurn })?.content else {
+            Issue.record("no working header in \(shown)")
+            return
+        }
+        #expect(header.liveStep == "Inspect the build")
+        #expect(header.todoProgress == ChatTodoProgress(done: 0, total: 2))
     }
 }

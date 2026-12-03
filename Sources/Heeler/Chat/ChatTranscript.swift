@@ -343,6 +343,9 @@ struct ChatToolActivity: Equatable, Codable, Sendable {
     /// A running call shown while nothing live backs the timeline: it ran
     /// when last seen, and may have ended since. Held in memory only.
     var isNotUpdating = false
+    /// What a to-do call says of the list, for the running turn's live row.
+    /// Held in memory only.
+    var todoChange: ChatTodoChange?
 
     init(
         kind: Kind, name: String, title: String, subtitle: String? = nil,
@@ -414,6 +417,22 @@ struct ChatToolActivity: Equatable, Codable, Sendable {
         case kind, name, title, subtitle, subtitleIsProse, status, note, diff, fileChanges, exitCode, questions, callID, output
         case subagentActivity, imagePath
     }
+}
+
+/// What one to-do call changes in the list a turn keeps.
+enum ChatTodoChange: Equatable, Sendable {
+    struct Item: Equatable, Sendable {
+        var title: String
+        var isDone: Bool
+        var isCurrent: Bool
+    }
+
+    /// The whole list, as `TodoWrite` writes it.
+    case list([Item])
+    /// One task added, as `TaskCreate` does.
+    case created
+    /// One task's new state, as `TaskUpdate` sets it.
+    case updated(taskID: String, isDone: Bool)
 }
 
 /// Added and removed line counts for a file change.

@@ -379,11 +379,48 @@ enum ChatTimelineProjection {
         }
 
         if phase == .running, let start = segment.record?.startedAt {
-            let header = ChatTurnHeader(state: .working(since: start), isOpen: false, stepCount: 0)
+            let live = liveStatus(of: body)
+            let header = ChatTurnHeader(
+                state: .working(since: start), isOpen: false, stepCount: 0, liveStep: live.step,
+                todoProgress: live.progress)
             output.rows.append(
                 ChatRow(id: .liveTurn, content: .turnHeader(header), revision: revision(header), topSpacing: 0))
         }
         emitGrouped(body, skipping: { _ in false }, isLive: phase == .running, isMuted: false, open: open, into: &output)
+    }
+
+    /// What the running turn does now and how far its to-do list has come:
+    /// the newest call still running, else the item the list marks current.
+    static func liveStatus(of rows: [ChatRow]) -> (step: String?, progress: ChatTodoProgress?) {
+        let tools = rows.compactMap { row -> ChatToolActivity? in
+            if case .tool(let tool) = row.content { tool } else { nil }
+        }
+        var list: [ChatTodoChange.Item] = []
+        var created = 0
+        var done: Set<String> = []
+        for case let change? in tools.map(\.todoChange) {
+            switch change {
+            case .list(let items):
+                list = items
+                created = 0
+                done = []
+            case .created:
+                created += 1
+            case .updated(let id, let isDone):
+                if isDone { done.insert(id) } else { done.remove(id) }
+            }
+        }
+        let running = tools.last { $0.status == .running && !$0.isNotUpdating && $0.kind != .todo }?.title
+        let current = list.first { $0.isCurrent }?.title
+        let progress: ChatTodoProgress? =
+            if !list.isEmpty {
+                ChatTodoProgress(done: list.filter(\.isDone).count, total: list.count)
+            } else if created > 0 {
+                ChatTodoProgress(done: min(done.count, created), total: created)
+            } else {
+                nil
+            }
+        return (running ?? current, progress)
     }
 
     /// Keep collaboration updates together even when other tasks interleave.

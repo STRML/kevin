@@ -453,10 +453,30 @@ struct ChatTurnHeader: Hashable, Sendable {
     var isOpen: Bool
     /// The rows the fold holds.
     var stepCount: Int
+    /// While the turn runs: what it does now, as its newest running call or
+    /// the to-do it is on says.
+    var liveStep: String?
+    /// While the turn runs: how far through its to-do list it is.
+    var todoProgress: ChatTodoProgress?
 
     var isFoldable: Bool {
         if case .worked = state { true } else { false }
     }
+
+    /// "Working for 0:58 · Inspecting the build · 1/5": the clock, then what
+    /// the turn does now and its to-do progress, when it has either.
+    func workingLine(elapsed: String) -> String {
+        var parts = [String(localized: "Working for \(elapsed)")]
+        if let liveStep, !liveStep.isEmpty { parts.append(liveStep) }
+        if let todoProgress { parts.append("\(todoProgress.done)/\(todoProgress.total)") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// Tasks done of the tasks a turn listed.
+struct ChatTodoProgress: Hashable, Sendable {
+    var done: Int
+    var total: Int
 }
 
 /// Consecutive tool calls shown as one summary row (ADR 0024).
