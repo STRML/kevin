@@ -2824,6 +2824,21 @@ class SummaryTests(unittest.TestCase):
         return {
             t["id"]: t.get("summary") for w in event["workspaces"] for t in w["terminals"]}
 
+    def test_build51_agy_summary_file_reaches_the_agents_row_wire_fixture(self):
+        fixture = VECTORS["build51AgyPreviews"]
+        fake = FakeCmux()
+        for terminal in fake.workspaces[0]["terminals"]:
+            terminal.update(agent_source="agy", agent_state="working")
+        # The release helper's exact file bytes include a fixed write time. Keep them
+        # intact by extending the fixture clock's freshness window for this test.
+        write_summaries(fake, {}, raw=fixture["helperFile"])
+        event = self.start(fake, timing={"summary_age": 10 ** 10}).expect("inventory")
+        expected = fixture["inventory"]["workspaces"][0]
+        workspace, = event["workspaces"]
+        self.assertEqual(workspace["id"], expected["id"])
+        self.assertEqual([{key: term[key] for key in ("id", "agent_source", "agent_state", "summary")}
+                          for term in workspace["terminals"]], expected["terminals"])
+
     def test_a_terminal_carries_what_the_helper_wrote_about_it(self):
         fake = FakeCmux()
         write_summaries(fake, {ONE: dict(SAID, session="s1")})
