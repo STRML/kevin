@@ -149,6 +149,39 @@ struct TerminalWindowResizeCoalescingTests {
         #expect(reportedGrids == [TerminalGridSize(columns: 90, rows: 30)])
     }
 
+    @MainActor
+    @Test func onReturnedToLiveFiresAfterThawSoLateSidebarResizesReconcile() async throws {
+        var reportedGrids: [TerminalGridSize] = []
+        var liveGrid = TerminalGridSize(columns: 111, rows: 54)
+        let bridge = TerminalSessionCallbackBridge(
+            onSizeChanged: { columns, rows in
+                reportedGrids.append(TerminalGridSize(columns: columns, rows: rows))
+            },
+            onViewportTextChanged: nil,
+            onSend: nil,
+            onScroll: nil,
+            onPaste: nil)
+        let phases = TerminalGridReportPhaseRecorder(observing: bridge)
+
+        var returnedToLiveCount = 0
+        bridge.onReturnedToLive = {
+            returnedToLiveCount += 1
+            if liveGrid != bridge.lastDeliveredGridSize {
+                bridge.reportSettledSize(columns: liveGrid.columns, rows: liveGrid.rows)
+            }
+        }
+
+        bridge.beginSizeReportDeferral()
+        bridge.provideAuthoritativeDeferredSize(columns: 120, rows: 32)
+        // Simulate a sidebar layout shrinking the grid to 92x32 just before thaw completes.
+        liveGrid = TerminalGridSize(columns: 92, rows: 32)
+        bridge.finishSizeReportDeferral()
+
+        _ = try await phases.thawedGrid()
+        #expect(returnedToLiveCount == 1)
+        #expect(reportedGrids.last == TerminalGridSize(columns: 92, rows: 32))
+    }
+
     /// Keyboard notifications are process-wide. Only the window that owns
     /// the keyboard measures it; another window of the app leaves its
     /// terminal's inset alone (#157).

@@ -59,10 +59,24 @@ struct TerminalPinnedBands: Equatable, Sendable {
         let count = min(old.count, new.count)
         var top = 0
         while top < count, old[top] == new[top] { top += 1 }
+        if top == 0, count >= 4, old[1] == new[1], old[2] == new[2] {
+            var probe = 1
+            while probe < count, old[probe] == new[probe] { probe += 1 }
+            top = probe
+        }
         while top > 0, isBlank(old[top - 1]) { top -= 1 }
         var bottom = 0
         if old.count == new.count {
             while bottom < count - top, old[count - 1 - bottom] == new[count - 1 - bottom] { bottom += 1 }
+            if bottom == 0, count - top >= 4,
+               old[count - 2] == new[count - 2], old[count - 3] == new[count - 3]
+            {
+                // Allow a single ticking status bar on the bottom row (e.g. clock / usage %)
+                // when at least two static chrome rows immediately above it stay identical.
+                var probe = 1
+                while probe < count - top, old[count - 1 - probe] == new[count - 1 - probe] { probe += 1 }
+                bottom = probe
+            }
             while bottom > 0, isBlank(old[count - bottom]) { bottom -= 1 }
         }
         guard top + bottom <= count - 2 else { return TerminalPinnedBands() }
@@ -316,9 +330,15 @@ struct TerminalRowStore: Sendable {
             return patchAlternateInPlace(live: live)
         }
 
-        let candidateBands = TerminalPinnedBands.between(old: oldPlain, new: newPlain)
-        let effectiveBands = Self.resolvedBands(
-            candidate: candidateBands, previous: activeBands, rowCount: live.count)
+        let effectiveBands: TerminalPinnedBands
+        if !activeBands.isEmpty, activeBands.top + activeBands.bottom <= live.count - 2 {
+            // Once pinned header/footer chrome is locked for this alternate-screen session,
+            // keep it stable so a ticking status bar or coincidentally identical content
+            // rows at the viewport edge can never shrink/grow bands and delete/shift body rows.
+            effectiveBands = activeBands
+        } else {
+            effectiveBands = TerminalPinnedBands.between(old: oldPlain, new: newPlain)
+        }
 
         let oldBody = Self.sliceBody(oldPlain, bands: effectiveBands)
         let newBody = Self.sliceBody(newPlain, bands: effectiveBands)
@@ -333,9 +353,28 @@ struct TerminalRowStore: Sendable {
         case .shift:
             return patchAlternateInPlace(live: live)
         case .ambiguous, .unmatched:
+            // Before treating the frame as unmatched, try anchoring `newBody` directly against
+            // the already-stitched `bodyRows` around `liveWindowStart` (recovers cleanly from
+            // a skipped intermediate frame or a jump back into previously cached history).
+            if !activeBands.isEmpty,
+               let anchoredStart = Self.matchWindowStart(
+                   newBody: newBody,
+                   in: bodyRows,
+                   near: liveWindowStart)
+            {
+                let shift = liveWindowStart - anchoredStart
+                if shift != 0 {
+                    return applyAlternateShift(
+                        shift: shift,
+                        bands: effectiveBands,
+                        live: live)
+                }
+                return patchAlternateInPlace(live: live)
+            }
             if preserveHistoryOnUnmatched && bodyRows.count > visibleBodyRowCount {
-                // Keep the user's scrolled history canvas intact while they read;
-                // update pinned chrome and live snapshot reference so subsequent frames can match.
+                // Keep the user's scrolled history canvas AND `lastLiveRows` anchor intact
+                // (never move `lastLiveRows` without moving `liveWindowStart`, or the next
+                // frame would stitch onto the wrong offset and overwrite/drop rows).
                 var update = TerminalRowStoreUpdate()
                 let nextTop = Array(live.prefix(activeBands.top))
                 let nextBottom = activeBands.bottom > 0 ? Array(live.suffix(activeBands.bottom)) : []
@@ -344,7 +383,6 @@ struct TerminalRowStore: Sendable {
                     pinnedBottomRows = nextBottom
                     update.pinnedBandsChanged = true
                 }
-                lastLiveRows = live
                 return update
             }
             return resetAlternate(grid: grid, cols: cols, rows: rows, live: live)
@@ -388,15 +426,25 @@ struct TerminalRowStore: Sendable {
         }
         let body = Self.sliceBody(live, bands: activeBands)
         let end = min(bodyRows.count, liveWindowStart + body.count)
+        let isScrolledBack = distanceFromLiveBottom > 0
         var firstDirty: Int?
         var lastDirty: Int?
         for offset in 0..<max(0, end - liveWindowStart) {
             let idx = liveWindowStart + offset
-            if bodyRows[idx] != body[offset] {
-                bodyRows[idx] = body[offset]
-                firstDirty = firstDirty ?? idx
-                lastDirty = idx + 1
+            let incoming = body[offset]
+            let existing = bodyRows[idx]
+            guard existing != incoming else { continue }
+            if isScrolledBack {
+                let existingIsBadge = Self.isTransientScrollIndicator(existing.plainText)
+                let incomingIsBadge = Self.isTransientScrollIndicator(incoming.plainText)
+                // While viewing history, never overwrite a clean captured transcript row
+                // with a transient scroll-back badge or mismatched edge overlay.
+                if incomingIsBadge && !existingIsBadge { continue }
+                if existing.plainText != incoming.plainText && !existingIsBadge { continue }
             }
+            bodyRows[idx] = incoming
+            firstDirty = firstDirty ?? idx
+            lastDirty = idx + 1
         }
         if let firstDirty, let lastDirty {
             update.dirtyRowRange = firstDirty..<lastDirty
@@ -447,7 +495,9 @@ struct TerminalRowStore: Sendable {
         }
 
         let newBody = Self.sliceBody(live, bands: activeBands)
+        let previousBodyCount = bodyRows.count
         let targetStart = liveWindowStart - shift
+        var newlyPrependedCount = 0
 
         if targetStart < 0 {
             let prependCount = -targetStart
@@ -455,20 +505,73 @@ struct TerminalRowStore: Sendable {
             let padding = Array(repeating: TerminalStyledRow.empty, count: max(0, prependCount - prepended.count))
             bodyRows.insert(contentsOf: prepended + padding, at: 0)
             update.prependedTopRows = prependCount
+            newlyPrependedCount = prependCount
             liveWindowStart = 0
         } else {
             liveWindowStart = targetStart
         }
 
         let requiredEnd = liveWindowStart + newBody.count
+        let newlyAppendedStart: Int
         if requiredEnd > bodyRows.count {
+            newlyAppendedStart = bodyRows.count
             let appendCount = requiredEnd - bodyRows.count
             bodyRows.append(contentsOf: Array(repeating: .empty, count: appendCount))
             update.appendedBottomRows = appendCount
+        } else {
+            newlyAppendedStart = bodyRows.count
         }
 
-        for (offset, row) in newBody.enumerated() {
-            bodyRows[liveWindowStart + offset] = row
+        // Write newly revealed rows unconditionally, and preserve already-captured clean
+        // transcript rows in the overlap region so ephemeral edge overlays (such as agy's
+        // right-aligned `↓ NN lines` scroll badge or bottom-edge blanking) can never stamp
+        // over real history rows that were already captured.
+        let atLiveBottom = shift < 0
+            && requiredEnd >= previousBodyCount
+            && !Self.isTransientScrollIndicator(newBody.last?.plainText ?? "")
+        var firstDirty: Int?
+        var lastDirty: Int?
+        for (offset, incoming) in newBody.enumerated() {
+            let idx = liveWindowStart + offset
+            let isNewlyPrepended = shift > 0 && idx < newlyPrependedCount
+            let isNewlyAppended = idx >= newlyAppendedStart
+            if isNewlyPrepended {
+                firstDirty = firstDirty ?? idx
+                lastDirty = idx + 1
+                continue
+            }
+            let existing = bodyRows[idx]
+            if isNewlyAppended {
+                if existing != incoming {
+                    bodyRows[idx] = incoming
+                    firstDirty = firstDirty ?? idx
+                    lastDirty = idx + 1
+                }
+                continue
+            }
+            let incomingIsBadge = Self.isTransientScrollIndicator(incoming.plainText)
+            let existingIsBadge = Self.isTransientScrollIndicator(existing.plainText)
+            if incomingIsBadge && !existingIsBadge {
+                continue
+            }
+            if atLiveBottom {
+                // Live bottom is visible (streaming or returned to bottom): accept in-place
+                // updates (e.g. spinner -> completed tool summary) unless it's a scroll badge.
+                if existing != incoming {
+                    bodyRows[idx] = incoming
+                    firstDirty = firstDirty ?? idx
+                    lastDirty = idx + 1
+                }
+            } else {
+                // Overlap with already-captured history: keep clean existing text intact,
+                // refresh styles when plainText matches, and self-heal any earlier badge row.
+                let canOverwrite = existingIsBadge || existing.plainText == incoming.plainText
+                if canOverwrite, existing != incoming {
+                    bodyRows[idx] = incoming
+                    firstDirty = firstDirty ?? idx
+                    lastDirty = idx + 1
+                }
+            }
         }
 
         // Cap total stored canvas rows by trimming the end farthest from `liveWindowStart`.
@@ -502,25 +605,67 @@ struct TerminalRowStore: Sendable {
             }
         }
 
-        let dirtyStart = max(0, liveWindowStart)
-        let dirtyEnd = min(bodyRows.count, liveWindowStart + newBody.count)
-        update.dirtyRowRange = dirtyStart..<dirtyEnd
+        if let firstDirty, let lastDirty {
+            let clampedStart = max(0, min(bodyRows.count, firstDirty - update.trimmedTopRows))
+            let clampedEnd = max(clampedStart, min(bodyRows.count, lastDirty - update.trimmedTopRows))
+            if clampedStart < clampedEnd {
+                update.dirtyRowRange = clampedStart..<clampedEnd
+            }
+        }
         lastLiveRows = live
         return update
     }
 
     // MARK: - Helpers
 
-    private static func resolvedBands(
-        candidate: TerminalPinnedBands,
-        previous: TerminalPinnedBands,
-        rowCount: Int
-    ) -> TerminalPinnedBands {
-        if !candidate.isEmpty { return candidate }
-        if !previous.isEmpty, previous.top + previous.bottom <= rowCount - 2 {
-            return previous
+    /// Detects ephemeral TUI scroll-position badges painted inside the scrolling region
+    /// (e.g. `↓ 56 lines`, `↑ 12 lines`, `↓ 1 line`, `↓ 3 more lines`, `↓ Scroll to bottom`).
+    static func isTransientScrollIndicator(_ plainText: String) -> Bool {
+        let trimmed = plainText.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, trimmed.count <= 48 else { return false }
+        guard trimmed.hasPrefix("↓") || trimmed.hasPrefix("↑") else { return false }
+        let rest = trimmed.dropFirst().trimmingCharacters(in: .whitespaces).lowercased()
+        guard !rest.isEmpty else { return false }
+        if rest.contains("line") || rest.contains("scroll") || rest.contains("more")
+            || rest.contains("below") || rest.contains("above") || rest.contains("bottom")
+        {
+            return true
         }
-        return candidate
+        return false
+    }
+
+    /// Anchors `newBody` directly against already-stored `bodyRows` around `anchor`, returning
+    /// the exact `liveWindowStart` index in `bodyRows` when a unique majority of substantive
+    /// lines agrees (and beats any runner-up offset by at least 2 votes).
+    private static func matchWindowStart(
+        newBody: [String],
+        in bodyRows: [TerminalStyledRow],
+        near anchor: Int
+    ) -> Int? {
+        let bodyLen = newBody.count
+        guard bodyLen >= 2, !bodyRows.isEmpty else { return nil }
+        let searchStart = max(0, anchor - bodyLen * 2)
+        let searchEnd = min(bodyRows.count, anchor + bodyLen * 3)
+        guard searchEnd - searchStart >= 2 else { return nil }
+
+        let slicePlain = bodyRows[searchStart..<searchEnd].map(\.plainText)
+        let existingUnique = uniqueSubstantiveRows(slicePlain)
+        let incomingUnique = uniqueSubstantiveRows(newBody)
+        guard !existingUnique.isEmpty, !incomingUnique.isEmpty else { return nil }
+
+        var votes: [Int: Int] = [:]
+        for (text, incomingIdx) in incomingUnique {
+            guard !isTransientScrollIndicator(text),
+                  let sliceIdx = existingUnique[text]
+            else { continue }
+            let candidateStart = (searchStart + sliceIdx) - incomingIdx
+            votes[candidateStart, default: 0] += 1
+        }
+        let ranked = votes.sorted { $0.value != $1.value ? $0.value > $1.value : abs($0.key - anchor) < abs($1.key - anchor) }
+        guard let best = ranked.first, best.value >= 2 else { return nil }
+        let runnerUp = ranked.dropFirst().first?.value ?? 0
+        guard best.value - runnerUp >= 2 else { return nil }
+        return best.key
     }
 
     private static func sliceBody<T>(_ rows: [T], bands: TerminalPinnedBands) -> [T] {

@@ -766,6 +766,7 @@ struct AgentTerminalView: View {
                         ? (usesDirectToolsKeyboard ? .tools : .hidden)
                         : composerKeyboardPresentation)
                 armDirectKeyboardClaimIfNeeded()
+                attach.setTerminalViewed(true)
             }
             attach.rejoin()
             attach.close.didReturnToScreen()

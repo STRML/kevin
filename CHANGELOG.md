@@ -7,6 +7,14 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 
 ## [Unreleased]
 
+## [Kevin 0.1.18 (Build 61)]
+
+### Fixed
+
+- Fixed black gaps, missing lines, and leaked `↓ NN lines` scroll badges when stitching alternate-screen transcripts (`TerminalRowStore`): overlap rows now preserve already-captured history instead of letting ephemeral bottom/top scroll chrome overwrite them, pinned header/footer bands stay locked across ticking status bars and coincidental boundary matches, unmatched transient frames no longer poison the shift anchor, and pre-existing scroll badges self-heal when scrolling back down.
+- Added numbered + diagonal-pattern alternate-screen scroll stitching integrity tests covering erratic chunk sizes, ticking status bars, dynamic scroll badges, blank edge rows, and transient unmatched frames.
+- Fixed live terminal resize failing to settle across rotation and landscape Agents sidebar toggles by reconciling late `terminalDidResize` grids across `.deferring`/`.flushing` phases (`onReturnedToLive`), listening to `safeAreaInsetsDidChange()`, extending scale-settle follow-ups to `[0.1, 0.35, 0.7]`, restoring `setTerminalViewed(true)` on spurious `.onDisappear`/`.onAppear` churn, and actively converging `CmuxHostLoop` through `cmux`'s 400 ms `MobileViewportApplyGovernor`.
+
 ## [Kevin 0.1.18 (Build 60)]
 
 ### Changed

@@ -348,4 +348,142 @@ struct TerminalNativeScrollTests {
         #expect(stats.seats["worker-1"]?.posts == 4)
         #expect(stats.seats["worker-1"]?.wakes == 1)
     }
+
+    /// Interactive-style numbered + diagonal pattern transcript test simulating an alt-screen TUI
+    /// (like agy / Claude Code) with sticky header, ticking status-bar footer, dynamic right-aligned
+    /// `↓ NN lines` scroll badges (and optional blank edge row), erratic chunk sizes, transient
+    /// unmatched frames, and bidirectional scrolling. Every single stitched row must match the
+    /// underlying numbered diagonal transcript with zero missing rows, zero blacked-out bands,
+    /// and zero leaked scroll badges.
+    @Test func alternateScreenDiagonalNumberedScrollHasZeroMissingOrCorruptedRows() {
+        let diagWidth = 24
+        let totalRows = 300
+        let transcript: [String] = (0..<totalRows).map { idx in
+            let col = idx % diagWidth
+            let diag = String(repeating: ".", count: col) + "*" + String(repeating: ".", count: diagWidth - 1 - col)
+            return String(format: "ROW %03d | %@ | tail-%03d", idx, diag, idx)
+        }
+
+        let bodyHeight = 36
+        let header = ["> Diagonal scroll integrity test", String(repeating: "─", count: 56)]
+        func footer(tick: Int) -> [String] {
+            [
+                String(repeating: "─", count: 56),
+                "> ",
+                String(repeating: "─", count: 56),
+                "Kevin (main) | auto | \(8 + (tick % 12))% | 3h\(String(format: "%02d", 59 - (tick % 60)))m",
+            ]
+        }
+
+        func frame(scrollOffset: Int, tick: Int, blankAboveBadge: Bool = false) -> CmuxGrid {
+            let bottomIndex = totalRows - scrollOffset
+            let startIndex = max(0, bottomIndex - bodyHeight)
+            var body = Array(transcript[startIndex..<bottomIndex])
+            if scrollOffset > 0 {
+                if blankAboveBadge, body.count >= 2 {
+                    body[body.count - 2] = ""
+                }
+                let badge = String(repeating: " ", count: 36) + "↓ \(scrollOffset) lines"
+                body[body.count - 1] = badge
+            }
+            return Self.makeGrid(
+                screen: .alternate,
+                columns: 60,
+                rows: header + body + footer(tick: tick),
+                tracksMouse: true)
+        }
+
+        for blankAboveBadge in [false, true] {
+            let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 420, height: 672))
+            host.updateMetrics(
+                gridOrigin: .zero,
+                cellSize: CGSize(width: 7, height: 16),
+                columns: 60,
+                rows: header.count + bodyHeight + 4,
+                fontSize: 10,
+                fontFamily: nil,
+                theme: .default)
+
+            // Seed at live bottom (scrollOffset == 0).
+            host.ingest(frame(scrollOffset: 0, tick: 0, blankAboveBadge: blankAboveBadge))
+            host.scrollViewWillBeginDragging(host.scrollView)
+            host.scrollView.contentOffset = CGPoint(x: 0, y: 0)
+            host.scrollViewDidScroll(host.scrollView)
+
+            // Scroll UP through erratic chunk sizes matching real wheel bursts, with a ticking
+            // status bar on every frame and two transient unmatched frames injected mid-scroll.
+            let upSteps = [13, 3, 6, 4, 8, 1, 4, 2, 6, 3, 6, 10, 5, 7, 2, 9, 11, 4, 8, 6]
+            var offset = 0
+            var tick = 1
+            for step in upSteps {
+                offset += step
+                tick += 1
+                let beforeOffsetY = host.scrollView.contentOffset.y
+                host.ingest(frame(scrollOffset: offset, tick: tick, blankAboveBadge: blankAboveBadge))
+                // Content offset must advance by exact prepended row height so visible lines stay locked.
+                #expect(abs(host.scrollView.contentOffset.y - (beforeOffsetY + CGFloat(step) * 16)) < 0.01)
+
+                // Inject a transient unmatched modal/spinner frame partway through scrolling:
+                // it must NOT poison lastLiveRows or corrupt subsequent stitches.
+                if tick == 6 || tick == 14 {
+                    let glitchBody = (0..<bodyHeight).map { "   loading overlay \($0)   " }
+                    host.ingest(Self.makeGrid(
+                        screen: .alternate,
+                        columns: 60,
+                        rows: header + glitchBody + footer(tick: tick + 100),
+                        tracksMouse: true))
+                }
+            }
+
+            // Now scroll partially DOWN and then UP again across already-stitched history.
+            for downStep in [6, 10, 8, 12] {
+                offset = max(0, offset - downStep)
+                tick += 1
+                host.ingest(frame(scrollOffset: offset, tick: tick, blankAboveBadge: blankAboveBadge))
+            }
+            for backUpStep in [5, 9, 7] {
+                offset += backUpStep
+                tick += 1
+                host.ingest(frame(scrollOffset: offset, tick: tick, blankAboveBadge: blankAboveBadge))
+            }
+
+            let highestScrollOffset = upSteps.reduce(0, +)
+            let expectedStart = totalRows - highestScrollOffset - bodyHeight
+            let expectedRows = Array(transcript[expectedStart..<totalRows])
+            let actualRows = host.store.bodyRows.map(\.plainText)
+
+            #expect(host.store.pinnedTopRows.count == header.count)
+            #expect(host.store.pinnedBottomRows.count == 4)
+            #expect(actualRows.count == expectedRows.count)
+            #expect(actualRows == expectedRows)
+            #expect(!actualRows.contains(where: { $0.contains("↓") || $0.isEmpty }))
+        }
+    }
+
+    @Test func alternateScreenHealsPreExistingScrollBadgeWhenScrollingDown() {
+        let totalRows = 80
+        let transcript = (0..<totalRows).map { String(format: "LINE-%03d | content-%03d", $0, $0) }
+        let bodyHeight = 20
+        let footer = ["────────────", "> ", "status 10%"]
+
+        func frame(scrollOffset: Int) -> CmuxGrid {
+            let end = totalRows - scrollOffset
+            let start = end - bodyHeight
+            var body = Array(transcript[start..<end])
+            if scrollOffset > 0 {
+                body[body.count - 1] = "                     ↓ \(scrollOffset) lines"
+            }
+            return Self.makeGrid(screen: .alternate, columns: 60, rows: body + footer, tracksMouse: true)
+        }
+
+        // Attach while ALREADY scrolled up 12 lines (so row H-1 initially contains `↓ 12 lines`).
+        var store = TerminalRowStore()
+        _ = store.ingest(frame(scrollOffset: 12))
+        // Scroll DOWN in 3-line steps to the live bottom: the initial `↓ 12 lines` badge must heal!
+        for nextOffset in [9, 6, 3, 0] {
+            _ = store.ingest(frame(scrollOffset: nextOffset), preserveHistoryOnUnmatched: nextOffset > 0)
+        }
+        let expected = Array(transcript[(totalRows - 12 - bodyHeight)..<totalRows])
+        #expect(store.bodyRows.map(\.plainText) == expected)
+    }
 }

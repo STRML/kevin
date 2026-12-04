@@ -810,6 +810,7 @@ class Attachment:
         self.size = None
         self.asserting = False
         self.policy_set = False
+        self.size_changed_at = 0.0
         self.renew_at = 0.0
         self.last_mouse_alt = False
         self.last_grid_at = 0.0
@@ -1443,8 +1444,10 @@ class Loop:
             if error.code == "not_found":
                 self.drop(surface, "closed")
             elif error.code == "viewport_transition" and attachment.asserting:
-                attachment.renew_at = now + 0.08
-                attachment.poll_at = now + 0.08
+                # Keep plain replays painting between retries (cmux can keep refusing
+                # sized replays during a transition), while retrying sizing briskly.
+                attachment.poll_at = now + 0.04
+                attachment.renew_at = now + 0.18
                 attachment.boost_until = max(attachment.boost_until, now + self.timing["boost_for"])
             return
         grid = result.get("render_grid")
@@ -1462,6 +1465,14 @@ class Loop:
         got_cols, got_rows = grid.get("columns"), grid.get("rows")
         if got_cols == want_cols and got_rows == want_rows:
             return
+        # cmux's MobileViewportApplyGovernor stages back-to-back resizes (such as
+        # rotation + split-view sidebar toggle) for 400 ms before applying them.
+        # Keep polling briskly and re-asserting briefly so the resized grid lands
+        # as soon as the governor flushes rather than waiting for the 1 s renew tick.
+        if now - attachment.size_changed_at < 2.0:
+            attachment.boost_until = max(attachment.boost_until, now + 0.3)
+            attachment.poll_at = min(attachment.poll_at, now + 0.05)
+            attachment.renew_at = min(attachment.renew_at, now + 0.25)
         size_state = result.get("size_state")
         if not isinstance(size_state, dict):
             return
@@ -1842,10 +1853,12 @@ class Loop:
             # Another may have taken it while cmux answered.
             self.require_owner(attachment)
         # cmux's own limits.
+        now = time.monotonic()
         attachment.size = (min(max(columns, 20), 300), min(max(rows, 5), 120))
+        attachment.size_changed_at = now
         attachment.renew_at = attachment.poll_at = 0.0
         attachment.forced = True
-        attachment.boost_until = max(attachment.boost_until, time.monotonic() + self.timing["boost_for"])
+        attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
         return {"surface_id": attachment.surface}
 
     def clear_viewport(self, command):

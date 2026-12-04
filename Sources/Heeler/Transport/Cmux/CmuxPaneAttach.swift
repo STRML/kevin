@@ -484,7 +484,8 @@ final class CmuxPaneAttach {
     }
 
     private func askSettled(after delay: Duration) async {
-        guard !closed, holdsSize, let size, size != asked else { return }
+        let serverMatches = report.server == nil || report.server == size
+        guard !closed, holdsSize, let size, size != asked || !serverMatches else { return }
         do {
             if try await !ask(size, take: false), holdsSize { settle(after: min(delay * 2, .seconds(5))) }
         } catch {

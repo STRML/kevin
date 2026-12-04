@@ -909,9 +909,9 @@ private struct TerminalScreenRepresentable: UIViewRepresentable {
 /// later layout pass sets the scale directly and requests that render.
 struct TerminalSurfaceScaleSettle: Equatable, Sendable {
     /// When the follow-up passes run after a size change, in seconds from
-    /// that change: once the renderer has had a few frames, and again for a
-    /// large surface that takes longer to rebuild.
-    static let followUpDelays: [TimeInterval] = [0.1, 0.5]
+    /// that change: once the renderer has had a few frames, after a standard
+    /// rotation/split-view animation, and again for slower iOS 26 spring transitions.
+    static let followUpDelays: [TimeInterval] = [0.1, 0.35, 0.7]
     private var lastBoundsSize: CGSize?
 
     /// Records one layout pass at `size`. True when the size changed since
@@ -992,6 +992,9 @@ final class TerminalSessionCallbackBridge {
     var onGridReportPhaseChanged: ((
         _ phase: TerminalGridReportPhase, _ forwarded: TerminalGridSize?
     ) -> Void)?
+    /// Fired after a deferred freeze returns to `.live`, so the view can reconcile
+    /// any newer `terminalDidResize` grid that landed while `.flushing`.
+    var onReturnedToLive: (() -> Void)?
     nonisolated private let resizeSequence = TerminalResizeSequence()
     private var pendingResizeReports: [UInt64: InMemoryTerminalViewport] = [:]
     private var lastProcessedResizeSequence: UInt64 = 0
@@ -1138,6 +1141,7 @@ final class TerminalSessionCallbackBridge {
         // report already delivered, not on its way.
         let forwarded = forwardDeferredSize()
         notifyGridReportPhase(forwarded: forwarded)
+        onReturnedToLive?()
     }
 
     /// Hands the Host the one grid the freeze settled on and returns it, or
@@ -1821,6 +1825,11 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         // does for a terminal another device sized, need not redraw for it.
         callbackBridge.onEngineResize = { [weak self] in
             self?.scheduleViewportSnapshot()
+        }
+        callbackBridge.onReturnedToLive = { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                self?.reportCurrentGridIfNeeded()
+            }
         }
         observeModeSource()
         installTouchScrolling()
@@ -2671,6 +2680,19 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         super.reloadInputViews()
     }
 
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        guard !defersLayoutForKeyboardTransition else { return }
+        setNeedsLayout()
+        if window != nil && bounds.width > 0 && bounds.height > 0 {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil else { return }
+                self.layoutIfNeeded()
+                self.reportCurrentGridIfNeeded()
+            }
+        }
+    }
+
     override func layoutSubviews() {
         guard !defersLayoutForKeyboardTransition else { return }
         // Before Ghostty's layout, so the freeze is in force by the time the
@@ -2771,6 +2793,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
                 keyboardGridReportTask = nil
                 windowResizeGridIsPending = false
                 callbackBridge.cancelSizeReportDeferral()
+                callbackBridge.clearDeliveredGridSize()
             }
             if viewportSnapshotDeadline != nil || viewportSnapshotTask != nil {
                 hasPendingViewportSnapshot = true
@@ -2784,6 +2807,11 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             setNeedsLayout()
             if bounds.width > 0 && bounds.height > 0 {
                 reportCurrentGridIfNeeded()
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil, self.bounds.width > 0, self.bounds.height > 0 else { return }
+                self.layoutIfNeeded()
+                self.reportCurrentGridIfNeeded()
             }
             if hasPendingViewportSnapshot {
                 scheduleViewportSnapshot(after: .zero)
@@ -3893,7 +3921,11 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
             height: CGFloat(size.cellHeightPixels) / scale)
         syncHistoryScrollMetrics()
         finishFitMetrics()
-        if window != nil && !defersLayoutForKeyboardTransition
+        if callbackBridge.gridReportPhase == .deferring {
+            callbackBridge.provideAuthoritativeDeferredSize(
+                columns: Int(size.columns),
+                rows: Int(size.rows))
+        } else if window != nil && !defersLayoutForKeyboardTransition
             && callbackBridge.gridReportPhase == .live
             && bounds.width > 0 && bounds.height > 0
         {
