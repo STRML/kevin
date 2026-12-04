@@ -461,6 +461,31 @@ struct TerminalTouchScrollAccumulator {
     }
 }
 
+/// The glide after the finger lifts on fallback non-cmux panes: decays smoothly
+/// until too slow to see.
+struct TerminalTouchMomentum: Equatable {
+    static let minimumStart: CGFloat = 80
+    static let maximumSpeed: CGFloat = 4_000
+    static let stopBelow: CGFloat = 20
+    static let longestFrame = 1.0 / 30.0
+    static let retention = 0.994
+
+    private(set) var velocity: CGFloat
+
+    init?(velocity: CGFloat) {
+        guard abs(velocity) >= Self.minimumStart else { return nil }
+        self.velocity = max(-Self.maximumSpeed, min(Self.maximumSpeed, velocity))
+    }
+
+    mutating func advance(elapsed: Double) -> CGFloat? {
+        guard abs(velocity) >= Self.stopBelow else { return nil }
+        let frame = min(Self.longestFrame, elapsed)
+        let points = velocity * frame
+        velocity *= pow(Self.retention, frame * 1_000)
+        return points
+    }
+}
+
 /// What a pair of grids proves about how the Host moved the rows.
 enum RowShiftMatch: Equatable {
     /// Rows moved down by this many (older content arrived at the top) when

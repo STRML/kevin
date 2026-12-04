@@ -77,7 +77,7 @@ private struct ThemeSection: View {
 private struct TerminalAppearanceSection: View {
     let terminal: TerminalSettings
     @AppStorage(TerminalClickConfirmation.defaultsKey) private var confirmsTaps = true
-    @AppStorage(TerminalScrollSlideDriver.defaultsKey) private var slidesPixels = true
+    @AppStorage(TerminalNativeScroll.defaultsKey) private var slidesPixels = true
 
     var body: some View {
         Section {
@@ -101,7 +101,7 @@ private struct TerminalAppearanceSection: View {
         } footer: {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Pinching a terminal to zoom changes its text size too, and it sticks.")
-                Text("Smooth pixel scrolling tracks your finger 1:1 with edge-composited row strips so continuous and reverse drags stay gap-free. Turn off to step in whole rows.")
+                Text("Smooth pixel scrolling uses a native iOS scroll view over local terminal history for 120 Hz inertia and rubber-banding. Turn off to step in whole rows.")
             }
         }
     }

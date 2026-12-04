@@ -1,6 +1,11 @@
 export const TOOL_BLOB_THRESHOLD = 2048;
+export const MESSAGE_TEXT_CAP = 131072;
 const TEXT_CAP = 4096;
 const SUMMARY_CAP = 240;
+
+function textCapForRole(role) {
+  return role === "user" || role === "assistant" ? MESSAGE_TEXT_CAP : TEXT_CAP;
+}
 
 const DATA_URI_BASE64_RE = /data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{32,}/g;
 const LONG_BASE64_RE = /(?:^|[^A-Za-z0-9+/=])([A-Za-z0-9+/]{512,}={0,2})(?=$|[^A-Za-z0-9+/=])/g;
@@ -240,7 +245,7 @@ function compactAntigravityRecord(record, seq, byteOff, byteLen) {
     if (body) textParts.push(stripInlineBase64(body, byteOff, byteLen, images));
   }
 
-  const text = truncateText(textParts.join("\n"), TEXT_CAP);
+  const text = truncateText(textParts.join("\n"), textCapForRole(role));
   return {
     seq,
     byteOff,
@@ -272,8 +277,8 @@ function compactClaudeContentBlocks(blocks, byteOff, byteLen, textParts, tools, 
     if (bType === "text" || bType === "input_text" || bType === "output_text") {
       if (typeof block.text === "string" && block.text.length > 0) {
         const cleaned = stripInlineBase64(block.text, byteOff, byteLen, images);
-        if (utf8Bytes(block.text) > TEXT_CAP) {
-          textParts.push(truncateText(cleaned, TEXT_CAP));
+        if (utf8Bytes(block.text) > MESSAGE_TEXT_CAP) {
+          textParts.push(truncateText(cleaned, MESSAGE_TEXT_CAP));
         } else {
           textParts.push(cleaned);
         }
@@ -392,7 +397,7 @@ function compactClaudeOrGenericRecord(record, seq, byteOff, byteLen) {
     }
   }
 
-  const text = truncateText(textParts.join("\n"), TEXT_CAP);
+  const text = truncateText(textParts.join("\n"), textCapForRole(role));
   return {
     seq,
     byteOff,

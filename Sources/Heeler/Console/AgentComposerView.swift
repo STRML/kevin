@@ -538,12 +538,12 @@ struct AgentComposerView: View {
 
     private var editorRow: some View {
         HStack(alignment: .bottom, spacing: density.spacing) {
-            addMenu
-                .modifier(attachLinksPopover)
-            voiceButton
             if terminalKeys != nil {
                 TerminalQuickRowButton(custom: isToolsKeyboardPresented)
             }
+            voiceButton
+            addMenu
+                .modifier(attachLinksPopover)
             HStack(alignment: .bottom, spacing: 0) {
                 editor
                 primaryButton

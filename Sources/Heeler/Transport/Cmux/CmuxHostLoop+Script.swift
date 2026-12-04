@@ -52,9 +52,9 @@ TIMING = {
     "wheel_gap": 0.016,
     # After a scroll or wheel the pane is replayed this often, for this long, and a boosted
     # attachment sends a changed screen at most this often.
-    "boost_gap": 1.0 / 30,
-    "boost_for": 0.5,
-    "boost_emit": 0.05,
+    "boost_gap": 1.0 / 60,
+    "boost_for": 0.6,
+    "boost_emit": 0.02,
 }
 # What cmux answers when there is no longer a size to give back.
 GONE = ("not_found", "detached")
@@ -77,6 +77,7 @@ MOUSE_MODES = (1000, 1002, 1003)
 # Every replay reads the rows a program is writing to, wherever the Mac has scrolled to, with as
 # much history above them as a plain replay gives.
 LIVE_SCREEN = {"anchor": "screen", "max_scrollback_rows": 240}
+INITIAL_SCROLLBACK_ROWS = 2000
 # What the Helper writes about each pane for the app to show beside its name.
 SUMMARY_LIMIT = 256 * 1024
 SUMMARY_KINDS = ("ask", "said", "prompt", "error")
@@ -798,6 +799,8 @@ class Attachment:
         self.size = None
         self.asserting = False
         self.renew_at = 0.0
+        self.last_mouse_alt = False
+        self.last_grid_at = 0.0
         # Polled faster until then, and a changed screen held back until `emit_at` is sent then.
         self.boost_until = 0.0
         self.emitted_at = -math.inf
@@ -1409,6 +1412,8 @@ class Loop:
             if self.attached.get(surface) is not attachment:
                 return
         params = replay_of(surface)
+        if attachment.painted is None:
+            params["max_scrollback_rows"] = INITIAL_SCROLLBACK_ROWS
         if attachment.asserting and now >= attachment.renew_at:
             # Also after a refusal: cmux can refuse while it resizes, and plain replays must keep painting.
             attachment.renew_at = now + self.timing["renew"]
@@ -1432,6 +1437,14 @@ class Loop:
             return
         # A cmux that did not take the anchor says nothing of it: its rows may be scrolled back.
         grid = dict(grid, anchor=grid.get("anchor") or "viewport")
+        attachment.last_mouse_alt = (
+            grid.get("active_screen") == "alternate"
+            and any(
+                mode.get("code") in MOUSE_MODES and mode.get("on") and not mode.get("ansi")
+                for mode in grid.get("modes") or []
+            )
+        )
+        attachment.last_grid_at = time.monotonic()
         content = {key: value for key, value in grid.items() if key not in CAPTURE_COUNTERS}
         content = json.dumps(content, sort_keys=True)
         if content != attachment.painted:
@@ -1667,8 +1680,13 @@ class Loop:
         lines = max(-SCROLL_LIMIT, min(SCROLL_LIMIT, lines))
         params = {"surface_id": attachment.surface, "delta_lines": lines, "col": column, "row": row}
         return self.send(
-            attachment, "mobile.terminal.scroll", params, lambda: self.require_mouse(attachment.surface),
+            attachment, "mobile.terminal.scroll", params, lambda: self.require_mouse_cached(attachment),
             fence=True, boost=True)
+
+    def require_mouse_cached(self, attachment):
+        if attachment.last_mouse_alt and (time.monotonic() - attachment.last_grid_at) < 1.5:
+            return
+        self.require_mouse(attachment.surface)
 
     def click(self, command):
         attachment = self.attachment(command)

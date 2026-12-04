@@ -1,0 +1,764 @@
+import GhosttyTerminal
+import QuartzCore
+import UIKit
+
+private final class WeakHistoryScrollRef: @unchecked Sendable {
+    weak var value: TerminalHistoryScrollView?
+    init(_ value: TerminalHistoryScrollView) { self.value = value }
+}
+
+final class NativeTerminalScrollView: UIScrollView {
+    var shouldBeginPan: ((UIPanGestureRecognizer) -> Bool)?
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGestureRecognizer {
+            guard shouldBeginPan?(panGestureRecognizer) ?? true else { return false }
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+}
+
+/// Native `UIScrollView`-backed 120 Hz terminal history overlay over ``TerminalRowStore``.
+///
+/// The overlay stays completely hidden (with zero retained tile bitmaps) while resting at the
+/// live bottom edge so Ghostty renders directly with cursor, selection, and links. The moment a
+/// one-finger vertical drag begins, `scrollView.panGestureRecognizer` (attached directly to
+/// `HeelerTerminalView`) drives native UIKit deceleration, rubber-band, and scroll indicators over
+/// 16-row CoreText tiles drawn directly from structured `CmuxGrid` spans.
+@MainActor
+final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
+    static let rowsPerTile = 16
+    private static let remoteScrollCooldown: CFTimeInterval = 0.065
+
+    private(set) var store = TerminalRowStore()
+    let scrollView = NativeTerminalScrollView()
+    private let tileContainer = UIView()
+    private let pinnedTopView = UIImageView()
+    private let pinnedBottomView = UIImageView()
+
+    private var activeTiles: [Int: UIImageView] = [:]
+    private var tilePool: [UIImageView] = []
+    private var renderedPinnedTop: [TerminalStyledRow] = []
+    private var renderedPinnedBottom: [TerminalStyledRow] = []
+
+    // Geometry and typography synced from HeelerTerminalView.
+    private var gridOrigin: CGPoint = .zero
+    private var cellSize = CGSize(width: 8, height: 16)
+    private var localGridSize = (columns: 80, rows: 24)
+    private var fontSize: Float = TerminalZoomSettings.defaultFontSize
+    private var fontFamily: String?
+    private var fallbackTheme: TerminalTheme = .default
+
+    private var cachedFonts: FontSet?
+    private var cachedPalette: ResolvedPalette?
+    private var isAdjustingOffset = false
+    private var lastRemoteScrollAt: CFTimeInterval = 0
+    private var lastViewingHistory = false
+    private nonisolated(unsafe) var memoryWarningObserver: (any NSObjectProtocol)?
+
+    /// Called when `.alternate` mode needs older (`true`) or newer (`false`) rows from the Mac.
+    var onRequestRemoteScroll: ((_ older: Bool) -> Void)?
+    /// Called when the user starts a vertical drag on the history scroll view.
+    var onDragBegan: (() -> Void)?
+    /// Called whenever `isViewingHistory` transitions.
+    var onViewingHistoryChanged: ((_ isViewingHistory: Bool) -> Void)?
+
+    var panGestureRecognizer: UIPanGestureRecognizer { scrollView.panGestureRecognizer }
+
+    var hasContent: Bool { !store.isEmpty }
+
+    var isDecelerating: Bool { scrollView.isDecelerating }
+
+    var isDragging: Bool { scrollView.isDragging }
+
+    /// True while the user is scrolled away from the live bottom edge or actively dragging/gliding.
+    var isViewingHistory: Bool {
+        guard !store.isEmpty else { return false }
+        if scrollView.isDragging || scrollView.isDecelerating { return true }
+        if store.distanceFromLiveBottom > 0 { return true }
+        return scrollView.contentOffset.y < maxOffsetY - 1.0
+    }
+
+    var activeTileCountForTesting: Int { activeTiles.count }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        clipsToBounds = true
+        backgroundColor = .clear
+        isHidden = true
+
+        scrollView.isUserInteractionEnabled = false
+        scrollView.delegate = self
+        scrollView.alwaysBounceVertical = true
+        scrollView.alwaysBounceHorizontal = false
+        scrollView.showsVerticalScrollIndicator = true
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.decelerationRate = .normal
+        scrollView.bounces = true
+        scrollView.clipsToBounds = true
+        scrollView.backgroundColor = .clear
+        addSubview(scrollView)
+
+        tileContainer.isUserInteractionEnabled = false
+        tileContainer.backgroundColor = .clear
+        scrollView.addSubview(tileContainer)
+
+        for strip in [pinnedTopView, pinnedBottomView] {
+            strip.isUserInteractionEnabled = false
+            strip.contentMode = .scaleToFill
+            strip.isHidden = true
+            addSubview(strip)
+        }
+
+        let ref = WeakHistoryScrollRef(self)
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                ref.value?.purgeTiles()
+            }
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutScrollGeometry(keepPinnedToBottom: !isViewingHistory)
+        if !isHidden {
+            renderVisibleTiles()
+            renderPinnedStripsIfNeeded(force: false)
+        }
+    }
+
+    // MARK: - Sync From Terminal View
+
+    func updateMetrics(
+        gridOrigin: CGPoint,
+        cellSize: CGSize,
+        columns: Int,
+        rows: Int,
+        fontSize: Float,
+        fontFamily: String?,
+        theme: TerminalTheme
+    ) {
+        let visualChanged = self.gridOrigin != gridOrigin
+            || self.cellSize != cellSize
+            || self.fontSize != fontSize
+            || self.fontFamily != fontFamily
+            || self.fallbackTheme != theme
+        self.gridOrigin = gridOrigin
+        self.cellSize = CGSize(width: max(1, cellSize.width), height: max(1, cellSize.height))
+        self.localGridSize = (max(1, columns), max(1, rows))
+        self.fontSize = fontSize
+        self.fontFamily = fontFamily
+        self.fallbackTheme = theme
+
+        if visualChanged {
+            cachedFonts = nil
+            cachedPalette = nil
+            purgeTiles()
+            renderedPinnedTop = []
+            renderedPinnedBottom = []
+            layoutScrollGeometry(keepPinnedToBottom: !isViewingHistory)
+            if !isHidden {
+                renderVisibleTiles()
+                renderPinnedStripsIfNeeded(force: true)
+            }
+        }
+    }
+
+    func ingest(_ grid: CmuxGrid) {
+        let wasAtBottom = !isViewingHistory
+        let oldTheme = store.theme
+        let update = store.ingest(
+            grid,
+            localColumns: localGridSize.columns,
+            localRows: localGridSize.rows,
+            preserveHistoryOnUnmatched: !wasAtBottom)
+
+        if store.theme != oldTheme {
+            cachedPalette = nil
+        }
+
+        let rowHeight = cellSize.height
+        let hadPrepended = update.prependedTopRows > 0
+        let hadTrimmed = update.trimmedTopRows > 0
+
+        if update.reset || hadPrepended || hadTrimmed || store.theme != oldTheme {
+            purgeTiles()
+        } else if let dirty = update.dirtyRowRange {
+            invalidateTiles(for: dirty)
+        }
+
+        if update.pinnedBandsChanged || update.reset || store.theme != oldTheme {
+            renderedPinnedTop = []
+            renderedPinnedBottom = []
+        }
+
+        let previousOffsetY = scrollView.contentOffset.y
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layoutScrollGeometry(keepPinnedToBottom: false)
+
+        if hadPrepended || hadTrimmed {
+            let deltaY = CGFloat(update.prependedTopRows - update.trimmedTopRows) * rowHeight
+            if deltaY != 0 {
+                isAdjustingOffset = true
+                let nextY = max(-scrollView.bounds.height, previousOffsetY + deltaY)
+                scrollView.contentOffset = CGPoint(x: 0, y: nextY)
+                isAdjustingOffset = false
+            }
+        } else if update.reset || (wasAtBottom && !scrollView.isDragging && !scrollView.isDecelerating) {
+            setContentOffsetSilently(CGPoint(x: 0, y: maxOffsetY))
+        }
+        CATransaction.commit()
+
+        updateVisibility()
+        if !isHidden {
+            renderVisibleTiles()
+            renderPinnedStripsIfNeeded(force: update.pinnedBandsChanged || update.reset)
+        }
+    }
+
+    func scrollToLiveBottom(animated: Bool = false) {
+        guard !store.isEmpty else { return }
+        if store.distanceFromLiveBottom > 0 {
+            onRequestRemoteScroll?(false)
+        }
+        if animated {
+            scrollView.setContentOffset(CGPoint(x: 0, y: maxOffsetY), animated: true)
+        } else {
+            setContentOffsetSilently(CGPoint(x: 0, y: maxOffsetY))
+            updateVisibility()
+        }
+    }
+
+    /// Stops active momentum deceleration in place and returns whether momentum was running.
+    @discardableResult
+    func stopMomentumIfRunning() -> Bool {
+        guard scrollView.isDecelerating else { return false }
+        setContentOffsetSilently(scrollView.contentOffset)
+        return true
+    }
+
+    func reset() {
+        store.reset()
+        purgeTiles()
+        renderedPinnedTop = []
+        renderedPinnedBottom = []
+        pinnedTopView.image = nil
+        pinnedTopView.isHidden = true
+        pinnedBottomView.image = nil
+        pinnedBottomView.isHidden = true
+        isHidden = true
+        setContentOffsetSilently(.zero)
+        notifyViewingHistoryIfChanged()
+    }
+
+    func purgeTiles() {
+        for (_, view) in activeTiles {
+            view.image = nil
+            view.isHidden = true
+            tilePool.append(view)
+        }
+        activeTiles.removeAll(keepingCapacity: true)
+    }
+
+    // MARK: - UIScrollViewDelegate
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        guard !store.isEmpty else { return }
+        onDragBegan?()
+        showOverlay()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !isAdjustingOffset, !store.isEmpty else { return }
+
+        if scrollView.isDragging || scrollView.isDecelerating || scrollView.contentOffset.y < maxOffsetY - 1.0 {
+            showOverlay()
+        }
+
+        if !isHidden {
+            renderVisibleTiles()
+        }
+
+        maybePrefetchAlternateRows()
+        updateVisibility()
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate {
+            updateVisibility()
+        }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        updateVisibility()
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        updateVisibility()
+    }
+
+    // MARK: - Layout & Visibility
+
+    private var pinnedTopHeight: CGFloat {
+        store.pinnedTopRows.isEmpty ? 0 : gridOrigin.y + CGFloat(store.pinnedTopRows.count) * cellSize.height
+    }
+
+    private var pinnedBottomTop: CGFloat {
+        guard !store.pinnedBottomRows.isEmpty else { return bounds.height }
+        let rowsAbove = max(0, store.viewportRows - store.pinnedBottomRows.count)
+        return min(bounds.height, gridOrigin.y + CGFloat(rowsAbove) * cellSize.height)
+    }
+
+    private var bodyFrame: CGRect {
+        let top = store.pinnedTopRows.isEmpty ? gridOrigin.y : pinnedTopHeight
+        let gridBottom = min(bounds.height, top + CGFloat(store.visibleBodyRowCount) * cellSize.height)
+        let bottom = store.pinnedBottomRows.isEmpty ? gridBottom : pinnedBottomTop
+        return CGRect(x: 0, y: top, width: bounds.width, height: max(0, bottom - top))
+    }
+
+    var maxOffsetY: CGFloat {
+        max(0, scrollView.contentSize.height - scrollView.bounds.height)
+    }
+
+    private func layoutScrollGeometry(keepPinnedToBottom: Bool) {
+        let body = bodyFrame
+        scrollView.frame = body
+        let totalHeight = max(body.height, CGFloat(store.bodyRows.count) * cellSize.height)
+        if scrollView.contentSize.width != body.width || abs(scrollView.contentSize.height - totalHeight) > 0.5 {
+            isAdjustingOffset = true
+            scrollView.contentSize = CGSize(width: body.width, height: totalHeight)
+            tileContainer.frame = CGRect(x: 0, y: 0, width: body.width, height: totalHeight)
+            isAdjustingOffset = false
+        }
+        if keepPinnedToBottom {
+            setContentOffsetSilently(CGPoint(x: 0, y: maxOffsetY))
+        }
+
+        if !store.pinnedTopRows.isEmpty, pinnedTopHeight > 0 {
+            pinnedTopView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: pinnedTopHeight)
+        }
+        if !store.pinnedBottomRows.isEmpty, bounds.height > pinnedBottomTop {
+            pinnedBottomView.frame = CGRect(
+                x: 0, y: pinnedBottomTop, width: bounds.width, height: bounds.height - pinnedBottomTop)
+        }
+    }
+
+    private func setContentOffsetSilently(_ offset: CGPoint) {
+        isAdjustingOffset = true
+        scrollView.contentOffset = offset
+        isAdjustingOffset = false
+    }
+
+    private func showOverlay() {
+        let palette = resolvedPalette()
+        backgroundColor = palette.background
+        scrollView.backgroundColor = palette.background
+        scrollView.indicatorStyle = palette.isDark ? .white : .black
+        if isHidden {
+            isHidden = false
+            renderVisibleTiles()
+            renderPinnedStripsIfNeeded(force: true)
+        }
+        notifyViewingHistoryIfChanged()
+    }
+
+    private func updateVisibility() {
+        let atLiveBottom = !store.isEmpty
+            && !scrollView.isDragging
+            && !scrollView.isDecelerating
+            && store.distanceFromLiveBottom == 0
+            && scrollView.contentOffset.y >= maxOffsetY - 1.0
+        if atLiveBottom {
+            if !isHidden {
+                isHidden = true
+                purgeTiles()
+            }
+        }
+        notifyViewingHistoryIfChanged()
+    }
+
+    private func notifyViewingHistoryIfChanged() {
+        let current = isViewingHistory
+        guard current != lastViewingHistory else { return }
+        lastViewingHistory = current
+        onViewingHistoryChanged?(current)
+    }
+
+    private func maybePrefetchAlternateRows() {
+        guard store.mode == .alternate else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastRemoteScrollAt >= Self.remoteScrollCooldown else { return }
+
+        let y = scrollView.contentOffset.y
+        let bodyH = scrollView.bounds.height
+        let maxY = maxOffsetY
+        let topThreshold = maxY > 0 ? min(bodyH * 0.45, cellSize.height * 8) : -(cellSize.height * 0.35)
+
+        if y <= topThreshold {
+            lastRemoteScrollAt = now
+            onRequestRemoteScroll?(true)
+        } else if y >= maxY - cellSize.height * 2, store.distanceFromLiveBottom > 0 {
+            lastRemoteScrollAt = now
+            onRequestRemoteScroll?(false)
+        }
+    }
+
+    // MARK: - Tiled CoreText Rendering
+
+    private func invalidateTiles(for rowRange: Range<Int>) {
+        guard !rowRange.isEmpty else { return }
+        let firstTile = rowRange.lowerBound / Self.rowsPerTile
+        let lastTile = max(firstTile, (rowRange.upperBound - 1) / Self.rowsPerTile)
+        for index in firstTile...lastTile {
+            if let view = activeTiles.removeValue(forKey: index) {
+                view.image = nil
+                view.isHidden = true
+                tilePool.append(view)
+            }
+        }
+    }
+
+    private func renderVisibleTiles() {
+        let rowCount = store.bodyRows.count
+        guard rowCount > 0, scrollView.bounds.width > 0, cellSize.height > 0 else {
+            purgeTiles()
+            return
+        }
+        let tileHeight = CGFloat(Self.rowsPerTile) * cellSize.height
+        let visibleTop = max(0, scrollView.contentOffset.y)
+        let visibleBottom = max(visibleTop, scrollView.contentOffset.y + scrollView.bounds.height)
+        let maxTileIndex = (rowCount - 1) / Self.rowsPerTile
+        let firstTile = max(0, Int(floor(visibleTop / tileHeight)) - 1)
+        let lastTile = min(maxTileIndex, Int(floor(visibleBottom / tileHeight)) + 1)
+        let needed = firstTile...lastTile
+
+        // Recycle tiles outside the visible + 1-tile margin window.
+        let staleKeys = activeTiles.keys.filter { !needed.contains($0) }
+        for key in staleKeys {
+            if let view = activeTiles.removeValue(forKey: key) {
+                view.image = nil
+                view.isHidden = true
+                tilePool.append(view)
+            }
+        }
+
+        let palette = resolvedPalette()
+        let fonts = resolvedFonts()
+        let width = scrollView.bounds.width
+
+        for tileIndex in needed where activeTiles[tileIndex] == nil {
+            let startRow = tileIndex * Self.rowsPerTile
+            let endRow = min(rowCount, startRow + Self.rowsPerTile)
+            let rows = Array(store.bodyRows[startRow..<endRow])
+            let height = CGFloat(rows.count) * cellSize.height
+            let image = renderRows(
+                rows, width: width, height: height, topPadding: 0, palette: palette, fonts: fonts)
+            let view = tilePool.popLast() ?? {
+                let iv = UIImageView()
+                iv.isUserInteractionEnabled = false
+                iv.contentMode = .scaleToFill
+                tileContainer.addSubview(iv)
+                return iv
+            }()
+            view.image = image
+            view.frame = CGRect(x: 0, y: CGFloat(startRow) * cellSize.height, width: width, height: height)
+            view.isHidden = false
+            activeTiles[tileIndex] = view
+        }
+    }
+
+    private func renderPinnedStripsIfNeeded(force: Bool) {
+        let palette = resolvedPalette()
+        let fonts = resolvedFonts()
+        if store.pinnedTopRows.isEmpty {
+            pinnedTopView.isHidden = true
+            pinnedTopView.image = nil
+            renderedPinnedTop = []
+        } else if force || store.pinnedTopRows != renderedPinnedTop {
+            let height = pinnedTopHeight
+            if bounds.width > 0, height > 0 {
+                pinnedTopView.image = renderRows(
+                    store.pinnedTopRows, width: bounds.width, height: height,
+                    topPadding: gridOrigin.y, palette: palette, fonts: fonts)
+                pinnedTopView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+                pinnedTopView.isHidden = false
+                renderedPinnedTop = store.pinnedTopRows
+            }
+        }
+
+        if store.pinnedBottomRows.isEmpty {
+            pinnedBottomView.isHidden = true
+            pinnedBottomView.image = nil
+            renderedPinnedBottom = []
+        } else if force || store.pinnedBottomRows != renderedPinnedBottom {
+            let height = bounds.height - pinnedBottomTop
+            if bounds.width > 0, height > 0 {
+                pinnedBottomView.image = renderRows(
+                    store.pinnedBottomRows, width: bounds.width, height: height,
+                    topPadding: 0, palette: palette, fonts: fonts)
+                pinnedBottomView.frame = CGRect(
+                    x: 0, y: pinnedBottomTop, width: bounds.width, height: height)
+                pinnedBottomView.isHidden = false
+                renderedPinnedBottom = store.pinnedBottomRows
+            }
+        }
+    }
+
+    private func renderRows(
+        _ rows: [TerminalStyledRow],
+        width: CGFloat,
+        height: CGFloat,
+        topPadding: CGFloat,
+        palette: ResolvedPalette,
+        fonts: FontSet
+    ) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = true
+        format.scale = window?.screen.scale ?? max(1, traitCollection.displayScale)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
+        let cellW = cellSize.width
+        let cellH = cellSize.height
+        let originX = gridOrigin.x
+        let baselineOffset = max(0, (cellH - fonts.regular.lineHeight) / 2)
+
+        return renderer.image { ctx in
+            let cg = ctx.cgContext
+            palette.background.setFill()
+            cg.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+            for (rowIndex, row) in rows.enumerated() where !row.runs.isEmpty {
+                let rowY = topPadding + CGFloat(rowIndex) * cellH
+                for run in row.runs {
+                    let flags = run.style.flags
+                    guard !flags.contains(.invisible) else { continue }
+                    var fg = palette.resolve(run.style.foreground, defaultColor: palette.foreground)
+                    var bg = palette.resolve(run.style.background, defaultColor: palette.background)
+                    let hasExplicitBG = run.style.background != .default
+                    if flags.contains(.inverse) {
+                        swap(&fg, &bg)
+                    }
+                    if flags.contains(.faint) {
+                        fg = fg.withAlphaComponent(0.6)
+                    }
+
+                    let runX = originX + CGFloat(run.column) * cellW
+                    let runW = CGFloat(run.width) * cellW
+                    if hasExplicitBG || flags.contains(.inverse) {
+                        bg.setFill()
+                        cg.fill(CGRect(x: runX, y: rowY, width: runW, height: cellH))
+                    }
+
+                    let font = fonts.font(bold: flags.contains(.bold), italic: flags.contains(.italic))
+                    var attrs: [NSAttributedString.Key: Any] = [
+                        .font: font,
+                        .foregroundColor: fg,
+                    ]
+                    if flags.contains(.underline) {
+                        attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                    }
+                    if flags.contains(.strikethrough) {
+                        attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                    }
+
+                    if run.text.utf8.allSatisfy({ $0 >= 0x20 && $0 < 0x7F }) {
+                        if abs(fonts.kern) > 0.05 {
+                            attrs[.kern] = fonts.kern
+                        }
+                        (run.text as NSString).draw(at: CGPoint(x: runX, y: rowY + baselineOffset), withAttributes: attrs)
+                    } else {
+                        var col = run.column
+                        for cluster in run.text {
+                            let w = CmuxCellWidth.of(cluster)
+                            let x = originX + CGFloat(col) * cellW
+                            (String(cluster) as NSString).draw(
+                                at: CGPoint(x: x, y: rowY + baselineOffset), withAttributes: attrs)
+                            col += max(1, w)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Font & Palette Resolution
+
+    private struct FontSet {
+        let regular: UIFont
+        let bold: UIFont
+        let italic: UIFont
+        let boldItalic: UIFont
+        let kern: CGFloat
+
+        func font(bold: Bool, italic: Bool) -> UIFont {
+            switch (bold, italic) {
+            case (false, false): regular
+            case (true, false): self.bold
+            case (false, true): self.italic
+            case (true, true): boldItalic
+            }
+        }
+    }
+
+    private func resolvedFonts() -> FontSet {
+        if let cachedFonts { return cachedFonts }
+        let pt = CGFloat(max(6, fontSize))
+        let base: UIFont
+        if let family = fontFamily, !family.isEmpty,
+           let named = UIFont(name: family, size: pt)
+            ?? UIFontDescriptor(fontAttributes: [.family: family])
+                .matchingFontDescriptors(withMandatoryKeys: [.family]).first
+                .map({ UIFont(descriptor: $0, size: pt) })
+        {
+            base = named
+        } else {
+            base = .monospacedSystemFont(ofSize: pt, weight: .regular)
+        }
+
+        let bold = base.fontDescriptor.withSymbolicTraits(.traitBold).map { UIFont(descriptor: $0, size: pt) }
+            ?? .monospacedSystemFont(ofSize: pt, weight: .bold)
+        let italic = base.fontDescriptor.withSymbolicTraits(.traitItalic).map { UIFont(descriptor: $0, size: pt) }
+            ?? base
+        let boldItalic = base.fontDescriptor.withSymbolicTraits([.traitBold, .traitItalic])
+            .map { UIFont(descriptor: $0, size: pt) } ?? bold
+
+        let sampleWidth = ("M" as NSString).size(withAttributes: [.font: base]).width
+        let kern = cellSize.width - sampleWidth
+        let set = FontSet(regular: base, bold: bold, italic: italic, boldItalic: boldItalic, kern: kern)
+        cachedFonts = set
+        return set
+    }
+
+    private struct ResolvedPalette {
+        let background: UIColor
+        let foreground: UIColor
+        let ansi16: [UIColor]
+        let isDark: Bool
+
+        func resolve(_ color: CmuxGrid.Style.Color, defaultColor: UIColor) -> UIColor {
+            switch color {
+            case .default:
+                return defaultColor
+            case .rgb(let rgb):
+                return UIColor(
+                    red: CGFloat(rgb.red) / 255,
+                    green: CGFloat(rgb.green) / 255,
+                    blue: CGFloat(rgb.blue) / 255,
+                    alpha: 1)
+            case .palette(let index):
+                return paletteColor(index)
+            }
+        }
+
+        private func paletteColor(_ index: Int) -> UIColor {
+            if (0..<ansi16.count).contains(index) {
+                return ansi16[index]
+            }
+            if (16...231).contains(index) {
+                let n = index - 16
+                let r = n / 36
+                let g = (n / 6) % 6
+                let b = n % 6
+                let levels: [CGFloat] = [0, 95, 135, 175, 215, 255]
+                return UIColor(red: levels[r] / 255, green: levels[g] / 255, blue: levels[b] / 255, alpha: 1)
+            }
+            if (232...255).contains(index) {
+                let gray = CGFloat(8 + (index - 232) * 10) / 255
+                return UIColor(red: gray, green: gray, blue: gray, alpha: 1)
+            }
+            return foreground
+        }
+    }
+
+    private func resolvedPalette() -> ResolvedPalette {
+        if let cachedPalette { return cachedPalette }
+        let isDark = traitCollection.userInterfaceStyle != .light
+        var bg: UIColor = isDark ? UIColor(white: 0.08, alpha: 1) : .white
+        var fg: UIColor = isDark ? UIColor(white: 0.92, alpha: 1) : UIColor(white: 0.12, alpha: 1)
+        var ansi: [UIColor] = Self.defaultANSI16
+
+        let config = isDark ? fallbackTheme.dark : fallbackTheme.light
+        for rawLine in config.rendered.split(separator: "\n") {
+            let parts = rawLine.split(separator: "=", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let key = parts[0].trimmingCharacters(in: .whitespaces)
+            let value = parts[1].trimmingCharacters(in: .whitespaces)
+            switch key {
+            case "background":
+                if let c = Self.color(hex: value) { bg = c }
+            case "foreground":
+                if let c = Self.color(hex: value) { fg = c }
+            case "palette":
+                let entry = value.split(separator: "=", maxSplits: 1)
+                if entry.count == 2,
+                   let idx = Int(entry[0].trimmingCharacters(in: .whitespaces)),
+                   (0..<16).contains(idx),
+                   let c = Self.color(hex: entry[1].trimmingCharacters(in: .whitespaces))
+                {
+                    ansi[idx] = c
+                }
+            default:
+                break
+            }
+        }
+
+        if let gridTheme = store.theme {
+            if let rgb = gridTheme.background { bg = Self.color(rgb: rgb) }
+            if let rgb = gridTheme.foreground { fg = Self.color(rgb: rgb) }
+            for (idx, rgb) in gridTheme.palette.prefix(16).enumerated() {
+                ansi[idx] = Self.color(rgb: rgb)
+            }
+        }
+
+        var white: CGFloat = 0
+        let bgDark = bg.getWhite(&white, alpha: nil) ? white < 0.5 : isDark
+        let resolved = ResolvedPalette(background: bg, foreground: fg, ansi16: ansi, isDark: bgDark)
+        cachedPalette = resolved
+        return resolved
+    }
+
+    private static func color(rgb: CmuxGrid.RGB) -> UIColor {
+        UIColor(red: CGFloat(rgb.red) / 255, green: CGFloat(rgb.green) / 255, blue: CGFloat(rgb.blue) / 255, alpha: 1)
+    }
+
+    private static func color(hex: String) -> UIColor? {
+        guard let rgb = CmuxGrid.RGB(hex: hex) else { return nil }
+        return color(rgb: rgb)
+    }
+
+    private static let defaultANSI16: [UIColor] = [
+        UIColor(red: 0.00, green: 0.00, blue: 0.00, alpha: 1),
+        UIColor(red: 0.80, green: 0.24, blue: 0.24, alpha: 1),
+        UIColor(red: 0.25, green: 0.72, blue: 0.35, alpha: 1),
+        UIColor(red: 0.85, green: 0.68, blue: 0.22, alpha: 1),
+        UIColor(red: 0.28, green: 0.54, blue: 0.88, alpha: 1),
+        UIColor(red: 0.74, green: 0.36, blue: 0.78, alpha: 1),
+        UIColor(red: 0.22, green: 0.72, blue: 0.76, alpha: 1),
+        UIColor(red: 0.82, green: 0.82, blue: 0.82, alpha: 1),
+        UIColor(red: 0.45, green: 0.45, blue: 0.48, alpha: 1),
+        UIColor(red: 0.96, green: 0.42, blue: 0.42, alpha: 1),
+        UIColor(red: 0.42, green: 0.88, blue: 0.52, alpha: 1),
+        UIColor(red: 0.98, green: 0.84, blue: 0.40, alpha: 1),
+        UIColor(red: 0.46, green: 0.70, blue: 0.98, alpha: 1),
+        UIColor(red: 0.88, green: 0.54, blue: 0.92, alpha: 1),
+        UIColor(red: 0.40, green: 0.88, blue: 0.92, alpha: 1),
+        UIColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 1),
+    ]
+}

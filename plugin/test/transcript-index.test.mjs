@@ -838,4 +838,73 @@ suite("transcript-index HTTP + SQLite WAL server", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("preserves long user and assistant messages (>4KB) and rebuilds stale schema_version 1 caches", async () => {
+    const root = makeTempDir();
+    const helperDir = join(root, "helper");
+    const allowedDir = join(root, "allowed");
+    mkdirSync(helperDir, { recursive: true });
+    mkdirSync(allowedDir, { recursive: true });
+
+    const transcriptPath = join(allowedDir, "long-messages.jsonl");
+    const longAgyReply = `${"Section A ".repeat(450)}And for alt-screen TUIs, full tail preserved!`;
+    const longClaudeReply = `${"Claude detail ".repeat(420)}End of long Claude reply.`;
+    assert.ok(longAgyReply.length > 4500);
+    assert.ok(longClaudeReply.length > 4500);
+
+    const lines = [
+      agyStepLine({ stepIndex: 1, type: "PLANNER_RESPONSE", content: longAgyReply }),
+      claudeAssistantToolLine({ text: longClaudeReply, uuid: "a-long" }),
+    ];
+    writeFileSync(transcriptPath, `${lines.join("\n")}\n`);
+
+    const srv = startTranscriptIndexServer({
+      directory: helperDir,
+      port: 0,
+      allowRoots: [allowedDir],
+    });
+    try {
+      const { port } = await srv.ready;
+      const first = (await httpGet({
+        port,
+        path: `/v1/tail?path=${encodeURIComponent(transcriptPath)}&limit=10`,
+      })).json();
+      assert.equal(first.rows.length, 2);
+      assert.equal(first.rows[0].text, longAgyReply);
+      assert.equal(first.rows[1].text, longClaudeReply);
+    } finally {
+      srv.close();
+    }
+
+    // Downgrade cached DB to stale schema_version "1" with truncated text, restart, and verify rebuild.
+    const cacheDir = join(helperDir, "transcript-index-cache");
+    const sqliteFile = readdirSync(cacheDir).find((name) => name.endsWith(".sqlite"));
+    assert.ok(sqliteFile);
+    const db = new DatabaseSync(join(cacheDir, sqliteFile));
+    try {
+      db.prepare("UPDATE meta SET value = '1' WHERE key = 'schema_version'").run();
+      const staleRow = JSON.stringify({ seq: 0, byteOff: 0, byteLen: 100, role: "assistant", text: "And fo…" });
+      db.prepare("UPDATE rows SET row_json = ? WHERE seq = 0").run(staleRow);
+    } finally {
+      db.close();
+    }
+
+    const srv2 = startTranscriptIndexServer({
+      directory: helperDir,
+      port: 0,
+      allowRoots: [allowedDir],
+    });
+    try {
+      const { port } = await srv2.ready;
+      const rebuilt = (await httpGet({
+        port,
+        path: `/v1/tail?path=${encodeURIComponent(transcriptPath)}&limit=10`,
+      })).json();
+      assert.equal(rebuilt.rows[0].text, longAgyReply);
+      assert.equal(rebuilt.rows[1].text, longClaudeReply);
+    } finally {
+      srv2.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

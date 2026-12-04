@@ -522,30 +522,32 @@ struct AgentChatSurfaceView: View {
         }
         .padding(.top, topInset)
         .overlay(alignment: .top) {
-            AgentDetailHeaderBackdrop(color: themeColors.background, top: backHeaderTop)
-            KeyedContent(key: headerChromeKey) {
-                AgentDetailHeader(
-                    palette: themePalette,
-                    isExpanded: $isBackHeaderExpanded,
-                    onBack: showsBackButton && !usesVerticalToolbar ? { dismiss() } : nil,
-                    actions: backHeaderActions,
-                    surfaceSwitch: terminalSurfaceSwitch,
-                    title: AgentDetailHeaderTitle(agent),
-                    connectionStatusTitle: headerStatus.recoveryTitle,
-                    catchUp: headerStatus.catchUp,
-                    sessionSettings: sessionSettings,
-                    sessionControls: sessionControls,
-                    attentionCount: console.attentionCount(excluding: agent.id),
-                    controlPlacement: headerControlPlacement)
-            }
-            .equatable()
-            .padding(.horizontal, portraitCoverHeaderFrame == nil ? 12 : 0)
-            .padding(.top, backHeaderTop)
-            .onChange(of: isBackHeaderExpanded) { _, expanded in
-                if !expanded {
-                    isHeaderDrawerOpen = false
-                } else if (sessionSettings?.model ?? "").isEmpty {
-                    Task { await readSessionSettingsFromScreen() }
+            ZStack(alignment: .top) {
+                AgentDetailHeaderBackdrop(color: themeColors.background, top: backHeaderTop)
+                KeyedContent(key: headerChromeKey) {
+                    AgentDetailHeader(
+                        palette: themePalette,
+                        isExpanded: $isBackHeaderExpanded,
+                        onBack: showsBackButton && !usesVerticalToolbar ? { dismiss() } : nil,
+                        actions: backHeaderActions,
+                        surfaceSwitch: terminalSurfaceSwitch,
+                        title: AgentDetailHeaderTitle(agent),
+                        connectionStatusTitle: headerStatus.recoveryTitle,
+                        catchUp: headerStatus.catchUp,
+                        sessionSettings: sessionSettings,
+                        sessionControls: sessionControls,
+                        attentionCount: console.attentionCount(excluding: agent.id),
+                        controlPlacement: headerControlPlacement)
+                }
+                .equatable()
+                .padding(.horizontal, portraitCoverHeaderFrame == nil ? 12 : 0)
+                .padding(.top, backHeaderTop)
+                .onChange(of: isBackHeaderExpanded) { _, expanded in
+                    if !expanded {
+                        isHeaderDrawerOpen = false
+                    } else if (sessionSettings?.model ?? "").isEmpty {
+                        Task { await readSessionSettingsFromScreen() }
+                    }
                 }
             }
         }

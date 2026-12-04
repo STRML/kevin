@@ -1298,6 +1298,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private var paneInputEpoch: Int?
 
     private func synchronizeTextSession() {
+        bindCmuxPaneForNativeScroll()
         let pane = inputController?.liveCmuxPane
         let current = pane.map(ObjectIdentifier.init)
         guard current != documentPane || pane?.inputEpoch != paneInputEpoch else { return }
@@ -1311,6 +1312,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private var touchedHistory = false
 
     private var atLiveEdge: Bool {
+        if historyScrollView.isViewingHistory { return false }
         if dialogUsesAlternateScreen { return true }
         guard let bar = dialogScrollbar, bar.len == UInt64(gridPointMapper.rows), bar.total >= bar.len else { return false }
         return bar.offset == bar.total - bar.len
@@ -1532,30 +1534,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private nonisolated(unsafe) var touchScrollMomentumDisplayLink: CADisplayLink?
     private var touchScrollMomentum: TerminalTouchMomentum?
     private var touchScrollMomentumTimestamp: CFTimeInterval = 0
-    private lazy var slideDriver = TerminalScrollSlideDriver(surface: slideSurface)
-    private nonisolated(unsafe) var slideDisplayLink: CADisplayLink?
-    /// What each of the last display ticks of a slide cost on the main thread,
-    /// in milliseconds, for the frame-budget gate.
-    private(set) var slideTickMilliseconds: [Double] = []
-    /// How many frames the slide has taken off its offset, for the gates.
-    var slideCompensations: Int { slideDriver.compensations }
-    /// Where the main-thread time of the slide's display ticks goes, by what the
-    /// driver asked the view for: calls and milliseconds, for the frame-budget
-    /// gate. Debug builds only, and only inside a tick, so the gesture's own
-    /// calls (begin, drag, learning) are not in it.
-    private(set) var slideProfile: [String: (calls: Int, milliseconds: Double)] = [:]
-    private var profilingTick = false
-    /// How many more display ticks of a slide read the rows after output last
-    /// arrived: the bytes parse a little after they are handed over.
-    private var slideFreshTicks = 0
-    private static let slideFreshTickCount = 6
-    private var slideLearningTask: Task<Void, Never>?
-    private var pinnedStrips: [UIImageView] = []
-    private var pinnedKey: String?
-    /// Where the rows that scroll sit on screen, top and bottom edge; nil when nothing is pinned.
-    private var pinnedBand: (top: CGFloat, bottom: CGFloat)?
-    private let bandMask = CALayer()
-    private let scrollComposite = TerminalScrollCompositeHost()
+    let historyScrollView = TerminalHistoryScrollView()
+    private weak var observedCmuxPane: CmuxPaneAttach?
     /// Where the pointer sat when its scroll began.
     private var pointerScrollLocation: CGPoint?
     /// Presses whose began event was rewritten through armed modifiers, so
@@ -1875,6 +1855,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             return false
         }
         appliedTheme = theme
+        syncHistoryScrollMetrics()
         return true
     }
 
@@ -1889,6 +1870,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         appliedFontSize = clamped
         fittedFontSize = nil
         requestFit()
+        syncHistoryScrollMetrics()
         return true
     }
 
@@ -2005,6 +1987,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         }
         appliedFontFamily = family
         fitAttempt = FitAttempt()
+        syncHistoryScrollMetrics()
         return true
     }
 
@@ -2046,9 +2029,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
 
     func receiveTracked(_ data: Data) {
         terminalSession.receive(data)
-        slideFreshTicks = Self.slideFreshTickCount
         scheduleViewportSnapshot()
-        scheduleSlideLearning()
     }
 
     /// A remounted surface takes over modes already set, which its
@@ -2107,7 +2088,6 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     deinit {
         viewportSnapshotTask?.cancel()
         touchScrollMomentumDisplayLink?.invalidate()
-        slideDisplayLink?.invalidate()
     }
 
     private func scheduleViewportSnapshot(after delay: Duration = .milliseconds(50)) {
@@ -2697,6 +2677,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         // pass reports its grid.
         deferGridReportsForWindowResize()
         super.layoutSubviews()
+        historyScrollView.frame = bounds
+        bringSubviewToFront(historyScrollView)
         reloadInputViewsAfterWindowResize()
         settleSurfaceScaleAfterResize()
     }
@@ -2821,7 +2803,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             }
             // The native single tap waits for double/triple taps to fail.
             // Remember the halt until that decision, even after touches end.
-            touchStoppedMomentum = isTouchScrollMomentumRunning
+            let stoppedNativeMomentum = historyScrollView.stopMomentumIfRunning()
+            touchStoppedMomentum = isTouchScrollMomentumRunning || stoppedNativeMomentum
             stopTouchScrollMomentum()
             touchScrollAccumulator.reset()
         }
@@ -2866,6 +2849,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             return webURL(at: point) != nil
         }
         if gestureRecognizer === touchScrollGesture {
+            guard !usesNativeHistoryScroll else { return false }
             let velocity = touchScrollGesture.velocity(in: self)
             return !hasInlineSelection && abs(velocity.y) > abs(velocity.x)
         }
@@ -3114,7 +3098,6 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         let rows = touchScrollAccumulator.rows(
             for: translationY,
             pointsPerRow: max(8, terminalCellSize.height))
-        slideDrag(by: translationY)
         guard rows != 0 else { return 0 }
         applyScroll(towardOlderContent: rows > 0, rowCount: abs(rows), at: point)
         onTouchScroll?(rows > 0)
@@ -3185,6 +3168,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         touchScrollGesture.cancelsTouchesInView = false
         touchScrollGesture.delegate = self
         addGestureRecognizer(touchScrollGesture)
+
+        installNativeHistoryScroll(directTouch: directTouch)
 
         pointerScrollGesture.delegate = self
         addGestureRecognizer(pointerScrollGesture)
@@ -3526,6 +3511,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         defer { touchedCell = nil; touchedPane = nil; touchedHistory = false }
         if let pane = inputController?.liveCmuxPane, touchedPane === pane, pane.tracksMouse {
             if touchedHistory || !atLiveEdge {
+                historyScrollView.scrollToLiveBottom(animated: true)
                 _ = performBindingAction("scroll_to_bottom")
                 return
             }
@@ -3566,7 +3552,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     /// chase. Whole-screen activation was tried first (#92) and answered every
     /// output-area tap with the keyboard.
     func tapAction(at location: CGPoint) -> TerminalTapAction {
-        if isTouchScrollMomentumRunning { return .haltMomentum }
+        if isTouchScrollMomentumRunning || historyScrollView.isDecelerating { return .haltMomentum }
         if keyboardActivationRegion.contains(location) {
             return .report(raisesKeyboard: true)
         }
@@ -3586,7 +3572,6 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             stopTouchScrollMomentum()
             touchScrollAccumulator.reset()
             onScrollDragBegan?()
-            beginSlide()
         case .changed:
             let space = superview ?? self
             _ = scrollTouch(translationY: gesture.translation(in: space).y)
@@ -3597,7 +3582,6 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             stopTouchScrollMomentum()
             touchScrollAccumulator.reset()
             onScrollDragBegan?()
-            liftSlide(gliding: false)
         default:
             break
         }
@@ -3617,7 +3601,6 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             if gesture.state == .began {
                 stopTouchScrollMomentum()
                 onScrollDragBegan?()
-                beginSlide()
                 let location = gesture.location(in: self)
                 let translation = gesture.translation(in: self)
                 pointerScrollLocation = CGPoint(
@@ -3631,11 +3614,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             gesture.setTranslation(.zero, in: space)
             if gesture.state == .ended {
                 pointerScrollLocation = nil
-                liftSlide(gliding: false)
             }
         default:
             pointerScrollLocation = nil
-            liftSlide(gliding: false)
         }
     }
 
@@ -3643,18 +3624,15 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         guard canScrollCurrentScreen else {
             stopTouchScrollMomentum()
             touchScrollAccumulator.reset()
-            liftSlide(gliding: false)
             return
         }
         guard let momentum = TerminalTouchMomentum(velocity: velocityY) else {
             touchScrollAccumulator.reset()
-            liftSlide(gliding: false)
             return
         }
         stopTouchScrollMomentum()
         touchScrollMomentum = momentum
         touchScrollMomentumTimestamp = 0
-        liftSlide(gliding: true)
         let displayLink = CADisplayLink(
             target: TouchScrollMomentumTicker(self),
             selector: #selector(TouchScrollMomentumTicker.tick(_:)))
@@ -3688,328 +3666,91 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         touchScrollMomentumDisplayLink = nil
         touchScrollMomentum = nil
         touchScrollMomentumTimestamp = 0
-        slideDriver.glideEnded(at: slideClock)
     }
 
-    // MARK: Scroll slide
+    // MARK: Native History Scroll (UIScrollView over TerminalRowStore)
 
-    /// The picture follows the finger at once only where scroll units go to a
-    /// cmux pane, whose grids arrive some tens of milliseconds behind them.
-    private var slidesWithFinger: Bool {
-        TerminalScrollSlideDriver.isEnabled() && isRemoteScrollEnabled && modeTracker.tracksMouse
-            && inputController?.liveCmuxPane != nil
+    private var usesNativeHistoryScroll: Bool {
+        TerminalNativeScroll.isEnabled() && canScrollCurrentScreen
+            && inputController?.liveCmuxPane != nil && historyScrollView.hasContent
     }
 
-    private var slideClock: Duration {
-        .seconds(CACurrentMediaTime())
-    }
-
-    private func profiled<T>(_ key: String, _ body: () -> T) -> T {
-        #if DEBUG
-        guard profilingTick else { return body() }
-        let start = ContinuousClock.now
-        let result = body()
-        let spent = ContinuousClock.now - start
-        let entry = slideProfile[key] ?? (0, 0)
-        slideProfile[key] = (entry.calls + 1, entry.milliseconds
-            + Double(spent.components.seconds) * 1000 + Double(spent.components.attoseconds) / 1e15)
-        return result
-        #else
-        return body()
-        #endif
-    }
-
-    private var slideSurface: TerminalScrollSlideDriver.Surface {
-        .init(
-            rowTexts: { [weak self] in
-                self?.profiled("rowTexts") {
-                    self?.terminalSession.readViewportText()?
-                        .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-                } ?? nil
-            },
-            frameToken: { [weak self] in self?.profiled("frameToken") { self?.presentedFrameToken } ?? nil },
-            rowHeight: { [weak self] in self?.terminalCellSize.height ?? 0 },
-            rows: { [weak self] in self?.terminalGridSize.rows ?? 0 },
-            presentedOffset: { [weak self] in self?.layer.presentation()?.affineTransform().ty ?? 0 },
-            show: { [weak self] offset, easing in
-                self?.profiled("show") { self?.showSlide(offset: offset, easing: easing) }
-            },
-            isEligible: { [weak self] in
-                self?.profiled("isEligible") { self.map { $0.slidesWithFinger && $0.window != nil } ?? false } ?? false
-            },
-            pin: { [weak self] bands in self?.profiled("pin") { self?.pinRows(bands) ?? false } ?? false },
-            rowPixels: { [weak self] row in self?.profiled("rowPixels") { self?.rowPixelHash(row) } ?? nil },
-            outputIsFresh: { [weak self] in
-                guard let self, self.slideFreshTicks > 0 else { return false }
-                self.slideFreshTicks -= 1
-                return true
-            },
-            clampOffset: { [weak self] virtualOffset, rowHeight in
-                self?.profiled("clampOffset") {
-                    self?.scrollComposite.compositedOffset(forVirtualOffset: virtualOffset, rowHeight: rowHeight)
-                        ?? virtualOffset
-                } ?? virtualOffset
-            },
-            onSlideDidBegin: { [weak self] in
-                guard let self else { return }
-                let band = self.activeCompositeBand()
-                self.scrollComposite.captureBaselineIfNeeded(
-                    bodyTop: band.top,
-                    bodyBottom: band.bottom,
-                    rowHeight: self.terminalCellSize.height,
-                    geometryKey: self.compositeGeometryKey(),
-                    snapshot: { [weak self] in self?.snapshotImageUnmasked() })
-            },
-            onCommitShift: { [weak self] shift, rowHeight, bands in
-                guard let self else { return }
-                let mapper = self.gridPointMapper
-                let rows = self.terminalGridSize.rows
-                let band: (top: CGFloat, bottom: CGFloat) = bands.isEmpty
-                    ? self.activeCompositeBand()
-                    : (
-                        bands.top > 0 ? mapper.gridOrigin.y + CGFloat(bands.top) * mapper.cellSize.height : 0,
-                        bands.bottom > 0
-                            ? mapper.gridOrigin.y + CGFloat(rows - bands.bottom) * mapper.cellSize.height
-                            : self.bounds.height
-                    )
-                self.scrollComposite.didCommitShift(
-                    rows: shift,
-                    rowHeight: rowHeight,
-                    bodyTop: band.top,
-                    bodyBottom: band.bottom,
-                    geometryKey: self.compositeGeometryKey(),
-                    snapshot: nil,
-                    refreshBaseline: false)
-                if self.scrollComposite.needsBaselineRefresh {
-                    self.scheduleCompositeBaselineRefresh(band: band, rowHeight: rowHeight)
-                }
-            },
-            onInvalidateComposite: { [weak self] in
-                self?.compositeBaselineRefreshTask?.cancel()
-                self?.compositeBaselineRefreshTask = nil
-                self?.scrollComposite.purge(removeContainer: false)
-            })
-    }
-
-    private func activeCompositeBand() -> (top: CGFloat, bottom: CGFloat) {
-        if let pinnedBand { return pinnedBand }
-        let mapper = gridPointMapper
-        let top = mapper.gridOrigin.y
-        let bottom = min(bounds.height, top + CGFloat(terminalGridSize.rows) * mapper.cellSize.height)
-        return (top, max(top, bottom))
-    }
-
-    private func compositeGeometryKey() -> String {
-        "\(Int(bounds.width.rounded()))x\(Int(bounds.height.rounded()))|\(terminalGridSize.columns)x\(terminalGridSize.rows)|\(Int((terminalCellSize.height * 100).rounded()))"
-    }
-
-    private var compositeBaselineRefreshTask: Task<Void, Never>?
-
-    private func scheduleCompositeBaselineRefresh(band: (top: CGFloat, bottom: CGFloat), rowHeight: CGFloat) {
-        guard compositeBaselineRefreshTask == nil else { return }
-        compositeBaselineRefreshTask = Task { @MainActor [weak self] in
-            defer { self?.compositeBaselineRefreshTask = nil }
-            try? await Task.sleep(for: .milliseconds(32))
-            guard let self, self.window != nil, self.scrollComposite.needsBaselineRefresh else { return }
-            self.scrollComposite.captureBaselineIfNeeded(
-                bodyTop: band.top,
-                bodyBottom: band.bottom,
-                rowHeight: rowHeight,
-                geometryKey: self.compositeGeometryKey(),
-                snapshot: { [weak self] in self?.snapshotImageUnmasked() })
-        }
-    }
-
-    private func snapshotImageUnmasked() -> UIImage? {
-        TerminalScrollCompositeHost.unmaskedSnapshot(of: self) {
-            guard window != nil, bounds.width > 0, bounds.height > 0 else { return nil }
-            let format = UIGraphicsImageRendererFormat()
-            format.opaque = true
-            let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
-            return renderer.image { _ in
-                drawHierarchy(in: bounds, afterScreenUpdates: false)
-            }
-        }
-    }
-
-    func beginSlide() {
-        guard slidesWithFinger else { return }
-        slideDriver.begin(at: slideClock)
-        if slideDriver.needsTicks, superview?.backgroundColor == nil {
-            superview?.backgroundColor = cornerColor()
-        }
-        startSlideTicks()
-    }
-
-    /// Which rows a scroll leaves in place is learned from output that scrolls
-    /// the screen with no finger on it, so the first touch already knows.
-    private func scheduleSlideLearning() {
-        guard slidesWithFinger, slideLearningTask == nil else { return }
-        slideLearningTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(80))
+    private func installNativeHistoryScroll(directTouch: NSNumber) {
+        historyScrollView.frame = bounds
+        historyScrollView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        historyScrollView.onDragBegan = { [weak self] in
             guard let self else { return }
-            self.slideLearningTask = nil
-            self.slideDriver.learn()
+            self.dialogInteraction?.clear()
+            self.stopTouchScrollMomentum()
+            self.touchScrollAccumulator.reset()
+            self.onScrollDragBegan?()
+            self.inputController?.liveCmuxPane?.beginNativeScrollDrag()
         }
-    }
-
-    private func slideDrag(by points: CGFloat) {
-        guard slidesWithFinger else { return }
-        slideDriver.drag(by: points, at: slideClock)
-    }
-
-    func liftSlide(gliding: Bool) {
-        slideDriver.lift(gliding: gliding, at: slideClock)
-    }
-
-    private func startSlideTicks() {
-        guard slideDisplayLink == nil, slideDriver.needsTicks else { return }
-        let link = CADisplayLink(
-            target: ScrollSlideTicker(self), selector: #selector(ScrollSlideTicker.tick(_:)))
-        slideDisplayLink = link
-        link.add(to: .main, forMode: .common)
-    }
-
-    fileprivate func slideTick(_ link: CADisplayLink) {
-        let start = ContinuousClock.now
-        profilingTick = true
-        let needsMore = slideDriver.tick(at: .seconds(link.timestamp))
-        profilingTick = false
-        let spent = ContinuousClock.now - start
-        slideTickMilliseconds.append(Double(spent.components.seconds) * 1000 + Double(spent.components.attoseconds) / 1e15)
-        if slideTickMilliseconds.count > 600 { slideTickMilliseconds.removeFirst(300) }
-        guard !needsMore else { return }
-        link.invalidate()
-        slideDisplayLink = nil
-    }
-
-    private func showSlide(offset: CGFloat, easing: Bool) {
-        superview?.clipsToBounds = true
-        let target = CGAffineTransform(translationX: 0, y: offset)
-        let band = activeCompositeBand()
-        guard easing else {
-            layer.removeAllAnimations()
-            transform = target
-            if offset == 0 { removePinnedStrips() } else { moveBandMask(to: offset, easing: false) }
-            scrollComposite.layout(
-                in: superview, relativeTo: self, offset: offset, bodyTop: band.top, bodyBottom: band.bottom)
-            return
+        historyScrollView.onRequestRemoteScroll = { [weak self] older in
+            guard let self, self.isRemoteScrollEnabled else { return }
+            self.inputController?.liveCmuxPane?.requestNativeScroll(older: older, lines: 1)
+            self.onTouchScroll?(older)
         }
-        moveBandMask(to: offset, easing: true)
-        UIView.animate(
-            withDuration: 0.12, delay: 0,
-            options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
-        ) {
-            self.transform = target
-            self.scrollComposite.layout(
-                in: self.superview, relativeTo: self, offset: offset, bodyTop: band.top, bodyBottom: band.bottom,
-                animated: true)
-        } completion: { [weak self] _ in
-            guard let self, self.transform.ty == 0 else { return }
-            self.removePinnedStrips()
-            self.scrollComposite.layout(
-                in: self.superview, relativeTo: self, offset: 0, bodyTop: band.top, bodyBottom: band.bottom)
-        }
-    }
+        addSubview(historyScrollView)
 
-    /// Keeps the rows a scroll leaves in place where they are: pictures of
-    /// them, cut from the frame on screen, sit over the sliding view at the
-    /// places they belong, and the rows between slide beneath them.
-    private func pinRows(_ bands: TerminalPinnedBands) -> Bool {
-        guard !bands.isEmpty else {
-            removePinnedStrips()
+        let pan = historyScrollView.panGestureRecognizer
+        pan.allowedTouchTypes = [directTouch]
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = false
+        historyScrollView.scrollView.shouldBeginPan = { [weak self] gesture in
+            guard let self, self.usesNativeHistoryScroll, !self.hasInlineSelection else { return false }
+            let velocity = gesture.velocity(in: self)
+            guard abs(velocity.y) > abs(velocity.x) else { return false }
+            self.dialogInteraction?.clear()
             return true
         }
-        guard let superview, bounds.width > 0 else { return false }
-        let rows = terminalGridSize.rows
-        let texts = terminalSession.readViewportText()?
-            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init) ?? []
-        let held = texts.prefix(bands.top) + texts.suffix(bands.bottom)
-        let key = "\(bands.top)|\(bands.bottom)|\(rows)|\(bounds.size)|" + held.joined(separator: "\n")
+        if let inlineSelectionPan {
+            pan.require(toFail: inlineSelectionPan)
+        }
+        addGestureRecognizer(pan)
+    }
+
+    private func bindCmuxPaneForNativeScroll() {
+        let pane = inputController?.liveCmuxPane
+        guard pane !== observedCmuxPane else { return }
+        observedCmuxPane?.onGridReceived = nil
+        observedCmuxPane = pane
+        historyScrollView.reset()
+        guard let pane else { return }
+        syncHistoryScrollMetrics()
+        if let existing = pane.currentGrid {
+            historyScrollView.ingest(existing)
+        }
+        pane.onGridReceived = { [weak self] grid in
+            self?.ingestCmuxGridForNativeScroll(grid)
+        }
+    }
+
+    private func ingestCmuxGridForNativeScroll(_ grid: CmuxGrid) {
+        syncHistoryScrollMetrics()
+        historyScrollView.ingest(grid)
+    }
+
+    private func syncHistoryScrollMetrics() {
         let mapper = gridPointMapper
-        let cell = mapper.cellSize.height
-        let topHeight = bands.top > 0 ? mapper.gridOrigin.y + CGFloat(bands.top) * cell : 0
-        let bottomTop = mapper.gridOrigin.y + CGFloat(rows - bands.bottom) * cell
-        let bottomHeight = bands.bottom > 0 ? bounds.height - bottomTop : 0
-        if key != pinnedKey || pinnedStrips.isEmpty {
-            removePinnedStrips()
-            guard let image = snapshotImage() else { return false }
-            for (y, height) in [(CGFloat(0), topHeight), (bottomTop, bottomHeight)] where height > 0 {
-                let scale = image.scale
-                let crop = CGRect(x: 0, y: y * scale, width: image.size.width * scale, height: height * scale)
-                guard let piece = image.cgImage?.cropping(to: crop) else {
-                    removePinnedStrips()
-                    return false
-                }
-                let strip = UIImageView(image: UIImage(cgImage: piece, scale: scale, orientation: .up))
-                strip.isUserInteractionEnabled = false
-                strip.layer.zPosition = layer.zPosition + 1
-                pinnedStrips.append(strip)
-                superview.insertSubview(strip, aboveSubview: self)
-            }
-            pinnedKey = key
-        }
-        pinnedBand = (topHeight, bands.bottom > 0 ? bottomTop : bounds.height)
-        moveBandMask(to: transform.ty, easing: false)
-        let origin = CGPoint(x: center.x - bounds.width / 2, y: center.y - bounds.height / 2)
-        var next = pinnedStrips.makeIterator()
-        for (y, height) in [(CGFloat(0), topHeight), (bottomTop, bottomHeight)] where height > 0 {
-            next.next()?.frame = CGRect(x: origin.x, y: origin.y + y, width: bounds.width, height: height)
-        }
-        return true
+        historyScrollView.updateMetrics(
+            gridOrigin: mapper.gridOrigin,
+            cellSize: mapper.cellSize,
+            columns: terminalGridSize.columns,
+            rows: terminalGridSize.rows,
+            fontSize: fittedFontSize ?? appliedFontSize,
+            fontFamily: appliedFontFamily,
+            theme: appliedTheme)
     }
 
-    /// The sliding picture shows only between the pinned bands: its own copies
-    /// of the header and the input box would otherwise travel through the body
-    /// beside the still ones. The mask is in the picture's own space: the part
-    /// of the picture's own body (between its pinned rows) that lands inside the
-    /// band on screen, so for an offset d it is the band shifted back by d and
-    /// cut to the body, and none of the picture's pinned pixels are in it.
-    private func moveBandMask(to offset: CGFloat, easing: Bool) {
-        guard let band = pinnedBand else { return }
-        let top = max(band.top, band.top - offset)
-        let bottom = max(top, min(band.bottom, band.bottom - offset))
-        let frame = CGRect(x: 0, y: top, width: bounds.width, height: bottom - top)
-        let from = bandMask.presentation()?.position.y ?? bandMask.position.y
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        bandMask.backgroundColor = UIColor.black.cgColor
-        bandMask.removeAllAnimations()
-        bandMask.frame = frame
-        if layer.mask !== bandMask { layer.mask = bandMask }
-        CATransaction.commit()
-        guard easing else { return }
-        let ease = CABasicAnimation(keyPath: "position.y")
-        ease.fromValue = from
-        ease.toValue = bandMask.position.y
-        ease.duration = 0.12
-        ease.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        bandMask.add(ease, forKey: "ease")
-    }
-
-    private func removePinnedStrips() {
-        pinnedStrips.forEach { $0.removeFromSuperview() }
-        pinnedStrips = []
-        pinnedKey = nil
-        pinnedBand = nil
-        bandMask.removeAllAnimations()
-        layer.mask = nil
-    }
-
-    /// Drops transient UI snapshot strips, display links, and pending tasks when
+    /// Drops transient tile bitmaps, display links, and pending tasks when
     /// a retained surface moves offscreen.
     func pauseOffscreenResources() {
-        removePinnedStrips()
-        compositeBaselineRefreshTask?.cancel()
-        compositeBaselineRefreshTask = nil
-        scrollComposite.purge(removeContainer: true)
+        observedCmuxPane?.onGridReceived = nil
+        observedCmuxPane = nil
+        historyScrollView.purgeTiles()
         stopTouchScrollMomentum()
         touchScrollAccumulator.reset()
-        slideDisplayLink?.invalidate()
-        slideDisplayLink = nil
-        slideLearningTask?.cancel()
-        slideLearningTask = nil
-        slideFreshTicks = 0
         viewportSnapshotTask?.cancel()
         viewportSnapshotTask = nil
         viewportSnapshotDeadline = nil
@@ -4061,6 +3802,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
 
     private func reliableInputDidBegin() {
         dialogInteraction?.clear()
+        historyScrollView.scrollToLiveBottom(animated: false)
         stopTouchScrollMomentum()
         touchScrollAccumulator.reset()
     }
@@ -4125,7 +3867,6 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
     /// 8×16 default.
     func terminalDidResize(_ size: TerminalGridMetrics) {
         dialogInteraction?.clear()
-        scrollComposite.purge(removeContainer: false)
         terminalGridSize = (Int(size.columns), Int(size.rows))
         hasTerminalGridMetrics = true
         guard size.cellWidthPixels > 0, size.cellHeightPixels > 0 else { return }
@@ -4136,6 +3877,7 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
         terminalCellSize = CGSize(
             width: CGFloat(size.cellWidthPixels) / scale,
             height: CGFloat(size.cellHeightPixels) / scale)
+        syncHistoryScrollMetrics()
         finishFitMetrics()
         if window != nil && !defersLayoutForKeyboardTransition
             && callbackBridge.gridReportPhase == .live
@@ -4156,20 +3898,6 @@ extension HeelerTerminalView: TerminalSurfaceOpenURLDelegate,
 
     func terminalDidDetachSurface() {
         removeOrphanedSurfaceLayers()
-    }
-}
-
-@MainActor
-private final class ScrollSlideTicker: NSObject {
-    private weak var terminal: HeelerTerminalView?
-
-    init(_ terminal: HeelerTerminalView) {
-        self.terminal = terminal
-    }
-
-    @objc func tick(_ displayLink: CADisplayLink) {
-        guard let terminal else { return displayLink.invalidate() }
-        terminal.slideTick(displayLink)
     }
 }
 

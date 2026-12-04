@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { compactTranscriptRecord } from "./compact.js";
 import { dbPathForTranscript } from "./paths.js";
 
-const SCHEMA_VERSION = "1";
+const SCHEMA_VERSION = "2";
 const ANCHOR_BYTES = 4096;
 const CHUNK_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_OPEN_DBS = 64;

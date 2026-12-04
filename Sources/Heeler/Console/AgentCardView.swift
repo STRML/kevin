@@ -307,41 +307,36 @@ struct AgentCardView: View {
         hasRepoBlock: Bool,
         truncatesLeft: Bool
     ) -> some View {
-        let cluster = HStack(alignment: .firstTextBaseline, spacing: 0) {
+        let hasFolderPrefixSlash = segments.repo != nil || (segments.workspace != nil && agent.repositoryCheckout != nil)
+        let cluster = HStack(alignment: .center, spacing: 0) {
             if let workspace = segments.workspace {
                 Text(verbatim: workspace)
-                    .font(.caption2)
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(
+                        Color.primary.opacity(0.11),
+                        in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .padding(.trailing, hasRepoBlock || segments.host != nil ? 5 : 0)
                     .layoutPriority(0.8)
-            }
-            if segments.workspace != nil, segments.repo != nil {
-                Text(verbatim: RenderedToken.separator.text)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
             }
             if let repo = segments.repo {
                 Text(verbatim: repo)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(.system(.caption2, design: .monospaced).weight(.medium))
+                    .foregroundStyle(.primary.opacity(0.84))
                     .lineLimit(1)
                     .layoutPriority(0.9)
             }
             if let visibleFolder {
-                let prefix = if segments.repo != nil || (segments.workspace != nil && agent.repositoryCheckout != nil) {
-                    "/"
-                } else if segments.workspace != nil {
-                    RenderedToken.separator.text
-                } else {
-                    ""
-                }
-                Text(verbatim: "\(prefix)\(visibleFolder)")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                Text(verbatim: hasFolderPrefixSlash ? "/\(visibleFolder)" : visibleFolder)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(hasFolderPrefixSlash ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.secondary))
                     .lineLimit(1)
                     .layoutPriority(0.3)
             }
-            if let host = segments.host, segments.workspace != nil || hasRepoBlock {
+            if segments.host != nil, hasRepoBlock {
                 Text(verbatim: RenderedToken.separator.text)
                     .font(.caption2)
                     .foregroundStyle(.tertiary)

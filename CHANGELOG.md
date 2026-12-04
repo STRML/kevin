@@ -7,6 +7,23 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 
 ## [Unreleased]
 
+## [Kevin 0.1.18 (Build 59)]
+
+### Added
+
+- Native `UIScrollView` terminal history scrolling (`TerminalHistoryScrollView` + `TerminalRowStore`) replacing the transform/snapshot slide driver: renders 16-row CoreText tiles directly from `CmuxGrid` spans for 120 Hz native inertia and rubber-banding across up to 5,000 primary-screen scrollback rows (2,000 loaded on attach) and stitched alternate-screen canvases with atomic upward-prepend offset locking and fixed pinned header/footer bands.
+- Faster `cmux` remote wheel path (`CmuxHostLoop` caches recent mouse/alt-screen state to skip redundant blocking replays before each scroll, boosts polling to 60 Hz / 50 Hz emit, and removes the 3-notch deadzone for native scroll prefetch).
+
+### Changed
+
+- Pinned the quick-key bar toggle to the far left whether the input box is shown or hidden (left-to-right order beside the input box is now toggle, microphone, plus).
+- Styled workspace names on Agents list line 2 as compact rounded chips distinct from crisp monospaced repo/folder names and quiet tertiary host names.
+
+### Fixed
+
+- Fixed a misplaced grey horizontal backdrop bar appearing across the middle of portrait Chat screens by wrapping `AgentDetailHeaderBackdrop` and `AgentDetailHeader` in `ZStack(alignment: .top)`.
+- Raised the Host Helper (`0.5.26`) projected transcript text cap for `user` and `assistant` messages from 4 KB to 128 KB (with automatic SQLite index schema v2 rebuild) so long replies no longer truncate mid-sentence.
+
 ## [Kevin 0.1.18 (Builds 57-58)]
 
 ### Changed

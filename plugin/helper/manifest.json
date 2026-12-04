@@ -1,5 +1,5 @@
 {
-  "version": "0.5.25",
+  "version": "0.5.26",
   "files": [
     {
       "path": "cmux/detail.js",
@@ -375,7 +375,7 @@
     },
     {
       "path": "transcript-index/compact.js",
-      "sha256": "23b0f8a4d4b550743b1c519fc6f840af35c8ff8801035f6c6fb48c7513f04e8f"
+      "sha256": "97e9d2a60212fc81d2c63e763bf42bf067f70f78789fe14d4d0c157e6158b217"
     },
     {
       "path": "transcript-index/index.js",
@@ -391,7 +391,7 @@
     },
     {
       "path": "transcript-index/store.js",
-      "sha256": "24d77a83821f6da371df3df3c84cfb31fd018e3986abf100f7f573918b072944"
+      "sha256": "0a3fcdc9f7eab1108a7fce308541dafb38823503f39fd42a8928b4d0f9b0b399"
     },
     {
       "path": "transcript-index/swarm.js",
@@ -431,7 +431,7 @@
     },
     {
       "path": "version.json",
-      "sha256": "49544badec4a673412527f525f89f425ed10a2d51d1d030942c1a191380049c8"
+      "sha256": "40c42dee15e4934639a10addf6828848b455bdfef6b0ba09e6e208123d3160c9"
     }
   ]
 }

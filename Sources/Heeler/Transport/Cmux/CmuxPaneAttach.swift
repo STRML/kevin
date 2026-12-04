@@ -83,6 +83,8 @@ final class CmuxPaneAttach {
     private var encoder = CmuxGridEncoder()
     private var pendingGrid: CmuxGrid?
     private var lastGrid: CmuxGrid?
+    var onGridReceived: (@MainActor (CmuxGrid) -> Void)?
+    var currentGrid: CmuxGrid? { lastGrid }
     /// The screen the renderer last read, and the pane row at its top.
     private var shown: (grid: CmuxGrid, top: Int)?
     /// Predicted echo, where the Host fences typed input and a locator reads the program's editor.
@@ -347,6 +349,23 @@ final class CmuxPaneAttach {
         prediction?.acceptPaste()
     }
 
+    func requestNativeScroll(older: Bool, lines: Int = 1) {
+        guard !closed, lines > 0, lastGrid?.takesWheel == true, let shown else { return }
+        prediction?.reset()
+        let col = max(0, shown.grid.columns / 2)
+        let row = max(0, shown.grid.rows / 2)
+        for _ in 0..<(lines * CmuxWheel.notchesPerLine) {
+            wheel.turn(older: older, column: col, row: row, at: now())
+        }
+        cancelUnwantedUnit()
+        sendScroll()
+    }
+
+    func beginNativeScrollDrag() {
+        guard !closed else { return }
+        forgetWheel()
+    }
+
     /// A scroll gesture's bytes. The terminal view writes arrow keys for one
     /// on an alternate screen, which must not move a menu's selection, so only
     /// wheel reports count.
@@ -588,6 +607,7 @@ final class CmuxPaneAttach {
         let before = lastGrid
         let isNewer = sequence > lastSequence
         lastGrid = grid
+        onGridReceived?(grid)
         if isNewer {
             lastSequence = sequence
             prediction?.received(grid, sequence: sequence)
@@ -753,7 +773,7 @@ struct CmuxWheel {
         let input: CmuxPaneAttach.Input
     }
 
-    private static let notchesPerLine = 3
+    static let notchesPerLine = 3
     /// Lines of finger travel that may wait ahead of what was dispatched.
     private static let backlogLines = 4
     /// For wheel reports that come with no drag to say when one starts: after
