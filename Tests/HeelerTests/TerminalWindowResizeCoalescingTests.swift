@@ -1,6 +1,7 @@
 import Foundation
 import GhosttyTerminal
 import Testing
+import UIKit
 
 @testable import Heeler
 
@@ -209,5 +210,68 @@ struct TerminalWindowResizeCoalescingTests {
         #expect(
             !TerminalKeyboardInset.windowOwnsKeyboard(
                 isKeyWindow: true, isSceneKeyWindow: true, activationState: .background))
+    }
+
+    @MainActor
+    @Test func keyboardDidHideReconcilesStaleInsetAndConfirmsDismissalImmediately() async {
+        let center = NotificationCenter()
+        var windowKeyboardHeight: CGFloat? = 300
+        let inset = TerminalKeyboardInset(
+            notificationCenter: center,
+            measure: { frame in frame.height },
+            measureWindowKeyboard: { windowKeyboardHeight },
+            sleep: { _ in })
+
+        center.post(
+            name: UIResponder.keyboardWillShowNotification,
+            object: nil,
+            userInfo: [
+                UIResponder.keyboardFrameEndUserInfoKey: CGRect(x: 0, y: 500, width: 390, height: 300),
+                UIResponder.keyboardAnimationDurationUserInfoKey: TimeInterval(0),
+            ])
+        await Task.yield()
+        await Task.yield()
+        #expect(inset.height == 300)
+
+        // Another window hiding (or keyboard still measured up) must not clear this inset.
+        windowKeyboardHeight = nil
+        center.post(name: UIResponder.keyboardDidHideNotification, object: nil)
+        #expect(inset.height == 300)
+
+        // Once our window reports zero keyboard coverage, didHide reconciles immediately
+        // even if keyboardWillHideNotification was missed (interactive dismiss).
+        windowKeyboardHeight = 0
+        center.post(name: UIResponder.keyboardDidHideNotification, object: nil)
+        #expect(inset.height == 0)
+        #expect(inset.isSoftwareKeyboardDismissed)
+    }
+
+    @MainActor
+    @Test func reconcileDismissedIfNeededClearsStaleHeightOnlyWhenWindowReportsZero() async {
+        let center = NotificationCenter()
+        var windowKeyboardHeight: CGFloat? = 280
+        let inset = TerminalKeyboardInset(
+            notificationCenter: center,
+            measure: { frame in frame.height },
+            measureWindowKeyboard: { windowKeyboardHeight },
+            sleep: { _ in })
+
+        center.post(
+            name: UIResponder.keyboardWillShowNotification,
+            object: nil,
+            userInfo: [
+                UIResponder.keyboardFrameEndUserInfoKey: CGRect(x: 0, y: 520, width: 390, height: 280),
+                UIResponder.keyboardAnimationDurationUserInfoKey: TimeInterval(0),
+            ])
+        await Task.yield()
+        await Task.yield()
+        #expect(inset.height == 280)
+
+        inset.reconcileDismissedIfNeeded()
+        #expect(inset.height == 280)
+
+        windowKeyboardHeight = 0
+        inset.reconcileDismissedIfNeeded()
+        #expect(inset.height == 0)
     }
 }

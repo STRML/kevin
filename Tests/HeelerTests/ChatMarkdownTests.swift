@@ -751,6 +751,70 @@ struct ChatMarkdownTests {
         #expect(blocks == [ChatMarkdownBlock(kind: .paragraph, content: AttributedString(source), text: source)])
     }
 
+    @Test("Syntax highlighter tokenizes Swift, JSON, shell, and diff blocks cleanly")
+    func codeSyntaxHighlighting() {
+        #expect(ChatCodeSyntaxHighlighter.canonicalLanguage("Swift") == "swift")
+        #expect(ChatCodeSyntaxHighlighter.canonicalLanguage("tsx") == "javascript")
+        #expect(ChatCodeSyntaxHighlighter.canonicalLanguage("py") == "python")
+        #expect(ChatCodeSyntaxHighlighter.canonicalLanguage("plaintext") == nil)
+        #expect(ChatCodeSyntaxHighlighter.canonicalLanguage(nil) == nil)
+
+        let swift = """
+            @MainActor
+            func compute(count: Int) -> String {
+                // fast path
+                return "ok \\(count)"
+            }
+            """
+        let swiftSpans = ChatCodeSyntaxHighlighter.tokenize(swift, family: .swift)
+        #expect(swiftSpans.contains { $0.kind == .attribute })
+        #expect(swiftSpans.contains { $0.kind == .keyword })
+        #expect(swiftSpans.contains { $0.kind == .typeName })
+        #expect(swiftSpans.contains { $0.kind == .comment })
+        #expect(swiftSpans.contains { $0.kind == .string })
+
+        let highlighted = ChatCodeSyntaxHighlighter.highlight(AttributedString(swift), language: "swift")
+        #expect(String(highlighted.characters) == swift)
+        #expect(highlighted.runs.contains { $0.foregroundColor != nil })
+
+        let untagged = ChatCodeSyntaxHighlighter.highlight(AttributedString(swift), language: nil)
+        #expect(untagged.runs.allSatisfy { $0.foregroundColor == nil })
+
+        let json = #"{"name": "kevin", "build": 62, "valid": true}"#
+        let jsonSpans = ChatCodeSyntaxHighlighter.tokenize(json, family: .json)
+        #expect(jsonSpans.contains { $0.kind == .typeName })
+        #expect(jsonSpans.contains { $0.kind == .string })
+        #expect(jsonSpans.contains { $0.kind == .number })
+        #expect(jsonSpans.contains { $0.kind == .keyword })
+
+        let diff = """
+            @@ -1,2 +1,2 @@
+            -old line
+            +new line
+            """
+        let diffSpans = ChatCodeSyntaxHighlighter.tokenize(diff, family: .diff)
+        #expect(diffSpans.map(\.kind) == [.typeName, .diffRemoved, .diffAdded])
+    }
+
+    @Test("Code render cache keys by canonical language and preserves image links")
+    @MainActor
+    func codeRenderCacheHighlightsAndPreservesLinks() {
+        let cache = ChatMarkdownRenderCache(maximumEntries: 8, observesMemoryWarning: false)
+        let swift = AttributedString("let path = \"shot.png\"")
+        let highlighted = cache.renderedCode(swift, language: "swift", opensImages: false, enablesFileLinks: false)
+        #expect(highlighted.runs.contains { $0.foregroundColor != nil })
+        #expect(cache.count == 1)
+
+        // Same canonical family alias hits the cache.
+        _ = cache.renderedCode(swift, language: "Swift", opensImages: false, enablesFileLinks: false)
+        #expect(cache.count == 1)
+
+        // Plaintext without links bypasses highlighting and caching.
+        let plain = cache.renderedCode(swift, language: nil, opensImages: false, enablesFileLinks: false)
+        #expect(plain.runs.allSatisfy { $0.foregroundColor == nil })
+        #expect(cache.count == 1)
+    }
+
     @Test("A source of exactly 48 KB still parses; one byte more does not")
     func sizeBoundary() throws {
         let head = "# Head\n\n"

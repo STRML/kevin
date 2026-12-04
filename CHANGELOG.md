@@ -7,6 +7,28 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 
 ## [Unreleased]
 
+## [Kevin 0.1.18 (Build 62)]
+
+### Changed
+
+- Updated the Kevin app icon (`AppIcon.icon`) to the README mascot artwork (smug curly-haired Kevin dog with red collar, gold K tag, and crisp white sticker outline) on matching `#26303B` slate background.
+- Improved Composer input pill spacing and corner geometry: increased gap between the input pill and the bottom agent switcher hairline (`inputBottomInset` 6-7 pt instead of 1-2 pt), added comfortable vertical text padding inside the pill (`editorVerticalInset` 10 pt), and clipped the input container to a continuous 22 pt rounded rectangle so multiline drafts never crowd the top-right corner or touch the bottom border.
+- Polished Chat mode readability and craft while preserving Kevin's compact density:
+  - Bordered fenced code blocks (`0.5 pt` hairline on matte raised surface) with a compact language header bar, one-tap **Copy** pill (`Copied` confirmation), horizontal scrolling for wide lines without breaking vertical scroll, and lightweight adaptive syntax highlighting (`ChatCodeSyntaxHighlighter`).
+  - Compact bordered tool-group summary pills (`+N -M` right-aligned) and distinct red-tinted breakout styling for failed tool calls and failed groups so blockers stand out immediately without wasted whitespace.
+  - Expanded reasoning now renders full Markdown in quieter footnote typography behind a `1.5 pt` leading guide rail, and live `Working for ...` turn headers carry a subtle GPU-driven luminance shimmer (respecting Reduce Motion).
+  - Added a horizontally centered Liquid Glass scroll-to-bottom (`↓`) button (`ChatJumpToLatestButton`) docked cleanly above the composer whenever scrolled away from the latest message, wired to `ChatTimelineController.jumpToLatest()`.
+
+### Fixed
+
+- Fixed Chat messages still ellipsizing at 4,095 characters: bumped `HostHelperCompatibility.bundled` and `plugin/test-vectors/host-helper-version-v1.json` from `0.5.25` to `0.5.26` so Kevin detects outdated `0.5.25` Host Helpers and installs `0.5.26` (raising the `user`/`assistant` text cap to 128 KB and automatically rebuilding stale schema v1 SQLite caches).
+- Fixed interactive approval and `ask_question` prompts falling back to `"Waiting for Input: Chat needs one verified, unanswered request."` over the Host Helper projected transcript index (`ProjectedTranscriptSource`): open trailing user-gated tool-call rows (`run_command`, `edit_file`, `write_file`, `ask_question`, `AskUserQuestion`, `ExitPlanMode`, `Bash`, `Edit`, `Write`) now hydrate their raw JSONL line via `/v1/blob` so `BlockedRequestMatch` sees full untruncated commands, diffs, and structured questions, and synthesized historical Antigravity tool rows now map `CommandLine`, `Path`, `Query`, `Url`, and `DirectoryPath` instead of only `summary`.
+- Reduced main-thread UI lag across Terminal, Agents list, and Swarms: deferred live 50 Hz `TerminalRowStore.ingest` and `CATransaction` layout churn while the history overlay is hidden at the live bottom edge (`ingestLive` flushes lazily on drag), replaced the 5-variant nested `ViewThatFits` on every Agents list row with a single-pass `HStack`, lowered `SolvingOrbView`'s badge redraw cadence from 30 Hz to 12 Hz, gated `SwarmNativeHiveView` polling on `isActive`, and eliminated per-member `ISO8601DateFormatter` allocations in `SwarmRoomsClient`.
+- Fixed a crash (`EXC_BREAKPOINT` in `TerminalHistoryScrollView.renderVisibleTiles`) when a resize or rotation shrank `bodyRows` below the current `contentOffset.y` while `scrollView.frame` updated inside `layoutScrollGeometry`.
+- Added an explicit device/interface rotation handler on `HeelerTerminalView` (`UIDevice.orientationDidChangeNotification` + `windowScene.interfaceOrientation`) that resets width-fit attempts, forces a post-animation relayout and Ghostty surface redraw at 0.18 s and 0.45 s, and re-delivers the settled grid to the Host so rotating the phone fits the terminal without switching agents.
+- Fixed repeated lines (such as `> /compact`, Claude Code sticky prompt rows, and horizontal rules) during alternate-screen scrolling (`TerminalRowStore`, `TerminalHistoryScrollView`, `CmuxWheel`): joint shift-and-band detection now discovers and updates dynamic sticky top turn headers and footers with ticking Swarm/Agent/clock rows mid-scroll, reconciles pinned band growth and shrinkage with exact `contentOffset.y` locking (`pinnedTopOffsetAdjustment`), self-heals leaked chrome in overlap rows, and feeds alternate-screen shift detection into `CmuxWheel` when chrome rows outvote the scrolling body.
+- Hardened keyboard-dismissal terminal resizing (`TerminalKeyboardInset`, `AgentTerminalView`, `TerminalHistoryScrollView`, `CmuxPaneAttach`, `CmuxHostLoop`): observes `keyboardDidHideNotification` and reconciles stale height on `.hidden` transitions, refreshes scroll overlay geometry on local grid-size changes, adds bounded server-size convergence retries in `CmuxPaneAttach` when `cmux` returns a stale grid size after a resize, triggers immediate `renew_at` with a 3 s convergence window after `terminal.size_policy.set` promotion, and briefly nudges columns by -1 on vertical-only alternate-screen growth so differential TUIs perform a full-screen repaint instead of leaving stale rows and blank regions.
+
 ## [Kevin 0.1.18 (Build 61)]
 
 ### Fixed

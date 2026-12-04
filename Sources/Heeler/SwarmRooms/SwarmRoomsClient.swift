@@ -154,14 +154,13 @@ struct SwarmRoomMember: Decodable, Identifiable, Sendable, Equatable {
         groups = (try? values.decodeIfPresent([String].self, forKey: .groups)) ?? []
     }
 
+    private static let isoWithFractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let isoPlain = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
     private static func parseISO8601(_ raw: String?) -> Date? {
         guard let raw, !raw.isEmpty else { return nil }
-        let withFrac = ISO8601DateFormatter()
-        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = withFrac.date(from: raw) { return d }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: raw)
+        if let d = try? Self.isoWithFractional.parse(raw) { return d }
+        return try? Self.isoPlain.parse(raw)
     }
 
     private enum CodingKeys: String, CodingKey {

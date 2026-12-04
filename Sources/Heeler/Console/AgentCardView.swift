@@ -244,7 +244,7 @@ struct AgentCardView: View {
     }
 
     /// Line 2 of the compact default row: `<workspace> · <repo>/<folder> · <host>` + `<lines> <status>`,
-    /// trimming `<folder>` then `<lines>` cleanly before truncating `<workspace>` / `<repo>` / `<host>`.
+    /// rendered in a single layout pass with priority-based truncation so the Agents list stays smooth.
     @ViewBuilder
     private var compactMetadataLine: some View {
         let segments = AgentCardMetadataSegments.resolve(
@@ -252,19 +252,11 @@ struct AgentCardView: View {
         let hasLines = showsTotals
         let hasTrailing = hasLines || showsCompactStatusBadge
         if segments.hasLeftContent || hasTrailing {
-            ViewThatFits(in: .horizontal) {
-                if segments.folder != nil, hasLines {
-                    compactMetadataVariant(segments: segments, showsFolder: true, showsLines: true, truncatesLeft: false)
-                }
-                if hasLines {
-                    compactMetadataVariant(segments: segments, showsFolder: false, showsLines: true, truncatesLeft: false)
-                }
-                if segments.folder != nil {
-                    compactMetadataVariant(segments: segments, showsFolder: true, showsLines: false, truncatesLeft: false)
-                }
-                compactMetadataVariant(segments: segments, showsFolder: false, showsLines: false, truncatesLeft: false)
-                compactMetadataVariant(segments: segments, showsFolder: false, showsLines: false, truncatesLeft: true)
-            }
+            compactMetadataVariant(
+                segments: segments,
+                showsFolder: segments.folder != nil,
+                showsLines: hasLines,
+                truncatesLeft: true)
             .lineLimit(1)
         }
     }

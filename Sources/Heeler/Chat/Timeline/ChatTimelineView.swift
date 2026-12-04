@@ -9,6 +9,8 @@ struct ChatTimelineView: UIViewControllerRepresentable {
     let followRequest: Int
     /// Incremented by the floating Collapse Steps button.
     var collapseRequest: Int = 0
+    /// Incremented by the floating Jump to Latest button.
+    var jumpToLatestRequest: Int = 0
     /// Height of the chrome floating over the list's top edge.
     var topObstruction: CGFloat = 0
     /// Where the chrome floating over the list's bottom edge begins. Through
@@ -32,7 +34,10 @@ struct ChatTimelineView: UIViewControllerRepresentable {
     let actions: ChatTimelineActions
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(followRequest: followRequest, collapseRequest: collapseRequest)
+        Coordinator(
+            followRequest: followRequest,
+            collapseRequest: collapseRequest,
+            jumpToLatestRequest: jumpToLatestRequest)
     }
 
     func makeUIViewController(context: Context) -> ChatTimelineController {
@@ -65,17 +70,46 @@ struct ChatTimelineView: UIViewControllerRepresentable {
             coordinator.collapseRequest = collapseRequest
             controller.collapseCurrentTrajectory()
         }
+        if coordinator.jumpToLatestRequest != jumpToLatestRequest {
+            coordinator.jumpToLatestRequest = jumpToLatestRequest
+            controller.jumpToLatest()
+        }
     }
 
     @MainActor
     final class Coordinator {
         var followRequest: Int
         var collapseRequest: Int
+        var jumpToLatestRequest: Int
 
-        init(followRequest: Int, collapseRequest: Int) {
+        init(followRequest: Int, collapseRequest: Int, jumpToLatestRequest: Int) {
             self.followRequest = followRequest
             self.collapseRequest = collapseRequest
+            self.jumpToLatestRequest = jumpToLatestRequest
         }
+    }
+}
+
+/// Centered Liquid Glass control that returns the reader to the newest row
+/// once they scroll up away from the tail.
+struct ChatJumpToLatestButton: View {
+    let isVisible: Bool
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: action) {
+            ChatFloatingIcon(systemImage: "arrow.down")
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Jump to Latest")
+        .accessibilityHint("Scrolls to the newest message in this conversation.")
+        .accessibilityIdentifier("chat.jump-to-latest")
+        .opacity(isVisible ? 1 : 0)
+        .scaleEffect(isVisible || reduceMotion ? 1 : 0.88)
+        .allowsHitTesting(isVisible)
+        .accessibilityHidden(!isVisible)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isVisible)
     }
 }
 

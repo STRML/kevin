@@ -308,7 +308,8 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
                     return .unchanged
                 }
 
-                let lines = convertRows(newRows, into: &state)
+                let hydrated = await hydrateOpenGatedTailRows(newRows, in: state, client: client)
+                let lines = convertRows(newRows, into: &state, hydratedBySeq: hydrated)
                 state.nextAfterSeq = max(state.nextAfterSeq, newRows.last?.seq ?? since.nextAfterCursor)
                 if let last = newRows.last {
                     state.readOffset = max(state.readOffset, last.byteOff + last.byteLen + 1, state.fileSize)
@@ -595,7 +596,8 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             readOffset: max(tail.fileSize, lastRowEnd),
             oldestByteOffset: orderedRows.first?.byteOff ?? 0
         )
-        let lines = convertRows(orderedRows, into: &state)
+        let hydrated = await hydrateOpenGatedTailRows(orderedRows, in: state, client: client)
+        let lines = convertRows(orderedRows, into: &state, hydratedBySeq: hydrated)
         mode = .projected(state)
         return lines
     }
@@ -673,10 +675,86 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
 
     // MARK: - Compact Row -> ChatLine Mapping
 
+    private static let claudeUserGatedTools: Set<String> = [
+        "AskUserQuestion", "ExitPlanMode", "Bash", "PowerShell",
+        "Edit", "MultiEdit", "Write", "NotebookEdit", "Read", "WebFetch",
+    ]
+
+    private static let maxHydratedGatedRowBytes: UInt64 = 256 * 1_024
+
+    /// Hydrates open trailing user-gated tool-call rows directly from the raw
+    /// transcript via `/v1/blob` so Blocked/Question cards receive verbatim
+    /// arguments (`CommandLine`, `Path`, `questions`, `plan`, diffs) instead of
+    /// 240-char compact summaries.
+    private func hydrateOpenGatedTailRows(
+        _ rows: [ProjectedTranscriptRow],
+        in state: ProjectedState,
+        client: ProjectedTranscriptClient
+    ) async -> [Int: Data] {
+        guard !rows.isEmpty else { return [:] }
+        var candidates: [ProjectedTranscriptRow] = []
+        var subsequentResults = 0
+        let inspectCount = min(rows.count, 8)
+        for row in rows.suffix(inspectCount).reversed() {
+            let rawType = (row.type ?? row.role ?? "").lowercased()
+            let role = (row.role ?? rawType).lowercased()
+            switch program {
+            case .agy:
+                if rawType == "user_input" || role == "user" {
+                    break
+                }
+                if rawType == "generic" || role == "tool" {
+                    subsequentResults += 1
+                    continue
+                }
+                if rawType == "planner_response" || role == "assistant" {
+                    let tools = row.tools ?? []
+                    let hasOpenCall = tools.count > subsequentResults
+                    let hasGatedTool = tools.contains { AgyToolCall.userGatedTools.contains($0.name) }
+                    if hasOpenCall, hasGatedTool, row.byteLen > 0, row.byteLen <= Self.maxHydratedGatedRowBytes {
+                        candidates.append(row)
+                    }
+                    subsequentResults = max(0, subsequentResults - tools.count)
+                }
+            case .claude:
+                if rawType == "user" || role == "user" {
+                    let resultCount = (row.tools ?? []).filter { $0.name == "tool_result" }.count
+                    if resultCount == 0 { break }
+                    subsequentResults += resultCount
+                    continue
+                }
+                if rawType == "assistant" || role == "assistant" {
+                    let tools = row.tools ?? []
+                    let hasOpenCall = tools.count > subsequentResults
+                    let hasGatedTool = tools.contains { Self.claudeUserGatedTools.contains($0.name) }
+                    if hasOpenCall, hasGatedTool, row.byteLen > 0, row.byteLen <= Self.maxHydratedGatedRowBytes {
+                        candidates.append(row)
+                    }
+                    subsequentResults = max(0, subsequentResults - tools.count)
+                }
+            default:
+                break
+            }
+        }
+        guard !candidates.isEmpty else { return [:] }
+        var hydrated: [Int: Data] = [:]
+        for row in candidates.prefix(2) {
+            guard let blob = try? await client.blob(path: state.path, offset: row.byteOff, length: row.byteLen) else {
+                continue
+            }
+            let trimmed = Self.trimTrailingNewlines(blob)
+            if !trimmed.isEmpty {
+                hydrated[row.seq] = trimmed
+            }
+        }
+        return hydrated
+    }
+
     private func convertRows(
         _ rows: [ProjectedTranscriptRow],
         into state: inout ProjectedState,
-        updatesTailToolQueue: Bool = true
+        updatesTailToolQueue: Bool = true,
+        hydratedBySeq: [Int: Data] = [:]
     ) -> [ChatLine] {
         var lines: [ChatLine] = []
         lines.reserveCapacity(rows.count)
@@ -686,13 +764,20 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             state.rawByteLengthsByOffset[row.byteOff] = row.byteLen
             switch program {
             case .claude:
-                if let line = synthesizeClaudeLine(
+                if let rawData = hydratedBySeq[row.seq],
+                   let aligned = Self.alignHydratedClaudeAssistantLine(
+                       rawData, seq: row.seq, pendingToolUseIDs: &toolQueue)
+                {
+                    lines.append(ChatLine(offset: row.byteOff, data: aligned))
+                } else if let line = synthesizeClaudeLine(
                     for: row, state: &state, pendingToolUseIDs: &toolQueue)
                 {
                     lines.append(line)
                 }
             case .agy:
-                if let line = synthesizeAgyLine(for: row) {
+                if let rawData = hydratedBySeq[row.seq] {
+                    lines.append(ChatLine(offset: row.byteOff, data: rawData))
+                } else if let line = synthesizeAgyLine(for: row) {
                     lines.append(line)
                 }
             default:
@@ -707,6 +792,31 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             state.pendingClaudeToolUseIDs = toolQueue
         }
         return lines
+    }
+
+    /// Keeps a hydrated raw Claude assistant line connected to the synthesized
+    /// `proj-<seq>` `parentUuid` chain and records its real `tool_use` IDs so
+    /// subsequent compact `tool_result` rows pair cleanly.
+    private static func alignHydratedClaudeAssistantLine(
+        _ rawData: Data,
+        seq: Int,
+        pendingToolUseIDs: inout [String]
+    ) -> Data? {
+        guard var obj = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any] else {
+            return nil
+        }
+        obj["uuid"] = "proj-\(seq)"
+        obj["parentUuid"] = seq > 0 ? "proj-\(seq - 1)" : NSNull()
+        if let message = obj["message"] as? [String: Any],
+           let content = message["content"] as? [[String: Any]]
+        {
+            for block in content where (block["type"] as? String) == "tool_use" {
+                if let id = block["id"] as? String, !id.isEmpty {
+                    pendingToolUseIDs.append(id)
+                }
+            }
+        }
+        return try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
     }
 
     private func synthesizeClaudeLine(
@@ -835,13 +945,9 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
 
         if resolvedType == "PLANNER_RESPONSE", let tools = row.tools, !tools.isEmpty {
             payload["tool_calls"] = tools.map { tool -> [String: Any] in
-                var args: [String: Any] = [:]
-                if let summary = tool.summary, !summary.isEmpty {
-                    args["summary"] = summary
-                }
-                return [
+                [
                     "name": tool.name,
-                    "args": args,
+                    "args": Self.agyToolArgs(for: tool),
                 ]
             }
         }
@@ -856,6 +962,29 @@ struct ProjectedTranscriptSource: ChatTranscriptSource {
             return nil
         }
         return ChatLine(offset: row.byteOff, data: data)
+    }
+
+    private static func agyToolArgs(for tool: ProjectedToolCall) -> [String: Any] {
+        guard let summary = tool.summary, !summary.isEmpty else { return [:] }
+        var args: [String: Any] = ["summary": summary]
+        switch tool.name {
+        case "run_command":
+            args["CommandLine"] = summary
+        case "read_file", "view_file", "edit_file", "write_file", "write_to_file",
+             "replace_file_content", "multi_replace_file_content":
+            args["Path"] = summary
+        case "grep_search", "find_by_name", "codebase_search":
+            args["Query"] = summary
+        case "search_web":
+            args["query"] = summary
+        case "read_url_content", "read_url":
+            args["Url"] = summary
+        case "list_dir":
+            args["DirectoryPath"] = summary
+        default:
+            break
+        }
+        return args
     }
 
     private static func claudeToolInput(for tool: ProjectedToolCall) -> [String: Any] {

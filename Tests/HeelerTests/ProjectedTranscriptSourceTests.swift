@@ -932,4 +932,73 @@ struct ProjectedTranscriptSourceTests {
         }
         #expect(recoveredTexts == ["Recovered via SFTP"])
     }
+
+    @Test func openAgyGatedToolCallsHydrateVerbatimForBlockedRequestMatching() async throws {
+        let sftp = FakeSFTPFiles()
+        let files = await sftp.hostFiles()
+        let longCommand = "bash -n /tmp/script.sh && rsync -az /very/long/path/alpha/beta/gamma/delta/epsilon/zeta/eta/theta/iota/kappa/lambda/mu/nu/xi/omicron/pi/rho/sigma/tau/upsilon/phi/chi/psi/omega/src/ buildhost:/dst/ && scp /tmp/a buildhost:/tmp/b && ssh buildhost chmod +x /tmp/b"
+        let rawPlanner = """
+        {"step_index":12,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-04T12:00:00Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\(longCommand)","BypassSandbox":true,"toolSummary":"Sync build"}},{"name":"ask_question","args":{"questions":[{"question":"Which target should we deploy?","options":["(Recommended) TestFlight","Local"]}]}}]}
+        """
+        let rawBlob = Data((rawPlanner + "\n").utf8)
+        let blobRequests = Mutex(0)
+
+        let client = ProjectedTranscriptClient(
+            transport: .bridge { req in
+                switch req.path {
+                case "/v1/health":
+                    return .init(statusCode: 200, body: Data(#"{"ok":true,"version":1,"pid":9020}"#.utf8))
+                case "/v1/tail":
+                    let json = """
+                    {
+                      "path": "\(Self.agyPath)",
+                      "fileSize": \(1000 + rawBlob.count),
+                      "totalRows": 13,
+                      "nextSeq": 13,
+                      "rows": [
+                        {"seq": 10, "byteOff": 400, "byteLen": 120, "type": "PLANNER_RESPONSE", "role": "assistant", "ts": "2026-12-04T11:59:00Z", "tools": [{"name": "run_command", "summary": "echo closed"}]},
+                        {"seq": 11, "byteOff": 521, "byteLen": 80, "type": "GENERIC", "role": "tool", "ts": "2026-12-04T11:59:01Z", "text": "closed"},
+                        {"seq": 12, "byteOff": 1000, "byteLen": \(rawBlob.count - 1), "type": "PLANNER_RESPONSE", "role": "assistant", "ts": "2026-12-04T12:00:00Z", "tools": [{"name": "run_command", "summary": "bash -n /tmp/script.sh…"}, {"name": "ask_question", "summary": "Which target?"}]}
+                      ]
+                    }
+                    """
+                    return .init(statusCode: 200, body: Data(json.utf8))
+                case "/v1/blob":
+                    blobRequests.withLock { $0 += 1 }
+                    return .init(statusCode: 200, body: rawBlob)
+                default:
+                    return .init(statusCode: 404, body: Data())
+                }
+            }
+        )
+
+        var source = ProjectedTranscriptSource(
+            program: .agy,
+            sessionID: Self.agyCoordinatorID,
+            explicitPath: Self.agyPath,
+            client: client
+        )
+        let lines = try #require(try await source.open(files))
+        #expect(lines.count == 3)
+        // Only the open gated tail row (seq 12) hydrates via /v1/blob; closed seq 10 does not.
+        #expect(blobRequests.withLock { $0 } == 1)
+
+        var reducer = AgyTranscriptReducer()
+        reducer.append(lines)
+        let transcript = reducer.transcript(ChatProjectionContext(windowStart: 0, activity: .blocked))
+
+        // Historical closed run_command row still maps CommandLine via agyToolArgs.
+        let toolTitles = transcript.entries.compactMap { entry -> String? in
+            if case .tool(let tool) = entry.content { return tool.title }
+            return nil
+        }
+        #expect(toolTitles.contains("echo closed"))
+
+        // Open gated rows carry full untruncated CommandLine and structured questions.
+        let cmdReq = try #require(transcript.pendingRequests.first { $0.toolName == "run_command" })
+        #expect(cmdReq.summary == longCommand)
+        let qReq = try #require(transcript.pendingRequests.first { $0.toolName == "ask_question" })
+        #expect(qReq.questions.map(\.text) == ["Which target should we deploy?"])
+        #expect(qReq.questions.first?.options.map(\.label) == ["TestFlight", "Local"])
+    }
 }

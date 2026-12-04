@@ -1350,6 +1350,7 @@ struct AgentTerminalView: View {
             keyboardInset.pauseHeightCapture()
         case .hidden:
             keyboardInset.resumeHeightCapture()
+            keyboardInset.reconcileDismissedIfNeeded()
         case .system:
             keyboardInset.resumeHeightCapture()
             keyboardInset.expectSoftwareKeyboard()

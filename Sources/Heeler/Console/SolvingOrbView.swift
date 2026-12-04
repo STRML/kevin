@@ -232,9 +232,9 @@ struct SolvingOrbRenderer: Sendable {
 struct SolvingOrbView: View {
     var size: CGFloat = 16
 
-    /// The orb is a 10–12 pt glyph: 30 Hz reads the same as ProMotion's
-    /// 120 Hz for a quarter of the main-thread drawing.
-    static let frameInterval: TimeInterval = 1.0 / 30
+    /// The orb is a 10–12 pt glyph: 12 Hz reads smoothly at badge scale while
+    /// keeping main-thread Canvas work low when several agents are working.
+    static let frameInterval: TimeInterval = 1.0 / 12
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

@@ -63,6 +63,8 @@ struct ChatTextSettingsTests {
             let height = density.composerHeight(editor: 36, switcher: 44)
             #expect(height <= 460 * 0.22)
             #expect(height >= 88)
+            #expect(density.inputBottomInset >= 6)
+            #expect(density.editorVerticalInset >= 8)
         }
         #expect(AgentDisplayDensity.compact.composerHeight(editor: 36, switcher: 44)
             < AgentDisplayDensity.comfortable.composerHeight(editor: 36, switcher: 44))

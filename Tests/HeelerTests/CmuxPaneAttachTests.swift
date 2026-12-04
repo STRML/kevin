@@ -1499,4 +1499,26 @@ extension CmuxPaneAttachTests {
         try await settles { wheel.moves == [.scroll(lines: 1, column: 7, row: 4)] }
         await session.end()
     }
+
+    @Test(.timeLimit(.minutes(1))) func mismatchedServerGridAfterResizeRetriesViewportUntilConverged() async throws {
+        let host = Recorder()
+        let attach = host.view(settle: .milliseconds(15))
+        let session = attach.open(columns: 40, rows: 12, fitting: true)
+        let ownership = try #require(session.sizeOwnership)
+        #expect(await ownership.opened() == .taken)
+
+        // Keyboard goes down: local terminal expands from 12 rows to 34 rows.
+        session.resize(cols: 40, rows: 34)
+        try await settles { host.writes == [.viewport(40, 12, take: true), .viewport(40, 34)] }
+
+        // Server delivers a stale 40x12 grid while cmux's governor or size policy hasn't caught up.
+        attach.receive(CmuxGrid(surfaceID: host.pane, columns: 40, rows: 12), sequence: 1)
+        try await settles { host.writes.filter { $0 == .viewport(40, 34) }.count == 2 }
+
+        // Server converges to 40x34: no further viewport retries should fire.
+        attach.receive(CmuxGrid(surfaceID: host.pane, columns: 40, rows: 34), sequence: 2)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(host.writes.filter { $0 == .viewport(40, 34) }.count == 2)
+        await session.end()
+    }
 }

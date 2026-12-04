@@ -194,6 +194,13 @@ final class TerminalKeyboardInset {
             }
         }
         notificationCenter.addObserver(
+            forName: UIResponder.keyboardDidHideNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.keyboardDidHide()
+            }
+        }
+        notificationCenter.addObserver(
             forName: UIScene.didActivateNotification, object: nil, queue: .main
         ) { [weak self] notification in
             let scene = notification.object.map { ObjectIdentifier($0 as AnyObject) }
@@ -310,6 +317,32 @@ final class TerminalKeyboardInset {
         guard let measuredHeight = measureWindowKeyboard(), measuredHeight > 0 else { return }
         coalesceTask?.cancel()
         settleDismissal(measuredHeight: measuredHeight)
+    }
+
+    /// Reconciles dismissals where UIKit finishes hiding the keyboard without a
+    /// matching will-hide (for example, interactive drag-to-dismiss or a hide
+    /// whose end frame was dropped as zero coverage) or where the dismissal
+    /// confirmation timer is still waiting after the keyboard is already gone.
+    private func keyboardDidHide() {
+        guard !isHoldingHandoffHeight, measureWindowKeyboard() == 0 else { return }
+        if height > 0 || keyboardRideTarget > 0 || coalesceTask != nil {
+            keyboardWillDismiss(animates: false)
+        }
+        if height == 0, dismissalConfirmationTask != nil {
+            dismissalConfirmationTask?.cancel()
+            dismissalConfirmationTask = nil
+            isSoftwareKeyboardDismissed = true
+        }
+    }
+
+    /// Clears any stale keyboard height when the composer transitions to
+    /// `.hidden` and the owning window reports no docked keyboard.
+    func reconcileDismissedIfNeeded() {
+        guard !isHoldingHandoffHeight,
+              height > 0 || keyboardRideTarget > 0 || coalesceTask != nil,
+              measureWindowKeyboard() == 0
+        else { return }
+        keyboardWillDismiss(animates: false)
     }
 
     /// A scene coming back to the foreground hears keyboard frames before it

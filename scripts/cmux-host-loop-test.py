@@ -2275,6 +2275,49 @@ class ReplacedExecTests(unittest.TestCase):
         self.due(first)
         self.assertEqual((self.renewals() - before, first.stopping), (0, True))
 
+    def test_vertical_only_alternate_growth_nudges_columns_then_restores(self):
+        loop = self.start()
+        self.fake.active_screen = "alternate"
+        identifier = loop.attach({"surface_id": ONE})["attachment"]
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 80, "rows": 11, "take": True})
+        loop.poll(ONE)
+        attachment = loop.attached[ONE]
+        self.assertEqual(attachment.last_alt_size, (80, 11))
+        self.assertIsNone(attachment.nudge_target)
+
+        # Keyboard dismissal: rows grow 11 -> 33 with unchanged columns (80).
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 80, "rows": 33, "take": False})
+        self.assertEqual(attachment.size, (79, 33))
+        self.assertEqual(attachment.nudge_target, (80, 33))
+        loop.poll(ONE)
+        self.assertEqual(attachment.last_alt_size, (79, 33))
+        self.assertIsNotNone(attachment.nudge_restore_at)
+
+        # A convergence retry asking for (80, 33) during the settle window preserves the nudge.
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 80, "rows": 33, "take": False})
+        self.assertEqual(attachment.size, (79, 33))
+        self.assertEqual(attachment.nudge_target, (80, 33))
+
+        # Once the settle window elapses, poll restores the exact (80, 33) size.
+        attachment.nudge_restore_at = 0.0
+        loop.poll(ONE)
+        self.assertEqual(attachment.size, (80, 33))
+        self.assertIsNone(attachment.nudge_target)
+        self.assertEqual(attachment.last_alt_size, (80, 33))
+
+        # Shrinking (keyboard up: 33 -> 11) must NOT nudge.
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 80, "rows": 11, "take": False})
+        self.assertEqual(attachment.size, (80, 11))
+        self.assertIsNone(attachment.nudge_target)
+
+        # Primary screen vertical growth must NOT nudge.
+        self.fake.active_screen = "primary"
+        loop.poll(ONE)
+        self.assertIsNone(attachment.last_alt_size)
+        loop.viewport({"surface_id": ONE, "attachment": identifier, "columns": 80, "rows": 33, "take": False})
+        self.assertEqual(attachment.size, (80, 33))
+        self.assertIsNone(attachment.nudge_target)
+
     def test_it_revokes_nothing_the_user_has_reopened(self):
         first, attachment = self.sized()
         self.fake.disconnect_on_mac(ONE, attachment.participant)

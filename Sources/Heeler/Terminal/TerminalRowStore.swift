@@ -94,6 +94,8 @@ struct TerminalRowStoreUpdate: Equatable, Sendable {
     /// Callers add `prependedTopRows * rowHeight` to `UIScrollView.contentOffset.y` so visible
     /// rows stay locked in place under the finger.
     var prependedTopRows = 0
+    /// Extra row offset adjustment when `pinnedTopRows` grows or shrinks dynamically mid-scroll.
+    var pinnedTopOffsetAdjustment = 0
     /// Oldest rows evicted from index 0 to stay within `maxRows`.
     var trimmedTopRows = 0
     /// New rows appended at the bottom of `bodyRows`.
@@ -330,16 +332,20 @@ struct TerminalRowStore: Sendable {
             return patchAlternateInPlace(live: live)
         }
 
-        let effectiveBands: TerminalPinnedBands
-        if !activeBands.isEmpty, activeBands.top + activeBands.bottom <= live.count - 2 {
-            // Once pinned header/footer chrome is locked for this alternate-screen session,
-            // keep it stable so a ticking status bar or coincidentally identical content
-            // rows at the viewport edge can never shrink/grow bands and delete/shift body rows.
-            effectiveBands = activeBands
-        } else {
-            effectiveBands = TerminalPinnedBands.between(old: oldPlain, new: newPlain)
+        if let detected = Self.detectShiftAndBands(
+            old: oldPlain,
+            new: newPlain,
+            currentBands: activeBands)
+        {
+            return applyAlternateShift(
+                shift: detected.shift,
+                bands: detected.bands,
+                live: live)
         }
 
+        let effectiveBands = activeBands.isEmpty
+            ? TerminalPinnedBands.between(old: oldPlain, new: newPlain)
+            : activeBands
         let oldBody = Self.sliceBody(oldPlain, bands: effectiveBands)
         let newBody = Self.sliceBody(newPlain, bands: effectiveBands)
         let match = Self.matchAlternateShift(old: oldBody, new: newBody)
@@ -356,7 +362,7 @@ struct TerminalRowStore: Sendable {
             // Before treating the frame as unmatched, try anchoring `newBody` directly against
             // the already-stitched `bodyRows` around `liveWindowStart` (recovers cleanly from
             // a skipped intermediate frame or a jump back into previously cached history).
-            if !activeBands.isEmpty,
+            if bodyRows.count > newBody.count,
                let anchoredStart = Self.matchWindowStart(
                    newBody: newBody,
                    in: bodyRows,
@@ -460,28 +466,54 @@ struct TerminalRowStore: Sendable {
     ) -> TerminalRowStoreUpdate {
         var update = TerminalRowStoreUpdate()
 
-        // If pinned bands were just discovered (e.g. first shift on an alt-screen TUI),
-        // strip those pinned rows out of the initial bodyRows snapshot cleanly so they
-        // never duplicate inside the scrolling canvas.
+        var topBandTargetAdjust = 0
+
+        // If pinned bands were just discovered or dynamically grew/shrank (e.g. a TUI
+        // sticky turn header like `> /compact` appearing/resizing mid-scroll, or a footer
+        // expanding above a ticking status row), reconcile `bodyRows` cleanly so pinned
+        // chrome never duplicates inside the scrolling canvas and real rows are never lost.
         if bands != activeBands {
+            let deltaTop = bands.top - activeBands.top
+            var removedAtLiveStart = 0
             if activeBands.isEmpty, bodyRows.count == lastLiveRows.count, liveWindowStart == 0 {
                 bodyRows = Self.sliceBody(bodyRows, bands: bands)
+                removedAtLiveStart = bands.top
             } else {
-                // Trim or re-anchor when a footer/header band grew or shrank.
-                let deltaTop = bands.top - activeBands.top
-                if deltaTop > 0, liveWindowStart + deltaTop <= bodyRows.count {
-                    bodyRows.removeSubrange(liveWindowStart..<(liveWindowStart + deltaTop))
+                if deltaTop > 0, liveWindowStart == 0 {
+                    var cursor = 0
+                    for r in activeBands.top..<bands.top {
+                        guard cursor < bodyRows.count, r < lastLiveRows.count else { break }
+                        if bodyRows[cursor].plainText == lastLiveRows[r].plainText {
+                            bodyRows.remove(at: cursor)
+                            removedAtLiveStart += 1
+                        } else {
+                            cursor += 1
+                        }
+                    }
                 }
                 let deltaBottom = bands.bottom - activeBands.bottom
                 if deltaBottom > 0 {
-                    let oldBodyLen = max(0, viewportRows - activeBands.top - activeBands.bottom)
-                    let cutEnd = min(bodyRows.count, liveWindowStart + oldBodyLen)
-                    let cutStart = max(liveWindowStart, cutEnd - deltaBottom)
+                    let oldBodyBase = liveWindowStart + max(0, deltaTop - removedAtLiveStart)
+                    let newTopBodyLen = max(0, viewportRows - bands.top - activeBands.bottom)
+                    let cutEnd = min(bodyRows.count, oldBodyBase + newTopBodyLen)
+                    let cutStart = max(oldBodyBase, cutEnd - deltaBottom)
                     if cutStart < cutEnd {
-                        bodyRows.removeSubrange(cutStart..<cutEnd)
+                        var idx = cutEnd - 1
+                        var lastRowIdx = viewportRows - activeBands.bottom - 1
+                        while idx >= cutStart, lastRowIdx >= viewportRows - bands.bottom {
+                            if lastRowIdx < lastLiveRows.count,
+                               bodyRows[idx].plainText == lastLiveRows[lastRowIdx].plainText
+                            {
+                                bodyRows.remove(at: idx)
+                            }
+                            idx -= 1
+                            lastRowIdx -= 1
+                        }
                     }
                 }
             }
+            topBandTargetAdjust = deltaTop - removedAtLiveStart
+            update.pinnedTopOffsetAdjustment = topBandTargetAdjust
             activeBands = bands
             update.pinnedBandsChanged = true
         }
@@ -496,7 +528,7 @@ struct TerminalRowStore: Sendable {
 
         let newBody = Self.sliceBody(live, bands: activeBands)
         let previousBodyCount = bodyRows.count
-        let targetStart = liveWindowStart - shift
+        let targetStart = liveWindowStart - shift + topBandTargetAdjust
         var newlyPrependedCount = 0
 
         if targetStart < 0 {
@@ -526,6 +558,10 @@ struct TerminalRowStore: Sendable {
         // transcript rows in the overlap region so ephemeral edge overlays (such as agy's
         // right-aligned `↓ NN lines` scroll badge or bottom-edge blanking) can never stamp
         // over real history rows that were already captured.
+        let pinnedPlainSet = Set(
+            (pinnedTopRows + pinnedBottomRows)
+                .map(\.plainText)
+                .filter { !$0.allSatisfy(\.isWhitespace) })
         let atLiveBottom = shift < 0
             && requiredEnd >= previousBodyCount
             && !Self.isTransientScrollIndicator(newBody.last?.plainText ?? "")
@@ -564,8 +600,16 @@ struct TerminalRowStore: Sendable {
                 }
             } else {
                 // Overlap with already-captured history: keep clean existing text intact,
-                // refresh styles when plainText matches, and self-heal any earlier badge row.
-                let canOverwrite = existingIsBadge || existing.plainText == incoming.plainText
+                // refresh styles when plainText matches, and self-heal any earlier badge,
+                // blanked row, or leaked sticky chrome row.
+                let existingIsBlank = existing.plainText.allSatisfy(\.isWhitespace)
+                let incomingIsBlank = incoming.plainText.allSatisfy(\.isWhitespace)
+                let existingIsLeakedChrome = pinnedPlainSet.contains(existing.plainText)
+                    && !pinnedPlainSet.contains(incoming.plainText)
+                let canOverwrite = existingIsBadge
+                    || (existingIsBlank && !incomingIsBlank)
+                    || existingIsLeakedChrome
+                    || existing.plainText == incoming.plainText
                 if canOverwrite, existing != incoming {
                     bodyRows[idx] = incoming
                     firstDirty = firstDirty ?? idx
@@ -617,6 +661,221 @@ struct TerminalRowStore: Sendable {
     }
 
     // MARK: - Helpers
+
+    private struct DetectedShiftAndBands {
+        let shift: Int
+        let bands: TerminalPinnedBands
+    }
+
+    /// Jointly detects a non-zero alternate-screen scroll shift and the active pinned top/bottom
+    /// chrome bands on `(old, new)`.
+    ///
+    /// Unlike static one-shot `TerminalPinnedBands.between`, this handles:
+    /// - Sticky top turn headers (e.g. `> /compact` + rule) that appear, change, or resize mid-scroll.
+    /// - Footers containing ticking Swarm/Agent/clock rows above or below static chrome rows.
+    /// - Large header+footer chrome that would otherwise outvote a smaller scrolling body at `delta == 0`.
+    private static func detectShiftAndBands(
+        old: [String],
+        new: [String],
+        currentBands: TerminalPinnedBands
+    ) -> DetectedShiftAndBands? {
+        let count = old.count
+        guard count == new.count, count >= 4 else { return nil }
+        let maxShift = max(12, count - 2)
+
+        let oldUnique = uniqueNonBlankNonBadgeRows(old)
+        let newUnique = uniqueNonBlankNonBadgeRows(new)
+        var votes: [Int: Int] = [:]
+        for (text, oldIdx) in oldUnique {
+            guard let newIdx = newUnique[text] else { continue }
+            let delta = newIdx - oldIdx
+            guard delta != 0, abs(delta) <= maxShift else { continue }
+            votes[delta, default: 0] += 1
+        }
+
+        let ranked = votes.sorted {
+            $0.value != $1.value ? $0.value > $1.value : abs($0.key) < abs($1.key)
+        }
+        let estimatedBodyCount = max(2, count - currentBands.top - currentBands.bottom)
+        let candidateShift: Int
+        let candidateVotes: Int
+        if let best = ranked.first, best.value >= 2 {
+            let runnerUp = ranked.dropFirst().first?.value ?? 0
+            guard best.value - runnerUp >= 2 else { return nil }
+            candidateShift = best.key
+            candidateVotes = best.value
+        } else if estimatedBodyCount <= 8 {
+            // Small keyboard-shrunk viewport fallback: allow 1 unique substantive line with no rivals.
+            let oldSub = uniqueSubstantiveRows(old)
+            let newSub = uniqueSubstantiveRows(new)
+            var subVotes: [Int: Int] = [:]
+            for (text, oldIdx) in oldSub {
+                guard !isTransientScrollIndicator(text), let newIdx = newSub[text] else { continue }
+                let delta = newIdx - oldIdx
+                guard delta != 0, abs(delta) <= maxShift else { continue }
+                subVotes[delta, default: 0] += 1
+            }
+            guard subVotes.count == 1, let only = subVotes.first else { return nil }
+            candidateShift = only.key
+            candidateVotes = only.value
+        } else {
+            return nil
+        }
+
+        // Find the outermost rows that actually shifted by `candidateShift`.
+        // Prefer strict pairs where both endpoints changed (`old[oldIdx] != new[oldIdx]`
+        // and `old[newIdx] != new[newIdx]`) so stationary chrome rows (such as repeated
+        // horizontal rules `────` in sticky headers or footers) can never pull the scroll
+        // boundary into a pinned band when a transcript rule scrolls past.
+        var movedOldMin = Int.max
+        var movedOldMax = Int.min
+        for oldIdx in 0..<count {
+            let newIdx = oldIdx + candidateShift
+            guard (0..<count).contains(newIdx) else { continue }
+            let text = old[oldIdx]
+            guard !text.allSatisfy(\.isWhitespace),
+                  !isTransientScrollIndicator(text),
+                  new[newIdx] == text,
+                  old[oldIdx] != new[oldIdx] && old[newIdx] != new[newIdx]
+            else { continue }
+            movedOldMin = min(movedOldMin, oldIdx)
+            movedOldMax = max(movedOldMax, oldIdx)
+        }
+        if movedOldMin > movedOldMax {
+            for oldIdx in 0..<count {
+                let newIdx = oldIdx + candidateShift
+                guard (0..<count).contains(newIdx) else { continue }
+                let text = old[oldIdx]
+                guard !text.allSatisfy(\.isWhitespace),
+                      !isTransientScrollIndicator(text),
+                      new[newIdx] == text,
+                      old[oldIdx] != new[oldIdx] || old[newIdx] != new[newIdx]
+                else { continue }
+                movedOldMin = min(movedOldMin, oldIdx)
+                movedOldMax = max(movedOldMax, oldIdx)
+            }
+        }
+        guard movedOldMin <= movedOldMax else { return nil }
+
+        let scrollTopLimit = min(movedOldMin, movedOldMin + candidateShift)
+        let scrollBottomLimit = max(movedOldMax, movedOldMax + candidateShift) + 1
+        guard scrollBottomLimit - scrollTopLimit >= 2 else { return nil }
+
+        // Reject in-place local edits surrounded/interleaved by stationary interior rows.
+        var interiorStationary = 0
+        if scrollTopLimit + 1 < scrollBottomLimit - 1 {
+            for r in (scrollTopLimit + 1)..<(scrollBottomLimit - 1) {
+                let text = old[r]
+                guard !text.allSatisfy(\.isWhitespace),
+                      !isTransientScrollIndicator(text),
+                      new[r] == text
+                else { continue }
+                let agreesWithShift = (r - candidateShift >= 0 && r - candidateShift < count && old[r - candidateShift] == text)
+                    || (r + candidateShift >= 0 && r + candidateShift < count && new[r + candidateShift] == text)
+                if !agreesWithShift {
+                    interiorStationary += 1
+                }
+            }
+        }
+        guard interiorStationary < max(2, candidateVotes) else { return nil }
+
+        // Validate overlap agreement across the moving scroll band so coincidental matches cannot forge a shift.
+        var totalOverlap = 0
+        var matchingOverlap = 0
+        for oldIdx in scrollTopLimit..<scrollBottomLimit {
+            let newIdx = oldIdx + candidateShift
+            guard (scrollTopLimit..<scrollBottomLimit).contains(newIdx) else { continue }
+            let o = old[oldIdx]
+            let n = new[newIdx]
+            if isTransientScrollIndicator(o) || isTransientScrollIndicator(n) { continue }
+            if o.allSatisfy(\.isWhitespace) && n.allSatisfy(\.isWhitespace) { continue }
+            totalOverlap += 1
+            if o == n { matchingOverlap += 1 }
+        }
+        guard matchingOverlap >= 1 else { return nil }
+        if totalOverlap <= 2 {
+            guard matchingOverlap == totalOverlap else { return nil }
+        } else {
+            guard matchingOverlap * 3 >= totalOverlap * 2 else { return nil }
+        }
+
+        func isStationaryChrome(_ r: Int, inExistingBand: Bool) -> Bool {
+            let text = old[r]
+            guard !text.allSatisfy(\.isWhitespace),
+                  !isTransientScrollIndicator(text),
+                  new[r] == text
+            else { return false }
+            if inExistingBand { return true }
+            // Only disqualify a newly discovered edge row if its shifted counterpart
+            // actually moved inside `[scrollTopLimit, scrollBottomLimit)` so two
+            // stationary chrome rows (like `────` rules spaced 2 rows apart in a
+            // footer) never disqualify each other on `shift == ±2`.
+            let srcIdx = r - candidateShift
+            if (scrollTopLimit..<scrollBottomLimit).contains(srcIdx),
+               old[srcIdx] == text, old[srcIdx] != new[srcIdx]
+            {
+                return false
+            }
+            let dstIdx = r + candidateShift
+            if (scrollTopLimit..<scrollBottomLimit).contains(dstIdx),
+               new[dstIdx] == text, old[dstIdx] != new[dstIdx]
+            {
+                return false
+            }
+            return true
+        }
+
+        // Only shrink an existing band if a row inside it actually participated in the shift;
+        // grow it whenever stationary chrome sits outside `[scrollTopLimit, scrollBottomLimit)`.
+        var newTop = min(currentBands.top, scrollTopLimit)
+        if scrollTopLimit > 0 {
+            for r in 0..<scrollTopLimit where isStationaryChrome(r, inExistingBand: r < currentBands.top) {
+                newTop = max(newTop, r + 1)
+            }
+        }
+
+        var newBottom = min(currentBands.bottom, count - scrollBottomLimit)
+        if scrollBottomLimit < count {
+            for r in stride(from: count - 1, through: scrollBottomLimit, by: -1)
+                where isStationaryChrome(r, inExistingBand: count - r <= currentBands.bottom)
+            {
+                newBottom = max(newBottom, count - r)
+            }
+        }
+
+        let bands: TerminalPinnedBands
+        if newTop + newBottom <= count - 2 {
+            bands = TerminalPinnedBands(top: newTop, bottom: newBottom)
+        } else if currentBands.top + currentBands.bottom <= count - 2 {
+            bands = currentBands
+        } else {
+            bands = TerminalPinnedBands()
+        }
+        return DetectedShiftAndBands(shift: candidateShift, bands: bands)
+    }
+
+    /// Public shift helper for remote-wheel crediting (`CmuxWheel`) on alternate-screen TUIs
+    /// whose pinned header/footer chrome would otherwise outvote the scrolling body at delta 0.
+    static func detectAlternateScrollShift(old: [String], new: [String], maximumShift: Int) -> Int? {
+        guard let detected = detectShiftAndBands(old: old, new: new, currentBands: TerminalPinnedBands()),
+              abs(detected.shift) <= maximumShift
+        else { return nil }
+        return detected.shift
+    }
+
+    private static func uniqueNonBlankNonBadgeRows(_ rows: [String]) -> [String: Int] {
+        var seen: [String: Int] = [:]
+        var repeated: Set<String> = []
+        for (index, raw) in rows.enumerated() {
+            guard !raw.allSatisfy(\.isWhitespace), !isTransientScrollIndicator(raw) else { continue }
+            if seen[raw] != nil {
+                repeated.insert(raw)
+            } else {
+                seen[raw] = index
+            }
+        }
+        return seen.filter { !repeated.contains($0.key) }
+    }
 
     /// Detects ephemeral TUI scroll-position badges painted inside the scrolling region
     /// (e.g. `↓ 56 lines`, `↑ 12 lines`, `↓ 1 line`, `↓ 3 more lines`, `↓ Scroll to bottom`).

@@ -13,7 +13,7 @@ final class ChatMarkdownRenderCache {
 
     enum Mode: Hashable {
         case text(inlineCode: Font?, tint: Color, opensImages: Bool, enablesFileLinks: Bool)
-        case code(opensImages: Bool, enablesFileLinks: Bool)
+        case code(language: String?, opensImages: Bool, enablesFileLinks: Bool)
     }
 
     struct Key: Hashable {
@@ -87,23 +87,38 @@ final class ChatMarkdownRenderCache {
 
     func renderedCode(
         _ content: AttributedString,
+        language: String? = nil,
         opensImages: Bool,
         enablesFileLinks: Bool
     ) -> AttributedString {
-        guard opensImages || enablesFileLinks else { return content }
+        let normalizedLanguage = ChatCodeSyntaxHighlighter.canonicalLanguage(language)
+        guard normalizedLanguage != nil || opensImages || enablesFileLinks else { return content }
         guard content.characters.count <= Self.maximumCachedCharacters else {
-            let base = enablesFileLinks ? ChatFileLink.enabling(in: content, enabled: true) : content
-            return ChatMarkdownView.codeText(base, opensImages: opensImages)
+            return computeCode(
+                content, language: normalizedLanguage,
+                opensImages: opensImages, enablesFileLinks: enablesFileLinks)
         }
         let key = Key(
             source: content,
             font: .body,
-            mode: .code(opensImages: opensImages, enablesFileLinks: enablesFileLinks))
+            mode: .code(language: normalizedLanguage, opensImages: opensImages, enablesFileLinks: enablesFileLinks))
         if let hit = touchAndRead(key) { return hit }
-        let base = enablesFileLinks ? ChatFileLink.enabling(in: content, enabled: true) : content
-        let rendered = ChatMarkdownView.codeText(base, opensImages: opensImages)
+        let rendered = computeCode(
+            content, language: normalizedLanguage,
+            opensImages: opensImages, enablesFileLinks: enablesFileLinks)
         insert(rendered, for: key)
         return rendered
+    }
+
+    private func computeCode(
+        _ content: AttributedString,
+        language: String?,
+        opensImages: Bool,
+        enablesFileLinks: Bool
+    ) -> AttributedString {
+        let highlighted = ChatCodeSyntaxHighlighter.highlight(content, language: language)
+        let withFiles = enablesFileLinks ? ChatFileLink.enabling(in: highlighted, enabled: true) : highlighted
+        return ChatMarkdownView.codeText(withFiles, opensImages: opensImages)
     }
 
     private func computeText(
@@ -194,6 +209,8 @@ struct ChatMarkdownView: View {
     /// Text that reads as the process rather than the answer, in the
     /// secondary color as quotes are.
     var isMuted = false
+    /// Smaller, quieter scale used for expanded reasoning inside a guide rail.
+    var usesFootnoteScale = false
     @ScaledMetric(relativeTo: .body) private var nextLineGap: CGFloat = 4
     @ScaledMetric(relativeTo: .body) private var blankLineGap: CGFloat = 16
     @ScaledMetric(relativeTo: .body) private var aboveHeadingGap: CGFloat = 24
@@ -207,7 +224,8 @@ struct ChatMarkdownView: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(blocks.indices, id: \.self) { @Sendable index in
                 MainActorContent {
-                    ChatMarkdownBlockView(block: blocks[index], isMuted: isMuted)
+                    ChatMarkdownBlockView(
+                        block: blocks[index], isMuted: isMuted, usesFootnoteScale: usesFootnoteScale)
                         .padding(.top, gap(before: index))
                 }
             }
@@ -218,7 +236,7 @@ struct ChatMarkdownView: View {
 
     private func gap(before index: Int) -> CGFloat {
         guard index > 0 else { return 0 }
-        let factor: CGFloat = reading == .inherited ? 1 : 0.55
+        let factor: CGFloat = (usesFootnoteScale || reading != .inherited) ? 0.55 : 1
         let block = blocks[index]
         guard block.blankLineBefore else { return factor * nextLineGap }
         if case .heading = blocks[index - 1].kind {
@@ -483,9 +501,21 @@ private struct ChatMarkdownBlockView: View {
     @Environment(\.displayScale) private var displayScale
     let block: ChatMarkdownBlock
     let isMuted: Bool
+    var usesFootnoteScale = false
     @ScaledMetric(relativeTo: .body) private var standardIndent: CGFloat = 18
     private var indent: CGFloat { chatFonts.reading == .inherited ? standardIndent : standardIndent * 2 / 3 }
     @Environment(\.chatImageOpener) private var imageOpener
+
+    private var bodyFont: Font {
+        usesFootnoteScale ? chatFonts.footnote : chatFonts.body
+    }
+
+    private func blockHeadingFont(_ level: Int) -> Font {
+        if usesFootnoteScale {
+            return (level <= 2 ? chatFonts.subheadline : chatFonts.footnote).weight(.bold)
+        }
+        return ChatMarkdownView.headingFont(level, fonts: chatFonts)
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -517,36 +547,26 @@ private struct ChatMarkdownBlockView: View {
     private var content: some View {
         switch block.kind {
         case .paragraph:
-            styledText(in: chatFonts.body)
+            styledText(in: bodyFont)
         case .heading(let level):
-            styledText(in: ChatMarkdownView.headingFont(level, fonts: chatFonts))
+            styledText(in: blockHeadingFont(level))
                 .accessibilityAddTraits(.isHeader)
         case .listItem(let marker):
             HStack(alignment: .firstTextBaseline, spacing: chatFonts.reading == .inherited ? 6 : 3) {
                 markerView(marker)
-                styledText(in: chatFonts.body)
+                styledText(in: bodyFont)
             }
         case .code(let language):
-            VStack(alignment: .leading, spacing: 4) {
-                if let language, !language.isEmpty {
-                    Text(language)
-                        .font(chatFonts.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-                Text(ChatMarkdownRenderCache.shared.renderedCode(
-                    block.content,
-                    opensImages: imageOpener != nil && block.hasImageLinks,
-                    enablesFileLinks: fileOpener != nil && block.hasFileLinks))
-                    .font(chatFonts.footnote.monospaced())
-            }
-            .padding(density.codeInset)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(themeColors.raised, in: .rect(cornerRadius: 10))
+            ChatMarkdownCodeBlockView(
+                block: block,
+                language: language,
+                opensImages: imageOpener != nil && block.hasImageLinks,
+                enablesFileLinks: fileOpener != nil && block.hasFileLinks)
         case .table:
             if let table = block.table {
                 ChatMarkdownTableView(table: table)
             } else {
-                Text(verbatim: block.text).font(chatFonts.body)
+                Text(verbatim: block.text).font(bodyFont)
             }
         case .thematicBreak:
             Rectangle()
@@ -556,7 +576,7 @@ private struct ChatMarkdownBlockView: View {
                 .padding(.vertical, 4)
         case .html:
             Text(verbatim: block.text)
-                .font(chatFonts.body)
+                .font(bodyFont)
         }
     }
 
@@ -575,7 +595,7 @@ private struct ChatMarkdownBlockView: View {
             nil
         }
         let view = (box.map { Text(Image(systemName: $0.symbol)).font(chatFonts.subheadline) } ?? Text(marker))
-            .font(chatFonts.body.monospacedDigit())
+            .font(bodyFont.monospacedDigit())
             .foregroundStyle(.secondary)
             .frame(minWidth: indent - 6, alignment: .trailing)
         if let box {
@@ -599,6 +619,496 @@ private struct ChatMarkdownBlockView: View {
             Text(ChatMarkdownRenderCache.shared.renderedText(
                 block.content, in: font, opensImages: false, enablesFileLinks: enablesFileLinks))
                 .font(font)
+        }
+    }
+}
+
+struct ChatMarkdownCodeBlockView: View {
+    @Environment(\.agentDisplayDensity) private var density
+    @Environment(\.chatFonts) private var chatFonts
+    @Environment(\.themeColors) private var themeColors
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.chatMarkdownReadsAsOne) private var readsAsOne
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    let block: ChatMarkdownBlock
+    let language: String?
+    let opensImages: Bool
+    let enablesFileLinks: Bool
+
+    @State private var copied = false
+    @State private var resetTask: Task<Void, Never>?
+
+    private var hairline: CGFloat { 1 / max(displayScale, 1) }
+
+    private var renderedCode: AttributedString {
+        ChatMarkdownRenderCache.shared.renderedCode(
+            block.content,
+            language: language,
+            opensImages: opensImages,
+            enablesFileLinks: enablesFileLinks)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            Rectangle()
+                .fill(Color(uiColor: .separator))
+                .frame(height: hairline)
+                .accessibilityHidden(true)
+            codeBody
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(themeColors.raised, in: shape)
+        .clipShape(shape)
+        .overlay(
+            shape
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                .allowsHitTesting(false))
+        .onDisappear {
+            resetTask?.cancel()
+            resetTask = nil
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            if let label = language?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+                Text(label)
+                    .font(chatFonts.caption2.monospaced().weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Button(action: copyCode) {
+                HStack(spacing: 4) {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(copied ? String(localized: "Copied") : String(localized: "Copy"))
+                        .font(chatFonts.caption2.weight(.medium))
+                }
+                .foregroundStyle(copied ? Color.green : Color.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.primary.opacity(0.06), in: Capsule())
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(copied ? String(localized: "Copied code") : String(localized: "Copy code"))
+            .accessibilityIdentifier("chat.code-block.copy")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.035))
+    }
+
+    @ViewBuilder
+    private var codeBody: some View {
+        let codeText = Text(renderedCode)
+            .font(chatFonts.footnote.monospaced())
+            .foregroundStyle(.primary)
+        if readsAsOne, voiceOverEnabled || UIAccessibility.isVoiceOverRunning {
+            codeText
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, density.codeInset)
+                .padding(.vertical, max(6, density.codeInset - 1))
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                codeText
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, density.codeInset)
+                    .padding(.vertical, max(6, density.codeInset - 1))
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        }
+    }
+
+    private func copyCode() {
+        UIPasteboard.general.string = block.text
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        copied = true
+        resetTask?.cancel()
+        resetTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1_600))
+            guard !Task.isCancelled else { return }
+            copied = false
+        }
+    }
+}
+
+/// Lightweight, single-pass syntax highlighter for Chat fenced code blocks.
+/// Keeps tokenization bounded and uses adaptive light/dark editorial tints so
+/// code stays legible without neon clash.
+enum ChatCodeSyntaxHighlighter {
+    static let maximumCharacters = 12 * 1_024
+
+    enum Family: String, Sendable, Equatable {
+        case swift
+        case python
+        case javascript
+        case rust
+        case go
+        case zig
+        case cLike
+        case shell
+        case json
+        case yaml
+        case sql
+        case diff
+        case nix
+    }
+
+    enum TokenKind: Sendable, Equatable {
+        case keyword
+        case typeName
+        case string
+        case comment
+        case number
+        case attribute
+        case diffAdded
+        case diffRemoved
+    }
+
+    nonisolated static func canonicalLanguage(_ raw: String?) -> String? {
+        family(for: raw)?.rawValue
+    }
+
+    nonisolated static func family(for raw: String?) -> Family? {
+        guard let raw else { return nil }
+        let tag = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch tag {
+        case "swift": return .swift
+        case "python", "py", "py3": return .python
+        case "js", "jsx", "javascript", "ts", "tsx", "typescript", "mjs", "cjs": return .javascript
+        case "rust", "rs": return .rust
+        case "go", "golang": return .go
+        case "zig": return .zig
+        case "c", "h", "cpp", "c++", "cc", "cxx", "hpp", "objc", "obj-c", "m", "mm", "metal", "java", "kt", "kotlin", "cs", "csharp":
+            return .cLike
+        case "sh", "bash", "zsh", "shell", "fish", "console": return .shell
+        case "json", "jsonc", "jsonl": return .json
+        case "yaml", "yml", "toml": return .yaml
+        case "sql", "sqlite", "postgres", "postgresql": return .sql
+        case "diff", "patch": return .diff
+        case "nix": return .nix
+        default: return nil
+        }
+    }
+
+    nonisolated static func color(for kind: TokenKind) -> Color {
+        switch kind {
+        case .keyword:
+            Color(uiColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.78, green: 0.58, blue: 0.94, alpha: 1)
+                    : UIColor(red: 0.56, green: 0.16, blue: 0.65, alpha: 1)
+            })
+        case .typeName:
+            Color(uiColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.45, green: 0.78, blue: 0.88, alpha: 1)
+                    : UIColor(red: 0.08, green: 0.43, blue: 0.57, alpha: 1)
+            })
+        case .string:
+            Color(uiColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.90, green: 0.71, blue: 0.47, alpha: 1)
+                    : UIColor(red: 0.67, green: 0.25, blue: 0.08, alpha: 1)
+            })
+        case .comment:
+            Color(uiColor: .secondaryLabel)
+        case .number:
+            Color(uiColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.84, green: 0.76, blue: 0.48, alpha: 1)
+                    : UIColor(red: 0.11, green: 0.36, blue: 0.74, alpha: 1)
+            })
+        case .attribute:
+            Color(uiColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.86, green: 0.62, blue: 0.52, alpha: 1)
+                    : UIColor(red: 0.58, green: 0.27, blue: 0.16, alpha: 1)
+            })
+        case .diffAdded:
+            Color(uiColor: .systemGreen)
+        case .diffRemoved:
+            Color(uiColor: .systemRed)
+        }
+    }
+
+    nonisolated static func highlight(_ content: AttributedString, language: String?) -> AttributedString {
+        guard let family = family(for: language) else { return content }
+        let source = String(content.characters)
+        guard !source.isEmpty, source.count <= maximumCharacters else { return content }
+        let spans = tokenize(source, family: family)
+        guard !spans.isEmpty else { return content }
+
+        var result = content
+        let utf16Start = source.utf16.startIndex
+        for span in spans {
+            let loUTF16 = source.utf16.index(utf16Start, offsetBy: span.lowerUTF16)
+            let hiUTF16 = source.utf16.index(utf16Start, offsetBy: span.upperUTF16)
+            guard let loStr = loUTF16.samePosition(in: source),
+                  let hiStr = hiUTF16.samePosition(in: source),
+                  let loAttr = AttributedString.Index(loStr, within: result),
+                  let hiAttr = AttributedString.Index(hiStr, within: result),
+                  loAttr < hiAttr
+            else { continue }
+            let overlapsLink = result[loAttr..<hiAttr].runs.contains { run in
+                run.link != nil
+                    || run[ChatImageLink.PathAttribute.self] != nil
+                    || run[ChatFileLink.self] != nil
+            }
+            guard !overlapsLink else { continue }
+            result[loAttr..<hiAttr].foregroundColor = color(for: span.kind)
+        }
+        return result
+    }
+
+    struct Span: Sendable, Equatable {
+        let lowerUTF16: Int
+        let upperUTF16: Int
+        let kind: TokenKind
+    }
+
+    nonisolated static func tokenize(_ source: String, family: Family) -> [Span] {
+        if family == .diff {
+            return tokenizeDiff(source)
+        }
+        let units = Array(source.utf16)
+        let n = units.count
+        var spans: [Span] = []
+        let keywords = Self.keywords(for: family)
+        let hashComments = family == .python || family == .shell || family == .yaml || family == .nix
+        let slashComments = family != .python && family != .shell && family != .yaml && family != .nix && family != .sql
+        let dashComments = family == .sql
+        let supportsSingleQuoteString = family != .rust && family != .json
+        let supportsBacktickString = family == .javascript || family == .go || family == .shell || family == .sql
+
+        var i = 0
+        while i < n {
+            let c = units[i]
+
+            // Line comments: //, #, --
+            if slashComments, c == 0x2F, i + 1 < n, units[i + 1] == 0x2F {
+                let start = i
+                i += 2
+                while i < n, units[i] != 0x0A { i += 1 }
+                spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .comment))
+                continue
+            }
+            if slashComments, c == 0x2F, i + 1 < n, units[i + 1] == 0x2A {
+                let start = i
+                i += 2
+                while i + 1 < n, !(units[i] == 0x2A && units[i + 1] == 0x2F) { i += 1 }
+                i = min(n, i + 2)
+                spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .comment))
+                continue
+            }
+            if hashComments, c == 0x23 {
+                let start = i
+                i += 1
+                while i < n, units[i] != 0x0A { i += 1 }
+                spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .comment))
+                continue
+            }
+            if dashComments, c == 0x2D, i + 1 < n, units[i + 1] == 0x2D {
+                let start = i
+                i += 2
+                while i < n, units[i] != 0x0A { i += 1 }
+                spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .comment))
+                continue
+            }
+
+            // Strings: ", ', `
+            if c == 0x22
+                || (supportsSingleQuoteString && c == 0x27)
+                || (supportsBacktickString && c == 0x60)
+            {
+                let quote = c
+                let start = i
+                i += 1
+                while i < n {
+                    if units[i] == 0x5C, i + 1 < n {
+                        i += 2
+                        continue
+                    }
+                    if units[i] == quote {
+                        i += 1
+                        break
+                    }
+                    if units[i] == 0x0A, quote != 0x60 {
+                        break
+                    }
+                    i += 1
+                }
+                if family == .json, quote == 0x22 {
+                    // JSON object keys vs string values: peek past whitespace for ':'
+                    var j = i
+                    while j < n, units[j] == 0x20 || units[j] == 0x09 { j += 1 }
+                    let kind: TokenKind = (j < n && units[j] == 0x3A) ? .typeName : .string
+                    spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: kind))
+                } else {
+                    spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .string))
+                }
+                continue
+            }
+
+            // Attributes / preprocessor directives: @MainActor, #if, @decorator
+            if (c == 0x40 || (c == 0x23 && (family == .swift || family == .cLike || family == .rust))),
+               i + 1 < n, isIdentStart(units[i + 1])
+            {
+                let start = i
+                i += 2
+                while i < n, isIdentContinue(units[i]) { i += 1 }
+                spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .attribute))
+                continue
+            }
+
+            // Numbers
+            if isDigit(c), (i == 0 || !isIdentContinue(units[i - 1])) {
+                let start = i
+                i += 1
+                while i < n, isNumberContinue(units[i]) { i += 1 }
+                spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .number))
+                continue
+            }
+
+            // Identifiers, keywords, and UpperCamelCase types
+            if isIdentStart(c) {
+                let start = i
+                i += 1
+                while i < n, isIdentContinue(units[i]) { i += 1 }
+                let word = String(decoding: units[start..<i], as: UTF16.self)
+                let lookup = family == .sql ? word.lowercased() : word
+                if keywords.contains(lookup) {
+                    spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .keyword))
+                } else if family != .shell, family != .yaml, family != .json, family != .sql,
+                          isUpperCamelType(units: units, start: start, end: i)
+                {
+                    spans.append(Span(lowerUTF16: start, upperUTF16: i, kind: .typeName))
+                }
+                continue
+            }
+
+            i += 1
+        }
+        return spans
+    }
+
+    nonisolated private static func tokenizeDiff(_ source: String) -> [Span] {
+        var spans: [Span] = []
+        let units = Array(source.utf16)
+        let n = units.count
+        var i = 0
+        while i < n {
+            let lineStart = i
+            while i < n, units[i] != 0x0A { i += 1 }
+            let lineEnd = i
+            if lineEnd > lineStart {
+                let first = units[lineStart]
+                let isFileHeader = lineEnd - lineStart >= 3
+                    && ((first == 0x2B && units[lineStart + 1] == 0x2B && units[lineStart + 2] == 0x2B)
+                        || (first == 0x2D && units[lineStart + 1] == 0x2D && units[lineStart + 2] == 0x2D))
+                if first == 0x40, lineEnd - lineStart >= 2, units[lineStart + 1] == 0x40 {
+                    spans.append(Span(lowerUTF16: lineStart, upperUTF16: lineEnd, kind: .typeName))
+                } else if !isFileHeader, first == 0x2B {
+                    spans.append(Span(lowerUTF16: lineStart, upperUTF16: lineEnd, kind: .diffAdded))
+                } else if !isFileHeader, first == 0x2D {
+                    spans.append(Span(lowerUTF16: lineStart, upperUTF16: lineEnd, kind: .diffRemoved))
+                }
+            }
+            if i < n, units[i] == 0x0A { i += 1 }
+        }
+        return spans
+    }
+
+    nonisolated private static func isDigit(_ u: UInt16) -> Bool { u >= 0x30 && u <= 0x39 }
+
+    nonisolated private static func isIdentStart(_ u: UInt16) -> Bool {
+        (u >= 0x41 && u <= 0x5A) || (u >= 0x61 && u <= 0x7A) || u == 0x5F
+    }
+
+    nonisolated private static func isIdentContinue(_ u: UInt16) -> Bool {
+        isIdentStart(u) || isDigit(u)
+    }
+
+    nonisolated private static func isNumberContinue(_ u: UInt16) -> Bool {
+        isDigit(u) || u == 0x5F || u == 0x2E
+            || (u >= 0x41 && u <= 0x46) || (u >= 0x61 && u <= 0x66)
+            || u == 0x78 || u == 0x58 || u == 0x62 || u == 0x6F
+    }
+
+    nonisolated private static func isUpperCamelType(units: [UInt16], start: Int, end: Int) -> Bool {
+        guard end - start >= 2, units[start] >= 0x41, units[start] <= 0x5A else { return false }
+        var hasLower = false
+        for idx in (start + 1)..<end where units[idx] >= 0x61 && units[idx] <= 0x7A {
+            hasLower = true
+            break
+        }
+        return hasLower
+    }
+
+    nonisolated private static func keywords(for family: Family) -> Set<String> {
+        switch family {
+        case .swift:
+            ["actor", "as", "async", "await", "break", "case", "catch", "class", "continue", "default",
+             "defer", "do", "else", "enum", "extension", "fallthrough", "false", "fileprivate", "final",
+             "for", "func", "guard", "if", "import", "in", "init", "inout", "internal", "is", "let",
+             "mutating", "nil", "nonisolated", "open", "override", "private", "protocol", "public",
+             "repeat", "return", "self", "Self", "some", "static", "struct", "super", "switch", "throw",
+             "throws", "true", "try", "typealias", "var", "where", "while"]
+        case .python:
+            ["and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif",
+             "else", "except", "False", "finally", "for", "from", "global", "if", "import", "in", "is",
+             "lambda", "match", "None", "nonlocal", "not", "or", "pass", "raise", "return", "True", "try",
+             "while", "with", "yield"]
+        case .javascript:
+            ["as", "async", "await", "break", "case", "catch", "class", "const", "continue", "default",
+             "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "from",
+             "function", "if", "implements", "import", "in", "instanceof", "interface", "let", "new",
+             "null", "of", "private", "protected", "public", "readonly", "return", "static", "super",
+             "switch", "this", "throw", "true", "try", "type", "typeof", "undefined", "var", "void", "while"]
+        case .rust:
+            ["as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
+             "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
+             "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type",
+             "unsafe", "use", "where", "while"]
+        case .go:
+            ["break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough",
+             "false", "for", "func", "go", "goto", "if", "import", "interface", "map", "nil", "package",
+             "range", "return", "select", "struct", "switch", "true", "type", "var"]
+        case .zig:
+            ["align", "allowzero", "and", "anyframe", "anytype", "asm", "async", "await", "break", "catch",
+             "comptime", "const", "continue", "defer", "else", "enum", "errdefer", "error", "export",
+             "extern", "false", "fn", "for", "if", "inline", "linksection", "noalias", "nosuspend", "null",
+             "or", "orelse", "packed", "pub", "resume", "return", "struct", "suspend", "switch", "test",
+             "threadlocal", "true", "try", "undefined", "union", "unreachable", "var", "volatile", "while"]
+        case .cLike:
+            ["auto", "bool", "break", "case", "catch", "char", "class", "const", "constexpr", "continue",
+             "default", "delete", "device", "do", "double", "else", "enum", "explicit", "extern", "false",
+             "float", "for", "if", "inline", "int", "kernel", "long", "namespace", "new", "noexcept",
+             "nullptr", "NULL", "override", "private", "protected", "public", "return", "short", "signed",
+             "sizeof", "static", "struct", "switch", "template", "this", "thread", "threadgroup", "throw",
+             "true", "try", "typedef", "typename", "union", "unsigned", "using", "virtual", "void", "while"]
+        case .shell:
+            ["case", "do", "done", "elif", "else", "esac", "export", "fi", "for", "function", "if", "in",
+             "local", "readonly", "return", "set", "shift", "then", "trap", "unset", "until", "while"]
+        case .json:
+            ["true", "false", "null"]
+        case .yaml:
+            ["true", "false", "null", "yes", "no"]
+        case .sql:
+            ["add", "all", "alter", "and", "as", "asc", "between", "by", "case", "create", "delete", "desc",
+             "distinct", "drop", "else", "end", "exists", "false", "from", "group", "having", "in", "index",
+             "inner", "insert", "into", "is", "join", "left", "like", "limit", "not", "null", "offset", "on",
+             "or", "order", "outer", "primary", "right", "select", "set", "table", "then", "true", "union",
+             "update", "values", "when", "where", "with"]
+        case .nix:
+            ["assert", "builtins", "else", "false", "if", "import", "in", "inherit", "let", "null", "or",
+             "rec", "then", "true", "with"]
+        case .diff:
+            []
         }
     }
 }

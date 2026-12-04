@@ -1511,6 +1511,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     private var windowResizeTracker = TerminalWindowResizeTracker()
     private var surfaceScaleSettle = TerminalSurfaceScaleSettle()
     private var surfaceScaleSettleTask: Task<Void, Never>?
+    private var lastInterfaceOrientation: UIInterfaceOrientation?
+    private var rotationRedrawTask: Task<Void, Never>?
+    private nonisolated(unsafe) var orientationObserver: (any NSObjectProtocol)?
     /// A window resize froze grid reports and no thaw has forwarded its
     /// settled grid yet. A cancelled freeze must then report it itself.
     private var windowResizeGridIsPending = false
@@ -1832,6 +1835,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             }
         }
         observeModeSource()
+        observeInterfaceRotation()
         installTouchScrolling()
         installZoom()
     }
@@ -2096,7 +2100,57 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
 
     deinit {
         viewportSnapshotTask?.cancel()
+        rotationRedrawTask?.cancel()
         touchScrollMomentumDisplayLink?.invalidate()
+        if let orientationObserver {
+            NotificationCenter.default.removeObserver(orientationObserver)
+        }
+    }
+
+    private func observeInterfaceRotation() {
+        orientationObserver = NotificationCenter.default.addObserver(
+            forName: UIDevice.orientationDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.reconcileInterfaceOrientationIfChanged(force: false)
+            }
+        }
+    }
+
+    /// Detects portrait/landscape transitions (via `UIDevice` or `windowScene`)
+    /// and schedules post-animation refit + Ghostty surface redraw + Host grid
+    /// delivery so rotating the device fits the terminal without switching agents.
+    private func reconcileInterfaceOrientationIfChanged(force: Bool) {
+        guard let orientation = window?.windowScene?.interfaceOrientation,
+              orientation != .unknown
+        else { return }
+        let changed = lastInterfaceOrientation != nil && lastInterfaceOrientation != orientation
+        lastInterfaceOrientation = orientation
+        guard changed || force else { return }
+
+        fitAttempt = FitAttempt()
+        surfaceScaleSettle = TerminalSurfaceScaleSettle()
+        rotationRedrawTask?.cancel()
+        rotationRedrawTask = Task { @MainActor [weak self] in
+            var elapsed: TimeInterval = 0
+            for delay in [0.18, 0.45] {
+                try? await Task.sleep(for: .seconds(delay - elapsed))
+                elapsed = delay
+                guard !Task.isCancelled, let self, self.window != nil,
+                      self.bounds.width > 0, self.bounds.height > 0
+                else { return }
+                self.setNeedsLayout()
+                self.layoutIfNeeded()
+                self.setNeedsDisplay()
+                self.layer.setNeedsDisplay()
+                self.requestFit()
+                self.syncHistoryScrollMetrics()
+                self.callbackBridge.clearDeliveredGridSize()
+                self.reportCurrentGridIfNeeded()
+            }
+        }
     }
 
     private func scheduleViewportSnapshot(after delay: Duration = .milliseconds(50)) {
@@ -2697,6 +2751,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         guard !defersLayoutForKeyboardTransition else { return }
         // Before Ghostty's layout, so the freeze is in force by the time the
         // pass reports its grid.
+        reconcileInterfaceOrientationIfChanged(force: false)
         deferGridReportsForWindowResize()
         super.layoutSubviews()
         historyScrollView.frame = bounds
@@ -2788,6 +2843,8 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             responderGate.invalidateTouches()
             surfaceScaleSettleTask?.cancel()
             surfaceScaleSettleTask = nil
+            rotationRedrawTask?.cancel()
+            rotationRedrawTask = nil
             if windowResizeGridIsPending {
                 keyboardGridReportTask?.cancel()
                 keyboardGridReportTask = nil
@@ -2803,6 +2860,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             viewportSnapshotDeadline = nil
         } else {
             DiagnosticsBreadcrumbs.setTerminal(owner)
+            lastInterfaceOrientation = window?.windowScene?.interfaceOrientation
             inheritKeyboard()
             setNeedsLayout()
             if bounds.width > 0 && bounds.height > 0 {
@@ -3716,6 +3774,9 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             self.onScrollDragBegan?()
             self.inputController?.liveCmuxPane?.beginNativeScrollDrag()
         }
+        historyScrollView.onWillFlushPendingGrid = { [weak self] in
+            self?.syncHistoryScrollMetrics()
+        }
         historyScrollView.onRequestRemoteScroll = { [weak self] older in
             guard let self, self.isRemoteScrollEnabled else { return }
             self.inputController?.liveCmuxPane?.requestNativeScroll(older: older, lines: 1)
@@ -3761,7 +3822,7 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         guard let pane else { return }
         syncHistoryScrollMetrics()
         if let existing = pane.currentGrid {
-            historyScrollView.ingest(existing)
+            historyScrollView.ingestLive(existing)
         }
         pane.onGridReceived = { [weak self] grid in
             self?.ingestCmuxGridForNativeScroll(grid)
@@ -3769,8 +3830,10 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
     }
 
     private func ingestCmuxGridForNativeScroll(_ grid: CmuxGrid) {
-        syncHistoryScrollMetrics()
-        historyScrollView.ingest(grid)
+        if !historyScrollView.isHidden {
+            syncHistoryScrollMetrics()
+        }
+        historyScrollView.ingestLive(grid)
     }
 
     private func syncHistoryScrollMetrics() {

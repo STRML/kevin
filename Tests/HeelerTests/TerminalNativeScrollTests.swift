@@ -486,4 +486,334 @@ struct TerminalNativeScrollTests {
         let expected = Array(transcript[(totalRows - 12 - bodyHeight)..<totalRows])
         #expect(store.bodyRows.map(\.plainText) == expected)
     }
+
+    @MainActor
+    @Test func alternateScreenDynamicStickyTurnHeaderAppearingMidScrollNeverRepeatsLines() {
+        // Reproduces agy's exact layout: no top header at live bottom; once scrolled up,
+        // a 2-row sticky turn header (`> /compact` + rule) overlays rows 0..1, can switch
+        // text when crossing into an older turn, can grow/shrink height, and sits above a
+        // 7-row footer containing ticking Swarm/Agent rows AND a ticking bottom status bar.
+        let totalRows = 140
+        let transcript = (0..<totalRows).map { String(format: "MSG-%03d | payload line %03d", $0, $0) }
+        let viewportRows = 24
+        let footerCount = 7
+        let baseBodyHeight = viewportRows - footerCount // 17 rows when no sticky header
+
+        func footer(tick: Int) -> [String] {
+            [
+                "────────────────────────────────────────────────────────────",
+                "> ",
+                "────────────────────────────────────────────────────────────",
+                "Swarm board (active)",
+                "  Agent(worker-a) 1h48m\(String(format: "%02d", tick % 60))s",
+                "  Agent(worker-b) 0h12m\(String(format: "%02d", (tick + 7) % 60))s",
+                "42% | 5h 2% (4h\(String(format: "%02d", 59 - (tick % 50)))m) 7d 37%",
+            ]
+        }
+
+        func stickyHeader(forScrollOffset offset: Int) -> [String] {
+            if offset == 0 { return [] }
+            if offset < 25 {
+                return [
+                    "> /compact",
+                    "────────────────────────────────────────────────────────────",
+                ]
+            }
+            if offset < 45 {
+                return [
+                    "> Fix scrolling repeated lines",
+                    "  context subtitle",
+                    "────────────────────────────────────────────────────────────",
+                ]
+            }
+            return [
+                "> Earlier prompt",
+                "────────────────────────────────────────────────────────────",
+            ]
+        }
+
+        func frame(scrollOffset: Int, tick: Int) -> CmuxGrid {
+            let header = stickyHeader(forScrollOffset: scrollOffset)
+            let bodyEnd = totalRows - scrollOffset
+            // Sticky header overlays the top `header.count` rows of the scroll region while
+            // the underlying transcript positions shift uniformly by `scrollOffset`.
+            let fullBodyStart = max(0, bodyEnd - baseBodyHeight)
+            let fullBody = Array(transcript[fullBodyStart..<bodyEnd])
+            var visibleBody = Array(fullBody.dropFirst(header.count))
+            if scrollOffset > 0, !visibleBody.isEmpty {
+                visibleBody[visibleBody.count - 1] = "                     ↓ \(scrollOffset) lines"
+            }
+            return Self.makeGrid(
+                screen: .alternate,
+                columns: 60,
+                rows: header + visibleBody + footer(tick: tick),
+                tracksMouse: true)
+        }
+
+        for stepPattern in [[1, 1, 1, 2, 2, 3, 2, 3, 5, 4, 3, 5, 4, 5, 5, 4],
+                            [3, 2, 1, 4, 3, 2, 5, 4, 3, 6, 4, 5, 3, 5]] {
+            let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 420, height: CGFloat(viewportRows) * 16))
+            host.updateMetrics(
+                gridOrigin: .zero,
+                cellSize: CGSize(width: 7, height: 16),
+                columns: 60,
+                rows: viewportRows,
+                fontSize: 10,
+                fontFamily: nil,
+                theme: .default)
+
+            host.ingest(frame(scrollOffset: 0, tick: 0))
+            host.scrollViewWillBeginDragging(host.scrollView)
+            host.scrollView.contentOffset = CGPoint(x: 0, y: 0)
+            host.scrollViewDidScroll(host.scrollView)
+
+            var offset = 0
+            var tick = 1
+            for step in stepPattern {
+                offset += step
+                tick += 1
+                host.ingest(frame(scrollOffset: offset, tick: tick))
+            }
+
+            // Scroll back down to the live bottom so the sticky header disappears (`2 -> 0`).
+            while offset > 0 {
+                let down = min(offset, 4)
+                offset -= down
+                tick += 1
+                host.ingest(frame(scrollOffset: offset, tick: tick))
+            }
+
+            let actualRows = host.store.bodyRows.map(\.plainText)
+            #expect(!actualRows.contains(where: { $0.contains("> /compact") }))
+            #expect(!actualRows.contains(where: { $0.contains("> Fix scrolling") }))
+            #expect(!actualRows.contains(where: { $0.contains("> Earlier prompt") }))
+            #expect(!actualRows.contains(where: { $0.contains("────") }))
+            #expect(!actualRows.contains(where: { $0.contains("Swarm board") }))
+            #expect(!actualRows.contains(where: { $0.contains("↓") }))
+            #expect(host.store.pinnedBottomRows.count == footerCount)
+            #expect(host.store.pinnedTopRows.isEmpty)
+
+            // Every stored body row must be strictly monotonic transcript lines with zero duplicates.
+            let highestOffset = stepPattern.reduce(0, +)
+            let expectedTopIndex = totalRows - highestOffset - baseBodyHeight + 2
+            let expected = Array(transcript[expectedTopIndex..<totalRows])
+            #expect(actualRows == expected)
+        }
+    }
+
+    @Test func alternateScreenWheelShiftDetectionWorksWhenChromeOutvotesBody() {
+        // 2-row sticky top header + 9-row footer = 11 stationary rows vs 9 moving body rows.
+        // Plain RowShiftMatcher returns shift(0); detectAlternateScrollShift must detect +2.
+        let top = ["> /compact", "────────────────────────────"]
+        let bottom = [
+            "────────────────────────────",
+            "> ",
+            "────────────────────────────",
+            "Swarm active",
+            "  worker-1 running",
+            "  worker-2 running",
+            "  worker-3 idle",
+            "status bar left",
+            "42% | 5h 2% 7d 37%",
+        ]
+        let oldBody = (20..<29).map { "transcript-row-\($0)" }
+        let newBody = (18..<27).map { "transcript-row-\($0)" }
+        let old = top + oldBody + bottom
+        let new = top + newBody + bottom
+
+        #expect(TerminalRowStore.detectAlternateScrollShift(old: old, new: new, maximumShift: 6) == 2)
+        #expect(TerminalRowStore.detectAlternateScrollShift(old: new, new: old, maximumShift: 6) == -2)
+    }
+
+    @MainActor @Test func alternateScreenTwoRowShiftAndTranscriptRulesKeepPinnedBandsIntact() {
+        // Exact agy footer shape from Build 61 regression: three identical horizontal rules
+        // spaced 2 rows apart (N-7, N-5, N-3) with ticking Swarm (N-4) and usage (N-1) rows,
+        // PLUS real horizontal rules inside the transcript body itself.
+        let rule = "────────────────────────────────────────────────────────────"
+        let totalRows = 80
+        let transcript: [String] = (0..<totalRows).map { i in
+            (i % 11 == 5) ? rule : "agy-transcript-line-\(String(format: "%03d", i))"
+        }
+        let footerCount = 7
+        let viewportRows = 24
+        let baseBodyHeight = viewportRows - footerCount
+
+        func footer(tick: Int) -> [String] {
+            [
+                rule,
+                "> ",
+                rule,
+                "  • Swarm(STQ) · \(420 + tick) posts · alt+s board",
+                rule,
+                "mlx-kernel (main) | auto | Gemini 4 Neon (High)",
+                "11% | 5h 0% (4h\(String(format: "%02d", 59 - (tick % 50)))m) 7d 43%",
+            ]
+        }
+
+        func frame(scrollOffset: Int, tick: Int) -> CmuxGrid {
+            let header: [String] = scrollOffset > 0 ? ["> /compact", rule] : []
+            let bodyEnd = totalRows - scrollOffset
+            let fullBodyStart = max(0, bodyEnd - baseBodyHeight)
+            let fullBody = Array(transcript[fullBodyStart..<bodyEnd])
+            var visibleBody = Array(fullBody.dropFirst(header.count))
+            if scrollOffset > 0, !visibleBody.isEmpty {
+                visibleBody[visibleBody.count - 1] = "                     ↓ \(scrollOffset) lines"
+            }
+            return Self.makeGrid(
+                screen: .alternate,
+                columns: 60,
+                rows: header + visibleBody + footer(tick: tick),
+                tracksMouse: true)
+        }
+
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 420, height: CGFloat(viewportRows) * 16))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 7, height: 16),
+            columns: 60,
+            rows: viewportRows,
+            fontSize: 10,
+            fontFamily: nil,
+            theme: .default)
+
+        host.ingest(frame(scrollOffset: 0, tick: 0))
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.scrollView.contentOffset = CGPoint(x: 0, y: 0)
+        host.scrollViewDidScroll(host.scrollView)
+
+        // Start with a 2-row shift (which matches the 2-row spacing between footer rules N-7, N-5, N-3).
+        var offset = 0
+        var tick = 1
+        for step in [2, 2, 2, 3, 2, 2, 4, 2, 3, 2, 2, 2] {
+            offset += step
+            tick += 1
+            host.ingest(frame(scrollOffset: offset, tick: tick))
+            #expect(host.store.pinnedBottomRows.count == footerCount)
+            if tick >= 3 {
+                #expect(host.store.pinnedTopRows.count == 2)
+            }
+        }
+
+        // Jump straight back down while contentOffset.y == 0 so pinnedTopRows shrinks `2 -> 0`:
+        // contentOffset.y must never become negative (no blank top overscroll gap).
+        host.scrollView.contentOffset = CGPoint(x: 0, y: 0)
+        while offset > 0 {
+            let down = min(offset, 2)
+            offset -= down
+            tick += 1
+            host.ingest(frame(scrollOffset: offset, tick: tick))
+            #expect(host.scrollView.contentOffset.y >= 0)
+        }
+
+        let actualRows = host.store.bodyRows.map(\.plainText)
+        #expect(!actualRows.contains(where: { $0.contains("> /compact") }))
+        #expect(!actualRows.contains(where: { $0.contains("Swarm(STQ)") }))
+        #expect(host.store.pinnedBottomRows.count == footerCount)
+        #expect(host.store.pinnedTopRows.isEmpty)
+
+        let highestOffset = [2, 2, 2, 3, 2, 2, 4, 2, 3, 2, 2, 2].reduce(0, +)
+        let expectedTopIndex = totalRows - highestOffset - baseBodyHeight + 2
+        #expect(actualRows == Array(transcript[expectedTopIndex..<totalRows]))
+    }
+
+    @Test func renderVisibleTilesDoesNotCrashWhenResizeShrinksBodyBelowCurrentOffset() {
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 480))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 8, height: 16),
+            columns: 48,
+            rows: 30,
+            fontSize: 10,
+            fontFamily: nil,
+            theme: .default)
+
+        // Populate a deep primary scrollback buffer (~200 rows) and scroll far down.
+        let deepScrollback = (0..<170).map { "scrollback line \($0)" }
+        let liveRows = (170..<200).map { "live line \($0)" }
+        host.ingest(Self.makeGrid(screen: .primary, columns: 48, rows: liveRows, scrollback: deepScrollback))
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.scrollView.contentOffset = CGPoint(x: 0, y: 2_400)
+        host.scrollViewDidScroll(host.scrollView)
+
+        // Simulate a rotation/resize that shrinks from 200 rows down to a small screen while offset is still 2400.
+        let smallRows = (0..<12).map { "small line \($0)" }
+        host.ingest(Self.makeGrid(screen: .primary, columns: 80, rows: smallRows, scrollback: []))
+        #expect(host.store.bodyRows.count <= 30)
+        #expect(host.scrollView.contentOffset.y >= 0)
+    }
+
+    @Test func claudeCodeStickyPromptAndTallFooterNeverRepeatDuringScroll() {
+        let totalRows = 140
+        let viewportRows = 36
+        let footerCount = 10
+        let baseBodyHeight = viewportRows - footerCount
+        let transcript = (0..<totalRows).map { idx in
+            String(format: "CC%03d  body content row %03d", idx, idx)
+        }
+
+        func footer(tick: Int) -> [String] {
+            [
+                "https://github.com/org/repo/pull/909   ✓9 ×0 ●1  changes requested   [-]",
+                "✦ Heads up · Status notice line 1",
+                "  1: Learn more   2: Knew this already   0: Dismiss",
+                "  new task? /clear to save 151.3k tokens · ✓ Update installed",
+                String(repeating: "─", count: 72),
+                "❯",
+                String(repeating: "─", count: 72),
+                " .../repo  main ?! +/-  v24.18.1  14:\(String(format: "%02d", tick % 60))",
+                " Opus 5.5  [####....] 15%  7d 90% (1d8h)",
+                " ▸▸ auto mode on (shift+tab to cycle)",
+            ]
+        }
+
+        func frame(scrollOffset: Int, tick: Int) -> CmuxGrid {
+            // Claude Code sticky 2-row prompt appears once scrolled up into a turn.
+            let sticky: [String] = scrollOffset >= 3
+                ? [
+                    "❯ ok. I believe we've migrated it. take a look",
+                    "❯ ok. I believe we've migrated it. take a look",
+                ]
+                : []
+            let bodyEnd = totalRows - scrollOffset
+            let fullStart = max(0, bodyEnd - baseBodyHeight)
+            let visibleBody = Array(transcript[fullStart..<bodyEnd].dropFirst(sticky.count))
+            return Self.makeGrid(
+                screen: .alternate,
+                columns: 72,
+                rows: sticky + visibleBody + footer(tick: tick),
+                tracksMouse: true)
+        }
+
+        let host = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 460, height: CGFloat(viewportRows) * 16))
+        host.updateMetrics(
+            gridOrigin: .zero,
+            cellSize: CGSize(width: 6.4, height: 16),
+            columns: 72,
+            rows: viewportRows,
+            fontSize: 10,
+            fontFamily: nil,
+            theme: .default)
+
+        host.ingest(frame(scrollOffset: 0, tick: 0))
+        host.scrollViewWillBeginDragging(host.scrollView)
+        host.scrollView.contentOffset = .zero
+        host.scrollViewDidScroll(host.scrollView)
+
+        var offset = 0
+        var tick = 1
+        for step in [3, 3, 3, 3, 3, 3, 3, 3, 3, 3] {
+            offset += step
+            tick += 1
+            host.ingest(frame(scrollOffset: offset, tick: tick))
+            #expect(host.store.pinnedBottomRows.count == footerCount)
+            if tick >= 3 {
+                #expect(host.store.pinnedTopRows.count == 2)
+            }
+        }
+
+        let bodyTexts = host.store.bodyRows.map(\.plainText)
+        let stickyCount = bodyTexts.filter { $0.contains("ok. I believe we've migrated it") }.count
+        #expect(stickyCount == 0)
+        #expect(!bodyTexts.contains(where: { $0.contains("Opus 5.5") }))
+    }
 }

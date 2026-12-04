@@ -108,6 +108,8 @@ final class CmuxPaneAttach {
     private var holdsSize = false
     private var asked: TerminalSizeReport.Grid?
     private var settling: Task<Void, Never>?
+    private var convergenceRetries = 0
+    private static let maxConvergenceRetries = 3
     private var openingOutcome: TerminalSizeTake?
     /// Whether the Host may hold a size of this view's: from the moment one is
     /// asked for until a clear is answered or another viewer takes it.
@@ -466,6 +468,7 @@ final class CmuxPaneAttach {
         let changed = grid != size
         size = grid
         if changed {
+            convergenceRetries = 0
             wheel.rebase()
             prediction?.reset()
             receive(lastGrid, sequence: lastSequence)
@@ -479,6 +482,7 @@ final class CmuxPaneAttach {
         settling?.cancel()
         settling = Task { [weak self] in
             guard (try? await Task.sleep(for: delay)) != nil, let self else { return }
+            self.settling = nil
             input.perform { await self.askSettled(after: delay) }
         }
     }
@@ -542,6 +546,8 @@ final class CmuxPaneAttach {
         clearing?.cancel()
         guard let size, !(onItsOwn && holdsSize) else { return }
         settling?.cancel()
+        settling = nil
+        convergenceRetries = 0
         holdsSize = true
         report.owner = report.client
         reports.continuation.yield(report)
@@ -559,6 +565,8 @@ final class CmuxPaneAttach {
 
     private func releaseSizeClaim() {
         settling?.cancel()
+        settling = nil
+        convergenceRetries = 0
         holdsSize = false
         asked = nil
         report.owner = "other"
@@ -607,6 +615,18 @@ final class CmuxPaneAttach {
         }
         let before = lastGrid
         let isNewer = sequence > lastSequence
+        if holdsSize, let size {
+            if dimensions == size {
+                convergenceRetries = 0
+                if asked == size {
+                    settling?.cancel()
+                    settling = nil
+                }
+            } else if isNewer, asked == size, settling == nil, convergenceRetries < Self.maxConvergenceRetries {
+                convergenceRetries += 1
+                settle(after: sizeSettle * (3 * convergenceRetries))
+            }
+        }
         lastGrid = grid
         onGridReceived?(grid)
         if isNewer {
@@ -866,8 +886,19 @@ struct CmuxWheel {
         rows: (old: [String], new: [String])?, sequence: Int?, at now: ContinuousClock.Instant
     ) {
         if let sequence { ledger.gridArrived(seq: sequence) }
-        if let rows, let sequence, case .shift(let shift) = Self.matcher.match(old: rows.old, new: rows.new), shift != 0 {
-            shifts = Array((shifts + [(shift, sequence)]).suffix(Self.shiftsKept))
+        if let rows, let sequence {
+            let detectedShift: Int?
+            if case .shift(let shift) = Self.matcher.match(old: rows.old, new: rows.new), shift != 0 {
+                detectedShift = shift
+            } else {
+                detectedShift = TerminalRowStore.detectAlternateScrollShift(
+                    old: rows.old,
+                    new: rows.new,
+                    maximumShift: 6)
+            }
+            if let detectedShift, detectedShift != 0 {
+                shifts = Array((shifts + [(detectedShift, sequence)]).suffix(Self.shiftsKept))
+            }
         }
         claimShifts(at: now)
         for id in ledger.expire(at: now - origin) { release(id, at: now) }

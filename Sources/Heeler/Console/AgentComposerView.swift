@@ -348,7 +348,8 @@ struct AgentComposerView: View {
             if let terminalKeys { terminalKeys() }
             inputArea
                 .modifier(ComposerInputReplacement(replacement: inputReplacement ?? liveVoiceRecorder))
-                .padding(.vertical, density.rowInset)
+                .padding(.top, density.rowInset)
+                .padding(.bottom, density.inputBottomInset)
                 .padding(.horizontal, density.horizontalInset)
                 .modifier(AgentCompactStatusGesture(density: density, revealed: $revealsStatus))
             ComposerSwitcherSlot(
@@ -548,12 +549,13 @@ struct AgentComposerView: View {
                 editor
                 primaryButton
             }
-            .padding(.leading, 10)
+            .padding(.leading, 14)
             .frame(minHeight: AgentDisplayDensity.controlHeight)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 22))
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .overlay {
                 if store.voice.isInRecordingMode || isDropTargeted {
-                    RoundedRectangle(cornerRadius: 22)
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .stroke(store.voice.isInRecordingMode ? Color.red : .accentColor)
                         .allowsHitTesting(false)
                 }
@@ -608,7 +610,7 @@ struct AgentComposerView: View {
                 text: store.draft, selectedRange: store.draftSelection,
                 onEdit: { store.applyEditorDraft($0, selection: $1) },
                 isFocused: inputFocus, keyboardPresentation: keyboardPresentation,
-                lineLimit: isCollapsed ? 1 : 5, verticalInset: density.spacing,
+                lineLimit: isCollapsed ? 1 : 5, verticalInset: density.editorVerticalInset,
                 keyboardHandoffID: keyboardHandoffID, isKeyboardHandoffCurrent: isKeyboardHandoffCurrent,
                 onFirstResponderRequest: onFirstResponderRequest, onKeyboardHandoffSettled: onKeyboardHandoffSettled,
                 onHardwareReturn: sendDraft, onComposingChange: { store.setEditorComposing($0) },
@@ -618,11 +620,11 @@ struct AgentComposerView: View {
                     .font(chatFonts.body)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
-                    .padding(.top, density.spacing)
+                    .padding(.top, density.editorVerticalInset)
                     .allowsHitTesting(false)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: AgentDisplayDensity.controlHeight, alignment: .leading)
         .accessibilityElement(children: .contain)
     }
 
@@ -1500,7 +1502,7 @@ private struct AgentComposerTextEditor: UIViewRepresentable {
         let maximumHeight = uiView.draftLineHeight * CGFloat(lineLimit)
             + uiView.textContainerInset.top
             + uiView.textContainerInset.bottom
-        let height = min(max(36, measured.height), maximumHeight)
+        let height = min(max(AgentDisplayDensity.controlHeight, ceil(measured.height)), maximumHeight)
         return CGSize(width: width, height: height)
     }
 
@@ -1878,7 +1880,7 @@ final class AgentComposerUITextView: UITextView {
         let lastCaret = expanded ? caretRect(for: endOfDocument) : .zero
         let lastLineBottom = lastCaret.isEmpty ? 0 : ceil(lastCaret.maxY + textContainerInset.bottom)
         let draftHeight = max(fittedHeight, lastLineBottom)
-        let scrolls = expanded && draftHeight > size.height + 0.5
+        let scrolls = expanded && draftHeight > size.height + 1.5
         let minimumHeight = scrolls ? draftHeight : 0
         if endOfDraftHeight != minimumHeight {
             let measured = nativeContentSize ?? super.contentSize

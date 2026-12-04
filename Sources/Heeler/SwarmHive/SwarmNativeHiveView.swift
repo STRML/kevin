@@ -6,6 +6,7 @@ struct SwarmNativeHiveView: View {
     let store: SwarmHiveStore
     let showTerminalHive: () -> Void
     var showTerminalBoard: (() -> Void)? = nil
+    var isActive = true
     @State private var selected: SwarmHiveBee?
 
     private static let refreshEvery: Duration = .seconds(4)
@@ -22,7 +23,10 @@ struct SwarmNativeHiveView: View {
             .refreshable { await store.refresh() }
         }
         .accessibilityIdentifier("swarms.hive")
-        .task { await keepFresh() }
+        .task(id: isActive) {
+            guard isActive else { return }
+            await keepFresh()
+        }
         .sheet(item: $selected) { bee in
             NavigationStack {
                 SwarmBeeDetailView(

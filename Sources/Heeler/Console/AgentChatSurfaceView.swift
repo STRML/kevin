@@ -53,6 +53,7 @@ struct AgentChatSurfaceView: View {
     @State private var surfaceHeight: CGFloat = 0
     @State private var followRequest = 0
     @State private var collapseRequest = 0
+    @State private var jumpToLatestRequest = 0
     /// Whether this Chat has offered the Workspace terminals drawer
     /// (`edgeHandleReserve`).
     @State private var hasOfferedWorkspaceDrawer = false
@@ -593,13 +594,14 @@ struct AgentChatSurfaceView: View {
         .prioritizesVerticalDetailToolbar()
     }
 
-    /// The trajectory control floats over expanded steps without reserving a row.
+    /// The trajectory and scroll-to-latest controls float over the timeline without reserving a row.
     private var floatingTimelineControls: some View {
         ChatFloatingTimelineControlsOverlay(
             controls: floatingControls,
             timeline: activeTimeline,
             showsTimeline: presentation == .timeline,
-            collapse: { collapseRequest += 1 })
+            collapse: { collapseRequest += 1 },
+            jumpToLatest: { jumpToLatestRequest += 1 })
         .onChange(of: workspaceDrawer != nil, initial: true) { _, offers in
             if offers, !hasOfferedWorkspaceDrawer { hasOfferedWorkspaceDrawer = true }
         }
@@ -626,6 +628,7 @@ struct AgentChatSurfaceView: View {
                 timelineModel: activeTimeline,
                 followRequest: followRequest,
                 collapseRequest: collapseRequest,
+                jumpToLatestRequest: jumpToLatestRequest,
                 topObstruction: topInset + headerObstruction + bannerHeight,
                 bottomEdge: bottomEdge,
                 trailingReserve: edgeHandleReserve,
@@ -2473,16 +2476,23 @@ private struct ChatFloatingTimelineControlsOverlay: View {
     let timeline: ChatTimelineModel
     let showsTimeline: Bool
     let collapse: () -> Void
+    let jumpToLatest: () -> Void
 
     var body: some View {
         let isReady = timeline.state.isReady
-        HStack(alignment: .bottom, spacing: 0) {
-            Spacer(minLength: 0)
-            ChatCollapseTrajectoryButton(
-                isVisible: showsTimeline && isReady && controls.canCollapseTrajectory,
-                action: collapse)
+        ZStack(alignment: .bottom) {
+            ChatJumpToLatestButton(
+                isVisible: showsTimeline && isReady && !controls.isFollowing,
+                action: jumpToLatest)
+            HStack(alignment: .bottom, spacing: 0) {
+                Spacer(minLength: 0)
+                ChatCollapseTrajectoryButton(
+                    isVisible: showsTimeline && isReady && controls.canCollapseTrajectory,
+                    action: collapse)
+            }
+            .padding(.horizontal, ChatTimelineMetrics.horizontalPadding)
         }
-        .padding(.horizontal, ChatTimelineMetrics.horizontalPadding)
+        .padding(.bottom, 6)
         .frame(maxWidth: ChatTimelineMetrics.maximumContentWidth)
         .frame(maxWidth: .infinity)
     }

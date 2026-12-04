@@ -814,6 +814,10 @@ class Attachment:
         self.renew_at = 0.0
         self.last_mouse_alt = False
         self.last_grid_at = 0.0
+        self.last_alt_size = None
+        self.nudge_target = None
+        self.nudge_restore_at = None
+        self.nudge_deadline = 0.0
         # Polled faster until then, and a changed screen held back until `emit_at` is sent then.
         self.boost_until = 0.0
         self.emitted_at = -math.inf
@@ -1395,6 +1399,9 @@ class Loop:
     def yield_if_claimed(self, attachment):
         if attachment.asserting and self.state.read("claim-" + attachment.surface) != attachment.participant:
             attachment.asserting = False
+            attachment.nudge_target = None
+            attachment.nudge_restore_at = None
+            attachment.nudge_deadline = 0.0
             self.event(
                 "viewport", surface_id=attachment.surface, attachment=attachment.identifier, active=False,
                 reason="taken_over")
@@ -1425,6 +1432,18 @@ class Loop:
             self.yield_if_claimed(attachment)
             if self.attached.get(surface) is not attachment:
                 return
+        if attachment.asserting and attachment.nudge_target is not None:
+            if (attachment.nudge_restore_at is not None and now >= attachment.nudge_restore_at) or now >= attachment.nudge_deadline:
+                attachment.size = attachment.nudge_target
+                attachment.nudge_target = None
+                attachment.nudge_restore_at = None
+                attachment.nudge_deadline = 0.0
+                attachment.size_changed_at = now
+                attachment.renew_at = 0.0
+                attachment.forced = True
+                attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
+            else:
+                attachment.poll_at = min(attachment.poll_at, now + 0.05)
         params = replay_of(surface)
         if attachment.painted is None:
             params["max_scrollback_rows"] = INITIAL_SCROLLBACK_ROWS
@@ -1452,6 +1471,12 @@ class Loop:
             return
         grid = result.get("render_grid")
         if attachment.asserting and attachment.size is not None and isinstance(grid, dict):
+            if (attachment.nudge_target is not None
+                    and attachment.nudge_restore_at is None
+                    and grid.get("columns") == attachment.size[0]
+                    and grid.get("rows") == attachment.size[1]):
+                attachment.nudge_restore_at = now + 0.42
+                attachment.poll_at = min(attachment.poll_at, now + 0.05)
             self.promote_mobile_size_policy(surface, attachment, result, grid, now)
         self.paint(surface, attachment, grid)
 
@@ -1469,7 +1494,7 @@ class Loop:
         # rotation + split-view sidebar toggle) for 400 ms before applying them.
         # Keep polling briskly and re-asserting briefly so the resized grid lands
         # as soon as the governor flushes rather than waiting for the 1 s renew tick.
-        if now - attachment.size_changed_at < 2.0:
+        if now - attachment.size_changed_at < 3.0:
             attachment.boost_until = max(attachment.boost_until, now + 0.3)
             attachment.poll_at = min(attachment.poll_at, now + 0.05)
             attachment.renew_at = min(attachment.renew_at, now + 0.25)
@@ -1504,6 +1529,7 @@ class Loop:
         attachment.boost_until = max(attachment.boost_until, now + self.timing["boost_for"])
         attachment.forced = True
         attachment.poll_at = min(attachment.poll_at, now + 0.04)
+        attachment.renew_at = min(attachment.renew_at, now + 0.04)
 
     def paint(self, surface, attachment, grid):
         if not isinstance(grid, dict):
@@ -1517,6 +1543,12 @@ class Loop:
                 for mode in grid.get("modes") or []
             )
         )
+        if (grid.get("active_screen") == "alternate"
+                and isinstance(grid.get("columns"), int)
+                and isinstance(grid.get("rows"), int)):
+            attachment.last_alt_size = (grid["columns"], grid["rows"])
+        else:
+            attachment.last_alt_size = None
         attachment.last_grid_at = time.monotonic()
         content = {key: value for key, value in grid.items() if key not in CAPTURE_COUNTERS}
         content = json.dumps(content, sort_keys=True)
@@ -1854,7 +1886,29 @@ class Loop:
             self.require_owner(attachment)
         # cmux's own limits.
         now = time.monotonic()
-        attachment.size = (min(max(columns, 20), 300), min(max(rows, 5), 120))
+        target = (min(max(columns, 20), 300), min(max(rows, 5), 120))
+        if attachment.nudge_target == target and now < attachment.nudge_deadline:
+            attachment.poll_at = 0.0
+            attachment.boost_until = max(attachment.boost_until, now + max(self.timing["boost_for"], 1.2))
+            return {"surface_id": attachment.surface}
+        attachment.nudge_target = None
+        attachment.nudge_restore_at = None
+        attachment.nudge_deadline = 0.0
+        # Differential alternate-screen TUIs (such as agy) can skip redrawing newly revealed
+        # rows on a vertical-only resize where columns stay identical (e.g. dismissing the
+        # phone keyboard). Briefly nudging columns by -1 forces a full-screen TUI repaint
+        # immediately, then restores the exact requested column width once cmux's 400 ms
+        # viewport governor window clears.
+        prev_alt = attachment.last_alt_size
+        if (prev_alt is not None
+                and prev_alt[0] == target[0]
+                and target[1] > prev_alt[1]
+                and target[0] > 20):
+            attachment.size = (target[0] - 1, target[1])
+            attachment.nudge_target = target
+            attachment.nudge_deadline = now + 1.0
+        else:
+            attachment.size = target
         attachment.size_changed_at = now
         attachment.renew_at = attachment.poll_at = 0.0
         attachment.forced = True
@@ -1870,6 +1924,9 @@ class Loop:
             attachment.size = None
             attachment.asserting = False
             attachment.policy_set = False
+            attachment.nudge_target = None
+            attachment.nudge_restore_at = None
+            attachment.nudge_deadline = 0.0
         key = (surface, participant_of(self.client, identifier))
         if key not in self.held and self.state.read(size_record(*key)) is None:
             return {"surface_id": surface}  # Known to be gone, and naming it would size it anew.

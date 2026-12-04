@@ -115,10 +115,12 @@ enum AgentDisplayDensity: String, CaseIterable, Sendable {
     }
 
     var title: String { self == .compact ? String(localized: "Compact") : String(localized: "Comfortable") }
-    var outerInset: CGFloat { self == .compact ? 1 : 3 }
-    var rowInset: CGFloat { self == .compact ? 1 : 2 }
+    var outerInset: CGFloat { self == .compact ? 1 : 2 }
+    var rowInset: CGFloat { self == .compact ? 2 : 2 }
+    var inputBottomInset: CGFloat { self == .compact ? 6 : 7 }
     var horizontalInset: CGFloat { self == .compact ? 4 : 6 }
     var spacing: CGFloat { self == .compact ? 2 : 4 }
+    var editorVerticalInset: CGFloat { 10 }
 
     /// The container already reserves the home indicator's area below the card.
     func cardBottomInset(keyboardVisible: Bool) -> CGFloat { keyboardVisible ? outerInset : 0 }
@@ -126,7 +128,7 @@ enum AgentDisplayDensity: String, CaseIterable, Sendable {
     static let controlHeight: CGFloat = 44
 
     func composerHeight(editor: CGFloat, switcher: CGFloat) -> CGFloat {
-        max(Self.controlHeight, editor) + max(Self.controlHeight, switcher) + 2 * (outerInset + rowInset)
+        max(Self.controlHeight, editor) + max(Self.controlHeight, switcher) + 2 * outerInset + rowInset + inputBottomInset
     }
 }
 

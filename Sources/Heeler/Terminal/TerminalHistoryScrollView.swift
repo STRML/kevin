@@ -51,6 +51,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
     private var cachedFonts: FontSet?
     private var cachedPalette: ResolvedPalette?
+    private var pendingLiveGrid: CmuxGrid?
     private var lastRenderScale: CGFloat = 0
     private var isAdjustingOffset = false
     private var lastRemoteScrollAt: CFTimeInterval = 0
@@ -61,12 +62,14 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     var onRequestRemoteScroll: ((_ older: Bool) -> Void)?
     /// Called when the user starts a vertical drag on the history scroll view.
     var onDragBegan: (() -> Void)?
+    /// Called just before a deferred live grid is flushed into `store` so metrics stay current.
+    var onWillFlushPendingGrid: (() -> Void)?
     /// Called whenever `isViewingHistory` transitions.
     var onViewingHistoryChanged: ((_ isViewingHistory: Bool) -> Void)?
 
     var panGestureRecognizer: UIPanGestureRecognizer { scrollView.panGestureRecognizer }
 
-    var hasContent: Bool { !store.isEmpty }
+    var hasContent: Bool { !store.isEmpty || pendingLiveGrid != nil }
 
     var isDecelerating: Bool { scrollView.isDecelerating }
 
@@ -176,6 +179,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             || self.fontSize != fontSize
             || self.fontFamily != fontFamily
             || self.fallbackTheme != theme
+        let gridSizeChanged = self.localGridSize.columns != max(1, columns)
+            || self.localGridSize.rows != max(1, rows)
         self.gridOrigin = gridOrigin
         self.cellSize = CGSize(width: max(1, cellSize.width), height: max(1, cellSize.height))
         self.localGridSize = (max(1, columns), max(1, rows))
@@ -183,9 +188,11 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         self.fontFamily = fontFamily
         self.fallbackTheme = theme
 
-        if visualChanged {
-            cachedFonts = nil
-            cachedPalette = nil
+        if visualChanged || gridSizeChanged {
+            if visualChanged {
+                cachedFonts = nil
+                cachedPalette = nil
+            }
             purgeTiles()
             renderedPinnedTop = []
             renderedPinnedBottom = []
@@ -197,7 +204,27 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         }
     }
 
+    /// Fast path for live terminal frames while the history overlay is hidden at
+    /// the live bottom edge: avoids 50 Hz `TerminalRowStore.ingest` and
+    /// `CATransaction` layout churn on `@MainActor` until the user starts scrolling.
+    func ingestLive(_ grid: CmuxGrid) {
+        if isHidden, !scrollView.isDragging, !scrollView.isDecelerating, !isViewingHistory {
+            pendingLiveGrid = grid
+            return
+        }
+        pendingLiveGrid = nil
+        ingest(grid)
+    }
+
+    private func flushPendingLiveGridIfNeeded() {
+        guard let grid = pendingLiveGrid else { return }
+        pendingLiveGrid = nil
+        onWillFlushPendingGrid?()
+        ingest(grid)
+    }
+
     func ingest(_ grid: CmuxGrid) {
+        pendingLiveGrid = nil
         let wasAtBottom = !isViewingHistory
         let oldTheme = store.theme
         let update = store.ingest(
@@ -230,11 +257,13 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         CATransaction.setDisableActions(true)
         layoutScrollGeometry(keepPinnedToBottom: false)
 
-        if hadPrepended || hadTrimmed {
-            let deltaY = CGFloat(update.prependedTopRows - update.trimmedTopRows) * rowHeight
+        let rowDelta = update.prependedTopRows - update.trimmedTopRows + update.pinnedTopOffsetAdjustment
+        if hadPrepended || hadTrimmed || update.pinnedTopOffsetAdjustment != 0 {
+            let deltaY = CGFloat(rowDelta) * rowHeight
             if deltaY != 0 {
                 isAdjustingOffset = true
-                let nextY = max(-scrollView.bounds.height, previousOffsetY + deltaY)
+                let floorY: CGFloat = (deltaY < 0 && previousOffsetY >= 0) ? 0 : -scrollView.bounds.height
+                let nextY = max(floorY, previousOffsetY + deltaY)
                 scrollView.contentOffset = CGPoint(x: 0, y: nextY)
                 isAdjustingOffset = false
             }
@@ -251,6 +280,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     func scrollToLiveBottom(animated: Bool = false) {
+        flushPendingLiveGridIfNeeded()
         guard !store.isEmpty else { return }
         if store.distanceFromLiveBottom > 0 {
             onRequestRemoteScroll?(false)
@@ -272,6 +302,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     func reset() {
+        pendingLiveGrid = nil
         store.reset()
         purgeTiles()
         renderedPinnedTop = []
@@ -297,6 +328,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     // MARK: - UIScrollViewDelegate
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        flushPendingLiveGridIfNeeded()
         guard !store.isEmpty else { return }
         onDragBegan?()
         showOverlay()
@@ -356,16 +388,17 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
     private func layoutScrollGeometry(keepPinnedToBottom: Bool) {
         let body = bodyFrame
+        let wasAdjusting = isAdjustingOffset
+        isAdjustingOffset = true
+        defer { isAdjustingOffset = wasAdjusting }
         scrollView.frame = body
         let totalHeight = max(body.height, CGFloat(store.bodyRows.count) * cellSize.height)
         if scrollView.contentSize.width != body.width || abs(scrollView.contentSize.height - totalHeight) > 0.5 {
-            isAdjustingOffset = true
             scrollView.contentSize = CGSize(width: body.width, height: totalHeight)
             tileContainer.frame = CGRect(x: 0, y: 0, width: body.width, height: totalHeight)
-            isAdjustingOffset = false
         }
         if keepPinnedToBottom {
-            setContentOffsetSilently(CGPoint(x: 0, y: maxOffsetY))
+            scrollView.contentOffset = CGPoint(x: 0, y: maxOffsetY)
         }
 
         if !store.pinnedTopRows.isEmpty, pinnedTopHeight > 0 {
@@ -384,6 +417,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     }
 
     private func showOverlay() {
+        flushPendingLiveGridIfNeeded()
         let palette = resolvedPalette()
         backgroundColor = palette.background
         scrollView.backgroundColor = palette.background
@@ -462,8 +496,8 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         let visibleTop = max(0, scrollView.contentOffset.y)
         let visibleBottom = max(visibleTop, scrollView.contentOffset.y + scrollView.bounds.height)
         let maxTileIndex = (rowCount - 1) / Self.rowsPerTile
-        let firstTile = max(0, Int(floor(visibleTop / tileHeight)) - 1)
-        let lastTile = min(maxTileIndex, Int(floor(visibleBottom / tileHeight)) + 1)
+        let firstTile = min(maxTileIndex, max(0, Int(floor(visibleTop / tileHeight)) - 1))
+        let lastTile = max(firstTile, min(maxTileIndex, Int(floor(visibleBottom / tileHeight)) + 1))
         let needed = firstTile...lastTile
 
         // Recycle tiles outside the visible + 1-tile margin window.
@@ -485,6 +519,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         for tileIndex in needed where activeTiles[tileIndex] == nil {
             let startRow = tileIndex * Self.rowsPerTile
             let endRow = min(rowCount, startRow + Self.rowsPerTile)
+            guard startRow < endRow else { continue }
             let rows = Array(store.bodyRows[startRow..<endRow])
             let exactTop = CGFloat(startRow) * cellSize.height
             let exactBottom = CGFloat(endRow) * cellSize.height
