@@ -51,6 +51,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
     private var cachedFonts: FontSet?
     private var cachedPalette: ResolvedPalette?
+    private var lastRenderScale: CGFloat = 0
     private var isAdjustingOffset = false
     private var lastRemoteScrollAt: CFTimeInterval = 0
     private var lastViewingHistory = false
@@ -107,7 +108,7 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
         for strip in [pinnedTopView, pinnedBottomView] {
             strip.isUserInteractionEnabled = false
-            strip.contentMode = .scaleToFill
+            strip.contentMode = .topLeft
             strip.isHidden = true
             addSubview(strip)
         }
@@ -132,6 +133,21 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     deinit {
         if let memoryWarningObserver {
             NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { return }
+        let scale = renderScale
+        if abs(scale - lastRenderScale) > 0.01 {
+            purgeTiles()
+            renderedPinnedTop = []
+            renderedPinnedBottom = []
+            if !isHidden {
+                renderVisibleTiles()
+                renderPinnedStripsIfNeeded(force: true)
+            }
         }
     }
 
@@ -462,24 +478,32 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
         let palette = resolvedPalette()
         let fonts = resolvedFonts()
-        let width = scrollView.bounds.width
+        let scale = renderScale
+        lastRenderScale = scale
+        let width = ceil(scrollView.bounds.width * scale) / scale
 
         for tileIndex in needed where activeTiles[tileIndex] == nil {
             let startRow = tileIndex * Self.rowsPerTile
             let endRow = min(rowCount, startRow + Self.rowsPerTile)
             let rows = Array(store.bodyRows[startRow..<endRow])
-            let height = CGFloat(rows.count) * cellSize.height
+            let exactTop = CGFloat(startRow) * cellSize.height
+            let exactBottom = CGFloat(endRow) * cellSize.height
+            let snappedTop = floor(exactTop * scale) / scale
+            let snappedBottom = (endRow == rowCount ? ceil(exactBottom * scale) : floor(exactBottom * scale)) / scale
+            let height = max(1 / scale, snappedBottom - snappedTop)
+            let rowStartOffset = exactTop - snappedTop
             let image = renderRows(
-                rows, width: width, height: height, topPadding: 0, palette: palette, fonts: fonts)
+                rows, width: width, height: height, topPadding: rowStartOffset,
+                scale: scale, palette: palette, fonts: fonts)
             let view = tilePool.popLast() ?? {
                 let iv = UIImageView()
                 iv.isUserInteractionEnabled = false
-                iv.contentMode = .scaleToFill
+                iv.contentMode = .topLeft
                 tileContainer.addSubview(iv)
                 return iv
             }()
             view.image = image
-            view.frame = CGRect(x: 0, y: CGFloat(startRow) * cellSize.height, width: width, height: height)
+            view.frame = CGRect(x: 0, y: snappedTop, width: width, height: height)
             view.isHidden = false
             activeTiles[tileIndex] = view
         }
@@ -488,17 +512,20 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
     private func renderPinnedStripsIfNeeded(force: Bool) {
         let palette = resolvedPalette()
         let fonts = resolvedFonts()
+        let scale = renderScale
+        lastRenderScale = scale
+        let snappedWidth = ceil(bounds.width * scale) / scale
         if store.pinnedTopRows.isEmpty {
             pinnedTopView.isHidden = true
             pinnedTopView.image = nil
             renderedPinnedTop = []
         } else if force || store.pinnedTopRows != renderedPinnedTop {
-            let height = pinnedTopHeight
-            if bounds.width > 0, height > 0 {
+            let height = ceil(pinnedTopHeight * scale) / scale
+            if snappedWidth > 0, height > 0 {
                 pinnedTopView.image = renderRows(
-                    store.pinnedTopRows, width: bounds.width, height: height,
-                    topPadding: gridOrigin.y, palette: palette, fonts: fonts)
-                pinnedTopView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+                    store.pinnedTopRows, width: snappedWidth, height: height,
+                    topPadding: gridOrigin.y, scale: scale, palette: palette, fonts: fonts)
+                pinnedTopView.frame = CGRect(x: 0, y: 0, width: snappedWidth, height: height)
                 pinnedTopView.isHidden = false
                 renderedPinnedTop = store.pinnedTopRows
             }
@@ -509,17 +536,22 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
             pinnedBottomView.image = nil
             renderedPinnedBottom = []
         } else if force || store.pinnedBottomRows != renderedPinnedBottom {
-            let height = bounds.height - pinnedBottomTop
-            if bounds.width > 0, height > 0 {
+            let snappedTop = floor(pinnedBottomTop * scale) / scale
+            let height = ceil((bounds.height - snappedTop) * scale) / scale
+            if snappedWidth > 0, height > 0 {
                 pinnedBottomView.image = renderRows(
-                    store.pinnedBottomRows, width: bounds.width, height: height,
-                    topPadding: 0, palette: palette, fonts: fonts)
+                    store.pinnedBottomRows, width: snappedWidth, height: height,
+                    topPadding: pinnedBottomTop - snappedTop, scale: scale, palette: palette, fonts: fonts)
                 pinnedBottomView.frame = CGRect(
-                    x: 0, y: pinnedBottomTop, width: bounds.width, height: height)
+                    x: 0, y: snappedTop, width: snappedWidth, height: height)
                 pinnedBottomView.isHidden = false
                 renderedPinnedBottom = store.pinnedBottomRows
             }
         }
+    }
+
+    private var renderScale: CGFloat {
+        max(window?.screen.nativeScale ?? 0, window?.screen.scale ?? 0, traitCollection.displayScale, 2.0)
     }
 
     private func renderRows(
@@ -527,20 +559,30 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         width: CGFloat,
         height: CGFloat,
         topPadding: CGFloat,
+        scale: CGFloat,
         palette: ResolvedPalette,
         fonts: FontSet
     ) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.opaque = true
-        format.scale = window?.screen.scale ?? max(1, traitCollection.displayScale)
+        format.preferredRange = .standard
+        format.scale = scale
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
         let cellW = cellSize.width
         let cellH = cellSize.height
         let originX = gridOrigin.x
-        let baselineOffset = max(0, (cellH - fonts.regular.lineHeight) / 2)
+        let baselineOffset = (cellH - fonts.regular.lineHeight) / 2
 
         return renderer.image { ctx in
             let cg = ctx.cgContext
+            cg.setAllowsAntialiasing(true)
+            cg.setShouldAntialias(true)
+            cg.setShouldSmoothFonts(false)
+            cg.setAllowsFontSubpixelPositioning(true)
+            cg.setShouldSubpixelPositionFonts(true)
+            cg.setAllowsFontSubpixelQuantization(false)
+            cg.setShouldSubpixelQuantizeFonts(false)
+
             palette.background.setFill()
             cg.fill(CGRect(x: 0, y: 0, width: width, height: height))
 
@@ -619,24 +661,25 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
 
     private func resolvedFonts() -> FontSet {
         if let cachedFonts { return cachedFonts }
-        let pt = CGFloat(max(6, fontSize))
-        let base: UIFont
-        if let family = fontFamily, !family.isEmpty,
-           let named = UIFont(name: family, size: pt)
-            ?? UIFontDescriptor(fontAttributes: [.family: family])
-                .matchingFontDescriptors(withMandatoryKeys: [.family]).first
-                .map({ UIFont(descriptor: $0, size: pt) })
-        {
-            base = named
+        // libghostty evaluates `font-size` at 96 DPI (vs UIKit's 72 DPI), and defaults to
+        // embedded JetBrains Mono when `fontFamily` is nil. Match Ghostty's exact rasterized
+        // cell advance so overlay tiles are pixel-identical in size and spacing.
+        let ghosttyPt = CGFloat(max(6, fontSize)) * (96.0 / 72.0)
+        let probe = Self.resolveBaseFont(family: fontFamily, size: ghosttyPt)
+        let probeWidth = ("M" as NSString).size(withAttributes: [.font: probe]).width
+        let pt: CGFloat
+        if probeWidth > 0.5, cellSize.width > 1 {
+            let ratio = min(max(cellSize.width / probeWidth, 0.75), 1.5)
+            pt = ghosttyPt * ratio
         } else {
-            base = .monospacedSystemFont(ofSize: pt, weight: .regular)
+            pt = ghosttyPt
         }
 
-        let bold = base.fontDescriptor.withSymbolicTraits(.traitBold).map { UIFont(descriptor: $0, size: pt) }
-            ?? .monospacedSystemFont(ofSize: pt, weight: .bold)
+        let base = Self.resolveBaseFont(family: fontFamily, size: pt)
+        let bold = Self.resolveBoldFont(base: base, family: fontFamily, size: pt)
         let italic = base.fontDescriptor.withSymbolicTraits(.traitItalic).map { UIFont(descriptor: $0, size: pt) }
             ?? base
-        let boldItalic = base.fontDescriptor.withSymbolicTraits([.traitBold, .traitItalic])
+        let boldItalic = bold.fontDescriptor.withSymbolicTraits([.traitBold, .traitItalic])
             .map { UIFont(descriptor: $0, size: pt) } ?? bold
 
         let sampleWidth = ("M" as NSString).size(withAttributes: [.font: base]).width
@@ -644,6 +687,38 @@ final class TerminalHistoryScrollView: UIView, UIScrollViewDelegate {
         let set = FontSet(regular: base, bold: bold, italic: italic, boldItalic: boldItalic, kern: kern)
         cachedFonts = set
         return set
+    }
+
+    private static func resolveBaseFont(family: String?, size pt: CGFloat) -> UIFont {
+        if let family, !family.isEmpty,
+           let named = UIFont(name: family, size: pt)
+            ?? UIFontDescriptor(fontAttributes: [.family: family])
+                .matchingFontDescriptors(withMandatoryKeys: [.family]).first
+                .map({ UIFont(descriptor: $0, size: pt) })
+        {
+            return named
+        }
+        if let jb = UIFont(name: "JetBrainsMono-Regular", size: pt)
+            ?? UIFontDescriptor(fontAttributes: [.family: "JetBrains Mono"])
+                .matchingFontDescriptors(withMandatoryKeys: [.family]).first
+                .map({ UIFont(descriptor: $0, size: pt) })
+        {
+            return jb
+        }
+        return .monospacedSystemFont(ofSize: pt, weight: .regular)
+    }
+
+    private static func resolveBoldFont(base: UIFont, family: String?, size pt: CGFloat) -> UIFont {
+        if (family == nil || family?.isEmpty == true),
+           let jbBold = UIFont(name: "JetBrainsMono-Bold", size: pt)
+        {
+            return jbBold
+        }
+        if family == "IBM Plex Mono", let plexBold = UIFont(name: "IBMPlexMono-Bold", size: pt) {
+            return plexBold
+        }
+        return base.fontDescriptor.withSymbolicTraits(.traitBold).map { UIFont(descriptor: $0, size: pt) }
+            ?? .monospacedSystemFont(ofSize: pt, weight: .bold)
     }
 
     private struct ResolvedPalette {

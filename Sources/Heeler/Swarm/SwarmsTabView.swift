@@ -44,7 +44,9 @@ struct SwarmsTabView: View {
                     // One store for each Host and room, so a room of the same name on another Host
                     // starts with its own members and an unselected sheet.
                     SwarmNativeHiveView(
-                        store: hive, showTerminalHive: { store.setPrefersNativeHive(false, on: hostID) })
+                        store: hive,
+                        showTerminalHive: { store.setPrefersNativeHive(false, on: hostID) },
+                        showTerminalBoard: { store.openTerminalBoardFromAnyMode(on: hostID) })
                         .id(ObjectIdentifier(hive))
                 } else if store.showsNativeCards(for: hostID), case .live(let room) = source,
                     let hive = store.hiveStore(for: hostID, room: room)

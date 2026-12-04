@@ -25,6 +25,14 @@ enum SwarmRoomsCommand {
         execute("\(inRoom(room)) --json tail -n \(count)")
     }
 
+    static func stats(room: String, hours: Int = 24) -> String {
+        execute("\(inRoom(room)) --json stats --hours \(hours)")
+    }
+
+    static func logs(room: String, agent: String, lines: Int = 50) -> String {
+        execute("\(inRoom(room)) logs -n \(lines) \(HostHelperScript.quote(agent))")
+    }
+
     static func post(room: String, recipients: String) -> String {
         execute("\(inRoom(room)) send --from phone --to=\(HostHelperScript.quote(recipients)) -")
     }

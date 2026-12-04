@@ -2048,7 +2048,9 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
         activeMessageJumpTarget = nil
         isPulling = true
         isPullArmed = false
-        olderPull.phase = .idle
+        if olderPull.phase != .requested {
+            olderPull.phase = .idle
+        }
         latch.userScrollBegan()
         noteFollowing()
     }
@@ -2128,31 +2130,19 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate {
         notePreviousMessageAvailability()
     }
 
-    /// Pulling the list past its top by `pullToLoadDistance` arms a request
-    /// for earlier history, with a tap of feedback; lifting the finger then
-    /// makes it, as Load Earlier Messages or Retry does, unless the finger
-    /// pushed back inside that distance first. Reaching the top alone loads
-    /// nothing, so a scroll that bounces there can't by accident.
+    /// Bouncing off the top edge (`contentOffset.y < minOffsetY`) during a drag
+    /// or momentum glide immediately loads earlier history without requiring an
+    /// explicit "Load Earlier Messages" button or an 80 pt pull-and-release.
     private func notePull() {
         let pulled = collectionView.minOffsetY - collectionView.contentOffset.y
-        switch rowsByID[.olderHistory]?.content {
-        case .olderHistory(.available)?, .olderHistory(.failed)?: break
-        default: return
-        }
-        // A pull let go short of loading keeps its hint until it bounces back.
-        if !isPulling {
-            if olderPull.phase == .pulling, pulled <= 0 { olderPull.phase = .idle }
-            return
-        }
-        if pulled >= Self.pullToLoadDistance {
-            guard !isPullArmed else { return }
-            isPullArmed = true
-            olderPull.phase = .armed
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        } else {
-            isPullArmed = false
-            olderPull.phase = pulled > 0 ? .pulling : .idle
-        }
+        guard case .olderHistory(.available)? = rowsByID[.olderHistory]?.content else { return }
+        guard olderPull.phase != .requested, actions.canLoadOlder() else { return }
+        guard !latch.isFollowing, isPulling || collectionView.isDecelerating else { return }
+        guard pulled > 0.5 else { return }
+        isPullArmed = false
+        olderPull.phase = .requested
+        olderRequestHasShown = false
+        actions.loadOlder()
     }
 
     /// Rows that do not fill the screen leave it partly empty, so earlier

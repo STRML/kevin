@@ -109,10 +109,18 @@ struct SwarmRoomMember: Decodable, Identifiable, Sendable, Equatable {
     let model: String?
     let harness: String?
     let verified: Bool
+    let workspace: String?
+    let joined: String?
+    let stateAt: String?
+    let groups: [String]
+
+    var joinedDate: Date? { Self.parseISO8601(joined) }
+    var stateUpdatedDate: Date? { Self.parseISO8601(stateAt) }
 
     init(
         id: String, present: Bool, state: String? = nil, doing: String? = nil, role: String? = nil,
-        track: String? = nil, model: String? = nil, harness: String? = nil, verified: Bool = false
+        track: String? = nil, model: String? = nil, harness: String? = nil, verified: Bool = false,
+        workspace: String? = nil, joined: String? = nil, stateAt: String? = nil, groups: [String] = []
     ) {
         self.id = id
         self.present = present
@@ -123,6 +131,10 @@ struct SwarmRoomMember: Decodable, Identifiable, Sendable, Equatable {
         self.model = model
         self.harness = harness
         self.verified = verified
+        self.workspace = workspace
+        self.joined = joined
+        self.stateAt = stateAt
+        self.groups = groups
     }
 
     init(from decoder: any Decoder) throws {
@@ -136,11 +148,76 @@ struct SwarmRoomMember: Decodable, Identifiable, Sendable, Equatable {
         model = try values.decodeIfPresent(String.self, forKey: .model)
         harness = try values.decodeIfPresent(String.self, forKey: .harness)
         verified = (try? values.decodeIfPresent(Bool.self, forKey: .verified)) ?? false
+        workspace = try values.decodeIfPresent(String.self, forKey: .workspace)
+        joined = try values.decodeIfPresent(String.self, forKey: .joined)
+        stateAt = try values.decodeIfPresent(String.self, forKey: .stateAt)
+        groups = (try? values.decodeIfPresent([String].self, forKey: .groups)) ?? []
+    }
+
+    private static func parseISO8601(_ raw: String?) -> Date? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let withFrac = ISO8601DateFormatter()
+        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = withFrac.date(from: raw) { return d }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: raw)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id = "agent"
         case present, state, doing, role, track, model, harness, verified
+        case workspace, joined, groups
+        case stateAt = "state_at"
+    }
+}
+
+struct SwarmSeatStats: Decodable, Equatable, Sendable {
+    let posts: Int
+    let bytes: Int
+    let acks: Int
+    let deliveries: Int
+    let wakes: Int
+    let held: Int
+
+    init(posts: Int = 0, bytes: Int = 0, acks: Int = 0, deliveries: Int = 0, wakes: Int = 0, held: Int = 0) {
+        self.posts = posts
+        self.bytes = bytes
+        self.acks = acks
+        self.deliveries = deliveries
+        self.wakes = wakes
+        self.held = held
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        posts = try values.decodeIfPresent(Int.self, forKey: .posts) ?? 0
+        bytes = try values.decodeIfPresent(Int.self, forKey: .bytes) ?? 0
+        acks = try values.decodeIfPresent(Int.self, forKey: .acks) ?? 0
+        deliveries = try values.decodeIfPresent(Int.self, forKey: .deliveries) ?? 0
+        wakes = try values.decodeIfPresent(Int.self, forKey: .wakes) ?? 0
+        held = try values.decodeIfPresent(Int.self, forKey: .held) ?? 0
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case posts, bytes, acks, deliveries, wakes, held
+    }
+}
+
+struct SwarmRoomStats: Decodable, Equatable, Sendable {
+    let seats: [String: SwarmSeatStats]
+
+    init(seats: [String: SwarmSeatStats] = [:]) {
+        self.seats = seats
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        seats = (try? values.decodeIfPresent([String: SwarmSeatStats].self, forKey: .seats)) ?? [:]
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case seats
     }
 }
 
@@ -149,6 +226,16 @@ struct SwarmRoomMessage: Decodable, Identifiable, Sendable {
     let sender: String
     let recipients: String
     let body: String
+    let topic: String?
+    let kind: String?
+    let replyTo: String?
+
+    var sentAt: Date? {
+        guard let prefix = id.split(separator: "-", maxSplits: 1).first,
+              let ms = Int64(prefix), ms > 1_000_000_000_000
+        else { return nil }
+        return Date(timeIntervalSince1970: Double(ms) / 1000)
+    }
 
     var plainBody: AttributedString {
         let scalars = body.unicodeScalars
@@ -157,10 +244,35 @@ struct SwarmRoomMessage: Decodable, Identifiable, Sendable {
         return AttributedString(String(scalars[..<end]) + (end == scalars.endIndex ? "" : "…"))
     }
 
+    init(
+        id: String, sender: String, recipients: String, body: String,
+        topic: String? = nil, kind: String? = nil, replyTo: String? = nil
+    ) {
+        self.id = id
+        self.sender = sender
+        self.recipients = recipients
+        self.body = body
+        self.topic = topic
+        self.kind = kind
+        self.replyTo = replyTo
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        sender = try values.decode(String.self, forKey: .sender)
+        recipients = try values.decode(String.self, forKey: .recipients)
+        body = try values.decode(String.self, forKey: .body)
+        topic = try values.decodeIfPresent(String.self, forKey: .topic).flatMap { $0.isEmpty ? nil : $0 }
+        kind = try values.decodeIfPresent(String.self, forKey: .kind).flatMap { $0.isEmpty ? nil : $0 }
+        replyTo = try values.decodeIfPresent(String.self, forKey: .replyTo).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case id, body
+        case id, body, topic, kind
         case sender = "from"
         case recipients = "to"
+        case replyTo = "reply_to"
     }
 }
 
@@ -254,6 +366,22 @@ struct SwarmRoomsClient: Sendable {
         guard result.reachedEOF, result.exitStatus == 0 else { throw SwarmRoomsError.commandFailed }
         let decoder = JSONDecoder()
         return result.stdout.split(separator: 0x0A).compactMap { try? decoder.decode(SwarmRoomMessage.self, from: Data($0)) }
+    }
+
+    func stats(room: String, hours: Int = 24) async throws -> SwarmRoomStats {
+        guard Self.isRoom(room) else { throw SwarmRoomsError.invalidResponse }
+        let result = try await execute(SwarmRoomsCommand.stats(room: room, hours: hours), Data(), true)
+        return try Self.decode(SwarmRoomStats.self, result: result)
+    }
+
+    func workerLogs(room: String, agent: String, lines: Int = 50) async -> String? {
+        guard Self.isRoom(room), Self.isID(agent[...]) else { return nil }
+        guard let result = try? await execute(SwarmRoomsCommand.logs(room: room, agent: agent, lines: lines), Data(), true),
+              result.reachedEOF, result.exitStatus == 0
+        else { return nil }
+        let text = String(decoding: result.stdout, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
     }
 
     func watch(

@@ -98,6 +98,23 @@ final class SwarmHiveStore {
         return try await client.recent(room: room).filter { Self.involves($0, member: member) }
     }
 
+    func seatStats(for member: String) async -> SwarmSeatStats? {
+        guard let client = try? await client(),
+              let stats = try? await client.stats(room: room)
+        else { return nil }
+        return stats.seats[member]
+    }
+
+    func workerLogs(for member: String, lines: Int = 50) async -> String? {
+        guard let client = try? await client() else { return nil }
+        return await client.workerLogs(room: room, agent: member, lines: lines)
+    }
+
+    func sendMessage(to member: String, body: String) async throws {
+        guard let client = try await client() else { throw SwarmRoomsError.commandFailed }
+        try await client.post(room: room, recipients: "@\(member)", body: body)
+    }
+
     static func involves(_ message: SwarmRoomMessage, member: String) -> Bool {
         message.sender == member
             || message.recipients.split(separator: ",").contains { $0 == member[...] || $0 == "@\(member)"[...] }

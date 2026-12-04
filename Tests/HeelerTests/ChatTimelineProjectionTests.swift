@@ -108,7 +108,7 @@ struct ChatTimelineProjectionTests {
 
         #expect(Self.ids(output) == ["u1", "p1", "[turn a1]", "n1", "[group c2]", "e1", "a1", "a2"])
         #expect(Self.turnHeader(output, .turn(ChatEntryID("a1")))?.isOpen == true)
-        #expect(output.rows.first { $0.id == Self.entry("n1") }?.isMuted == true)
+        #expect(output.rows.first { $0.id == Self.entry("n1") }?.isMuted == false)
         #expect(output.rows.first { $0.id == Self.entry("a1") }?.isMuted == false)
         #expect(output.owners[Self.entry("r1")] == .group(ChatEntryID("c2")))
         #expect(output.owners[Self.entry("n1")] == nil)

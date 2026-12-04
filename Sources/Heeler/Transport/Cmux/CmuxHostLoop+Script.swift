@@ -581,12 +581,17 @@ def replay_of(surface, **sizing):
     return dict(LIVE_SCREEN, surface_id=surface, **sizing)
 
 
-def restore(call, surface, participant, fresh=False):
+def restore(call, surface, participant, fresh=False, reset_policy=False):
     """Gives a pane back the size cmux holds for `participant`, or held and let lapse.
 
     Clearing a name cmux has forgotten changes nothing, so one not renewed lately is named
     again first, at the size the pane has now: nothing moves if cmux already gave it back.
     """
+    if reset_policy:
+        try:
+            call("terminal.size_policy.set", {"surface_id": surface, "policy": {"mode": "smallest"}})
+        except Failure:
+            pass
     if not fresh:
         # Refused for a viewer the Mac disconnected, which must not be sized again.
         call("mobile.terminal.viewport", {"surface_id": surface, "client_id": participant})
@@ -609,22 +614,27 @@ def watch(lines, connect, timing, state, client):
 
     Something has to outlive a loop that is killed or cannot reach cmux as it leaves.
     """
-    held, launched = set(), {}
+    held, policy_held, launched = set(), set(), {}
     for line in lines:
         entry = json.loads(line)
         if "hold" in entry:
             held.add(tuple(entry["hold"]))
         elif "drop" in entry:
             held.discard(tuple(entry["drop"]))
+        elif "hold_policy" in entry:
+            policy_held.add(tuple(entry["hold_policy"]))
+        elif "drop_policy" in entry:
+            policy_held.discard(tuple(entry["drop_policy"]))
         else:
             launched[entry["launch"]] = time.monotonic()
-    give_back_held(held, connect, timing, state, client)
+    give_back_held(held, connect, timing, state, client, policy_held=policy_held)
     for path, since in launched.items():
         time.sleep(max(0.0, since + timing["launch"] - time.monotonic()))
         state.remove(path)
 
 
-def give_back_held(held, connect, timing, state, client):
+def give_back_held(held, connect, timing, state, client, policy_held=None):
+    policy_held = set(policy_held) if policy_held else set()
     for delay in timing["guard"]:
         if not held:
             return
@@ -637,7 +647,7 @@ def give_back_held(held, connect, timing, state, client):
         cmux = Cmux(connection, timing["call"])
         for key in list(held):
             try:
-                restore(cmux.call, *key)
+                restore(cmux.call, *key, reset_policy=(key in policy_held))
             except Failure as error:
                 if error.code not in GONE:
                     continue
@@ -650,6 +660,7 @@ def give_back_held(held, connect, timing, state, client):
                 break
             state.forget_size(*key)
             held.discard(key)
+            policy_held.discard(key)
         cmux.close()
 
 
@@ -798,6 +809,7 @@ class Attachment:
         # The size this viewer wants, and whether it is renewing it.
         self.size = None
         self.asserting = False
+        self.policy_set = False
         self.renew_at = 0.0
         self.last_mouse_alt = False
         self.last_grid_at = 0.0
@@ -997,6 +1009,7 @@ class Loop:
         # The sizes cmux may still apply, as (surface, participant): when last renewed, and the
         # pipe to the process that gives them back should this one not.
         self.held = {}
+        self.policy_held = set()
         self.guard = None
         self.client = client
         self.timing = timing
@@ -1429,8 +1442,57 @@ class Loop:
         except Failure as error:
             if error.code == "not_found":
                 self.drop(surface, "closed")
+            elif error.code == "viewport_transition" and attachment.asserting:
+                attachment.renew_at = now + 0.08
+                attachment.poll_at = now + 0.08
+                attachment.boost_until = max(attachment.boost_until, now + self.timing["boost_for"])
             return
-        self.paint(surface, attachment, result.get("render_grid"))
+        grid = result.get("render_grid")
+        if attachment.asserting and attachment.size is not None and isinstance(grid, dict):
+            self.promote_mobile_size_policy(surface, attachment, result, grid, now)
+        self.paint(surface, attachment, grid)
+
+    def promote_mobile_size_policy(self, surface, attachment, result, grid, now):
+        """When cmux's default `smallest` policy clamps the pane to a smaller Mac split
+        (for example, 103x33 on MacBook vs 103x54 on an unfolded foldable), temporarily
+        prioritize this mobile participant so the pane fills the phone's full grid.
+        Restored to `smallest` on clear_viewport/detach/guard exit, and automatically falls
+        back to the Mac participant if the mobile participant expires."""
+        want_cols, want_rows = attachment.size
+        got_cols, got_rows = grid.get("columns"), grid.get("rows")
+        if got_cols == want_cols and got_rows == want_rows:
+            return
+        size_state = result.get("size_state")
+        if not isinstance(size_state, dict):
+            return
+        participants = size_state.get("participants")
+        if not isinstance(participants, list):
+            return
+        target_id = "mobile:" + attachment.participant
+        priority_key = None
+        for participant in participants:
+            if isinstance(participant, dict) and participant.get("id") == target_id:
+                priority_key = participant.get("priority_key") or participant.get("id")
+                break
+        if not priority_key:
+            return
+        policy = size_state.get("policy") or {}
+        if policy.get("mode") == "priority" and (policy.get("priority") or [None])[0] == priority_key:
+            return
+        try:
+            self.call("terminal.size_policy.set", {
+                "surface_id": surface,
+                "policy": {"mode": "priority", "priority": [priority_key]},
+            })
+        except Failure:
+            return
+        key = (attachment.surface, attachment.participant)
+        attachment.policy_set = True
+        self.policy_held.add(key)
+        self.tell_guard({"hold_policy": list(key)})
+        attachment.boost_until = max(attachment.boost_until, now + self.timing["boost_for"])
+        attachment.forced = True
+        attachment.poll_at = min(attachment.poll_at, now + 0.04)
 
     def paint(self, surface, attachment, grid):
         if not isinstance(grid, dict):
@@ -1472,6 +1534,10 @@ class Loop:
     def unhold(self, key):
         """Forgets a size that is known to be gone."""
         self.state.forget_size(*key)
+        if key in self.policy_held:
+            self.policy_held.discard(key)
+            if self.guard is not None:
+                self.tell_guard({"drop_policy": list(key)})
         if self.held.pop(key, None) is not None and self.guard is not None:
             self.tell_guard({"drop": list(key)})
 
@@ -1480,7 +1546,11 @@ class Loop:
         if self.guard is None:
             self.guard = self.start_guard()
             # A new watcher is told everything held so far.
-            entries = [{"hold": list(key)} for key in self.held] + ([entry] if "launch" in entry else [])
+            entries = (
+                [{"hold": list(key)} for key in self.held]
+                + [{"hold_policy": list(key)} for key in self.policy_held]
+                + ([entry] if "launch" in entry else [])
+            )
         if self.guard is None:
             return
         try:
@@ -1522,7 +1592,7 @@ class Loop:
 
     def give_back(self, key):
         try:
-            restore(self.call, key[0], key[1], self.fresh(key))
+            restore(self.call, key[0], key[1], self.fresh(key), reset_policy=(key in self.policy_held))
         except Failure as error:
             if error.code == "detached":
                 self.disconnected_size(*key)
@@ -1774,6 +1844,8 @@ class Loop:
         # cmux's own limits.
         attachment.size = (min(max(columns, 20), 300), min(max(rows, 5), 120))
         attachment.renew_at = attachment.poll_at = 0.0
+        attachment.forced = True
+        attachment.boost_until = max(attachment.boost_until, time.monotonic() + self.timing["boost_for"])
         return {"surface_id": attachment.surface}
 
     def clear_viewport(self, command):
@@ -1784,11 +1856,12 @@ class Loop:
         if attachment and attachment.identifier == identifier:
             attachment.size = None
             attachment.asserting = False
+            attachment.policy_set = False
         key = (surface, participant_of(self.client, identifier))
         if key not in self.held and self.state.read(size_record(*key)) is None:
             return {"surface_id": surface}  # Known to be gone, and naming it would size it anew.
         try:
-            restore(self.call, key[0], key[1], self.fresh(key))
+            restore(self.call, key[0], key[1], self.fresh(key), reset_policy=(key in self.policy_held))
         except Failure as error:
             if error.code == "detached":
                 # The disconnect dropped the size, so it is as clear as was asked.

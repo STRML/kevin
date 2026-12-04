@@ -265,4 +265,87 @@ struct TerminalNativeScrollTests {
         let maxTop = window.safeAreaInsets.top + 8
         #expect(frame.minY <= maxTop, "Header backdrop must stay pinned at top, not centered mid-screen: \(frame)")
     }
+
+    @Test @MainActor func nativeHistoryScrollTilesUseRetinaScaleAndTopLeftContentMode() {
+        let overlay = TerminalHistoryScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 240))
+        overlay.updateMetrics(
+            gridOrigin: CGPoint(x: 2.66, y: 2.66),
+            cellSize: CGSize(width: 6.4, height: 14.33),
+            columns: 60,
+            rows: 16,
+            fontSize: 8,
+            fontFamily: nil,
+            theme: .default)
+        let grid = Self.makeGrid(
+            screen: .primary,
+            rows: (0..<16).map { "live-\($0)" },
+            scrollback: (0..<40).map { "history-\($0)" })
+        overlay.ingest(grid)
+        overlay.layoutIfNeeded()
+        overlay.scrollView.contentOffset = CGPoint(x: 0, y: 0)
+        overlay.scrollViewDidScroll(overlay.scrollView)
+
+        let tileViews = overlay.scrollView.subviews
+            .flatMap(\.subviews)
+            .compactMap { $0 as? UIImageView }
+            .filter { !$0.isHidden && $0.image != nil }
+        #expect(!tileViews.isEmpty)
+        for iv in tileViews {
+            #expect(iv.contentMode == .topLeft)
+            #expect((iv.image?.scale ?? 0) >= 2.0)
+        }
+    }
+
+    @Test func swarmMemberAndMessageDecodeRichMetadataFields() throws {
+        let memberJSON = Data(#"""
+        {
+          "agent": "worker-1",
+          "present": true,
+          "state": "working",
+          "doing": "Implementing Build 60",
+          "role": "implementer",
+          "track": "core",
+          "model": "gemini-4-neon-high",
+          "harness": "agy",
+          "verified": true,
+          "workspace": "/tmp/demo/repo",
+          "joined": "2026-12-03T22:14:41+00:00",
+          "state_at": "2026-12-04T02:55:47+00:00",
+          "groups": ["ios", "perf"]
+        }
+        """#.utf8)
+        let member = try JSONDecoder().decode(SwarmRoomMember.self, from: memberJSON)
+        #expect(member.workspace == "/tmp/demo/repo")
+        #expect(member.joinedDate != nil)
+        #expect(member.stateUpdatedDate != nil)
+        #expect(member.groups == ["ios", "perf"])
+
+        let msgJSON = Data(#"""
+        {
+          "id": "1796336082192-0",
+          "from": "worker-1",
+          "to": "all",
+          "topic": "build-60",
+          "kind": "done",
+          "reply_to": "1796336000000-0",
+          "body": "Shipped cleanly."
+        }
+        """#.utf8)
+        let msg = try JSONDecoder().decode(SwarmRoomMessage.self, from: msgJSON)
+        #expect(msg.topic == "build-60")
+        #expect(msg.kind == "done")
+        #expect(msg.replyTo == "1796336000000-0")
+        #expect(msg.sentAt != nil)
+
+        let statsJSON = Data(#"""
+        {
+          "seats": {
+            "worker-1": {"posts": 4, "bytes": 1975, "acks": 2, "deliveries": 3, "wakes": 1, "held": 0}
+          }
+        }
+        """#.utf8)
+        let stats = try JSONDecoder().decode(SwarmRoomStats.self, from: statsJSON)
+        #expect(stats.seats["worker-1"]?.posts == 4)
+        #expect(stats.seats["worker-1"]?.wakes == 1)
+    }
 }

@@ -5,6 +5,7 @@ import SwiftUI
 struct SwarmNativeHiveView: View {
     let store: SwarmHiveStore
     let showTerminalHive: () -> Void
+    var showTerminalBoard: (() -> Void)? = nil
     @State private var selected: SwarmHiveBee?
 
     private static let refreshEvery: Duration = .seconds(4)
@@ -24,14 +25,23 @@ struct SwarmNativeHiveView: View {
         .task { await keepFresh() }
         .sheet(item: $selected) { bee in
             NavigationStack {
-                SwarmBeeDetailView(store: store, bee: bee)
+                SwarmBeeDetailView(
+                    store: store,
+                    bee: bee,
+                    openBoard: showTerminalBoard.map { open in
+                        {
+                            selected = nil
+                            open()
+                        }
+                    }
+                )
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Done") { selected = nil }
                         }
                     }
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.large, .medium])
         }
     }
 
@@ -168,41 +178,277 @@ extension SwarmHiveStatus {
 struct SwarmBeeDetailView: View {
     let store: SwarmHiveStore
     let bee: SwarmHiveBee
+    var openBoard: (() -> Void)? = nil
     @State private var posts: [SwarmRoomMessage]?
+    @State private var stats: SwarmSeatStats?
+    @State private var workerLog: String?
+    @State private var showFullLog = false
+    @State private var draft = ""
+    @State private var isSending = false
+    @State private var sendNotice: String?
+    @State private var sendError: String?
     @State private var error: String?
+
+    private var currentMember: SwarmRoomMember {
+        store.hive?.bees.first(where: { $0.id == bee.id })?.member ?? bee.member
+    }
+
+    private var currentStatus: SwarmHiveStatus {
+        store.hive?.bees.first(where: { $0.id == bee.id })?.status ?? bee.status
+    }
 
     var body: some View {
         List {
-            Section {
-                row("State") { Text(bee.status.title).foregroundStyle(bee.status.tint) }
-                if let doing = bee.member.doing, !doing.isEmpty { row("Doing") { Text(verbatim: doing) } }
-                if let role = bee.member.role { row("Role") { Text(verbatim: role) } }
-                if let track = bee.member.track { row("Track") { Text(verbatim: track) } }
-                if let model = bee.member.model { row("Model") { Text(verbatim: model) } }
-                if let harness = bee.member.harness { row("Seat") { Text(verbatim: harness) } }
+            summarySection
+            if let stats {
+                metricsSection(stats)
             }
-            Section("Recent posts") {
-                if let error {
-                    Text(verbatim: error).foregroundStyle(.errorInk)
-                } else if let posts {
-                    if posts.isEmpty { Text("No recent posts").foregroundStyle(.secondary) }
-                    ForEach(posts.suffix(30).reversed()) { post in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(verbatim: "\(post.sender) → \(post.recipients)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text(post.plainBody)
-                        }
-                    }
-                } else {
-                    ProgressView()
+            messageComposerSection
+            if let workerLog {
+                workerLogSection(workerLog)
+            }
+            postsSection
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(Text(verbatim: currentMember.id))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let openBoard {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Board", systemImage: "terminal", action: openBoard)
+                        .accessibilityIdentifier("swarms.bee.openBoard")
                 }
             }
         }
-        .navigationTitle(Text(verbatim: bee.member.id))
-        .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
+    }
+
+    private var summarySection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    if bee.isQueen {
+                        Image(systemName: "crown.fill")
+                            .font(.caption)
+                            .foregroundStyle(.yellow)
+                    }
+                    Text(currentStatus.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(currentStatus.tint)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(currentStatus.tint.opacity(0.16), in: Capsule())
+                    if currentMember.verified {
+                        Label("Verified", systemImage: "checkmark.seal.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.green)
+                    }
+                    Spacer(minLength: 8)
+                    if let updated = currentMember.stateUpdatedDate {
+                        Text(updated, style: .relative)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if let doing = currentMember.doing, !doing.isEmpty {
+                    Text(verbatim: doing)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if !metadataChips.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(metadataChips, id: \.self) { chip in
+                                Text(verbatim: chip)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+
+            if let workspace = currentMember.workspace, !workspace.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Workspace")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(verbatim: workspace)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                }
+            }
+
+            if !currentMember.groups.isEmpty {
+                row("Groups") {
+                    Text(verbatim: currentMember.groups.joined(separator: ", "))
+                        .font(.caption.monospaced())
+                }
+            }
+
+            if let joined = currentMember.joinedDate {
+                row("Joined") {
+                    Text(joined, format: .relative(presentation: .named))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var metadataChips: [String] {
+        var chips: [String] = []
+        if let model = currentMember.model, !model.isEmpty { chips.append(model) }
+        if let harness = currentMember.harness, !harness.isEmpty { chips.append(harness) }
+        if let role = currentMember.role, !role.isEmpty { chips.append(role) }
+        if let track = currentMember.track, !track.isEmpty { chips.append("track:\(track)") }
+        return chips
+    }
+
+    private func metricsSection(_ stats: SwarmSeatStats) -> some View {
+        Section("Activity (24h)") {
+            HStack(spacing: 8) {
+                statPill(label: "Posts", value: "\(stats.posts)")
+                statPill(label: "Held", value: "\(stats.held)")
+                statPill(label: "Wakes", value: "\(stats.wakes)")
+                statPill(label: "Acks", value: "\(stats.acks)")
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func statPill(label: LocalizedStringKey, value: String) -> some View {
+        VStack(spacing: 2) {
+            Text(verbatim: value)
+                .font(.headline.monospacedDigit())
+                .foregroundStyle(.primary)
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var messageComposerSection: some View {
+        Section("Message @\(currentMember.id)") {
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Send direction or question…", text: $draft, axis: .vertical)
+                    .lineLimit(1...4)
+                    .disabled(isSending)
+                Button {
+                    Task { await send() }
+                } label: {
+                    if isSending {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.title2)
+                    }
+                }
+                .disabled(isSending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityLabel("Send message")
+            }
+            if let sendError {
+                Text(verbatim: sendError)
+                    .font(.caption)
+                    .foregroundStyle(.errorInk)
+            } else if let sendNotice {
+                Text(verbatim: sendNotice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func workerLogSection(_ log: String) -> some View {
+        Section("Worker Log") {
+            let lines = log.split(separator: "\n", omittingEmptySubsequences: false)
+            let preview = showFullLog ? log : lines.suffix(12).joined(separator: "\n")
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(verbatim: preview)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+            }
+            if lines.count > 12 {
+                Button(showFullLog ? "Show fewer lines" : "Show all \(lines.count) lines") {
+                    showFullLog.toggle()
+                }
+                .font(.caption)
+            }
+        }
+    }
+
+    private var postsSection: some View {
+        Section("Direct Messages") {
+            if let error {
+                Text(verbatim: error).foregroundStyle(.errorInk)
+            } else if let posts {
+                if posts.isEmpty {
+                    Text("No direct posts yet").foregroundStyle(.secondary)
+                }
+                ForEach(posts.suffix(40).reversed()) { post in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            let isOutgoing = post.sender == currentMember.id
+                            Text(isOutgoing ? "Sent" : "In")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(isOutgoing ? .blue : .green)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background((isOutgoing ? Color.blue : Color.green).opacity(0.14), in: Capsule())
+                            Text(verbatim: "\(post.sender) → \(post.recipients)")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if let sentAt = post.sentAt {
+                                Text(sentAt, style: .relative)
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        if post.kind != nil || post.topic != nil {
+                            HStack(spacing: 6) {
+                                if let kind = post.kind {
+                                    Text(verbatim: kind)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                                }
+                                if let topic = post.topic {
+                                    Text(verbatim: topic)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                        Text(post.plainBody)
+                            .font(.subheadline)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 2)
+                }
+            } else {
+                ProgressView()
+            }
+        }
     }
 
     private func row(_ title: LocalizedStringKey, @ViewBuilder value: () -> some View) -> some View {
@@ -214,14 +460,40 @@ struct SwarmBeeDetailView: View {
     }
 
     private func load() async {
+        async let fetchedStats = store.seatStats(for: bee.member.id)
+        async let fetchedLog = store.workerLogs(for: bee.member.id)
+        async let refreshRoster: Void = store.refresh()
         do {
             let result = try await store.posts(of: bee.member.id)
+            let (s, l, _) = await (fetchedStats, fetchedLog, refreshRoster)
             guard !Task.isCancelled else { return }
             posts = result
+            stats = s
+            workerLog = l
             error = nil
         } catch {
+            let (s, l, _) = await (fetchedStats, fetchedLog, refreshRoster)
             guard !Task.isCancelled else { return }
+            stats = s
+            workerLog = l
             self.error = (error as? SwarmRoomsError)?.errorDescription ?? String(localized: "Could not load posts.")
+        }
+    }
+
+    private func send() async {
+        let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isSending, !body.isEmpty else { return }
+        isSending = true
+        sendError = nil
+        sendNotice = nil
+        defer { isSending = false }
+        do {
+            try await store.sendMessage(to: currentMember.id, body: body)
+            draft = ""
+            sendNotice = String(localized: "Sent to @\(currentMember.id)")
+            await load()
+        } catch {
+            sendError = (error as? SwarmRoomsError)?.errorDescription ?? String(localized: "Could not send message.")
         }
     }
 }

@@ -23,14 +23,21 @@ struct SwarmNativeCardsView: View {
         .task(id: isActive) { if isActive { await keepFresh() } }
         .sheet(item: $selected) { bee in
             NavigationStack {
-                SwarmBeeDetailView(store: store, bee: bee)
+                SwarmBeeDetailView(
+                    store: store,
+                    bee: bee,
+                    openBoard: {
+                        selected = nil
+                        showTerminalBoard()
+                    }
+                )
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Done") { selected = nil }
                         }
                     }
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.large, .medium])
         }
     }
 

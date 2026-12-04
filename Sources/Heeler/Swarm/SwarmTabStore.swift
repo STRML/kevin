@@ -110,29 +110,30 @@ final class SwarmTabStore {
         return true
     }
 
-    /// Whether the open room is drawn as the app's own Board, the room's posts as a list: a live room in Board mode,
-    /// unless its terminal board was opened. An archived room is read only through the CLI's board.
+    /// Board mode always opens the swarm CLI's native terminal board (`swarm board`)
+    /// directly so users get the full terminal TUI without an intermediate list.
     func showsNativeBoard(for hostID: UUID) -> Bool {
-        guard mode == .board, case .live? = opened[hostID] else { return false }
-        return !hasTerminalBoard(on: hostID)
+        false
     }
 
     /// Whether Open in terminal has somewhere to go: a live room not already on the terminal board.
     func canOpenTerminalBoard(for hostID: UUID) -> Bool {
         guard case .live? = opened[hostID] else { return false }
-        return mode != .board || showsNativeBoard(for: hostID)
+        return mode != .board
     }
 
-    /// Open in terminal from whatever the room shows: the Board, then its terminal.
+    /// Open in terminal from whatever the room shows: switch to Board (the terminal TUI).
     func openTerminalBoardFromAnyMode(on hostID: UUID) {
-        if mode != .board { setMode(.board, on: hostID) }
-        openTerminalBoard(on: hostID)
+        if mode != .board {
+            setMode(.board, on: hostID)
+        } else if let source = opened[hostID] {
+            show(source, on: hostID)
+        }
     }
 
-    /// Whether the room's terminal board is open from the app's own Board, which Back then returns to.
+    /// Board mode is directly the terminal board, so Back always returns to the room list.
     func isTerminalBoardOpenedFromBoard(for hostID: UUID) -> Bool {
-        guard mode == .board, case .live? = opened[hostID] else { return false }
-        return hasTerminalBoard(on: hostID)
+        false
     }
 
     /// The terminal board was asked for this very room, not an earlier one on the Host.
@@ -197,12 +198,17 @@ final class SwarmTabStore {
 
     /// Switches how the open room is shown, and what the next one opens in.
     func setMode(_ next: SwarmViewMode, on hostID: UUID) {
-        // The mode is shared, so every Host's opened terminal board ends, and a Host that is not shown stops its
-        // terminal now rather than at the next time it is selected.
+        // The mode is shared, so any other Host whose new mode uses native UI stops its
+        // terminal now rather than waiting until that Host is selected again.
         for other in terminalBoards.keys where other != hostID { sessions.removeValue(forKey: other)?.stop() }
         terminalBoards = [:]
         mode = next
         defaults.set(next.rawValue, forKey: Self.modeKey)
+        for other in opened.keys where other != hostID {
+            if showsNativeHive(for: other) || showsNativeCards(for: other) {
+                sessions.removeValue(forKey: other)?.stop()
+            }
+        }
         if let source = opened[hostID] { show(source, on: hostID) }
     }
 

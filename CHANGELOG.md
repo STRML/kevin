@@ -7,6 +7,21 @@ Kevin releases (`0.1.18`) sit at the top, followed by upstream Heeler history be
 
 ## [Unreleased]
 
+## [Kevin 0.1.18 (Build 60)]
+
+### Changed
+
+- Swarms **Board** mode now opens the native terminal `swarm board` TUI directly instead of the stripped-down native post list.
+- Redesigned the Swarms Cards/Hive member popup with full task text, model/harness/role/track chips, workspace path, join and state timestamps, 24h activity metrics (posts, held, wakes, acks), direct `@member` message composer, expandable worker log tail, rich timestamped direct messages with `kind` and `topic` tags, and a one-tap **Board** button.
+- Removed the `"Load Earlier Messages"` button from Chat; bouncing off the top edge now loads earlier messages automatically.
+
+### Fixed
+
+- Fixed blurry/low-resolution text in smooth terminal scrolling by matching libghostty's 96 DPI JetBrains Mono metrics against Ghostty's exact rasterized cell advance, rendering tiles at full device `nativeScale`, snapping tile frames to whole pixels, and using `.topLeft` content mode with zero bitmap resampling.
+- Fixed subsequent swipes during terminal scroll momentum failing until deceleration completely stopped by allowing `UIScrollView`'s pan gesture to catch deceleration natively on touch-down (`velocity == .zero`) without cancelling gesture tracking in `touchesBegan`.
+- Fixed earlier assistant messages turning washed-out grey when scrolling up in long Chat turns (kept intermediate `.assistant` text at full `.primary` contrast while leaving `.reasoning` muted).
+- Fixed `cmux` live resize leaving panes half-height on unfolded/tall screens by promoting the active mobile participant via `terminal.size_policy.set` (`priority` mode, restored to `smallest` on disconnect/clear/guard exit) and retrying `viewport_transition` in 80 ms instead of waiting 1 s.
+
 ## [Kevin 0.1.18 (Build 59)]
 
 ### Added

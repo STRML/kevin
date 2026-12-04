@@ -404,28 +404,11 @@ struct SwarmCardsTests {
         #expect(cards.contains("alpha"), "the header names the room: \(cards)")
         #expect(store.session(for: hostID) == nil, "Cards runs no terminal")
 
-        func isNativePost(_ label: String) -> Bool {
-            label.contains("MARKER-LAST-POST") && !label.contains("MARKER-TASK-NOTIFY")
-        }
-
         store.setMode(.board, on: hostID)
-        let native = try await screen { $0.contains(where: isNativePost) }
-        #expect(native.contains(where: isNativePost), "Board lists the room's post: \(native)")
-        #expect(native.contains("More"), "Board offers the terminal board through the header menu: \(native)")
-        #expect(!native.contains(where: isBoardKeyRow), "the native Board has no terminal key row: \(native)")
-        #expect(!native.contains(where: isCard), "Board is not the member cards: \(native)")
-        #expect(store.session(for: hostID) == nil, "the native Board runs no terminal")
-
-        store.openTerminalBoard(on: hostID)
         let board = try await screen { $0.contains(where: isBoardKeyRow) }
-        #expect(board.contains(where: isBoardKeyRow), "Open in terminal shows the terminal's key row: \(board)")
-        #expect(!board.contains(where: isNativePost), "the terminal board replaced the native list: \(board)")
+        #expect(board.contains(where: isBoardKeyRow), "Board directly shows the native terminal board key row: \(board)")
+        #expect(!board.contains(where: isCard), "Board is not the member cards: \(board)")
         #expect(store.session(for: hostID)?.launch.arguments == "--room=alpha board --bell")
-
-        store.closeTerminalBoard(on: hostID)
-        let backOnBoard = try await screen { $0.contains(where: isNativePost) }
-        #expect(backOnBoard.contains(where: isNativePost), "Back returns to the native Board: \(backOnBoard)")
-        #expect(store.session(for: hostID) == nil)
 
         store.setMode(.cards, on: hostID)
         let again = try await screen { $0.contains(where: isCard) }

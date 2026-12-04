@@ -1416,44 +1416,33 @@ private struct ChatOlderHistoryRow: View {
     let pull: ChatOlderPull.Phase
     let loadOlder: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
-        Group {
-            switch older {
-            case .available where pull == .requested, .loading:
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityLabel("Loading earlier messages")
-            case .available where pull != .idle:
-                // Pulling flips the arrow once letting go would load.
-                Label {
-                    Text(pull == .armed ? String(localized: "Release to load earlier messages") : String(localized: "Pull to load earlier messages"))
-                } icon: {
-                    Image(systemName: "arrow.down")
-                        .rotationEffect(.degrees(pull == .armed ? 180 : 0))
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: pull)
-                }
-                .font(chatFonts.footnote)
-                .foregroundStyle(.secondary)
-            case .available:
-                Button("Load Earlier Messages", action: loadOlder)
+        switch older {
+        case .available where pull == .requested, .loading:
+            ProgressView()
+                .controlSize(.small)
+                .accessibilityLabel("Loading earlier messages")
+                .frame(maxWidth: .infinity, minHeight: 36)
+        case .available:
+            // Earlier history loads automatically when the user bounces off the top;
+            // keep a 1 pt sentinel with no visible "Load Earlier Messages" link.
+            Color.clear
+                .frame(maxWidth: .infinity, minHeight: 1, maxHeight: 1)
+                .accessibilityHidden(true)
+        case .failed(let message):
+            VStack(spacing: 6) {
+                Text(message)
                     .font(chatFonts.footnote)
-            case .failed(let message):
-                VStack(spacing: 6) {
-                    Text(message)
-                        .font(chatFonts.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                    Button("Retry", action: loadOlder)
-                        .font(chatFonts.footnote)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
-            case .reachedStart:
-                EmptyView()
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("Retry", action: loadOlder)
+                    .font(chatFonts.footnote)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
             }
+            .frame(maxWidth: .infinity, minHeight: 44)
+        case .reachedStart:
+            EmptyView()
         }
-        .frame(maxWidth: .infinity, minHeight: 44)
     }
 }

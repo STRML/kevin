@@ -2803,8 +2803,10 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
             }
             // The native single tap waits for double/triple taps to fail.
             // Remember the halt until that decision, even after touches end.
-            let stoppedNativeMomentum = historyScrollView.stopMomentumIfRunning()
-            touchStoppedMomentum = isTouchScrollMomentumRunning || stoppedNativeMomentum
+            // Do not call `stopMomentumIfRunning()` here: UIScrollView catches its
+            // own deceleration natively on touch-down so a follow-up swipe immediately
+            // drives scrolling without cancelling `panGestureRecognizer`.
+            touchStoppedMomentum = isTouchScrollMomentumRunning || historyScrollView.isDecelerating
             stopTouchScrollMomentum()
             touchScrollAccumulator.reset()
         }
@@ -3699,8 +3701,20 @@ final class HeelerTerminalView: UITerminalView, TerminalByteSink {
         pan.cancelsTouchesInView = false
         historyScrollView.scrollView.shouldBeginPan = { [weak self] gesture in
             guard let self, self.usesNativeHistoryScroll, !self.hasInlineSelection else { return false }
+            // When UIScrollView is decelerating, UIKit invokes gestureRecognizerShouldBegin
+            // immediately on touch-down (with velocity == .zero) to catch the glide and let
+            // the same touch turn straight into a new drag/flick.
+            if self.historyScrollView.isDecelerating {
+                self.dialogInteraction?.clear()
+                return true
+            }
             let velocity = gesture.velocity(in: self)
-            guard abs(velocity.y) > abs(velocity.x) else { return false }
+            if velocity == .zero {
+                let translation = gesture.translation(in: self)
+                guard abs(translation.y) > abs(translation.x) else { return false }
+            } else {
+                guard abs(velocity.y) > abs(velocity.x) else { return false }
+            }
             self.dialogInteraction?.clear()
             return true
         }

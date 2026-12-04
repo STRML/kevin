@@ -529,7 +529,7 @@ enum ChatTimelineProjection {
         func plain(_ row: ChatRow) -> ChatRow {
             var row = row
             switch row.content {
-            case .assistant, .reasoning: row.isMuted = isMuted
+            case .reasoning: row.isMuted = isMuted
             default: break
             }
             return row
