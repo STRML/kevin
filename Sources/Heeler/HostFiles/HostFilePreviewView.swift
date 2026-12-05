@@ -194,7 +194,10 @@ private struct HostFileTextPage: View {
                 }
                 .accessibilityIdentifier("host-files-markdown")
             } else {
-                HostFileTextView(text: document.text, startsAtEnd: document.portion == .end)
+                HostFileTextView(
+                    text: document.text,
+                    startsAtEnd: document.portion == .end,
+                    syntaxSpans: document.syntaxSpans)
                     .ignoresSafeArea(edges: .bottom)
             }
         }

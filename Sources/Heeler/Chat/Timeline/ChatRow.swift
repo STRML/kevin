@@ -93,11 +93,48 @@ struct ChatRow: Identifiable, Sendable {
         }
     }
 
-    let id: ChatRowID
-    let content: Content
+    /// Immutable row payload boxed behind one ARC reference so `[ChatRow]`
+    /// copies during projection and builder updates move ~40 bytes with 1
+    /// retain instead of ~350 bytes with 15+ retains, and unchanged rows can
+    /// be identified in O(1) by pointer identity.
+    private final class Storage: @unchecked Sendable {
+        let id: ChatRowID
+        let content: Content
+        let revision: Int
+        let precomputedMarkedText: AttributedString?
+        let precomputedMessageImages: [ChatImageLink.Reference]?
+        let precomputedInlineDiffs: [String: ChatFileDiff]
+        let precomputedMinimumLines: Int?
+        let precomputedUserDisplayedBytes: Int?
+
+        init(
+            id: ChatRowID,
+            content: Content,
+            revision: Int,
+            precomputedMarkedText: AttributedString?,
+            precomputedMessageImages: [ChatImageLink.Reference]?,
+            precomputedInlineDiffs: [String: ChatFileDiff],
+            precomputedMinimumLines: Int?,
+            precomputedUserDisplayedBytes: Int?
+        ) {
+            self.id = id
+            self.content = content
+            self.revision = revision
+            self.precomputedMarkedText = precomputedMarkedText
+            self.precomputedMessageImages = precomputedMessageImages
+            self.precomputedInlineDiffs = precomputedInlineDiffs
+            self.precomputedMinimumLines = precomputedMinimumLines
+            self.precomputedUserDisplayedBytes = precomputedUserDisplayedBytes
+        }
+    }
+
+    private let storage: Storage
+
+    var id: ChatRowID { storage.id }
+    var content: Content { storage.content }
     /// Changes exactly when `content` does, so a height measured for one
     /// revision is never taken for another.
-    let revision: Int
+    var revision: Int { storage.revision }
     /// Space above the row: tight within a turn, looser between turns.
     var topSpacing: CGFloat
     /// The kind of tool row the row before this one is, if it is one: its height
@@ -105,25 +142,60 @@ struct ChatRow: Identifiable, Sendable {
     /// that are shown (`ChatTimelineProjection.applyAdjacency`), never before.
     var followsToolRow: ChatToolRowKind?
     /// Shown inside an open tool group, under its header.
-    var isNested = false
+    var isNested: Bool
     /// The model's text inside an open turn fold, which reads as the
     /// process rather than the answer.
-    var isMuted = false
+    var isMuted: Bool
     /// Pre-marked `AttributedString` for user and pending bubbles, computed
     /// off `@MainActor` in `ChatRowBuilder`.
-    var precomputedMarkedText: AttributedString? = nil
+    var precomputedMarkedText: AttributedString? { storage.precomputedMarkedText }
     /// Pre-extracted image/video references, computed off `@MainActor` in
     /// `ChatRowBuilder`.
-    var precomputedMessageImages: [ChatImageLink.Reference]? = nil
+    var precomputedMessageImages: [ChatImageLink.Reference]? { storage.precomputedMessageImages }
     /// Pre-built inline file diffs (up to `ChatFileChanges.rowLimits`) keyed
     /// by recorded file path, computed off `@MainActor` in `ChatRowBuilder`.
-    var precomputedInlineDiffs: [String: ChatFileDiff] = [:]
+    var precomputedInlineDiffs: [String: ChatFileDiff] { storage.precomputedInlineDiffs }
     /// Pre-counted structural line minimums for height estimation, computed off
     /// `@MainActor` in `ChatRowBuilder` so layout never scans UTF-8 bytes on the
     /// main thread.
-    var precomputedMinimumLines: Int? = nil
+    var precomputedMinimumLines: Int? { storage.precomputedMinimumLines }
     /// Pre-computed displayed UTF-8 byte count for user bubbles.
-    var precomputedUserDisplayedBytes: Int? = nil
+    var precomputedUserDisplayedBytes: Int? { storage.precomputedUserDisplayedBytes }
+
+    init(
+        id: ChatRowID,
+        content: Content,
+        revision: Int,
+        topSpacing: CGFloat,
+        followsToolRow: ChatToolRowKind? = nil,
+        isNested: Bool = false,
+        isMuted: Bool = false,
+        precomputedMarkedText: AttributedString? = nil,
+        precomputedMessageImages: [ChatImageLink.Reference]? = nil,
+        precomputedInlineDiffs: [String: ChatFileDiff] = [:],
+        precomputedMinimumLines: Int? = nil,
+        precomputedUserDisplayedBytes: Int? = nil
+    ) {
+        self.storage = Storage(
+            id: id,
+            content: content,
+            revision: revision,
+            precomputedMarkedText: precomputedMarkedText,
+            precomputedMessageImages: precomputedMessageImages,
+            precomputedInlineDiffs: precomputedInlineDiffs,
+            precomputedMinimumLines: precomputedMinimumLines,
+            precomputedUserDisplayedBytes: precomputedUserDisplayedBytes)
+        self.topSpacing = topSpacing
+        self.followsToolRow = followsToolRow
+        self.isNested = isNested
+        self.isMuted = isMuted
+    }
+
+    /// O(1) pointer identity check for the immutable row payload (id, content,
+    /// revision, and precomputed metadata).
+    func hasSameStorage(as other: ChatRow) -> Bool {
+        storage === other.storage
+    }
 
     var seed: ChatRowSeed {
         switch content {

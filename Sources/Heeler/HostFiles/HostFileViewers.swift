@@ -9,6 +9,43 @@ struct HostFileTextView: UIViewRepresentable {
     let text: String
     /// The end of a file opens at its last line.
     let startsAtEnd: Bool
+    /// Pre-tokenized syntax highlight spans computed off `@MainActor`.
+    var syntaxSpans: [ChatCodeSyntaxHighlighter.Span] = []
+
+    static func defaultFont() -> UIFont {
+        UIFontMetrics(forTextStyle: .footnote)
+            .scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
+    }
+
+    /// Builds the `NSAttributedString` for `UITextView` using direct UTF-16
+    /// ranges and adaptive dynamic `UIColor`s so Light/Dark switches and
+    /// Dynamic Type updates work without re-tokenizing.
+    nonisolated static func attributedText(
+        for text: String,
+        spans: [ChatCodeSyntaxHighlighter.Span],
+        font: UIFont
+    ) -> NSAttributedString {
+        let attributed = NSMutableAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: UIColor.label,
+            ])
+        guard !spans.isEmpty else { return attributed }
+        let length = attributed.length
+        attributed.beginEditing()
+        for span in spans {
+            guard span.lowerUTF16 >= 0, span.upperUTF16 <= length, span.lowerUTF16 < span.upperUTF16 else {
+                continue
+            }
+            attributed.addAttribute(
+                .foregroundColor,
+                value: ChatCodeSyntaxHighlighter.uiColor(for: span.kind),
+                range: NSRange(location: span.lowerUTF16, length: span.upperUTF16 - span.lowerUTF16))
+        }
+        attributed.endEditing()
+        return attributed
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -22,8 +59,7 @@ struct HostFileTextView: UIViewRepresentable {
         view.alwaysBounceVertical = true
         view.backgroundColor = .clear
         view.textColor = .label
-        view.font = UIFontMetrics(forTextStyle: .footnote)
-            .scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
+        view.font = Self.defaultFont()
         view.adjustsFontForContentSizeCategory = true
         view.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 24, right: 12)
         view.dataDetectorTypes = []
@@ -33,9 +69,17 @@ struct HostFileTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
-        guard context.coordinator.shown != text else { return }
+        guard context.coordinator.shown != text || context.coordinator.shownSpans != syntaxSpans else { return }
         context.coordinator.shown = text
-        view.text = text
+        context.coordinator.shownSpans = syntaxSpans
+        let font = Self.defaultFont()
+        if syntaxSpans.isEmpty {
+            view.font = font
+            view.textColor = .label
+            view.text = text
+        } else {
+            view.attributedText = Self.attributedText(for: text, spans: syntaxSpans, font: font)
+        }
         if startsAtEnd {
             let end = NSRange(location: (text as NSString).length, length: 0)
             // After the text is in place, so the range has a line to land on.
@@ -48,6 +92,7 @@ struct HostFileTextView: UIViewRepresentable {
     @MainActor
     final class Coordinator {
         var shown: String?
+        var shownSpans: [ChatCodeSyntaxHighlighter.Span] = []
     }
 }
 

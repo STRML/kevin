@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftUI
 
 /// One block of an assistant message's Markdown, in reading order: a
@@ -71,6 +72,16 @@ struct ChatMarkdownBlock: Sendable, Equatable {
     static let openTask = "☐"
     static let doneTask = "☑"
 
+    private static let renderIDCounter = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+
+    private static func nextRenderID() -> UInt64 {
+        renderIDCounter.withLock { value in
+            value &+= 1
+            return value
+        }
+    }
+
+    let renderID: UInt64
     let table: Table?
     let kind: Kind
     /// What to draw: the text with its inline styles (emphasis, strong,
@@ -82,6 +93,8 @@ struct ChatMarkdownBlock: Sendable, Equatable {
     let content: AttributedString
     let hasImageLinks: Bool
     let hasFileLinks: Bool
+    let hasStrongOrCode: Bool
+    let hasAnyLinks: Bool
     /// The block as plain text, for Select Text and VoiceOver. A list item
     /// starts with its marker and a space, so a numbered list keeps its
     /// numbers when it is selected or read aloud. Empty for a thematic break.
@@ -100,22 +113,46 @@ struct ChatMarkdownBlock: Sendable, Equatable {
         kind: Kind, content: AttributedString, text: String, listDepth: Int = 0, quoteDepth: Int = 0,
         blankLineBefore: Bool = false, table: Table? = nil
     ) {
+        self.renderID = Self.nextRenderID()
         self.table = table
         self.kind = kind
         self.content = content
         var sawImage = false
         var sawFile = false
+        var sawStrongOrCode = false
+        var sawWebLink = false
         for run in content.runs {
             if !sawImage, run[ChatImageLink.PathAttribute.self] != nil { sawImage = true }
             if !sawFile, run[ChatFileLink.self] != nil { sawFile = true }
-            if sawImage && sawFile { break }
+            if !sawWebLink, run.link != nil { sawWebLink = true }
+            if !sawStrongOrCode, let intent = run.inlinePresentationIntent,
+                intent.contains(.stronglyEmphasized) || intent.contains(.code)
+            {
+                sawStrongOrCode = true
+            }
+            if sawImage && sawFile && sawStrongOrCode && sawWebLink { break }
         }
         self.hasImageLinks = sawImage
         self.hasFileLinks = sawFile
+        self.hasStrongOrCode = sawStrongOrCode
+        let tableHasLinks = table.map { $0.hasImageLinks || $0.hasFileLinks || $0.rows.contains(where: { $0.contains(where: { $0.runs.contains(where: { $0.link != nil }) }) }) } ?? false
+        self.hasAnyLinks = sawImage || sawFile || sawWebLink || tableHasLinks
         self.text = text
         self.listDepth = listDepth
         self.quoteDepth = quoteDepth
         self.blankLineBefore = blankLineBefore
+    }
+
+    func withBlankLineBefore(_ blankLineBefore: Bool) -> ChatMarkdownBlock {
+        guard self.blankLineBefore != blankLineBefore else { return self }
+        return ChatMarkdownBlock(
+            kind: kind,
+            content: content,
+            text: text,
+            listDepth: listDepth,
+            quoteDepth: quoteDepth,
+            blankLineBefore: blankLineBefore,
+            table: table)
     }
 
     static func == (lhs: ChatMarkdownBlock, rhs: ChatMarkdownBlock) -> Bool {
@@ -159,6 +196,279 @@ enum ChatMarkdown {
     /// grows with inline markup (a dense 48 KB paragraph took about 0.1 s on
     /// an M-series Mac, and phones are slower).
     static let maximumSourceBytes = 48 * 1_024
+
+    /// Cached settled top-level prefix for incremental streaming Markdown parses.
+    /// Everything in `settledSource` ends at a clean top-level `\n\n` boundary
+    /// outside fenced code blocks, lists, quotes, tables, HTML blocks, and
+    /// reference definitions, so appending streaming text never alters
+    /// `settledBlocks`.
+    struct IncrementalState: Sendable {
+        let settledSource: String
+        let settledBlocks: [ChatMarkdownBlock]
+    }
+
+    static let minimumIncrementalSourceBytes = 512
+
+    /// Parses `source` incrementally when `source` extends a previously cached
+    /// settled top-level prefix, avoiding full-document re-parsing on every
+    /// streaming edit while producing blocks identical to `blocks(from: source)`.
+    static func blocksIncremental(
+        from source: String,
+        previousState: IncrementalState?
+    ) -> (blocks: [ChatMarkdownBlock], state: IncrementalState?) {
+        if source.allSatisfy(\.isWhitespace) { return ([], nil) }
+        guard source.utf8.count <= maximumSourceBytes else {
+            return ([plainParagraph(source)], nil)
+        }
+        guard source.utf8.count >= minimumIncrementalSourceBytes,
+            !source.utf8.contains(UInt8(ascii: "\r")),
+            !hasReferenceOrFootnoteSyntax(source)
+        else {
+            return (blocks(from: source), nil)
+        }
+
+        // Reuse already-settled prefix when `source` still starts with it.
+        if let previousState,
+            source.utf8.count > previousState.settledSource.utf8.count,
+            source.hasPrefix(previousState.settledSource)
+        {
+            let suffixStart = source.utf8.index(
+                source.utf8.startIndex, offsetBy: previousState.settledSource.utf8.count)
+            let suffix = String(source[suffixStart...])
+            if let splitOffset = lastSafeTopLevelSplitUTF8Offset(in: suffix) {
+                let midEnd = suffix.utf8.index(suffix.utf8.startIndex, offsetBy: splitOffset)
+                let midSource = String(suffix[..<midEnd])
+                let tailSource = String(suffix[midEnd...])
+                var midBlocks = blocks(from: midSource)
+                var tailBlocks = blocks(from: tailSource)
+                if !midBlocks.isEmpty, !tailBlocks.isEmpty {
+                    if !previousState.settledBlocks.isEmpty {
+                        midBlocks[0] = midBlocks[0].withBlankLineBefore(true)
+                    }
+                    tailBlocks[0] = tailBlocks[0].withBlankLineBefore(true)
+                    let newSettledBlocks = previousState.settledBlocks + midBlocks
+                    let newSettledSource = previousState.settledSource + midSource
+                    return (
+                        newSettledBlocks + tailBlocks,
+                        IncrementalState(settledSource: newSettledSource, settledBlocks: newSettledBlocks)
+                    )
+                }
+            }
+            var tailBlocks = blocks(from: suffix)
+            if !tailBlocks.isEmpty {
+                if !previousState.settledBlocks.isEmpty {
+                    tailBlocks[0] = tailBlocks[0].withBlankLineBefore(true)
+                }
+                return (previousState.settledBlocks + tailBlocks, previousState)
+            }
+            return (blocks(from: source), nil)
+        }
+
+        // Cold seed: split at the last safe top-level boundary if one exists.
+        if let splitOffset = lastSafeTopLevelSplitUTF8Offset(in: source) {
+            let splitIndex = source.utf8.index(source.utf8.startIndex, offsetBy: splitOffset)
+            let prefixSource = String(source[..<splitIndex])
+            let tailSource = String(source[splitIndex...])
+            let prefixBlocks = blocks(from: prefixSource)
+            var tailBlocks = blocks(from: tailSource)
+            if !prefixBlocks.isEmpty, !tailBlocks.isEmpty {
+                tailBlocks[0] = tailBlocks[0].withBlankLineBefore(true)
+                return (
+                    prefixBlocks + tailBlocks,
+                    IncrementalState(settledSource: prefixSource, settledBlocks: prefixBlocks)
+                )
+            }
+        }
+        return (blocks(from: source), nil)
+    }
+
+    /// Reference link definitions (`[id]: url`) and footnotes (`[^id]`) can
+    /// retroactively change how earlier paragraphs parse, so disable incremental
+    /// splitting whenever either marker appears anywhere in the message.
+    private static func hasReferenceOrFootnoteSyntax(_ source: String) -> Bool {
+        let bytes = Array(source.utf8)
+        let n = bytes.count
+        var i = 0
+        while i + 1 < n {
+            let b = bytes[i]
+            if b == 0x5D, bytes[i + 1] == 0x3A { // "]:"
+                return true
+            }
+            if b == 0x5B, bytes[i + 1] == 0x5E { // "[^"
+                return true
+            }
+            i += 1
+        }
+        return false
+    }
+
+    /// Finds the last UTF-8 offset right after a top-level `\n\n` where the
+    /// preceding block is safely closed and the following text starts a fresh
+    /// independent top-level block (paragraph, ATX heading, or fenced code).
+    private static func lastSafeTopLevelSplitUTF8Offset(in source: String) -> Int? {
+        let bytes = Array(source.utf8)
+        let n = bytes.count
+        guard n >= 4 else { return nil }
+
+        struct LineSpan {
+            let start: Int
+            let end: Int // exclusive of '\n'
+            let nextStart: Int // index right after '\n' (or n)
+        }
+
+        var lines: [LineSpan] = []
+        lines.reserveCapacity(max(8, n / 48))
+        var pos = 0
+        while pos < n {
+            let lineStart = pos
+            while pos < n, bytes[pos] != 0x0A { pos += 1 }
+            let lineEnd = pos
+            let nextStart = pos < n ? pos + 1 : n
+            lines.append(LineSpan(start: lineStart, end: lineEnd, nextStart: nextStart))
+            pos = nextStart
+        }
+        guard lines.count >= 3 else { return nil }
+
+        func isBlank(_ span: LineSpan) -> Bool {
+            var i = span.start
+            while i < span.end {
+                let b = bytes[i]
+                if b != 0x20 && b != 0x09 { return false }
+                i += 1
+            }
+            return true
+        }
+
+        func leadingSpaces(_ span: LineSpan) -> (spaces: Int, firstNonSpace: Int) {
+            var i = span.start
+            var spaces = 0
+            while i < span.end {
+                let b = bytes[i]
+                if b == 0x20 {
+                    spaces += 1
+                    i += 1
+                } else if b == 0x09 {
+                    spaces += 4
+                    i += 1
+                } else {
+                    break
+                }
+            }
+            return (spaces, i)
+        }
+
+        func fenceDelimiter(_ span: LineSpan) -> (char: UInt8, count: Int)? {
+            let (spaces, idx) = leadingSpaces(span)
+            guard spaces <= 3, idx < span.end else { return nil }
+            let ch = bytes[idx]
+            guard ch == 0x60 || ch == 0x7E else { return nil } // ` or ~
+            var j = idx
+            while j < span.end, bytes[j] == ch { j += 1 }
+            let count = j - idx
+            guard count >= 3 else { return nil }
+            return (ch, count)
+        }
+
+        func isUnsafeNeighborLine(_ span: LineSpan) -> Bool {
+            let (spaces, idx) = leadingSpaces(span)
+            guard idx < span.end else { return true }
+            if spaces > 0 { return true }
+            let b = bytes[idx]
+            // Blockquote, HTML, table pipe, thematic/setext markers, list bullets
+            if b == 0x3E || b == 0x3C || b == 0x7C || b == 0x3D || b == 0x2D || b == 0x2A || b == 0x2B || b == 0x5F {
+                return true
+            }
+            // Ordered list marker ("1. " or "1) ")
+            if b >= 0x30 && b <= 0x39 {
+                var j = idx
+                while j < span.end, bytes[j] >= 0x30 && bytes[j] <= 0x39 { j += 1 }
+                if j < span.end, bytes[j] == 0x2E || bytes[j] == 0x29 {
+                    return true
+                }
+            }
+            // Table separator / pipe anywhere on line
+            var k = idx
+            while k < span.end {
+                if bytes[k] == 0x7C { return true }
+                k += 1
+            }
+            return false
+        }
+
+        // Track fenced code blocks and only accept split points strictly
+        // outside fences, immediately after one or more blank lines, where the
+        // preceding non-blank line was a safe top-level line (or closing fence)
+        // and the next non-blank line starts a safe top-level paragraph/heading.
+        var activeFence: (char: UInt8, count: Int)? = nil
+        var prevNonBlankLineIndex: Int? = nil
+        var prevNonBlankWasClosingFence = false
+        var bestSplitOffset: Int? = nil
+
+        for idx in 0..<lines.count {
+            let span = lines[idx]
+            if let fence = activeFence {
+                if let closing = fenceDelimiter(span), closing.char == fence.char, closing.count >= fence.count {
+                    // Verify nothing but spaces/tabs after closing fence.
+                    let (_, first) = leadingSpaces(span)
+                    var j = first + closing.count
+                    var onlyTrailingSpace = true
+                    while j < span.end {
+                        if bytes[j] != 0x20 && bytes[j] != 0x09 {
+                            onlyTrailingSpace = false
+                            break
+                        }
+                        j += 1
+                    }
+                    if onlyTrailingSpace {
+                        activeFence = nil
+                        prevNonBlankLineIndex = idx
+                        prevNonBlankWasClosingFence = true
+                        continue
+                    }
+                }
+                continue
+            }
+
+            if isBlank(span) {
+                continue
+            }
+
+            // Check if there was at least one blank line directly before `idx`,
+            // meaning `lines[idx - 1]` is blank and we have seen prior content.
+            if idx > 0, isBlank(lines[idx - 1]), let prevIdx = prevNonBlankLineIndex {
+                let prevSafe = prevNonBlankWasClosingFence || !isUnsafeNeighborLine(lines[prevIdx])
+                let nextIsFence = fenceDelimiter(span) != nil
+                let nextSafe = nextIsFence || !isUnsafeNeighborLine(span)
+                // Also verify the line after `idx` is not a setext underline (`---` / `===`)
+                // turning `lines[idx]` into a setext heading if `idx` is split.
+                let followedBySetext: Bool = {
+                    guard idx + 1 < lines.count else { return false }
+                    let (_, nextFirst) = leadingSpaces(lines[idx + 1])
+                    guard nextFirst < lines[idx + 1].end else { return false }
+                    let c = bytes[nextFirst]
+                    return c == 0x2D || c == 0x3D
+                }()
+                if prevSafe && nextSafe && !followedBySetext {
+                    bestSplitOffset = span.start
+                }
+            }
+
+            if let opening = fenceDelimiter(span) {
+                activeFence = opening
+                prevNonBlankLineIndex = idx
+                prevNonBlankWasClosingFence = false
+                continue
+            }
+
+            prevNonBlankLineIndex = idx
+            prevNonBlankWasClosingFence = false
+        }
+
+        // Only split if the source is not left inside an unclosed fence? No, even
+        // if the tail opens a fence after `bestSplitOffset`, everything before
+        // `bestSplitOffset` was closed and unaffected by the tail!
+        return bestSplitOffset
+    }
 
     static func blocks(from source: String) -> [ChatMarkdownBlock] {
         if source.allSatisfy(\.isWhitespace) { return [] }

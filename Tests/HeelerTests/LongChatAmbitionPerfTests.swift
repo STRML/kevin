@@ -237,4 +237,99 @@ struct LongChatAmbitionPerfTests {
         #expect(compareMeanMs < 0.25, "ChatTimelineInput.== regressed: \(compareMeanMs) ms (was 1.60 ms)")
         #expect(blockedMs < 8.0, "BlockedCardStore.update regressed: \(blockedMs) ms (was 19.3 ms)")
     }
+
+    @Test func builderIncrementalStreamAppendAt4000Entries() async {
+        var (entries, _) = Self.makeLongEntries(turns: 1_000) // 4,000 entries
+        let builder = ChatRowBuilder()
+        _ = await builder.rows(for: ChatTimelineInput(entries: entries, entriesRevision: 1))
+
+        let last = entries.count - 1
+        var text = SwarmPerfFixture.body(bytes: 3_000, seed: 77_001, citing: nil)
+        entries[last] = ChatEntry(
+            id: entries[last].id, sourceOffset: entries[last].sourceOffset,
+            content: .assistant(ChatAssistantMessage(text: text)))
+        _ = await builder.rows(for: ChatTimelineInput(entries: entries, entriesRevision: 2))
+
+        var editTotalMs = 0.0
+        for edit in 0..<20 {
+            text += "\n\nAnother streamed paragraph \(edit) describing the optimization step."
+            entries[last] = ChatEntry(
+                id: entries[last].id, sourceOffset: entries[last].sourceOffset,
+                content: .assistant(ChatAssistantMessage(text: text)))
+            let start = ContinuousClock.now
+            let built = await builder.rows(for: ChatTimelineInput(entries: entries, entriesRevision: 3 + edit))
+            editTotalMs += Self.elapsedMs(start)
+            #expect(built.count == 4_000)
+        }
+        let meanMs = editTotalMs / 20.0
+        print("TIMING ambition.incrementalStream4k meanMs=\(String(format: "%.3f", meanMs))")
+        #expect(meanMs < 2.0, "Incremental streaming builder regressed: \(meanMs) ms (was 4.76 ms)")
+    }
+
+    @Test func timelineDiffPlanCorrectnessAndOrderPreservation() {
+        func ids(_ nums: [Int]) -> [ChatRowID] {
+            nums.map { .entry(ChatEntryID("r\($0)")) }
+        }
+        func apply(_ plan: ChatTimelineDiff.Plan, from old: [ChatRowID], to new: [ChatRowID]) -> [ChatRowID] {
+            switch plan {
+            case .noChange:
+                return old
+            case .reload:
+                return new
+            case .batch(let deletes, let inserts):
+                var working = old
+                for index in deletes.sorted(by: >) {
+                    working.remove(at: index)
+                }
+                for index in inserts.sorted() {
+                    working.insert(new[index], at: index)
+                }
+                return working
+            }
+        }
+
+        // Exact cases
+        #expect(ChatTimelineDiff.plan(from: ids([1, 2, 3]), to: ids([1, 2, 3])) == .noChange)
+        #expect(
+            ChatTimelineDiff.plan(from: ids([1, 2, 3]), to: ids([1, 2, 3, 4, 5]))
+                == .batch(deletes: [], inserts: [3, 4]))
+        #expect(
+            ChatTimelineDiff.plan(from: ids([0, 3, 4]), to: ids([0, 1, 2, 3, 4]))
+                == .batch(deletes: [], inserts: [1, 2]))
+        #expect(
+            ChatTimelineDiff.plan(from: ids([0, 1, 2, 3, 4]), to: ids([0, 3, 4]))
+                == .batch(deletes: [1, 2], inserts: []))
+        // Multi-region non-reordering edit preserves surviving middle item 3
+        #expect(
+            ChatTimelineDiff.plan(from: ids([0, 1, 2, 3, 4, 5]), to: ids([0, 10, 3, 20, 5]))
+                == .batch(deletes: [1, 2, 4], inserts: [1, 3]))
+        // Out-of-order move falls back to .reload
+        #expect(ChatTimelineDiff.plan(from: ids([1, 2, 3]), to: ids([1, 3, 2])) == .reload)
+        // Overflow falls back to .reload
+        #expect(ChatTimelineDiff.plan(from: ids([1]), to: ids(Array(1...20)), maxBatchChanges: 5) == .reload)
+
+        // Deterministic property test: 100 monotonic subsequence/insertion mutations
+        var state: UInt64 = 0x5EED_BEEF_1234
+        func nextRand(_ upper: Int) -> Int {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Int((state >> 33) % UInt64(max(1, upper)))
+        }
+        var nextFresh = 1_000
+        for _ in 0..<100 {
+            let baseCount = 5 + nextRand(25)
+            let old = ids(Array(0..<baseCount))
+            var newNums: [Int] = []
+            for i in 0..<baseCount {
+                if nextRand(4) != 0 { newNums.append(i) }
+                if nextRand(5) == 0 {
+                    newNums.append(nextFresh)
+                    nextFresh += 1
+                }
+            }
+            let new = ids(newNums)
+            let plan = ChatTimelineDiff.plan(from: old, to: new)
+            #expect(plan != .reload)
+            #expect(apply(plan, from: old, to: new) == new)
+        }
+    }
 }

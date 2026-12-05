@@ -796,6 +796,129 @@ struct ChatMarkdownTests {
         #expect(diffSpans.map(\.kind) == [.typeName, .diffRemoved, .diffAdded])
     }
 
+    @Test("File name syntax resolution and extended language families")
+    func fileSyntaxHighlightingFamilyAndNewLanguages() {
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "AgySwarm.swift") == .swift)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "Sources/Heeler/Chat/ChatRow.swift") == .swift)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "Dockerfile") == .shell)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "Dockerfile.prod") == .shell)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "Makefile") == .shell)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: ".zshrc") == .shell)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "Package.resolved") == .json)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "flake.lock") == .json)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "Gemfile") == .ruby)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "Podfile") == .ruby)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: ".env.local") == .ini)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "index.html") == .markup)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "styles.scss") == .css)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "main.tf") == .hcl)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "init.lua") == .lua)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "index.php") == .php)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "config.yml") == .yaml)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "README.md") == nil)
+        #expect(ChatCodeSyntaxHighlighter.family(forFileName: "notes.txt") == nil)
+
+        let html = "<!-- note --><div class=\"card\">Hello</div>"
+        let htmlSpans = ChatCodeSyntaxHighlighter.tokenize(html, family: .markup)
+        #expect(htmlSpans.contains { $0.kind == .comment })
+        #expect(htmlSpans.contains { $0.kind == .keyword })
+        #expect(htmlSpans.contains { $0.kind == .attribute })
+        #expect(htmlSpans.contains { $0.kind == .string })
+
+        let css = "/* theme */ @media screen { .card { color: #ff8800; padding: 12px; } }"
+        let cssSpans = ChatCodeSyntaxHighlighter.tokenize(css, family: .css)
+        #expect(cssSpans.contains { $0.kind == .comment })
+        #expect(cssSpans.contains { $0.kind == .keyword })
+        #expect(cssSpans.contains { $0.kind == .typeName })
+        #expect(cssSpans.contains { $0.kind == .number })
+
+        let ini = "# comment\n[server]\nport = 8080\nenabled = true\n"
+        let iniSpans = ChatCodeSyntaxHighlighter.tokenize(ini, family: .ini)
+        #expect(iniSpans.contains { $0.kind == .comment })
+        #expect(iniSpans.contains { $0.kind == .typeName })
+        #expect(iniSpans.contains { $0.kind == .attribute })
+        #expect(iniSpans.contains { $0.kind == .number })
+        #expect(iniSpans.contains { $0.kind == .keyword })
+
+        let yaml = "service:\n  replicas: 3\n  enabled: true\n"
+        let yamlSpans = ChatCodeSyntaxHighlighter.tokenize(yaml, family: .yaml)
+        #expect(yamlSpans.contains { $0.kind == .typeName })
+        #expect(yamlSpans.contains { $0.kind == .number })
+        #expect(yamlSpans.contains { $0.kind == .keyword })
+    }
+
+    @Test("HostFilePreview computes syntax spans off-main and HostFileTextView applies them safely")
+    @MainActor
+    func hostFilePreviewAndTextViewSyntaxHighlighting() async {
+        let source = """
+            // Emoji safety: 🚀
+            @MainActor
+            struct AgySwarm {
+                let count: Int = 42
+                let title = "Kevin"
+            }
+            """
+        let swiftDoc = await HostFilePreview.document(
+            from: Data(source.utf8), portion: .whole, kind: .other, fileName: "AgySwarm.swift")
+        #expect(swiftDoc.text == source)
+        #expect(swiftDoc.markdown == nil)
+        #expect(!swiftDoc.syntaxSpans.isEmpty)
+
+        let font = HostFileTextView.defaultFont()
+        let attributed = HostFileTextView.attributedText(for: swiftDoc.text, spans: swiftDoc.syntaxSpans, font: font)
+        #expect(attributed.string == source)
+        var sawNonLabelColor = false
+        attributed.enumerateAttribute(
+            .foregroundColor,
+            in: NSRange(location: 0, length: attributed.length)
+        ) { value, _, _ in
+            if let color = value as? UIColor, color != UIColor.label {
+                sawNonLabelColor = true
+            }
+        }
+        #expect(sawNonLabelColor)
+
+        let plainDoc = await HostFilePreview.document(
+            from: Data("just plain text".utf8), portion: .whole, kind: .other, fileName: "notes.txt")
+        #expect(plainDoc.syntaxSpans.isEmpty)
+
+        let mdDoc = await HostFilePreview.document(
+            from: Data("# Heading\n\nBody".utf8), portion: .whole, kind: .markdown, fileName: "README.md")
+        #expect(mdDoc.markdown != nil)
+        #expect(mdDoc.syntaxSpans.isEmpty)
+    }
+
+    @Test("Incremental streaming Markdown matches full ChatMarkdown.blocks(from:) across complex documents")
+    func incrementalStreamingMarkdownMatchesFullParse() {
+        let chunks: [String] = [
+            String(repeating: "This is an opening analytical paragraph with **bold** and `inline_code` tokens. ", count: 9),
+            "\n\n## Section Two\n\nSecond paragraph explaining the architecture with [a web link](https://example.com).",
+            "\n\n```swift\nfunc fastPath() -> Int {\n    return 42\n",
+            "}\n```",
+            "\n\nAfter the fenced code block, streaming continues",
+            " mid-paragraph with more tokens and `code`.",
+            "\n\n- bullet one\n- bullet two\n  continued bullet",
+            "\n\n> quoted block line\n> second quoted line",
+            "\n\nFinal top-level paragraph after quote and list.",
+            "\n\n| Col A | Col B |\n| --- | --- |\n| 1 | 2 |",
+            "\n\nClosing paragraph after table.",
+            "\n\nSee [ref] for details.\n\n[ref]: https://example.com/ref",
+        ]
+
+        var source = ""
+        var state: ChatMarkdown.IncrementalState? = nil
+        var usedIncrementalState = false
+        for chunk in chunks {
+            source += chunk
+            let (incremental, nextState) = ChatMarkdown.blocksIncremental(from: source, previousState: state)
+            let full = ChatMarkdown.blocks(from: source)
+            #expect(incremental == full, "Mismatch after appending chunk: \(chunk.prefix(40))")
+            if nextState != nil { usedIncrementalState = true }
+            state = nextState
+        }
+        #expect(usedIncrementalState, "Expected incremental state to engage on multi-paragraph stream")
+    }
+
     @Test("Code render cache keys by canonical language and preserves image links")
     @MainActor
     func codeRenderCacheHighlightsAndPreservesLinks() {

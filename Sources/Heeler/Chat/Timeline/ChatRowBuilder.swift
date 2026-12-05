@@ -51,9 +51,11 @@ actor ChatRowBuilder {
 
     private struct Memo {
         var source: Source
+        var entry: ChatEntry?
         var topSpacing: CGFloat
         var revision: Int
         var blocks: [ChatMarkdownBlock]
+        var markdownIncremental: ChatMarkdown.IncrementalState?
         var row: ChatRow
     }
 
@@ -69,6 +71,33 @@ actor ChatRowBuilder {
 
     func rows(for input: ChatTimelineInput) -> [ChatRow] {
         let hasOlderRow = input.older != .reachedStart
+
+        // Zero-copy fast path when there is no Load Earlier row and no pending
+        // echoes (the 99% steady-state streaming case): return `cachedEntryRows`
+        // directly instead of copying all N rows a second time.
+        if !hasOlderRow && input.pending.isEmpty {
+            olderMemo = nil
+            if !pendingMemos.isEmpty { pendingMemos.removeAll(keepingCapacity: true) }
+            if let revision = input.entriesRevision,
+                revision == cachedEntriesRevision,
+                input.entries.count == cachedEntryCount,
+                !cachedHasOlderRow
+            {
+                return cachedEntryRows
+            }
+            if !cachedHasOlderRow,
+                !cachedEntries.isEmpty,
+                input.entries.count >= cachedEntries.count,
+                cachedEntries.count == cachedEntryRows.count,
+                let fastRows = tryTailFastPath(
+                    entries: input.entries,
+                    olderContent: nil,
+                    revision: input.entriesRevision)
+            {
+                return fastRows
+            }
+        }
+
         var rows: [ChatRow] = []
         rows.reserveCapacity(input.entries.count + input.pending.count + (hasOlderRow ? 1 : 0))
 
@@ -115,11 +144,14 @@ actor ChatRowBuilder {
                 let spacing = Self.spacing(before: source, after: previousContent)
                 let existing = entryMemos[id]
                 let memo: Memo
-                if let existing, existing.topSpacing == spacing, existing.source == source {
+                if let existing, existing.topSpacing == spacing,
+                    existing.entry.map({ $0.hasSameStorage(as: entry) }) == true || existing.source == source
+                {
                     memo = existing
                 } else {
                     memo = buildMemo(
-                        id: id, source: source, spacing: spacing, existing: existing, parsed: parsed[entry.id])
+                        id: id, source: source, entry: entry, spacing: spacing, existing: existing,
+                        parsed: parsed[entry.id])
                     entryMemos[id] = memo
                 }
                 entryRows.append(memo.row)
@@ -178,9 +210,13 @@ actor ChatRowBuilder {
         let oldCount = cachedEntries.count
         var diffStart = 0
         while diffStart < oldCount {
-            if entries[diffStart].id != cachedEntries[diffStart].id
-                || entries[diffStart].content != cachedEntries[diffStart].content
-            {
+            let entry = entries[diffStart]
+            let cached = cachedEntries[diffStart]
+            if entry.hasSameStorage(as: cached) {
+                diffStart += 1
+                continue
+            }
+            if entry.id != cached.id || entry.content != cached.content {
                 break
             }
             diffStart += 1
@@ -218,10 +254,12 @@ actor ChatRowBuilder {
             let spacing = Self.spacing(before: source, after: previousContent)
             let existing = entryMemos[id]
             let memo: Memo
-            if let existing, existing.topSpacing == spacing, existing.source == source {
+            if let existing, existing.topSpacing == spacing,
+                existing.entry.map({ $0.hasSameStorage(as: entry) }) == true || existing.source == source
+            {
                 memo = existing
             } else {
-                memo = buildMemo(id: id, source: source, spacing: spacing, existing: existing, parsed: nil)
+                memo = buildMemo(id: id, source: source, entry: entry, spacing: spacing, existing: existing, parsed: nil)
                 entryMemos[id] = memo
             }
             if index < entryRows.count {
@@ -285,13 +323,14 @@ actor ChatRowBuilder {
     private static let parallelParseThreshold = 8
 
     private func buildMemo(
-        id: ChatRowID, source: Source, spacing: CGFloat, existing: Memo?, parsed: [ChatMarkdownBlock]? = nil
+        id: ChatRowID, source: Source, entry: ChatEntry? = nil, spacing: CGFloat, existing: Memo?,
+        parsed: [ChatMarkdownBlock]? = nil
     ) -> Memo {
         if let existing, existing.topSpacing == spacing, existing.source == source {
             return existing
         }
         lastRevision += 1
-        let blocks = Self.blocks(for: source, reusing: existing, parsed: parsed)
+        let (blocks, markdownIncremental) = Self.blocks(for: source, reusing: existing, parsed: parsed)
         let builtContent = Self.content(for: source, blocks: blocks)
         let markedText: AttributedString?
         let messageImages: [ChatImageLink.Reference]
@@ -322,8 +361,8 @@ actor ChatRowBuilder {
             precomputedMinimumLines: minimumLines,
             precomputedUserDisplayedBytes: userDisplayedBytes)
         return Memo(
-            source: source, topSpacing: spacing, revision: lastRevision,
-            blocks: blocks, row: builtRow)
+            source: source, entry: entry, topSpacing: spacing, revision: lastRevision,
+            blocks: blocks, markdownIncremental: markdownIncremental, row: builtRow)
     }
 
     private static func spacing(before source: Source, after previous: ChatRow.Content?) -> CGFloat {
@@ -357,10 +396,15 @@ actor ChatRowBuilder {
 
     private static func blocks(
         for source: Source, reusing old: Memo?, parsed: [ChatMarkdownBlock]?
-    ) -> [ChatMarkdownBlock] {
-        guard let text = markdownSource(of: source) else { return [] }
-        if let old, markdownSource(of: old.source) == text { return old.blocks }
-        return parsed ?? ChatMarkdown.blocks(from: text)
+    ) -> ([ChatMarkdownBlock], ChatMarkdown.IncrementalState?) {
+        guard let text = markdownSource(of: source) else { return ([], nil) }
+        if let old, markdownSource(of: old.source) == text {
+            return (old.blocks, old.markdownIncremental)
+        }
+        if let parsed {
+            return (parsed, nil)
+        }
+        return ChatMarkdown.blocksIncremental(from: text, previousState: old?.markdownIncremental)
     }
 
     private static func content(for source: Source, blocks: [ChatMarkdownBlock]) -> ChatRow.Content {

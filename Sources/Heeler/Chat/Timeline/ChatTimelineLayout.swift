@@ -17,6 +17,10 @@ final class ChatTimelineLayout: UICollectionViewLayout {
     /// Identity and revision of the rows the collection view holds now,
     /// in order; read from the data source so the two can never disagree.
     var itemIDs: () -> [ChatRowID] = { [] }
+    /// Monotonically incremented only when `itemIDs()` changes structurally
+    /// (insert, delete, reorder, or conversation swap). When unchanged alongside
+    /// width and typography traits, `prepare()` skips the O(N) ID comparison.
+    var structureGeneration: () -> Int = { 0 }
     var rowInfo: (ChatRowID) -> (seed: ChatRowSeed, extent: ChatRowExtent?, revision: Int)? = { _ in nil }
     /// Lightweight O(1) revision lookup used before falling back to `rowInfo` so
     /// cached height lookups and self-size recording never compute `ChatRow.extent`.
@@ -72,8 +76,19 @@ final class ChatTimelineLayout: UICollectionViewLayout {
     var measuredCount: Int { measured.count }
     /// Rows above the reader's measured while the list was past its end,
     /// with the heights they keep until `applyHeldHeights()`.
+    private struct MetricsKey: Equatable {
+        let width: CGFloat
+        let reading: ChatReadingStyle
+        let sizeCategory: UIContentSizeCategory
+        let chatFont: ChatFontOption
+        let percent: Int
+        let density: AgentDisplayDensity
+    }
+
     private var held: [ChatRowID: CGFloat] = [:]
     private var width: CGFloat = 0
+    private var metricsKey: MetricsKey?
+    private var lastStructureGeneration = -1
     private var contentSizeCategory = ""
     /// What an unmeasured row's text is counted in: the reading column's
     /// width and the body text's size.
@@ -129,20 +144,32 @@ final class ChatTimelineLayout: UICollectionViewLayout {
         guard let collectionView else { return }
         let span = PerfTrace.begin("chat.layout.prepare")
         defer { PerfTrace.end(span) }
-        let ids = itemIDs()
         let width = max(0, collectionView.bounds.width - trailingReserve)
         // A row measured in another font is as stale as one in another size.
         let traits = collectionView.traitCollection
         let percent = traits[ChatPercentTrait.self]
         let reading = traits[ChatReadingTrait.self]
-        let category = "\(reading)|\(traits.preferredContentSizeCategory.rawValue)|\(traits.chatFont.rawValue)|\(percent)|\(traits[ChatDensityTrait.self].rawValue)"
-        let metricsUnchanged = width == self.width && category == contentSizeCategory
+        let nextKey = MetricsKey(
+            width: width,
+            reading: reading,
+            sizeCategory: traits.preferredContentSizeCategory,
+            chatFont: traits.chatFont,
+            percent: percent,
+            density: traits[ChatDensityTrait.self])
+        let metricsUnchanged = (nextKey == metricsKey)
+        let generation = structureGeneration()
+        if metricsUnchanged, generation > 0, generation == lastStructureGeneration {
+            geometry.visibleHeight = Self.visibleHeight(of: collectionView)
+            return
+        }
+        let ids = itemIDs()
         if metricsUnchanged, ids.count > self.ids.count, !self.ids.isEmpty,
             ids.prefix(self.ids.count).elementsEqual(self.ids)
         {
             // Fast path: pure tail append at unchanged width/traits -> O(delta * log M).
             let oldCount = self.ids.count
             self.ids = ids
+            lastStructureGeneration = generation
             var extraHeights: [CGFloat] = []
             extraHeights.reserveCapacity(ids.count - oldCount)
             for index in oldCount..<ids.count {
@@ -151,17 +178,25 @@ final class ChatTimelineLayout: UICollectionViewLayout {
                 extraHeights.append(estimatedHeight(for: id))
             }
             geometry.appendHeights(extraHeights)
-        } else if ids != self.ids || !metricsUnchanged {
+        } else if !metricsUnchanged || ids != self.ids {
             self.ids = ids
             self.width = width
-            contentSizeCategory = category
-            textWidth = max(
-                0, min(width, ChatTimelineMetrics.maximumContentWidth) - 2 * ChatTimelineMetrics.horizontalPadding)
-            let font = reading.uiFont(for: .body, traits: traits, percent: percent)
-            textMetrics = ChatTextMetrics(pointSize: font.pointSize, lineHeight: font.lineHeight)
+            if !metricsUnchanged {
+                metricsKey = nextKey
+                contentSizeCategory = "\(reading)|\(nextKey.sizeCategory.rawValue)|\(nextKey.chatFont.rawValue)|\(percent)|\(nextKey.density.rawValue)"
+                textWidth = max(
+                    0, min(width, ChatTimelineMetrics.maximumContentWidth) - 2 * ChatTimelineMetrics.horizontalPadding)
+                let font = reading.uiFont(for: .body, traits: traits, percent: percent)
+                textMetrics = ChatTextMetrics(pointSize: font.pointSize, lineHeight: font.lineHeight)
+            }
+            lastStructureGeneration = generation
             indexByID = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-            held = held.filter { indexByID[$0.key] != nil }
+            if !held.isEmpty {
+                held = held.filter { indexByID[$0.key] != nil }
+            }
             geometry.setHeights(ids.map(estimatedHeight))
+        } else {
+            lastStructureGeneration = generation
         }
         geometry.visibleHeight = Self.visibleHeight(of: collectionView)
     }

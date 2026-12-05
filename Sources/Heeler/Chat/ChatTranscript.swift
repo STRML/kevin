@@ -79,17 +79,78 @@ struct ChatEntryID: RawRepresentable, Hashable, Codable, Sendable, CustomStringC
 /// are normalized and program-neutral so the list, the cache and the Blocked
 /// cards never parse a transcript format themselves.
 struct ChatEntry: Identifiable, Equatable, Codable, Sendable {
-    let id: ChatEntryID
+    private final class Storage: @unchecked Sendable {
+        let id: ChatEntryID
+        var sourceOffset: UInt64
+        var content: Content
+
+        init(id: ChatEntryID, sourceOffset: UInt64, content: Content) {
+            self.id = id
+            self.sourceOffset = sourceOffset
+            self.content = content
+        }
+    }
+
+    private var storage: Storage
+
+    var id: ChatEntryID { storage.id }
     /// Where the line that places this entry starts in its file. It orders
     /// entries within one file and tells pending-echo matching which entries
     /// arrived after a send.
-    var sourceOffset: UInt64
-    var content: Content
+    var sourceOffset: UInt64 {
+        get { storage.sourceOffset }
+        set {
+            if !isKnownUniquelyReferenced(&storage) {
+                storage = Storage(id: storage.id, sourceOffset: newValue, content: storage.content)
+            } else {
+                storage.sourceOffset = newValue
+            }
+        }
+    }
+    var content: Content {
+        get { storage.content }
+        set {
+            if !isKnownUniquelyReferenced(&storage) {
+                storage = Storage(id: storage.id, sourceOffset: storage.sourceOffset, content: newValue)
+            } else {
+                storage.content = newValue
+            }
+        }
+    }
 
     init(id: ChatEntryID, sourceOffset: UInt64, content: Content) {
-        self.id = id
-        self.sourceOffset = sourceOffset
-        self.content = content
+        self.storage = Storage(id: id, sourceOffset: sourceOffset, content: content)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, sourceOffset, content
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try container.decode(ChatEntryID.self, forKey: .id)
+        let sourceOffset = try container.decode(UInt64.self, forKey: .sourceOffset)
+        let content = try container.decode(Content.self, forKey: .content)
+        self.storage = Storage(id: id, sourceOffset: sourceOffset, content: content)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(storage.id, forKey: .id)
+        try container.encode(storage.sourceOffset, forKey: .sourceOffset)
+        try container.encode(storage.content, forKey: .content)
+    }
+
+    /// O(1) pointer identity check for unchanged CoW entries.
+    func hasSameStorage(as other: ChatEntry) -> Bool {
+        storage === other.storage
+    }
+
+    static func == (lhs: ChatEntry, rhs: ChatEntry) -> Bool {
+        if lhs.storage === rhs.storage { return true }
+        return lhs.storage.id == rhs.storage.id
+            && lhs.storage.sourceOffset == rhs.storage.sourceOffset
+            && lhs.storage.content == rhs.storage.content
     }
 
     enum Content: Equatable, Codable, Sendable {

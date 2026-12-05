@@ -30,6 +30,20 @@ final class HostFilePreview: Identifiable {
         let portion: TextPortion
         /// Markdown that fits, laid out; nil for anything else.
         let markdown: [ChatMarkdownBlock]?
+        /// Pre-tokenized syntax highlight spans computed off `@MainActor`.
+        let syntaxSpans: [ChatCodeSyntaxHighlighter.Span]
+
+        init(
+            text: String,
+            portion: TextPortion,
+            markdown: [ChatMarkdownBlock]? = nil,
+            syntaxSpans: [ChatCodeSyntaxHighlighter.Span] = []
+        ) {
+            self.text = text
+            self.portion = portion
+            self.markdown = markdown
+            self.syntaxSpans = syntaxSpans
+        }
     }
 
     enum Phase: Equatable {
@@ -310,7 +324,7 @@ final class HostFilePreview: Identifiable {
         }
         let isWhole = window == size
         if isWhole, copy == nil { wholeText = start }
-        phase = .text(await Self.document(from: start, portion: isWhole ? .whole : .start, kind: kind))
+        phase = .text(await Self.document(from: start, portion: isWhole ? .whole : .start, kind: kind, fileName: name))
         // Kept, so the file opens from this device next time.
         if let wholeText, key != nil { _ = try? await write(wholeText) }
     }
@@ -320,22 +334,25 @@ final class HostFilePreview: Identifiable {
         let offset = portion == .end ? size - window : 0
         let data = try await read(from: offset, count: window, size: size)
         try Task.checkCancellation()
-        return await Self.document(from: data, portion: portion, kind: kind)
+        return await Self.document(from: data, portion: portion, kind: kind, fileName: name)
     }
 
-    private static func document(
-        from data: Data, portion: TextPortion, kind: HostFileKind
+    static func document(
+        from data: Data, portion: TextPortion, kind: HostFileKind, fileName: String = ""
     ) async -> TextDocument {
         let markdownLimit = renderedMarkdownLimit
-        // Decoding and Markdown's parse both stay off the main actor.
+        // Decoding, Markdown parsing, and syntax tokenization all stay off the main actor.
         return await Task.detached {
             let text = HostFileText.decode(
                 data, cutAtStart: portion == .end, cutAtEnd: portion == .start)
             let rendersMarkdown = kind == .markdown && portion == .whole
                 && data.count <= markdownLimit
+            let markdown = rendersMarkdown ? ChatMarkdown.blocks(from: text) : nil
+            let syntaxSpans = rendersMarkdown ? [] : ChatCodeSyntaxHighlighter.highlightText(text, fileName: fileName)
             return TextDocument(
                 text: text, portion: portion,
-                markdown: rendersMarkdown ? ChatMarkdown.blocks(from: text) : nil)
+                markdown: markdown,
+                syntaxSpans: syntaxSpans)
         }.value
     }
 

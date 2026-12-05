@@ -54,18 +54,9 @@ struct ChatRowView: View {
             }
             .chatContentColumn()
             .modifier(ChatRowAccessibility(row: row, actions: actions))
-            .environment(\.chatImageOpener, imageOpener)
+            .environment(\.chatImageOpener, actions.imageOpener)
             .environment(\.chatFileOpener, actions.previewFile)
-            .environment(\.chatHostLinkOpener, ChatHostLinkOpener(open: actions.openHostLink))
-    }
-
-    /// Opens a path the message names in the preview an image row's
-    /// thumbnail opens.
-    private var imageOpener: ChatImageOpener {
-        let actions = actions
-        return ChatImageOpener { path, title in
-            actions.previewImage(path, title, actions.thumbnails?.image(of: path))
-        }
+            .environment(\.chatHostLinkOpener, actions.hostLinkOpener)
     }
 
     @ViewBuilder
