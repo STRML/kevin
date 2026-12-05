@@ -324,4 +324,32 @@ struct AgentNotificationBannerStoreTests {
 
         #expect(store.banner == nil)
     }
+
+    @Test func activeTypingDefersBannerUntilQuietWindowElapses() async throws {
+        world.triggers[hostID] = NotificationTriggerPreferences()
+        let store = AgentNotificationBannerStore(
+            holdDuration: .milliseconds(25),
+            dismissDelay: .seconds(5),
+            typingQuietDuration: .milliseconds(120),
+            presentedAgent: { [world] in world.presentedAgent },
+            triggers: { [world] in world.triggers[$0] },
+            playSound: { [world] in world.soundCount += 1 })
+        store.agentsDidChange([agent("wV:p1", .working)])
+
+        store.noteUserTyping()
+        store.agentsDidChange([agent("wV:p1", .blocked)])
+
+        // Past holdDuration (25ms) but still inside typingQuietDuration (120ms): deferred.
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(store.banner == nil)
+
+        // Another keystroke pushes the quiet window out further.
+        store.noteUserTyping()
+        try await Task.sleep(for: .milliseconds(70))
+        #expect(store.banner == nil)
+
+        // Quiet past 120ms: banner presents cleanly.
+        try await waitUntil("the deferred banner should appear after typing stops") { store.banner != nil }
+        #expect(world.soundCount == 1)
+    }
 }

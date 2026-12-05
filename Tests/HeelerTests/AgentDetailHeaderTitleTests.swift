@@ -185,10 +185,39 @@ struct AgentDetailHeaderLayoutTests {
         #expect(contents(at: 255) == .title)
         #expect(contents(at: 210) == .title)
         #expect(contents(at: 185) == .controls)
-        #expect(contents(at: 130) == .navigationMenu)
+        #expect(contents(at: 160) == .controls)
+        // Live Activity narrows the Duo cover bar: drop the Back badge first,
+        // then fold only the surface switch into More, keeping Back visible.
+        #expect(contents(at: 140) == .compactControls)
+        #expect(contents(at: 130) == .compactControls)
+        #expect(contents(at: 100) == .backAndMenu)
+        #expect(contents(at: 92) == .backAndMenu)
+        #expect(contents(at: 80) == .navigationMenu)
         #expect(contents(at: 44) == .navigationMenu)
-        #expect(AgentDetailHeader.coverContents(width: 140, backWidth: 68, hasSwitch: true) == .navigationMenu)
-        #expect(AgentDetailHeader.coverContents(width: 160, backWidth: 68, hasSwitch: true) == .controls)
+    }
+
+    @MainActor @Test func typingPromptPauseDefersPromptUntilQuietWindowElapses() async throws {
+        let pause = TypingPromptPause(quietDuration: .milliseconds(80))
+        #expect(!pause.isDeferringPrompt)
+
+        pause.noteTyping()
+        #expect(pause.isDeferringPrompt)
+
+        // Another keystroke inside the quiet window extends deferral.
+        try await Task.sleep(for: .milliseconds(45))
+        pause.noteTyping()
+        try await Task.sleep(for: .milliseconds(45))
+        #expect(pause.isDeferringPrompt)
+
+        // Quiet past the window lifts deferral.
+        try await Task.sleep(for: .milliseconds(70))
+        #expect(!pause.isDeferringPrompt)
+
+        // Explicit cancel lifts deferral immediately (e.g. draft sent/cleared).
+        pause.noteTyping()
+        #expect(pause.isDeferringPrompt)
+        pause.cancel()
+        #expect(!pause.isDeferringPrompt)
     }
 
     @MainActor @Test func titleCapsuleHasGenerousBreathingRoomWithoutOverlappingControlsAtTargetWidths() async throws {

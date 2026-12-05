@@ -320,6 +320,7 @@ struct AgentTerminalView: View {
     @Environment(\.detailBarRow) private var barRow
     @Environment(\.portraitCoverHeaderFrame) private var portraitCoverHeaderFrame
     @State private var nextPillMaxX: CGFloat? = nil
+    @Environment(\.noteUserTyping) private var noteUserTyping
     @Environment(\.detailSurfaceEdges) private var surfaceEdges
     /// The window's own controls over this screen's top-leading corner, on
     /// a windowed iPad; see `onWindowControlsHeightChange`.
@@ -527,7 +528,10 @@ struct AgentTerminalView: View {
             let edge = TerminalSizeNotice.edge(forViewport: text)
             if edge != noticeEdge.wrappedValue { noticeEdge.wrappedValue = edge }
         }
-        screen.onSend = { keystrokes in attach.send(keystrokes) }
+        screen.onSend = { keystrokes in
+            noteUserTyping?()
+            attach.send(keystrokes)
+        }
         screen.onScroll = { sequence, rows in
             attach.scroll(sequence, rows: rows)
         }
@@ -835,6 +839,11 @@ struct AgentTerminalView: View {
             // Direct Input writes straight to the PTY; there is no draft
             // for Voice Input's text to wait in.
             if isDirect { composer.voice.cancel() }
+        }
+        .onChange(of: composer.draft) { oldDraft, newDraft in
+            if oldDraft != newDraft, !newDraft.isEmpty {
+                noteUserTyping?()
+            }
         }
         .onChange(of: agent.agent.status) { _, status in
             // A new turn may have pushed the conversation past the screen;

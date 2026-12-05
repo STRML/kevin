@@ -314,14 +314,21 @@ struct AgentDetailHeader: View {
     }
 
     enum CoverContents {
-        case title, controls, navigationMenu
+        case title, controls, compactControls, backAndMenu, navigationMenu
     }
 
     static func coverContents(width: CGFloat, backWidth: CGFloat, hasSwitch: Bool) -> CoverContents {
         let actionsWidth = hasSwitch ? sharedCapsuleWidth : controlSize
         let controlsWidth = backWidth + (backWidth > 0 ? 4 : 0) + actionsWidth
         if width >= controlsWidth + 4 + 32 { return .title }
-        return width >= controlsWidth ? .controls : .navigationMenu
+        if width >= controlsWidth { return .controls }
+        // When a Live Activity narrows the cover bar, drop the Back attention
+        // badge first (saving 24 pt) before folding the surface switch into More.
+        let compactBackWidth: CGFloat = backWidth > 0 ? controlSize : 0
+        let compactControlsWidth = compactBackWidth + (compactBackWidth > 0 ? 4 : 0) + actionsWidth
+        if width >= compactControlsWidth { return .compactControls }
+        if backWidth > 0, width >= compactBackWidth + 4 + controlSize { return .backAndMenu }
+        return .navigationMenu
     }
 
     private func coverRow(width: CGFloat) -> some View {
@@ -356,15 +363,19 @@ struct AgentDetailHeader: View {
 
     @ViewBuilder private func coverControls(_ contents: CoverContents) -> some View {
         if let onBack {
-            AgentDetailHeaderBackButton(attentionCount: attentionCount, action: onBack)
+            let shownAttention = (contents == .compactControls || contents == .backAndMenu) ? 0 : attentionCount
+            AgentDetailHeaderBackButton(attentionCount: shownAttention, action: onBack)
         }
         if contents == .title, showsTitle, let title {
             titlePill(title)
-        } else if !showsTitle, hasNextActionQueue {
+        } else if contents == .title, !showsTitle, hasNextActionQueue {
             ActionQueueNextPill(usesHeaderGlass: true)
         }
+        let foldsSwitch = contents == .backAndMenu
         AgentDetailHeaderTrailingControls(palette: palette, isExpanded: $isExpanded, actions: actions,
-                                          surfaceSwitch: surfaceSwitch, details: details,
+                                          surfaceSwitch: foldsSwitch ? nil : surfaceSwitch,
+                                          foldedSurfaceSwitch: foldsSwitch ? surfaceSwitch : nil,
+                                          details: details,
                                           modelMenu: contents == .title && showsTitle ? nil : hiddenTitleMenu,
                                           usageSummary: usageSummary, onRefreshUsage: onRefreshUsage)
     }
@@ -613,6 +624,9 @@ struct AgentDetailHeaderTrailingControls: View {
     @Binding var isExpanded: Bool
     let actions: [AgentDetailHeaderAction]
     let surfaceSwitch: AgentDetailSurfaceSwitch?
+    /// Placed inside the More menu when a Live Activity narrows the cover bar
+    /// enough that only Back and More fit side by side.
+    var foldedSurfaceSwitch: AgentDetailSurfaceSwitch? = nil
     /// What the menu's header says of the Agent.
     var details: [AgentDetailHeaderDetails.Line] = []
 
@@ -651,6 +665,7 @@ struct AgentDetailHeaderTrailingControls: View {
         Menu {
             AgentDetailHeaderMenuItems(
                 actions: actions, isExpanded: $isExpanded, details: details, modelMenu: modelMenu,
+                foldedSurfaceSwitch: foldedSurfaceSwitch,
                 usageSummary: usageSummary, onRefreshUsage: onRefreshUsage)
         } label: {
             Image(systemName: "ellipsis")
@@ -755,12 +770,16 @@ private struct AgentDetailHeaderMenuItems: View {
     var details: [AgentDetailHeaderDetails.Line] = []
 
     var modelMenu: AgentHeaderModelMenu? = nil
+    var foldedSurfaceSwitch: AgentDetailSurfaceSwitch? = nil
     var usageSummary: AgentHeaderUsageSummary? = nil
     var onRefreshUsage: (@MainActor () -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        if let foldedSurfaceSwitch {
+            AgentDetailSurfaceButton(control: foldedSurfaceSwitch)
+        }
         if let modelMenu { modelMenu }
         if !details.isEmpty {
             Section {
@@ -1780,6 +1799,41 @@ extension EnvironmentValues {
     @Entry var movesConsoleTabsForTyping = false
     @Entry var consoleKeyboardNavigation: ConsoleKeyboardNavigation? = nil
     @Entry var actionQueueNextProvider: ActionQueueNextProvider? = nil
+    @Entry var noteUserTyping: (@MainActor () -> Void)? = nil
+}
+
+/// Defers intrusive prompt presentation while the user is actively typing
+/// until they have paused for `quietDuration` (default 3 seconds).
+@MainActor
+@Observable
+final class TypingPromptPause {
+    static let defaultQuietDuration: Duration = .seconds(3)
+
+    private(set) var isDeferringPrompt = false
+    @ObservationIgnored private let quietDuration: Duration
+    @ObservationIgnored private var resumeTask: Task<Void, Never>?
+
+    init(quietDuration: Duration = TypingPromptPause.defaultQuietDuration) {
+        self.quietDuration = quietDuration
+    }
+
+    func noteTyping() {
+        isDeferringPrompt = true
+        resumeTask?.cancel()
+        let delay = quietDuration
+        resumeTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.resumeTask = nil
+            self.isDeferringPrompt = false
+        }
+    }
+
+    func cancel() {
+        resumeTask?.cancel()
+        resumeTask = nil
+        isDeferringPrompt = false
+    }
 }
 
 /// Supplies the next highest-priority Action Queue agent to `AgentDetailHeader`

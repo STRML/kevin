@@ -51,6 +51,9 @@ final class AgentNotificationBannerStore {
     @ObservationIgnored private var dismissal: Task<Void, Never>?
     @ObservationIgnored private let holdDuration: Duration
     @ObservationIgnored private let dismissDelay: Duration
+    @ObservationIgnored private let typingQuietDuration: Duration
+    @ObservationIgnored private let now: @MainActor () -> ContinuousClock.Instant
+    @ObservationIgnored private var lastUserTypingAt: ContinuousClock.Instant?
     @ObservationIgnored private let presentedAgent: @MainActor () -> ConsoleAgent.ID?
     @ObservationIgnored private let triggers:
         @MainActor (Host.ID) -> NotificationTriggerPreferences?
@@ -70,6 +73,8 @@ final class AgentNotificationBannerStore {
     init(
         holdDuration: Duration = .seconds(3),
         dismissDelay: Duration = .seconds(5),
+        typingQuietDuration: Duration = .seconds(3),
+        now: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now },
         presentedAgent: @escaping @MainActor () -> ConsoleAgent.ID?,
         triggers: @escaping @MainActor (Host.ID) -> NotificationTriggerPreferences?,
         playSound: @escaping @MainActor () -> Void = { AudioServicesPlayAlertSound(1007) },
@@ -78,11 +83,26 @@ final class AgentNotificationBannerStore {
     ) {
         self.holdDuration = holdDuration
         self.dismissDelay = dismissDelay
+        self.typingQuietDuration = typingQuietDuration
+        self.now = now
         self.presentedAgent = presentedAgent
         self.triggers = triggers
         self.playSound = playSound
         self.rexRecipient = rexRecipient
         self.verifyRexRecipient = verifyRexRecipient
+    }
+
+    /// Records active user typing so incoming prompt banners wait until
+    /// `typingQuietDuration` has elapsed after the last keystroke.
+    func noteUserTyping() {
+        lastUserTypingAt = now()
+    }
+
+    private func remainingTypingQuietDelay() -> Duration? {
+        guard let lastUserTypingAt, typingQuietDuration > .zero else { return nil }
+        let elapsed = lastUserTypingAt.duration(to: now())
+        guard elapsed < typingQuietDuration else { return nil }
+        return typingQuietDuration - elapsed
     }
 
     /// The Console feed, same as the router's: diff each pane's status
@@ -162,8 +182,8 @@ final class AgentNotificationBannerStore {
         banner = nil
     }
 
-    private func scheduleHold(for agent: ConsoleAgent, status: AgentStatus) {
-        let hold = holdDuration
+    private func scheduleHold(for agent: ConsoleAgent, status: AgentStatus, delay: Duration? = nil) {
+        let hold = delay ?? holdDuration
         holds[agent.id] = Task { [weak self] in
             try? await Task.sleep(for: hold)
             guard !Task.isCancelled else { return }
@@ -180,6 +200,11 @@ final class AgentNotificationBannerStore {
     /// The held transition fires: apply the presentation-time gates, then
     /// show the banner with the push renderer's exact copy.
     private func present(_ agent: ConsoleAgent, status: AgentStatus) {
+        guard statuses[agent.id] == status else { return }
+        if let quietWait = remainingTypingQuietDelay() {
+            scheduleHold(for: agent, status: status, delay: quietWait)
+            return
+        }
         let recipient = rexRecipients[agent.id]
         if agent.backend == .rex {
             guard isRexForeground, let recipient, rexRecipient(agent.id) == recipient else { return }

@@ -124,6 +124,8 @@ struct AgentChatSurfaceView: View {
     @Environment(\.detailBarRow) private var barRow
     @Environment(\.portraitCoverHeaderFrame) private var portraitCoverHeaderFrame
     @State private var nextPillMaxX: CGFloat? = nil
+    @State private var typingPromptPause = TypingPromptPause()
+    @Environment(\.noteUserTyping) private var noteUserTyping
     @Environment(\.detailSurfaceEdges) private var surfaceEdges
 
     init(
@@ -360,6 +362,15 @@ struct AgentChatSurfaceView: View {
         }
         .onChange(of: composer.composedDraft) { _, draft in
             chat?.draftDidChange(to: draft)
+        }
+        .onChange(of: composer.draft) { oldDraft, newDraft in
+            guard oldDraft != newDraft else { return }
+            if newDraft.isEmpty {
+                typingPromptPause.cancel()
+            } else {
+                typingPromptPause.noteTyping()
+                noteUserTyping?()
+            }
         }
         .onChange(of: chat.map(ObjectIdentifier.init)) {
             ChatStageEntry.chatDidChange(to: chat, viewer: viewerID, isOnStage: isOnStage())
@@ -2022,7 +2033,11 @@ struct AgentChatSurfaceView: View {
     /// though the store can keep the card it showed, or read an Antigravity
     /// CLI for its trust prompt as the departure clears its status.
     private var showsBlockedCard: Bool {
-        !isBoundAntigravity && showsChatInput && chat?.blocked.replacesComposer == true && console.chatDeparture(of: agent.id) == nil
+        !isBoundAntigravity
+            && showsChatInput
+            && !typingPromptPause.isDeferringPrompt
+            && chat?.blocked.replacesComposer == true
+            && console.chatDeparture(of: agent.id) == nil
     }
 
     /// A Blocked Agent's dialog, answered in the Composer's place, or a sign

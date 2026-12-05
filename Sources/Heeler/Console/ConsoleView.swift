@@ -274,6 +274,7 @@ struct ConsoleView: View {
             .environment(\.consoleKeyboardNavigation, tabKeyboards)
             .environment(\.movesConsoleTabsForTyping, movesTabsForTyping)
             .environment(\.consoleTabs, tabsControl(selecting: currentTab))
+            .environment(\.noteUserTyping, { [bannerStore] in bannerStore.noteUserTyping() })
             .focusedSceneValue(\.consoleCommandTarget, commandTarget)
     }
 
